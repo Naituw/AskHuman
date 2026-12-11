@@ -297,8 +297,6 @@ pub(super) async fn send_agent_picker(
         PickerKind::Todo => crate::select::SelectAction::Todo,
         PickerKind::TodoRm => crate::select::SelectAction::TodoRm,
         PickerKind::TodoRmEntry => crate::select::SelectAction::TodoRmEntry,
-        PickerKind::TodoAuto => crate::select::SelectAction::TodoAuto,
-        PickerKind::TodoAutoEntry => crate::select::SelectAction::TodoAutoEntry,
         // 管理卡不经单选卡通道发送（见 todo.rs::send_todo_manage / register_todo_manage）。
         PickerKind::TodoManage => return false,
         PickerKind::Yolo => crate::select::SelectAction::Yolo,
@@ -978,10 +976,7 @@ pub(super) async fn handle_select_card_action(
     let lang = Lang::current();
     let config = state.config_snapshot();
     if session_id == crate::select::MORE_OPTION_ID
-        && matches!(
-            picker.kind,
-            PickerKind::Todo | PickerKind::TodoRm | PickerKind::TodoAuto
-        )
+        && matches!(picker.kind, PickerKind::Todo | PickerKind::TodoRm)
     {
         select_pick_todo_more(state, channel_id, &mid, &picker, &config, lang, Some(ack)).await;
         activate_channel_on_action(state, channel_id, &config, lang).await;
@@ -1078,21 +1073,6 @@ pub(super) async fn handle_select_card_action(
         }
         PickerKind::TodoRmEntry => {
             fs_select_pick_todo_rm_entry(state, &mid, &session_id, &picker, lang, ack).await;
-        }
-        PickerKind::TodoAuto => {
-            fs_select_pick_todo_auto(
-                state,
-                &mid,
-                &session_id,
-                picker.payload.as_deref(),
-                lang,
-                ack,
-            )
-            .await;
-            activate_channel_on_action(state, channel_id, &config, lang).await;
-        }
-        PickerKind::TodoAutoEntry => {
-            fs_select_pick_todo_auto_entry(state, &mid, &session_id, &picker, lang, ack).await;
         }
         // 管理卡无行按钮（options 恒空，上方取选项即已短路）；防御性空 ACK。
         PickerKind::TodoManage => {
@@ -1629,10 +1609,7 @@ pub(super) async fn handle_select_dd_action(state: &Arc<ServerState>, data: &ser
     let lang = Lang::current();
     let config = state.config_snapshot();
     if session_id == crate::select::MORE_OPTION_ID
-        && matches!(
-            picker.kind,
-            PickerKind::Todo | PickerKind::TodoRm | PickerKind::TodoAuto
-        )
+        && matches!(picker.kind, PickerKind::Todo | PickerKind::TodoRm)
     {
         select_pick_todo_more(state, "dingding", &otid, &picker, &config, lang, None).await;
         activate_channel_on_action(state, "dingding", &config, lang).await;
@@ -1724,21 +1701,6 @@ pub(super) async fn handle_select_dd_action(state: &Arc<ServerState>, data: &ser
         }
         PickerKind::TodoRmEntry => {
             dd_select_pick_todo_rm_entry(state, &otid, &session_id, &picker, &config, lang).await;
-        }
-        PickerKind::TodoAuto => {
-            dd_select_pick_todo_auto(
-                state,
-                &otid,
-                &session_id,
-                picker.payload.as_deref(),
-                &config,
-                lang,
-            )
-            .await;
-            activate_channel_on_action(state, "dingding", &config, lang).await;
-        }
-        PickerKind::TodoAutoEntry => {
-            dd_select_pick_todo_auto_entry(state, &otid, &session_id, &picker, &config, lang).await;
         }
         // 管理卡提交已在上方 handle_todo_dd_submit 处理；行按钮不存在。
         PickerKind::TodoManage => {}
@@ -2359,10 +2321,7 @@ pub(super) async fn dispatch_select_pick(
     };
     let lang = Lang::current();
     if session_id == crate::select::MORE_OPTION_ID
-        && matches!(
-            picker.kind,
-            PickerKind::Todo | PickerKind::TodoRm | PickerKind::TodoAuto
-        )
+        && matches!(picker.kind, PickerKind::Todo | PickerKind::TodoRm)
     {
         select_pick_todo_more(state, channel_id, mid, &picker, config, lang, None).await;
         activate_channel_on_action(state, channel_id, config, lang).await;
@@ -2457,31 +2416,6 @@ pub(super) async fn dispatch_select_pick(
         }
         PickerKind::TodoRmEntry => {
             select_pick_todo_rm_entry_inplace(
-                state,
-                channel_id,
-                mid,
-                &session_id,
-                &picker,
-                config,
-                lang,
-            )
-            .await;
-        }
-        PickerKind::TodoAuto => {
-            select_pick_todo_auto_inplace(
-                state,
-                channel_id,
-                mid,
-                &session_id,
-                picker.payload.as_deref(),
-                config,
-                lang,
-            )
-            .await;
-            activate_channel_on_action(state, channel_id, config, lang).await;
-        }
-        PickerKind::TodoAutoEntry => {
-            select_pick_todo_auto_entry_inplace(
                 state,
                 channel_id,
                 mid,

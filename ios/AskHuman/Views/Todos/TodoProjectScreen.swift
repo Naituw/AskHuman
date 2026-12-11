@@ -63,12 +63,12 @@ struct TodoProjectScreen: View {
             }
         }
         .actionBar(forList: true) {
-            TodoAddBar(canAuto: list?.canAuto ?? false) { revealEnd = true }
+            TodoAddBar { revealEnd = true }
         }
         .refreshable { await todos.refresh() }
         .overlay(alignment: .bottom) { TodoNoticeCapsule() }
         .sheet(item: $editing) { item in
-            TodoEditSheet(item: item, canAuto: list?.canAuto ?? false)
+            TodoEditSheet(item: item)
         }
     }
 
@@ -248,12 +248,11 @@ private struct TodoItemRow: View {
     }
 
     private var hasMeta: Bool {
-        item.auto || item.att > 0 || item.attOn != nil || item.by != nil || item.agent != nil
+        item.att > 0 || item.attOn != nil || item.by != nil || item.agent != nil
     }
 
     private var meta: some View {
         FlowLayout(spacing: 6) {
-            if item.auto { Chip(text: "Auto", systemImage: "bolt.fill", tint: .orange) }
             if item.att > 0 { Chip(verbatim: "\(item.att)", systemImage: "paperclip") }
             if let hint = item.attOn { Chip(verbatim: "\(hint.n) · \(hint.dev)", systemImage: "paperclip") }
             if let by = item.by { Chip(verbatim: by, systemImage: "desktopcomputer") }
@@ -347,12 +346,10 @@ private struct TodoNoticeCapsule: View {
 
 /// The field at the bottom of a project: the next todo, added to the end of the queue.
 private struct TodoAddBar: View {
-    let canAuto: Bool
     /// The todo was taken (not yet confirmed by the Mac).
     let onAdded: () -> Void
     @Environment(AppStore.self) private var store
     @State private var text = ""
-    @State private var auto = false
     @State private var problem: TodoTextError?
     @FocusState private var focused: Bool
     #if DEBUG
@@ -373,17 +370,6 @@ private struct TodoAddBar: View {
                     }
                     #endif
                     HStack(alignment: .bottom, spacing: 8) {
-                        if canAuto {
-                            Button {
-                                auto.toggle()
-                            } label: {
-                                autoLabel
-                            }
-                            .barRoundButton()
-                            .accessibilityLabel("Auto-run")
-                            .accessibilityValue(auto ? Text("On") : Text("Off"))
-                            .accessibilityIdentifier("todo-add-auto")
-                        }
                         TextField("New todo", text: $text, axis: .vertical)
                             .lineLimit(1...5)
                             .focused($focused)
@@ -421,22 +407,6 @@ private struct TodoAddBar: View {
         }
     }
 
-    /// The auto-run toggle: a bolt on a glass circle from iOS 26, the bolt in a circle before. Orange while it
-    /// is on, as it always was.
-    @ViewBuilder
-    private var autoLabel: some View {
-        if BottomBar.floats {
-            Image(systemName: auto ? "bolt.fill" : "bolt")
-                .barRoundGlyph()
-                .foregroundStyle(auto ? Color.orange : Color.secondary)
-        } else {
-            Image(systemName: auto ? "bolt.circle.fill" : "bolt.circle")
-                .font(.system(size: 30))
-                .foregroundStyle(auto ? Color.orange : Color.secondary)
-                .frame(width: 34, height: 34)
-        }
-    }
-
     private var trimmedCount: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
 
     private var valid: Bool {
@@ -445,11 +415,10 @@ private struct TodoAddBar: View {
     }
 
     private func send() {
-        guard store.todos.add(text, auto: canAuto && auto) == nil else { return }
+        guard store.todos.add(text) == nil else { return }
         // This bar's field is the only text input on the page, so it is the one that has the keyboard.
         FocusedTextInput.clear()
         text = ""
-        auto = false
         onAdded()
     }
 

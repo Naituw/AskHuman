@@ -859,7 +859,6 @@ pub struct TodoEntryView {
     text: String,
     created_at_ms: u64,
     agent_kind: Option<String>,
-    auto: bool,
     attachments: Vec<TodoAttachmentView>,
 }
 
@@ -870,7 +869,6 @@ impl From<crate::todos::TodoEntry> for TodoEntryView {
             text: entry.text,
             created_at_ms: entry.created_at_ms,
             agent_kind: entry.agent_kind,
-            auto: entry.auto,
             attachments: entry
                 .attachments
                 .iter()
@@ -924,7 +922,6 @@ pub async fn todos_list(project: String) -> Vec<TodoEntryView> {
 pub async fn todos_add(
     project: String,
     text: String,
-    auto: Option<bool>,
     file_paths: Option<Vec<String>>,
     pasted_images: Option<Vec<crate::models::ImageAttachment>>,
 ) -> Result<TodoEntryView, String> {
@@ -946,20 +943,13 @@ pub async fn todos_add(
         let paste_root = crate::paths::request_temp_dir(&paste_id);
         let result = (|| {
             file_paths.extend(save_pasted_images(&pasted_images, &paste_id)?);
-            crate::todos::add_with_attachments(
-                &project,
-                &text,
-                auto.unwrap_or(false),
-                None,
-                &file_paths,
-                &cwd,
-            )
-            .map(TodoEntryView::from)
-            .map_err(|error| match error {
-                crate::todos::AddError::EmptyInput => "todo text must not be empty".to_string(),
-                crate::todos::AddError::Persist => "failed to save todo".to_string(),
-                crate::todos::AddError::Attachment(message) => message,
-            })
+            crate::todos::add_with_attachments(&project, &text, None, &file_paths, &cwd)
+                .map(TodoEntryView::from)
+                .map_err(|error| match error {
+                    crate::todos::AddError::EmptyInput => "todo text must not be empty".to_string(),
+                    crate::todos::AddError::Persist => "failed to save todo".to_string(),
+                    crate::todos::AddError::Attachment(message) => message,
+                })
         })();
         let _ = std::fs::remove_dir_all(paste_root);
         result
@@ -1137,15 +1127,6 @@ pub async fn todo_attachment_thumbnail(
     .await
     .ok()
     .flatten()
-}
-
-/// 切换自动执行标记（第 17 轮定案）；返回新状态，条目不存在返回 None。
-#[tauri::command]
-pub async fn todos_set_auto(project: String, id: String, auto: bool) -> Option<bool> {
-    tauri::async_runtime::spawn_blocking(move || crate::todos::set_auto(&project, &id, auto))
-        .await
-        .ok()
-        .flatten()
 }
 
 #[tauri::command]
@@ -1745,7 +1726,6 @@ pub async fn popup_remote_todo_op(
     op: String,
     todo_id: Option<String>,
     text: Option<String>,
-    auto: Option<bool>,
     order: Option<Vec<String>>,
     client_msg_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
@@ -1753,7 +1733,7 @@ pub async fn popup_remote_todo_op(
         .try_state::<crate::app::popup_inbox::Inbox>()
         .ok_or("popup inbox is unavailable")?;
     inbox
-        .remote_todo_op(&request_id, op, todo_id, text, auto, order, client_msg_id)
+        .remote_todo_op(&request_id, op, todo_id, text, order, client_msg_id)
         .await
 }
 
@@ -6945,7 +6925,6 @@ mod tests {
             text: format!("todo {id}"),
             created_at_ms: 1,
             agent_kind: None,
-            auto: false,
             attachments: Vec::new(),
         };
         let mut all = std::collections::HashMap::new();

@@ -21,7 +21,6 @@ extension TodoNotice {
         switch reason {
         case "empty": String(localized: "There is nothing to add.")
         case "tooLong": String(localized: "That todo is too long.")
-        case "cloudOnly": String(localized: "Auto-run needs a folder on a Mac, and this project has none.")
         case "unknownProject", "notFound": String(localized: "This project is no longer there.")
         default: String(localized: "The Mac refused it (\(reason)).")
         }

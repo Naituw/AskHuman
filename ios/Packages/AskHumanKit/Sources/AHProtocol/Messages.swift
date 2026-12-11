@@ -1741,6 +1741,7 @@ public struct TaskTodosGet: WireMessage {
 public struct TodoOption: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var id: String
     public var text: String
+    /// Retired ⚡ flag: current Macs always send `false`. Kept so an older Mac's options still decode.
     public var auto: Bool
     public var attachments: UInt64
 
@@ -2112,6 +2113,7 @@ public struct TodoItem: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var text: String
     public var createdAtMs: UInt64
     public var agent: String?
+    /// Retired ⚡ flag: current Macs never set it. Kept so a list from an older Mac still decodes.
     @OmitFalse public var auto: Bool
     /// Attachments the answering Mac holds for the todo (the phone only shows the count).
     @OmitZero public var att: UInt64
@@ -2166,7 +2168,7 @@ public struct ProjectTodos: WireMessage {
     public var found: Bool
     public var rev: UInt64
     public var name: String
-    /// Whether the auto-run flag means anything here (false for a project without a directory on the Mac).
+    /// Retired ⚡ flag: current Macs always send `false`. Kept so a list from an older Mac still decodes.
     public var canAuto: Bool
     /// Newest last, like the queue.
     public var pending: [TodoItem]
@@ -2197,10 +2199,11 @@ public struct TodoOperation: WireMessage {
     public var clientMsgId: String
     /// Project id.
     public var id: String
-    /// `add`, `edit`, `complete`, `restore`, `remove`, `reorder` or `auto`.
+    /// `add`, `edit`, `complete`, `restore`, `remove` or `reorder` (`auto` is retired: current Macs refuse it).
     public var op: String
     public var todoId: String?
     public var text: String?
+    /// Retired ⚡ flag: never sent by this app, ignored by current Macs.
     public var auto: Bool?
     /// The pending ids in their new order (`reorder`).
     public var order: [String]?

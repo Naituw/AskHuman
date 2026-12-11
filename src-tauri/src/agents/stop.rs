@@ -1122,7 +1122,6 @@ mod tests {
                 text: "修复登录 bug".into(),
                 created_at_ms: 1,
                 agent_kind: None,
-                auto: false,
                 attachments: Vec::new(),
             },
             crate::todos::TodoEntry {
@@ -1130,7 +1129,6 @@ mod tests {
                 text: "写发布说明".into(),
                 created_at_ms: 2,
                 agent_kind: None,
-                auto: false,
                 attachments: Vec::new(),
             },
         ]
@@ -1468,7 +1466,6 @@ mod tests {
                 text: format!("task {i}"),
                 created_at_ms: i as u64,
                 agent_kind: None,
-                auto: false,
                 attachments: Vec::new(),
             })
             .collect();

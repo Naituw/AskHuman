@@ -310,13 +310,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
 
         // —— CLI todo 子命令（spec todo-whats-next D6）——
         "todo.added" => pick(lang, "Added todo #{n}: {text}", "已添加待办 #{n}: {text}"),
-        "todo.addedAuto" => pick(
+        // Auto-run todos were retired; `todo add --auto` is still accepted so old prompts keep working.
+        "todo.autoRetired" => pick(
             lang,
-            "Added auto-run todo #{n}: {text}",
-            "已添加自动执行待办 #{n}: {text}",
+            "Note: --auto is no longer supported (auto-run todos were removed); the todo was added as an ordinary one.",
+            "提示：--auto 已不再支持（自动执行待办已下线），该待办已作为普通待办添加。",
         ),
-        // 列表 / 卡片中自动执行待办的标记（第 17 轮定案）。
-        "todo.autoMark" => pick(lang, "⚡auto", "⚡自动"),
         "todo.empty" => pick(lang, "No pending todos for this project", "本项目暂无待办"),
         "todo.listHeader" => pick(lang, "Pending todos ({project}):", "待办列表（{project}）:"),
         "todo.completed" => pick(lang, "Completed todo #{n}: {text}", "已完成待办 #{n}: {text}"),
@@ -800,11 +799,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Choose a project and delete todos",
             "选择项目并删除待办",
         ),
-        "autoChannel.helpDescTodoAuto" => pick(
-            lang,
-            "Toggle or add auto-run todos",
-            "切换或新增自动执行待办",
-        ),
         "autoChannel.helpDescHere" => pick(
             lang,
             "Route future questions to this channel",
@@ -822,7 +816,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.helpPhraseTranscript" => pick(lang, "transcript", "导出会话"),
         "autoChannel.helpPhraseTodo" => pick(lang, "todo", "待办"),
         "autoChannel.helpPhraseTodoRm" => pick(lang, "delete todo", "删待办"),
-        "autoChannel.helpPhraseTodoAuto" => pick(lang, "auto todo", "自动待办"),
         "autoChannel.helpPhraseHere" => pick(lang, "here", "这里"),
         "autoChannel.helpPhraseHelp" => pick(lang, "help", "帮助"),
         "autoChannel.helpPhraseHint" => pick(
@@ -1063,23 +1056,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Send {p}yolo off [n] to turn it off anytime.",
             "发送 {p}yolo off [编号] 可随时关闭。",
         ),
-        // `/todo-auto`（第 17 轮定案）。
-        "select.btnTodoAutoEntry" => pick(lang, "Toggle", "切换"),
-        "select.titleTodoAuto" => pick(
-            lang,
-            "Pick a project to toggle its auto-run todos:",
-            "选择要切换待办自动执行的项目：",
-        ),
-        "select.titleTodoAutoEntries" => pick(
-            lang,
-            "Todos of \"{project}\" (tap Toggle to switch auto-run; ⚡ = auto):",
-            "「{project}」的待办（点击「切换」开启或关闭自动执行；⚡＝已自动）：",
-        ),
-        "select.todoAutoEmptyCard" => pick(
-            lang,
-            "No pending todos in this project.",
-            "本项目暂无待办。",
-        ),
         // 管理卡 / 直达追加的文本回执。
         "todoIm.added" => pick(
             lang,
@@ -1105,31 +1081,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "输入新待办，提交即新增",
         ),
         "todoIm.cardAddButton" => pick(lang, "Add todo", "新增待办"),
-        "todoIm.autoCardInputPlaceholder" => pick(
-            lang,
-            "Type a new auto-run todo",
-            "输入新的自动待办",
-        ),
-        "todoIm.autoCardAddButton" => pick(
-            lang,
-            "Add auto-run todo",
-            "新增自动待办",
-        ),
-        "todoIm.autoAddTitle" => pick(
-            lang,
-            "Add auto-run todo to \"{project}\"",
-            "为「{project}」新增自动待办",
-        ),
-        "todoIm.autoAddCardHint" => pick(
-            lang,
-            "New entries are marked auto-run ⚡ and will be dispatched directly by whats-next.",
-            "新增条目会标记为自动执行 ⚡，whats-next 时将直接派发。",
-        ),
-        "todoIm.autoAddHint" => pick(
-            lang,
-            "Add an auto-run todo: send {p}todo-auto <text> and choose this project.",
-            "新增自动待办：发送 {p}todo-auto <内容> 后选择本项目。",
-        ),
         "todoIm.noAgents" => pick(
             lang,
             "No live Agent sessions; cannot locate a project. Todos can still be managed via the popup, tray window, or `AskHuman todo`.",
@@ -1171,16 +1122,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             lang,
             "Usage: {p}todo [text] — choose a project to open its todo card, or add the supplied text after choosing.",
             "用法：{p}todo [内容]——选择项目打开待办卡；带内容时选择后直接新增。",
-        ),
-        "todoIm.addedAuto" => pick(
-            lang,
-            "Added to \"{project}\" todos as auto-run ⚡ ({n} pending).",
-            "已加入「{project}」待办并设为自动执行 ⚡（现有 {n} 条）。",
-        ),
-        "todoIm.usageAuto" => pick(
-            lang,
-            "Usage: {p}todo-auto [text] — choose a project to toggle auto-run, or add the supplied text as an auto-run todo after choosing.",
-            "用法：{p}todo-auto [内容]——选择项目切换自动执行；带内容时选择后新增自动待办。",
         ),
         "select.diffDoneCard" => pick(lang, "Diff sent for [{id}]", "已发送 [{id}] 的 diff"),
         "select.stageOpenedCard" => pick(

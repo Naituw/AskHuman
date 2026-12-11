@@ -124,7 +124,6 @@ export interface RemoteTaskOptions {
 export interface RemoteTaskTodoOption {
   id: string;
   text: string;
-  auto: boolean;
   attachments: number;
 }
 

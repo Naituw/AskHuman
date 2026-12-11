@@ -2121,7 +2121,6 @@ mod tests {
             text: format!("todo {index}"),
             created_at_ms: index as u64,
             agent_kind: None,
-            auto: false,
             attachments: Vec::new(),
         }
     }

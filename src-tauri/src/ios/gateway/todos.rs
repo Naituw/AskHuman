@@ -62,8 +62,6 @@ fn normalize(op: &wire::TodoOp) -> Result<wire::TodoOp, &'static str> {
         }
         "complete" | "restore" | "remove" if !has_id => return Err("invalid"),
         "complete" | "restore" | "remove" => {}
-        "auto" if !has_id || op.auto.is_none() => return Err("invalid"),
-        "auto" => {}
         "reorder" => match &op.order {
             Some(order) if order.len() <= TODO_MAX_PENDING => {}
             _ => return Err("invalid"),

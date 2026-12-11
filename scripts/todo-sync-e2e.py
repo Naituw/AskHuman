@@ -181,10 +181,9 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def add(r, name, text, auto=False):
+def add(r, name, text):
     """Add through the real CLI (the path the user's agents take)."""
-    args = ["todo", "add"] + (["--auto"] if auto else []) + ["--", text]
-    rc, out, err, _ = ah(r, *args, cwd=PDIR(r, name))
+    rc, out, err, _ = ah(r, "todo", "add", "--", text, cwd=PDIR(r, name))
     assert rc == 0, f"todo add failed: {out} {err}"
 
 
@@ -211,17 +210,6 @@ def edit_text(r, name, old, new):
     mutate(r, fn)
 
 
-def set_auto_flag(r, name, text, auto):
-    def fn(d):
-        e = find(d["projects"].get(PDIR(r, name), []), text)
-        assert e, f"{text!r} not in queue of {r}/{name}"
-        if auto:
-            e["auto"] = True
-        else:
-            e.pop("auto", None)
-    mutate(r, fn)
-
-
 def reorder(r, name, texts):
     def fn(d):
         q = d["projects"].get(PDIR(r, name), [])
@@ -238,7 +226,7 @@ def complete(r, name, text):
         e = find(q, text)
         assert e, f"{text!r} not in queue of {r}/{name}"
         q.remove(e)
-        done = {kk: vv for kk, vv in e.items() if kk != "auto"}
+        done = dict(e)
         done["doneAtMs"] = now_ms()
         d["history"].setdefault(k, []).insert(0, done)
     mutate(r, fn)
@@ -289,16 +277,16 @@ def label(k):
     return k if k.startswith("icloud:") else k.rsplit("/", 1)[-1]
 
 
-def view(r, with_auto=False):
-    """What a human sees: per project, the ordered queue (text, auto) and the history texts.
+def view(r):
+    """What a human sees: per project, the ordered queue (text, False) and the history texts.
 
-    `auto` (the lightning flag) never leaves a Mac (spec T5), so it is reported as False unless asked for."""
+    The second tuple member is the retired lightning flag, kept as False so the comparisons stay as they were."""
     d = read_todos(r)
     out = {}
     for k, v in d["projects"].items():
         if k.endswith(WORKTREE_SUFFIX):
             continue
-        out.setdefault(label(k), {})["q"] = [(e["text"], bool(e.get("auto")) if with_auto else False) for e in v]
+        out.setdefault(label(k), {})["q"] = [(e["text"], False) for e in v]
     for k, v in d["history"].items():
         if k.endswith(WORKTREE_SUFFIX):
             continue
@@ -546,10 +534,6 @@ def t_ops():
         qa = [x[0] for x in view("A")["proj1"]["q"]]
         qb = [x[0] for x in view("B")["proj1"]["q"]]
         check("text edit on A and move on B both survive on both", ok and qa[0] == f"alpha two {RUN} (edited on A)" and qa == qb, fmt(v))
-        # the lightning flag is local-only (spec T5): setting it on B never reaches A
-        set_auto_flag("B", "proj1", f"alpha three {RUN}", True)
-        converge()
-        check("the auto flag stays on the Mac that set it", (f"alpha three {RUN}", True) in view("B", True)["proj1"]["q"] and (f"alpha three {RUN}", False) in view("A", True)["proj1"]["q"], fmt([view("A", True), view("B", True)]))
         # reorder on B
         cur = [e["text"] for e in queue("B", "proj1")]
         new = [cur[-1]] + cur[:-1]

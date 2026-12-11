@@ -83,7 +83,7 @@ extension View {
         modifier(BarFieldBox { focus.wrappedValue = true })
     }
 
-    /// A round button beside the field of a compose bar (attach, auto-run): a glass circle from iOS 26, as it
+    /// A round button beside the field of a compose bar (attach): a glass circle from iOS 26, as it
     /// was before. `active` is off for a button that is not one of those (a menu that is also used in a card).
     func barRoundButton(_ active: Bool = true) -> some View {
         modifier(BarRoundButton(active: active))

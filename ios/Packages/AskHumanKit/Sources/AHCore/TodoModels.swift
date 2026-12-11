@@ -378,40 +378,38 @@ public enum TodoText {
 /// A change the user made to a project's todos. It is shown at once (`apply`) and sent to the Mac
 /// (`operation`); the Mac's answer replaces whatever was shown.
 public enum TodoMutation: Equatable, Sendable {
-    case add(localId: String, text: String, auto: Bool)
+    case add(localId: String, text: String)
     case edit(id: String, text: String)
     case complete(id: String)
     case restore(id: String)
     case remove(id: String)
     case reorder(ids: [String])
-    case setAuto(id: String, auto: Bool)
 
     /// Whether the change creates an entry that has no Mac id yet.
     public var localId: String? {
-        if case .add(let id, _, _) = self { return id }
+        if case .add(let id, _) = self { return id }
         return nil
     }
 
     public func operation(clientMsgId: String, projectId: String) -> TodoOperation {
-        func op(_ kind: String, todoId: String? = nil, text: String? = nil, auto: Bool? = nil, order: [String]? = nil) -> TodoOperation {
-            TodoOperation(clientMsgId: clientMsgId, id: projectId, op: kind, todoId: todoId, text: text, auto: auto, order: order)
+        func op(_ kind: String, todoId: String? = nil, text: String? = nil, order: [String]? = nil) -> TodoOperation {
+            TodoOperation(clientMsgId: clientMsgId, id: projectId, op: kind, todoId: todoId, text: text, order: order)
         }
         switch self {
-        case .add(_, let text, let auto): return op("add", text: text, auto: auto ? true : nil)
+        case .add(_, let text): return op("add", text: text)
         case .edit(let id, let text): return op("edit", todoId: id, text: text)
         case .complete(let id): return op("complete", todoId: id)
         case .restore(let id): return op("restore", todoId: id)
         case .remove(let id): return op("remove", todoId: id)
         case .reorder(let ids): return op("reorder", order: ids)
-        case .setAuto(let id, let auto): return op("auto", todoId: id, auto: auto)
         }
     }
 
     public func apply(to list: inout ProjectTodos, now: Date) {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
         switch self {
-        case .add(let localId, let text, let auto):
-            list.pending.append(TodoItem(id: localId, text: text, createdAtMs: nowMs, auto: auto))
+        case .add(let localId, let text):
+            list.pending.append(TodoItem(id: localId, text: text, createdAtMs: nowMs))
             list.pendingTotal += 1
         case .edit(let id, let text):
             if let index = list.pending.firstIndex(where: { $0.id == id }) { list.pending[index].text = text }
@@ -443,8 +441,6 @@ public enum TodoMutation: Equatable, Sendable {
                 if let index = rest.firstIndex(where: { $0.id == id }) { listed.append(rest.remove(at: index)) }
             }
             list.pending = listed + rest
-        case .setAuto(let id, let auto):
-            if let index = list.pending.firstIndex(where: { $0.id == id }) { list.pending[index].auto = auto }
         }
     }
 }

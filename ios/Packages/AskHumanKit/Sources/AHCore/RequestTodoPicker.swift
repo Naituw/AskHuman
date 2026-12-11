@@ -342,7 +342,7 @@ public final class RequestTodoPicker {
         notice = nil
     }
 
-    /// Adds `raw` at the end of the queue, without ⚡ and attachments. The new row is lit for a moment, the list opens to
+    /// Adds `raw` at the end of the queue, without attachments. The new row is lit for a moment, the list opens to
     /// show it, and it is never picked: adding is not answering.
     @discardableResult
     public func add(_ raw: String) -> AddResult {
@@ -351,7 +351,7 @@ public final class RequestTodoPicker {
             return .invalid(error)
         case .success(let text):
             let localId = Self.localPrefix + Bytes.newMsgId()
-            guard write(.add(localId: localId, text: text, auto: false)) else { return .unavailable }
+            guard write(.add(localId: localId, text: text)) else { return .unavailable }
             isExpanded = true
             if count > Self.collapsedCount { showsAll = true }
             light(localId)

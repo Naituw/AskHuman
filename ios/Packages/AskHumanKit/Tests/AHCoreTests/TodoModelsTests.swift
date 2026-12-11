@@ -250,7 +250,7 @@ final class TodoModelsTests: XCTestCase {
     private func sample() -> ProjectTodos {
         ProjectTodos(
             id: "p", rev: 1, name: "P",
-            pending: [TodoItem(id: "a", text: "A"), TodoItem(id: "b", text: "B", auto: true), TodoItem(id: "c", text: "C")],
+            pending: [TodoItem(id: "a", text: "A"), TodoItem(id: "b", text: "B"), TodoItem(id: "c", text: "C")],
             pendingTotal: 5,
             history: [TodoDoneItem(id: "h1", text: "H1", doneAtMs: 5)], historyTotal: 1
         )
@@ -260,9 +260,8 @@ final class TodoModelsTests: XCTestCase {
 
     func testAddingAppendsAnEntryThatWaitsForTheMac() {
         var list = sample()
-        TodoMutation.add(localId: "local-1", text: "D", auto: true).apply(to: &list, now: at)
+        TodoMutation.add(localId: "local-1", text: "D").apply(to: &list, now: at)
         XCTAssertEqual(list.pending.map(\.id), ["a", "b", "c", "local-1"])
-        XCTAssertTrue(list.pending.last?.auto ?? false)
         XCTAssertEqual(list.pending.last?.createdAtMs, 1_700_000_000_000)
         XCTAssertEqual(list.pendingTotal, 6, "the totals move with the list")
     }
@@ -297,13 +296,11 @@ final class TodoModelsTests: XCTestCase {
         XCTAssertEqual(list.pendingTotal, 6)
     }
 
-    func testEditingRemovingAndFlaggingTouchOnlyTheirTodo() {
+    func testEditingAndRemovingTouchOnlyTheirTodo() {
         var list = sample()
         TodoMutation.edit(id: "a", text: "A2").apply(to: &list, now: at)
-        TodoMutation.setAuto(id: "c", auto: true).apply(to: &list, now: at)
         TodoMutation.remove(id: "b").apply(to: &list, now: at)
         XCTAssertEqual(list.pending.map(\.text), ["A2", "C"])
-        XCTAssertEqual(list.pending.map(\.auto), [false, true])
         XCTAssertEqual(list.pendingTotal, 4)
     }
 
@@ -315,13 +312,11 @@ final class TodoModelsTests: XCTestCase {
 
     func testEachMutationBecomesTheMatchingOperation() {
         func op(_ mutation: TodoMutation) -> TodoOperation { mutation.operation(clientMsgId: "m", projectId: "p") }
-        XCTAssertEqual(op(.add(localId: "l", text: "T", auto: false)), TodoOperation(clientMsgId: "m", id: "p", op: "add", text: "T"))
-        XCTAssertEqual(op(.add(localId: "l", text: "T", auto: true)), TodoOperation(clientMsgId: "m", id: "p", op: "add", text: "T", auto: true))
+        XCTAssertEqual(op(.add(localId: "l", text: "T")), TodoOperation(clientMsgId: "m", id: "p", op: "add", text: "T"))
         XCTAssertEqual(op(.edit(id: "a", text: "T")), TodoOperation(clientMsgId: "m", id: "p", op: "edit", todoId: "a", text: "T"))
         XCTAssertEqual(op(.complete(id: "a")), TodoOperation(clientMsgId: "m", id: "p", op: "complete", todoId: "a"))
         XCTAssertEqual(op(.restore(id: "a")), TodoOperation(clientMsgId: "m", id: "p", op: "restore", todoId: "a"))
         XCTAssertEqual(op(.remove(id: "a")), TodoOperation(clientMsgId: "m", id: "p", op: "remove", todoId: "a"))
-        XCTAssertEqual(op(.setAuto(id: "a", auto: false)), TodoOperation(clientMsgId: "m", id: "p", op: "auto", todoId: "a", auto: false))
         XCTAssertEqual(op(.reorder(ids: ["b", "a"])), TodoOperation(clientMsgId: "m", id: "p", op: "reorder", order: ["b", "a"]))
     }
 

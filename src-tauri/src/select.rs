@@ -65,10 +65,6 @@ pub enum SelectAction {
     TodoRm,
     /// 待办逐条删除卡（选项＝待办条目，按钮「删除」红色）。
     TodoRmEntry,
-    /// `/todo-auto` 的选项目卡（点它进入切换卡，或把预存文本加入项目并标为自动执行）。
-    TodoAuto,
-    /// 待办自动执行切换卡（选项＝待办条目，已自动的带 ⚡ 徽标；按钮「切换」，点击即开/关）。
-    TodoAutoEntry,
     /// `/yolo` 的会话选择卡（选项＝开着 YOLO 的 Codex 会话；按钮「关闭」，点击即关）。
     Yolo,
 }
@@ -93,8 +89,6 @@ impl SelectAction {
             SelectAction::Todo => "select.btnTodo",
             SelectAction::TodoRm => "select.btnChoose",
             SelectAction::TodoRmEntry => "select.btnTodoRmEntry",
-            SelectAction::TodoAuto => "select.btnChoose",
-            SelectAction::TodoAutoEntry => "select.btnTodoAutoEntry",
             SelectAction::Yolo => "select.btnYoloOff",
         };
         i18n::tr(lang, key).to_string()
@@ -196,15 +190,6 @@ pub fn title_todo_rm_entries(project_name: &str, lang: Lang) -> String {
     i18n::tr(lang, "select.titleTodoRmEntries").replace("{project}", project_name)
 }
 
-pub fn title_todo_auto(lang: Lang) -> String {
-    i18n::tr(lang, "select.titleTodoAuto").to_string()
-}
-
-/// Title of the `/todo-auto` per-item toggle card: the project's todos, with a hint to tap Toggle.
-pub fn title_todo_auto_entries(project_name: &str, lang: Lang) -> String {
-    i18n::tr(lang, "select.titleTodoAutoEntries").replace("{project}", project_name)
-}
-
 /// 由项目待办队列组装逐条删除卡选项：编号＝FIFO 序（1 起），主文本＝待办原文（渲染层自行截断）。
 pub fn todo_rm_options(entries: &[crate::todos::TodoEntry]) -> Vec<SelectOption> {
     entries
@@ -216,24 +201,6 @@ pub fn todo_rm_options(entries: &[crate::todos::TodoEntry]) -> Vec<SelectOption>
             seq: Some((i + 1) as u64),
             primary: e.text.clone(),
             badge: None,
-            elapsed: None,
-            secondary: None,
-        })
-        .collect()
-}
-
-/// `/todo-auto` 切换卡选项：同删除卡，但已自动的条目带 ⚡ 徽标（第 17 轮定案）。
-pub fn todo_auto_options(entries: &[crate::todos::TodoEntry], lang: Lang) -> Vec<SelectOption> {
-    let mark = i18n::tr(lang, "todo.autoMark");
-    entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| SelectOption {
-            id: e.id.clone(),
-            dot: None,
-            seq: Some((i + 1) as u64),
-            primary: e.text.clone(),
-            badge: e.auto.then(|| mark.to_string()),
             elapsed: None,
             secondary: None,
         })
@@ -781,7 +748,6 @@ mod tests {
                 text: "修复登录".into(),
                 created_at_ms: 1,
                 agent_kind: None,
-                auto: false,
                 attachments: Vec::new(),
             },
             crate::todos::TodoEntry {
@@ -789,7 +755,6 @@ mod tests {
                 text: "写文档".into(),
                 created_at_ms: 2,
                 agent_kind: None,
-                auto: false,
                 attachments: Vec::new(),
             },
         ];
@@ -805,35 +770,6 @@ mod tests {
     }
 
     #[test]
-    fn todo_auto_options_badge_marks_auto_entries_only() {
-        let entries = vec![
-            crate::todos::TodoEntry {
-                id: "id-a".into(),
-                text: "修复登录".into(),
-                created_at_ms: 1,
-                agent_kind: None,
-                auto: true,
-                attachments: Vec::new(),
-            },
-            crate::todos::TodoEntry {
-                id: "id-b".into(),
-                text: "写文档".into(),
-                created_at_ms: 2,
-                agent_kind: None,
-                auto: false,
-                attachments: Vec::new(),
-            },
-        ];
-        let opts = todo_auto_options(&entries, Lang::Zh);
-        assert_eq!(opts.len(), 2);
-        // 已自动的带 ⚡ 徽标；未自动的无徽标。
-        assert!(opts[0].badge.as_deref().unwrap_or_default().contains('⚡'));
-        assert!(opts[1].badge.is_none());
-        assert_eq!(opts[0].seq, Some(1));
-        assert!(title_todo_auto_entries("proj", Lang::Zh).contains("proj"));
-    }
-
-    #[test]
     fn action_button_labels() {
         assert_eq!(SelectAction::Watch.button_label(Lang::Zh), "关注");
         assert_eq!(SelectAction::Status.button_label(Lang::Zh), "查看");
@@ -846,8 +782,6 @@ mod tests {
         assert_eq!(SelectAction::Todo.button_label(Lang::Zh), "待办");
         assert_eq!(SelectAction::TodoRm.button_label(Lang::Zh), "选择");
         assert_eq!(SelectAction::TodoRmEntry.button_label(Lang::Zh), "删除");
-        assert_eq!(SelectAction::TodoAuto.button_label(Lang::Zh), "选择");
-        assert_eq!(SelectAction::TodoAutoEntry.button_label(Lang::Zh), "切换");
         let more = SelectOption {
             id: MORE_OPTION_ID.into(),
             dot: None,

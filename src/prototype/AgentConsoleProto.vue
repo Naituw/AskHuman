@@ -601,7 +601,7 @@ onBeforeUnmount(() => {
                   </label>
                   <label v-for="(td, i) in ntTodos" :key="i" class="nt-radio">
                     <input type="radio" :checked="ntSource === i" @change="ntSource = i" />
-                    <span class="nt-todo-text">{{ td.auto ? "⚡ " : "" }}{{ td.text }}</span>
+                    <span class="nt-todo-text">{{ td.text }}</span>
                   </label>
                   <p v-if="ntTodos.length === 0" class="nt-hint">该项目暂无待办</p>
                 </div>

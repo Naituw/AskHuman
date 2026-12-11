@@ -1,16 +1,16 @@
-//! IM `/todo`, `/todo-rm`, and `/todo-auto` inbound commands and card flows.
+//! IM `/todo` and `/todo-rm` inbound commands and card flows.
 //!
-//! 流程：`/todo`（无参）→ 复用跨渠道单选卡选项目 → 发「待办管理卡」；`/todo <text>`
-//! 先选项目再追加。`/todo-rm` 同样先选项目，再复用单选卡逐条删除（就地刷新）。
-//! `/todo-auto` 镜像 `/todo`：切换卡每条待办一个「切换」按钮（已自动的带 ⚡ 徽标），点击翻转
-//! 自动执行标记并就地刷新；飞书在同卡追加自动待办输入框，钉钉另发新增卡（空项目只发新增卡），
-//! TG/Slack 提示 `/todo-auto <text>`；该带文本形式先选项目再新增一条自动执行待办。旧的
-//! `/todo <n>`、`/todo <n> <text>`、`/todo-rm <n>`、`/todo-auto <n> [text]` Agent 编号形式
-//! 继续兼容，但不再作为主入口。管理卡新增入口按渠道分化：飞书代码卡自带
-//! 输入框（表单提交）；钉钉复用**提问卡模板**（自带 `allow_input` 输入框，无需新注册模板，
-//! 提交后复位表单以便连续新增）；TG/Slack 无可靠卡内输入 → 文本列表 + `/todo <text>` 提示。
-//! 项目候选 = 工作中 Agent 项目 + 空闲 Agent 项目 + 置顶/最近 workspace + 已有待办的项目；
-//! 待办读写直达 `todos.json`。
+//! Flow: `/todo` (no argument) reuses the cross-channel single-select card to pick a project, then
+//! sends the "todo management card"; `/todo <text>` picks the project first and then appends.
+//! `/todo-rm` also picks the project first, then reuses the single-select card to delete entries
+//! one by one (refreshed in place). The old Agent-number forms `/todo <n>`, `/todo <n> <text>`
+//! and `/todo-rm <n>` keep working but are no longer the main entry. The management card's
+//! "add" entry differs per channel: the Feishu code card has its own input (form submit);
+//! DingTalk reuses the **ask card template** (its own `allow_input` field, no new template to
+//! register, the form is reset after a submit so several can be added in a row); Telegram and
+//! Slack have no reliable in-card input, so they get a text list plus a `/todo <text>` hint.
+//! Project candidates = working Agent projects + idle Agent projects + pinned/recent workspaces +
+//! projects that already have todos; todo reads and writes go straight to `todos.json`.
 
 use super::*;
 
@@ -18,8 +18,6 @@ use super::*;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct TodoManagePayload {
     project: String,
-    #[serde(default)]
-    auto: bool,
 }
 
 fn manage_payload(picker: &PickerEntry) -> Option<TodoManagePayload> {
@@ -116,54 +114,6 @@ pub(super) async fn handle_todo_rm_cmd(
                 config,
                 PickerKind::TodoRm,
                 None,
-                true,
-                lang,
-            )
-            .await;
-        }
-    }
-}
-
-/// `/todo-auto`（第 17 轮定案）：语法镜像 `/todo`——`<n> <text>` 新增自动待办；`<n>` / 无参 →
-/// 切换卡（每条待办一个「切换」按钮，已自动的带 ⚡ 徽标，点击即开/关并就地刷新）。
-pub(super) async fn handle_todo_auto_cmd(
-    state: &Arc<ServerState>,
-    channel_id: &str,
-    sel: Option<u64>,
-    content: Option<String>,
-    config: &AppConfig,
-    lang: Lang,
-) {
-    activate_channel_on_action(state, channel_id, config, lang).await;
-    match (sel, content) {
-        (Some(n), content) => {
-            let Some(project) = project_by_seq(state, channel_id, n, config, lang).await else {
-                return;
-            };
-            match content {
-                // `/todo-auto <n> <text>`：直接追加一条自动执行待办。
-                Some(text) => {
-                    let Ok(entry) = crate::todos::add_auto(&project, &text) else {
-                        return;
-                    };
-                    let count = crate::todos::index_of(&project, &entry.id).unwrap_or(0);
-                    let msg = crate::i18n::tr(lang, "todoIm.addedAuto")
-                        .replace("{project}", &crate::project::display_name(&project))
-                        .replace("{n}", &count.to_string());
-                    let _ = reply_channel_text(channel_id, config, &msg).await;
-                }
-                // `/todo-auto <n>`：兼容直达该项目的切换 + 新增控制面。
-                None => send_todo_auto_controls(state, channel_id, config, &project, lang).await,
-            }
-        }
-        // `/todo-auto` 或 `/todo-auto <text>`：选项目；有文本时选中后直接新增自动待办。
-        (None, content) => {
-            send_todo_project_picker(
-                state,
-                channel_id,
-                config,
-                PickerKind::TodoAuto,
-                content,
                 true,
                 lang,
             )
@@ -372,7 +322,6 @@ fn todo_picker_title(kind: PickerKind, lang: Lang) -> String {
     match kind {
         PickerKind::Todo => crate::select::title_todo(lang),
         PickerKind::TodoRm => crate::select::title_todo_rm(lang),
-        PickerKind::TodoAuto => crate::select::title_todo_auto(lang),
         _ => String::new(),
     }
 }
@@ -639,7 +588,6 @@ fn register_todo_manage(
 ) {
     let payload = serde_json::to_string(&TodoManagePayload {
         project: project.to_string(),
-        auto: false,
     })
     .ok();
     register_picker(
@@ -691,24 +639,14 @@ fn project_picked_label(project: &str, lang: Lang) -> String {
         .replace("{project}", &crate::project::display_name(project))
 }
 
-fn add_from_picker(project: &str, content: &str, auto: bool, lang: Lang) -> Option<String> {
-    let added = if auto {
-        crate::todos::add_auto(project, content)
-    } else {
-        crate::todos::add(project, content)
-    }
-    .ok()?;
+fn add_from_picker(project: &str, content: &str, lang: Lang) -> Option<String> {
+    let added = crate::todos::add(project, content).ok()?;
     let count = crate::todos::index_of(project, &added.id).unwrap_or(0);
     if count == 0 {
         return None;
     }
-    let key = if added.auto {
-        "todoIm.addedAuto"
-    } else {
-        "todoIm.added"
-    };
     Some(
-        crate::i18n::tr(lang, key)
+        crate::i18n::tr(lang, "todoIm.added")
             .replace("{project}", &crate::project::display_name(project))
             .replace("{n}", &count.to_string()),
     )
@@ -724,7 +662,7 @@ pub(super) async fn fs_select_pick_todo(
     ack: crate::feishu::router::CardAck,
 ) {
     if let Some(content) = content {
-        let label = add_from_picker(project, content, false, lang)
+        let label = add_from_picker(project, content, lang)
             .unwrap_or_else(|| crate::i18n::tr(lang, "todoIm.addFailed").to_string());
         let card =
             crate::feishu::card::build_select_final_card(&crate::select::title_todo(lang), &label);
@@ -737,7 +675,6 @@ pub(super) async fn fs_select_pick_todo(
     let title = manage_title(project, lang);
     let payload = serde_json::to_string(&TodoManagePayload {
         project: project.to_string(),
-        auto: false,
     })
     .ok();
     morph_picker(
@@ -762,7 +699,7 @@ pub(super) async fn dd_select_pick_todo(
 ) {
     let label = content
         .map(|content| {
-            add_from_picker(project, content, false, lang)
+            add_from_picker(project, content, lang)
                 .unwrap_or_else(|| crate::i18n::tr(lang, "todoIm.addFailed").to_string())
         })
         .unwrap_or_else(|| project_picked_label(project, lang));
@@ -785,7 +722,7 @@ pub(super) async fn select_pick_todo_text(
 ) {
     let label = content
         .map(|content| {
-            add_from_picker(project, content, false, lang)
+            add_from_picker(project, content, lang)
                 .unwrap_or_else(|| crate::i18n::tr(lang, "todoIm.addFailed").to_string())
         })
         .unwrap_or_else(|| project_picked_label(project, lang));
@@ -825,117 +762,9 @@ fn todo_rm_view(project: &str, lang: Lang) -> Option<(crate::select::SelectView,
     Some((view, ids))
 }
 
-/// 组装某项目的「切换自动执行」卡视图（第 17 轮定案）；同删除卡的 10 条上限与溢出提示，
-/// 已自动的条目带 ⚡ 徽标。空队列 → None。
-fn todo_auto_view(project: &str, lang: Lang) -> Option<(crate::select::SelectView, Vec<String>)> {
-    let mut entries = crate::todos::list(project);
-    if entries.is_empty() {
-        return None;
-    }
-    let total = entries.len();
-    entries.truncate(crate::todos::MAX_OPTION_TODOS);
-    let name = crate::project::display_name(project);
-    let mut view = crate::select::build_view(
-        crate::select::title_todo_auto_entries(&name, lang),
-        crate::select::todo_auto_options(&entries, lang),
-        crate::select::SelectAction::TodoAutoEntry,
-        lang,
-    );
-    view.truncated_note = crate::todos::overflow_note(total, lang);
-    let ids = view.options.iter().map(|o| o.id.clone()).collect();
-    Some((view, ids))
-}
-
-fn todo_auto_view_or_empty(project: &str, lang: Lang) -> (crate::select::SelectView, Vec<String>) {
-    todo_auto_view(project, lang).unwrap_or_else(|| {
-        let name = crate::project::display_name(project);
-        (
-            crate::select::build_view(
-                crate::select::title_todo_auto_entries(&name, lang),
-                Vec::new(),
-                crate::select::SelectAction::TodoAutoEntry,
-                lang,
-            ),
-            Vec::new(),
-        )
-    })
-}
-
-fn fs_todo_auto_card(view: &crate::select::SelectView, lang: Lang) -> serde_json::Value {
-    crate::feishu::card::build_todo_auto_card(
-        view,
-        crate::i18n::tr(lang, "select.todoAutoEmptyCard"),
-        crate::i18n::tr(lang, "todoIm.autoCardInputPlaceholder"),
-        crate::i18n::tr(lang, "todoIm.autoCardAddButton"),
-    )
-}
-
-fn todo_auto_add_title(project: &str, lang: Lang) -> String {
-    crate::i18n::tr(lang, "todoIm.autoAddTitle")
-        .replace("{project}", &crate::project::display_name(project))
-}
-
-fn todo_auto_add_hint(channel_id: &str, lang: Lang) -> String {
-    crate::i18n::tr(lang, "todoIm.autoAddHint")
-        .replace("{p}", crate::autochannel::cmd_prefix(channel_id))
-}
-
-async fn send_dd_todo_auto_add_card(
-    state: &Arc<ServerState>,
-    config: &AppConfig,
-    project: &str,
-    lang: Lang,
-) -> bool {
-    let otid = format!("todo-auto-add-{}", uuid::Uuid::new_v4());
-    let title = todo_auto_add_title(project, lang);
-    let map = crate::dingtalk::card::build_card_param_map(
-        &title,
-        crate::i18n::tr(lang, "todoIm.autoAddCardHint"),
-        &[],
-        false,
-        false,
-        "",
-    );
-    let private = crate::dingtalk::card::build_card_private_map();
-    let sent = match crate::dingtalk::client::DingTalkClient::new(&config.channels.dingding) {
-        Ok(client) => client
-            .create_and_deliver_card(
-                &otid,
-                crate::channels::dingding::effective_template_id(&config.channels.dingding),
-                map,
-                private,
-            )
-            .await
-            .is_ok(),
-        Err(_) => false,
-    };
-    if !sent {
-        return false;
-    }
-    let payload = serde_json::to_string(&TodoManagePayload {
-        project: project.to_string(),
-        auto: true,
-    })
-    .ok();
-    register_picker(
-        state,
-        PickerEntry {
-            channel: "dingding".to_string(),
-            message_id: otid,
-            kind: PickerKind::TodoManage,
-            title,
-            options: Vec::new(),
-            payload,
-            created_at: now_secs(),
-            posted_ms: now_ms(),
-        },
-    );
-    state.select.route_refresh.notify_one();
-    true
-}
-
-/// 直接发送一张预构建的待办条目卡（删除 / 切换）并登记台账：直达路径用（不经
-/// `send_agent_picker` 的通用 20 条截断，保持 10 条上限视图一致）。发送失败返回 false。
+/// Sends a prebuilt todo entry card (delete) and registers it in the ledger. Used by the direct
+/// path, which skips the generic 20-entry truncation of `send_agent_picker` so the view keeps its
+/// 10-entry cap. Returns false when the send fails.
 async fn send_todo_entry_card(
     state: &Arc<ServerState>,
     channel_id: &str,
@@ -965,96 +794,8 @@ async fn send_todo_entry_card(
     true
 }
 
-/// 发送 `/todo-auto` 项目控制面：飞书同卡“切换 + 新增”；钉钉有条目时发切换卡，
-/// 并始终另发新增卡；TG/Slack 保留切换卡并用文本提示新增命令。空项目仍提供新增入口。
-async fn send_todo_auto_controls(
-    state: &Arc<ServerState>,
-    channel_id: &str,
-    config: &AppConfig,
-    project: &str,
-    lang: Lang,
-) {
-    let populated = todo_auto_view(project, lang);
-    match channel_id {
-        "feishu" => {
-            let (view, ids) = todo_auto_view_or_empty(project, lang);
-            let card = fs_todo_auto_card(&view, lang);
-            let mid = match crate::feishu::client::FeishuClient::new(&config.channels.feishu) {
-                Ok(client) => client.send_card(&card).await.ok(),
-                Err(_) => None,
-            };
-            if let Some(mid) = mid {
-                register_picker(
-                    state,
-                    PickerEntry {
-                        channel: channel_id.to_string(),
-                        message_id: mid,
-                        kind: PickerKind::TodoAutoEntry,
-                        title: view.title,
-                        options: ids,
-                        payload: Some(project.to_string()),
-                        created_at: now_secs(),
-                        posted_ms: now_ms(),
-                    },
-                );
-                state.select.route_refresh.notify_one();
-            } else {
-                let mut text = view_as_text(&view);
-                text.push_str("\n\n");
-                text.push_str(&todo_auto_add_hint(channel_id, lang));
-                let _ = reply_channel_text(channel_id, config, &text).await;
-            }
-        }
-        "dingding" => {
-            if let Some((view, ids)) = populated {
-                let sent = send_todo_entry_card(
-                    state,
-                    channel_id,
-                    config,
-                    PickerKind::TodoAutoEntry,
-                    &view,
-                    ids,
-                    project.to_string(),
-                )
-                .await;
-                if !sent {
-                    let _ = reply_channel_text(channel_id, config, &view_as_text(&view)).await;
-                }
-            }
-            if !send_dd_todo_auto_add_card(state, config, project, lang).await {
-                let _ =
-                    reply_channel_text(channel_id, config, &todo_auto_add_hint(channel_id, lang))
-                        .await;
-            }
-        }
-        _ => {
-            let mut text = String::new();
-            if let Some((view, ids)) = populated {
-                if !send_todo_entry_card(
-                    state,
-                    channel_id,
-                    config,
-                    PickerKind::TodoAutoEntry,
-                    &view,
-                    ids,
-                    project.to_string(),
-                )
-                .await
-                {
-                    text.push_str(&view_as_text(&view));
-                    text.push_str("\n\n");
-                }
-            } else {
-                text.push_str(crate::i18n::tr(lang, "select.todoAutoEmptyCard"));
-                text.push_str("\n\n");
-            }
-            text.push_str(&todo_auto_add_hint(channel_id, lang));
-            let _ = reply_channel_text(channel_id, config, &text).await;
-        }
-    }
-}
-
-/// 卡片发送失败（渠道不支持）时的文本兜底：标题 + 编号列表（含 ⚡ 徽标）+ 溢出提示。
+/// Text fallback when the card cannot be sent (the channel does not support it): the title, a
+/// numbered list and an overflow note.
 fn view_as_text(view: &crate::select::SelectView) -> String {
     let mut out = view.title.clone();
     for o in &view.options {
@@ -1184,279 +925,6 @@ pub(super) async fn select_pick_todo_rm_inplace(
             )
             .await;
             remove_picker(state, channel_id, mid);
-        }
-    }
-}
-
-// ===== 选项目卡点选（TodoAuto，第 17 轮定案）=====
-
-/// 飞书 `/todo-auto` 选卡点选：本卡就地变身为切换卡（空队列 → 定格提示）。
-pub(super) async fn fs_select_pick_todo_auto(
-    state: &Arc<ServerState>,
-    mid: &str,
-    project: &str,
-    content: Option<&str>,
-    lang: Lang,
-    ack: crate::feishu::router::CardAck,
-) {
-    if let Some(content) = content {
-        let label = add_from_picker(project, content, true, lang)
-            .unwrap_or_else(|| crate::i18n::tr(lang, "todoIm.addFailed").to_string());
-        let card = crate::feishu::card::build_select_final_card(
-            &crate::select::title_todo_auto(lang),
-            &label,
-        );
-        let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
-        remove_picker(state, "feishu", mid);
-        return;
-    }
-    let (view, ids) = todo_auto_view_or_empty(project, lang);
-    let card = fs_todo_auto_card(&view, lang);
-    let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
-    morph_picker(
-        state,
-        "feishu",
-        mid,
-        PickerKind::TodoAutoEntry,
-        view.title.clone(),
-        ids,
-        Some(project.to_string()),
-    );
-}
-
-/// 钉钉 `/todo-auto` 选卡点选：同模板 → 本卡经 OpenAPI 就地刷新为切换卡。
-pub(super) async fn dd_select_pick_todo_auto(
-    state: &Arc<ServerState>,
-    otid: &str,
-    project: &str,
-    content: Option<&str>,
-    config: &AppConfig,
-    lang: Lang,
-) {
-    if let Some(content) = content {
-        let label = add_from_picker(project, content, true, lang)
-            .unwrap_or_else(|| crate::i18n::tr(lang, "todoIm.addFailed").to_string());
-        dd_finalize_select_card(config, otid, &label).await;
-        remove_picker(state, "dingding", otid);
-        return;
-    }
-    match todo_auto_view(project, lang) {
-        Some((view, ids)) => {
-            dd_refresh_entry_card(config, otid, &view, lang).await;
-            morph_picker(
-                state,
-                "dingding",
-                otid,
-                PickerKind::TodoAutoEntry,
-                view.title.clone(),
-                ids,
-                Some(project.to_string()),
-            );
-        }
-        None => {
-            dd_finalize_select_card(
-                config,
-                otid,
-                crate::i18n::tr(lang, "select.todoAutoEmptyCard"),
-            )
-            .await;
-            remove_picker(state, "dingding", otid);
-        }
-    }
-    if !send_dd_todo_auto_add_card(state, config, project, lang).await {
-        let _ = reply_channel_text("dingding", config, &todo_auto_add_hint("dingding", lang)).await;
-    }
-}
-
-/// TG/Slack `/todo-auto` 选卡点选：本卡就地编辑为切换卡。
-pub(super) async fn select_pick_todo_auto_inplace(
-    state: &Arc<ServerState>,
-    channel_id: &str,
-    mid: &str,
-    project: &str,
-    content: Option<&str>,
-    config: &AppConfig,
-    lang: Lang,
-) {
-    if let Some(content) = content {
-        let label = add_from_picker(project, content, true, lang)
-            .unwrap_or_else(|| crate::i18n::tr(lang, "todoIm.addFailed").to_string());
-        finalize_select_card_edit(
-            channel_id,
-            config,
-            mid,
-            &crate::select::title_todo_auto(lang),
-            &label,
-        )
-        .await;
-        remove_picker(state, channel_id, mid);
-        return;
-    }
-    match todo_auto_view(project, lang) {
-        Some((view, ids)) => {
-            refresh_select_card_edit(channel_id, config, mid, &view, lang).await;
-            morph_picker(
-                state,
-                channel_id,
-                mid,
-                PickerKind::TodoAutoEntry,
-                view.title.clone(),
-                ids,
-                Some(project.to_string()),
-            );
-        }
-        None => {
-            finalize_select_card_edit(
-                channel_id,
-                config,
-                mid,
-                &crate::select::title_todo_auto(lang),
-                crate::i18n::tr(lang, "select.todoAutoEmptyCard"),
-            )
-            .await;
-            remove_picker(state, channel_id, mid);
-        }
-    }
-    let _ = reply_channel_text(channel_id, config, &todo_auto_add_hint(channel_id, lang)).await;
-}
-
-// ===== 切换卡点「切换」（TodoAutoEntry）=====
-
-/// 切换一条的自动标记并重算视图。返回 `(项目 key, 新视图)`；队列已空（并发清空）→ `(key, None)`。
-fn auto_entry_toggle(
-    picker: &PickerEntry,
-    entry_id: &str,
-    lang: Lang,
-) -> (String, Option<(crate::select::SelectView, Vec<String>)>) {
-    let project = picker.payload.clone().unwrap_or_default();
-    let current = crate::todos::list(&project)
-        .iter()
-        .find(|e| e.id == entry_id)
-        .map(|e| e.auto);
-    if let Some(auto) = current {
-        let _ = crate::todos::set_auto(&project, entry_id, !auto);
-    }
-    let view = todo_auto_view(&project, lang);
-    (project, view)
-}
-
-/// 飞书切换卡点「切换」：翻转 + 就地刷新；并发清空后仍保留新增输入框。
-pub(super) async fn fs_select_pick_todo_auto_entry(
-    state: &Arc<ServerState>,
-    mid: &str,
-    entry_id: &str,
-    picker: &PickerEntry,
-    lang: Lang,
-    ack: crate::feishu::router::CardAck,
-) {
-    let (project, view) = auto_entry_toggle(picker, entry_id, lang);
-    let (view, ids) = view.unwrap_or_else(|| todo_auto_view_or_empty(&project, lang));
-    let card = fs_todo_auto_card(&view, lang);
-    let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
-    morph_picker(
-        state,
-        "feishu",
-        mid,
-        PickerKind::TodoAutoEntry,
-        view.title.clone(),
-        ids,
-        Some(project),
-    );
-}
-
-/// 钉钉切换卡点「切换」：翻转 + OpenAPI 就地刷新（空 → 定格）。
-pub(super) async fn dd_select_pick_todo_auto_entry(
-    state: &Arc<ServerState>,
-    otid: &str,
-    entry_id: &str,
-    picker: &PickerEntry,
-    config: &AppConfig,
-    lang: Lang,
-) {
-    let (project, view) = auto_entry_toggle(picker, entry_id, lang);
-    match view {
-        Some((view, ids)) => {
-            dd_refresh_entry_card(config, otid, &view, lang).await;
-            morph_picker(
-                state,
-                "dingding",
-                otid,
-                PickerKind::TodoAutoEntry,
-                view.title.clone(),
-                ids,
-                Some(project),
-            );
-        }
-        None => {
-            dd_finalize_select_card(
-                config,
-                otid,
-                crate::i18n::tr(lang, "select.todoAutoEmptyCard"),
-            )
-            .await;
-            remove_picker(state, "dingding", otid);
-        }
-    }
-}
-
-/// TG/Slack 切换卡点「切换」：翻转 + 就地编辑刷新（空 → 定格）。
-pub(super) async fn select_pick_todo_auto_entry_inplace(
-    state: &Arc<ServerState>,
-    channel_id: &str,
-    mid: &str,
-    entry_id: &str,
-    picker: &PickerEntry,
-    config: &AppConfig,
-    lang: Lang,
-) {
-    let (project, view) = auto_entry_toggle(picker, entry_id, lang);
-    match view {
-        Some((view, ids)) => {
-            refresh_select_card_edit(channel_id, config, mid, &view, lang).await;
-            morph_picker(
-                state,
-                channel_id,
-                mid,
-                PickerKind::TodoAutoEntry,
-                view.title.clone(),
-                ids,
-                Some(project),
-            );
-        }
-        None => {
-            finalize_select_card_edit(
-                channel_id,
-                config,
-                mid,
-                &crate::select::title_todo_auto_entries(
-                    &crate::project::display_name(&project),
-                    lang,
-                ),
-                crate::i18n::tr(lang, "select.todoAutoEmptyCard"),
-            )
-            .await;
-            remove_picker(state, channel_id, mid);
-        }
-    }
-}
-
-/// 钉钉：把一张同模板选择卡经 OpenAPI 刷新为给定视图（rm / auto 切换卡共用）。
-async fn dd_refresh_entry_card(
-    config: &AppConfig,
-    otid: &str,
-    view: &crate::select::SelectView,
-    lang: Lang,
-) {
-    if let Ok(client) = crate::dingtalk::client::DingTalkClient::new(&config.channels.dingding) {
-        let map = crate::dingtalk::select::build_select_param_map(view, lang);
-        if let Err(err) = client
-            .update_card_private(otid, map, serde_json::json!({}))
-            .await
-        {
-            log(&format!(
-                "todo: refresh dingtalk entry card failed: {}",
-                err
-            ));
         }
     }
 }
@@ -1601,8 +1069,8 @@ pub(super) async fn select_pick_todo_rm_entry_inplace(
 
 // ===== 管理卡「新增」提交 =====
 
-/// 飞书普通待办 / 自动待办卡表单提交：按卡片种类新增一条 + 卡片就地刷新。
-/// 无论如何消费 `ack`（无台账匹配 → 空 ACK 静默，D7）。
+/// Feishu todo management card form submit: adds one entry and refreshes the card in place.
+/// Always consumes `ack` (no ledger match means a silent empty ACK, D7).
 pub(super) async fn fs_todo_manage_submit(
     state: &Arc<ServerState>,
     data: &serde_json::Value,
@@ -1623,7 +1091,7 @@ pub(super) async fn fs_todo_manage_submit(
             .find(|p| {
                 p.channel == "feishu"
                     && p.message_id == submit.message_id
-                    && matches!(p.kind, PickerKind::TodoManage | PickerKind::TodoAutoEntry)
+                    && p.kind == PickerKind::TodoManage
             })
             .cloned()
     };
@@ -1631,42 +1099,17 @@ pub(super) async fn fs_todo_manage_submit(
         let _ = ack.send(None);
         return;
     };
-    let auto = picker.kind == PickerKind::TodoAutoEntry;
-    let project = if auto {
-        picker.payload.clone()
-    } else {
-        manage_payload(&picker).map(|payload| payload.project)
-    };
-    let Some(project) = project else {
+    let Some(project) = manage_payload(&picker).map(|payload| payload.project) else {
         let _ = ack.send(None);
         return;
     };
     if let Some(text) = &submit.user_input {
-        if auto {
-            let _ = crate::todos::add_auto(&project, text);
-        } else {
-            let _ = crate::todos::add(&project, text);
-        }
+        let _ = crate::todos::add(&project, text);
     }
     // 空输入提交：不新增，仅刷新列表（顺带同步其它进程的增删结果）。
     let lang = Lang::current();
-    if auto {
-        let (view, ids) = todo_auto_view_or_empty(&project, lang);
-        let card = fs_todo_auto_card(&view, lang);
-        let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
-        morph_picker(
-            state,
-            "feishu",
-            &submit.message_id,
-            PickerKind::TodoAutoEntry,
-            view.title.clone(),
-            ids,
-            Some(project),
-        );
-    } else {
-        let card = fs_manage_card(&project, lang);
-        let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
-    }
+    let card = fs_manage_card(&project, lang);
+    let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
 }
 
 /// 钉钉待办管理卡提交（提问卡模板）：同步 ACK 已由路由任务按「提交成功」回包（置灰点击者），
@@ -1699,11 +1142,7 @@ pub(super) async fn handle_todo_dd_submit(
         return true;
     };
     if let Some(text) = &submit.user_input {
-        if payload.auto {
-            let _ = crate::todos::add_auto(&payload.project, text);
-        } else {
-            let _ = crate::todos::add(&payload.project, text);
-        }
+        let _ = crate::todos::add(&payload.project, text);
     }
     let lang = Lang::current();
     let config = state.config_snapshot();
@@ -1712,11 +1151,7 @@ pub(super) async fn handle_todo_dd_submit(
             .update_card_private(
                 &picker.message_id,
                 serde_json::json!({
-                    "markdown": if payload.auto {
-                        crate::i18n::tr(lang, "todoIm.autoAddCardHint").to_string()
-                    } else {
-                        dd_manage_markdown(&payload.project, lang)
-                    },
+                    "markdown": dd_manage_markdown(&payload.project, lang),
                     "submit_status": "",
                 }),
                 serde_json::json!({ "submitted": "false", "private_input": "" }),
@@ -1771,7 +1206,6 @@ mod tests {
                 text: "one".into(),
                 created_at_ms: 1,
                 agent_kind: None,
-                auto: false,
                 attachments: Vec::new(),
             }],
         )]);

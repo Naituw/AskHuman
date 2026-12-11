@@ -1626,7 +1626,6 @@ fn the_local_phase_is_cheap_on_stress_data() {
                 ),
                 created_at_ms: 1_000 + j as u64,
                 agent_kind: None,
-                auto: false,
                 attachments: vec![],
             })
             .collect();

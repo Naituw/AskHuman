@@ -364,9 +364,9 @@ extension MockData {
     public static func todos(workspaceId: String) -> [TodoOption] {
         guard workspaceId == "ws-humaninloop" else { return [] }
         return [
-            TodoOption(id: "todo-1", text: "Add a dark mode toggle to the popup settings", auto: false),
-            TodoOption(id: "todo-2", text: "Write a spec for the iOS follow notifications", auto: true, attachments: 1),
-            TodoOption(id: "todo-3", text: "Profile the daemon idle CPU on battery", auto: false),
+            TodoOption(id: "todo-1", text: "Add a dark mode toggle to the popup settings"),
+            TodoOption(id: "todo-2", text: "Write a spec for the iOS follow notifications", attachments: 1),
+            TodoOption(id: "todo-3", text: "Profile the daemon idle CPU on battery"),
         ]
     }
 }

@@ -255,7 +255,7 @@ final class QuickTodoComposerTests: XCTestCase {
         XCTAssertEqual(ops[0].op, "add")
         XCTAssertEqual(ops[0].id, MockData.todoOfficeWorkProject)
         XCTAssertEqual(ops[0].text, "Try the new idea")
-        XCTAssertNil(ops[0].auto, "a todo added from here never starts an Agent")
+        XCTAssertNil(ops[0].auto, "the retired ⚡ flag is never sent")
 
         let todos = try await pending()
         XCTAssertEqual(todos.count, before + 1)

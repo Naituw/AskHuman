@@ -201,7 +201,7 @@ final class TodosStoreTests: XCTestCase {
         await watching(true, "the Mac that has the project is watched", mac: office)
         await watching(true, "and so is the one serving the list", mac: home)
 
-        XCTAssertNil(todos.add("Ask the admins", auto: false))
+        XCTAssertNil(todos.add("Ask the admins"))
         await eventually("answered") { self.todos.writing == 0 }
         XCTAssertEqual(todos.list?.pending.map(\.text), ["Move the wiki off the old server", "Ask the admins"])
         XCTAssertEqual(row(named: "intranet")?.pending, 2, "the count in the list follows")
@@ -221,7 +221,7 @@ final class TodosStoreTests: XCTestCase {
         XCTAssertEqual(todos.sections.first { $0.rows.contains { $0.key == sandbox.key } }?.kind, .empty)
         todos.open(sandbox)
         await eventually("the list") { self.todos.list != nil }
-        XCTAssertNil(todos.add("Reset the sandbox", auto: false))
+        XCTAssertNil(todos.add("Reset the sandbox"))
         await eventually("answered") { self.todos.writing == 0 }
         let moved = todos.sections.first { $0.rows.contains { $0.key == sandbox.key } }
         XCTAssertEqual(moved?.kind, .localOnly)
@@ -483,7 +483,7 @@ final class TodosStoreTests: XCTestCase {
         let before = todos.list?.pending.count ?? 0
         let rowBefore = todos.projects?.projects.first { $0.id == MockData.todoAskHumanProject }?.pending
 
-        XCTAssertNil(todos.add("  Ship it  ", auto: false))
+        XCTAssertNil(todos.add("  Ship it  "))
         XCTAssertEqual(todos.list?.pending.count, before + 1, "shown before the Mac has answered")
         XCTAssertEqual(todos.list?.pending.last?.text, "Ship it")
         let local = todos.list?.pending.last?.id ?? ""
@@ -505,8 +505,8 @@ final class TodosStoreTests: XCTestCase {
         await make()
         await show()
         await openAskHuman()
-        XCTAssertEqual(todos.add("   \n ", auto: false), .empty)
-        XCTAssertEqual(todos.add(String(repeating: "x", count: Wire.todoTextMaxChars + 1), auto: false), .tooLong)
+        XCTAssertEqual(todos.add("   \n "), .empty)
+        XCTAssertEqual(todos.add(String(repeating: "x", count: Wire.todoTextMaxChars + 1)), .tooLong)
         XCTAssertEqual(todos.edit("todo-ah-1", text: ""), .empty)
         XCTAssertEqual(todos.writing, 0)
         let ops = await backend.todoOps
@@ -538,16 +538,14 @@ final class TodosStoreTests: XCTestCase {
         await openAskHuman()
         todos.complete("todo-ah-1")
         todos.edit("todo-ah-2", text: "Renamed")
-        todos.setAuto("todo-ah-3", true)
         todos.move(from: IndexSet(integer: 0), to: 3)
-        XCTAssertEqual(todos.writing, 4)
+        XCTAssertEqual(todos.writing, 3)
         await eventually("all answered") { self.todos.writing == 0 }
         let ops = await backend.todoOps
-        XCTAssertEqual(ops.map(\.op), ["complete", "edit", "auto", "reorder"])
+        XCTAssertEqual(ops.map(\.op), ["complete", "edit", "reorder"])
         let list = todos.list
         XCTAssertEqual(list?.pending.map(\.id), ["todo-ah-3", "todo-ah-4", "todo-ah-2"], "the Mac's order is the final one")
         XCTAssertEqual(list?.pending.first { $0.id == "todo-ah-2" }?.text, "Renamed")
-        XCTAssertEqual(list?.pending.first { $0.id == "todo-ah-3" }?.auto, true)
     }
 
     func testAnAnswerThatArrivesDuringAWriteDoesNotBringBackTheOldList() async {
@@ -611,7 +609,7 @@ final class TodosStoreTests: XCTestCase {
         XCTAssertTrue(ops.isEmpty)
     }
 
-    func testAWriteToACloudOnlyProjectCannotSetAutoRun() async {
+    func testAWriteToACloudOnlyProjectGoesThroughLikeAnyOther() async {
         await make()
         await show()
         await select(.icloud)
@@ -620,11 +618,11 @@ final class TodosStoreTests: XCTestCase {
         }
         todos.open(row)
         await eventually("the list") { self.todos.list != nil }
-        XCTAssertEqual(todos.list?.canAuto, false)
-        XCTAssertNil(todos.add("A note", auto: true))
+        XCTAssertEqual(todos.list?.canAuto, false, "the retired ⚡ is never offered")
+        XCTAssertNil(todos.add("A note"))
         await eventually("answered") { self.todos.writing == 0 }
-        XCTAssertEqual(todos.notice?.notice, .refused("cloudOnly"))
-        XCTAssertFalse(todos.list?.pending.contains { $0.text == "A note" } ?? true)
+        XCTAssertNil(todos.notice, "nothing is refused: a project without a folder takes todos like any other")
+        XCTAssertTrue(todos.list?.pending.contains { $0.text == "A note" } ?? false)
     }
 
     // MARK: freshness

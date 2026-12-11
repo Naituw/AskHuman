@@ -2,7 +2,7 @@ import Foundation
 import AHProtocol
 
 // The write both quick adds make (docs/specs/ios-developer-mode.md §6 and docs/specs/todo-quick-add.md §4.2):
-// one `add` of a todo to a project of one Mac, without ⚡, whose answer is waited for. A lost answer is asked
+// one `add` of a todo to a project of one Mac, whose answer is waited for. A lost answer is asked
 // for again once under the same id, which the Mac stores once, so a todo is never added twice.
 
 /// How asking a Mac to add one todo ended.
@@ -22,7 +22,7 @@ enum TodoAddCall {
     static func send(
         backend: RemoteBackend, macId: String, macName: String, projectId: String, text: String, clientMsgId: String
     ) async -> TodoAddOutcome {
-        let operation = TodoMutation.add(localId: clientMsgId, text: text, auto: false)
+        let operation = TodoMutation.add(localId: clientMsgId, text: text)
             .operation(clientMsgId: clientMsgId, projectId: projectId)
 
         // A lost answer is asked for again once; the id makes the repeat harmless.

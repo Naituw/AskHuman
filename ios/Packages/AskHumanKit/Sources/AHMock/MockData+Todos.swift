@@ -30,7 +30,7 @@ extension MockData {
     public static func pickableTodos(now: Date = Date()) -> [TodoItem] {
         func at(_ ago: TimeInterval) -> UInt64 { UInt64(max(0, now.addingTimeInterval(-ago).timeIntervalSince1970 * 1000)) }
         return [
-            TodoItem(id: "todo-pick-1", text: "补全 Agents 列表的空态", createdAtMs: at(70_000), auto: true),
+            TodoItem(id: "todo-pick-1", text: "补全 Agents 列表的空态", createdAtMs: at(70_000)),
             TodoItem(id: "todo-pick-2", text: "实现通知扩展的解密", createdAtMs: at(60_000)),
             TodoItem(id: "todo-pick-3", text: "整理 Markdown 渲染的快照测试", createdAtMs: at(50_000)),
             TodoItem(id: "todo-pick-4", text: "把弹窗里的待办面板同步到手机，选中后随回答一起发送", createdAtMs: at(40_000), att: 1),
@@ -47,7 +47,7 @@ extension MockData {
         var lists: [String: ProjectTodos] = [:]
 
         @discardableResult
-        func list(_ mac: String, _ row: TodoProjectRow, pending: [TodoItem] = [], history: [TodoDoneItem] = [], canAuto: Bool = true) -> TodoProjectRow {
+        func list(_ mac: String, _ row: TodoProjectRow, pending: [TodoItem] = [], history: [TodoDoneItem] = [], canAuto: Bool = false) -> TodoProjectRow {
             var row = row
             row.pending = UInt64(pending.count)
             row.history = UInt64(history.count)
@@ -57,7 +57,7 @@ extension MockData {
             return row
         }
 
-        func add(_ mac: String, _ row: TodoProjectRow, pending: [TodoItem] = [], history: [TodoDoneItem] = [], canAuto: Bool = true) {
+        func add(_ mac: String, _ row: TodoProjectRow, pending: [TodoItem] = [], history: [TodoDoneItem] = [], canAuto: Bool = false) {
             rows[mac, default: []].append(list(mac, row, pending: pending, history: history, canAuto: canAuto))
         }
 
@@ -75,7 +75,7 @@ extension MockData {
                     id: "todo-ah-3", text: "Check that the sync helper survives a logout and a fast user switch", createdAtMs: at(3_600),
                     att: 1
                 ),
-                TodoItem(id: "todo-ah-4", text: "修复深色模式下设置页的分隔线颜色", createdAtMs: at(1_800), auto: true, by: "Office iMac"),
+                TodoItem(id: "todo-ah-4", text: "修复深色模式下设置页的分隔线颜色", createdAtMs: at(1_800), by: "Office iMac"),
             ],
             history: [
                 TodoDoneItem(id: "todo-ah-d1", text: "整理 0.9.3 的发布说明", createdAtMs: at(90_000), doneAtMs: at(7_000)),
@@ -93,7 +93,7 @@ extension MockData {
             ),
             pending: [
                 TodoItem(id: "todo-bs-1", text: "Backfill the invoices that were issued during the outage", createdAtMs: at(20_000)),
-                TodoItem(id: "todo-bs-2", text: "对账脚本加上幂等保护", createdAtMs: at(10_000), auto: true),
+                TodoItem(id: "todo-bs-2", text: "对账脚本加上幂等保护", createdAtMs: at(10_000)),
             ],
             history: [TodoDoneItem(id: "todo-bs-d1", text: "升级 Stripe SDK", createdAtMs: at(300_000), doneAtMs: at(250_000))]
         )
@@ -149,7 +149,7 @@ extension MockData {
         add(
             officeMacId,
             TodoProjectRow(id: todoOfficeSandboxProject, name: "sandbox", scope: "local", section: "recent"),
-            canAuto: true
+            canAuto: false
         )
 
         // Office iMac once it syncs too: the shared repository is the one Home has (the phone takes iCloud's

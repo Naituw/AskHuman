@@ -49,7 +49,6 @@ const ipc = vi.hoisted(() => ({
   todosRemove: vi.fn(async () => {}),
   todosReorder: vi.fn(async () => {}),
   todosRestore: vi.fn(async () => {}),
-  todosSetAuto: vi.fn(async () => {}),
   todosAttachPastedImages: vi.fn(async () => ({ id: "updated" })),
   todosUpdate: vi.fn(async () => ({ id: "updated" })),
   todosUpdateAttachments: vi.fn(async () => ({ id: "updated" })),
@@ -147,7 +146,6 @@ describe("TodosView new-todo clipboard attachments", () => {
     expect(ipc.todosAdd).toHaveBeenCalledWith(
       "/project",
       "Create from clipboard",
-      false,
       [],
       [
         {
@@ -222,7 +220,7 @@ describe("TodosView new-todo clipboard attachments", () => {
     await wrapper.get(".td-input").setValue("Use original paths");
     await wrapper.get(".td-btn-add").trigger("click");
     await flushPromises();
-    expect(ipc.todosAdd).toHaveBeenCalledWith("/project", "Use original paths", false, ["/tmp/a.png", "/tmp/b.png"], []);
+    expect(ipc.todosAdd).toHaveBeenCalledWith("/project", "Use original paths", ["/tmp/a.png", "/tmp/b.png"], []);
     expect(ipc.localImageReleaseScope).toHaveBeenCalledWith("todo-scope");
     wrapper.unmount();
   });
@@ -786,21 +784,19 @@ describe("TodosView iCloud projects", () => {
     expect(wrapper.get(".td-path").text()).toBe("github.com/acme/dotfiles");
     expect(wrapper.get(".td-tag-cloud").text()).toBe("仅云端");
     expect(wrapper.get(".td-note").text()).toContain("这台 Mac 上没有 dotfiles 的目录");
-    // No folder, so no auto-run and no new task from it.
-    expect(wrapper.find(".td-row .td-auto").exists()).toBe(false);
-    expect(wrapper.find(".td-auto-new").exists()).toBe(false);
+    // No folder, so no new task from it.
     expect(wrapper.find(".td-newtask").exists()).toBe(false);
     wrapper.unmount();
   });
 
-  it("never asks for auto-run when adding to a project without a directory", async () => {
+  it("adds to a project without a directory like to any other", async () => {
     const wrapper = await open();
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-input").setValue("another idea");
     await wrapper.get(".td-btn-add").trigger("click");
     await flushPromises();
-    expect(ipc.todosAdd).toHaveBeenCalledWith(DOTS_KEY, "another idea", false, [], []);
+    expect(ipc.todosAdd).toHaveBeenCalledWith(DOTS_KEY, "another idea", [], []);
     wrapper.unmount();
   });
 

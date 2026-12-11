@@ -357,7 +357,7 @@ final class RequestTodoPickerTests: XCTestCase {
         XCTAssertEqual(given.text, "Write the release notes")
         XCTAssertEqual(picker.rowKey(given.id), key, "it is the same row on screen: nothing blinks")
         XCTAssertTrue(picker.isLit(given.id), "and it is still lit")
-        XCTAssertFalse(given.auto, "a todo added here never runs by itself")
+        XCTAssertFalse(given.auto, "the retired ⚡ flag is never set")
         XCTAssertEqual(given.att, 0)
         XCTAssertFalse(composer.todoIds.contains(given.id), "adding is not answering")
         XCTAssertTrue(picker.canAct(on: given.id))

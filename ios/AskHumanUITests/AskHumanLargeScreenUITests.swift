@@ -647,10 +647,12 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         try XCTSkipUnless(sidebarRow.isHittable, "Both split-view columns must remain visible side-by-side.")
         let row = require("todo-row-todo-ah-1").frame
         let sidebar = require("todo-projects").frame
-        let addAuto = require("todo-add-auto").frame
+        // The bar runs from the field's glass box to the send button. The field's own frame is inside the box,
+        // which pads it by 16 pt on each side from iOS 26 (`BarFieldBox`); the assertion below only runs there.
+        let addField = require("todo-add-field").frame
         let addSend = require("todo-add-send").frame
-        let barMinX = min(addAuto.minX, addSend.minX)
-        let barMaxX = max(addAuto.maxX, addSend.maxX)
+        let barMinX = min(addField.minX - 16, addSend.minX)
+        let barMaxX = max(addField.maxX, addSend.maxX)
 
         // The detail list's side next to the sidebar divider must keep its container margin (never 0 pt).
         let dividerGap = row.minX >= sidebar.midX ? (row.minX - sidebar.maxX) : (sidebar.minX - row.maxX)

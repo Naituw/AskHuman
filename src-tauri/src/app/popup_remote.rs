@@ -598,7 +598,6 @@ impl Inbox {
         op: String,
         todo_id: Option<String>,
         text: Option<String>,
-        auto: Option<bool>,
         order: Option<Vec<String>>,
         client_msg_id: Option<String>,
     ) -> Result<serde_json::Value, String> {
@@ -622,7 +621,8 @@ impl Inbox {
                 op,
                 todo_id,
                 text,
-                auto,
+                // The ⚡ flag is retired; the wire field stays for older peers.
+                auto: None,
                 order,
             },
         })))?;

@@ -216,7 +216,8 @@ it("defaults away reporting off and saves it independently on every platform", a
   expect(config.value.cursorDesktop.endEscalationsWhileAway).toBe(true);
   expect(config.value.cursorDesktop.suppressBackgroundCompletionFollowUp).toBe(false);
   expect(api.persist).toHaveBeenCalledTimes(1);
-  expect(shown(row)).toContain("Automatic todos run first");
+  expect(shown(row)).toContain("Both completion and blocker reports are retained");
+  expect(shown(row)).not.toContain("Automatic todos");
 });
 
 it("restores the previous away-report preference if saving fails", async () => {

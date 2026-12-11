@@ -1155,7 +1155,6 @@ export function usePopupCore(scope?: PopupScope) {
           id: item.id,
           text: item.text,
           createdAtMs: item.createdAtMs,
-          auto: item.auto ?? false,
           attachments: item.att
             ? Array.from({ length: item.att }, (_, idx) => ({
                 id: `${item.id}-${idx}`,

@@ -80,10 +80,10 @@ export const RECENT_PROJECTS: ProjectM[] = [
 ];
 
 /** 各项目待办（「＋」新建任务表单的任务来源）。 */
-export const PROJECT_TODOS: Record<string, { text: string; auto?: boolean }[]> = {
+export const PROJECT_TODOS: Record<string, { text: string }[]> = {
   "/Users/emily/Developer/HumanInLoop": [
     { text: "同步 Codex shell 判定对拍结果到 PROGRESS" },
-    { text: "调研 Cursor 用户级 Skill 迁移", auto: true },
+    { text: "调研 Cursor 用户级 Skill 迁移" },
   ],
   "/Users/emily/Developer/WebApp": [{ text: "修复移动端登录跳转循环" }],
   "/Users/emily/Developer/StatusBoard": [],

@@ -191,7 +191,6 @@ const todos = ref<TodoEntry[]>([]);
 const selectedTodo = ref<{
   id: string;
   text: string;
-  auto: boolean;
   project: string;
   attachments: NonNullable<TodoEntry["attachments"]>;
 } | null>(null);
@@ -218,7 +217,6 @@ async function loadTodosFor(path: string): Promise<void> {
         id: item.id,
         text: item.text,
         createdAtMs: 0,
-        auto: item.auto,
         attachments: item.attachments
           ? Array.from({ length: item.attachments }, (_, idx) => ({
               id: `${item.id}-${idx}`,
@@ -289,7 +287,6 @@ function selectTodo(entry: TodoEntry): void {
   selectedTodo.value = {
     id: entry.id,
     text: entry.text,
-    auto: entry.auto ?? false,
     project: projectKey.value,
     attachments: (entry.attachments ?? []).map((attachment) => ({ ...attachment })),
   };
@@ -1305,7 +1302,7 @@ onBeforeUnmount(() => {
               >
                 <!-- Matches the amber TODO marker on Feishu and DingTalk task cards (IM D29). -->
                 <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span
-                ><span v-if="e.auto" class="nt-auto">⚡</span>{{ e.text }}
+                >{{ e.text }}
                 <span v-if="e.attachments?.length" class="nt-file-count">
                   {{ t("common.attachmentBadge", { n: e.attachments.length }) }}
                 </span>
@@ -1320,7 +1317,6 @@ onBeforeUnmount(() => {
               <span class="nt-radio on" />
               <span class="nt-choice-text">
                 <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span
-                ><span v-if="selectedTodo.auto" class="nt-auto">⚡</span
                 >{{ selectedTodo.text }}
                 <span
                   v-if="selectedTodo.attachments?.length"
@@ -1627,10 +1623,6 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: var(--text-secondary);
   margin-top: 1px;
-}
-.nt-auto {
-  color: #ff9f0a;
-  margin-right: 3px;
 }
 /* Todo prefix tag: same semantics as the amber 【TODO】 marker on Feishu/DingTalk task cards (IM D29). */
 .nt-todo-tag {

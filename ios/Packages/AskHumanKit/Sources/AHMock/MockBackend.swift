@@ -449,7 +449,7 @@ public actor MockBackend: RemoteBackend {
             // The queue of the project the Home MacBook Pro's requests come from, under the id the Mac makes of its key.
             let projectId = TodoProjectId.of(key: "proj-humaninloop")
             todoLists[MockData.homeMacId + "|" + projectId] = ProjectTodos(
-                id: projectId, rev: 1, name: "HumanInLoop", canAuto: true, pending: MockData.pickableTodos(now: date)
+                id: projectId, rev: 1, name: "HumanInLoop", canAuto: false, pending: MockData.pickableTodos(now: date)
             )
         }
     }

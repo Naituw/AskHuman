@@ -63,9 +63,7 @@ fn button_color(action: crate::select::SelectAction) -> &'static str {
         | crate::select::SelectAction::Stage
         | crate::select::SelectAction::Transcript
         | crate::select::SelectAction::Todo
-        | crate::select::SelectAction::TodoRm
-        | crate::select::SelectAction::TodoAuto
-        | crate::select::SelectAction::TodoAutoEntry => "blue",
+        | crate::select::SelectAction::TodoRm => "blue",
         crate::select::SelectAction::Unwatch
         | crate::select::SelectAction::TodoRmEntry
         | crate::select::SelectAction::Yolo => "red",

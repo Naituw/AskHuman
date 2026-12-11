@@ -262,7 +262,6 @@ function writeTierData(home, tierName) {
         createdAtMs: now - (todoCounts[i] - j) * 3600_000,
       };
       if (rand() < 0.2) e.agentKind = rand() < 0.5 ? "cursor" : "claude";
-      if (rand() < 0.1) e.auto = true;
       list.push(e);
     }
     projects[key] = list;

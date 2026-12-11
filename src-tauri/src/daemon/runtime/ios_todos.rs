@@ -251,7 +251,7 @@ fn list_of(env: &TodoEnv, key: &str, id: &str) -> wire::TodoList {
             text: entry.text.clone(),
             created_at_ms: entry.created_at_ms,
             agent: entry.agent_kind.clone(),
-            auto: entry.auto,
+            auto: false,
             att: entry.attachments.len() as u64,
             by: details
                 .created_on
@@ -291,7 +291,8 @@ fn list_of(env: &TodoEnv, key: &str, id: &str) -> wire::TodoList {
         found: true,
         rev: rev_of(&env.path),
         name: project_name(key),
-        can_auto: !cloudkeys::is_virtual(key),
+        // The ⚡ flag is retired: telling phones it means nothing here hides their toggle.
+        can_auto: false,
         pending,
         pending_total: pending_all.len() as u64,
         history,
@@ -314,18 +315,11 @@ fn apply_op(env: &TodoEnv, world: &World, op: &wire::TodoOp) -> TodoApplied {
     let (path, lock) = (env.path.as_path(), env.lock.as_path());
     let todo_id = op.todo_id.as_deref().unwrap_or_default();
     let text = op.text.as_deref().unwrap_or_default();
-    let cloud_only = cloudkeys::is_virtual(&key);
     let mut created = None;
     let outcome: Result<(), (&'static str, &'static str)> = match op.op.as_str() {
         "add" => {
-            // The ⚡ flag means nothing for a project without a directory on this Mac.
-            let auto = op.auto == Some(true) && !cloud_only;
-            let added = if auto {
-                todos::add_auto_at(path, lock, &key, text)
-            } else {
-                todos::add_at(path, lock, &key, text)
-            };
-            match added {
+            // An older phone may still send the retired ⚡ flag: it adds an ordinary todo.
+            match todos::add_at(path, lock, &key, text) {
                 Ok(entry) => {
                     created = Some(entry.id);
                     Ok(())
@@ -364,11 +358,6 @@ fn apply_op(env: &TodoEnv, world: &World, op: &wire::TodoOp) -> TodoApplied {
             todos::reorder_at(path, lock, &key, order);
             Ok(())
         }
-        "auto" if cloud_only => Err(("rejected", "cloudOnly")),
-        "auto" => match todos::set_auto_at(path, lock, &key, todo_id, op.auto == Some(true)) {
-            Some(_) => Ok(()),
-            None => Err(("notFound", "notFound")),
-        },
         _ => Err(("rejected", "unsupported")),
     };
     // Also after a refusal: the phone catches up with where things stand.
@@ -828,7 +817,7 @@ mod tests {
         let list = s.list("/w/app");
         assert!(list.found);
         assert_eq!(list.name, "app");
-        assert!(list.can_auto);
+        assert!(!list.can_auto, "the ⚡ flag is retired");
         assert_eq!(
             list.pending
                 .iter()
@@ -932,16 +921,21 @@ mod tests {
     }
 
     #[test]
-    fn the_cloud_only_project_cannot_auto_run() {
+    fn no_project_offers_the_retired_auto_run_flag() {
         let s = setup(FakeSync {
             enabled: true,
             projects: vec![synced("github.com/acme/dotfiles", &[], Some(CLOUD))],
             ..FakeSync::default()
         });
         s.add(CLOUD, "one");
-        let list = s.list(CLOUD);
-        assert_eq!(list.name, "dotfiles");
-        assert!(!list.can_auto);
+        s.add("/w/app", "two");
+        let cloud = s.list(CLOUD);
+        assert_eq!(cloud.name, "dotfiles");
+        assert!(!cloud.can_auto);
+        // A directory project does not either: phones that still have the toggle hide it.
+        let local = s.list("/w/app");
+        assert!(!local.can_auto);
+        assert!(local.pending.iter().all(|t| !t.auto));
     }
 
     #[test]
@@ -1001,36 +995,27 @@ mod tests {
     }
 
     #[test]
-    fn add_can_flag_a_todo_for_auto_run_except_in_a_cloud_only_project() {
+    fn add_from_an_older_phone_ignores_the_retired_auto_run_flag() {
         let s = setup(FakeSync {
             enabled: true,
             projects: vec![synced("github.com/acme/dotfiles", &[], Some(CLOUD))],
             ..FakeSync::default()
         });
-        s.add("/w/app", "x");
-        let flagged = s.apply(
-            "/w/app",
-            wire::TodoOp {
-                text: Some("go".into()),
-                auto: Some(true),
-                ..op("add")
-            },
-        );
-        assert!(flagged.list.unwrap().pending[1].auto);
-        s.add(CLOUD, "x");
-        let ignored = s.apply(
-            CLOUD,
-            wire::TodoOp {
-                text: Some("go".into()),
-                auto: Some(true),
-                ..op("add")
-            },
-        );
-        assert_eq!(ignored.status, "ok");
-        assert!(
-            !ignored.list.unwrap().pending[1].auto,
-            "the flag means nothing here"
-        );
+        for project in ["/w/app", CLOUD] {
+            s.add(project, "x");
+            let added = s.apply(
+                project,
+                wire::TodoOp {
+                    text: Some("go".into()),
+                    auto: Some(true),
+                    ..op("add")
+                },
+            );
+            assert_eq!(added.status, "ok", "{project}");
+            let list = added.list.unwrap();
+            assert_eq!(list.pending.len(), 2, "{project}");
+            assert!(list.pending.iter().all(|t| !t.auto), "{project}");
+        }
     }
 
     #[test]
@@ -1142,7 +1127,6 @@ mod tests {
     fn edit_changes_the_text_and_keeps_the_rest() {
         let s = setup(FakeSync::default());
         let id = s.add("/w/app", "old");
-        todos::set_auto_at(&s.env.path, &s.env.lock, "/w/app", &id, true).unwrap();
         let result = s.apply(
             "/w/app",
             wire::TodoOp {
@@ -1153,10 +1137,7 @@ mod tests {
         );
         assert_eq!(result.status, "ok");
         let item = &result.list.unwrap().pending[0];
-        assert_eq!(
-            (item.id.as_str(), item.text.as_str(), item.auto),
-            (id.as_str(), "new", true)
-        );
+        assert_eq!((item.id.as_str(), item.text.as_str()), (id.as_str(), "new"));
     }
 
     #[test]
@@ -1256,53 +1237,36 @@ mod tests {
     }
 
     #[test]
-    fn auto_sets_the_flag_and_is_refused_for_a_cloud_only_project() {
+    fn the_retired_auto_operation_is_refused_for_every_project() {
         let s = setup(FakeSync {
             enabled: true,
             projects: vec![synced("github.com/acme/dotfiles", &[], Some(CLOUD))],
             ..FakeSync::default()
         });
-        let a = s.add("/w/app", "a");
-        let on = s.apply(
-            "/w/app",
-            wire::TodoOp {
-                todo_id: Some(a.clone()),
-                auto: Some(true),
-                ..op("auto")
-            },
-        );
-        assert!(on.list.unwrap().pending[0].auto);
-        let off = s.apply(
-            "/w/app",
-            wire::TodoOp {
-                todo_id: Some(a),
-                auto: Some(false),
-                ..op("auto")
-            },
-        );
-        assert!(!off.list.unwrap().pending[0].auto);
-
-        let b = s.add(CLOUD, "b");
-        let refused = s.apply(
-            CLOUD,
-            wire::TodoOp {
-                todo_id: Some(b),
-                auto: Some(true),
-                ..op("auto")
-            },
-        );
-        assert_eq!(
-            (refused.status, refused.reason.as_deref()),
-            ("rejected", Some("cloudOnly"))
-        );
-        assert!(!refused.list.unwrap().pending[0].auto);
+        for project in ["/w/app", CLOUD] {
+            let a = s.add(project, "a");
+            let refused = s.apply(
+                project,
+                wire::TodoOp {
+                    todo_id: Some(a),
+                    auto: Some(true),
+                    ..op("auto")
+                },
+            );
+            assert_eq!(
+                (refused.status, refused.reason.as_deref()),
+                ("rejected", Some("unsupported")),
+                "{project}"
+            );
+            assert!(!refused.list.unwrap().pending[0].auto, "{project}");
+        }
     }
 
     #[test]
     fn a_write_to_something_that_is_gone_says_so_and_shows_where_things_stand() {
         let s = setup(FakeSync::default());
         s.add("/w/app", "a");
-        for kind in ["edit", "complete", "restore", "remove", "auto"] {
+        for kind in ["edit", "complete", "restore", "remove"] {
             let result = s.apply(
                 "/w/app",
                 wire::TodoOp {

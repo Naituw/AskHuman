@@ -54,25 +54,6 @@ pub(super) async fn intercept(
         return Ok(None);
     }
     let lang = Lang::resolve(&task.lang);
-    let project = task.project.clone();
-    let whats_next = task.whats_next;
-    let automatic_work = tokio::task::spawn_blocking(move || {
-        if !whats_next {
-            crate::todo_sync::service::before_whats_next(&project);
-        }
-        crate::todos::first_auto(&project).is_some()
-    })
-    .await
-    .context("cannot check automatic todos")?;
-    if automatic_work {
-        return Ok(Some(AutoReply {
-            kind: AutoKind::Away,
-            text: match lang {
-                Lang::Zh => "项目里还有 ⚡ 自动待办。请调用 AskHuman --whats-next（MCP：ask 带 whats_next 参数）领取并执行，现有队列用尽后再自查并带理由升级汇报。".into(),
-                Lang::En => "Automatic project todos remain. Call AskHuman --whats-next (MCP: ask with the whats_next parameter) to receive and execute them. Once the queue is exhausted, reassess and escalate with a reason to report.".into(),
-            },
-        }));
-    }
     let runtime = state
         .recovery
         .as_ref()
