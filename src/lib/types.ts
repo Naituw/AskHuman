@@ -1672,8 +1672,22 @@ export interface AppConfig {
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */
 export interface SessionTitleConfig {
+  /** "Allow Agents to update the session title" (default on); off removes the rule from every Agent's instructions. */
+  enabled: boolean;
+  /** Which Agents' instructions carry the rule (the command itself follows `enabled` alone). */
+  perAgent: Record<AgentId, boolean>;
+  /** Rename the outer terminal or multiplexer (Rex, tmux, Zellij, the terminal tab). */
+  syncTerminal: boolean;
+  /** Write the title into the Agent's own interface where it has a channel for it. */
+  syncNative: boolean;
   /** Keep a history of every change of a session's title (default on). */
   recordHistory: boolean;
+}
+
+/** What saving the title settings did: the settings as saved and how refreshing each Agent's instructions went. */
+export interface SessionTitleSaved {
+  sessionTitle: SessionTitleConfig;
+  results: CollaborationStyleApplyResult[];
 }
 
 /** Whether each channel secret is currently stored (drives the "Saved" placeholder). */

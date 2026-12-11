@@ -407,6 +407,7 @@ fn askhuman_tool_name(kind: AgentKind, raw: &str) -> Option<&'static str> {
         "todo_list" => Some("todo_list"),
         "todo_update" => Some("todo_update"),
         "todo_complete" => Some("todo_complete"),
+        "set_session_title" => Some("set_session_title"),
         _ => None,
     }
 }
@@ -450,6 +451,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         "todo_list" => &[],
         "todo_update" => &["todoId", "addFiles", "removeAttachmentIds"],
         "todo_complete" => &["todoId"],
+        "set_session_title" => &["title", "clear"],
         _ => return false,
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -508,6 +510,9 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         }
         "todo_complete" => {
             serde_json::from_value::<crate::mcp::ask::TodoCompleteParams>(input.clone()).is_ok()
+        }
+        "set_session_title" => {
+            serde_json::from_value::<crate::mcp::ask::SetSessionTitleParams>(input.clone()).is_ok()
         }
         _ => false,
     }
@@ -574,6 +579,35 @@ mod tests {
         ));
         assert!(!input_shape_matches("todo_complete", &json!({})));
     }
+    #[test]
+    fn the_title_tool_shares_trusted_hook_binding() {
+        let input = json!({"title": "Fix auth flow"});
+        assert_eq!(
+            askhuman_tool_name(AgentKind::Claude, "mcp__askhuman__set_session_title"),
+            Some("set_session_title")
+        );
+        assert_eq!(
+            askhuman_tool_name(AgentKind::Grok, "askhuman__set_session_title"),
+            Some("set_session_title")
+        );
+        assert!(input_shape_matches("set_session_title", &input));
+        assert!(input_shape_matches(
+            "set_session_title",
+            &json!({"title": "x", "clear": true})
+        ));
+        assert!(crate::context_binding::canonical_tool_arguments_sha256(
+            "set_session_title",
+            &input
+        )
+        .is_some());
+        // A guessed identity, or a call without a title, is not a title call.
+        assert!(!input_shape_matches(
+            "set_session_title",
+            &json!({"title": "x", "session_id": "guessed"})
+        ));
+        assert!(!input_shape_matches("set_session_title", &json!({})));
+    }
+
     #[test]
     fn claude_compact_prompt_strictly_follows_selected_mode() {
         let input = json!({"source": "compact"});

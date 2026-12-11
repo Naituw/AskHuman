@@ -774,11 +774,58 @@ impl Default for TodoSyncConfig {
     }
 }
 
-/// Session title settings (`docs/specs/session-title-sync.md` §4.1). The title history switch is
-/// the only one so far; the rest of the section arrives with the command move.
+/// Which Agents' managed protocols carry the session title rule (`SessionTitleConfig::per_agent`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionTitleAgents {
+    pub cursor: bool,
+    pub claude: bool,
+    pub codex: bool,
+    pub grok: bool,
+    pub pi: bool,
+    pub antigravity: bool,
+}
+
+impl Default for SessionTitleAgents {
+    fn default() -> Self {
+        Self {
+            cursor: true,
+            claude: true,
+            codex: true,
+            grok: true,
+            pi: true,
+            antigravity: true,
+        }
+    }
+}
+
+impl SessionTitleAgents {
+    pub fn get(&self, kind: crate::agents::AgentKind) -> bool {
+        use crate::agents::AgentKind;
+        match kind {
+            AgentKind::Cursor => self.cursor,
+            AgentKind::Claude => self.claude,
+            AgentKind::Codex => self.codex,
+            AgentKind::Grok => self.grok,
+            AgentKind::Pi => self.pi,
+            AgentKind::Antigravity => self.antigravity,
+        }
+    }
+}
+
+/// Session title settings (`docs/specs/session-title-sync.md` §4.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionTitleConfig {
+    /// "Allow Agents to update the session title" (default on). Off: the managed protocols
+    /// carry no title rule and `AskHuman agents title` does nothing (`skipped: disabled`).
+    pub enabled: bool,
+    /// Which Agents' protocols carry the rule. The command itself follows `enabled` alone.
+    pub per_agent: SessionTitleAgents,
+    /// Rename the outer terminal or multiplexer (Rex, tmux, Zellij, the terminal tab).
+    pub sync_terminal: bool,
+    /// Write the title into the Agent's own interface where it has a channel for it.
+    pub sync_native: bool,
     /// Keep a history of every change of a session's title (default on). Turning it off stops
     /// new records; what is already stored stays until cleared.
     pub record_history: bool,
@@ -787,8 +834,19 @@ pub struct SessionTitleConfig {
 impl Default for SessionTitleConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
+            per_agent: SessionTitleAgents::default(),
+            sync_terminal: true,
+            sync_native: true,
             record_history: true,
         }
+    }
+}
+
+impl SessionTitleConfig {
+    /// Whether `kind`'s managed protocol carries the title rule.
+    pub fn rule_for(&self, kind: crate::agents::AgentKind) -> bool {
+        self.enabled && self.per_agent.get(kind)
     }
 }
 
@@ -1035,6 +1093,62 @@ mod tests {
             serde_json::to_value(independent).unwrap()["windowMode"],
             "independent"
         );
+    }
+
+    #[test]
+    fn session_title_defaults_to_everything_on() {
+        let cfg = AppConfig::default().session_title;
+        assert!(cfg.enabled && cfg.sync_terminal && cfg.sync_native && cfg.record_history);
+        for kind in crate::agents::AgentKind::ALL {
+            assert!(cfg.per_agent.get(kind), "{kind:?}");
+            assert!(cfg.rule_for(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_old_session_title_section_keeps_the_new_switches_on() {
+        // P1 shipped only `recordHistory`; upgrading must not switch anything else off.
+        let old: AppConfig =
+            serde_json::from_str(r#"{"sessionTitle":{"recordHistory":false}}"#).unwrap();
+        assert!(!old.session_title.record_history);
+        assert!(old.session_title.enabled);
+        assert!(old.session_title.sync_terminal && old.session_title.sync_native);
+        assert!(old.session_title.per_agent.claude);
+
+        let partial: AppConfig = serde_json::from_str(
+            r#"{"sessionTitle":{"perAgent":{"codex":false},"syncNative":false}}"#,
+        )
+        .unwrap();
+        assert!(!partial.session_title.per_agent.codex);
+        assert!(partial.session_title.per_agent.cursor);
+        assert!(!partial.session_title.sync_native);
+        assert!(partial.session_title.sync_terminal);
+    }
+
+    #[test]
+    fn session_title_round_trips_in_camel_case() {
+        let mut cfg = AppConfig::default();
+        cfg.session_title.enabled = false;
+        cfg.session_title.per_agent.pi = false;
+        cfg.session_title.sync_terminal = false;
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["sessionTitle"]["enabled"], false);
+        assert_eq!(json["sessionTitle"]["perAgent"]["pi"], false);
+        assert_eq!(json["sessionTitle"]["syncTerminal"], false);
+        assert_eq!(json["sessionTitle"]["syncNative"], true);
+        let back: AppConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(back.session_title, cfg.session_title);
+    }
+
+    #[test]
+    fn the_title_rule_needs_the_master_switch_and_the_agents_row() {
+        use crate::agents::AgentKind;
+        let mut cfg = SessionTitleConfig::default();
+        cfg.per_agent.grok = false;
+        assert!(cfg.rule_for(AgentKind::Claude));
+        assert!(!cfg.rule_for(AgentKind::Grok));
+        cfg.enabled = false;
+        assert!(!cfg.rule_for(AgentKind::Claude));
     }
 
     #[test]
