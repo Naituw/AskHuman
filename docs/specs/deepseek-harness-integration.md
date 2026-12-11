@@ -1,6 +1,6 @@
 # DeepSeek Harness（dsh）接入规格
 
-> 状态：**调研与实测完成；整体设计与「新建任务路线」细节均已由用户确认（D6–D16）；首版已在 Dev Worktree（分支 `feat/dsh-harness`）实现，并用真实 `dsh web` + 真实 AskHuman 二进制在隔离实例里实测（§11）。D17–D19 是实现期的补充 / 偏离，等用户确认（§8 Q9–Q14），联调中另发现一个待确认项（§8 Q15）；分支已变基到合入「会话标题同步」之后的 `main`，为与其他家族保持一致补了 D20（dsh 的会话标题，含原生回写），同样等用户确认（§8 Q16）；打包构建上的真实弹窗端到端已做（§11.4）；Desktop App、`dsh headless`、Windows / Linux 仍待验证（§9）** · 日期：2026-12-11（实现与验证记录补于实现完成时）
+> 状态：**调研与实测完成；整体设计与「新建任务路线」细节均已由用户确认（D6–D16）；首版已在 Dev Worktree（分支 `feat/dsh-harness`）实现，并用真实 `dsh web` + 真实 AskHuman 二进制在隔离实例里实测（§11）。D17–D19 是实现期的补充 / 偏离，等用户确认（§8 Q9–Q14），联调中另发现一个待确认项（§8 Q15）；分支已变基到合入「会话标题同步」之后的 `main`，为与其他家族保持一致补了 D20（dsh 的会话标题，含原生回写），同样等用户确认（§8 Q16）；打包构建上的真实弹窗端到端已做（§11.4）；子 agent 守卫与压缩后的恢复提醒也已在真实 `dsh web` 上实测（§11.3）；最后一轮批量确认（§8 Q9–Q16）发出时用户处于离开模式、没有答复，已按各项「我的建议」实施、仍待确认，合并与推送按约定暂缓；Desktop App、`dsh headless`、Windows / Linux 仍待验证（§9）** · 日期：2026-12-11（实现与验证记录补于实现完成时）
 > 适用：`@deepseek-ai/dsh@0.2.2-rc.5`（Node ≥ 24.9；**预览版**，官方明确「产品功能与插件 API 会继续快速迭代」）· macOS。Desktop 版本机未安装、Windows 未验证，见 §9。
 > 标记：✅ 已验证（源码 / 文档 / 本机实测）· 🔶 推断（有依据但未端到端验证）· ❓ 未验证（实现阶段由测试或真机实验覆盖）
 > 实验环境：隔离的 `DSH_HOME=/private/tmp/dsh-lab/home`、本机回环 mock 模型（OpenAI 兼容）、无真实账号 / 模型 / 外网；**没有触碰用户的真实 `~/.dsh`、真实 AskHuman 实例或任何计费服务**。实验脚手架在 `/private/tmp/dsh-lab/`（本机临时目录）；其中可复用的部分已整理成仓库内的 E2E 夹具，见 §6.13。
@@ -28,12 +28,12 @@
 - [x] **生命周期**：注册表、历史 / 转录 / 标题、手机与 Mac 控制台可见（§6.5、§6.11）
 - [x] **控制**：插话 / 停止 / 续聊 / Stop 钩子，走长连接订阅、不轮询（D7，§6.8；续聊对空闲与已结束会话实测，已结束会话由宿主恢复）
 - [x] **新建任务**：宿主路线 + 终端路线（`dsh web`）+ 偏好设置 + 统一就绪判定（设置页就绪矩阵 / `doctor` / 手机「新建任务」页 / IM `/new`）；任务在 dsh 界面里实时可见（D3、D14–D16，§6.6；宿主路线、暂存的终端路线、幂等重试都在真实宿主里实测）
-- [x] **子 agent 守卫**（D9，§6.7；Node 夹具 + 宿主桩验证）
+- [x] **子 agent 守卫**（D9，§6.7；Node 夹具 + 宿主桩验证；真实 `dsh web` 实测见 §11.3）
 - [x] **权限转发**（D10，§6.10）——**并行共存验证不成立**，实现的是「独占优先 + 回落」，按 D10 的约定回来问用户（D18，§8 Q10）
-- [x] **上下文恢复**（压缩 / 续聊，§6.9；Node 夹具验证；真实压缩的端到端见 §9）
+- [x] **上下文恢复**（压缩 / 续聊，§6.9；Node 夹具验证；真实 `/compact` 压缩后的端到端见 §11.3）
 - [x] **能力探测与降级**，不绑定版本（D11，§6.12；`hello` 帧带逐项能力与缺失原因，设置页 / `doctor` 展示）
 - [x] **检测 / 设置 / `doctor` / iOS 就绪矩阵 / 多语言 / wiki 文档**（§6.12；`docs/wiki/deepseek-harness-setup{,.en}.md`）
-- [x] **E2E 夹具入库**（D13，§6.13）：`scripts/dsh-plugin.node-test.mjs`（20 项，无需安装 dsh）、`scripts/dsh-drift.node-test.mjs`（有 dsh 才跑的漂移检查）、各 Rust 单测；**真实宿主联调的脚手架（mock 模型 + `dsh web`）未入库**，原因见 §6.13
+- [x] **E2E 夹具入库**（D13，§6.13）：`scripts/dsh-plugin.node-test.mjs`（21 项，无需安装 dsh）、`scripts/dsh-drift.node-test.mjs`（有 dsh 才跑的漂移检查）、各 Rust 单测；**真实宿主联调的脚手架（mock 模型 + `dsh web`）未入库**，原因见 §6.13
 - [ ] **真实 Desktop App 验证**（需要用户的机器，§9）
 
 **已撤回的早期结论**（首轮分析里我说错了，不要再引用）：
@@ -282,7 +282,9 @@ MCP 服务进程看不到会话身份（§4.7），所以沿用 **Grok 的旁路
 
 ### 6.7 子 agent 守卫（已确认纳入，D9）
 
-`tools/pre-execute` 里判定 `exec.agent.session.header.origin === 'subagent'`（或 `options.subagentDepth > 0`），对 AskHuman 调用（bash 命令解析，参考 Pi 扩展的 `isAskHumanCommand`；或 MCP 工具名 `mcp__askhuman__*`）返回 `deny` 并附原因。❓ `deny` 决策对象的精确形状（`PreToolDecision`）在实现阶段读 `dsh-tools/src/contracts.ts` 定稿。
+`tools/pre-execute` 里判定 `exec.agent.session.header.origin === 'subagent'`（或 `options.subagentDepth > 0`），对 AskHuman 调用（bash 命令解析，参考 Pi 扩展的 `isAskHumanCommand`；或 MCP 工具名 `mcp__askhuman__*`）返回 `deny` 并附原因。
+
+**实现与实测**：决策对象是 `{ kind: "deny", reason }`，原因文案取自 `__subagent-hook dsh`（与 Claude / Codex 同一段「你是子 agent，不要使用 AskHuman」），取不到时用插件内置的同文案兜底；子 agent 的 `agent/created` 上还会把同一段文案作为用户消息注入。真实 `dsh web` 上实测通过（§11.3）：模型调 `subagent` 工具派出子 agent，子 agent 的 AskHuman 命令与 `mcp__askhuman__set_session_title` 都被拒绝并带着该文案（命令没有执行：工具结果是拒绝文案，而不是命令输出），父会话标题也没有被子 agent 改动。
 
 ### 6.8 插话 / 停止 / 续聊 / Stop 钩子
 
@@ -303,9 +305,9 @@ MCP 服务进程看不到会话身份（§4.7），所以沿用 **Grok 的旁路
 
 ### 6.9 上下文恢复
 
-规则块在压缩后会被 dsh 作为基线重新注入（文档：压缩后基线重发；V11 验证首次注入）。Claude / Codex 额外在 `SessionStart(compact)` 注入一句「去执行 `AskHuman --show-last`」；dsh 对应的做法是 `agent/created {source:'compact'|'resume'}` 时 `agent.inject(...)`。❓ `inject` 的送达时机与压缩触发的端到端行为未实测（需要构造压缩场景），实现阶段补测。
+规则块在压缩后会被 dsh 作为基线重新注入（文档：压缩后基线重发；V11 验证首次注入）。Claude / Codex 额外在 `SessionStart(compact)` 注入一句「去执行 `AskHuman --show-last`」；dsh 对应的做法是 `agent/created {source:'compact'|'resume'}` 时 `agent.inject(...)`。当时 `inject` 的送达时机与压缩触发的端到端行为未实测；实现时改用 `compaction/end` 作触发点，并已在真实宿主里实测（§11.3）。
 
-**实现**：触发点是 `session/event` 的 `compaction/end`（无错误时）——不是 `agent/created(compact)`；插件调 `__context-recovery-hook dsh session-start`（`source: "compact"`），把返回的 `additionalContext` 用 `agent.inject` 排进会话。`inject` 不会唤醒空闲 agent，文本随下一次请求发出；回合内压缩则在下一个 step 送达。逻辑有 Node 夹具覆盖，真实压缩的端到端未做（§9）。
+**实现**：触发点是 `session/event` 的 `compaction/end`（无错误时）——不是 `agent/created(compact)`；插件调 `__context-recovery-hook dsh session-start`（`source: "compact"`），把返回的 `additionalContext` 用 `agent.inject` 排进会话。`inject` 不会唤醒空闲 agent，文本随下一次请求发出；回合内压缩时，文本在钩子进程返回、`inject` 执行之后的下一次请求里送出（赶上紧接着的那个 step，还是晚一个 step 或到下一回合，取决于钩子进程返回的快慢——没有构造这种场景，也没有做成必须赶上某一个 step）。逻辑有 Node 夹具覆盖；空闲会话上由真实 `/compact` 触发的端到端已在真实 `dsh web` 上实测（§11.3），回合内压缩（压力触发）没有构造。
 
 ### 6.10 权限转发（已确认纳入，D10）
 
@@ -357,7 +359,7 @@ dsh 文档里有「人或机器答复器」接缝（`approval/request` waterfall
 
 **实际入库的夹具**：
 
-- `scripts/dsh-plugin.node-test.mjs`（`pnpm test` 里的 `node --test scripts/*.node-test.mjs`，**不需要安装 dsh**）：按 `dsh_plugin.rs` 的方式渲染真实的 `plugin.mjs`，装进一个 Cordis 形的假宿主（`ctx.on` 含 prepend 与 `next()` 链、`ctx.get` 服务），并用一个会记录调用、按表回复的假 `AskHuman` 可执行文件。20 项：生命周期上报的顺序与身份、沙箱授权（只给根会话、resume 后再授、无策略服务时照常上报）、CLI 的 24 h 拦回与插话、MCP 旁路绑定、子 agent 守卫、权限转发（允许 / 拒绝 / 回落 / 已取消 / 关闭）、提问接管（答案 / 关闭 / 回落 / approval 与倒计时不接管）、Stop 确认（继续 / 结束 / 被新消息撤回 / 关闭）、压缩后的恢复提醒、AskHuman 不可用时绝不影响宿主、宿主链路的 `hello` 与能力、创建任务的幂等与「失败不记」、畸形命令的拒绝、续聊与 `control_operation_id`、目录。
+- `scripts/dsh-plugin.node-test.mjs`（`pnpm test` 里的 `node --test scripts/*.node-test.mjs`，**不需要安装 dsh**）：按 `dsh_plugin.rs` 的方式渲染真实的 `plugin.mjs`，装进一个 Cordis 形的假宿主（`ctx.on` 含 prepend 与 `next()` 链、`ctx.get` 服务），并用一个会记录调用、按表回复的假 `AskHuman` 可执行文件。21 项：生命周期上报的顺序与身份、沙箱授权（只给根会话、resume 后再授、无策略服务时照常上报）、CLI 的 24 h 拦回与插话、MCP 旁路绑定、子 agent 守卫、权限转发（允许 / 拒绝 / 回落 / 已取消 / 关闭）、提问接管（答案 / 关闭 / 回落 / approval 与倒计时不接管）、Stop 确认（继续 / 结束 / 被新消息撤回 / 关闭）、压缩后的恢复提醒、AskHuman 不可用时绝不影响宿主、宿主链路的 `hello` 与能力、创建任务的幂等与「失败不记」、畸形命令的拒绝、续聊与 `control_operation_id`、目录。
 - `scripts/dsh-drift.node-test.mjs`：**仅在找得到 `dsh`**（`DSH_BIN` 或 PATH）时运行，否则跳过；检查已安装的 dsh 仍然命名着插件用到的每个事件、服务与方法，且出厂 `bash-sandbox` 行的 `config` 仍只有 AskHuman 在 CLI 补丁里 restate 的那一项。它只用来提前发现漂移，不影响产品运行时。
 - 各 Rust 单测：补丁区块（含冲突）、规则块、宿主链路帧、`Manager`、`deliver`、暂存与认领、`task_launch`、`agent_start` 判定、设置页 / iOS 的路线与能力展示。
 
@@ -400,12 +402,14 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 | Q15 | 守护进程空闲退出与宿主连接（§6.8，真实宿主联调中发现） | 守护进程默认 5 分钟没有请求、没有「工作中」的 agent 就空闲退出；退出后桥接进程退避重连但不会拉起守护进程，下一次有人启动守护进程后宿主在 ≤10 s 内重新检入，这段时间里新建任务看不到宿主。(a) 维持现状并写进文档（当前）；(b) 有宿主连接时守护进程不空闲退出（与 Codex Desktop 可用时保活同构，代价是 dsh 运行期间守护进程与弹窗宿主常驻）；(c) 守护进程冷启动后，对「上次在线、进程仍活着」的宿主，创建任务时有界等待其检入，而不是立刻回退到终端路线（事件驱动的有界等待，不是轮询） | ❓ **待用户确认**；我的建议 (a)：影响只在守护进程刚冷启动的 ≤10 s，用户通常还在填表；(b) 的常驻成本不值得；(c) 值得做，但可以放到后续版本 |
 | Q16 | dsh 的会话标题原生回写（D20，§6.11；你要求「与所有 Agent 一致」，但没有点名这一项，所以单列确认） | (a) 保留：宿主 `sessionController.rename` 实时写入，L2，没有宿主时只在 AskHuman 与终端里显示（已实现）；(b) 只做协议规则 + 命令入口 + AskHuman 层，原生层先记 L0（标题不进 dsh 自己的会话列表） | ❓ **待用户确认**；我的建议 (a)：与 Cursor / Antigravity 同级，通道是 dsh 官方的 session controller 接口，写入的效果与你在 dsh 里手动改名完全一样；(b) 会让 dsh 成为唯一一个有现成通道却不用的家族 |
 
+> **记录**：实现、验证与本地提交完成后，Q9–Q16（以及「是否合并到 `main`、是否推送」）作为最后一轮批量确认发给用户时，AskHuman 返回的是「用户已离开（离开模式）」，没有拿到答复。按离开模式的指引，普通的实现取舍按上表各行「我的建议」执行（代码与文档已体现）；用户明确限定的范围仍然有效——完成并验证前不合并到 `main`、不推送，合并前再问——所以分支只停在本地提交。上表这些行因此仍是「待用户确认」，用户回来后按答复改状态；若某项答复与建议不同，改动点见 §11.1 的代码地图。
+
 ## 9. 风险与未验证项
 
 - ❓ **Desktop 版**：本机未安装。需确认它是否同样读取 `$DSH_HOME/cordis.patch.yml`、`desktop` profile 是否带 `sessionController / workspaceRegistry / mcpManager`、`DSH_HOME` 是否与 `dsh web` 共用。
 - ❓ **Windows**：`pwsh-sandbox` 忽略额外可写目录授权，CLI 模式在 Windows 上可能写盘失败；dsh 的 Windows 行为整体未验证。
 - ✅ **AskHuman CLI 主路径写哪些文件**：已实测（§6.3，D8 的结果）——提问 / `--whats-next` / `--agent-help` / away 都不写盘，只有 `--show-last` 写自己的目录。
-- ❓ 真实压缩场景下 `compaction/end` → `agent.inject` 的端到端行为：逻辑有 Node 夹具覆盖；续聊（`resume`）已在真实宿主里实测，真实压缩需要把一次长对话压缩到触发，未做。
+- 🔶 真实压缩场景下 `compaction/end` → `agent.inject` 的端到端行为：空闲会话上的手动 `/compact` 已在真实宿主里实测，恢复提醒随下一次请求送出（§11.3）；续聊（`resume`）同样实测过。没有构造的是回合内的压力压缩（那条路径由 Node 夹具覆盖，依据是 dsh 文档对 `compaction/end` 与 `inject` 的描述）。
 - 🔶 多宿主并存（Desktop 与 `dsh web` 同时运行、各加载一份插件）：注册表按宿主 pid 区分。已有单测覆盖「消息先给最先上报该会话的宿主，宿主没了由另一个持有该会话的宿主恢复」「同一宿主 id 的第二条连接被拒」「创建任务给最先连上且能创建的宿主」；单宿主 + 暂存终端路线在真实 `dsh web` 上实测过，真实的多宿主并存未实测。
 - ✅ `bash-sandbox` 补丁与用户自有补丁冲突、home 补丁文件被用户手改后的受管区块修复：已实现，有单测（`dsh_plugin.rs`：陈旧区块原地替换、顶层结构不支持与外来同 id 行报冲突、CLI 的 `bash-sandbox` 只在要 CLI 时才冲突）。
 - 🔶 dsh 预览期 API 漂移：运行时只做能力探测 + 降级，**不绑定版本**（D11）；用夹具对最新版做漂移回归，只用来提前发现问题。
@@ -486,6 +490,16 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 
 没有实测、只有单测 / Node 夹具覆盖的两条：没有宿主连接（`Skipped`）、宿主缺 `rename` 能力（`Skipped` 且列入 `missing`）。dsh 自己的自动标题与我们的显式标题「同时在途」的竞态没有构造，依据是 dsh 文档对 `rename` 的描述（进行中的自动生成被取代）。
 
+**子 agent 守卫与压缩后的恢复提醒（真机实测）**（同一套隔离环境，MCP 模式，所以恢复提醒用的是 MCP 变体；检查对象是 mock 模型收到的完整请求体，没有创建任何 Cursor 任务）：
+
+| 场景 | 结果 |
+|---|---|
+| 守卫：派出子 agent | mock 脚本让父会话的模型调用 `subagent` 工具（`{description, name, prompt}`）。子 agent 的第一次模型请求里带着一条用户消息「You are a subagent. Do not use AskHuman.」，父会话的第一次请求里没有 |
+| 守卫：拦截 | 子 agent 在 bash 里运行 `AskHuman --show-last`（带 24 h 超时）→ 工具结果是 `Error: You are a subagent. Do not use AskHuman.`，命令没有执行（结果不是命令输出）；接着调用 `mcp__askhuman__set_session_title` → 同样的拒绝；子 agent 正常收尾，父会话收到 `Background subagent asker finished …`。AskHuman 的监视器里仍只有父会话一行，标题没有被子 agent 的命名改动 |
+| 压缩后的恢复提醒 | 在一个有历史的空闲会话上，经宿主的命令服务执行 `/compact`（交互适配器调用的同一个 `commands.execute`），结果 `Compacted 9 history items (~2147 tokens).`；再发一条新消息：**紧随其后的那次主请求**里，在保留下来的历史与新消息之间多出一条用户消息「You were just summarized. Call the AskHuman MCP `show_last` tool now to retrieve the full last AskHuman question and answer before continuing.」——`compaction/end` → `inject` → 随下一次请求送出成立。CLI 模式的变体（`Run AskHuman --show-last now …`）由同一个 `__context-recovery-hook dsh` 按模式给出，两种文案有 Rust 单测，插件侧有 Node 夹具，没有在真实宿主里再单独跑 CLI 模式 |
+
+没有构造的：回合内的压力压缩。`/compact` 是经宿主服务触发的，没有在浏览器里手敲命令（两者进入的是同一个命令运行时，随后的 `compaction/*` 事件相同）。证据（mock 模型收到的请求体）在本机 `/private/tmp/dsh-lab/title/mock-log/`（未入库）。
+
 **重做这套联调时的要点与坑**：
 
 - 实验里启动的每个进程（`dsh web`、插件拉起的 AskHuman 子进程）都要带隔离实例的目标（`AskHuman --instance isolated --home <目录> dev target` 的输出，设为 `ASKHUMAN_RESOLVED_TARGET_V1`）**和假的 `HOME`**：`paths::integration_home()` 跟随调用进程的 `HOME`，隔离目标只移动配置目录——漏掉假 `HOME` 会把实验产物写进真实账号的 `~/.dsh`（实验早期就踩过一次，已清理）。
@@ -513,4 +527,4 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 
 **这次联调的教训**：桩验证绕过了守护进程里按 agent 家族做的校验，所以「钩子进程输出正确」不等于「守护进程接受」。以后新增家族时，凡是能走到守护进程的入口（提问、确认、请求恢复、历史），都要在带守护进程的环境里至少真实走一遍。
 
-**仍未实测**：真实压缩后的恢复提醒、子 agent 守卫（只有 Node 夹具与单测）、手机 / IM 上答复同一张卡片、弹窗里「取消 / 稍后回答」两个出口、Desktop App、`dsh headless`、Windows / Linux（§9）。
+**仍未实测**：回合内的压力压缩（压缩后的恢复提醒只实测了手动 `/compact` 这条路径，§11.3）、手机 / IM 上答复同一张卡片、弹窗里「取消 / 稍后回答」两个出口、Desktop App、`dsh headless`、Windows / Linux（§9）。
