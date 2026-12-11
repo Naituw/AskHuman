@@ -773,7 +773,8 @@ fn is_executable_file(path: &Path) -> bool {
 /// The AskHuman MCP tools whose calls are self-calls. `whats_next` and `todo_add` are tools that are
 /// not listed any more but that a session may still call, and must not be asked for approval either
 /// (docs/specs/ask-call-shapes.md D13). `todo` is one tool for several actions: `add` (what
-/// `todo_add` was) and `claim` / `release` (advisory marks the person can undo at any time) are
+/// `todo_add` was), `claim` / `release` (advisory marks the person can undo at any time) and `note` /
+/// `ask_later` (they only write on a todo's thread, which the person reads and can clear) are
 /// self-calls; the others keep the normal approval flow.
 fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
     match tool_name {
@@ -782,7 +783,7 @@ fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
             tool_input
                 .and_then(|input| input.get("action"))
                 .and_then(Value::as_str),
-            Some("add" | "claim" | "release")
+            Some("add" | "claim" | "release" | "note" | "ask_later")
         ),
         _ => false,
     }
@@ -2326,8 +2327,9 @@ mod tests {
             &codex_home,
             &exe
         ));
-        // The one `todo` tool: only `add` and the advisory `claim` / `release` are self-calls.
-        for action in ["add", "claim", "release"] {
+        // The one `todo` tool: only `add`, the advisory `claim` / `release` and the thread writes
+        // `note` / `ask_later` are self-calls.
+        for action in ["add", "claim", "release", "note", "ask_later"] {
             assert!(
                 mcp_self_call_at(
                     "mcp__askhuman__todo",
@@ -2515,8 +2517,9 @@ mod tests {
         assert!(claude_self_call_at(&whats_next, &home, &exe, None));
         let todo_add = claude_input("mcp__askhuman__todo_add", json!({ "text": "x" }), &cwd);
         assert!(claude_self_call_at(&todo_add, &home, &exe, None));
-        // The one `todo` tool: only `add` and the advisory `claim` / `release` are self-calls.
-        for action in ["add", "claim", "release"] {
+        // The one `todo` tool: only `add`, the advisory `claim` / `release` and the thread writes
+        // `note` / `ask_later` are self-calls.
+        for action in ["add", "claim", "release", "note", "ask_later"] {
             let self_call = claude_input(
                 "mcp__askhuman__todo",
                 json!({ "action": action, "text": "x" }),

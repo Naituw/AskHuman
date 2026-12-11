@@ -2622,9 +2622,9 @@ mod tests {
         // adding a tool, or growing one, is a decision: raise this number on purpose. Folding the four
         // `todo_*` tools into `todo` (docs/specs/todo-collaboration.md D2) is what keeps the catalog
         // from growing with every new todo action: the catalog was 9208 bytes before `todo` replaced
-        // them and measures 7402 with `claim` and `release` in it (D3); the budget leaves about 6%
-        // of room.
-        const BUDGET: usize = 7900;
+        // them and measures 8542 with `claim`, `release`, `note` and `ask_later` in it (D3, D4, D20),
+        // which is still below where the four tools left it; the budget leaves about 2% of room.
+        const BUDGET: usize = 8700;
         let size = listed_tools_size(&AskServer::with_features(false, true));
         assert!(
             size <= BUDGET,
@@ -2866,10 +2866,26 @@ mod tests {
         assert_eq!(
             schema.pointer("/properties/action/enum"),
             Some(&json!([
-                "list", "get", "add", "update", "claim", "release", "done", "help"
+                "list",
+                "get",
+                "add",
+                "update",
+                "claim",
+                "release",
+                "note",
+                "ask_later",
+                "done",
+                "help"
             ]))
         );
-        for property in ["text", "files", "todoId", "removeAttachmentIds", "topic"] {
+        for property in [
+            "text",
+            "files",
+            "todoId",
+            "options",
+            "removeAttachmentIds",
+            "topic",
+        ] {
             assert!(
                 schema.pointer(&format!("/properties/{property}")).is_some(),
                 "{property}"

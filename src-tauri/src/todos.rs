@@ -11,6 +11,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+mod thread;
+pub use thread::{
+    answer, answer_at, ask_at, remove_item, remove_item_at, write_note, write_note_at, Answer,
+    Answered, Appended, Asked, AskedOption, Note, NoteFile, Reply, ThreadBody, ThreadError,
+    ThreadItem, Waiting,
+};
+
 /// Who did something to a todo: a person, or an Agent session. What a caller may do can depend on it
 /// (an Agent removes only the attachments an Agent added).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +151,9 @@ pub struct TodoEntry {
     /// The person marked it as a reminder for themself: no Agent may claim or complete it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reminder_only: bool,
+    /// What was written on it and asked about it, oldest first (see [`thread`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread: Vec<ThreadItem>,
 }
 
 impl TodoEntry {
@@ -180,6 +190,10 @@ pub struct DoneTodoEntry {
     pub done_by: Option<Actor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_how: Option<DoneHow>,
+    /// Kept from the pending entry: the thread goes into the history with its todo and back out when
+    /// the todo is restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread: Vec<ThreadItem>,
 }
 
 /// 选项类展示点（whats-next 卡 / Stop 卡 / IM `/todo-rm` 删除卡）最多列出的待办条数
@@ -1183,13 +1197,32 @@ pub fn take_as_at(
     }
 }
 
-/// Why an Agent may not complete a todo.
+/// Why an Agent may not work on a todo (complete it, or write on its thread).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompleteRefusal {
+pub enum Refusal {
     /// The person marked it as a reminder for themself.
     ReminderOnly,
     /// Another conversation holds it and its claim has not lapsed.
     ClaimedByOther(Claim),
+}
+
+impl TodoEntry {
+    /// Why `actor` may not work on this todo at `now_ms`, if it may not. A person is never refused: no
+    /// rule restricts what a person does with their own todos.
+    pub fn refusal_for(&self, actor: &Actor, now_ms: u64) -> Option<Refusal> {
+        if !actor.is_agent() {
+            return None;
+        }
+        if self.reminder_only {
+            return Some(Refusal::ReminderOnly);
+        }
+        match self.live_claim(now_ms) {
+            Some(claim) if !claim.by.is_same_claimant(actor) => {
+                Some(Refusal::ClaimedByOther(claim.clone()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Why [`complete_for_agent_at`] completed nothing.
@@ -1197,7 +1230,7 @@ pub enum CompleteRefusal {
 pub enum CompleteError {
     /// No such pending todo: finished, removed or never there.
     NotPending,
-    Refused(CompleteRefusal),
+    Refused(Refusal),
     Persist,
 }
 
@@ -1213,16 +1246,9 @@ pub fn complete_for_agent_at(
     now_ms: u64,
     history_limit: usize,
 ) -> Result<TodoEntry, CompleteError> {
-    let gate = |entry: &TodoEntry| {
-        if entry.reminder_only {
-            return Err(CompleteRefusal::ReminderOnly);
-        }
-        match entry.live_claim(now_ms) {
-            Some(claim) if !claim.by.is_same_claimant(actor) => {
-                Err(CompleteRefusal::ClaimedByOther(claim.clone()))
-            }
-            _ => Ok(()),
-        }
+    let gate = |entry: &TodoEntry| match entry.refusal_for(actor, now_ms) {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
     };
     match take_impl(
         path,
@@ -1288,6 +1314,7 @@ fn take_impl<E>(
                     reminder_only: e.reminder_only,
                     done_by: completion.by.clone(),
                     done_how: Some(completion.how),
+                    thread: e.thread.clone(),
                 });
             }
             if hist.len() > history_limit {
@@ -1342,6 +1369,7 @@ pub fn restore_at(path: &Path, lock: &Path, project: &str, id: &str) -> bool {
             created_by: done.created_by,
             claim: None,
             reminder_only: done.reminder_only,
+            thread: done.thread,
         });
     store_at(path, data);
     true
@@ -1358,6 +1386,8 @@ pub enum ClaimError {
     NotFound,
     /// The person marked it as a reminder for themself.
     ReminderOnly,
+    /// Its thread holds a question the person has not answered: it cannot go on until they do.
+    WaitingForHuman(Waiting),
     /// Another conversation holds it and its claim has not lapsed.
     Taken(Claim),
     Persist,
@@ -1393,6 +1423,9 @@ pub fn claim_at(
         .ok_or(ClaimError::NotFound)?;
     if entry.reminder_only {
         return Err(ClaimError::ReminderOnly);
+    }
+    if let Some(waiting) = entry.waiting() {
+        return Err(ClaimError::WaitingForHuman(waiting));
     }
     let (claim, renewed) = match entry.live_claim(now_ms) {
         Some(held) if !held.by.is_same_claimant(by) => {
@@ -2126,7 +2159,7 @@ mod tests {
         );
         assert_eq!(
             complete_for_agent_at(&t.file(), &t.lock(), "/p", &todo.id, &agent("s1"), T, 20),
-            Err(CompleteError::Refused(CompleteRefusal::ReminderOnly))
+            Err(CompleteError::Refused(Refusal::ReminderOnly))
         );
         assert_eq!(
             list_at(&t.file(), "/p").len(),
@@ -2154,7 +2187,7 @@ mod tests {
         };
         assert!(matches!(
             done(&agent("s2"), T + 1),
-            Err(CompleteError::Refused(CompleteRefusal::ClaimedByOther(_)))
+            Err(CompleteError::Refused(Refusal::ClaimedByOther(_)))
         ));
         assert_eq!(list_at(&t.file(), "/p").len(), 1);
         // Once the lease lapsed it is anyone's, and the completion names the one who did it.
