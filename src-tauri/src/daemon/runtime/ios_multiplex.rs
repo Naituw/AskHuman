@@ -1075,8 +1075,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         } => {
             let asset = view
                 .as_ref()
-                .and_then(|v| v.ask.as_ref())
-                .and_then(|a| a.message.files.get(*index))
+                .and_then(|v| v.remote_asset_at(*index))
                 .ok_or("unknown request attachment")?;
             let key = (host.clone(), asset.asset_id.clone(), variant.clone());
             let target = (r.clone(), *index, *generation);
