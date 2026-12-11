@@ -386,10 +386,15 @@ describe("request page visits", () => {
     await mountInbox(note("n1", 1), ask("b", 2, { agentSessionId: "other" }));
     await arrive(ask("q1", 3));
     expect(pane("q1").find(".ng-question-enter").exists()).toBe(true);
-    await row("b").trigger("click");
-    await flushPromises();
-    expect(pane("q1").attributes("data-answer-phase")).toBe("out");
-    expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+    // The body being left fades out for a fixed time on the page's clock. With the clock held, it is there to be looked at however
+    // long the machine takes to get here; on the real clock, a stall that long would let it finish before it is looked at.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await row("b").trigger("click");
+      await flushPromises();
+      expect(pane("q1").attributes("data-answer-phase")).toBe("out");
+      expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 
   it("does not fade the note footer of the same visit after the question leaves", async () => {

@@ -37,6 +37,20 @@ function trackListeners() {
   }
 }
 
+function unhookListeners() {
+  for (const { target, type, fn, capture } of listeners) target.removeEventListener(type, fn, capture as boolean);
+  listeners = [];
+}
+
+// A page of its own. A runtime leaves its highlight style in the head and its overlay host beside the body, and jsdom reads
+// every style sheet of the document to compute the style of every element: each runtime left behind slows the next one.
+function clearDocument() {
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+  // The overlay host sits outside <body>, so clearing the body leaves a previous test's behind.
+  document.querySelectorAll("ah-find-root").forEach((host) => host.remove());
+}
+
 function load(options: { overlayOnly?: boolean; theme?: "light" | "dark"; mac?: boolean; skip?: string; hostScrolls?: boolean } = {}) {
   const posted: Posted[] = [];
   const api = factory({
@@ -78,16 +92,12 @@ beforeEach(() => {
   scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {}) as unknown as ReturnType<typeof vi.fn>;
   vi.stubGlobal("CSS", { highlights: registry });
   vi.stubGlobal("Highlight", FakeHighlight);
-  document.head.innerHTML = "";
-  document.body.innerHTML = "";
-  // The overlay host sits outside <body>, so clearing the body leaves a previous test's behind.
-  document.querySelectorAll("ah-find-root").forEach((host) => host.remove());
+  clearDocument();
   trackListeners();
 });
 
 afterEach(() => {
-  for (const { target, type, fn, capture } of listeners) target.removeEventListener(type, fn, capture as boolean);
-  listeners = [];
+  unhookListeners();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -175,7 +185,9 @@ describe("htmlFindScript matching", () => {
       return lower.length === 1 ? lower : text.charAt(i);
     }).join("");
 
-  it("finds the same hits, in the same places, as reading the text a character at a time", () => {
+  // A thousand queries, each reading computed styles from jsdom: a quarter of a second on a quiet machine, and CPU work all the
+  // way through, so a machine busy with a build stretches it tenfold or more. The budget is the work's, not a single assertion's.
+  it("finds the same hits, in the same places, as reading the text a character at a time", { timeout: 30_000 }, () => {
     let state = 20260101;
     const random = (n: number) => {
       // mulberry32: a fixed sequence, so a failure can be run again.
@@ -203,7 +215,9 @@ describe("htmlFindScript matching", () => {
 
     let hits = 0;
     for (let round = 0; round < 250; round++) {
-      document.body.innerHTML = "";
+      // Every round has a page of its own: left to pile up, the runtimes of the rounds before slow each query of the rounds after.
+      clearDocument();
+      unhookListeners();
       const block = document.createElement(random(2) ? "p" : "pre");
       fill(block, 0);
       document.body.appendChild(block);
