@@ -503,6 +503,7 @@ impl Actor {
                 compression: true,
                 binary: true,
                 inline_snapshot: false,
+                inline_assets: true,
             };
             let mut body = hello.to_value();
             body["receiveRev"] = s.receive_rev.into();

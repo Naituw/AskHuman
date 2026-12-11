@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::history::{HistoryEntry, SendsPage};
-use crate::ios::history_view::{exchange_of, exchange_with_pictures, find_picture, PictureProbe};
+use crate::ios::history_view::{
+    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, populate_inline_assets,
+    PictureProbe,
+};
 use crate::ios::views::{history_thumbnail, mime_for, split_agent_key, AssetSource};
 use crate::ios::wire::{self, SESSION_HISTORY_PAGE_MAX};
 
@@ -103,11 +106,15 @@ fn page_with(
         .entries
         .iter()
         .map(|entry| {
-            if get.pictures {
+            let mut exchange = if get.pictures {
                 exchange_with_pictures(entry, probe)
             } else {
                 exchange_of(entry)
+            };
+            if get.inline_assets {
+                populate_inline_assets(entry, &mut exchange, probe);
             }
+            exchange
         })
         .collect();
     page.more = found.more;
@@ -123,7 +130,13 @@ fn exchange_with(
 ) -> wire::HistoryExchange {
     let mut answer = wire::HistoryExchange::empty(&get.req_id, &get.id);
     if enabled {
-        answer.item = find(&get.id).map(|entry| exchange_with_pictures(&entry, probe));
+        answer.item = find(&get.id).map(|entry| {
+            let mut exchange = exchange_with_pictures(&entry, probe);
+            if get.inline_assets {
+                populate_inline_assets(&entry, &mut exchange, probe);
+            }
+            exchange
+        });
     }
     answer
 }
@@ -139,7 +152,8 @@ fn picture_source(
         return None;
     }
     let entries = entries();
-    let found = find_picture(&entries, asset_id)?;
+    let found =
+        find_picture(&entries, asset_id).or_else(|| find_inline_asset(&entries, asset_id))?;
     let size = probe.size(&found.path)?;
     Some(AssetSource {
         asset_id: asset_id.to_string(),
@@ -238,6 +252,7 @@ mod tests {
             before_id: Some("cursor-id".into()),
             limit,
             pictures: false,
+            inline_assets: false,
         }
     }
 
@@ -480,6 +495,7 @@ mod tests {
         wire::HistoryExchangeGet {
             req_id: "x9".into(),
             id: id.into(),
+            inline_assets: false,
         }
     }
 

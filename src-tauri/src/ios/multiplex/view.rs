@@ -33,6 +33,11 @@ impl MacView {
                 file.thumb = None;
             }
         }
+        for inline in &mut request.inline_assets {
+            if let Some(asset) = &mut inline.asset {
+                asset.thumb = None;
+            }
+        }
         request.popup_kind.get_or_insert_with(|| {
             if request.ask.as_ref().is_some_and(|a| a.r#async) {
                 "note".into()

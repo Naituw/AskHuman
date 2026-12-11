@@ -484,6 +484,7 @@ impl Host for TestHost {
             binary: self.binary_supported.load(Ordering::SeqCst),
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
             notes: true,
+            inline_assets: true,
         }
     }
 
@@ -1028,6 +1029,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
             annotatable: false,
         }),
         confirm: None,
+        inline_assets: Vec::new(),
     };
     (Arc::new(ask), view)
 }
@@ -1085,6 +1087,7 @@ pub fn sample_confirm(id: &str, expires_at: i64) -> RequestView {
             submit_label: "Submit".into(),
             expires_at,
         }),
+        inline_assets: Vec::new(),
     }
 }
 
@@ -1658,6 +1661,7 @@ impl TestPhone {
             compression: self.compression,
             binary: self.binary,
             inline_snapshot: false,
+            inline_assets: true,
         })
         .await;
         let ack: wire::HelloAck = self.recv_body(t::HELLO_ACK).await;

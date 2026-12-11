@@ -329,14 +329,26 @@ fn short_hash(bytes: &[u8]) -> String {
 /// Keeps the first `keep` thumbnails of a view; `true` when any was dropped.
 fn drop_thumbs(view: &mut RequestView, keep: usize) -> bool {
     let mut dropped = false;
+    let mut kept = 0;
     if let Some(ask) = view.ask.as_mut() {
-        let mut kept = 0;
         for file in &mut ask.message.files {
             if file.thumb.is_some() {
                 if kept < keep {
                     kept += 1;
                 } else {
                     file.thumb = None;
+                    dropped = true;
+                }
+            }
+        }
+    }
+    for inline in &mut view.inline_assets {
+        if let Some(asset) = inline.asset.as_mut() {
+            if asset.thumb.is_some() {
+                if kept < keep {
+                    kept += 1;
+                } else {
+                    asset.thumb = None;
                     dropped = true;
                 }
             }
@@ -382,6 +394,7 @@ fn fit_view(mut view: RequestView) -> (RequestView, Vec<u8>) {
 fn light_view(view: &RequestView) -> RequestView {
     let mut light = view.clone();
     drop_thumbs(&mut light, 0);
+    light.inline_assets.clear();
     if let Some(ask) = light.ask.as_mut() {
         ask.message.text = truncate_chars(&ask.message.text, 1_000);
         ask.questions.clear();
@@ -486,6 +499,12 @@ fn resolve_wire_attachment_annotations(
                             .iter()
                             .position(|f| f.path == asset_path)
                             .or(*index);
+                        if matched_index.is_none() {
+                            return AttachmentAnnotationTarget::LinkedFile {
+                                path: asset_path,
+                                name: Some(asset.name.clone()),
+                            };
+                        }
                         return AttachmentAnnotationTarget::Attachment {
                             index: matched_index,
                             path: Some(asset_path),
@@ -698,7 +717,10 @@ impl Actor {
     /// Builds an `inbox.snapshot` carrying up to `SNAPSHOT_INLINE_MAX_COUNT` newest small full
     /// request views within the per-view and total JSON payload budgets so phones advertising
     /// `Hello::inline_snapshot` can render immediately without a `request.get` round trip.
-    pub(crate) fn inbox_snapshot_with_inline(&self) -> wire::InboxSnapshot {
+    pub(crate) fn inbox_snapshot_with_inline(
+        &self,
+        include_inline_assets: bool,
+    ) -> wire::InboxSnapshot {
         let mut snapshot = self.inbox_snapshot();
         let Ok(base_bytes) = serde_json::to_vec(&snapshot) else {
             return snapshot;
@@ -719,7 +741,10 @@ impl Actor {
             if snapshot.inline_views.len() >= wire::SNAPSHOT_INLINE_MAX_COUNT {
                 break;
             }
-            let view = self.with_note_reply_mode(self.requests.pending[idx].view.clone());
+            let mut view = self.with_note_reply_mode(self.requests.pending[idx].view.clone());
+            if !include_inline_assets {
+                view.inline_assets.clear();
+            }
             let Ok(view_bytes) = serde_json::to_vec(&view) else {
                 continue;
             };
@@ -826,11 +851,14 @@ impl Actor {
         for phone_id in &targets {
             let mut delivery = recovered.remove(phone_id).unwrap_or_default();
             if self.is_live(phone_id) && self.connected {
-                let request = if inline {
+                let mut request = if inline {
                     pending.view.clone()
                 } else {
                     light_view(&pending.view)
                 };
+                if !self.rt.get(phone_id).is_some_and(|rt| rt.inline_assets) {
+                    request.inline_assets.clear();
+                }
                 let sent = self.send(
                     phone_id,
                     &wire::RequestNew {
@@ -1108,7 +1136,10 @@ impl Actor {
 
     pub(super) fn on_request_get(&mut self, phone_id: &str, request_id: &str) {
         if let Some(pending) = self.requests.find(request_id) {
-            let request = self.with_note_reply_mode(pending.view.clone());
+            let mut request = self.with_note_reply_mode(pending.view.clone());
+            if !self.rt.get(phone_id).is_some_and(|rt| rt.inline_assets) {
+                request.inline_assets.clear();
+            }
             self.send(phone_id, &wire::RequestFull { request });
             return;
         }

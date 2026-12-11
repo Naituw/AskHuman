@@ -1014,7 +1014,9 @@ pub fn start_ios(
             Some(&entry.agent_kind),
             &entry.project,
         );
-        let mut view = crate::ios::views::confirm_view(&entry.request, &origin, entry.seq);
+        let built = crate::ios::views::confirm_view_with_assets(&entry.request, &origin, entry.seq);
+        let mut view = built.view;
+        let assets = built.assets;
         if let Some(session) = &session {
             let fallback_workspace = Some(origin.project_key().to_string());
             let (title, session_info) = tokio::join!(
@@ -1045,7 +1047,7 @@ pub fn start_ios(
             },
             ask: None,
             deadline_ms: Some(entry.request.expires_at_ms as i64),
-            assets: Vec::new(),
+            assets,
         });
         // `notify_waiters` only wakes tasks that are already waiting, so also poll the gate.
         loop {

@@ -18,9 +18,10 @@ use super::crypto;
 use super::preview;
 use super::views::mime_for;
 use super::wire::{
-    AssetRef, SessionAttachmentAnnotation, SessionExchange, SessionNoteReply, SessionQuestion,
-    SessionTextAnnotation, HISTORY_INPUT_MAX_CHARS, HISTORY_MESSAGE_MAX_CHARS,
-    HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX, HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES,
+    AssetRef, InlineAssetRef, InlineAssetStatus, SessionAttachmentAnnotation, SessionExchange,
+    SessionNoteReply, SessionQuestion, SessionTextAnnotation, HISTORY_INPUT_MAX_CHARS,
+    HISTORY_MESSAGE_MAX_CHARS, HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX,
+    HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES, MAX_INLINE_ASSETS,
 };
 use crate::history::{HistoryAnswer, HistoryEntry};
 
@@ -87,6 +88,7 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
             attachments: reply.attachments.len() as u64,
             notes: reply.annotations.len() as u64,
         }),
+        inline_assets: Vec::new(),
     }
 }
 
@@ -461,6 +463,116 @@ pub fn exchange_with_pictures(entry: &HistoryEntry, probe: &dyn PictureProbe) ->
 pub struct PictureLocation {
     pub path: PathBuf,
     pub name: String,
+}
+
+/// Deterministic 26-char base32 asset id for an inline Markdown reference in a recorded exchange.
+pub fn inline_asset_id(exchange_id: &str, primary_ref_key: &str) -> String {
+    let digest = Sha256::digest(
+        format!("askhuman.history.inline\0{exchange_id}\0{primary_ref_key}").as_bytes(),
+    );
+    crypto::base32_lower(&digest[..16])
+}
+
+fn entry_inline_targets(entry: &HistoryEntry) -> Vec<crate::inline_links::ResolvedInlineTarget> {
+    if !entry.is_markdown {
+        return Vec::new();
+    }
+    let mut texts: Vec<&str> = Vec::with_capacity(1 + entry.questions.len());
+    texts.push(entry.message.text.as_str());
+    for q in &entry.questions {
+        texts.push(q.message.as_str());
+    }
+    let base_dir = (!entry.project.trim().is_empty()).then(|| Path::new(entry.project.as_str()));
+    crate::inline_links::resolve_inline_targets(
+        &texts,
+        base_dir,
+        MAX_INLINE_ASSETS,
+        MAX_ASSET_BYTES,
+    )
+}
+
+/// Populates `exchange.inline_assets` for a recorded exchange using `probe` for file sizes and thumbnails.
+pub fn populate_inline_assets(
+    entry: &HistoryEntry,
+    exchange: &mut SessionExchange,
+    probe: &dyn PictureProbe,
+) {
+    let targets = entry_inline_targets(entry);
+    let mut out = Vec::with_capacity(targets.len());
+    for target in targets {
+        let Some(primary_key) = target.ref_keys.first() else {
+            continue;
+        };
+        if target.status != InlineAssetStatus::File {
+            out.push(InlineAssetRef {
+                ref_keys: target.ref_keys,
+                status: target.status,
+                asset: None,
+                name: Some(target.name),
+            });
+            continue;
+        }
+        let Some(path) = target.path else {
+            continue;
+        };
+        let asset_id = inline_asset_id(&entry.id, primary_key);
+        let mut reference = AssetRef {
+            asset_id,
+            name: target.name.clone(),
+            size: 0,
+            mime: mime_for(&target.name).to_string(),
+            is_image: target.is_image,
+            thumb: None,
+            too_large: false,
+            gone: false,
+            preview: false,
+            sha256: None,
+        };
+        match probe.size(&path) {
+            None => reference.gone = true,
+            Some(size) => {
+                reference.size = size;
+                reference.too_large = size > MAX_ASSET_BYTES;
+                if !reference.too_large && target.is_image {
+                    reference.thumb = probe.thumbnail(&path).map(|bytes| crypto::b64u(&bytes));
+                    reference.preview = preview::eligible(&target.name, size);
+                }
+            }
+        }
+        out.push(InlineAssetRef {
+            ref_keys: target.ref_keys,
+            status: InlineAssetStatus::File,
+            asset: Some(reference),
+            name: None,
+        });
+    }
+    exchange.inline_assets = out;
+}
+
+/// Finds an inline asset previously handed out by [`populate_inline_assets`] for one of `entries`.
+pub fn find_inline_asset<'a>(
+    entries: impl IntoIterator<Item = &'a HistoryEntry>,
+    asset_id: &str,
+) -> Option<PictureLocation> {
+    for entry in entries {
+        for target in entry_inline_targets(entry) {
+            if target.status != InlineAssetStatus::File {
+                continue;
+            }
+            let Some(primary_key) = target.ref_keys.first() else {
+                continue;
+            };
+            if inline_asset_id(&entry.id, primary_key) == asset_id {
+                if let Some(path) = target.path {
+                    return Some(PictureLocation {
+                        path,
+                        name: target.name,
+                    });
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The picture of one of `entries` that [`picture_id`] gave `asset_id`, if there is one. It only finds
