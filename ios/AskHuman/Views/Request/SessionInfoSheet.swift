@@ -86,6 +86,16 @@ struct SessionInfoSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var copiedField: String?
+    @State private var showsAllTitles = false
+
+    /// How many titles the list shows before it offers the rest.
+    private static let titleRowsShown = 6
+
+    /// The titles the session has had (docs/specs/session-title-sync.md §7.5): what the phone was told by the Mac, which
+    /// is asked again each time the sheet opens.
+    private var titleTimeline: SessionTitleTimeline? {
+        store.titleTimeline(macId: detail.macId, agentKey: detail.agentKey)
+    }
 
     private var liveAgentKey: String? {
         guard let key = detail.agentKey, store.state.agent(macId: detail.macId, agentKey: key) != nil else {
@@ -109,6 +119,9 @@ struct SessionInfoSheet: View {
                 }
                 if detail.hasSessionSection {
                     sessionSection
+                }
+                if let timeline = titleTimeline, timeline.hasHistory {
+                    titleHistorySection(timeline)
                 }
                 if let key = liveAgentKey {
                     Section {
@@ -135,6 +148,9 @@ struct SessionInfoSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("session-info-sheet")
+        .task(id: detail.agentKey) {
+            await store.refreshTitleTimeline(macId: detail.macId, agentKey: detail.agentKey)
+        }
     }
 
     private var headerSection: some View {
@@ -223,6 +239,66 @@ struct SessionInfoSheet: View {
                     .accessibilityIdentifier("session-info-session-id")
             }
         }
+    }
+
+    private func titleHistorySection(_ timeline: SessionTitleTimeline) -> some View {
+        let rows = timeline.rows
+        let shown = showsAllTitles ? rows : Array(rows.prefix(Self.titleRowsShown))
+        return Section {
+            ForEach(shown) { row in
+                titleRow(row)
+            }
+            if rows.count > Self.titleRowsShown {
+                Button {
+                    withAnimation { showsAllTitles.toggle() }
+                } label: {
+                    if showsAllTitles {
+                        Text("Show less")
+                    } else {
+                        Text("Show all \(rows.count) titles")
+                    }
+                }
+                .accessibilityIdentifier("session-info-title-history-more")
+            }
+        } header: {
+            Text("Title History")
+        }
+    }
+
+    private func titleRow(_ row: SessionTitleTimeline.Row) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: row.title)
+                    .font(.subheadline)
+                    .textSelection(.enabled)
+                if row.isCurrent {
+                    Text("Now")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                }
+            }
+            Text(verbatim: titleCaption(row))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-info-title-row")
+    }
+
+    /// When a title began and who gave it, when that is known.
+    private func titleCaption(_ row: SessionTitleTimeline.Row) -> String {
+        let started = row.startedAt.formatted(.dateTime.month().day().hour().minute())
+        let who: String? = switch row.source {
+        case .agent: String(localized: "Set by the Agent")
+        case .manual: String(localized: "Renamed by you")
+        case .auto: String(localized: "Automatic title")
+        case nil: nil
+        }
+        return [started, who].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func copyableRow(title: String, value: String, field: String) -> some View {

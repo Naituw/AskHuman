@@ -9,13 +9,13 @@ import XCTest
 extension TestMac {
     func handleSessionHistory(_ plain: Plain, from phoneId: String) async {
         guard let get = try? plain.body(as: SessionHistoryGet.self) else { return }
-        let (ignore, answer, held) = lock.withLock {
+        let (ignore, answer, held, titles) = lock.withLock {
             sessionHistoryGets.append(get)
-            return (ignoreSessionHistory, sessionHistoryAnswer, sessionHistories[get.agentKey] ?? [])
+            return (ignoreSessionHistory, sessionHistoryAnswer, sessionHistories[get.agentKey] ?? [], sessionTitleHistories[get.agentKey] ?? [])
         }
         guard !ignore else { return }
         let page: SessionHistory?
-        if let answer { page = answer(get) } else { page = Self.page(for: get, in: held) }
+        if let answer { page = answer(get) } else { page = Self.page(for: get, in: held, titles: titles) }
         if let page { await sendDown(page, to: phoneId) }
     }
 
@@ -34,13 +34,15 @@ extension TestMac {
 
     /// The page the Mac sends for `get` out of `held` (newest first): what is older than the cursor `(beforeMs, beforeId)`,
     /// or than `beforeMs` alone without an id, at most `limit` of it, and whether any is left.
-    static func page(for get: SessionHistoryGet, in held: [SessionExchange]) -> SessionHistory {
+    static func page(for get: SessionHistoryGet, in held: [SessionExchange], titles: [SessionTitleChange] = []) -> SessionHistory {
         let older = held.filter { exchange in
             guard let beforeId = get.beforeId else { return exchange.at < get.beforeMs }
             return exchange.at < get.beforeMs || (exchange.at == get.beforeMs && exchange.id < beforeId)
         }
         let limit = min(max(get.limit, 1), Wire.sessionHistoryPageMax)
-        return SessionHistory(reqId: get.reqId, agentKey: get.agentKey, items: Array(older.prefix(limit)), more: older.count > limit)
+        return SessionHistory(
+            reqId: get.reqId, agentKey: get.agentKey, items: Array(older.prefix(limit)), more: older.count > limit, titleHistory: titles
+        )
     }
 
     /// `count` exchanges of a session, newest first, `at` falling by one second each from `newest`.
