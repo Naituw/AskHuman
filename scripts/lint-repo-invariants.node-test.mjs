@@ -6,8 +6,10 @@ import test from "node:test";
 import {
   checkIosWebKitOverlay,
   checkObjc2DefaultFeatures,
+  checkRetiredEnvNames,
   parseAhPreviewRuntimeDeps,
   parseReleasePackageOpt3,
+  parseRetiredEnvNames,
   runAllChecks,
 } from "./lint-repo-invariants.mjs";
 
@@ -52,6 +54,51 @@ rav1e = { opt-level = 3 }
 debug = 1
 `);
   assert.deepEqual([...opt3].sort(), ["ah-preview", "rav1e"]);
+});
+
+test("checkRetiredEnvNames takes the names from the refusal and flags every other mention", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "ah-retired-env-"));
+  try {
+    const write = (relative, text) => {
+      const full = path.join(root, relative);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, text);
+    };
+    const source = 'const RETIRED: [&str; 2] = ["ASKHUMAN_OLD_HOME", "ASKHUMAN_OLD_KEYCHAIN"];\n';
+    assert.deepEqual(parseRetiredEnvNames(source), ["ASKHUMAN_OLD_HOME", "ASKHUMAN_OLD_KEYCHAIN"]);
+    assert.deepEqual(parseRetiredEnvNames("const OTHER: u8 = 1;"), []);
+
+    write("src-tauri/src/development/retired_env.rs", source);
+    // The refusal and the scripts that prove it may spell the names.
+    write("scripts/system-home-routing-smoke.mjs", "env.ASKHUMAN_OLD_HOME = poison;\n");
+    write("scripts/real-agent-routing-e2e.mjs", "const names = ['ASKHUMAN_OLD_KEYCHAIN'];\n");
+    // Everything else may not, whatever the file kind, and a longer name is a different variable.
+    write("src-tauri/src/other.rs", "fn a() {}\nlet home = std::env::var(\"ASKHUMAN_OLD_HOME\");\n");
+    write("docs/guide.md", "Set `ASKHUMAN_OLD_KEYCHAIN=1` to skip the keychain.\n");
+    write("scripts/clean.mjs", "const kept = 'ASKHUMAN_OLD_HOME_DIR and ASKHUMAN_OLD_HOMES';\n");
+    writeFileSync(path.join(root, "image.bin"), Buffer.from([0, 1, 2, 65, 83, 75, 72, 85, 77, 65, 78]));
+    const files = [
+      "src-tauri/src/development/retired_env.rs",
+      "scripts/system-home-routing-smoke.mjs",
+      "scripts/real-agent-routing-e2e.mjs",
+      "src-tauri/src/other.rs",
+      "docs/guide.md",
+      "scripts/clean.mjs",
+      "image.bin",
+      "deleted-but-still-listed.txt",
+    ];
+    const errors = checkRetiredEnvNames(root, files);
+    assert.equal(errors.length, 2, errors.join("\n"));
+    assert.ok(errors.some((e) => e.startsWith("src-tauri/src/other.rs:2 ") && e.includes("ASKHUMAN_OLD_HOME")));
+    assert.ok(errors.some((e) => e.startsWith("docs/guide.md:1 ") && e.includes("ASKHUMAN_OLD_KEYCHAIN")));
+
+    rmSync(path.join(root, "src-tauri/src/development/retired_env.rs"));
+    const lost = checkRetiredEnvNames(root, files);
+    assert.equal(lost.length, 1);
+    assert.match(lost[0], /cannot read the retired variable names/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("checkIosWebKitOverlay flags the WebKit calls that link libswiftWebKit and spares the Objective-C forms", () => {
