@@ -434,169 +434,175 @@ mod tests {
         assert!(card.agent_kind.is_none());
     }
 
-    #[tokio::test]
-    async fn every_open_question_gets_one_card_and_a_card_whose_question_closed_is_withdrawn() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state(dir.path());
-        let runtime = state.recovery.as_ref().unwrap();
-        let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
-        let first = add_at(&path, &lock, PROJECT, "first").unwrap().id;
-        let second = add_at(&path, &lock, PROJECT, "second").unwrap().id;
-        let q1 = ask_at(
-            &path,
-            &lock,
-            PROJECT,
-            &first,
-            &agent(),
-            "Ship it?",
-            &yes_no(),
-            1_000,
-        )
-        .unwrap()
-        .item
-        .id;
-        let q2 = ask_at(
-            &path,
-            &lock,
-            PROJECT,
-            &second,
-            &agent(),
-            "Which one?",
-            &[],
-            2_000,
-        )
-        .unwrap()
-        .item
-        .id;
-        let (key1, key2) = (key(&first, &q1), key(&second, &q2));
-        let reconcile = || reconcile(&runtime.store, &state.registry, &path, Lang::En).unwrap();
-        let effect = |key: &str| runtime.store.owned_call(key).unwrap().unwrap().effect;
+    #[test]
+    fn every_open_question_gets_one_card_and_a_card_whose_question_closed_is_withdrawn() {
+        in_sandbox(|_| async {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let runtime = state.recovery.as_ref().unwrap();
+            let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
+            let first = add_at(&path, &lock, PROJECT, "first").unwrap().id;
+            let second = add_at(&path, &lock, PROJECT, "second").unwrap().id;
+            let q1 = ask_at(
+                &path,
+                &lock,
+                PROJECT,
+                &first,
+                &agent(),
+                "Ship it?",
+                &yes_no(),
+                1_000,
+            )
+            .unwrap()
+            .item
+            .id;
+            let q2 = ask_at(
+                &path,
+                &lock,
+                PROJECT,
+                &second,
+                &agent(),
+                "Which one?",
+                &[],
+                2_000,
+            )
+            .unwrap()
+            .item
+            .id;
+            let (key1, key2) = (key(&first, &q1), key(&second, &q2));
+            let reconcile = || reconcile(&runtime.store, &state.registry, &path, Lang::En).unwrap();
+            let effect = |key: &str| runtime.store.owned_call(key).unwrap().unwrap().effect;
 
-        let pass = reconcile();
-        assert_eq!(pass.announced, [key1.clone(), key2.clone()]);
-        assert!(pass.withdrawn.is_empty());
-        assert!(effect(&key1) == OwnedEffect::Waiting);
-        let record = runtime.store.owned_call(&key1).unwrap().unwrap();
-        let Some(Task::Ask(card)) = &record.task else {
-            panic!("the card is kept before it is shown");
-        };
-        assert_eq!(card.native_request_id.as_deref(), Some(key1.as_str()));
-        assert_eq!(card.questions[0].message, "Ship it?");
-        assert_eq!(
-            reconcile(),
-            Pass::default(),
-            "looking again changes nothing"
-        );
+            let pass = reconcile();
+            assert_eq!(pass.announced, [key1.clone(), key2.clone()]);
+            assert!(pass.withdrawn.is_empty());
+            assert!(effect(&key1) == OwnedEffect::Waiting);
+            let record = runtime.store.owned_call(&key1).unwrap().unwrap();
+            let Some(Task::Ask(card)) = &record.task else {
+                panic!("the card is kept before it is shown");
+            };
+            assert_eq!(card.native_request_id.as_deref(), Some(key1.as_str()));
+            assert_eq!(card.questions[0].message, "Ship it?");
+            assert_eq!(
+                reconcile(),
+                Pass::default(),
+                "looking again changes nothing"
+            );
 
-        // Answered where the todo is edited: its card has nothing left to ask.
-        let reply = Reply {
-            selected: vec!["Yes".into()],
-            text: None,
-        };
-        answer_at(
-            &path,
-            &lock,
-            PROJECT,
-            &first,
-            &q1,
-            &Actor::Human,
-            &reply,
-            3_000,
-        )
-        .unwrap();
-        assert_eq!(reconcile().withdrawn, std::slice::from_ref(&key1));
-        assert!(effect(&key1) == OwnedEffect::Cancelled);
-        assert!(effect(&key2) == OwnedEffect::Waiting);
-        assert_eq!(reconcile(), Pass::default());
-
-        // The todo is finished: nobody waits for what it asked.
-        take_at(&path, &lock, PROJECT, std::slice::from_ref(&second), 10);
-        assert_eq!(reconcile().withdrawn, std::slice::from_ref(&key2));
-        assert!(effect(&key2) == OwnedEffect::Cancelled);
-
-        // Restoring the todo opens the question again, and it is asked again.
-        assert!(restore_at(&path, &lock, PROJECT, &second));
-        assert_eq!(reconcile().announced, std::slice::from_ref(&key2));
-        assert!(effect(&key2) == OwnedEffect::Waiting);
-        assert_eq!(reconcile(), Pass::default());
-    }
-
-    #[tokio::test]
-    async fn nothing_is_announced_before_the_daemon_has_restored_what_it_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state(dir.path());
-        let runtime = state.recovery.as_ref().unwrap();
-        let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
-        let todo = add_at(&path, &lock, PROJECT, "ship it").unwrap().id;
-        ask_at(
-            &path,
-            &lock,
-            PROJECT,
-            &todo,
-            &agent(),
-            "Release?",
-            &yes_no(),
-            1_000,
-        )
-        .unwrap();
-
-        maintain_at(&state, &path).await.unwrap();
-        assert!(runtime.store.owned_records(PREFIX).unwrap().is_empty());
-
-        runtime.restore(&state).await.unwrap();
-        maintain_at(&state, &path).await.unwrap();
-        assert_eq!(runtime.store.owned_records(PREFIX).unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn the_card_that_is_kept_is_shown_as_a_question_with_its_options() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state(dir.path());
-        let runtime = state.recovery.as_ref().unwrap();
-        runtime.restore(&state).await.unwrap();
-        let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
-        let todo = add_at(&path, &lock, PROJECT, "ship it").unwrap().id;
-        let question = ask_at(
-            &path,
-            &lock,
-            PROJECT,
-            &todo,
-            &agent(),
-            "Release?",
-            &yes_no(),
-            1_000,
-        )
-        .unwrap()
-        .item
-        .id;
-        let key = key(&todo, &question);
-
-        // This test has no popup and no IM to keep the card up (it is dropped, and kept again, as soon
-        // as it is shown), so what is checked is what the surfaces would be given: the interaction the
-        // daemon saved for the call the card was first kept under.
-        reconcile(&runtime.store, &state.registry, &path, Lang::En).unwrap();
-        let call = runtime.store.owned_call(&key).unwrap().unwrap().call.id;
-        live_update::maintain_owned_asks(&state, PREFIX)
-            .await
+            // Answered where the todo is edited: its card has nothing left to ask.
+            let reply = Reply {
+                selected: vec!["Yes".into()],
+                text: None,
+            };
+            answer_at(
+                &path,
+                &lock,
+                PROJECT,
+                &first,
+                &q1,
+                &Actor::Human,
+                &reply,
+                3_000,
+            )
             .unwrap();
-        let saved = runtime.store.request(&call).unwrap().unwrap();
-        let show = saved.request.show.unwrap();
-        let ask = show.interaction.ask().unwrap();
-        assert_eq!(
-            ask.todo_question,
-            Some(TodoQuestionRef {
-                todo_id: todo,
-                item_id: question
-            })
-        );
-        assert_eq!(ask.questions[0].message, "Release?");
-        let options: Vec<_> = ask.questions[0]
-            .predefined_options
-            .iter()
-            .map(|option| (option.text.as_str(), option.recommended))
-            .collect();
-        assert_eq!(options, [("Yes", true), ("No", false)]);
-        assert!(!ask.r#async, "a card is a question, not a note");
+            assert_eq!(reconcile().withdrawn, std::slice::from_ref(&key1));
+            assert!(effect(&key1) == OwnedEffect::Cancelled);
+            assert!(effect(&key2) == OwnedEffect::Waiting);
+            assert_eq!(reconcile(), Pass::default());
+
+            // The todo is finished: nobody waits for what it asked.
+            take_at(&path, &lock, PROJECT, std::slice::from_ref(&second), 10);
+            assert_eq!(reconcile().withdrawn, std::slice::from_ref(&key2));
+            assert!(effect(&key2) == OwnedEffect::Cancelled);
+
+            // Restoring the todo opens the question again, and it is asked again.
+            assert!(restore_at(&path, &lock, PROJECT, &second));
+            assert_eq!(reconcile().announced, std::slice::from_ref(&key2));
+            assert!(effect(&key2) == OwnedEffect::Waiting);
+            assert_eq!(reconcile(), Pass::default());
+        });
+    }
+
+    #[test]
+    fn nothing_is_announced_before_the_daemon_has_restored_what_it_kept() {
+        in_sandbox(|_| async {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let runtime = state.recovery.as_ref().unwrap();
+            let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
+            let todo = add_at(&path, &lock, PROJECT, "ship it").unwrap().id;
+            ask_at(
+                &path,
+                &lock,
+                PROJECT,
+                &todo,
+                &agent(),
+                "Release?",
+                &yes_no(),
+                1_000,
+            )
+            .unwrap();
+
+            maintain_at(&state, &path).await.unwrap();
+            assert!(runtime.store.owned_records(PREFIX).unwrap().is_empty());
+
+            runtime.restore(&state).await.unwrap();
+            maintain_at(&state, &path).await.unwrap();
+            assert_eq!(runtime.store.owned_records(PREFIX).unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn the_card_that_is_kept_is_shown_as_a_question_with_its_options() {
+        in_sandbox(|_| async {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let runtime = state.recovery.as_ref().unwrap();
+            runtime.restore(&state).await.unwrap();
+            let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
+            let todo = add_at(&path, &lock, PROJECT, "ship it").unwrap().id;
+            let question = ask_at(
+                &path,
+                &lock,
+                PROJECT,
+                &todo,
+                &agent(),
+                "Release?",
+                &yes_no(),
+                1_000,
+            )
+            .unwrap()
+            .item
+            .id;
+            let key = key(&todo, &question);
+
+            // This test has no popup and no IM to keep the card up (it is dropped, and kept again, as soon
+            // as it is shown), so what is checked is what the surfaces would be given: the interaction the
+            // daemon saved for the call the card was first kept under.
+            reconcile(&runtime.store, &state.registry, &path, Lang::En).unwrap();
+            let call = runtime.store.owned_call(&key).unwrap().unwrap().call.id;
+            live_update::maintain_owned_asks(&state, PREFIX)
+                .await
+                .unwrap();
+            let saved = runtime.store.request(&call).unwrap().unwrap();
+            let show = saved.request.show.unwrap();
+            let ask = show.interaction.ask().unwrap();
+            assert_eq!(
+                ask.todo_question,
+                Some(TodoQuestionRef {
+                    todo_id: todo,
+                    item_id: question
+                })
+            );
+            assert_eq!(ask.questions[0].message, "Release?");
+            let options: Vec<_> = ask.questions[0]
+                .predefined_options
+                .iter()
+                .map(|option| (option.text.as_str(), option.recommended))
+                .collect();
+            assert_eq!(options, [("Yes", true), ("No", false)]);
+            assert!(!ask.r#async, "a card is a question, not a note");
+        });
     }
 
     #[test]
