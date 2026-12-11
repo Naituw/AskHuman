@@ -4994,6 +4994,8 @@ pub struct AgentModeStatus {
     /// Un-enrolled directories discovered on disk (currently an external host's isolated
     /// Antigravity homes).
     discovered_profiles: Vec<agent_profiles::DiscoveredProfile>,
+    /// When this Agent's own interface shows a session title written to it.
+    title_native: crate::agents::native_title::Level,
 }
 
 #[tauri::command]
@@ -5068,6 +5070,7 @@ fn agent_mode_status_sync(agent: &str) -> Result<AgentModeStatus, String> {
             .map(|host| host.mcp_allowed),
         profiles,
         discovered_profiles,
+        title_native: crate::agents::native_title::level(stop_kind),
     })
 }
 

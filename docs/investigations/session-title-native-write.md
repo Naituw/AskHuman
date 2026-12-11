@@ -1,0 +1,95 @@
+# 调查报告：把会话标题写进 Agent 自己的界面（P3 逐宿主结论）
+
+> 调查日期：2026-12-11
+> 对应规格：[`docs/specs/session-title-sync.md`](../specs/session-title-sync.md) §5.2 / §5.3
+> 实现：`src-tauri/src/agents/native_title.rs`（等级表与适配器）、`daemon/runtime/mod.rs`（`handle_set_session_title` 触发）
+> 调查方式：只读代码与本机文件、对隔离环境（临时 `CODEX_HOME`、临时 Claude 配置目录、假的 Molten socket）的协议级实测。**没有创建任何 Cursor 任务或会话，没有触碰真实会话数据。**
+
+## 0. 结论一览
+
+四条有效性门槛：**可见**（宿主自己的界面显示新标题，并记等级）、**持久**（重启 / resume 后仍在）、**安全**（只走官方协议或在宿主格式内原子追加；关闭同步不留残留）、**不自扰**（不被「手动改名胜出」逻辑误判，也不被宿主自动标题覆盖）。
+
+| 宿主 | 通道 | 等级 | 可见 | 持久 | 安全 | 不自扰 | 证据强度 |
+|---|---|---|---|---|---|---|---|
+| Cursor Desktop 3.33+（Molten） | agent host 的 `SetSessionTitle` RPC | **L2 实时**（待一次真机确认） | 静态：写入后 host 发出 `sessionCatalogFieldsUpdated` 推送 | 静态：经 `sessionCatalog.setTitle` → `noteTitleChanged` 落盘 | 官方 RPC，Cursor 自己的重命名也走它 | 静态：首轮自动标题只在会话**没有标题**时才写，不会覆盖显式标题 | 静态分析 + 对假 host 的自动化测试；真机确认待你选定一个已存在的会话 |
+| Codex（Desktop / CLI） | 独立 `codex app-server` 的 `thread/name/set` | **L1 稍后** | 协议级实测：写入后 `thread/read` 即得新名；已持有该线程的另一个 server **不收推送** | 实测：写入 `threads.name` 与 `session_index.jsonl` | 官方协议；对未持久化线程返回错误而不是创建 | 见 §2 | 隔离环境实测（Codex 自带运行时） |
+| Claude Code | `UserPromptSubmit` / `SessionStart` hook 输出 `hookSpecificOutput.sessionTitle` | **L1 稍后**（下一条消息，或下次启动 / 恢复） | 实测：效果等同 `/rename`，转录文件追加 `custom-title` 与 `agent-name` | 落在转录文件里，与 `/rename` 的落盘形式相同（未单独实测 resume） | 官方 hook 协议；不写 Claude 的私有文件 | 见 §3 | 隔离配置目录实测（真实二进制，未调用模型） |
+| Antigravity | LS `UpdateConversation`（由命令进程自己调用） | **L2 实时** | 既有，P2 搬迁时沿用 | 既有 | 只连回环地址 | 既有 | 已长期使用 |
+| Grok CLI | 无已验证的通道 | **L0** | — | — | — | — | 发现候选，见 §4 |
+| Pi | 无法在本机验证 | **L0** | — | — | — | — | 本机未装 Pi，见 §5 |
+| Cursor 旧版 / cursor-agent | 标题在私有 `state.vscdb` / `store.db` | **L0** | — | — | 无安全通道 | — | 放弃 |
+
+等级以 `native_title::level` 为唯一来源；设置页（Agents → 各 Agent →「会话标题规则」）从后端读取同一张表并如实标注。
+
+## 1. Cursor Desktop（agent host）
+
+**通道。** Cursor 3.33+ 把本地 Agent 运行时放进 `agent-host-daemon`（数据根 `~/.grok/agent-host-daemon/`，套接字 `daemon.sock`）。它的 `agent.v1.AgentHostService/SetSessionTitle` 是一元 Connect RPC，请求 `{sessionId, title}`。AskHuman 已经用同一套 h2c Connect-JSON 调 `ListSessions` / `CreateSession` / `SendMessage`，并且在新建 Cursor 任务时本来就调用 `SetSessionTitle` 给新会话设标题（`CreateSession → SetSessionTitle → …`，`cursor_desktop::molten_rpc`）；请求体 `{sessionId, title}` 已在真实 host 上用过。新增的 `set_session_title` 是对**已存在**会话的同一个调用。
+
+**静态证据（`extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs`）。**
+
+- 服务端实现：先 `requireKnownSession`（未知会话报错，不会创建），再更新内存中的 `sessionTitles` / 活动会话的 `title`，经 `sessionCatalog.setTitle` → `registry.noteTitleChanged` 落盘，最后 `emitSessionCatalogFieldsUpdated(sessionId)` 向订阅者推送。所以侧栏应在写入时实时刷新（L2）。
+- 自动标题（`FirstTurnTitles.write`）的条件是会话**没有标题**（`hasTitle(titleOf(host, sessionId))` 为假）才写入，所以显式标题不会被首轮自动标题覆盖。
+- host 自己的 fork 流程也用同一个 `setSessionTitle` 给分叉出的会话命名，属于产品内的正式用法。
+
+**自动化测试。** 对假 Molten socket：请求体 `{sessionId, title}`、`Written` / 未知会话（`NotHosted`）/ 错误的区分、多个 host 时只问拥有该会话的那个（`cursor_desktop::molten_rpc::session_title_tests`）。
+
+**待确认（真机，只对一个已存在的会话，需你当时点头）：** 侧栏是否真的在写入时刷新；`meta.json` 的 `title` 是否随之更新；还原原标题后是否恢复。确认前设置页仍按 L2 标注，如不符会在结论更新后降级。
+
+**与「手动改名胜出」的关系。** 写入成功后 daemon 记录 `nativeSyncedTitle`，并把基线推进到该标题，所以 AskHuman 读到 Cursor 自己的标题等于显式标题时视为「已同步」，不会误判为你手动改名（`session_titles::manual_title_supersedes`）。
+
+## 2. Codex
+
+**通道。** `codex app-server --listen stdio://`（独立进程，`CODEX_HOME` 指向真实数据目录）的 `thread/name/set { threadId, name }`。AskHuman 在新建线程命名时本就用这条协议；这里复用同一个运行时发现与启动代码（`codex_desktop::runtime::rename_thread`），一次调用后关闭 stdin 让进程退出。
+
+**实测（临时 `CODEX_HOME`、Codex 自带运行时）。**
+
+- 对已持久化的线程，**不需要先 resume** 即可改名；结果写入 `threads.name`，并向 `session_index.jsonl` 追加一行 `{id, thread_name, updated_at}`。
+- 对不存在的线程返回 `-32600`（映射为 `UnknownThread`，不是失败也不会创建线程）。
+- 另一个 server 已 `thread/resume` 持有该线程时：改名成功，**持有者收不到任何通知**（通知列表为空），但它随后的 `thread/read` 读到的就是新名。结论：Desktop 窗口 / TUI 要在下次读取该线程（重开会话、刷新列表）时才显示 → **L1**。
+- 所以不能为了「实时」去连 Desktop 内部的 IPC；那是私有接口，需要你批准才会考虑。
+- **已知限制：** 运行时来自 Codex 桌面版自带的 `codex`（`codex_desktop::runtime::inspect`，仅 macOS）；只装了 CLI、或在 Windows / Linux 上，没有可用的运行时，写入记为 `Skipped`。让 CLI 用户也能用需要另找一个已验证的 `codex` 入口，不在本次范围。
+
+**不自扰。** 写入的名字落在 `threads.name`，和你在 Codex 里手动改名是同一个字段。靠 `nativeSyncedTitle` 区分：名字等于我们刚写的显式标题就是同步，不等于才是你手动改了（§3.3）。
+
+## 3. Claude Code
+
+**通道。** hook 输出里的 `hookSpecificOutput.sessionTitle`（二进制内可见字段名与 `Hook sessionTitle applied` 日志）。它没有「立刻改名」的外部入口，所以标题先放进 outbox（`~/.askhuman/state/native-title-outbox/claude-<会话>.json`，原子写入、24 小时过期），AskHuman 已安装的生命周期 hook（`AskHuman __agent-hook claude turn-start` 即 `UserPromptSubmit`，与 `session-start` 即 `SessionStart`）在你下一次提交消息、或下一次启动 / 恢复会话时把它作为 JSON 输出。
+
+**实测（真实 Claude 二进制，隔离配置目录，没有调用模型）。**
+
+- `UserPromptSubmit` 输出 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"…"}}` 后，转录文件追加 `custom-title` 与 `agent-name` 两行，效果等同 `/rename`。
+- 同一个 JSON 带 `continue:false` 时标题**不会**应用（先被停止了）；所以输出只含这一个字段。
+- **哪些事件接受该字段**（用一个本机假的 Anthropic API 端点驱动真实二进制，让它发出一次 Bash 工具调用，不调用任何真实模型；对照组 `UserPromptSubmit` 在同一套环境里应用成功）：`UserPromptSubmit` 与 `SessionStart` 应用；`PreToolUse`、`PostToolUse`、`Stop` 的 `hook_success` 照常记录，但标题**不应用**。
+- 因此在 AskHuman 常见的「回合不结束、靠 AskHuman 往返」的会话里，回合中间改的名在 Claude 自己的界面上要等到你下一次在 Claude 里发消息、或下次启动 / 恢复该会话才出现；Rex / tmux / OSC 2 的容器标题与 AskHuman 自己的界面不受影响，仍然即时。这是官方 hook 的能力边界，不是实现缺陷；绕过它（直接追加转录文件）会碰 Claude 的私有格式，也无法在不创建真实会话的前提下验证界面是否刷新，所以不做。
+- `UserPromptSubmit` 的非 JSON 标准输出会被当作上下文注入对话，所以 hook 在没有待写标题时什么都不打印，有时只打印恰好一个 JSON 文档。
+
+**两条保护。** 取出标题时读转录文件里最近的 `custom-title`：已经是这个名字就不再说；与入队时记录的基线不同（你在入队之后手动改过名）就丢弃，你的名字胜出。总开关或「在 Agent 自身界面里显示标题」关闭后，已入队的标题在取出时直接丢弃，不会再应用。
+
+**前提。** 需要 Claude 的生命周期追踪已安装（hook 是它的唯一入口）；没装时不入队（`Skipped`），设置页对 Claude 行如实提示「开启会话追踪之前，标题只在 AskHuman 和终端里显示」。
+
+## 4. Grok CLI
+
+- `grok sessions` 只有 list / search / delete，**没有外部改名入口**。
+- 新发现：Grok CLI 2.0.15 起每个进程有自己的 agent host，套接字 `~/.grok/agent-host/daemon-<pid>.sock`，暴露与 Cursor Desktop 相同的 `agent.v1.AgentHostService`，包括 `SetSessionTitle`（`ListSessions` 已可探测）。这是候选通道。
+- 没有验证「Grok TUI 是否刷新」「`summary.json` 的 `generated_title` / `title_is_manual` 是否随之变化」，而这两条正是**可见**与**不自扰**的判据，需要一个**空闲的真实 Grok 会话**才能安全确认。→ 等级暂定 **L0**，已记入项目待办。
+
+## 5. Pi
+
+候选通道是托管扩展里的 `pi.setSessionName()`（走现有 `__agent-control` 通道，会话文件的 `session_info{name}` 是其落盘形式）。本机未安装 Pi，无法验证可见、持久、延迟。→ **L0**，已记入项目待办（需要在装有 Pi 的环境里确认）。
+
+## 6. Antigravity 与容器层
+
+Antigravity 的 LS `UpdateConversation` 从 dotfiles 的 `agent-title` 搬进 AskHuman（P2），由命令进程自己调用（令牌只在 Agent 的进程环境里，且只连回环地址），所以不由 daemon 调用（`native_title::daemon_writes`）。终端容器（Rex / tmux / Zellij / OSC 2）属于容器层，不在本文范围。
+
+## 7. 触发与状态机（daemon）
+
+`handle_set_session_title` 写完显式标题后，如果同时满足「总开关与『在 Agent 自身界面里显示标题』开启」「该 Agent 有 daemon 可用的通道」「`nativeSyncedTitle` 还不等于这个标题」，就在回复之外起一个任务调用适配器，命令不等待它：
+
+| 适配器结果 | 动作 |
+|---|---|
+| `Written` | 记 `nativeSyncedTitle`，基线推进到该标题，登记表同步；日志一行 |
+| `Queued`（Claude） | 不记已同步（Agent 还没显示），下次同标题再触发会再入队（覆盖旧条目）；日志一行 |
+| `Skipped` | 没有可写入的对象（应用没开、不是该 Agent 的会话、没装 hook）；日志一行 |
+| `Failed` | 日志一行；不重试，也不影响命令与其他层 |
+
+`--clear` 清除显式标题时撤回 outbox 中等待的标题，避免清除之后又冒出来。

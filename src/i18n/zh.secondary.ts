@@ -923,7 +923,7 @@ export default {
         "重命名 Agent 所在的 Rex 窗口、tmux 窗口或 Zellij 标签页；其他终端则设置标签页标题。",
       nativeTitle: "在 Agent 自身界面里显示标题",
       nativeTip:
-        "在 Agent 提供接收方式时，把标题写进它自己的会话列表（目前为 Antigravity）。其他 Agent 只在 AskHuman 里显示。",
+        "在 Agent 提供接收方式时，把标题写进它自己的会话列表（Cursor、Codex、Claude Code、Antigravity）；Grok 和 Pi 只在 AskHuman 里显示。各 Agent 何时显示，见它自己的「会话标题规则」一行。",
       historyTitle: "记录会话标题历史",
       historyTip:
         "记住会话用过的每个标题，方便你回头查找长会话里做过的事。仅保存在本机。",
@@ -940,6 +940,16 @@ export default {
       agentTip:
         "把这条规则写进该 Agent 的提示词，让它为每个会话命名。需要 Agents 页的总开关开启。",
       agentMasterOff: "已在 Agents 页对所有 Agent 关闭。",
+      native: {
+        live: "标题会立即写进该 Agent 自己的会话列表。",
+        later: "该 Agent 下次读取标题时，会在它自己的界面里显示。",
+        laterCodex: "Codex 在下次读取该线程时才会显示这个标题（例如重开会话后）。需要本机装有 Codex 桌面版。",
+        laterClaude:
+          "Claude Code 只在你发送下一条消息、或下次启动 / 恢复会话时采用这个标题；一个不结束的长回合里，它自己的界面不会实时变化。",
+        claudeNeedsTracking:
+          "Claude Code 通过生命周期 Hook 接收标题；开启会话追踪之前，标题只在 AskHuman 和终端里显示。",
+        none: "该 Agent 没有从外部写入标题的方式，标题只在 AskHuman 和终端里显示。",
+      },
     },
     about: {
       title: "关于",

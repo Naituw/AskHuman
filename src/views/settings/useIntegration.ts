@@ -159,6 +159,7 @@ export function useIntegration(
     mcpGrant: null,
     profiles: [],
     discoveredProfiles: [],
+    titleNative: "none",
   });
   const modes = ref<Record<AgentId, AgentModeStatus>>({
     cursor: emptyMode(),
