@@ -1603,10 +1603,26 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Turn On Away Mode (All Online Macs)",
             "开启离开模式（全部在线 Mac）",
         ),
-        "tray.awayAllEnd" => pick(
+        // The way out names what it reaches once another Mac is away too, e.g. "(This Mac + Studio)".
+        "tray.awayEndScoped" => pick(lang, "End Away Mode ({scope})", "结束离开模式（{scope}）"),
+        "tray.awayThisMac" => pick(lang, "This Mac", "本机"),
+        "tray.awayManyMacs" => pick(lang, "{n} Macs", "{n} 台 Mac"),
+        // Status rows of the other Macs that are away, and the dialog for the ones that were not reached.
+        "tray.awayMacStatus" => pick(
             lang,
-            "End Away Mode (All Online Macs)",
-            "结束离开模式（全部在线 Mac）",
+            "☾ {name} · away mode on · {d}",
+            "☾ {name} · 离开模式开启中 · {d}",
+        ),
+        "tray.awayMacOffline" => pick(
+            lang,
+            "☾ {name} (offline) · away mode still on · {d}",
+            "☾ {name}（离线）· 仍在离开模式 · {d}",
+        ),
+        "tray.awayUnreached" => pick(lang, "{name} (offline)", "{name}（离线）"),
+        "tray.awayPartial" => pick(
+            lang,
+            "Some Macs did not apply Away mode: {list}",
+            "部分 Mac 未生效：{list}",
         ),
         "tray.macsMenu" => pick(lang, "Macs ({online}/{total})", "关联 Mac（{online}/{total}）"),
         "tray.macOnline" => pick(lang, "● {name}", "● {name}"),

@@ -58,7 +58,7 @@ import {
   type DesktopV7Event,
   type RemoteTranscriptPage,
 } from "../lib/desktopV7";
-import { emptyAway, glyphModes, ownMode, sidKey } from "./console/away";
+import { awayMacs, emptyAway, glyphModes, ownMode, sidKey } from "./console/away";
 import {
   anchor,
   basename,
@@ -149,17 +149,10 @@ const crossAwayBusy = ref(false);
 const crossAwayNote = ref("");
 const crossAwayMenuOpen = ref(false);
 let awayMutationGen = 0;
-let lastGlobalAwayScope: string | null = null;
+// The other paired Macs that are in away mode, offline ones included (they keep their switch).
+const awayMacList = computed(() => awayMacs(remoteHosts.value));
 
-function anyRemoteHostAway(): boolean {
-  return remoteHosts.value.some((h) => {
-    if (!h.away || typeof h.away !== "object") return false;
-    const raw = h.away as Record<string, unknown>;
-    return raw.on === true || raw.global != null;
-  });
-}
-
-function formatAwayResults(results: Record<string, AwayResult>): string {
+function formatAwayResults(results: Record<string, AwayResult>, ending = false): string {
   const applied: string[] = [];
   const offline: string[] = [];
   const failed: string[] = [];
@@ -172,7 +165,11 @@ function formatAwayResults(results: Record<string, AwayResult>): string {
   }
   const parts: string[] = [];
   if (applied.length) parts.push(t("console.away.mixedApplied", { applied: applied.join(", ") }));
-  if (offline.length) parts.push(t("console.away.mixedOffline", { offline: offline.join(", ") }));
+  if (offline.length) {
+    // Ending: an offline Mac is not an error; it is still away and says so in the banner.
+    const key = ending ? "console.away.mixedOfflineStill" : "console.away.mixedOffline";
+    parts.push(t(key, { offline: offline.join(", ") }));
+  }
   if (failed.length) parts.push(t("console.away.mixedFailed", { failed: failed.join(", ") }));
   return parts.join(" · ");
 }
@@ -192,14 +189,14 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
     return;
   }
   const gen = ++awayMutationGen;
-  if (mode !== "off") lastGlobalAwayScope = scopeId;
-  else if (scopeId === "allOnline" || scopeId === "local") lastGlobalAwayScope = null;
   const opId = crypto.randomUUID();
   const scope =
     scopeId === "local"
       ? { kind: "local" }
       : scopeId === "allOnline"
       ? { kind: "allOnline" }
+      : scopeId === "allAway"
+      ? { kind: "allAway" }
       : { kind: "host", id: scopeId };
   const operation =
     mode === "off" ? { op: "end" } : { op: "setGlobal", mode, note: null };
@@ -223,7 +220,11 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
         });
     });
     if (gen !== awayMutationGen) return;
-    crossAwayNote.value = formatAwayResults(results);
+    // Ending everywhere only speaks up when a Mac did not apply it; the banner lists the Macs that
+    // are still away, so a note about them would say it twice.
+    const failedSome = Object.values(results).some((res) => res.status === "failed");
+    crossAwayNote.value =
+      scopeId === "allAway" && !failedSome ? "" : formatAwayResults(results, scopeId === "allAway");
     const localRes = results.local;
     if (localRes?.status === "applied" && localRes.state && typeof localRes.state === "object") {
       away.value = localRes.state as AwaySnapshot;
@@ -247,13 +248,14 @@ async function onAwaySet(setting: AwaySessionSetting): Promise<void> {
   }
 }
 
+// "End away mode" on the banner ends this Mac and every other Mac that has it on, so another Mac
+// is never left away by mistake; the scope menu is where a single Mac is picked.
 async function onAwayEnd(): Promise<void> {
-  if (v7Client && (lastGlobalAwayScope === "allOnline" || anyRemoteHostAway())) {
-    await applyCrossMacAway("off", "allOnline");
+  if (v7Client) {
+    await applyCrossMacAway("off", "allAway");
     return;
   }
   const gen = ++awayMutationGen;
-  lastGlobalAwayScope = null;
   try {
     const next = await awayApply({ op: "end" });
     if (gen === awayMutationGen) away.value = next;
@@ -1261,8 +1263,9 @@ onBeforeUnmount(() => {
 
     <template v-else>
     <AwayBanner
-      v-if="away.global"
-      :global="away.global"
+      v-if="away.global || awayMacList.length > 0"
+      :global="away.global ?? null"
+      :macs="awayMacList"
       :waiting="away.escalatedWaiting"
       :now-ms="nowMs"
       :mixed-note="crossAwayNote"

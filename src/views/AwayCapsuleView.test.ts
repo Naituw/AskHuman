@@ -2,7 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
-import type { CapsuleState, CapsuleView } from "../lib/types";
+import type { CapsuleMac, CapsuleState, CapsuleView } from "../lib/types";
 import AwayCapsuleView from "./AwayCapsuleView.vue";
 import {
   DRAG_THRESHOLD_PX,
@@ -16,6 +16,7 @@ import {
 
 const ipc = vi.hoisted(() => ({
   awayApply: vi.fn(async () => ({ sessions: [], escalatedWaiting: 0 })),
+  awayEnd: vi.fn(async () => {}),
   capsuleDismissWelcome: vi.fn(async () => {}),
   capsuleFocusWaiting: vi.fn(async () => {}),
   capsuleInit: vi.fn(),
@@ -52,8 +53,25 @@ function capsuleView(overrides: Partial<CapsuleView> = {}): CapsuleView {
     ],
     more: 0,
     note: null,
+    macs: [],
     ...overrides,
   };
+}
+
+function mac(name: string, overrides: Partial<CapsuleMac> = {}): CapsuleMac {
+  return { hostId: `mac-${name.toLowerCase()}`, name, online: true, sinceMs: SINCE, ...overrides };
+}
+
+/** Nothing is away on this Mac; only other Macs are. */
+function macsOnly(macs: CapsuleMac[], overrides: Partial<CapsuleView> = {}): CapsuleView {
+  return capsuleView({
+    scope: "macs",
+    sinceMs: SINCE,
+    replies: 0,
+    rows: [],
+    macs,
+    ...overrides,
+  });
 }
 
 function push(state: CapsuleState) {
@@ -186,6 +204,23 @@ describe("ending away mode from the card", () => {
       { op: "session", sessionKey: "sid:a", setting: "follow" },
       { op: "session", sessionKey: "mcp:b", setting: "follow" },
     ]);
+  });
+
+  it("ends every Mac that has it on once another Mac is online and away", () => {
+    const online = [mac("Studio")];
+    expect(endSteps(capsuleView({ macs: online }))).toEqual([{ op: "endEverywhere" }]);
+    expect(
+      endSteps(
+        capsuleView({ scope: "sessions", sessionKeys: ["sid:a"], sessions: 1, macs: online }),
+      ),
+    ).toEqual([{ op: "session", sessionKey: "sid:a", setting: "follow" }, { op: "endEverywhere" }]);
+    expect(endSteps(macsOnly(online))).toEqual([{ op: "endEverywhere" }]);
+  });
+
+  it("does not try to end a Mac that is offline: it keeps its switch and stays listed", () => {
+    const offline = [mac("Studio", { online: false })];
+    expect(endSteps(capsuleView({ macs: offline }))).toEqual([{ op: "end" }]);
+    expect(endSteps(macsOnly(offline))).toEqual([]);
   });
 });
 
@@ -339,6 +374,100 @@ describe("AwayCapsuleView", () => {
     expect(wrapper.find('[data-testid="capsule"]').exists()).toBe(false);
   });
 
+  it("lists the other Macs that are away and ends every one that is online", async () => {
+    const wrapper = await open({
+      view: capsuleView({ macs: [mac("Studio"), mac("Laptop", { online: false })] }),
+      welcome: false,
+    });
+    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 小时 23 分 · +2 台 Mac");
+    const pill = wrapper.get('[data-testid="capsule-pill"]');
+    await pill.trigger("pointerdown");
+    await pill.trigger("pointerup");
+    expect(wrapper.get('[data-testid="capsule-macs-title"]').text()).toBe("其他 Mac 仍在离开模式");
+    expect(wrapper.get('[data-testid="capsule-mac-mac-studio"]').text()).toBe("Studio已离开 1 小时 23 分");
+    expect(wrapper.get('[data-testid="capsule-mac-mac-laptop"]').text()).toBe("Laptop离线，仍在离开模式");
+    // One click names what it ends: this Mac and the Mac that can be reached.
+    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("结束离开模式（本机 + Studio）");
+    await wrapper.get('[data-testid="capsule-end"]').trigger("click");
+    await flushPromises();
+    expect(ipc.awayEnd).toHaveBeenCalledTimes(1);
+    expect(ipc.awayApply).not.toHaveBeenCalled();
+  });
+
+  it("says how many Macs when there are too many to name", async () => {
+    const wrapper = await open({
+      view: capsuleView({ macs: [mac("A"), mac("B"), mac("C")] }),
+      welcome: false,
+    });
+    const pill = wrapper.get('[data-testid="capsule-pill"]');
+    await pill.trigger("pointerdown");
+    await pill.trigger("pointerup");
+    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("结束离开模式（4 台 Mac）");
+  });
+
+  it("stays a reminder when only other Macs are away, and ends them from here", async () => {
+    const wrapper = await open({
+      view: macsOnly([mac("Studio", { sinceMs: SINCE + 20 * 60_000 })], { sinceMs: SINCE + 20 * 60_000 }),
+      welcome: false,
+    });
+    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 台 Mac");
+    const pill = wrapper.get('[data-testid="capsule-pill"]');
+    await pill.trigger("pointerdown");
+    await pill.trigger("pointerup");
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toMatch(/^1 台 Mac · \d\d:\d\d 开始$/);
+    // Nothing is auto-replied on this Mac, so the card has no reply count.
+    expect(wrapper.find('[data-testid="capsule-replies"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="capsule-mac-mac-studio"]').text()).toBe("Studio已离开 1 小时 3 分");
+    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("结束离开模式（Studio）");
+    await wrapper.get('[data-testid="capsule-end"]').trigger("click");
+    await flushPromises();
+    expect(ipc.awayEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no end button when every Mac that is away is offline", async () => {
+    const wrapper = await open({
+      view: macsOnly([mac("Studio", { online: false, sinceMs: 0 })], { sinceMs: 0 }),
+      welcome: false,
+    });
+    const pill = wrapper.get('[data-testid="capsule-pill"]');
+    await pill.trigger("pointerdown");
+    await pill.trigger("pointerup");
+    // A Mac that never said when it went away shows no duration.
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toBe("1 台 Mac");
+    expect(wrapper.find(".cap-elapsed").exists()).toBe(false);
+    expect(wrapper.get('[data-testid="capsule-mac-mac-studio"]').text()).toBe("Studio离线，仍在离开模式");
+    expect(wrapper.find('[data-testid="capsule-end"]').exists()).toBe(false);
+  });
+
+  it("welcome back also reminds about other Macs, and still only reminds", async () => {
+    const wrapper = await open({ view: macsOnly([mac("Studio")]), welcome: true });
+    expect(wrapper.get('[data-testid="capsule-title"]').text()).toBe("欢迎回来");
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toBe("其他 Mac 仍在离开模式");
+    expect(ipc.awayEnd).not.toHaveBeenCalled();
+    expect(ipc.awayApply).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="capsule-keep"]').trigger("click");
+    expect(ipc.capsuleDismissWelcome).toHaveBeenCalledTimes(1);
+    expect(ipc.awayEnd).not.toHaveBeenCalled();
+  });
+
+  it("keeps the card open and says so when a Mac could not be ended", async () => {
+    ipc.awayEnd.mockRejectedValueOnce(new Error("Studio did not acknowledge"));
+    const wrapper = await open({ view: capsuleView({ macs: [mac("Studio")] }), welcome: false });
+    const pill = wrapper.get('[data-testid="capsule-pill"]');
+    await pill.trigger("pointerdown");
+    await pill.trigger("pointerup");
+    await wrapper.get('[data-testid="capsule-end"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="capsule-end-error"]').text()).toBe(
+      "没能结束所有 Mac：Studio did not acknowledge",
+    );
+    expect(wrapper.find('[data-testid="capsule-card"]').exists()).toBe(true);
+    // The next state from the Host clears it.
+    push({ view: capsuleView({ macs: [mac("Studio")] }), welcome: false });
+    await nextTick();
+    expect(wrapper.find('[data-testid="capsule-end-error"]').exists()).toBe(false);
+  });
+
   it("speaks English", async () => {
     i18n.global.locale.value = "en";
     ipc.capsuleInit.mockResolvedValue({
@@ -354,5 +483,22 @@ describe("AwayCapsuleView", () => {
     expect(wrapper.get('[data-testid="capsule-replies"]').text()).toBe("Auto-replies while away: 6");
     expect(wrapper.get('[data-testid="capsule-waiting"]').text()).toContain("1 question(s) waiting for you");
     expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("End away mode");
+  });
+
+  it("speaks English about the other Macs too", async () => {
+    i18n.global.locale.value = "en";
+    ipc.capsuleInit.mockResolvedValue({
+      state: { view: capsuleView({ macs: [mac("Studio"), mac("Laptop", { online: false })] }), welcome: false },
+      theme: "dark",
+      lang: "en",
+    });
+    const wrapper = await open();
+    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 h 23 min · +2 Mac(s)");
+    const pill = wrapper.get('[data-testid="capsule-pill"]');
+    await pill.trigger("pointerdown");
+    await pill.trigger("pointerup");
+    expect(wrapper.get('[data-testid="capsule-macs-title"]').text()).toBe("Other Macs still in away mode");
+    expect(wrapper.get('[data-testid="capsule-mac-mac-laptop"]').text()).toBe("LaptopOffline, still in away mode");
+    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("End away mode (This Mac + Studio)");
   });
 });

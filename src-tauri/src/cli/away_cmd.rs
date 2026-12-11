@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! AskHuman away on [note…] [--session]   turn away mode on (everyone, or only this Agent session)
-//! AskHuman away off [--session]          turn it off again (refused inside an Agent)
+//! AskHuman away off [--session | --here] turn it off again (refused inside an Agent): on every
+//!                                        Mac that has it on, or only here / only this session
 //! AskHuman away status                   what is set right now (reads the state file, no daemon)
 //! ```
 
@@ -10,13 +11,23 @@ use super::cfgio;
 use super::print_line;
 use crate::daemon::away::{AwayOp, AwayState, SessionMode, SessionSetting};
 use crate::i18n::{self, Lang};
+use crate::ipc::{AwayResult, AwayScope};
+use std::collections::BTreeMap;
 use std::process::exit;
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    On { note: Option<String>, session: bool },
-    Off { session: bool },
+    On {
+        note: Option<String>,
+        session: bool,
+    },
+    /// `here`: end it on this Mac only. Without it, ending the global switch ends it on every
+    /// paired Mac that has it on too, so another Mac is not left away by mistake.
+    Off {
+        session: bool,
+        here: bool,
+    },
     Status,
 }
 
@@ -27,6 +38,8 @@ pub enum ParseError {
     UnknownOption(String),
     /// `status` takes no arguments; `off` takes no note.
     UnexpectedText(String),
+    /// `--here` narrows a plain `off` (the global switch); it means nothing anywhere else.
+    HereOnlyForOff,
 }
 
 /// Parse the arguments after `away`. Flags may sit anywhere; the words that are not flags form the
@@ -34,14 +47,19 @@ pub enum ParseError {
 pub fn parse(args: &[String]) -> Result<Command, ParseError> {
     let mut words: Vec<&str> = Vec::new();
     let mut session = false;
+    let mut here = false;
     for arg in args.iter().skip(1) {
         match arg.as_str() {
             "--session" | "-s" => session = true,
+            "--here" => here = true,
             flag if flag.starts_with('-') && flag.len() > 1 => {
                 return Err(ParseError::UnknownOption(flag.to_string()));
             }
             word => words.push(word),
         }
+    }
+    if here && (session || args.first().map(String::as_str) != Some("off")) {
+        return Err(ParseError::HereOnlyForOff);
     }
     let text = words.join(" ");
     match args.first().map(String::as_str) {
@@ -49,7 +67,7 @@ pub fn parse(args: &[String]) -> Result<Command, ParseError> {
             note: Some(text.trim().to_string()).filter(|note| !note.is_empty()),
             session,
         }),
-        Some("off") if text.is_empty() => Ok(Command::Off { session }),
+        Some("off") if text.is_empty() => Ok(Command::Off { session, here }),
         Some("status") | None if text.is_empty() && !session => Ok(Command::Status),
         Some("off" | "status") | None => Err(ParseError::UnexpectedText(text)),
         Some(other) => Err(ParseError::UnknownSubcommand(other.to_string())),
@@ -116,8 +134,8 @@ pub fn operation(
             "away mode can only be turned off by the user, not from inside an Agent",
             "离开模式只能由用户关闭，不能在 Agent 内关闭",
         )),
-        Command::Off { session: false } => Ok(AwayOp::End),
-        Command::Off { session: true } => Ok(AwayOp::Session {
+        Command::Off { session: false, .. } => Ok(AwayOp::End),
+        Command::Off { session: true, .. } => Ok(AwayOp::Session {
             session_key: need_session()?,
             setting: SessionSetting::Follow,
             note: None,
@@ -242,14 +260,108 @@ fn done_line(command: &Command, lang: Lang) -> String {
             "Away mode is on for this session",
             "本会话的离开模式已开启",
         ),
-        Command::Off { session: false } => cfgio::t(lang, "Away mode is off", "离开模式已关闭"),
-        Command::Off { session: true } => cfgio::t(
+        Command::Off {
+            session: false,
+            here: false,
+        } => cfgio::t(lang, "Away mode is off", "离开模式已关闭"),
+        Command::Off {
+            session: false,
+            here: true,
+        } => cfgio::t(lang, "Away mode is off on this Mac", "本机的离开模式已关闭"),
+        Command::Off { session: true, .. } => cfgio::t(
             lang,
             "This session follows the global setting again",
             "本会话已恢复跟随全局设置",
         ),
         Command::Status => String::new(),
     }
+}
+
+/// What `away off` printed after ending away mode on every Mac that had it on: the lines for the
+/// user, and the ones that mean it failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EverywhereReport {
+    pub lines: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Turns the per-Mac results of "end on every Mac that is away" into the CLI's words. `name_of`
+/// names a paired Mac by its host id.
+pub fn everywhere_report(
+    results: &BTreeMap<String, AwayResult>,
+    name_of: &dyn Fn(&str) -> String,
+    lang: Lang,
+) -> EverywhereReport {
+    let mut report = EverywhereReport::default();
+    let this_mac = cfgio::t(lang, "this Mac", "本机");
+    let mut local_ended = false;
+    let mut others: Vec<String> = Vec::new();
+    for (id, result) in results {
+        let is_local = id == "local";
+        let name = if is_local {
+            this_mac.clone()
+        } else {
+            name_of(id)
+        };
+        match result {
+            AwayResult::Applied(_) if is_local => local_ended = true,
+            AwayResult::Applied(_) => others.push(name),
+            AwayResult::Offline => report.lines.push(cfgio::t(
+                lang,
+                &format!(
+                    "{name} is offline and still in away mode; end it once that Mac is back online"
+                ),
+                &format!("{name} 离线，仍处于离开模式；它上线后请再结束一次"),
+            )),
+            AwayResult::Failed(error) => report.errors.push(cfgio::t(
+                lang,
+                &format!("could not end away mode on {name}: {error}"),
+                &format!("{name} 上的离开模式没能结束：{error}"),
+            )),
+        }
+    }
+    // The Macs are listed only once another Mac was ended too; on a single Mac the line is the
+    // one `away off` has always printed.
+    let done = if others.is_empty() {
+        done_line(
+            &Command::Off {
+                session: false,
+                here: false,
+            },
+            lang,
+        )
+    } else {
+        let mut names = Vec::new();
+        if local_ended {
+            names.push(this_mac);
+        }
+        names.extend(others.iter().cloned());
+        cfgio::t(
+            lang,
+            &format!("Away mode is off: {}", names.join(", ")),
+            &format!("离开模式已关闭：{}", names.join("、")),
+        )
+    };
+    if local_ended || !others.is_empty() {
+        report.lines.insert(0, done);
+    }
+    report
+}
+
+/// Names of the paired Macs by host id, from the daemon's gateway; empty when it cannot say (the
+/// report then falls back to the host id).
+fn mac_names() -> BTreeMap<String, String> {
+    super::ios_cmd::fetch_state()
+        .ok()
+        .flatten()
+        .map(|state| {
+            state
+                .mac_peers
+                .iter()
+                .map(|mac| (mac.host_id.clone(), super::ios_cmd::mac_display_name(mac)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_error(error: &ParseError, lang: Lang) -> String {
@@ -261,8 +373,13 @@ fn parse_error(error: &ParseError, lang: Lang) -> String {
         ),
         ParseError::UnknownOption(option) => cfgio::t(
             lang,
-            &format!("unknown option: {option} (the only option is --session)"),
-            &format!("未知选项: {option}（只有 --session）"),
+            &format!("unknown option: {option} (the options are --session and, for off, --here)"),
+            &format!("未知选项: {option}（可用 --session，以及 off 的 --here）"),
+        ),
+        ParseError::HereOnlyForOff => cfgio::t(
+            lang,
+            "--here only goes with a plain 'away off' (end it on this Mac only, not on the other Macs)",
+            "--here 只能与单独的 'away off' 一起用（只结束本机，不结束其他 Mac）",
         ),
         ParseError::UnexpectedText(text) => cfgio::t(
             lang,
@@ -290,6 +407,34 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
     }
     let op = operation(&command, session_key.as_deref(), invoked_by_agent(), lang)
         .unwrap_or_else(|message| fail(message));
+    if matches!(
+        command,
+        Command::Off {
+            session: false,
+            here: false
+        }
+    ) {
+        // The global switch ends on every Mac that has it on, not just this one.
+        let results = cfgio::block_on(crate::client::target_away_op(AwayScope::AllAway, op))
+            .unwrap_or_else(|error| fail(error));
+        let names = if results.len() > 1 {
+            mac_names()
+        } else {
+            BTreeMap::new()
+        };
+        let report = everywhere_report(
+            &results,
+            &|id| names.get(id).cloned().unwrap_or_else(|| id.to_string()),
+            lang,
+        );
+        for line in &report.lines {
+            print_line(line);
+        }
+        for error in &report.errors {
+            eprintln!("{}{}", i18n::err_prefix(lang), error);
+        }
+        exit(if report.errors.is_empty() { 0 } else { 1 });
+    }
     match cfgio::block_on(crate::client::away_op(op)) {
         Ok(_) => {
             print_line(&done_line(&command, lang));
@@ -351,10 +496,19 @@ mod tests {
 
     #[test]
     fn off_and_status_take_no_text() {
-        assert_eq!(parse(&args(&["off"])), Ok(Command::Off { session: false }));
+        assert_eq!(
+            parse(&args(&["off"])),
+            Ok(Command::Off {
+                session: false,
+                here: false
+            })
+        );
         assert_eq!(
             parse(&args(&["off", "-s"])),
-            Ok(Command::Off { session: true })
+            Ok(Command::Off {
+                session: true,
+                here: false
+            })
         );
         assert_eq!(parse(&args(&["status"])), Ok(Command::Status));
         // No subcommand shows the status, the cheapest thing to do.
@@ -367,6 +521,100 @@ mod tests {
             parse(&args(&["status", "--session"])),
             Err(ParseError::UnexpectedText(String::new()))
         );
+    }
+
+    #[test]
+    fn here_narrows_a_plain_off_to_this_mac() {
+        assert_eq!(
+            parse(&args(&["off", "--here"])),
+            Ok(Command::Off {
+                session: false,
+                here: true
+            })
+        );
+        // It means nothing for turning on, for the status, or for one session.
+        for list in [
+            &["on", "--here"][..],
+            &["on", "keep", "going", "--here"],
+            &["status", "--here"],
+            &["off", "--here", "--session"],
+        ] {
+            assert_eq!(
+                parse(&args(list)),
+                Err(ParseError::HereOnlyForOff),
+                "{list:?}"
+            );
+        }
+    }
+
+    fn named(id: &str) -> String {
+        match id {
+            "studio" => "Studio".to_string(),
+            "laptop" => "Laptop".to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    fn applied() -> AwayResult {
+        AwayResult::Applied(serde_json::json!({}))
+    }
+
+    #[test]
+    fn ending_on_a_single_mac_prints_the_line_it_always_did() {
+        let results = BTreeMap::from([("local".to_string(), applied())]);
+        assert_eq!(
+            everywhere_report(&results, &named, Lang::En),
+            EverywhereReport {
+                lines: vec!["Away mode is off".into()],
+                errors: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn ending_everywhere_names_the_macs_and_the_ones_not_reached() {
+        let results = BTreeMap::from([
+            ("local".to_string(), applied()),
+            ("studio".to_string(), applied()),
+            ("laptop".to_string(), AwayResult::Offline),
+        ]);
+        let report = everywhere_report(&results, &named, Lang::En);
+        assert_eq!(
+            report.lines,
+            [
+                "Away mode is off: this Mac, Studio",
+                "Laptop is offline and still in away mode; end it once that Mac is back online"
+            ]
+        );
+        assert!(report.errors.is_empty());
+        let report = everywhere_report(&results, &named, Lang::Zh);
+        assert_eq!(report.lines[0], "离开模式已关闭：本机、Studio");
+        assert_eq!(
+            report.lines[1],
+            "Laptop 离线，仍处于离开模式；它上线后请再结束一次"
+        );
+    }
+
+    #[test]
+    fn a_mac_that_failed_to_end_is_an_error_not_a_warning() {
+        let results = BTreeMap::from([
+            ("local".to_string(), applied()),
+            (
+                "studio".to_string(),
+                AwayResult::Failed("Origin did not acknowledge the change".into()),
+            ),
+        ]);
+        let report = everywhere_report(&results, &named, Lang::En);
+        assert_eq!(report.lines, ["Away mode is off"]);
+        assert_eq!(
+            report.errors,
+            ["could not end away mode on Studio: Origin did not acknowledge the change"]
+        );
+        // A Mac the daemon cannot name is reported by its id.
+        let results = BTreeMap::from([("ghost".to_string(), AwayResult::Offline)]);
+        let report = everywhere_report(&results, &named, Lang::En);
+        assert_eq!(report.lines.len(), 1);
+        assert!(report.lines[0].starts_with("ghost is offline"));
     }
 
     #[test]
@@ -393,16 +641,16 @@ mod tests {
                 note: Some("n".into())
             })
         );
-        assert!(operation(&Command::Off { session: false }, None, true, Lang::En).is_err());
-        assert!(operation(
-            &Command::Off { session: true },
-            Some("sid:a"),
-            true,
-            Lang::En
-        )
-        .is_err());
+        let off = |session, here| Command::Off { session, here };
+        assert!(operation(&off(false, false), None, true, Lang::En).is_err());
+        assert!(operation(&off(false, true), None, true, Lang::En).is_err());
+        assert!(operation(&off(true, false), Some("sid:a"), true, Lang::En).is_err());
         assert_eq!(
-            operation(&Command::Off { session: false }, None, false, Lang::En),
+            operation(&off(false, false), None, false, Lang::En),
+            Ok(AwayOp::End)
+        );
+        assert_eq!(
+            operation(&off(false, true), None, false, Lang::En),
             Ok(AwayOp::End)
         );
         assert_eq!(
@@ -428,7 +676,10 @@ mod tests {
         );
         assert_eq!(
             operation(
-                &Command::Off { session: true },
+                &Command::Off {
+                    session: true,
+                    here: false
+                },
                 Some("sid:a"),
                 false,
                 Lang::En

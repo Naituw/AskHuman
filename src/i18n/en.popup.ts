@@ -409,7 +409,7 @@ export default {
         away: "Away mode…",
         awaySub: "I'm away for a while: stop popping up the Agent's questions and let it carry on",
         endAway: "End away mode",
-        endAwaySub: "Away mode is on; once it ends the Agent's questions pop up as usual",
+        endAwaySub: "Away mode is on; once it ends the Agent's questions pop up as usual. Other Macs that have it on end too",
         mute: "Stop using AskHuman in this session…",
         muteSub: "The Agent stops asking me in this session",
       },

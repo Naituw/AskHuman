@@ -1370,6 +1370,16 @@ export default {
     viewRecord: "View record",
     keepAway: "Keep away",
     end: "End away mode",
+    // The other paired Macs that are still in away mode (the one-tap "end" reaches every Mac that has it on).
+    thisMac: "This Mac",
+    manyMacs: "{n} Macs",
+    endScoped: "End away mode ({scope})",
+    endFailed: "Could not end away mode on every Mac: {error}",
+    scopeMacs: "{n} Mac(s)",
+    pillMacs: "+{n} Mac(s)",
+    macsTitle: "Other Macs still in away mode",
+    macOffline: "Offline, still in away mode",
+    welcomeSubMacs: "Other Macs are still in away mode",
   },
   console: {
     // Away mode in the console (docs/specs/special-replies.md D25): the global banner, the glyphs
@@ -1382,6 +1392,13 @@ export default {
       bannerWaiting: "{n} escalated question(s) waiting",
       viewRecord: "View record",
       end: "End away mode",
+      // Other paired Macs that are still in away mode (one click ends every Mac that has it on).
+      bannerTitleMacs: "Other Macs are in away mode",
+      bannerAlso: "also: {list}",
+      macOffline: "offline, still in away mode",
+      endScoped: "End away mode ({scope})",
+      endManyMacs: "{n} Macs",
+      mixedOfflineStill: "Offline, still in away mode: {offline}",
       glyphAway: "Away mode for this session",
       glyphMute: "AskHuman is off for this session",
       menuKey: "AskHuman",

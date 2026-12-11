@@ -32,11 +32,24 @@ pub struct CapsuleRow {
     pub replies: u32,
 }
 
+/// Another paired Mac whose away switch is on, as this Mac last heard of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapsuleMac {
+    pub host_id: String,
+    pub name: String,
+    /// An offline Mac cannot be ended from here: the card keeps listing it and says so.
+    pub online: bool,
+    /// When that Mac's switch went on, in Unix milliseconds (0 when it did not say).
+    pub since_ms: u64,
+}
+
 /// Everything the capsule and its card show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapsuleView {
-    /// `all` while the global switch is on, `sessions` when only single sessions are away.
+    /// `all` while the global switch is on, `sessions` when only single sessions are away, `macs`
+    /// when nothing is away on this Mac but other Macs are.
     pub scope: String,
     pub since_ms: u64,
     /// How many sessions are away on their own (scope `sessions` only).
@@ -50,6 +63,22 @@ pub struct CapsuleView {
     /// Rows that did not fit.
     pub more: u32,
     pub note: Option<String>,
+    /// The other Macs that are away, offline ones included, in the order the tray lists them.
+    pub macs: Vec<CapsuleMac>,
+}
+
+/// The paired Macs that are away, for the capsule (the tray's Macs list, reduced to those).
+pub fn capsule_macs(peers: &[crate::ipc::TrayMacPeerInfo]) -> Vec<CapsuleMac> {
+    peers
+        .iter()
+        .filter(|peer| peer.away)
+        .map(|peer| CapsuleMac {
+            host_id: peer.host_id.clone(),
+            name: peer.name.clone(),
+            online: peer.online,
+            since_ms: peer.away_since_ms.unwrap_or(0),
+        })
+        .collect()
 }
 
 /// What the Host tells the capsule window: the view (or `None` = nothing to show) and whether the
@@ -61,9 +90,14 @@ pub struct CapsuleState {
     pub welcome: bool,
 }
 
-/// The capsule exists while the global switch is on or at least one session is away on its own;
-/// "stop using AskHuman" is not away mode and gets no capsule.
-pub fn view_model(away: &AwaySnapshot, agents: &[TrayAgentInfo]) -> Option<CapsuleView> {
+/// The capsule exists while the global switch is on, at least one session is away on its own, or
+/// another paired Mac is away (then it is the reminder not to forget that one); "stop using
+/// AskHuman" is not away mode and gets no capsule.
+pub fn view_model(
+    away: &AwaySnapshot,
+    agents: &[TrayAgentInfo],
+    macs: &[CapsuleMac],
+) -> Option<CapsuleView> {
     let row = |key: &str, replies: u32| -> Option<CapsuleRow> {
         let id = key.strip_prefix("sid:")?;
         let agent = agents.iter().find(|a| a.session_id == id)?;
@@ -73,6 +107,11 @@ pub fn view_model(away: &AwaySnapshot, agents: &[TrayAgentInfo]) -> Option<Capsu
             replies,
         })
     };
+    let own: Vec<_> = away
+        .sessions
+        .iter()
+        .filter(|s| s.mode == SessionMode::Away)
+        .collect();
     let mut view = if let Some(global) = &away.global {
         CapsuleView {
             scope: "all".to_string(),
@@ -90,16 +129,12 @@ pub fn view_model(away: &AwaySnapshot, agents: &[TrayAgentInfo]) -> Option<Capsu
                 .collect(),
             more: 0,
             note: global.note.clone(),
+            macs: Vec::new(),
         }
-    } else {
-        let own: Vec<_> = away
-            .sessions
-            .iter()
-            .filter(|s| s.mode == SessionMode::Away)
-            .collect();
+    } else if !own.is_empty() {
         CapsuleView {
             scope: "sessions".to_string(),
-            since_ms: own.iter().map(|s| s.since_ms).min()?,
+            since_ms: own.iter().map(|s| s.since_ms).min().unwrap_or(0),
             sessions: own.len() as u32,
             session_keys: own.iter().map(|s| s.session_key.clone()).collect(),
             replies: own.iter().map(|s| s.replies).sum(),
@@ -112,8 +147,32 @@ pub fn view_model(away: &AwaySnapshot, agents: &[TrayAgentInfo]) -> Option<Capsu
                 .collect(),
             more: 0,
             note: None,
+            macs: Vec::new(),
+        }
+    } else {
+        // Nothing is away on this Mac; the capsule is there for the other Macs that are.
+        CapsuleView {
+            scope: "macs".to_string(),
+            since_ms: macs
+                .iter()
+                .map(|mac| mac.since_ms)
+                .filter(|since| *since > 0)
+                .min()
+                .unwrap_or(0),
+            sessions: 0,
+            session_keys: Vec::new(),
+            replies: 0,
+            waiting: 0,
+            rows: Vec::new(),
+            more: 0,
+            note: None,
+            macs: Vec::new(),
         }
     };
+    if view.scope == "macs" && macs.is_empty() {
+        return None;
+    }
+    view.macs = macs.to_vec();
     view.waiting = away.escalated_waiting;
     view.rows.sort_by(|a, b| {
         b.replies
@@ -316,7 +375,8 @@ mod window {
             return None;
         }
         let data = state.data.lock().unwrap();
-        let mut view = view_model(data.away.as_ref()?, &data.agents)?;
+        let away = data.away.clone().unwrap_or_default();
+        let mut view = view_model(&away, &data.agents, &capsule_macs(&data.mac_peers))?;
         let is_unpaused_remote = |r: &ipc::PendingRequestInfo| {
             r.host_id.as_deref().is_some_and(|hid| {
                 !data
@@ -334,16 +394,14 @@ mod window {
         Some(view)
     }
 
-    /// Whether away mode is on at all (global or any session), the welcome watch's input.
+    /// Whether away mode is on anywhere (global or any session here, or another paired Mac that can
+    /// be reached), the welcome watch's input. A Mac that is offline does not count: the card
+    /// would offer nothing to end, and the capsule keeps listing that Mac anyway.
     fn away_on(app: &AppHandle) -> bool {
         app.try_state::<HostState>().is_some_and(|state| {
-            state
-                .data
-                .lock()
-                .unwrap()
-                .away
-                .as_ref()
-                .is_some_and(|away| away.any_away())
+            let data = state.data.lock().unwrap();
+            data.away.as_ref().is_some_and(|away| away.any_away())
+                || data.mac_peers.iter().any(|peer| peer.away && peer.online)
         })
     }
 
@@ -662,13 +720,13 @@ mod tests {
 
     #[test]
     fn nothing_away_means_no_capsule() {
-        assert_eq!(view_model(&AwaySnapshot::default(), &[]), None);
+        assert_eq!(view_model(&AwaySnapshot::default(), &[], &[]), None);
         // "Stop using AskHuman" is not away mode.
         let muted = AwaySnapshot {
             sessions: vec![own("sid:a", SessionMode::Mute, 5, 0)],
             ..AwaySnapshot::default()
         };
-        assert_eq!(view_model(&muted, &[]), None);
+        assert_eq!(view_model(&muted, &[], &[]), None);
     }
 
     #[test]
@@ -682,7 +740,7 @@ mod tests {
             escalated_waiting: 1,
             ..global(&[("sid:a", 4), ("sid:b", 2), ("sid:c", 0), ("mcp:x", 3)], 9)
         };
-        let view = view_model(&away, &agents).unwrap();
+        let view = view_model(&away, &agents, &[]).unwrap();
         assert_eq!(view.scope, "all");
         assert!(view.session_keys.is_empty());
         assert_eq!(view.since_ms, 1_000);
@@ -716,7 +774,7 @@ mod tests {
             .collect();
         let replies: Vec<(String, u32)> = (0..6).map(|i| (format!("sid:s{i}"), 6 - i)).collect();
         let borrowed: Vec<(&str, u32)> = replies.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-        let view = view_model(&global(&borrowed, 21), &agents).unwrap();
+        let view = view_model(&global(&borrowed, 21), &agents, &[]).unwrap();
         assert_eq!(view.rows.len(), MAX_ROWS);
         assert_eq!(view.more, 2);
         assert_eq!(view.rows[0].title, "Task 0");
@@ -737,7 +795,7 @@ mod tests {
             escalated_waiting: 2,
             ..AwaySnapshot::default()
         };
-        let view = view_model(&away, &agents).unwrap();
+        let view = view_model(&away, &agents, &[]).unwrap();
         assert_eq!(view.scope, "sessions");
         assert_eq!(view.sessions, 2);
         assert_eq!(view.session_keys, vec!["sid:a", "sid:b"]);
@@ -754,9 +812,98 @@ mod tests {
     fn the_global_switch_wins_over_single_sessions() {
         let mut away = global(&[], 0);
         away.sessions = vec![own("sid:a", SessionMode::Away, 1, 5)];
-        let view = view_model(&away, &[agent("a", "codex", "T")]).unwrap();
+        let view = view_model(&away, &[agent("a", "codex", "T")], &[]).unwrap();
         assert_eq!(view.scope, "all");
         assert_eq!(view.replies, 0);
+    }
+
+    fn peer(id: &str, name: &str, online: bool, since: Option<u64>) -> crate::ipc::TrayMacPeerInfo {
+        crate::ipc::TrayMacPeerInfo {
+            host_id: id.to_string(),
+            name: name.to_string(),
+            online,
+            receive_paused: false,
+            away: since.is_some(),
+            away_since_ms: since,
+        }
+    }
+
+    #[test]
+    fn only_the_macs_that_are_away_reach_the_capsule() {
+        let macs = capsule_macs(&[
+            peer("a", "Studio", true, Some(500)),
+            peer("b", "Office", true, None),
+            peer("c", "Laptop", false, Some(300)),
+        ]);
+        assert_eq!(
+            macs,
+            vec![
+                CapsuleMac {
+                    host_id: "a".into(),
+                    name: "Studio".into(),
+                    online: true,
+                    since_ms: 500
+                },
+                CapsuleMac {
+                    host_id: "c".into(),
+                    name: "Laptop".into(),
+                    online: false,
+                    since_ms: 300
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn other_macs_that_are_away_keep_the_capsule_alive() {
+        let macs = capsule_macs(&[
+            peer("a", "Studio", true, Some(500)),
+            peer("c", "Laptop", false, Some(300)),
+        ]);
+        // Nothing is away here: the capsule is about the other Macs, since the earliest of them.
+        let view = view_model(&AwaySnapshot::default(), &[], &macs).unwrap();
+        assert_eq!(view.scope, "macs");
+        assert_eq!(view.since_ms, 300);
+        assert_eq!(view.macs, macs);
+        assert_eq!((view.replies, view.sessions, view.rows.len()), (0, 0, 0));
+        assert!(view.session_keys.is_empty());
+
+        // Questions waiting on this Mac still count.
+        let waiting = AwaySnapshot {
+            escalated_waiting: 3,
+            ..AwaySnapshot::default()
+        };
+        assert_eq!(view_model(&waiting, &[], &macs).unwrap().waiting, 3);
+        // Without any away Mac the same empty picture has no capsule.
+        assert_eq!(view_model(&waiting, &[], &[]), None);
+    }
+
+    #[test]
+    fn this_macs_own_scope_lists_the_other_macs_alongside() {
+        let macs = capsule_macs(&[peer("a", "Studio", true, Some(500))]);
+        let view = view_model(&global(&[], 4), &[], &macs).unwrap();
+        assert_eq!(view.scope, "all");
+        assert_eq!(view.since_ms, 1_000);
+        assert_eq!(view.macs, macs);
+
+        let sessions = AwaySnapshot {
+            sessions: vec![own("sid:a", SessionMode::Away, 700, 1)],
+            ..AwaySnapshot::default()
+        };
+        let view = view_model(&sessions, &[agent("a", "codex", "T")], &macs).unwrap();
+        assert_eq!(view.scope, "sessions");
+        assert_eq!(view.macs, macs);
+    }
+
+    #[test]
+    fn a_mac_that_did_not_say_since_when_has_no_start_time() {
+        let macs = capsule_macs(&[crate::ipc::TrayMacPeerInfo {
+            away_since_ms: None,
+            ..peer("a", "Studio", true, Some(1))
+        }]);
+        assert_eq!(macs[0].since_ms, 0);
+        let view = view_model(&AwaySnapshot::default(), &[], &macs).unwrap();
+        assert_eq!(view.since_ms, 0);
     }
 
     #[test]

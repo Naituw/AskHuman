@@ -391,7 +391,7 @@ export default {
         away: "离开模式…",
         awaySub: "我暂时不在，Agent 的提问不再弹出，让它自己推进",
         endAway: "结束离开模式",
-        endAwaySub: "离开模式开启中，结束后 Agent 的提问照常弹出",
+        endAwaySub: "离开模式开启中，结束后 Agent 的提问照常弹出；其他开着离开模式的 Mac 也会一并结束",
         mute: "本会话不再使用 AskHuman…",
         muteSub: "这个会话里 Agent 不再向我提问",
       },

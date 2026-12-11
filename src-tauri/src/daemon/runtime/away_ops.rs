@@ -46,13 +46,24 @@ pub(super) async fn target_away(
     op: crate::daemon::away::AwayOp,
 ) -> std::collections::BTreeMap<String, ipc::AwayResult> {
     let mut results = std::collections::BTreeMap::new();
-    if matches!(&scope, ipc::AwayScope::Local | ipc::AwayScope::AllOnline) {
+    if matches!(&scope, ipc::AwayScope::AllAway) && op != AwayOp::End {
+        results.insert(
+            "allAway".into(),
+            ipc::AwayResult::Failed("only ending away mode applies to every away Mac".into()),
+        );
+        return results;
+    }
+    if matches!(
+        &scope,
+        ipc::AwayScope::Local | ipc::AwayScope::AllOnline | ipc::AwayScope::AllAway
+    ) {
         results.insert("local".into(), apply_away_op(state, &op).into());
     }
     let g = ios_gateway(state);
     let hosts = match scope {
         ipc::AwayScope::Local => return results,
         ipc::AwayScope::Host(host) => vec![host],
+        ipc::AwayScope::AllAway => state.remote.away_host_ids(),
         ipc::AwayScope::AllOnline => {
             let mut hosts: std::collections::BTreeSet<_> =
                 state.remote.host_ids().into_iter().collect();

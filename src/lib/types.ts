@@ -92,10 +92,23 @@ export interface CapsuleRow {
   replies: number;
 }
 
+/** Another paired Mac that is in away mode, as this Mac last heard of it (mirrors `app::away_capsule::CapsuleMac`). */
+export interface CapsuleMac {
+  hostId: string;
+  name: string;
+  /** An offline Mac cannot be ended from here; the card keeps listing it and says so. */
+  online: boolean;
+  /** When that Mac's switch went on (Unix ms); 0 when it did not say. */
+  sinceMs: number;
+}
+
 /** What the desktop capsule and its card show (mirrors `app::away_capsule::CapsuleView`). */
 export interface CapsuleView {
-  /** `all` while the global switch is on; `sessions` when only single sessions are away. */
-  scope: "all" | "sessions";
+  /**
+   * `all` while the global switch is on; `sessions` when only single sessions are away; `macs` when
+   * nothing is away on this Mac but other Macs are.
+   */
+  scope: "all" | "sessions" | "macs";
   sinceMs: number;
   /** Sessions that are away on their own (scope `sessions`). */
   sessions: number;
@@ -108,6 +121,8 @@ export interface CapsuleView {
   /** Rows that did not fit the card. */
   more: number;
   note?: string | null;
+  /** The other Macs that are away, offline ones included. */
+  macs: CapsuleMac[];
 }
 
 /** The capsule window's state: the view (`null` = nothing to show) and whether the card is "welcome back". */

@@ -1680,25 +1680,25 @@ pub fn confirm_popup_ready(app: AppHandle, request_id: Option<String>) -> Result
     Ok(())
 }
 
-/// Turn global away mode off: the escalation banner's button and the quick-reply menu's
-/// "end away mode" entry (docs/specs/special-replies.md D21).
+/// Turn global away mode off everywhere: the escalation banner's button, the quick-reply menu's
+/// "end away mode" entry (docs/specs/special-replies.md D21) and the desktop capsule. It ends on
+/// this Mac and on every other paired Mac that has it on, whichever Mac the question came from,
+/// the way the phone's "End" does. A Mac that cannot be reached keeps its switch (the tray and the
+/// capsule keep listing it), which is not an error here; only a Mac that failed to apply is.
 #[tauri::command]
-pub async fn away_end(host_id: Option<String>) -> Result<(), String> {
-    if let Some(host) = host_id.filter(|h| !h.is_empty() && h != "local") {
-        let results = crate::client::target_away_op(
-            crate::ipc::AwayScope::Host(host.clone()),
-            crate::daemon::away::AwayOp::End,
-        )
-        .await?;
-        return match results.get(&host) {
-            Some(crate::ipc::AwayResult::Applied(_)) => Ok(()),
-            Some(crate::ipc::AwayResult::Offline) | None => Err("Origin is offline".into()),
-            Some(crate::ipc::AwayResult::Failed(reason)) => Err(reason.clone()),
-        };
+pub async fn away_end() -> Result<(), String> {
+    let results = crate::client::target_away_op(
+        crate::ipc::AwayScope::AllAway,
+        crate::daemon::away::AwayOp::End,
+    )
+    .await?;
+    match results.into_values().find_map(|result| match result {
+        crate::ipc::AwayResult::Failed(reason) => Some(reason),
+        _ => None,
+    }) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
     }
-    crate::client::away_op(crate::daemon::away::AwayOp::End)
-        .await
-        .map(|_| ())
 }
 
 #[tauri::command]

@@ -1,7 +1,7 @@
 // The away capsule's behaviour apart from its markup (docs/specs/special-replies.md D22, D23): when the
 // card is open, how the user can move the window, and what "end away mode" asks for.
 import { computed, onBeforeUnmount, ref, type Ref } from "vue";
-import type { CapsuleView } from "../lib/types";
+import type { CapsuleMac, CapsuleView } from "../lib/types";
 
 /** Hover has to rest on the capsule this long before it opens, so passing the mouse over it does not flicker. */
 export const HOVER_OPEN_MS = 140;
@@ -100,10 +100,27 @@ export function useWindowDrag(startDragging: () => Promise<void> | void, onClick
   return { down, move, up };
 }
 
-/** What "end away mode" on the card has to do: the global switch, or each session that is away on its own. */
-export type EndStep = { op: "end" } | { op: "session"; sessionKey: string; setting: "follow" };
+/**
+ * What "end away mode" on the card has to do: the global switch (on this Mac alone, or on every Mac
+ * that has it on), or each session that is away on its own.
+ */
+export type EndStep =
+  | { op: "end" }
+  | { op: "endEverywhere" }
+  | { op: "session"; sessionKey: string; setting: "follow" };
+
+/** The other Macs "end away mode" can reach right now; an offline Mac keeps its switch until it is back. */
+export function endableMacs(view: CapsuleView): CapsuleMac[] {
+  return view.macs.filter((mac) => mac.online);
+}
 
 export function endSteps(view: CapsuleView): EndStep[] {
-  if (view.scope === "all") return [{ op: "end" }];
-  return view.sessionKeys.map((sessionKey) => ({ op: "session", sessionKey, setting: "follow" }));
+  const everywhere = endableMacs(view).length > 0;
+  if (view.scope === "all") return [everywhere ? { op: "endEverywhere" } : { op: "end" }];
+  const steps: EndStep[] =
+    view.scope === "sessions"
+      ? view.sessionKeys.map((sessionKey) => ({ op: "session", sessionKey, setting: "follow" }))
+      : [];
+  if (everywhere) steps.push({ op: "endEverywhere" });
+  return steps;
 }

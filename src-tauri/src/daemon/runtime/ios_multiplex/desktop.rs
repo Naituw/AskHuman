@@ -93,6 +93,7 @@ fn control_identity(op: &DesktopOp) -> (&str, &str) {
             match scope {
                 ipc::AwayScope::Local => "local",
                 ipc::AwayScope::AllOnline => "allOnline",
+                ipc::AwayScope::AllAway => "allAway",
                 ipc::AwayScope::Host(host) => host,
             },
             op_id,

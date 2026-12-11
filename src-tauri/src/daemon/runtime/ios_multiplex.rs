@@ -519,6 +519,18 @@ impl RemoteBridge {
     pub(super) fn host_ids(&self) -> Vec<String> {
         self.inner.lock().unwrap().hosts.keys().cloned().collect()
     }
+    /// Paired Macs whose global away switch is on as last heard of, online or not. A Mac that has
+    /// not reported its away state since this daemon started is not listed: nothing is known.
+    pub(super) fn away_host_ids(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
+            .filter(|(_, h)| h.away.as_ref().is_some_and(|a| a.global.is_some()))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
     pub(super) fn hosts(&self, broker_connected: bool) -> Vec<ipc::ConsoleHost> {
         self.inner
             .lock()
@@ -607,6 +619,11 @@ impl RemoteBridge {
                 online: h.online,
                 receive_paused: h.paused,
                 away: h.away.as_ref().is_some_and(|a| a.global.is_some()),
+                away_since_ms: h
+                    .away
+                    .as_ref()
+                    .and_then(|a| a.global.as_ref())
+                    .map(|g| u64::try_from(g.since_ms).unwrap_or(0)),
             })
             .collect()
     }

@@ -2653,7 +2653,6 @@ export function usePopupCore(scope?: PopupScope) {
     request,
     isConfirm,
     armed: armedDirective,
-    hostId: remoteHostId,
     findActive: () => find.value.findActive.value,
     speechTaken: (e) =>
       speech.speechSupported.value &&

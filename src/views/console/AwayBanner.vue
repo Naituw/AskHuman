@@ -1,57 +1,101 @@
 <script setup lang="ts">
 // The console's global away-mode banner (docs/specs/special-replies.md D25): shown between the
-// header and the two panes while away mode is on, with the way out and a link to the record.
+// header and the two panes while away mode is on, on this Mac or on any other paired Mac, with the
+// one-click way out (it ends every Mac that has it on) and a link to this Mac's record.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AwayGlobalView } from "../../lib/types";
-import { awayDuration } from "./away";
+import { awayDuration, type AwayMac } from "./away";
 
 const { t } = useI18n();
 
-const props = defineProps<{
-  global: AwayGlobalView;
-  /** Escalated questions waiting for an answer. */
-  waiting: number;
-  /** Clock the duration is told against (the console's 1 s ticker). */
-  nowMs: number;
-  /** Optional mixed cross-Mac result note (applied / offline / failed hosts). */
-  mixedNote?: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** This Mac's own global switch; `null` while only other Macs are away. */
+    global: AwayGlobalView | null;
+    /** The other paired Macs in away mode, as this Mac last heard of them (offline ones included). */
+    macs?: AwayMac[];
+    /** Escalated questions waiting for an answer. */
+    waiting: number;
+    /** Clock the duration is told against (the console's 1 s ticker). */
+    nowMs: number;
+    /** Optional mixed cross-Mac result note (applied / offline / failed hosts). */
+    mixedNote?: string;
+  }>(),
+  { macs: () => [] },
+);
 
 const emit = defineEmits<{
   viewRecord: [];
   end: [];
 }>();
 
-const duration = computed(() => {
-  const d = awayDuration(props.global.sinceMs, props.nowMs);
+function duration(sinceMs: number): string {
+  const d = awayDuration(sinceMs, props.nowMs);
   if (d.kind === "now") return t("console.away.durationNow");
   if (d.kind === "m") return t("console.away.durationM", { m: d.m });
   return t("console.away.durationHM", { h: d.h, m: d.m });
-});
+}
+
+const title = computed(() =>
+  props.global ? t("console.away.bannerTitle") : t("console.away.bannerTitleMacs"),
+);
+
+// Each other Mac with how long it has been away, or that it is unreachable and still away.
+const macList = computed(() =>
+  props.macs
+    .map((mac) => {
+      if (!mac.online) return `${mac.name} · ${t("console.away.macOffline")}`;
+      return mac.sinceMs > 0
+        ? `${mac.name} · ${t("console.away.bannerFor", { d: duration(mac.sinceMs) })}`
+        : mac.name;
+    })
+    .join(" / "),
+);
 
 const description = computed(() => {
-  const parts = [
-    t("console.away.bannerScopeAll"),
-    t("console.away.bannerFor", { d: duration.value }),
-    t("console.away.bannerReplies", { n: props.global.replies }),
-  ];
+  const parts: string[] = [];
+  if (props.global) {
+    parts.push(
+      t("console.away.bannerScopeAll"),
+      t("console.away.bannerFor", { d: duration(props.global.sinceMs) }),
+      t("console.away.bannerReplies", { n: props.global.replies }),
+    );
+  }
   if (props.waiting > 0) parts.push(t("console.away.bannerWaiting", { n: props.waiting }));
+  if (props.macs.length > 0) {
+    parts.push(props.global ? t("console.away.bannerAlso", { list: macList.value }) : macList.value);
+  }
   return parts.join(" · ");
+});
+
+// The one click ends this Mac (when it is away) and every other Mac that can be reached; the label
+// names them so it is never a surprise. An offline Mac keeps its switch and is only listed.
+const endableMacs = computed(() => props.macs.filter((mac) => mac.online));
+const canEnd = computed(() => props.global !== null || endableMacs.value.length > 0);
+const endLabel = computed(() => {
+  if (endableMacs.value.length === 0) return t("console.away.end");
+  const targets = [
+    ...(props.global ? [t("console.macs.thisMac")] : []),
+    ...endableMacs.value.map((mac) => mac.name),
+  ];
+  const scope =
+    targets.length <= 3 ? targets.join(" + ") : t("console.away.endManyMacs", { n: targets.length });
+  return t("console.away.endScoped", { scope });
 });
 </script>
 
 <template>
   <div class="away-banner" role="status" data-testid="away-banner">
     <svg class="away-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
-    <span class="away-banner-title">{{ t("console.away.bannerTitle") }}</span>
-    <span class="away-banner-desc">{{ description }}<template v-if="mixedNote"> · {{ mixedNote }}</template></span>
+    <span class="away-banner-title" data-testid="away-banner-title">{{ title }}</span>
+    <span class="away-banner-desc" data-testid="away-banner-desc" :title="description">{{ description }}<template v-if="mixedNote"> · {{ mixedNote }}</template></span>
     <span class="away-banner-spacer" />
-    <button class="away-banner-btn" type="button" data-testid="away-banner-record" @click="emit('viewRecord')">
+    <button v-if="global" class="away-banner-btn" type="button" data-testid="away-banner-record" @click="emit('viewRecord')">
       {{ t("console.away.viewRecord") }}
     </button>
-    <button class="away-banner-btn strong" type="button" data-testid="away-banner-end" @click="emit('end')">
-      {{ t("console.away.end") }}
+    <button v-if="canEnd" class="away-banner-btn strong" type="button" data-testid="away-banner-end" @click="emit('end')">
+      {{ endLabel }}
     </button>
   </div>
 </template>

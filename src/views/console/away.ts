@@ -1,5 +1,6 @@
 // Away mode in the console (docs/specs/special-replies.md D25). Pure helpers: what the sidebar glyphs
 // show, what the per-session "AskHuman" menu offers, and how long away mode has been on.
+import type { ConsoleHost } from "../../lib/desktopV7";
 import type { AwaySessionMode, AwaySessionSetting, AwaySnapshot } from "../../lib/types";
 
 /** Nothing set: no banner, no glyphs. */
@@ -80,4 +81,38 @@ export function awayDuration(
   if (mins < 1) return { kind: "now" };
   if (mins < 60) return { kind: "m", m: mins };
   return { kind: "hm", h: Math.floor(mins / 60), m: mins % 60 };
+}
+
+/** Another paired Mac whose global away switch is on, as this Mac last heard of it. */
+export interface AwayMac {
+  hostId: string;
+  name: string;
+  /** An offline Mac cannot be ended from here; it stays listed until it is back and ended. */
+  online: boolean;
+  /** When its switch went on (Unix ms); 0 when it did not say. */
+  sinceMs: number;
+}
+
+/**
+ * The paired Macs that are in away mode. What a host says about itself arrives as the daemon's
+ * away state (`{ global: { sinceMs, ... }, ... }`); a host that is offline keeps the last state it
+ * told, which is what makes "still in away mode" visible.
+ */
+export function awayMacs(hosts: readonly ConsoleHost[]): AwayMac[] {
+  const out: AwayMac[] = [];
+  for (const host of hosts) {
+    if (host.hostId === "local" || !host.away || typeof host.away !== "object") continue;
+    const raw = host.away as Record<string, unknown>;
+    const global =
+      raw.global && typeof raw.global === "object" ? (raw.global as Record<string, unknown>) : null;
+    if (!global && raw.on !== true) continue;
+    const since = global?.sinceMs ?? raw.sinceMs;
+    out.push({
+      hostId: host.hostId,
+      name: host.hostName || host.hostId,
+      online: host.online,
+      sinceMs: typeof since === "number" && since > 0 ? since : 0,
+    });
+  }
+  return out;
 }

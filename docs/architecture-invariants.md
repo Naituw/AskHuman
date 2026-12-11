@@ -20,6 +20,7 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 
 ## Away / mute safety
 - Agents must never disable away mode: `AskHuman away off` is refused when invoked inside an Agent session.
+- Away state is per Mac, so a one-tap "End away mode" on any surface (popup, tray, Agents banner, capsule, `AskHuman away off`) uses `AwayScope::AllAway`: this Mac plus every paired Mac that this Mac last heard as away. It never queues an end for a Mac that is offline (that Mac answers `Offline` and keeps its switch; the last-heard state stays visible as "offline, still in away mode" and is in memory only, lost on a daemon restart), never touches or lists a Mac that is not away, and is valid only with `AwayOp::End`. A single Mac is ended through `AwayScope::Host`/`Local` (tray Macs submenu, Agents scope menu, `away off --here`). Keep the surfaces on this one path; do not add per-surface guesses about which Macs are away (`daemon/runtime/away_ops.rs`, `ipc::AwayScope`).
 - Stop, permission, and `AskUserQuestion` hooks read `state/away.json` directly (no IPC) and fail open if missing or unreadable.
 - `AwayEngine` state persistence uses atomic writes and must remain backward-compatible with older `state/away.json` files lacking newly added optional fields.
 
