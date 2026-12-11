@@ -522,7 +522,25 @@ pub(super) fn tool_input(v: &Value) -> Option<Value> {
 }
 
 /// 解析会话 ID：env 专用变量优先，其次 stdin JSON 的若干常见字段。
+///
+/// A draft composer is not a conversation (see [`AgentKind::is_draft_session`]), so it resolves
+/// to no identity at all: each hook path that needs one (lifecycle, Stop, session info) then
+/// drops the event exactly as it drops one that carries no id.
 pub(super) fn resolve_session_id(
+    kind: AgentKind,
+    env: &HashMap<String, String>,
+    stdin: Option<&Value>,
+) -> String {
+    let id = payload_session_id(kind, env, stdin);
+    if kind.is_draft_session(&id) {
+        String::new()
+    } else {
+        id
+    }
+}
+
+/// The id the environment or the hook payload names, before judging what it names.
+fn payload_session_id(
     kind: AgentKind,
     env: &HashMap<String, String>,
     stdin: Option<&Value>,
@@ -839,6 +857,61 @@ fn insert_summary_string(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Cursor fires hooks for the composer that holds an unsent draft (its `empty-state-draft`
+    /// went out on every window start). None of those is a conversation.
+    #[test]
+    fn cursor_draft_composers_resolve_to_no_session() {
+        let env_var = detect::session_id_env_var(AgentKind::Cursor);
+        for draft in [
+            "empty-state-draft",
+            "tile-draft-7",
+            "draft-123e4567-e89b-12d3-a456-426614174000",
+        ] {
+            for key in [
+                "session_id",
+                "sessionId",
+                "conversation_id",
+                "conversationId",
+            ] {
+                let input = json!({ key: draft });
+                let resolved = resolve_session_id(AgentKind::Cursor, &HashMap::new(), Some(&input));
+                assert_eq!(resolved, "", "{key}={draft}");
+            }
+            let env = HashMap::from([(env_var.to_string(), draft.to_string())]);
+            assert_eq!(
+                resolve_session_id(AgentKind::Cursor, &env, None),
+                "",
+                "{draft}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_conversations_and_other_agents_keep_their_identity() {
+        let none = HashMap::new();
+        for id in [
+            "123e4567-e89b-12d3-a456-426614174000",
+            "draft-notes",
+            "molten-1",
+        ] {
+            let input = json!({ "conversation_id": id });
+            assert_eq!(
+                resolve_session_id(AgentKind::Cursor, &none, Some(&input)),
+                id
+            );
+        }
+        let input = json!({ "session_id": "empty-state-draft" });
+        for kind in AgentKind::ALL {
+            if kind != AgentKind::Cursor {
+                assert_eq!(
+                    resolve_session_id(kind, &none, Some(&input)),
+                    "empty-state-draft",
+                    "{kind:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn hook_stdin_parser_rejects_empty_malformed_invalid_utf8_and_oversize() {
