@@ -280,6 +280,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!(
                 "  Write progress or a result on a todo with {prog} todo note <todo> \"<text>\". A question for the user that need not be answered now: {prog} todo ask-later <todo> -q \"<question>\" [-o \"<option>\"]; the todo then waits for their reply and cannot be claimed until they answer, and the answer is in {prog} todo show <todo>."
             ));
+            out.push(format!(
+                "  To mention a todo in a message to the user, paste the `ref` that {prog} todo list or show prints, a link like [label](askhuman://todo/<id>): the user sees a chip that opens the todo. A link like that from the user points at a todo: read it with {prog} todo show <id from the link>."
+            ));
             out.push(format!("  More: {prog} todo help"));
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
@@ -385,6 +388,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             ));
             out.push(format!(
                 "  在待办上写进度或结果：{prog} todo note <待办> \"<文字>\"。有问题要问用户、但不必当场等答案：{prog} todo ask-later <待办> -q \"<问题>\" [-o \"<选项>\"]；这条待办随后进入「等待人类回复」，用户回答前不能认领，答案用 {prog} todo show <待办> 查看。"
+            ));
+            out.push(format!(
+                "  在给用户的消息里提到某条待办时，把 {prog} todo list / show 打印的 `ref`（形如 [标签](askhuman://todo/<id>)）原样贴进去，用户会看到可点开的标签；用户发给你的这种链接指向一条待办，用 {prog} todo show <链接里的 id> 读取。"
             ));
             out.push(format!("  更多：{prog} todo help"));
             out.push(String::new());
@@ -691,6 +697,16 @@ mod tests {
         assert!(zh.contains("todo ask-later <待办> -q \"<问题>\""));
         assert!(zh.contains("等待人类回复"));
         assert!(zh.contains("用户回答前不能认领"));
+    }
+
+    #[test]
+    fn agent_help_teaches_how_to_mention_a_todo() {
+        let en = agent_help_text(Lang::En, true);
+        assert!(en.contains("[label](askhuman://todo/<id>)"));
+        assert!(en.contains("todo show <id from the link>"));
+        let zh = agent_help_text(Lang::Zh, true);
+        assert!(zh.contains("[标签](askhuman://todo/<id>)"));
+        assert!(zh.contains("todo show <链接里的 id>"));
     }
 
     #[test]

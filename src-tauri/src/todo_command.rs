@@ -101,7 +101,7 @@ pub enum TodoRef {
 impl TodoRef {
     /// The MCP form: a full todo id, which stays valid while the queue changes.
     pub fn from_id(raw: &str) -> Result<Self, TodoError> {
-        let raw = raw.trim();
+        let raw = crate::todo_refs::id_of_reference(raw).unwrap_or_else(|| raw.trim());
         uuid::Uuid::parse_str(raw)
             .map(|id| Self::Id(id.hyphenated().to_string()))
             .map_err(|_| TodoError::InvalidTodoId(raw.to_string()))
@@ -110,7 +110,7 @@ impl TodoRef {
     /// The terminal form: a short number is a position in `todo list`; anything else is a todo id or
     /// the start of one (see [`is_cli_position`]).
     pub fn from_cli(raw: &str) -> Result<Self, TodoError> {
-        let raw = raw.trim();
+        let raw = crate::todo_refs::id_of_reference(raw).unwrap_or_else(|| raw.trim());
         if let Some(index) = raw.parse::<usize>().ok().filter(|_| is_cli_position(raw)) {
             return Ok(Self::Index(index));
         }
@@ -1120,6 +1120,10 @@ fn render_list(entries: &[TodoEntry], viewer: &Actor, now_ms: u64) -> String {
             entry.id,
             status_text(entry, viewer, now_ms)
         ));
+        lines.push(format!(
+            "   ref: {}",
+            crate::todo_refs::link(&entry.text, &entry.id)
+        ));
         for attachment in &entry.attachments {
             lines.push(attachment_line(attachment, viewer));
         }
@@ -1132,6 +1136,7 @@ fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) ->
         format!("Todo #{index} (id: {})", entry.id),
         entry.text.clone(),
         format!("Status: {}", status_text(entry, viewer, now_ms)),
+        format!("Ref: {}", crate::todo_refs::link(&entry.text, &entry.id)),
     ];
     if let Some(kind) = entry.agent_kind.as_deref() {
         lines.push(format!("Origin: {kind}"));
@@ -1287,7 +1292,7 @@ removed); call `todo` with action `list` to refresh."
 // ===== Help =====
 
 /// Topics `help` can explain besides the overview.
-const HELP_TOPICS: &[&str] = &["attachments", "claims", "threads"];
+const HELP_TOPICS: &[&str] = &["attachments", "claims", "threads", "refs"];
 
 /// What `todo help [topic]` says. The overview is the default; an unknown topic gets the list of
 /// topics with the overview.
@@ -1298,6 +1303,7 @@ pub fn help_text(topic: Option<&str>, lang: Lang) -> String {
         Some("attachments") => attachments_help(lang).to_string(),
         Some("claims") => claims_help(lang).to_string(),
         Some("threads") => threads_help(lang).to_string(),
+        Some("refs") => refs_help(lang).to_string(),
         Some(other) => {
             let topics = HELP_TOPICS.join(", ");
             let note = match lang {
@@ -1381,7 +1387,7 @@ fn overview(lang: Lang) -> String {
                     ("done", "complete a todo; needs `todoId`", "done <todo>"),
                     (
                         "help",
-                        "this text, or one topic: attachments, claims, threads",
+                        "this text, or one topic: attachments, claims, threads, refs",
                         "help [topic]",
                     ),
                 ],
@@ -1438,7 +1444,7 @@ fn overview(lang: Lang) -> String {
                     ("done", "完成一条待办；需要 `todoId`", "done <待办>"),
                     (
                         "help",
-                        "本说明，或某个主题：attachments、claims、threads",
+                        "本说明，或某个主题：attachments、claims、threads、refs",
                         "help [主题]",
                     ),
                 ],
@@ -1463,6 +1469,25 @@ deletes the original file."
             "附件：`add` 与 `update` 会把本地文件复制进 AskHuman 的托管存储（单个最大 10 MiB，每条待办最多 20 个）；\
 更大的文件留在原处，待办只保存路径引用。路径可以是绝对路径，也可以相对于当前工作目录。Agent 只能移除 Agent \
 自己加的附件（`list` 与 `get` 会标出 `removable`），其余由人来移除。移除附件不会删除原文件。"
+        }
+    }
+}
+
+fn refs_help(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "References: to mention a todo in a message you show the human (the text of `ask`, a note), paste \
+the `ref` that `list`, `get` and `claim` give you, a link like `[label](askhuman://todo/<id>)`. The human \
+sees a chip that opens the todo, with its thread, beside your message, so link a todo instead of copying \
+its text. Copy the link as it is; the label may be changed. A link of that form from the human points at a \
+todo: read it with `get` (it also works as `todoId`); it carries neither the todo's text nor its files. Only \
+the todos of the current project can be read."
+        }
+        Lang::Zh => {
+            "引用：想在给人看的消息（`ask` 的正文、留言）里提到一条待办，就把 `list`、`get`、`claim` 给你的 `ref` \
+原样贴进去，形如 `[标签](askhuman://todo/<id>)`。人会看到一个可点开的标签，点开就能在你的消息旁看到这条待办和它的\
+线程，所以请引用待办，而不是把正文抄一遍。链接原样复制，标签可以改。人发给你的这种链接指向一条待办：用 `get` \
+读它（它也可以直接当 `todoId`），里面不带待办的正文和文件。只能读当前项目的待办。"
         }
     }
 }
@@ -1896,6 +1921,48 @@ mod tests {
     }
 
     #[test]
+    fn a_todo_comes_with_its_reference_and_a_reference_names_a_todo() {
+        let todo = entry(ID_A, "write [the] docs");
+        let link = format!("[write (the) docs](askhuman://todo/{ID_A})");
+        let listed = render_text(
+            &TodoOutcome::Listed {
+                entries: vec![todo.clone()],
+                now_ms: 0,
+            },
+            &agent(),
+        );
+        assert!(listed.contains(&format!("\n   ref: {link}")), "{listed}");
+        let got = render_text(
+            &TodoOutcome::Got {
+                index: 1,
+                entry: todo,
+                now_ms: 0,
+            },
+            &agent(),
+        );
+        assert!(got.contains(&format!("\nRef: {link}")), "{got}");
+
+        // The link, or just its target, stands where an id is expected: a person's reply carries one.
+        for form in [link.as_str(), &format!("askhuman://todo/{ID_A}")] {
+            assert_eq!(TodoRef::from_id(form).unwrap(), TodoRef::Id(ID_A.into()));
+            assert_eq!(TodoRef::from_cli(form).unwrap(), TodoRef::Id(ID_A.into()));
+        }
+        // Anything else is read as before.
+        assert!(TodoRef::from_id("[x](https://example.com)").is_err());
+        assert_eq!(TodoRef::from_cli("3").unwrap(), TodoRef::Index(3));
+    }
+
+    #[test]
+    fn help_explains_references() {
+        let en = help_text(Some("refs"), Lang::En);
+        assert!(en.contains("[label](askhuman://todo/<id>)"), "{en}");
+        assert!(en.contains("`todoId`"));
+        let zh = help_text(Some("refs"), Lang::Zh);
+        assert!(zh.contains("askhuman://todo/<id>"), "{zh}");
+        assert!(help_text(None, Lang::En).contains("refs"));
+    }
+
+    #[test]
     fn outcomes_read_the_way_the_old_tools_did() {
         let todo = entry(ID_A, "write docs");
         assert_eq!(
@@ -1954,9 +2021,8 @@ mod tests {
         assert_eq!(help_text(Some(" Actions "), Lang::En), overview);
         assert!(help_text(Some("attachments"), Lang::En).contains("10 MiB"));
         let unknown = help_text(Some("wat"), Lang::En);
-        assert!(
-            unknown.starts_with("Unknown help topic `wat`. Topics: attachments, claims, threads.")
-        );
+        assert!(unknown
+            .starts_with("Unknown help topic `wat`. Topics: attachments, claims, threads, refs."));
         assert!(unknown.ends_with(&overview));
         assert!(help_text(Some("attachments"), Lang::Zh).contains("10 MiB"));
     }

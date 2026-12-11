@@ -398,15 +398,28 @@ impl QuestionCtx<'_> {
 }
 
 /// Format a question's body for IM channels, appending the todo overflow note in one shared place
-/// instead of baking it into `Question::message` (which popup, iOS, and history also read).
+/// instead of baking it into `Question::message` (which popup, iOS, and history also read). A
+/// reference to a todo is written out as text: no IM client can open it.
 pub(super) fn question_text_for_im<'a>(question: &'a Question, lang: Lang) -> Cow<'a, str> {
+    let text = crate::todo_refs::flatten(&question.message);
     let Some(note) = crate::todos::overflow_note_for_omitted(question.omitted_todos, lang) else {
-        return Cow::Borrowed(&question.message);
+        return text;
     };
     if question.message.is_empty() {
         Cow::Owned(note)
     } else {
-        Cow::Owned(format!("{}\n\n{note}", question.message))
+        Cow::Owned(format!("{text}\n\n{note}"))
+    }
+}
+
+/// The message an IM channel sends: its text with every reference to a todo written out.
+fn message_text_for_im(message: &MessagePrompt) -> Cow<'_, MessagePrompt> {
+    match crate::todo_refs::flatten(&message.text) {
+        Cow::Borrowed(_) => Cow::Borrowed(message),
+        Cow::Owned(text) => Cow::Owned(MessagePrompt {
+            text,
+            ..message.clone()
+        }),
     }
 }
 
@@ -459,8 +472,9 @@ pub async fn run_conversation(
     }
     if (n != 1 || has_message) && !progress.message_attempted {
         let header = origin.source_title(lang, "channel.messageFrom");
+        let message = message_text_for_im(&request.message);
         channel
-            .send_message_prompt(&request.message, request.is_markdown, &header, lang)
+            .send_message_prompt(&message, request.is_markdown, &header, lang)
             .await;
         progress.message_attempted = true;
         save_progress(request, &key, &progress);
@@ -769,6 +783,31 @@ mod tests {
         let zh = question_text_for_im(&zh_question, Lang::Zh);
         assert!(zh.starts_with("接下来你想做什么？\n\n"), "{zh}");
         assert!(zh.contains("还有 2 条待办未列出"), "{zh}");
+    }
+
+    #[test]
+    fn im_text_writes_out_references_to_todos() {
+        let link = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
+        let question = Question::new(format!("Continue with {link}?"), vec![]);
+        assert_eq!(
+            question_text_for_im(&question, Lang::En),
+            "Continue with 📌 Fix login (#a1b2c3d4)?"
+        );
+        let truncated = question.with_omitted_todos(1);
+        let text = question_text_for_im(&truncated, Lang::En);
+        assert!(
+            text.starts_with("Continue with 📌 Fix login (#a1b2c3d4)?\n\n"),
+            "{text}"
+        );
+
+        let message = MessagePrompt::new(format!("see {link}"), Vec::new());
+        assert_eq!(
+            message_text_for_im(&message).text,
+            "see 📌 Fix login (#a1b2c3d4)"
+        );
+        // A message without a reference is passed on as it is.
+        let plain = MessagePrompt::new("nothing here".into(), Vec::new());
+        assert!(matches!(message_text_for_im(&plain), Cow::Borrowed(_)));
     }
 
     #[tokio::test]
