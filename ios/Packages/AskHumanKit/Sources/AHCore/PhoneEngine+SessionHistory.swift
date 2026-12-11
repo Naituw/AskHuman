@@ -26,9 +26,11 @@ extension PhoneEngine {
         // A Mac that describes the pictures of the exchanges is asked to (docs/specs/ios-history-pictures.md §7);
         // an older one is asked what it always was.
         let pictures = macs[macId]?.caps?.historyPictures == true
+        let inlineAssets = macs[macId]?.caps?.inlineAssets == true
         let reply = try await todoRequest(
             SessionHistoryGet(
-                reqId: reqId, agentKey: agentKey, beforeMs: beforeMs, beforeId: beforeId, limit: limit, pictures: pictures
+                reqId: reqId, agentKey: agentKey, beforeMs: beforeMs, beforeId: beforeId, limit: limit,
+                pictures: pictures, inlineAssets: inlineAssets
             ),
             macId: macId, key: Self.sessionHistoryKey(macId, reqId), timeout: Self.todoReadTimeout,
             supported: { $0.sessionHistory }
@@ -43,8 +45,9 @@ extension PhoneEngine {
     public func sessionExchange(macId: String, id: String) async throws -> SessionExchange? {
         sessionHistorySeq += 1
         let reqId = String(sessionHistorySeq)
+        let inlineAssets = macs[macId]?.caps?.inlineAssets == true
         let reply = try await todoRequest(
-            HistoryExchangeGet(reqId: reqId, id: id),
+            HistoryExchangeGet(reqId: reqId, id: id, inlineAssets: inlineAssets),
             macId: macId, key: Self.historyExchangeKey(macId, reqId), timeout: Self.todoReadTimeout,
             supported: { $0.historyPictures }
         )

@@ -58,6 +58,9 @@ public struct Caps: Codable, Equatable, Sendable {
     /// `AssetRef.preview` (docs/specs/ios-attachment-traffic.md §5.4). A phone asks for a preview only of a Mac that
     /// declares this; an older Mac would send the whole file anyway. Left out of the wire when false.
     @OmitFalse public var assetPreview: Bool
+    /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
+    /// (`docs/specs/remote-inline-assets.md`). Left out of the wire when false.
+    @OmitFalse public var inlineAssets: Bool
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
@@ -65,9 +68,10 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false,
-        taskSkills: Bool = false
+        taskSkills: Bool = false, inlineAssets: Bool = false
     ) {
         self.assetPreview = assetPreview
+        self.inlineAssets = inlineAssets
         self.binary = binary
         self.leanAgents = leanAgents
         self.trafficUsage = trafficUsage
@@ -109,6 +113,7 @@ public struct Caps: Codable, Equatable, Sendable {
         leanAgents = try c.decodeIfPresent(Bool.self, forKey: .leanAgents) ?? false
         binary = try c.decodeIfPresent(Bool.self, forKey: .binary) ?? false
         assetPreview = try c.decodeIfPresent(Bool.self, forKey: .assetPreview) ?? false
+        inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
     }
 }
 
@@ -226,14 +231,17 @@ public struct Hello: WireMessage {
     @OmitFalse public var binary: Bool
     /// The phone accepts optional `inlineViews` inside `inbox.snapshot` to skip `request.get` RTTs.
     @OmitFalse public var inlineSnapshot: Bool
+    /// The phone renders `inlineAssets` sidecars on requests and history exchanges.
+    @OmitFalse public var inlineAssets: Bool
 
     public init(
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, lifecycleResults: Bool = false,
         trafficSync: Bool = false, trafficUsage: Bool = false, leanWatch: Bool = false, leanAgents: Bool = false,
-        compression: Bool = false, binary: Bool = false, inlineSnapshot: Bool = false
+        compression: Bool = false, binary: Bool = false, inlineSnapshot: Bool = false, inlineAssets: Bool = false
     ) {
         self.binary = binary
         self.inlineSnapshot = inlineSnapshot
+        self.inlineAssets = inlineAssets
         self.nonce = nonce
         self.proto = proto
         self.appVer = appVer
@@ -583,6 +591,29 @@ public struct RequestSessionInfo: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Availability of a local Markdown link or inline image resolved on the originating Mac.
+public enum InlineAssetStatus: String, Codable, Equatable, Hashable, Sendable {
+    case file
+    case directory
+    case missing
+    case tooLarge = "too_large"
+}
+
+/// Sidecar entry mapping one or more normalized `refKey`s in Markdown text to a host-side asset.
+public struct InlineAssetRef: Codable, Equatable, Hashable, Sendable {
+    public var refKeys: [String]
+    public var status: InlineAssetStatus
+    public var asset: AssetRef?
+    public var name: String?
+
+    public init(refKeys: [String], status: InlineAssetStatus, asset: AssetRef? = nil, name: String? = nil) {
+        self.refKeys = refKeys
+        self.status = status
+        self.asset = asset
+        self.name = name
+    }
+}
+
 public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public var id: String
     /// Admission order on the originating Mac. Older Macs omit it.
@@ -610,11 +641,13 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
     @OmitFalse public var escalated: Bool
     public var ask: AskView?
     public var confirm: ConfirmView?
+    /// Local Markdown links and inline images resolved on the originating Mac.
+    @OmitEmpty public var inlineAssets: [InlineAssetRef]
 
     public init(
         id: String, kind: String, createdAt: Int64, sequence: UInt64? = nil, agent: AgentRef, project: ProjectRef, sessionTitle: String? = nil,
         agentKey: String? = nil, sessionInfo: RequestSessionInfo? = nil, source: String, contentHash: String, truncated: Bool = false, escalated: Bool = false,
-        ask: AskView? = nil, confirm: ConfirmView? = nil
+        ask: AskView? = nil, confirm: ConfirmView? = nil, inlineAssets: [InlineAssetRef] = []
     ) {
         self.id = id
         self.sequence = sequence
@@ -631,6 +664,7 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
         self.escalated = escalated
         self.ask = ask
         self.confirm = confirm
+        self.inlineAssets = inlineAssets
     }
 }
 
@@ -2237,14 +2271,20 @@ public struct SessionHistoryGet: WireMessage {
     /// The phone wants the pictures of the exchanges (`SessionExchange.pictures`). Only asked when the Mac announced
     /// `Caps.historyPictures`; without it the page is what it always was.
     @OmitFalse public var pictures: Bool
+    /// The phone wants `SessionExchange.inlineAssets` resolved for each exchange.
+    @OmitFalse public var inlineAssets: Bool
 
-    public init(reqId: String, agentKey: String, beforeMs: Int64, beforeId: String? = nil, limit: Int, pictures: Bool = false) {
+    public init(
+        reqId: String, agentKey: String, beforeMs: Int64, beforeId: String? = nil, limit: Int,
+        pictures: Bool = false, inlineAssets: Bool = false
+    ) {
         self.reqId = reqId
         self.agentKey = agentKey
         self.beforeMs = beforeMs
         self.beforeId = beforeId
         self.limit = limit
         self.pictures = pictures
+        self.inlineAssets = inlineAssets
     }
 }
 
@@ -2375,9 +2415,11 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     @OmitFalse public var isNote: Bool
     @OmitFalse public var awayReport: Bool
     public var noteReply: SessionNoteReply?
+    /// Local Markdown links and inline images resolved on the originating Mac.
+    @OmitEmpty public var inlineAssets: [InlineAssetRef]
 
     private enum CodingKeys: String, CodingKey {
-        case id, at, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply
+        case id, at, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply, inlineAssets
         case isNote = "async"
     }
 
@@ -2385,7 +2427,8 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         id: String, at: Int64, channel: String, markdown: Bool = false, message: String, attachments: UInt64 = 0,
         pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0,
         attachmentAnnotations: [SessionAttachmentAnnotation] = [],
-        isNote: Bool = false, awayReport: Bool = false, noteReply: SessionNoteReply? = nil
+        isNote: Bool = false, awayReport: Bool = false, noteReply: SessionNoteReply? = nil,
+        inlineAssets: [InlineAssetRef] = []
     ) {
         self.id = id
         self.at = at
@@ -2400,6 +2443,7 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         self.isNote = isNote
         self.awayReport = awayReport
         self.noteReply = noteReply
+        self.inlineAssets = inlineAssets
     }
 }
 
@@ -2427,10 +2471,13 @@ public struct HistoryExchangeGet: WireMessage {
     /// The phone's own number for this call, handed back in the answer (like `SessionHistoryGet.reqId`).
     public var reqId: String
     public var id: String
+    /// The phone wants `SessionExchange.inlineAssets` resolved for this exchange.
+    @OmitFalse public var inlineAssets: Bool
 
-    public init(reqId: String, id: String) {
+    public init(reqId: String, id: String, inlineAssets: Bool = false) {
         self.reqId = reqId
         self.id = id
+        self.inlineAssets = inlineAssets
     }
 }
 

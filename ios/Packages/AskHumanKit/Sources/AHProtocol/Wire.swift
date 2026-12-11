@@ -24,6 +24,7 @@ public enum Wire {
     public static let maxImageEdge = 2048
     public static let maxAssetChunksPerGet = 8
     public static let maxRequestImages = 20
+    public static let maxInlineAssets = 32
 
     /// Todo limits (docs/specs/ios-todos.md §5); mirror `TODO_MAX_*` in `ios/wire.rs`.
     public static let todoMaxPending = 300
