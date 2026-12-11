@@ -69,7 +69,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  update prepare          Windows: drain background processes before a manual update".to_string(),
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
             "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, and todo".to_string(),
-            "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / claim <todo> / release <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
+            "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / claim <todo> / release <todo> / note <todo> / ask-later <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
             "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
             "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
@@ -118,7 +118,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
             "  mcp                     以 MCP server（STDIO）运行，暴露 ask、show_last 与 todo".to_string(),
-            "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / claim <待办> / release <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
+            "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / claim <待办> / release <待办> / note <待办> / ask-later <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
             "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
             "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
@@ -277,6 +277,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!(
                 "  Mark a todo you claimed complete with {prog} todo done <todo> once you finished the work; never claim or complete a reminder meant for the user."
             ));
+            out.push(format!(
+                "  Write progress or a result on a todo with {prog} todo note <todo> \"<text>\". A question for the user that need not be answered now: {prog} todo ask-later <todo> -q \"<question>\" [-o \"<option>\"]; the todo then waits for their reply and cannot be claimed until they answer, and the answer is in {prog} todo show <todo>."
+            ));
             out.push(format!("  More: {prog} todo help"));
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
@@ -379,6 +382,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             ));
             out.push(format!(
                 "  你认领的待办做完后，用 {prog} todo done <待办> 标记完成；给用户本人的提醒类待办不要认领，也不要代为完成。"
+            ));
+            out.push(format!(
+                "  在待办上写进度或结果：{prog} todo note <待办> \"<文字>\"。有问题要问用户、但不必当场等答案：{prog} todo ask-later <待办> -q \"<问题>\" [-o \"<选项>\"]；这条待办随后进入「等待人类回复」，用户回答前不能认领，答案用 {prog} todo show <待办> 查看。"
             ));
             out.push(format!("  更多：{prog} todo help"));
             out.push(String::new());
@@ -673,12 +679,29 @@ mod tests {
     }
 
     #[test]
+    fn agent_help_teaches_notes_and_questions_that_need_no_answer_now() {
+        let en = agent_help_text(Lang::En, true);
+        assert!(en.contains("todo note <todo> \"<text>\""));
+        assert!(en.contains("todo ask-later <todo> -q \"<question>\""));
+        assert!(en.contains("cannot be claimed until they answer"));
+        assert!(en.contains("the answer is in "));
+
+        let zh = agent_help_text(Lang::Zh, true);
+        assert!(zh.contains("todo note <待办> \"<文字>\""));
+        assert!(zh.contains("todo ask-later <待办> -q \"<问题>\""));
+        assert!(zh.contains("等待人类回复"));
+        assert!(zh.contains("用户回答前不能认领"));
+    }
+
+    #[test]
     fn help_lists_the_todo_subcommands_and_the_one_todo_tool() {
         for lang in [Lang::En, Lang::Zh] {
             let help = help_text(lang, true);
             assert!(help.contains(" / show "), "{help}");
             assert!(help.contains(" / claim "), "{help}");
             assert!(help.contains(" / release "), "{help}");
+            assert!(help.contains(" / note "), "{help}");
+            assert!(help.contains(" / ask-later "), "{help}");
             assert!(help.contains(" / done "), "{help}");
             assert!(help.contains(" / help"), "{help}");
             // One tool of the MCP server now, not four.

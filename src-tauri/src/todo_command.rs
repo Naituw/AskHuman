@@ -21,8 +21,8 @@ use crate::agents::AgentKind;
 use crate::i18n::Lang;
 use crate::todo_attachments::{TodoAttachment, TodoAttachmentStorage};
 use crate::todos::{
-    self, Actor, AddError, Claim, ClaimError, CompleteError, CompleteRefusal, TodoEntry,
-    UpdateError,
+    self, Actor, AddError, AskedOption, Claim, ClaimError, CompleteError, Refusal, ThreadBody,
+    ThreadError, ThreadItem, TodoEntry, UpdateError, Waiting,
 };
 
 // What a caller can ask of the queue. Plain comments, not docs: a doc comment would be copied into the
@@ -37,6 +37,8 @@ pub enum TodoAction {
     Update,
     Claim,
     Release,
+    Note,
+    AskLater,
     Done,
     Help,
 }
@@ -46,7 +48,13 @@ impl TodoAction {
     pub fn writes(self) -> bool {
         matches!(
             self,
-            Self::Add | Self::Update | Self::Claim | Self::Release | Self::Done
+            Self::Add
+                | Self::Update
+                | Self::Claim
+                | Self::Release
+                | Self::Note
+                | Self::AskLater
+                | Self::Done
         )
     }
 
@@ -58,6 +66,8 @@ impl TodoAction {
             Self::Update => "update",
             Self::Claim => "claim",
             Self::Release => "release",
+            Self::Note => "note",
+            Self::AskLater => "ask_later",
             Self::Done => "done",
             Self::Help => "help",
         }
@@ -138,14 +148,17 @@ pub enum AttachmentRef {
 #[derive(Debug, Clone)]
 pub struct TodoRequest {
     pub action: TodoAction,
-    /// `add`: the todo text.
+    /// `add`: the todo text. `note`: the note. `ask_later`: the question.
     pub text: Option<String>,
-    /// `add` and `update`: local files to attach (relative paths resolve against [`Caller::cwd`]).
+    /// `add`, `update` and `note`: local files to attach (relative paths resolve against
+    /// [`Caller::cwd`]).
     pub files: Vec<String>,
-    /// `get`, `update`, `claim`, `release`, `done`: the todo the action works on.
+    /// `get`, `update`, `claim`, `release`, `note`, `ask_later`, `done`: the todo the action works on.
     pub todo: Option<TodoRef>,
     /// `update`: attachments to take off the todo.
     pub remove_attachments: Vec<AttachmentRef>,
+    /// `ask_later`: the choices the question offers.
+    pub options: Vec<AskedOption>,
     /// `help`: the topic to explain.
     pub topic: Option<String>,
 }
@@ -158,6 +171,7 @@ impl TodoRequest {
             files: Vec::new(),
             todo: None,
             remove_attachments: Vec::new(),
+            options: Vec::new(),
             topic: None,
         }
     }
@@ -211,6 +225,18 @@ pub enum TodoOutcome {
         /// A claim that was let go; `None` when the todo was not claimed (or its claim had lapsed).
         released: Option<Claim>,
     },
+    /// A note went onto the todo's thread.
+    Noted {
+        index: usize,
+        entry: TodoEntry,
+        item: ThreadItem,
+    },
+    /// A question was left on the todo's thread: the todo now waits for the person.
+    Asked {
+        index: usize,
+        entry: TodoEntry,
+        item: ThreadItem,
+    },
     Done {
         index: usize,
         entry: TodoEntry,
@@ -225,6 +251,10 @@ pub enum TodoOutcome {
 pub enum TodoError {
     /// `add` without text.
     MissingText,
+    /// `note` without text.
+    MissingNote,
+    /// `ask_later` without the question.
+    MissingQuestion,
     /// An action that works on one todo got none.
     MissingTodo(TodoAction),
     /// `update` with nothing to attach or remove.
@@ -251,6 +281,11 @@ pub enum TodoError {
     ReminderOnly { text: String },
     /// The todo is held by another conversation, whose claim has not lapsed.
     ClaimedByOther { claim: Claim, action: TodoAction },
+    /// An Agent tried to claim a todo that waits for the person to answer a question.
+    // Boxed: the question and who asked it would make every `Result` of this module large.
+    WaitingForHuman { text: String, waiting: Box<Waiting> },
+    /// A note or question the thread cannot take (too long, too many options, thread full).
+    Thread(ThreadError),
     /// The todo changed while the action ran.
     Conflict,
     /// The queue could not be written.
@@ -356,6 +391,8 @@ pub fn execute_in(
         TodoAction::Update => update(store, caller, request),
         TodoAction::Claim => claim(store, caller, request),
         TodoAction::Release => release(store, caller, request),
+        TodoAction::Note => note(store, caller, request),
+        TodoAction::AskLater => ask_later(store, caller, request),
         TodoAction::Done => done(store, caller, request),
     }
 }
@@ -431,21 +468,111 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
         UpdateError::Attachment(message) => TodoError::Attachment(message),
         UpdateError::EmptyText => TodoError::Other(error.to_string()),
     })?;
-    // Working on a todo is a sign of life: it keeps the caller's claim on it.
+    keep_claim_alive(store, caller, &updated.id);
+    Ok(TodoOutcome::Updated {
+        index,
+        entry: updated,
+    })
+}
+
+/// Working on a todo is a sign of life: it keeps the caller's claim on it.
+fn keep_claim_alive(store: &Store, caller: &Caller, todo_id: &str) {
     if caller.actor.is_agent() {
         todos::touch_claim_at(
             &store.path,
             &store.lock,
             &caller.project,
-            &updated.id,
+            todo_id,
             &caller.actor,
             store.now_ms(),
             todos::DEFAULT_LEASE_MS,
         );
     }
-    Ok(TodoOutcome::Updated {
+}
+
+/// What went wrong on a thread, as the request's error.
+fn thread_error(
+    error: ThreadError,
+    entry: &TodoEntry,
+    reference: &TodoRef,
+    action: TodoAction,
+) -> TodoError {
+    match error {
+        ThreadError::NotFound => TodoError::TodoNotFound(reference.describe()),
+        ThreadError::Refused(Refusal::ReminderOnly) => TodoError::ReminderOnly {
+            text: entry.text.clone(),
+        },
+        ThreadError::Refused(Refusal::ClaimedByOther(claim)) => {
+            TodoError::ClaimedByOther { claim, action }
+        }
+        ThreadError::Empty if action == TodoAction::AskLater => TodoError::MissingQuestion,
+        ThreadError::Empty => TodoError::MissingNote,
+        ThreadError::Attachment(message) => TodoError::Attachment(message),
+        ThreadError::Persist => TodoError::Persist,
+        other => TodoError::Thread(other),
+    }
+}
+
+/// Writes a note on the todo's thread: progress, a result, a thought for whoever reads it next. Files
+/// named in the request are attached to the todo and mentioned in the note.
+fn note(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOutcome, TodoError> {
+    let reference = required_todo(request)?;
+    let text = request.text.as_deref().unwrap_or("").trim();
+    if text.is_empty() {
+        return Err(TodoError::MissingNote);
+    }
+    let entries = todos::list_at(&store.path, &caller.project);
+    let (index, entry) = resolve(&entries, reference)?;
+    let appended = todos::write_note_at(
+        &store.path,
+        &store.lock,
+        &caller.project,
+        &entry.id,
+        &caller.actor,
+        text,
+        &request.files,
+        &caller.cwd,
+        store.now_ms(),
+    )
+    .map_err(|error| thread_error(error, entry, reference, TodoAction::Note))?;
+    keep_claim_alive(store, caller, &appended.entry.id);
+    Ok(TodoOutcome::Noted {
         index,
-        entry: updated,
+        entry: appended.entry,
+        item: appended.item,
+    })
+}
+
+/// Leaves a question for the person on the todo's thread without waiting for the answer. The todo
+/// waits for them from now on; whoever claims or reads it after they answered finds the answer there.
+fn ask_later(
+    store: &Store,
+    caller: &Caller,
+    request: &TodoRequest,
+) -> Result<TodoOutcome, TodoError> {
+    let reference = required_todo(request)?;
+    let question = request.text.as_deref().unwrap_or("").trim();
+    if question.is_empty() {
+        return Err(TodoError::MissingQuestion);
+    }
+    let entries = todos::list_at(&store.path, &caller.project);
+    let (index, entry) = resolve(&entries, reference)?;
+    let appended = todos::ask_at(
+        &store.path,
+        &store.lock,
+        &caller.project,
+        &entry.id,
+        &caller.actor,
+        question,
+        &request.options,
+        store.now_ms(),
+    )
+    .map_err(|error| thread_error(error, entry, reference, TodoAction::AskLater))?;
+    keep_claim_alive(store, caller, &appended.entry.id);
+    Ok(TodoOutcome::Asked {
+        index,
+        entry: appended.entry,
+        item: appended.item,
     })
 }
 
@@ -472,6 +599,10 @@ fn claim(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOu
         ClaimError::NotFound => TodoError::TodoNotFound(reference.describe()),
         ClaimError::ReminderOnly => TodoError::ReminderOnly {
             text: entry.text.clone(),
+        },
+        ClaimError::WaitingForHuman(waiting) => TodoError::WaitingForHuman {
+            text: entry.text.clone(),
+            waiting: Box::new(waiting),
         },
         ClaimError::Taken(claim) => TodoError::ClaimedByOther {
             claim,
@@ -543,15 +674,13 @@ fn done(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOut
         )
         .map_err(|error| match error {
             CompleteError::NotPending => TodoError::NotPending { index },
-            CompleteError::Refused(CompleteRefusal::ReminderOnly) => TodoError::ReminderOnly {
+            CompleteError::Refused(Refusal::ReminderOnly) => TodoError::ReminderOnly {
                 text: entry.text.clone(),
             },
-            CompleteError::Refused(CompleteRefusal::ClaimedByOther(claim)) => {
-                TodoError::ClaimedByOther {
-                    claim,
-                    action: TodoAction::Done,
-                }
-            }
+            CompleteError::Refused(Refusal::ClaimedByOther(claim)) => TodoError::ClaimedByOther {
+                claim,
+                action: TodoAction::Done,
+            },
             CompleteError::Persist => TodoError::Persist,
         })?
     } else {
@@ -722,11 +851,155 @@ It ends when you call `done` or `release`, when this conversation ends, or when 
                 entry.id
             ),
         },
+        TodoOutcome::Noted { index, entry, item } => {
+            let files = match &item.body {
+                ThreadBody::Note(note) if !note.files.is_empty() => format!(
+                    "; attached: {}",
+                    note.files
+                        .iter()
+                        .map(|file| format!("{} (id: {})", file.name, file.id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => String::new(),
+            };
+            format!(
+                "Wrote a note on todo #{index} (id: {}); its thread now has {} item(s){files}.",
+                entry.id,
+                entry.thread.len()
+            )
+        }
+        TodoOutcome::Asked { index, entry, item } => format!(
+            "Left your question on todo #{index} (id: {}, question id: {}). Nothing is blocked: carry \
+on with other work. The todo now waits for the human's reply and cannot be claimed until they answer; \
+the answer will be in its thread when you or another agent `get` or `claim` it. To get an answer right \
+now, use `ask` instead.",
+            entry.id, item.id
+        ),
         TodoOutcome::Done { entry, .. } => {
             format!("Completed todo (id: {}): {}", entry.id, entry.text)
         }
         TodoOutcome::Help { topic } => help_text(topic.as_deref(), Lang::En),
     }
+}
+
+/// How many of a thread's newest items an Agent is shown at once (`MAX_ITEMS` of them can exist).
+const RENDERED_ITEMS: usize = 20;
+
+/// Who wrote an item, for a reader of that language.
+pub fn actor_label(actor: &Actor, lang: Lang) -> String {
+    match (actor, lang) {
+        (Actor::Human, Lang::Zh) => "用户".to_string(),
+        _ => describe_actor(actor),
+    }
+}
+
+/// The first line of `text`, cut to `max` characters.
+fn shorten(text: &str, max: usize) -> String {
+    let first = text.lines().next().unwrap_or("").trim();
+    if first.chars().count() > max || text.trim().lines().nth(1).is_some() {
+        let cut: String = first.chars().take(max).collect();
+        format!("{cut}…")
+    } else {
+        first.to_string()
+    }
+}
+
+/// Text under a heading line, every line indented to sit under it.
+fn indented(text: &str, pad: &str) -> String {
+    text.lines()
+        .map(|line| format!("{pad}{line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A thread as lines of text, oldest first, for an Agent or the terminal. Only the newest
+/// [`RENDERED_ITEMS`] items are written out; a note says how many came before.
+pub fn thread_lines(thread: &[ThreadItem], lang: Lang) -> Vec<String> {
+    let hidden = thread.len().saturating_sub(RENDERED_ITEMS);
+    let mut lines = Vec::new();
+    if hidden > 0 {
+        lines.push(match lang {
+            Lang::En => format!("  ({hidden} earlier item(s) not shown)"),
+            Lang::Zh => format!("  （更早的 {hidden} 条未显示）"),
+        });
+    }
+    for item in &thread[hidden..] {
+        let who = actor_label(&item.by, lang);
+        let when = absolute_time(item.at_ms);
+        match &item.body {
+            ThreadBody::Note(note) => {
+                let kind = match lang {
+                    Lang::En => "note",
+                    Lang::Zh => "留言",
+                };
+                lines.push(format!("  [{when}] {who}, {kind}:"));
+                lines.push(indented(&note.text, "      "));
+                if !note.files.is_empty() {
+                    let names = note
+                        .files
+                        .iter()
+                        .map(|file| format!("{} (attachment id: {})", file.name, file.id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    lines.push(match lang {
+                        Lang::En => format!("      files: {names}"),
+                        Lang::Zh => format!("      文件：{names}"),
+                    });
+                }
+            }
+            ThreadBody::Question(asked) => {
+                let kind = match lang {
+                    Lang::En => "question",
+                    Lang::Zh => "提问",
+                };
+                lines.push(format!("  [{when}] {who}, {kind}:"));
+                lines.push(indented(&asked.question, "      "));
+                if !asked.options.is_empty() {
+                    let options = asked
+                        .options
+                        .iter()
+                        .map(|option| match (option.recommended, lang) {
+                            (true, Lang::En) => format!("{} (recommended)", option.text),
+                            (true, Lang::Zh) => format!("{}（推荐）", option.text),
+                            (false, _) => option.text.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    lines.push(match lang {
+                        Lang::En => format!("      options: {options}"),
+                        Lang::Zh => format!("      选项：{options}"),
+                    });
+                }
+                match &asked.answer {
+                    None => lines.push(match lang {
+                        Lang::En => {
+                            "      answer: none yet; the todo is waiting for the human".to_string()
+                        }
+                        Lang::Zh => "      回答：还没有；这条待办在等人回复".to_string(),
+                    }),
+                    Some(answer) => {
+                        let mut said: Vec<String> = Vec::new();
+                        if !answer.selected.is_empty() {
+                            said.push(answer.selected.join(", "));
+                        }
+                        if let Some(text) = &answer.text {
+                            said.push(text.clone());
+                        }
+                        let by = actor_label(&answer.by, lang);
+                        let at = absolute_time(answer.at_ms);
+                        lines.push(match lang {
+                            Lang::En => format!("      answer by {by} at {at}:"),
+                            Lang::Zh => format!("      {by} 于 {at} 回答："),
+                        });
+                        lines.push(indented(&said.join(" — "), "          "));
+                    }
+                }
+            }
+            ThreadBody::Unknown(_) => {}
+        }
+    }
+    lines
 }
 
 /// A moment as the reader's clock shows it, or the raw timestamp when it cannot be shown.
@@ -762,6 +1035,9 @@ pub enum TodoStatus {
     Pending,
     /// The person marked it as a reminder for themself: no Agent claims or completes it.
     ReminderOnly,
+    /// A question on its thread waits for the person's answer: it cannot go on until they give it.
+    /// This shows before any claim does (docs/specs/todo-collaboration.md I16).
+    WaitingForHuman(Waiting),
     /// The reader holds the claim.
     ClaimedByYou(Claim),
     /// Another Agent holds the claim.
@@ -772,6 +1048,9 @@ pub enum TodoStatus {
 pub fn status_of(entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> TodoStatus {
     if entry.reminder_only {
         return TodoStatus::ReminderOnly;
+    }
+    if let Some(waiting) = entry.waiting() {
+        return TodoStatus::WaitingForHuman(waiting);
     }
     match entry.live_claim(now_ms) {
         Some(claim) if claim.by.is_same_claimant(viewer) => TodoStatus::ClaimedByYou(claim.clone()),
@@ -787,6 +1066,12 @@ fn status_text(entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> String {
         TodoStatus::ReminderOnly => {
             "reminder for the human, do not claim or complete it".to_string()
         }
+        TodoStatus::WaitingForHuman(waiting) => format!(
+            "waiting for the human's reply since {} to \"{}\"; it cannot be worked on until they \
+answer (`get` shows the thread)",
+            absolute_time(waiting.asked_at_ms),
+            shorten(&waiting.question, 80)
+        ),
         TodoStatus::ClaimedByYou(claim) => format!(
             "in progress, claimed by you, lease until {}",
             absolute_time(claim.lease_until_ms)
@@ -861,6 +1146,10 @@ fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) ->
             lines.push(attachment_line(attachment, viewer));
         }
     }
+    if !entry.thread.is_empty() {
+        lines.push(format!("Thread ({} item(s)):", entry.thread.len()));
+        lines.extend(thread_lines(&entry.thread, Lang::En));
+    }
     lines.join("\n")
 }
 
@@ -925,9 +1214,33 @@ works on a todo without claiming it."
                 .to_string()
         }
         TodoError::ReminderOnly { text } => format!(
-            "Refused: \"{text}\" is a reminder the human set for themself, so no agent may claim or \
-complete it. Leave it for them."
+            "Refused: \"{text}\" is a reminder the human set for themself, so no agent may claim, \
+complete or write on it. Leave it for them."
         ),
+        TodoError::MissingNote => "`note` requires non-empty `text`".to_string(),
+        TodoError::MissingQuestion => {
+            "`ask_later` requires `text`: the question for the human".to_string()
+        }
+        TodoError::WaitingForHuman { text, waiting } => format!(
+            "Refused: \"{text}\" is waiting for the human's reply to \"{}\" (asked {}), so it cannot \
+be worked on yet. Use `get` to read the thread, and pick another todo meanwhile.",
+            shorten(&waiting.question, 120),
+            absolute_time(waiting.asked_at_ms)
+        ),
+        TodoError::Thread(error) => match error {
+            ThreadError::TooLong { limit } => format!(
+                "Too long: a note, question or answer holds at most {limit} characters. Put longer \
+output in a file and attach it with `files`."
+            ),
+            ThreadError::TooManyOptions { limit } => {
+                format!("A question offers at most {limit} options.")
+            }
+            ThreadError::Full { limit } => format!(
+                "This todo's thread already holds {limit} items, which is the most it takes. Finish \
+the todo, or ask the human to clear some of them."
+            ),
+            other => other.to_string(),
+        },
         TodoError::ClaimedByOther { claim, action } => {
             let who = describe_actor(&claim.by);
             let since = absolute_time(claim.at_ms);
@@ -940,6 +1253,10 @@ complete it. Leave it for them."
                 TodoAction::Release => format!(
                     "Refused: this todo is claimed by {who} since {since} (lease until {until}). Only \
 that conversation, or the human, can release it."
+                ),
+                TodoAction::Note | TodoAction::AskLater => format!(
+                    "Refused: this todo is in progress, claimed by {who} since {since} (lease until \
+{until}), so you cannot write on it. Ask the human, or wait until it is released."
                 ),
                 _ => format!(
                     "Refused: this todo is in progress, claimed by {who} since {since} (lease until \
@@ -964,7 +1281,7 @@ removed); call `todo` with action `list` to refresh."
 // ===== Help =====
 
 /// Topics `help` can explain besides the overview.
-const HELP_TOPICS: &[&str] = &["attachments", "claims"];
+const HELP_TOPICS: &[&str] = &["attachments", "claims", "threads"];
 
 /// What `todo help [topic]` says. The overview is the default; an unknown topic gets the list of
 /// topics with the overview.
@@ -974,6 +1291,7 @@ pub fn help_text(topic: Option<&str>, lang: Lang) -> String {
         None | Some("") | Some("actions") | Some("overview") => overview(lang),
         Some("attachments") => attachments_help(lang).to_string(),
         Some("claims") => claims_help(lang).to_string(),
+        Some("threads") => threads_help(lang).to_string(),
         Some(other) => {
             let topics = HELP_TOPICS.join(", ");
             let note = match lang {
@@ -1003,7 +1321,7 @@ fn action_rows(rows: &[(&str, &str, &str)], cli: &str) -> Vec<String> {
     rows.iter()
         .map(|(action, what, verb)| {
             let pad = " ".repeat(widest - display_width(what));
-            format!("  {action:<8}{what}{pad}  ({cli}: {verb})")
+            format!("  {action:<10}{what}{pad}  ({cli}: {verb})")
         })
         .collect()
 }
@@ -1044,10 +1362,20 @@ fn overview(lang: Lang) -> String {
                         "give a claimed todo back to the queue; needs `todoId`",
                         "release <todo>",
                     ),
+                    (
+                        "note",
+                        "write progress or a result on a todo's thread; needs `todoId`, `text`",
+                        "note <todo> [-f path] <text>",
+                    ),
+                    (
+                        "ask_later",
+                        "leave the human a question, no waiting; needs `todoId`, `text`",
+                        "ask-later <todo> -q <question> [-o <option>]",
+                    ),
                     ("done", "complete a todo; needs `todoId`", "done <todo>"),
                     (
                         "help",
-                        "this text, or one topic: attachments, claims",
+                        "this text, or one topic: attachments, claims, threads",
                         "help [topic]",
                     ),
                 ],
@@ -1091,10 +1419,20 @@ fn overview(lang: Lang) -> String {
                         "把认领着的待办还回队列；需要 `todoId`",
                         "release <待办>",
                     ),
+                    (
+                        "note",
+                        "往待办的线程里写进度或结果；需要 `todoId`、`text`",
+                        "note <待办> [-f 路径] <文本>",
+                    ),
+                    (
+                        "ask_later",
+                        "给人留一个问题、不等回答；需要 `todoId`、`text`",
+                        "ask-later <待办> -q <问题> [-o <选项>]",
+                    ),
                     ("done", "完成一条待办；需要 `todoId`", "done <待办>"),
                     (
                         "help",
-                        "本说明，或某个主题：attachments、claims",
+                        "本说明，或某个主题：attachments、claims、threads",
                         "help [主题]",
                     ),
                 ],
@@ -1119,6 +1457,33 @@ deletes the original file."
             "附件：`add` 与 `update` 会把本地文件复制进 AskHuman 的托管存储（单个最大 10 MiB，每条待办最多 20 个）；\
 更大的文件留在原处，待办只保存路径引用。路径可以是绝对路径，也可以相对于当前工作目录。Agent 只能移除 Agent \
 自己加的附件（`list` 与 `get` 会标出 `removable`），其余由人来移除。移除附件不会删除原文件。"
+        }
+    }
+}
+
+fn threads_help(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Threads: every todo has a thread, the time line of what was written on it. `note` adds progress, \
+a result or a thought for whoever reads the todo next (`files` are attached to the todo and named in the \
+note); `ask_later` leaves the human a question (`text`, with optional `options`; mark the one you \
+recommend with `recommended: true`) and does not wait for the answer. A todo with an unanswered question \
+is waiting for the human's reply: `list` shows it, and it cannot be claimed until they answer, so carry on \
+with something else. The answer is in the thread when you or another agent `get` or `claim` the todo. Use \
+`ask_later` also when you are stuck on something only the human can do (\"authorize this on your Mac\"), \
+with options like \"done\" and \"cannot do it\". To get an answer right now, use `ask` instead. A note, \
+question or answer holds at most 4000 characters, a question at most 12 options, a thread at most 50 \
+items; put longer output in a file. You cannot write on a reminder meant for the human or on a todo \
+another agent holds."
+        }
+        Lang::Zh => {
+            "线程：每条待办都有一个线程，按时间记录写在它上面的内容。`note` 写进度、结果或给下一个读这条待办的人的话\
+（`files` 会作为附件挂到待办上，并在留言里写出名字）；`ask_later` 给人留一个问题（`text`，可带 `options`；推荐项标 \
+`recommended: true`），不等回答。有未回答问题的待办处于「等待人类回复」：`list` 会标出，在人回答之前不能认领，\
+你先去做别的。答案在线程里，你或别的 Agent `get` 或 `claim` 这条待办时就能看到。卡在只有人才能做的事上\
+（比如「请在你的 Mac 上授权」）时也用 `ask_later`，选项写成「已完成」「做不到」。要当场拿答案，请改用 `ask`。\
+一条留言、问题或回答最多 4000 个字符，一个问题最多 12 个选项，一个线程最多 50 条；更长的内容请放进文件。\
+「仅提醒我」的待办和别的 Agent 认领着的待办，你不能往上面写。"
         }
     }
 }
@@ -1563,7 +1928,16 @@ mod tests {
     fn help_has_an_overview_and_topics_and_never_fails() {
         let overview = help_text(None, Lang::En);
         for action in [
-            "list", "get", "add", "update", "claim", "release", "done", "help",
+            "list",
+            "get",
+            "add",
+            "update",
+            "claim",
+            "release",
+            "note",
+            "ask_later",
+            "done",
+            "help",
         ] {
             assert!(overview.contains(&format!("  {action} ")), "{action}");
             assert!(
@@ -1574,7 +1948,9 @@ mod tests {
         assert_eq!(help_text(Some(" Actions "), Lang::En), overview);
         assert!(help_text(Some("attachments"), Lang::En).contains("10 MiB"));
         let unknown = help_text(Some("wat"), Lang::En);
-        assert!(unknown.starts_with("Unknown help topic `wat`. Topics: attachments, claims."));
+        assert!(
+            unknown.starts_with("Unknown help topic `wat`. Topics: attachments, claims, threads.")
+        );
         assert!(unknown.ends_with(&overview));
         assert!(help_text(Some("attachments"), Lang::Zh).contains("10 MiB"));
     }
@@ -1607,7 +1983,7 @@ mod tests {
                     display_width(before)
                 })
                 .collect();
-            assert!(columns.len() >= 8, "{overview}");
+            assert!(columns.len() >= 10, "{overview}");
             assert!(
                 columns.windows(2).all(|pair| pair[0] == pair[1]),
                 "{overview}"
@@ -1624,6 +2000,8 @@ mod tests {
             TodoAction::Update,
             TodoAction::Claim,
             TodoAction::Release,
+            TodoAction::Note,
+            TodoAction::AskLater,
             TodoAction::Done,
             TodoAction::Help,
         ] {
@@ -1944,5 +2322,285 @@ mod tests {
             text: "call".into()
         })
         .contains("Leave it for them"));
+    }
+
+    // ===== Threads (docs/specs/todo-collaboration.md D4, D5, D17, D20) =====
+
+    fn with_text(action: TodoAction, id: &str, text: &str) -> TodoRequest {
+        let mut request = by_id(action, id);
+        request.text = Some(text.to_string());
+        request
+    }
+
+    fn ask_with_options(id: &str, question: &str) -> TodoRequest {
+        let mut request = with_text(TodoAction::AskLater, id, question);
+        request.options = vec![AskedOption::new("Yes", true), AskedOption::new("No", false)];
+        request
+    }
+
+    fn the_thread(store: &Store, caller: &Caller) -> Vec<ThreadItem> {
+        only_entry(store, caller).thread
+    }
+
+    #[test]
+    fn a_note_and_a_question_go_on_the_thread_and_get_reads_them_back() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+
+        let noted = execute_in(
+            &store,
+            &caller,
+            &with_text(TodoAction::Note, &id, "  Schema is done  "),
+        );
+        assert!(
+            matches!(&noted, Ok(TodoOutcome::Noted { index: 1, .. })),
+            "{noted:?}"
+        );
+        let asked = execute_in(&store, &caller, &ask_with_options(&id, "Release now?"));
+        let Ok(TodoOutcome::Asked { index: 1, item, .. }) = asked else {
+            panic!("{asked:?}");
+        };
+        assert!(item.is_open_question());
+        assert_eq!(item.by, agent());
+
+        let thread = the_thread(&store, &caller);
+        assert_eq!(thread.len(), 2);
+        assert!(matches!(&thread[0].body, ThreadBody::Note(note) if note.text == "Schema is done"));
+        assert_eq!(thread[0].at_ms, T0);
+
+        let got = execute_in(&store, &caller, &by_id(TodoAction::Get, &id)).unwrap();
+        let text = render_text(&got, &agent());
+        for part in [
+            "Thread (2 item(s)):",
+            "cursor session s1, note:",
+            "Schema is done",
+            "cursor session s1, question:",
+            "Release now?",
+            "options: Yes (recommended) / No",
+            "answer: none yet; the todo is waiting for the human",
+            "Status: waiting for the human's reply since",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_todo_waiting_for_the_human_is_marked_so_in_the_list_and_cannot_be_claimed() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        let other = as_actor(&caller, other_agent());
+        execute_in(&store, &caller, &ask_with_options(&id, "Release now?")).unwrap();
+
+        let Ok(TodoOutcome::Listed { entries, now_ms }) =
+            execute_in(&store, &other, &TodoRequest::new(TodoAction::List))
+        else {
+            panic!("list");
+        };
+        let listing = render_text(&TodoOutcome::Listed { entries, now_ms }, &other_agent());
+        assert!(
+            listing.contains("status: waiting for the human's reply since")
+                && listing.contains("\"Release now?\"")
+                && listing.contains("cannot be worked on until they answer"),
+            "{listing}"
+        );
+
+        let refused = execute_in(&store, &other, &by_id(TodoAction::Claim, &id)).unwrap_err();
+        assert!(
+            matches!(&refused, TodoError::WaitingForHuman { waiting, .. } if waiting.question == "Release now?"),
+            "{refused:?}"
+        );
+        let words = error_text(&refused);
+        assert!(
+            words.contains("waiting for the human's reply to \"Release now?\"")
+                && words.contains("`get`"),
+            "{words}"
+        );
+        // Reading it is always possible.
+        assert!(execute_in(&store, &other, &by_id(TodoAction::Get, &id)).is_ok());
+        assert!(only_entry(&store, &caller).claim.is_none());
+
+        // The person answers; the todo is claimable again and the answer comes with it.
+        let item = the_thread(&store, &caller)[0].id.clone();
+        todos::answer_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &id,
+            &item,
+            &Actor::Human,
+            &todos::Reply {
+                selected: vec!["Yes".into()],
+                text: Some("after lunch".into()),
+            },
+            T0 + 1000,
+        )
+        .unwrap();
+        let claimed = execute_in(&store, &other, &by_id(TodoAction::Claim, &id)).unwrap();
+        let text = render_text(&claimed, &other_agent());
+        assert!(
+            text.contains("answer by the human") && text.contains("Yes — after lunch"),
+            "{text}"
+        );
+        assert!(!text.contains("waiting for the human"), "{text}");
+    }
+
+    #[test]
+    fn writing_on_a_todo_is_held_to_the_rules_of_working_on_it() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        let other = as_actor(&caller, other_agent());
+        let human = as_actor(&caller, Actor::Human);
+
+        // The owner may; its note keeps the lease alive; another Agent may not; a person may.
+        execute_in(&store, &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+        let later = Store::at(&store.path, &store.lock, 50).at_time(T0 + 3_600_000 + 1);
+        execute_in(
+            &later,
+            &caller,
+            &with_text(TodoAction::Note, &id, "halfway"),
+        )
+        .unwrap();
+        let held_until = only_entry(&store, &caller).claim.unwrap().lease_until_ms;
+        assert_eq!(held_until, T0 + 3_600_000 + 1 + todos::DEFAULT_LEASE_MS);
+        for action in [TodoAction::Note, TodoAction::AskLater] {
+            let refused =
+                execute_in(&later, &other, &with_text(action, &id, "me too")).unwrap_err();
+            assert!(
+                matches!(&refused, TodoError::ClaimedByOther { action: refused_action, .. } if *refused_action == action),
+                "{action:?}: {refused:?}"
+            );
+            assert!(error_text(&refused).contains("cannot write on it"));
+        }
+        execute_in(
+            &later,
+            &human,
+            &with_text(TodoAction::Note, &id, "fine by me"),
+        )
+        .unwrap();
+        assert_eq!(the_thread(&store, &caller).len(), 2);
+
+        // A reminder for the person is closed to Agents, writing included.
+        todos::set_reminder_only_at(&store.path, &store.lock, &caller.project, &id, true).unwrap();
+        for action in [TodoAction::Note, TodoAction::AskLater] {
+            let refused = execute_in(&later, &caller, &with_text(action, &id, "x")).unwrap_err();
+            assert!(
+                matches!(refused, TodoError::ReminderOnly { .. }),
+                "{action:?}"
+            );
+        }
+        assert_eq!(the_thread(&store, &caller).len(), 2);
+    }
+
+    #[test]
+    fn a_note_or_question_needs_its_text_and_stays_within_the_limits() {
+        let (_dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        let run = |request: TodoRequest| execute_in(&store, &caller, &request).unwrap_err();
+
+        assert_eq!(run(by_id(TodoAction::Note, &id)), TodoError::MissingNote);
+        assert_eq!(
+            run(with_text(TodoAction::Note, &id, "   ")),
+            TodoError::MissingNote
+        );
+        assert_eq!(
+            run(by_id(TodoAction::AskLater, &id)),
+            TodoError::MissingQuestion
+        );
+        assert_eq!(
+            run(request(TodoAction::Note, Some("x"), None)),
+            TodoError::MissingTodo(TodoAction::Note)
+        );
+        // The limits are the spec's (O8): 4000 characters a text, 12 options a question.
+        let too_long = run(with_text(TodoAction::Note, &id, &"x".repeat(4_001)));
+        assert_eq!(
+            too_long,
+            TodoError::Thread(ThreadError::TooLong { limit: 4_000 })
+        );
+        assert!(error_text(&too_long).contains("Put longer output in a file"));
+        let mut many = with_text(TodoAction::AskLater, &id, "Which?");
+        many.options = (0..13)
+            .map(|n| AskedOption::new(format!("o{n}"), false))
+            .collect();
+        assert!(error_text(&run(many)).contains("at most 12 options"));
+        assert!(
+            the_thread(&store, &caller).is_empty(),
+            "refusals write nothing"
+        );
+        let missing = "5f3c9a1e-0000-4000-8000-000000000001";
+        assert_eq!(
+            run(with_text(TodoAction::Note, missing, "x")),
+            TodoError::TodoNotFound(missing.into())
+        );
+    }
+
+    #[test]
+    fn what_an_agent_is_told_after_leaving_a_question_says_it_is_not_blocked() {
+        let (_dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        let asked = execute_in(&store, &caller, &ask_with_options(&id, "Release now?")).unwrap();
+        let text = render_text(&asked, &agent());
+        for part in [
+            "Nothing is blocked",
+            "waits for the human's reply",
+            "cannot be claimed until they answer",
+            "use `ask` instead",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let noted = execute_in(&store, &caller, &with_text(TodoAction::Note, &id, "hi")).unwrap();
+        assert!(render_text(&noted, &agent()).contains("its thread now has 2 item(s)"));
+    }
+
+    #[test]
+    fn the_thread_reads_in_both_languages_and_shows_only_the_newest_items() {
+        let (_dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        execute_in(&store, &caller, &ask_with_options(&id, "Release now?")).unwrap();
+        let thread = the_thread(&store, &caller);
+        let en = thread_lines(&thread, Lang::En).join("\n");
+        let zh = thread_lines(&thread, Lang::Zh).join("\n");
+        assert!(
+            en.contains("question:") && en.contains("answer: none yet"),
+            "{en}"
+        );
+        assert!(zh.contains("提问:") && zh.contains("回答：还没有"), "{zh}");
+        assert!(zh.contains("选项：Yes（推荐） / No"), "{zh}");
+
+        let many: Vec<ThreadItem> = (0..RENDERED_ITEMS + 5)
+            .map(|n| ThreadItem {
+                id: n.to_string(),
+                at_ms: T0 + n as u64,
+                by: Actor::Human,
+                body: ThreadBody::Note(todos::Note {
+                    text: format!("note {n}"),
+                    files: vec![],
+                }),
+            })
+            .collect();
+        let shown = thread_lines(&many, Lang::En).join("\n");
+        assert!(shown.contains("(5 earlier item(s) not shown)"), "{shown}");
+        assert!(
+            !shown.contains("note 4\n") && shown.contains("note 5"),
+            "{shown}"
+        );
+        assert!(shown.contains(&format!("note {}", RENDERED_ITEMS + 4)));
+    }
+
+    #[test]
+    fn the_threads_topic_explains_notes_questions_and_waiting() {
+        let text = help_text(Some("threads"), Lang::En);
+        for part in [
+            "`note`",
+            "`ask_later`",
+            "waiting for the human's reply",
+            "4000",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(help_text(Some("threads"), Lang::Zh).contains("等待人类回复"));
+        assert!(TodoAction::Note.writes() && TodoAction::AskLater.writes());
     }
 }

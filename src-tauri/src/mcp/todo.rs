@@ -14,47 +14,55 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::ask::{codex_thread_guard, delegated_child_guard, AskServer};
+use super::ask::{codex_thread_guard, delegated_child_guard, AskOption, AskServer};
 use crate::todo_command::{
     self, AttachmentRef, Caller, TodoAction, TodoError, TodoOutcome, TodoRef, TodoRequest,
 };
-use crate::todos::Actor;
+use crate::todos::{Actor, AskedOption};
 
 /// The description of the `todo` tool (what the Agent reads in `tools/list`).
 pub(super) const TODO_DESCRIPTION: &str = "Manage the todo queue of the current project: tasks the human saved to \
 pick up later (they appear as choices at the end-of-task handoff, in the Todos window and in IM). Pick an `action`: \
-`list` shows the pending todos with their stable ids, status, origin and attachments; `get` shows one todo in full \
-(`todoId`); `add` appends a todo (`text`, optional `files` to attach); `update` attaches `files` to a todo or removes \
-`removeAttachmentIds` from it (`todoId`); `claim` takes a todo you are going to work on so no other agent does \
-(`todoId`); `release` gives a claimed todo back (`todoId`); `done` marks a todo complete (`todoId`); `help` explains \
-the actions (optional `topic`). `todoId` is the id that `list` or `add` returned. Add a todo only when the human asked \
-to record a deferred task or accepted a concrete suggestion for later, and attach files only when they asked for it; \
-never use todos for your own work plan. Use `update` only when the human explicitly asks to attach or remove files; \
-you can remove only attachments an agent added. `claim` a todo before you work on it and `done` it once you finished \
-the work; never claim or complete a reminder meant for the human (one marked `status: reminder for the human` is \
-refused) or a todo another agent holds. A completed todo moves to the execution history, where the human can restore \
-it. Uses the trusted native session's project when available, otherwise the MCP server's cwd (git root).";
+`list` shows the pending todos with their stable ids, status, origin and attachments; `get` shows one todo in full, \
+with its thread (`todoId`); `add` appends a todo (`text`, optional `files` to attach); `update` attaches `files` to a \
+todo or removes `removeAttachmentIds` from it (`todoId`); `claim` takes a todo you are going to work on so no other \
+agent does (`todoId`); `release` gives a claimed todo back (`todoId`); `note` writes progress or a result on a todo's \
+thread (`todoId`, `text`, optional `files`); `ask_later` leaves the human a question on a todo without waiting for \
+the answer (`todoId`, `text`, optional `options`); `done` marks a todo complete (`todoId`); `help` explains the \
+actions and topics such as `threads` (optional `topic`). `todoId` is the id that `list` or `add` returned. Add a \
+todo only when the human asked to record a deferred task or accepted a concrete suggestion for later, and attach \
+files only when they asked for it; never use todos for your own work plan. Use `update` only when the human \
+explicitly asks to attach or remove files; you can remove only attachments an agent added. `claim` a todo before \
+you work on it and `done` it once you finished the work; never claim or complete a reminder meant for the human \
+(one marked `status: reminder for the human` is refused) or a todo another agent holds. A todo waiting for the \
+human's answer cannot be claimed; read its thread with `get`. A completed todo moves to the execution history, \
+where the human can restore it. Uses the trusted native session's project when available, otherwise the MCP \
+server's cwd (git root).";
 
 /// Input of the `todo` tool. Which fields matter depends on the `action`; the rest are ignored.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoParams {
-    /// What to do: `list`, `get`, `add`, `update`, `claim`, `release`, `done` or `help`.
+    /// What to do: `list`, `get`, `add`, `update`, `claim`, `release`, `note`, `ask_later`, `done` or `help`.
     pub action: TodoAction,
-    /// `add`: the todo as one concrete, executable sentence, ideally under 100 characters.
+    /// `add`: the todo as one concrete, executable sentence, ideally under 100 characters. `note`: the
+    /// note. `ask_later`: the question.
     #[serde(default)]
     pub text: Option<String>,
-    /// `add`, `update`: local files to attach, absolute or relative to the MCP server's working directory.
+    /// `add`, `update`, `note`: local files to attach, absolute or relative to the MCP server's working directory.
     /// Files up to 10 MiB are copied into managed storage; larger ones are kept as references.
     #[serde(default)]
     pub files: Option<Vec<String>>,
-    /// `get`, `update`, `claim`, `release`, `done`: the stable id of the todo, as returned by `list` or `add`.
+    /// All actions on one todo: its stable id, as returned by `list` or `add`.
     #[serde(default)]
     pub todo_id: Option<String>,
+    /// `ask_later`: choices the human may pick from, as in `ask`.
+    #[serde(default)]
+    pub options: Option<Vec<AskOption>>,
     /// `update`: ids of attachments to remove from the todo; only attachments an agent added can be removed.
     #[serde(default)]
     pub remove_attachment_ids: Option<Vec<String>>,
-    /// `help`: a topic to explain (`attachments`, `claims`); omit it for the overview of the actions.
+    /// `help`: a topic to explain (`attachments`, `claims`, `threads`); omit it for the overview of the actions.
     #[serde(default)]
     pub topic: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
@@ -124,6 +132,7 @@ impl From<TodoAddParams> for TodoParams {
             text: Some(old.text),
             files: old.files,
             todo_id: None,
+            options: None,
             remove_attachment_ids: None,
             topic: None,
             session_token: old.session_token,
@@ -138,6 +147,7 @@ impl From<TodoListParams> for TodoParams {
             text: None,
             files: None,
             todo_id: None,
+            options: None,
             remove_attachment_ids: None,
             topic: None,
             session_token: old.session_token,
@@ -152,6 +162,7 @@ impl From<TodoUpdateParams> for TodoParams {
             text: None,
             files: old.add_files,
             todo_id: Some(old.todo_id),
+            options: None,
             remove_attachment_ids: old.remove_attachment_ids,
             topic: None,
             session_token: old.session_token,
@@ -166,6 +177,7 @@ impl From<TodoCompleteParams> for TodoParams {
             text: None,
             files: None,
             todo_id: Some(old.todo_id),
+            options: None,
             remove_attachment_ids: None,
             topic: None,
             session_token: old.session_token,
@@ -185,6 +197,8 @@ fn request_from(params: &TodoParams) -> Result<TodoRequest, TodoError> {
             | TodoAction::Update
             | TodoAction::Claim
             | TodoAction::Release
+            | TodoAction::Note
+            | TodoAction::AskLater
             | TodoAction::Done
     ) {
         request.todo = params
@@ -193,6 +207,12 @@ fn request_from(params: &TodoParams) -> Result<TodoRequest, TodoError> {
             .map(TodoRef::from_id)
             .transpose()?;
     }
+    request.options = params
+        .options
+        .iter()
+        .flatten()
+        .map(|option| AskedOption::new(option.text.clone(), option.recommended))
+        .collect();
     request.remove_attachments = params
         .remove_attachment_ids
         .iter()
@@ -208,6 +228,8 @@ fn is_invalid_params(error: &TodoError) -> bool {
     matches!(
         error,
         TodoError::MissingText
+            | TodoError::MissingNote
+            | TodoError::MissingQuestion
             | TodoError::MissingTodo(_)
             | TodoError::NothingToUpdate
             | TodoError::InvalidTodoId(_)
@@ -325,6 +347,7 @@ pub(crate) const TODO_PARAM_KEYS: &[&str] = &[
     "text",
     "files",
     "todoId",
+    "options",
     "removeAttachmentIds",
     "topic",
 ];
@@ -365,7 +388,18 @@ mod tests {
         );
         assert_eq!(
             schema["properties"]["action"]["enum"],
-            json!(["list", "get", "add", "update", "claim", "release", "done", "help"])
+            json!([
+                "list",
+                "get",
+                "add",
+                "update",
+                "claim",
+                "release",
+                "note",
+                "ask_later",
+                "done",
+                "help"
+            ])
         );
     }
 
@@ -493,7 +527,16 @@ mod tests {
     #[test]
     fn the_tool_description_names_every_action_and_the_rules_that_bind_an_agent() {
         for action in [
-            "list", "get", "add", "update", "claim", "release", "done", "help",
+            "list",
+            "get",
+            "add",
+            "update",
+            "claim",
+            "release",
+            "note",
+            "ask_later",
+            "done",
+            "help",
         ] {
             assert!(
                 TODO_DESCRIPTION.contains(&format!("`{action}`")),

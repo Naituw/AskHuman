@@ -1,11 +1,12 @@
 //! CLI `todo` subcommands (specs todo-whats-next D6, todo-attachments, todo-collaboration):
-//! add / list / show / claim / release / done / attach / detach / rm / clear / help.
+//! add / list / show / claim / release / note / ask-later / done / attach / detach / rm / clear /
+//! help.
 //!
 //! The project key is the git root of the caller's cwd (`project::detect`, the same rule as the
 //! reply history). Storage is read and written directly in `todos.json` (todo-whats-next D1, round
 //! 9: no dependency on a live daemon, one code path on every platform).
 //!
-//! `add` / `list` / `show` / `claim` / `release` / `done` / `attach` / `detach` / `help` run through the todo command
+//! `add` / `list` / `show` / `claim` / `release` / `note` / `ask-later` / `done` / `attach` / `detach` / `help` run through the todo command
 //! layer (`crate::todo_command`), the same one the MCP `todo` tool uses, so what a caller may do is
 //! decided in one place; this file words the result for a terminal. `rm` and `clear` are the
 //! person's housekeeping and still act on the store directly.
@@ -18,7 +19,7 @@ use crate::todo_command::{
 use crate::todos::Actor;
 use std::process::exit;
 
-/// Entry point of `AskHuman todo <add|list|show|claim|release|done|attach|detach|rm|clear|help> …`
+/// Entry point of `AskHuman todo <add|list|show|claim|release|note|ask-later|done|attach|detach|rm|clear|help> …`
 /// (`args` excludes "todo").
 pub fn dispatch(args: &[String], lang: Lang) -> ! {
     let verb = args.first().map(String::as_str);
@@ -51,6 +52,14 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
         Some("release") => {
             guard_delegated_todo("todo_release");
             release(&project, &args[1..], lang)
+        }
+        Some("note") => {
+            guard_delegated_todo("todo_note");
+            note(&project, &args[1..], lang)
+        }
+        Some("ask-later") => {
+            guard_delegated_todo("todo_ask_later");
+            ask_later(&project, &args[1..], lang)
         }
         Some("done") => {
             guard_delegated_todo("todo_done");
@@ -142,6 +151,8 @@ fn error_message(error: &TodoError, lang: Lang) -> String {
     let prog = super::help::program_name();
     match error {
         TodoError::MissingText => i18n::tr(lang, "todo.missingText").to_string(),
+        TodoError::MissingNote => i18n::tr(lang, "todo.noteUsage").to_string(),
+        TodoError::MissingQuestion => i18n::tr(lang, "todo.askLaterUsage").to_string(),
         TodoError::Persist => i18n::tr(lang, "todo.persistFailed").to_string(),
         TodoError::NotPending { index } => i18n::tr(lang, "todo.notPending")
             .replace("{n}", &index.to_string())
@@ -328,6 +339,14 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
             print_line(&attachment_line(attachment_index + 1, attachment));
         }
     }
+    if !entry.thread.is_empty() {
+        print_line(
+            &i18n::tr(lang, "todo.showThread").replace("{n}", &entry.thread.len().to_string()),
+        );
+        for line in todo_command::thread_lines(&entry.thread, lang) {
+            print_line(&line);
+        }
+    }
     exit(0);
 }
 
@@ -342,6 +361,7 @@ fn status_tag(
     match todo_command::status_of(entry, viewer, now_ms) {
         TodoStatus::Pending => None,
         TodoStatus::ReminderOnly => Some(i18n::tr(lang, "todo.tagReminder").to_string()),
+        TodoStatus::WaitingForHuman(_) => Some(i18n::tr(lang, "todo.tagWaiting").to_string()),
         TodoStatus::ClaimedByYou(_) => Some(i18n::tr(lang, "todo.tagClaimedByYou").to_string()),
         TodoStatus::ClaimedByOther(claim) => Some(
             i18n::tr(lang, "todo.tagClaimed")
@@ -362,6 +382,9 @@ fn status_line(entry: &crate::todos::TodoEntry, viewer: &Actor, now_ms: u64, lan
     match todo_command::status_of(entry, viewer, now_ms) {
         TodoStatus::Pending => i18n::tr(lang, "todo.statusPending").to_string(),
         TodoStatus::ReminderOnly => i18n::tr(lang, "todo.statusReminder").to_string(),
+        TodoStatus::WaitingForHuman(waiting) => i18n::tr(lang, "todo.statusWaiting")
+            .replace("{since}", &todo_command::absolute_time(waiting.asked_at_ms))
+            .replace("{question}", waiting.question.lines().next().unwrap_or("")),
         TodoStatus::ClaimedByYou(claim) => {
             let (since, until) = times(&claim);
             i18n::tr(lang, "todo.statusClaimedByYou")
@@ -439,6 +462,152 @@ fn release(project: &str, args: &[String], lang: Lang) -> ! {
             .replace("{text}", &entry.text),
     );
     exit(0);
+}
+
+/// `todo note <todo> [-f <file>]... <text>`: writes progress or a result on a todo's thread. Files are
+/// attached to the todo and named in the note.
+fn note(project: &str, args: &[String], lang: Lang) -> ! {
+    let Some(reference) = args.first() else {
+        cli_error(lang, i18n::tr(lang, "todo.noteUsage"));
+    };
+    let (files, text) = match parse_note_args(&args[1..]) {
+        Ok(parsed) => parsed,
+        Err(message) => cli_error(lang, &message),
+    };
+    let mut request = TodoRequest::new(TodoAction::Note);
+    request.todo = Some(todo_ref(Some(reference), lang));
+    request.text = Some(text.clone());
+    request.files = files;
+    let TodoOutcome::Noted { index, .. } = run(project, &request, lang) else {
+        cli_error(lang, "unexpected result of todo note");
+    };
+    print_line(
+        &i18n::tr(lang, "todo.noted")
+            .replace("{n}", &index.to_string())
+            .replace("{text}", text.trim()),
+    );
+    exit(0);
+}
+
+/// `(files, text)` of `todo note`.
+fn parse_note_args(args: &[String]) -> Result<(Vec<String>, String), String> {
+    let mut files = Vec::new();
+    let mut words = Vec::new();
+    let mut text_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if text_only {
+            words.push(arg.clone());
+        } else {
+            match arg.as_str() {
+                "--" => text_only = true,
+                "-f" | "--file" => {
+                    i += 1;
+                    let Some(path) = args.get(i) else {
+                        return Err(format!("{arg} requires a file path"));
+                    };
+                    files.push(path.clone());
+                }
+                _ if arg.starts_with('-') => {
+                    return Err(format!(
+                        "unknown todo note option: {arg} (use `--` before text that starts with '-')"
+                    ));
+                }
+                _ => words.push(arg.clone()),
+            }
+        }
+        i += 1;
+    }
+    Ok((files, words.join(" ")))
+}
+
+/// `todo ask-later <todo> -q <question> [-o <option>]... [-o! <option>]...`: leaves the person a
+/// question on the todo and does not wait for the answer.
+fn ask_later(project: &str, args: &[String], lang: Lang) -> ! {
+    let Some(reference) = args.first() else {
+        cli_error(lang, i18n::tr(lang, "todo.askLaterUsage"));
+    };
+    let (question, options) = match parse_ask_later_args(&args[1..]) {
+        Ok(parsed) => parsed,
+        Err(message) => cli_error(lang, &message),
+    };
+    let mut request = TodoRequest::new(TodoAction::AskLater);
+    request.todo = Some(todo_ref(Some(reference), lang));
+    request.text = Some(question.clone());
+    request.options = options;
+    let TodoOutcome::Asked { index, .. } = run(project, &request, lang) else {
+        cli_error(lang, "unexpected result of todo ask-later");
+    };
+    print_line(
+        &i18n::tr(lang, "todo.asked")
+            .replace("{n}", &index.to_string())
+            .replace("{text}", question.trim()),
+    );
+    exit(0);
+}
+
+/// `(question, options)` of `todo ask-later`: the flags of `ask` (`-q`, `-o`, `-o!`); the question may
+/// also be the words that follow the todo.
+fn parse_ask_later_args(
+    args: &[String],
+) -> Result<(String, Vec<crate::todos::AskedOption>), String> {
+    let mut flagged: Option<String> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut options = Vec::new();
+    let mut text_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if text_only {
+            words.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        let recommended = match arg.as_str() {
+            "--" => {
+                text_only = true;
+                i += 1;
+                continue;
+            }
+            "-q" | "--question" => None,
+            "-o" | "--option" => Some(false),
+            "-o!" | "--option!" => Some(true),
+            _ if arg.starts_with('-') => {
+                return Err(format!(
+                    "unknown todo ask-later option: {arg} (use `--` before text that starts with '-')"
+                ));
+            }
+            _ => {
+                words.push(arg.clone());
+                i += 1;
+                continue;
+            }
+        };
+        i += 1;
+        let Some(value) = args.get(i) else {
+            return Err(format!("{arg} requires a value"));
+        };
+        match recommended {
+            None if flagged.is_some() => {
+                return Err("todo ask-later takes one question".to_string());
+            }
+            None => flagged = Some(value.clone()),
+            Some(recommended) => {
+                options.push(crate::todos::AskedOption::new(value.clone(), recommended))
+            }
+        }
+        i += 1;
+    }
+    let question = match (flagged, words.is_empty()) {
+        (Some(question), true) => question,
+        (None, false) => words.join(" "),
+        (Some(_), false) => {
+            return Err("give the question once: either after -q or as plain words".to_string())
+        }
+        (None, true) => String::new(),
+    };
+    Ok((question, options))
 }
 
 /// `todo done <todo>`: the Agent-side twin of ticking the checkbox in the Todos window. The todo
@@ -624,6 +793,83 @@ mod tests {
     fn add_parser_rejects_missing_file_value_and_unknown_flags() {
         assert!(parse_add_args(&args(&["task", "-f"])).is_err());
         assert!(parse_add_args(&args(&["--wat", "task"])).is_err());
+    }
+
+    #[test]
+    fn note_parser_takes_files_words_and_dash_text() {
+        let (files, text) = parse_note_args(&args(&[
+            "-f", "a.log", "--file", "b.png", "build", "is", "green",
+        ]))
+        .unwrap();
+        assert_eq!(files, vec!["a.log", "b.png"]);
+        assert_eq!(text, "build is green");
+        let (no_files, dashed) = parse_note_args(&args(&["--", "-5%", "faster"])).unwrap();
+        assert!(no_files.is_empty());
+        assert_eq!(dashed, "-5% faster");
+        assert!(parse_note_args(&args(&["x", "-f"])).is_err());
+        assert!(parse_note_args(&args(&["--wat", "x"])).is_err());
+        // No words is left for the command layer to refuse, so that its wording is shared.
+        assert_eq!(parse_note_args(&args(&["-f", "a.log"])).unwrap().1, "");
+    }
+
+    #[test]
+    fn ask_later_parser_follows_the_flags_of_ask() {
+        use crate::todos::AskedOption;
+        let (question, options) =
+            parse_ask_later_args(&args(&["-q", "Release now?", "-o!", "Yes", "-o", "No"])).unwrap();
+        assert_eq!(question, "Release now?");
+        assert_eq!(
+            options,
+            vec![AskedOption::new("Yes", true), AskedOption::new("No", false)]
+        );
+        // The question may be plain words after the todo, with or without options.
+        let (plain, none) = parse_ask_later_args(&args(&["Release", "now?"])).unwrap();
+        assert_eq!(plain, "Release now?");
+        assert!(none.is_empty());
+        let (mixed, one) =
+            parse_ask_later_args(&args(&["Release", "now?", "--option", "Yes"])).unwrap();
+        assert_eq!(mixed, "Release now?");
+        assert_eq!(one, vec![AskedOption::new("Yes", false)]);
+        // The question is given once, one way.
+        assert!(parse_ask_later_args(&args(&["-q", "a", "-q", "b"])).is_err());
+        assert!(parse_ask_later_args(&args(&["-q", "a", "b"])).is_err());
+        assert!(parse_ask_later_args(&args(&["-q"])).is_err());
+        assert!(parse_ask_later_args(&args(&["--wat", "x"])).is_err());
+        assert_eq!(parse_ask_later_args(&args(&["-o", "Yes"])).unwrap().0, "");
+    }
+
+    #[test]
+    fn thread_refusals_are_worded_for_the_terminal_in_both_languages() {
+        use crate::todos::{Actor, ThreadError, Waiting};
+        let waiting = Waiting {
+            item_id: "i".into(),
+            asked_at_ms: 1_800_000_000_000,
+            asked_by: Actor::Human,
+            question: "Release now?".into(),
+            open: 1,
+        };
+        for lang in [Lang::En, Lang::Zh] {
+            let usage = error_message(&TodoError::MissingNote, lang);
+            assert!(usage.contains("note"), "{usage}");
+            let ask = error_message(&TodoError::MissingQuestion, lang);
+            assert!(ask.contains("ask-later"), "{ask}");
+            let waits = error_message(
+                &TodoError::WaitingForHuman {
+                    text: "write docs".into(),
+                    waiting: Box::new(waiting.clone()),
+                },
+                lang,
+            );
+            assert!(waits.contains("Release now?"), "{waits}");
+            let long = error_message(
+                &TodoError::Thread(ThreadError::TooLong { limit: 4000 }),
+                lang,
+            );
+            assert!(long.contains("4000"), "{long}");
+            for text in [usage, ask, waits, long] {
+                assert!(!text.contains('{'), "{text}");
+            }
+        }
     }
 
     #[test]

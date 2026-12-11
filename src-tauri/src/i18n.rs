@@ -437,6 +437,34 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "todo release takes exactly one todo (its number, id, or the start of its id)",
             "todo release 一次只接受一条待办（编号、id 或 id 的开头几位）",
         ),
+        // Threads (spec todo-collaboration D4, D5, D17): notes, questions left for the person.
+        "todo.tagWaiting" => pick(lang, "waiting for a reply", "等待人类回复"),
+        "todo.statusWaiting" => pick(
+            lang,
+            "Status: waiting for the human's reply since {since} to \"{question}\" (it cannot be worked on until they answer)",
+            "状态：等待人类回复（{since} 起，问题：「{question}」；回答之前不能继续）",
+        ),
+        "todo.showThread" => pick(lang, "Thread ({n} item(s)):", "线程（{n} 条）："),
+        "todo.noted" => pick(
+            lang,
+            "Wrote a note on todo #{n}: {text}",
+            "已在待办 #{n} 的线程里留言: {text}",
+        ),
+        "todo.asked" => pick(
+            lang,
+            "Left your question on todo #{n}: {text} (it now waits for the human's reply; carry on with other work)",
+            "已在待办 #{n} 上留下问题: {text}（这条待办现在等人回复；你先去做别的）",
+        ),
+        "todo.noteUsage" => pick(
+            lang,
+            "usage: todo note <todo> [-f <file>]... <text>",
+            "用法：todo note <待办> [-f <文件>]... <文字>",
+        ),
+        "todo.askLaterUsage" => pick(
+            lang,
+            "usage: todo ask-later <todo> -q <question> [-o <option>]... [-o! <recommended option>]...",
+            "用法：todo ask-later <待办> -q <问题> [-o <选项>]... [-o! <推荐选项>]...",
+        ),
 
         // —— 文件附件解析错误 ——
         "cli.fileNotFound" => pick(lang, "file not found or inaccessible: {path}", "文件不存在或无法访问: {path}"),
