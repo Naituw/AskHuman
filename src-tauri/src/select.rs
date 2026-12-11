@@ -190,19 +190,29 @@ pub fn title_todo_rm_entries(project_name: &str, lang: Lang) -> String {
     i18n::tr(lang, "select.titleTodoRmEntries").replace("{project}", project_name)
 }
 
-/// 由项目待办队列组装逐条删除卡选项：编号＝FIFO 序（1 起），主文本＝待办原文（渲染层自行截断）。
-pub fn todo_rm_options(entries: &[crate::todos::TodoEntry]) -> Vec<SelectOption> {
+/// The options of the delete-one-by-one card for a project's queue: the number is the FIFO order
+/// (from 1), the main text is the todo's own words (the renderer shortens it), and the badge says
+/// what the person may want to know before deleting: an Agent works on it, it is a reminder, or a
+/// question waits for them.
+pub fn todo_rm_options(
+    entries: &[crate::todos::TodoEntry],
+    now_ms: u64,
+    lang: Lang,
+) -> Vec<SelectOption> {
     entries
         .iter()
         .enumerate()
-        .map(|(i, e)| SelectOption {
-            id: e.id.clone(),
-            dot: None,
-            seq: Some((i + 1) as u64),
-            primary: e.text.clone(),
-            badge: None,
-            elapsed: None,
-            secondary: None,
+        .map(|(i, e)| {
+            let tags = crate::todos::status::tags(e, now_ms, lang);
+            SelectOption {
+                id: e.id.clone(),
+                dot: None,
+                seq: Some((i + 1) as u64),
+                primary: e.text.clone(),
+                badge: (!tags.is_empty()).then(|| format!("· {}", tags.join(" · "))),
+                elapsed: None,
+                secondary: None,
+            }
         })
         .collect()
 }
@@ -760,15 +770,39 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let opts = todo_rm_options(&entries);
+        let opts = todo_rm_options(&entries, 1_000, Lang::Zh);
         assert_eq!(opts.len(), 2);
         assert_eq!(opts[0].id, "id-a");
         assert_eq!(opts[0].seq, Some(1));
         assert_eq!(opts[0].primary, "修复登录");
         assert!(opts[0].dot.is_none() && opts[0].secondary.is_none());
+        assert_eq!(opts[0].badge, None, "nothing is said about a plain todo");
         assert_eq!(opts[1].seq, Some(2));
         // 标题带项目名。
         assert!(title_todo_rm_entries("proj", Lang::Zh).contains("proj"));
+    }
+
+    #[test]
+    fn a_todo_an_agent_works_on_says_so_on_the_delete_card() {
+        let mut held = crate::todos::TodoEntry {
+            id: "id-a".into(),
+            text: "write docs".into(),
+            ..Default::default()
+        };
+        held.claim = Some(crate::todos::Claim {
+            by: crate::todos::Actor::Agent {
+                agent_kind: "cursor".into(),
+                session_id: None,
+            },
+            at_ms: 1,
+            lease_until_ms: 5_000,
+        });
+        let mut reminder = held.clone();
+        reminder.id = "id-b".into();
+        reminder.reminder_only = true;
+        let opts = todo_rm_options(&[held, reminder], 1_000, Lang::En);
+        assert_eq!(opts[0].badge.as_deref(), Some("· In progress · Cursor"));
+        assert_eq!(opts[1].badge.as_deref(), Some("· Reminder only"));
     }
 
     #[test]

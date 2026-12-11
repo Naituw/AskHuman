@@ -1195,6 +1195,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todoIm.listTitle" => pick(lang, "Todos of \"{project}\"", "「{project}」的待办"),
         "todoIm.empty" => pick(lang, "(no pending todos)", "（暂无待办）"),
+        // What is said beside a todo besides its text: the same words as the desktop window's row tags.
+        "todoIm.statusWrap" => pick(lang, " ({tags})", "（{tags}）"),
+        "todoIm.statusReminder" => pick(lang, "Reminder only", "仅提醒我"),
+        "todoIm.statusClaimed" => pick(lang, "In progress · {agent}", "进行中 · {agent}"),
+        "todoIm.statusWaiting" => pick(lang, "Waiting for you", "等你回复"),
         "todoIm.addHint" => pick(
             lang,
             "Add: send {p}todo <text> and choose this project; delete: {p}todo-rm.",

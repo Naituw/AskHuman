@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 mod offer;
 pub use offer::{offer, Offer};
+pub mod status;
 mod thread;
 pub use thread::{
     answer, apply_card_answer, ask_at, open_questions_at, remove_item, write_note, write_note_at,
