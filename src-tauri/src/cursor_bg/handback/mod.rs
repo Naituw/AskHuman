@@ -14,6 +14,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 pub(crate) mod classify;
+pub(crate) mod hook;
 pub(crate) mod job;
 #[cfg(target_os = "macos")]
 mod kq;
