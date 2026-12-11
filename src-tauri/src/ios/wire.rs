@@ -1383,6 +1383,7 @@ msg!(TaskTodosGet, t::TASK_TODOS_GET);
 pub struct TodoOption {
     pub id: String,
     pub text: String,
+    /// Retired ⚡ flag: always `false`. The field stays so phones that still decode it keep working.
     pub auto: bool,
     pub attachments: u64,
 }
@@ -1658,6 +1659,7 @@ pub struct TodoItem {
     pub created_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Retired ⚡ flag: always `false` (and then omitted). Phones that still decode it keep working.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto: bool,
     /// Attachments this Mac holds for the todo (the phone only shows the count).
@@ -1695,7 +1697,7 @@ pub struct TodoList {
     pub found: bool,
     pub rev: u64,
     pub name: String,
-    /// Whether the ⚡ flag means anything here (false for a project without a directory on the Mac).
+    /// Retired ⚡ flag: always `false`, which makes phones that still have the toggle hide it.
     pub can_auto: bool,
     /// Newest last, like the queue; at most [`TODO_MAX_PENDING`].
     pub pending: Vec<TodoItem>,
@@ -1743,12 +1745,13 @@ pub struct TodoOp {
     pub client_msg_id: String,
     /// Project id.
     pub id: String,
-    /// `add`, `edit`, `complete`, `restore`, `remove`, `reorder` or `auto`.
+    /// `add`, `edit`, `complete`, `restore`, `remove` or `reorder` (`auto` is retired and refused).
     pub op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Retired ⚡ flag: read so older phones still parse, never acted on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<bool>,
     /// The pending ids in their new order (`reorder`).

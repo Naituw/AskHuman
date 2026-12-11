@@ -235,7 +235,7 @@ private struct NewTaskForm: View {
                 Picker("Start from", selection: $composer.todoId) {
                     Text("A new task I write").tag(String?.none)
                     ForEach(todos) { todo in
-                        Text(verbatim: (todo.auto ? "⚡ " : "") + todo.text).lineLimit(2).tag(String?.some(todo.id))
+                        Text(verbatim: todo.text).lineLimit(2).tag(String?.some(todo.id))
                     }
                 }
                 .pickerStyle(.navigationLink)

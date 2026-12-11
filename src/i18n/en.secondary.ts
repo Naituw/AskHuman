@@ -1604,7 +1604,6 @@ export default {
     dragHint: "Drag to reorder (top entries appear first on cards and options)",
     clear: "Clear todos",
     clearHist: "Clear history",
-    autoLabel: "Auto",
     clearTitle: "Clear all todos?",
     clearDesc:
       "This removes all {n} todos in this project. Cleared todos do not enter history and cannot be recovered.",
@@ -1636,10 +1635,6 @@ export default {
     historyTitle: "History",
     restore: "Restore to todos",
     addedBy: "Added by {agent}",
-    autoOn: "Mark as auto-run (dispatched directly at whats-next, no card)",
-    autoOff: "Unmark auto-run",
-    autoNewHint:
-      "When enabled, the Agent will automatically run this todo after completing the preceding task.",
     time: {
       justNow: "just now",
       secondsAgo: "{n}s ago",
@@ -1773,7 +1768,7 @@ export default {
   cursorDesktop: {
     awayReport: {
       title: "End after reporting while away",
-      hint: "Off by default. When Cursor escalates with a reason while you are away, save it as a note and immediately tell it to end the turn. Mark it Received in the current list when you return, or reply to it. Automatic todos run first. Both completion and blocker reports are retained.",
+      hint: "Off by default. When Cursor escalates with a reason while you are away, save it as a note and immediately tell it to end the turn. Mark it Received in the current list when you return, or reply to it. Both completion and blocker reports are retained.",
     },
     title: "Cursor session protection (experimental)",
     hint: "Protects all local Cursor Desktop chats. Send a message to continue after a background completion. Await still works. In the Agents window, a running chat keeps its messages in memory to reduce the risk of mistaken archiving. Compatible windows wait 5 minutes for inbound messages, allow consecutive stall retries within a 10-minute window, and isolate concurrent Agent HTTP/2 streams on separate connections. Requires AskHuman to remain running. Terminal CLI is not covered. For ordinary foreground commands that declare a long timeout, AskHuman takes over the wait and turns a command that is still running into an AskHuman background job. The command text is wrapped, so outside Run Everything mode it may add permission approvals.",

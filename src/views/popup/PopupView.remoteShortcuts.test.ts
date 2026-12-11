@@ -101,7 +101,7 @@ describe("the navbar shortcuts of a remote popup", () => {
     vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => { queueMicrotask(() => f(0)); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     remoteTodos = async () => ({
-      id: "proj-1", found: true, rev: 1, name: "app", canAuto: true,
+      id: "proj-1", found: true, rev: 1, name: "app",
       pending: [{ id: "td-1", text: "Fix flaky test", createdAtMs: 1 }],
     });
     todosProject = async () => null;

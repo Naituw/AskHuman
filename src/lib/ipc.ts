@@ -150,7 +150,6 @@ export interface RemoteTodoItem {
   text: string;
   createdAtMs: number;
   agent?: string | null;
-  auto?: boolean;
   att?: number;
 }
 export interface RemoteTodoList {
@@ -158,7 +157,6 @@ export interface RemoteTodoList {
   found: boolean;
   rev: number;
   name: string;
-  canAuto: boolean;
   pending: RemoteTodoItem[];
   pendingTotal?: number;
 }
@@ -179,7 +177,7 @@ export const popupRemoteTodosGet = (requestId: string) =>
   invoke<RemoteTodoList>("popup_remote_todos_get", { requestId });
 export const popupRemoteTodoOp = (
   requestId: string,
-  payload: { op: string; todoId?: string; text?: string; auto?: boolean; order?: string[]; clientMsgId?: string },
+  payload: { op: string; todoId?: string; text?: string; order?: string[]; clientMsgId?: string },
 ) => invoke<RemoteTodoAck>("popup_remote_todo_op", { requestId, ...payload });
 /** The key of this Mac's own todo project for the repository of a remote popup (todo sync), `null` when there is none. */
 export const popupRemoteTodosProject = (requestId: string) =>
@@ -732,14 +730,12 @@ export const todosList = (project: string) =>
 export const todosAdd = (
   project: string,
   text: string,
-  auto = false,
   filePaths: string[] = [],
   pastedImages: ImageAttachment[] = []
 ) =>
   invoke<TodoEntry>("todos_add", {
     project,
     text,
-    auto,
     filePaths,
     pastedImages,
   });
@@ -792,10 +788,6 @@ export const todoAttachmentThumbnail = (
     todoId,
     attachmentId,
   });
-
-/** 切换自动执行标记；返回新状态（条目不存在返回 null）。 */
-export const todosSetAuto = (project: string, id: string, auto: boolean) =>
-  invoke<boolean | null>("todos_set_auto", { project, id, auto });
 
 export const todosRemove = (project: string, id: string) =>
   invoke<boolean>("todos_remove", { project, id });

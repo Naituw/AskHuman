@@ -245,7 +245,6 @@ export function useTodoActions(deps: TodoActionsDeps) {
           id: createdId,
           text: fromList?.text ?? text,
           createdAtMs: fromList?.createdAtMs ?? Date.now(),
-          auto: fromList?.auto ?? false,
         };
       } else {
         entry = await todosAdd(project, text);

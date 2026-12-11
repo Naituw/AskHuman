@@ -383,6 +383,10 @@ fn whats_next_task_or_end(request: &AskRequest, result: &ChannelResult) -> Whats
 /// 取消沿用 `[status]`（从不带附注）。回答附带的图片/文件已由调用方落盘为路径，非空时按既有
 /// `[files]` 区块附后（普通 Ask 同一契约）。附注（spec message-annotations D5）在 `[files]` 之后，
 /// `NotesOnly` 只有 `[files]`（如有）与附注区块，没有「结束本轮」那行。
+///
+/// The app renders through `whats_next_output_with_attachments`; this shorter form is what the
+/// unit tests use (its only other caller, the auto-run todo takeover, was retired).
+#[cfg(test)]
 pub fn whats_next_output(
     reply: &WhatsNextReply,
     file_paths: &[String],

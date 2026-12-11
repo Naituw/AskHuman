@@ -434,9 +434,6 @@ pub struct TodoAddParams {
     /// Concise task text to append to the current project's todo queue.
     /// Prefer a single executable sentence, ideally under 100 characters.
     pub text: String,
-    /// When true, mark the todo for auto-run at the next end-of-task handoff (⚡).
-    #[serde(default)]
-    pub auto: Option<bool>,
     /// Optional local file paths to attach. Paths may be absolute or relative to the MCP
     /// server's working directory. Files up to 10 MiB are copied into managed storage;
     /// larger files are retained as references.
@@ -1016,21 +1013,13 @@ stable todo ID, 1-based index, stored text, and attachment IDs on success.",
                 None,
             ));
         }
-        let auto = params.auto.unwrap_or(false);
         let files = params.files.unwrap_or_default();
         let agent = crate::agents::detect::detect_invoking_agent();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let project_for_add = project.clone();
         let text_for_add = text.to_string();
         let added = tokio::task::spawn_blocking(move || {
-            crate::todos::add_with_attachments(
-                &project_for_add,
-                &text_for_add,
-                auto,
-                agent,
-                &files,
-                &cwd,
-            )
+            crate::todos::add_with_attachments(&project_for_add, &text_for_add, agent, &files, &cwd)
         })
         .await
         .map_err(|error| {
@@ -1059,10 +1048,9 @@ stable todo ID, 1-based index, stored text, and attachment IDs on success.",
                 "Failed to save todo: entry missing after write (not persisted).",
             )]));
         };
-        let kind = if entry.auto { "auto-run todo" } else { "todo" };
         let attachment_summary = format_attachment_ids(&entry.attachments);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Added {kind} #{index} (id: {}): {}{}",
+            "Added todo #{index} (id: {}): {}{}",
             entry.id, entry.text, attachment_summary
         ))]))
     }
@@ -1071,7 +1059,7 @@ stable todo ID, 1-based index, stored text, and attachment IDs on success.",
     #[tool(
         name = "todo_list",
         description = "List pending todos for the MCP server's current project. Returns stable todo \
-and attachment IDs plus text, auto-run state, storage kind, size, and current availability. Use \
+and attachment IDs plus text, storage kind, size, and current availability. Use \
 these IDs before calling `todo_update`.",
         annotations(
             read_only_hint = true,
@@ -1381,14 +1369,13 @@ fn format_todo_list(entries: &[crate::todos::TodoEntry]) -> String {
     }
     let mut lines = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        let auto = if entry.auto { ", auto: true" } else { "" };
         let origin = entry
             .agent_kind
             .as_deref()
             .map(|kind| format!(", origin: {kind}"))
             .unwrap_or_default();
         lines.push(format!(
-            "{}. {} (todo id: {}{auto}{origin})",
+            "{}. {} (todo id: {}{origin})",
             index + 1,
             entry.text,
             entry.id
@@ -3122,12 +3109,12 @@ mod tests {
             schema.pointer("/properties/text/type"),
             Some(&json!("string"))
         );
-        // `Option<bool>` → JSON Schema `["boolean","null"]` (or boolean depending on rmcp/schemars).
-        let auto_type = schema.pointer("/properties/auto/type").cloned();
-        assert!(
-            auto_type == Some(json!("boolean")) || auto_type == Some(json!(["boolean", "null"])),
-            "unexpected auto type: {auto_type:?}"
-        );
+        // The auto-run (lightning) flag was retired: it is no longer advertised ...
+        assert!(schema.pointer("/properties/auto").is_none());
+        // ... but a caller that still sends it (old prompt, cached schema) must not be rejected.
+        let legacy: TodoAddParams =
+            serde_json::from_value(json!({ "text": "t", "auto": true })).unwrap();
+        assert_eq!(legacy.text, "t");
         assert!(schema.pointer("/properties/files").is_some());
         assert!(tool
             .description

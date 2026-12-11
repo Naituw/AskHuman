@@ -403,8 +403,6 @@ export interface TodoEntry {
   createdAtMs: number;
   /** Agent family that added the todo through the CLI; absent for human-created and legacy rows. */
   agentKind?: string | null;
-  /** 自动执行：whats-next 时不提问直接派发（后端 auto=false 时省略该字段）。 */
-  auto?: boolean;
   attachments?: TodoAttachmentView[];
 }
 

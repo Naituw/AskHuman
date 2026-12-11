@@ -703,7 +703,6 @@ mod tests {
             text: text.into(),
             created_at_ms: created,
             agent_kind: None,
-            auto: false,
             attachments: vec![],
         }
     }
@@ -935,22 +934,6 @@ mod tests {
         assert_eq!(s.entities["t1"].e.text.v, "remote edit");
     }
 
-    #[test]
-    fn auto_and_attachment_changes_never_become_text_or_state_events() {
-        let mut s = linked(&["/a"]);
-        let mut f = file_with("/a", vec![entry("t1", "one", 1)], vec![]);
-        sync(&mut f, &mut s, 100, 50);
-        let before = s.entities["t1"].e.clone();
-        f.projects.get_mut("/a").unwrap()[0].auto = true;
-        let r = sync(&mut f, &mut s, 200, 50);
-        assert_eq!(r.touched, 0);
-        assert_eq!(s.entities["t1"].e, before);
-        assert!(
-            f.projects["/a"][0].auto,
-            "materialize keeps the local auto flag"
-        );
-    }
-
     fn attachment(id: &str, name: &str) -> TodoAttachment {
         TodoAttachment {
             id: id.into(),
@@ -1169,7 +1152,6 @@ mod tests {
             vec!["t1", "t2"],
             "the sibling directory gets its replica"
         );
-        assert!(!f.projects["/b"][0].auto);
 
         // An edit in /b reaches /a through the entities.
         f.projects.get_mut("/b").unwrap()[1].text = "two (b)".into();

@@ -286,7 +286,7 @@ final class AnswerComposerTests: XCTestCase {
             isMarkdown: true, message: MessageView(text: "done", files: []),
             questions: [QuestionView(text: "What next?", options: [
                 OptionView(text: "from the Agent", recommended: false),
-                OptionView(text: "⚡ a queued todo", recommended: false, todo: true),
+                OptionView(text: "a queued todo", recommended: false, todo: true),
                 OptionView(text: "End this round", recommended: false),
             ])],
             selectOnly: false, single: true, whatsNext: true

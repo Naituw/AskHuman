@@ -2,22 +2,18 @@ import SwiftUI
 import AHCore
 import AHProtocol
 
-/// Edits one todo: its text, whether the Agent runs it by itself, or removes it.
+/// Edits one todo: its text, or removes it.
 struct TodoEditSheet: View {
     let item: TodoItem
-    let canAuto: Bool
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
-    @State private var auto: Bool
     @State private var confirmDelete = false
     @FocusState private var focused: Bool
 
-    init(item: TodoItem, canAuto: Bool) {
+    init(item: TodoItem) {
         self.item = item
-        self.canAuto = canAuto
         _text = State(initialValue: item.text)
-        _auto = State(initialValue: item.auto)
     }
 
     var body: some View {
@@ -33,16 +29,6 @@ struct TodoEditSheet: View {
                         Text("\(count) / \(Wire.todoTextMaxChars)")
                             .monospacedDigit()
                             .foregroundStyle(count > Wire.todoTextMaxChars ? Color.red : Color.secondary)
-                    }
-                }
-                if canAuto {
-                    Section {
-                        Toggle(isOn: $auto) {
-                            Label("Run automatically", systemImage: "bolt.fill")
-                        }
-                        .accessibilityIdentifier("todo-edit-auto")
-                    } footer: {
-                        Text("When on, the Agent runs this todo by itself after it finishes the task before it.")
                     }
                 }
                 Section {
@@ -77,7 +63,7 @@ struct TodoEditSheet: View {
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
 
     private var changed: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines) != item.text || (canAuto && auto != item.auto)
+        text.trimmingCharacters(in: .whitespacesAndNewlines) != item.text
     }
 
     private var canSave: Bool {
@@ -91,7 +77,6 @@ struct TodoEditSheet: View {
         if text.trimmingCharacters(in: .whitespacesAndNewlines) != item.text {
             guard todos.edit(item.id, text: text) == nil else { return }
         }
-        if canAuto, auto != item.auto { todos.setAuto(item.id, auto) }
         dismiss()
     }
 }

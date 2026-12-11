@@ -280,7 +280,7 @@ public final class QuickTodoComposer {
         return nil
     }
 
-    /// Adds the text to the target project, without ⚡ (the Mac's answer is waited for). Returns the target when
+    /// Adds the text to the target project (the Mac's answer is waited for). Returns the target when
     /// the Mac took it, and then the text is gone; otherwise `nil`, the text stays and `failure` says why.
     @discardableResult
     public func send() async -> QuickTodoTarget? {

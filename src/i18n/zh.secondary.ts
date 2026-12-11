@@ -1583,7 +1583,6 @@ export default {
     dragHint: "拖动排序（靠前的优先出现在卡片与选项中）",
     clear: "清空待办",
     clearHist: "清空历史",
-    autoLabel: "自动",
     clearTitle: "清空全部待办？",
     clearDesc: "将删除本项目的 {n} 条待办。清空不会进入历史，无法恢复。",
     clearHistTitle: "清空执行历史？",
@@ -1614,9 +1613,6 @@ export default {
     historyTitle: "历史",
     restore: "恢复为待办",
     addedBy: "来自 {agent}",
-    autoOn: "设为自动执行（whats-next 时不提问直接派发）",
-    autoOff: "取消自动执行",
-    autoNewHint: "开启后，Agent 在完成前序任务后，将自动执行该待办。",
     time: {
       justNow: "刚刚",
       secondsAgo: "{n} 秒前",
@@ -1748,7 +1744,7 @@ export default {
   cursorDesktop: {
     awayReport: {
       title: "离开时汇报后结束",
-      hint: "默认关闭。离开期间，Cursor 带理由升级提问时，将内容保留为留言，并立即通知它结束本轮。回来后在当前列表中点击「已收到」，也可以直接回复。⚡ 自动待办优先执行，完成或阻塞汇报都会保留。",
+      hint: "默认关闭。离开期间，Cursor 带理由升级提问时，将内容保留为留言，并立即通知它结束本轮。回来后在当前列表中点击「已收到」，也可以直接回复。完成或阻塞汇报都会保留。",
     },
     title: "Cursor 会话防护（实验）",
     hint: "保护本地 Cursor Desktop 会话。后台任务完成后，需主动发送消息才会继续（不影响 Await）。Agents 窗口会保留运行中会话的消息，降低被误归档的风险。兼容的窗口会将无入站消息的等待时间延长到 5 分钟，将连续停滞重试的窗口延长到 10 分钟，并让并行 Agent 的 HTTP/2 长流使用独立连接。需要 AskHuman 持续运行，不覆盖终端 CLI。对声明了较长超时的普通前台命令，AskHuman 会接管等待，到时仍未结束的命令转为 AskHuman 后台任务；命令文本会被包装，在「Run Everything」以外的权限模式下可能增加权限审批。",

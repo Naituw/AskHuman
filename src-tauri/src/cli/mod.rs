@@ -783,8 +783,8 @@ pub fn dispatch() {
                     eprintln!("{}", crate::agents::external_host::DELEGATED_MESSAGE);
                     exit(2);
                 }
-                // Post-end wakeup guard for Cursor must run before file resolution and
-                // try_whats_next_auto so a background-completion wakeup never steals an auto-todo.
+                // Post-end wakeup guard for Cursor must run before file resolution so a
+                // background-completion wakeup never consumes a whats-next card.
                 let context = caller_context();
                 if context.agent_kind.as_deref() == Some("cursor") {
                     if let Some(sid) = context
@@ -842,19 +842,13 @@ pub fn dispatch() {
                 let message = crate::models::MessagePrompt::new(parsed.message_text, files);
                 // 项目 key（git 根，回退 cwd）：whats-next 取待办 + TaskRequest 归属共用。
                 let project = crate::project::detect();
-                // 跨 Mac 待办同步（spec todo-sync §6.3）：构建待办选项（含 ⚡ 自动路径）之前，
-                // 本地阶段 + 「过期才拉」（≤1.5 秒，永不阻塞或失败）。未启用时一次 stat。
+                // Cross-Mac todo sync (spec todo-sync §6.3): before the todo options are built, run the
+                // local phase plus a pull-if-stale (at most 1.5 s, never blocks or fails). One stat when off.
                 if parsed.whats_next {
                     crate::todo_sync::service::before_whats_next(&project);
                 }
-                // 自动执行待办（第 17 轮定案）：whats-next 且存在自动待办 → 不发卡提问，直接
-                // 出队最靠前的一条并打印其原文（agent 把它当作下一个任务）；完成报告照常落回复
-                // 历史。被并发拿走（竞态）→ 回落正常提问。Stop 卡不走此路径。
-                if parsed.whats_next && try_whats_next_auto(&project, &message, lang) {
-                    return;
-                }
                 // whats-next (spec D2): fixed question + suggestions + todo chips + a final end
-                // option. Auto-run todo takeover already happened above and keeps its priority.
+                // option. The human always decides which todo runs next.
                 let questions: Vec<crate::models::Question> = if parsed.whats_next {
                     vec![whats_next_question(
                         &project,
@@ -949,93 +943,6 @@ pub fn dispatch() {
     }
 }
 
-/// whats-next 自动接管（第 17 轮定案）：出队最靠前的自动待办并直接打印其文本；成功返回 true。
-/// 完成报告（Message）落回复历史——自动路径没有卡片可展示，历史窗口是唯一可查处。
-fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, lang: Lang) -> bool {
-    let Some(entry) = crate::todos::first_auto(project) else {
-        return false;
-    };
-    let delivery_request_id = uuid::Uuid::new_v4().to_string();
-    let expected: Vec<_> = entry.attachments.iter().map(|a| a.snapshot()).collect();
-    let delivery = crate::todos::prepare_delivery_consistent(
-        project,
-        &entry.id,
-        &expected,
-        &delivery_request_id,
-    );
-    // 出队即历史记录点（take 落待办执行历史）；被并发拿走 → 回落正常提问。
-    let Some(entry) = crate::todos::take(project, std::slice::from_ref(&entry.id))
-        .into_iter()
-        .next()
-    else {
-        crate::todo_attachments::cleanup_delivery(&delivery_request_id);
-        return false;
-    };
-    let config = crate::config::AppConfig::load_without_secrets();
-    let limit = config.general.history_limit;
-    if limit > 0 {
-        let context = caller_context();
-        let resolved = context
-            .agent_kind
-            .as_deref()
-            .and_then(crate::agents::AgentKind::parse);
-        let session_title = crate::history::snapshot_session_title(
-            context.agent_kind.as_deref(),
-            context.agent_session_id.as_deref(),
-            &config.codex_desktop,
-        );
-        let prefix = i18n::tr(lang, "whatsNext.todoPrefix");
-        crate::history::record(
-            crate::history::HistoryEntry {
-                winner_device: None,
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp_ms: crate::history::now_ms(),
-                project: project.to_string(),
-                source: crate::models::source_name_for_agent(resolved),
-                agent_kind: context.agent_kind,
-                agent_session_id: context.agent_session_id,
-                session_title,
-                mcp_instance_id: context.mcp_instance_id,
-                channel: "auto".to_string(),
-                action: crate::models::ChannelAction::Send,
-                is_markdown: true,
-                message: message.clone(),
-                questions: vec![crate::models::Question::new(
-                    i18n::tr(lang, "whatsNext.question").to_string(),
-                    Vec::new(),
-                )],
-                answers: vec![crate::history::HistoryAnswer {
-                    selected_options: vec![format!("{}{}", prefix, entry.text)],
-                    user_input: None,
-                    images: Vec::new(),
-                    files: delivery.files.clone(),
-                }],
-                annotations: Vec::new(),
-                attachment_annotations: Vec::new(),
-                draft: None,
-                r#async: false,
-                away_report: false,
-                note_reply: None,
-                remote: None,
-            },
-            limit,
-        );
-    }
-    // 与人工路径同构（第 19 轮定案：复用 Ask 标准区块）：派活 → `[user_input]` + 任务文本。
-    let task = match crate::todo_attachments::warning_block(&delivery.warnings) {
-        Some(warning) => format!("{}\n\n{warning}", entry.text),
-        None => entry.text.clone(),
-    };
-    print_line(&crate::cli::output::whats_next_output(
-        &crate::cli::output::WhatsNextReply::Task(task),
-        &delivery.files,
-        &[],
-        &[],
-        lang,
-    ));
-    true
-}
-
 /// Total whats-next option limit, including suggestions, todos, and the final end option.
 const WHATS_NEXT_MAX_OPTIONS: usize = 10;
 
@@ -1110,8 +1017,7 @@ fn is_spurious_whats_next_end_option(text: &str) -> bool {
 
 /// Build the fixed whats-next question (spec todo-whats-next D2): `-o`/`-o!` suggestions first,
 /// project todo chips next, and the end option last. Suggestions consume the ten-option capacity
-/// first and are silently truncated; todos fill the remainder in FIFO order. Auto-run takeover
-/// happens before this function is called.
+/// first and are silently truncated; todos fill the remainder in FIFO order.
 ///
 /// Caller suggestions that look like an end/stop/no-more-work choice are dropped: the protocol
 /// forbids agents from supplying those; AskHuman always appends the sole built-in end option.
@@ -1362,7 +1268,6 @@ mod tests {
             text: format!("todo {index}"),
             created_at_ms: index as u64,
             agent_kind: None,
-            auto: false,
             attachments: Vec::new(),
         }
     }

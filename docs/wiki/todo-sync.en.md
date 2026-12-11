@@ -26,8 +26,7 @@ uses its own iCloud private database. Todos are not shared between different App
   copies of the same queue. Directories without a remote remain local only.
 - Text, ordering, completion, restoration, deletion, and run history sync between Macs. You can also
   view and edit projects whose directory is not on this Mac yet.
-- **Attachment files do not sync.** Other Macs show which device has them. The ⚡ automatic-run flag
-  stays local too.
+- **Attachment files do not sync.** Other Macs show which device has them.
 - **Clearing a project's run history clears that history on every Mac and in iCloud.** The confirmation
   explains this. Removing a project from iCloud also removes its synced todos and history everywhere.
 

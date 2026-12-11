@@ -55,7 +55,6 @@ import {
   todosRemove,
   todosReorder,
   todosRestore,
-  todosSetAuto,
   todosAttachPastedImages,
   todosUpdate,
   todosUpdateAttachments,
@@ -572,29 +571,6 @@ async function revealProject(): Promise<void> {
   }
 }
 
-// 添加行「自动执行」开关（第 17 轮定案）：勾选后新增的待办在 whats-next 时直接派发。
-const newAuto = ref(false);
-const newAutoHintHovered = ref(false);
-const newAutoHintKeyboardFocused = ref(false);
-const newAutoHintPinned = ref(false);
-let newAutoHintTimer: number | undefined;
-
-function onNewAutoFocus(e: FocusEvent): void {
-  const target = e.currentTarget;
-  newAutoHintKeyboardFocused.value =
-    target instanceof HTMLElement && target.matches(":focus-visible");
-}
-
-function toggleNewAuto(): void {
-  newAuto.value = !newAuto.value;
-  newAutoHintPinned.value = true;
-  if (newAutoHintTimer !== undefined) window.clearTimeout(newAutoHintTimer);
-  newAutoHintTimer = window.setTimeout(() => {
-    newAutoHintPinned.value = false;
-    newAutoHintTimer = undefined;
-  }, 500);
-}
-
 async function addEntry(): Promise<void> {
   const text = newText.value.trim();
   if (!text || !selected.value || adding.value || newAttachmentBusy.value) return;
@@ -603,7 +579,6 @@ async function addEntry(): Promise<void> {
     await todosAdd(
       selected.value,
       text,
-      newAuto.value && !selectedCloudOnly.value,
       newFiles.value,
       newPastedImages.value.map((draft) => draft.image)
     );
@@ -620,17 +595,6 @@ async function addEntry(): Promise<void> {
   } finally {
     adding.value = false;
   }
-}
-
-// 行内 ⚡ 切换自动执行。
-async function toggleAuto(e: TodoEntry): Promise<void> {
-  if (!selected.value) return;
-  try {
-    await todosSetAuto(selected.value, e.id, !e.auto);
-  } catch (err) {
-    console.warn("todo set auto failed", err);
-  }
-  await reloadAll();
 }
 
 function onNewKeydown(e: KeyboardEvent): void {
@@ -1474,7 +1438,6 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  if (newAutoHintTimer !== undefined) window.clearTimeout(newAutoHintTimer);
   if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
   clearAllPendingComplete();
   window.removeEventListener("pointerup", onSortPointerEnd);
@@ -1894,25 +1857,6 @@ onBeforeUnmount(() => {
               </span>
               <span v-if="attachmentHint(e)" class="td-att-hint">{{ attachmentHint(e) }}</span>
               <button
-                v-if="!selectedCloudOnly"
-                type="button"
-                class="td-auto"
-                :class="{ on: e.auto }"
-                :title="e.auto ? t('todosWin.autoOff') : t('todosWin.autoOn')"
-                :aria-label="e.auto ? t('todosWin.autoOff') : t('todosWin.autoOn')"
-                @click.stop="toggleAuto(e)"
-              >
-                <svg viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M6.8 1 L2.5 7 H5.6 L5.2 11 L9.5 5 H6.4 Z"
-                    :fill="e.auto ? 'currentColor' : 'none'"
-                    stroke="currentColor"
-                    stroke-width="1"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </button>
-              <button
                 type="button"
                 class="td-copy"
                 :class="{ done: copiedId === e.id }"
@@ -2269,46 +2213,6 @@ onBeforeUnmount(() => {
             </svg>
             <span>{{ t("todosWin.attachment") }}</span>
           </button>
-          <div
-            v-if="!selectedCloudOnly"
-            class="td-auto-hint-anchor"
-            @mouseenter="newAutoHintHovered = true"
-            @mouseleave="newAutoHintHovered = false"
-          >
-            <button
-              type="button"
-              class="td-auto td-auto-new"
-              :class="{ on: newAuto }"
-              :aria-label="newAuto ? t('todosWin.autoOff') : t('todosWin.autoOn')"
-              aria-describedby="todo-auto-new-hint"
-              :aria-pressed="newAuto"
-              @focus="onNewAutoFocus"
-              @blur="newAutoHintKeyboardFocused = false"
-              @click="toggleNewAuto"
-            >
-              <svg viewBox="0 0 12 12" aria-hidden="true">
-                <path
-                  d="M6.8 1 L2.5 7 H5.6 L5.2 11 L9.5 5 H6.4 Z"
-                  :fill="newAuto ? 'currentColor' : 'none'"
-                  stroke="currentColor"
-                  stroke-width="1"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span>{{ t("todosWin.autoLabel") }}</span>
-            </button>
-            <div
-              v-show="
-                newAutoHintHovered || newAutoHintKeyboardFocused || newAutoHintPinned
-              "
-              id="todo-auto-new-hint"
-              class="td-auto-hint"
-              role="tooltip"
-              aria-live="polite"
-            >
-              {{ t("todosWin.autoNewHint") }}
-            </div>
-          </div>
           <button
             type="button"
             class="td-btn td-btn-add"
@@ -2551,7 +2455,7 @@ onBeforeUnmount(() => {
 .td-menu-danger {
   color: var(--danger, #d92d20);
 }
-/* Cloud-only projects: say once why there is no ⚡ and no folder. */
+/* Cloud-only projects: say once why there is no folder. */
 .td-note {
   display: flex;
   align-items: flex-start;
@@ -2995,40 +2899,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-/* 自动执行 ⚡：跟在 meta 文字后；off 时随行 hover 淡入，on 时常显琥珀色。 */
-.td-auto {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  opacity: 0;
-  cursor: pointer;
-}
-.td-row:hover .td-auto,
-.td-row.selected .td-auto {
-  opacity: 0.75;
-}
-.td-auto.on {
-  opacity: 1;
-  color: #ff9f0a;
-}
-.td-auto:hover {
-  opacity: 1;
-  background: color-mix(in srgb, #ff9f0a 14%, transparent);
-  color: #ff9f0a;
-}
-.td-auto svg {
-  width: 12px;
-  height: 12px;
-}
-/* 复制正文：跟在 ⚡ 右侧，仅行 hover 出现；成功后短暂勾号反馈。 */
+/* 复制正文：跟在 meta 文字后，仅行 hover 出现；成功后短暂勾号反馈。 */
 .td-copy {
   flex: 0 0 auto;
   display: inline-flex;
@@ -3060,63 +2931,6 @@ onBeforeUnmount(() => {
 .td-copy svg {
   width: 12px;
   height: 12px;
-}
-/* 添加行的 ⚡ 开关：常显（不依赖行 hover），带「自动」文字标签便于理解。 */
-.td-auto-hint-anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-}
-.td-auto-new {
-  opacity: 0.75;
-  align-self: center;
-  border: var(--hairline) solid var(--border);
-  width: auto;
-  height: 28px;
-  padding: 0 8px;
-  gap: 3px;
-  border-radius: 7px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.td-auto-new.on {
-  opacity: 1;
-  border-color: color-mix(in srgb, #ff9f0a 55%, transparent);
-  background: color-mix(in srgb, #ff9f0a 12%, transparent);
-}
-.td-auto-hint {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 20;
-  width: max-content;
-  max-width: min(280px, calc(100vw - 28px));
-  padding: 7px 9px;
-  border: var(--hairline) solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-overlay);
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.22);
-  color: var(--text-primary);
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 1.45;
-  text-align: left;
-  white-space: normal;
-  pointer-events: none;
-}
-.td-auto-hint::after {
-  content: "";
-  position: absolute;
-  right: 18px;
-  bottom: -5px;
-  width: 8px;
-  height: 8px;
-  border-right: var(--hairline) solid var(--border);
-  border-bottom: var(--hairline) solid var(--border);
-  background: var(--surface-overlay);
-  transform: rotate(45deg);
 }
 .td-del {
   flex: 0 0 auto;

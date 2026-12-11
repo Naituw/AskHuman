@@ -84,9 +84,6 @@ pub enum Command {
     Todo(Option<u64>, Option<String>),
     /// `/todo-rm`、`/删待办`：无参 → 选项目；`Some(n)` 兼容 Agent 编号直达。
     TodoRm(Option<u64>),
-    /// `/todo-auto`、`/自动待办`：无编号 → 选项目（带文本则新增自动待办）；`Some(n)` 是
-    /// 兼容入口，无文本打开切换卡，带文本直接新增一条自动执行待办。
-    TodoAuto(Option<u64>, Option<String>),
     /// `/away [note]`、`/离开`：开启全局离开模式（spec special-replies D40）；其后的原文是给 Agent 的备注。
     Away(Option<String>),
     /// `/back`、`/回来`：关闭全局离开模式；只清除全局开关与「照常提问」覆盖，不动已单独离开/静音的会话。
@@ -146,7 +143,6 @@ enum PhraseKind {
     Transcript,
     Todo,
     TodoRm,
-    TodoAuto,
     Yolo,
 }
 
@@ -265,10 +261,6 @@ const COMMAND_PHRASES: &[(&str, PhraseKind)] = &[
     ("删除待办", PhraseKind::TodoRm),
     ("deletetodo", PhraseKind::TodoRm),
     ("removetodo", PhraseKind::TodoRm),
-    // /todo-auto
-    ("todoauto", PhraseKind::TodoAuto),
-    ("自动待办", PhraseKind::TodoAuto),
-    ("autotodo", PhraseKind::TodoAuto),
     // /yolo（一律指向列表卡：卡上自带关闭按钮，"yolo off"/"关闭yolo" 规范化后也命中）
     ("yolo", PhraseKind::Yolo),
     ("yolo模式", PhraseKind::Yolo),
@@ -297,7 +289,6 @@ fn phrase_kind_to_command(kind: PhraseKind) -> Command {
         PhraseKind::Transcript => Command::Transcript(None),
         PhraseKind::Todo => Command::Todo(None, None),
         PhraseKind::TodoRm => Command::TodoRm(None),
-        PhraseKind::TodoAuto => Command::TodoAuto(None, None),
         PhraseKind::Yolo => Command::Yolo(YoloSel::List),
     }
 }
@@ -440,23 +431,6 @@ fn classify_prefixed(trimmed: &str) -> Parsed {
         "todo-rm" | "删待办" => {
             let sel = tokens.next().and_then(|s| s.parse::<u64>().ok());
             Parsed::Command(Command::TodoRm(sel))
-        }
-        "todo-auto" | "自动待办" => {
-            // 语法同 /todo：`<n> [text]` 保留 Agent 编号兼容；无编号时先选项目。
-            let (first, content) = match rest.find(char::is_whitespace) {
-                Some(i) => (&rest[..i], rest[i..].trim_start()),
-                None => (rest, ""),
-            };
-            match first.parse::<u64>() {
-                Ok(n) => {
-                    let content = (!content.is_empty()).then(|| content.to_string());
-                    Parsed::Command(Command::TodoAuto(Some(n), content))
-                }
-                Err(_) => {
-                    let content = (!rest.is_empty()).then(|| rest.to_string());
-                    Parsed::Command(Command::TodoAuto(None, content))
-                }
-            }
         }
         "yolo" => {
             let sel = match tokens.next() {
@@ -693,13 +667,6 @@ pub fn help_view(
             "",
             "autoChannel.helpDescTodoRm",
             Some("autoChannel.helpPhraseTodoRm"),
-        ),
-        command(
-            "todo-auto",
-            " [text]",
-            " [内容]",
-            "autoChannel.helpDescTodoAuto",
-            Some("autoChannel.helpPhraseTodoAuto"),
         ),
     ];
 
@@ -1414,10 +1381,8 @@ mod tests {
         assert_eq!(classify("待办"), Parsed::Command(Command::Todo(None, None)));
         assert_eq!(classify("todo"), Parsed::Command(Command::Todo(None, None)));
         assert_eq!(classify("删待办"), Parsed::Command(Command::TodoRm(None)));
-        assert_eq!(
-            classify("自动待办"),
-            Parsed::Command(Command::TodoAuto(None, None))
-        );
+        // The retired auto-run todo command is no longer a command phrase.
+        assert_eq!(classify("自动待办"), Parsed::Text);
         assert_eq!(classify("关注"), Parsed::Command(Command::Watch(None)));
         assert_eq!(
             classify("取消关注"),
@@ -1791,30 +1756,12 @@ mod tests {
     }
 
     #[test]
-    fn classify_todo_auto() {
-        // 语法镜像 /todo：无编号 → 选项目；数字入口保持向后兼容。
-        assert_eq!(
-            classify("/todo-auto"),
-            Parsed::Command(Command::TodoAuto(None, None))
-        );
-        assert_eq!(
-            classify("/todo-auto 3"),
-            Parsed::Command(Command::TodoAuto(Some(3), None))
-        );
-        assert_eq!(
-            classify("/todo-auto 3 每晚跑回归"),
-            Parsed::Command(Command::TodoAuto(Some(3), Some("每晚跑回归".to_string())))
-        );
-        // 首 token 非数字 → 无编号有内容（调用方回用法提示）。
-        assert_eq!(
-            classify("/todo-auto run tests"),
-            Parsed::Command(Command::TodoAuto(None, Some("run tests".to_string())))
-        );
-        // 中文同义词。
-        assert_eq!(
-            classify("/自动待办 2"),
-            Parsed::Command(Command::TodoAuto(Some(2), None))
-        );
+    fn the_retired_todo_auto_command_is_unknown() {
+        // `/todo-auto` was removed with the auto-run todo feature; typing it is now an unknown
+        // command (never swallowed as an answer to an open card).
+        assert_eq!(classify("/todo-auto"), Parsed::UnknownCommand);
+        assert_eq!(classify("/todo-auto 3 每晚跑回归"), Parsed::UnknownCommand);
+        assert_eq!(classify("/自动待办 2"), Parsed::UnknownCommand);
     }
 
     #[test]
@@ -1823,9 +1770,9 @@ mod tests {
             let t = help_text(true, false, true, "/", lang);
             assert!(t.contains("todo"), "{t}");
             assert!(t.contains("todo-rm"), "{t}");
-            assert!(t.contains("todo-auto"), "{t}");
+            assert!(!t.contains("todo-auto"), "{t}");
             let off = help_text(false, false, false, "/", lang);
-            assert!(off.contains("todo") && off.contains("todo-rm") && off.contains("todo-auto"));
+            assert!(off.contains("todo") && off.contains("todo-rm") && !off.contains("todo-auto"));
         }
     }
 
@@ -1872,7 +1819,7 @@ mod tests {
             .flat_map(|section| section.commands.iter())
             .map(|command| command.syntax.as_str())
             .collect();
-        assert_eq!(syntaxes.len(), 18);
+        assert_eq!(syntaxes.len(), 17);
         assert_eq!(
             syntaxes,
             vec![
@@ -1891,7 +1838,6 @@ mod tests {
                 "/transcript [编号]",
                 "/todo [内容]",
                 "/todo-rm",
-                "/todo-auto [内容]",
                 "/here",
                 "/help",
             ]

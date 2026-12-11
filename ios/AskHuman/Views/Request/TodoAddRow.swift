@@ -4,7 +4,7 @@ import AHProtocol
 
 // The last row of a todo list on a request page: a dashed line that becomes a multi-line input in place, with a send button
 // at its end (docs/specs/todo-list-actions.md D6/D7). Sending adds the todo at the end of the queue and keeps a focused
-// input open for the next one. A todo added here is text only (no ⚡, no attachments) and is never picked: adding is not
+// input open for the next one. A todo added here is text only (no attachments) and is never picked: adding is not
 // answering.
 
 struct TodoAddRow: View {

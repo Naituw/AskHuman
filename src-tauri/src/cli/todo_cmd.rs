@@ -68,13 +68,17 @@ fn guard_delegated_todo(tool: &'static str) {
 }
 
 fn add(project: &str, args: &[String], lang: Lang) -> ! {
-    let (auto, files, text) = match parse_add_args(args) {
+    let (retired_auto, files, text) = match parse_add_args(args) {
         Ok(parsed) => parsed,
         Err(message) => cli_error(lang, &message),
     };
+    if retired_auto {
+        // Auto-run todos were retired; keep old prompts that still pass the flag working.
+        eprintln!("{}", i18n::tr(lang, "todo.autoRetired"));
+    }
     let agent = super::caller_agent_hint().or_else(crate::agents::detect::detect_invoking_agent);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let added = crate::todos::add_with_attachments(project, &text, auto, agent, &files, &cwd);
+    let added = crate::todos::add_with_attachments(project, &text, agent, &files, &cwd);
     let entry = match added {
         Ok(entry) => entry,
         Err(crate::todos::AddError::EmptyInput) => {
@@ -107,17 +111,17 @@ fn add(project: &str, args: &[String], lang: Lang) -> ! {
         );
         exit(1);
     }
-    let key = if auto { "todo.addedAuto" } else { "todo.added" };
     print_line(
-        &i18n::tr(lang, key)
+        &i18n::tr(lang, "todo.added")
             .replace("{n}", &n.to_string())
             .replace("{text}", text.trim()),
     );
     exit(0);
 }
 
+/// Returns `(saw_retired_auto_flag, files, text)`.
 fn parse_add_args(args: &[String]) -> Result<(bool, Vec<String>, String), String> {
-    let mut auto = false;
+    let mut retired_auto = false;
     let mut files = Vec::new();
     let mut words = Vec::new();
     let mut i = 0;
@@ -129,7 +133,7 @@ fn parse_add_args(args: &[String]) -> Result<(bool, Vec<String>, String), String
         } else {
             match arg.as_str() {
                 "--" => text_only = true,
-                "--auto" => auto = true,
+                "--auto" => retired_auto = true,
                 "-f" | "--file" => {
                     i += 1;
                     let Some(path) = args.get(i) else {
@@ -145,7 +149,7 @@ fn parse_add_args(args: &[String]) -> Result<(bool, Vec<String>, String), String
         }
         i += 1;
     }
-    Ok((auto, files, words.join(" ")))
+    Ok((retired_auto, files, words.join(" ")))
 }
 
 fn list(project: &str, lang: Lang) -> ! {
@@ -159,12 +163,7 @@ fn list(project: &str, lang: Lang) -> ! {
             .replace("{project}", &crate::project::display_name(project)),
     );
     for (i, entry) in entries.iter().enumerate() {
-        let auto_mark = if entry.auto {
-            format!(" {}", i18n::tr(lang, "todo.autoMark"))
-        } else {
-            String::new()
-        };
-        print_line(&format!("{:>3}. {}{}", i + 1, entry.text, auto_mark));
+        print_line(&format!("{:>3}. {}", i + 1, entry.text));
         for (attachment_index, attachment) in entry.attachments.iter().enumerate() {
             let unavailable = if attachment.available() {
                 ""
@@ -382,14 +381,21 @@ mod tests {
     }
 
     #[test]
-    fn add_parser_supports_repeated_files_auto_and_dash_text() {
+    fn add_parser_supports_repeated_files_and_dash_text() {
         let parsed = parse_add_args(&args(&[
-            "--auto", "-f", "a.md", "--file", "b.png", "--", "-leading", "task",
+            "-f", "a.md", "--file", "b.png", "--", "-leading", "task",
         ]))
         .unwrap();
-        assert!(parsed.0);
+        assert!(!parsed.0, "no retired flag was passed");
         assert_eq!(parsed.1, vec!["a.md", "b.png"]);
         assert_eq!(parsed.2, "-leading task");
+    }
+
+    #[test]
+    fn add_parser_still_accepts_the_retired_auto_flag_and_reports_it() {
+        let parsed = parse_add_args(&args(&["--auto", "task"])).unwrap();
+        assert!(parsed.0, "the caller is told the flag was ignored");
+        assert_eq!(parsed.2, "task");
     }
 
     #[test]

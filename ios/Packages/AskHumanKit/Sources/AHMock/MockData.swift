@@ -426,7 +426,7 @@ public enum MockData {
                 message: MessageView(text: "已完成：配对流程的单元测试与端到端测试。", files: []),
                 questions: [
                     QuestionView(text: "接下来做什么？", options: [
-                        OptionView(text: "⚡ 补全 Agents 列表的空态", recommended: false, todo: true),
+                        OptionView(text: "补全 Agents 列表的空态", recommended: false, todo: true),
                         OptionView(text: "实现通知扩展的解密", recommended: true, todo: true),
                         OptionView(text: "整理 Markdown 渲染的快照测试", recommended: false, todo: true),
                     ]),
@@ -448,7 +448,7 @@ public enum MockData {
                 message: MessageView(text: "Claude Code 想结束这一轮工作。", files: []),
                 questions: [
                     QuestionView(text: "接下来做什么？", options: [
-                        OptionView(text: "⚡ 补全 Agents 列表的空态", recommended: false, todo: true),
+                        OptionView(text: "补全 Agents 列表的空态", recommended: false, todo: true),
                         OptionView(text: "继续对话", recommended: false),
                         OptionView(text: "结束对话", recommended: false),
                     ]),

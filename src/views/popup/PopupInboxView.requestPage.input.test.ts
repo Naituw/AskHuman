@@ -421,7 +421,7 @@ describe("window input on a real mixed request page", () => {
     press(todo().element, "Enter", primary);
     await flushPromises();
     expect(invocations("todos_add")).toEqual([["todos_add", {
-      project, text: "Visible task", auto: false, filePaths: [], pastedImages: [],
+      project, text: "Visible task", filePaths: [], pastedImages: [],
     }]]);
     expect(terminalCalls()).toEqual([]);
     const addedRow = view().get('[data-todo-id="added"]');

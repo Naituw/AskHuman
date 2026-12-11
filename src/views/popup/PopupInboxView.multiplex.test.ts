@@ -222,7 +222,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
 
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "popup_init") return stopInit;
-      if (cmd === "popup_remote_todos_get") return { id: "p", found: true, rev: 1, name: "app", canAuto: true, pending: [] };
+      if (cmd === "popup_remote_todos_get") return { id: "p", found: true, rev: 1, name: "app", pending: [] };
       return null;
     });
 
@@ -287,7 +287,6 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
           found: true,
           rev: 1,
           name: "app",
-          canAuto: true,
           pending: [{ id: "td-1", text: "Fix flaky test", createdAtMs: 1 }],
         };
       }
@@ -366,7 +365,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "popup_init") return askInit;
       if (cmd === "popup_remote_todos_get") {
-        return { id: "proj-1", found: true, rev: 1, name: "app", canAuto: true, pending: [] };
+        return { id: "proj-1", found: true, rev: 1, name: "app", pending: [] };
       }
       if (cmd === "submit_popup") {
         throw "timeout";

@@ -135,13 +135,12 @@ interface Store {
   recent: string[];
 }
 
-function todo(id: string, text: string, minutesAgo: number, agent?: string, auto = false): TodoEntry {
+function todo(id: string, text: string, minutesAgo: number, agent?: string): TodoEntry {
   return {
     id,
     text,
     createdAtMs: Date.now() - minutesAgo * MINUTE,
     agentKind: agent ?? null,
-    ...(auto ? { auto } : {}),
   };
 }
 
@@ -162,7 +161,7 @@ function realStore(): Store {
       hil,
       [
         todo("h1", "待办窗口：侧栏显示每个项目在本机的目录数", 12, "cursor"),
-        todo("h2", "排查 Dev Instance purge 之后残留的 launchd 条目", 70, "claude", true),
+        todo("h2", "排查 Dev Instance purge 之后残留的 launchd 条目", 70, "claude"),
         todo("h3", "给 iOS 端加「查看待办」只读页", 60 * 26, "codex"),
         todo("h4", "把 docs/PROGRESS.md 里已完成的条目清掉", 60 * 24 * 3, "cursor"),
       ],
@@ -389,7 +388,7 @@ export function installMock(params: PreviewParams): void {
             .map(([key, entries]): TodoGroup => ({ key, entries }));
         case "todos_add": {
           seq += 1;
-          const entry = todo(`new${seq}`, String(args.text ?? ""), 0, undefined, args.auto === true);
+          const entry = todo(`new${seq}`, String(args.text ?? ""), 0);
           store.todos.set(project, [...list(project), entry]);
           changed();
           return entry;
@@ -432,15 +431,6 @@ export function installMock(params: PreviewParams): void {
           const ids = (args.ids as string[] | undefined) ?? [];
           const byId = new Map(list(project).map((e) => [e.id, e]));
           store.todos.set(project, ids.map((id) => byId.get(id)).filter((e): e is TodoEntry => !!e));
-          return true;
-        }
-        case "todos_set_auto": {
-          const id = String(args.id ?? "");
-          store.todos.set(
-            project,
-            list(project).map((e) => (e.id === id ? { ...e, auto: args.auto === true } : e))
-          );
-          changed();
           return true;
         }
         default:

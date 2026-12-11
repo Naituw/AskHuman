@@ -1378,16 +1378,14 @@ async fn start_task_input_form(
         .unwrap_or_else(|| payload.workspace.clone());
     let mut task_prompt = match (selected_todo.as_ref(), lang) {
         (Some(todo), Lang::Zh) => format!(
-            "**将启动以下 TODO；可直接启动，或回复本卡补充说明。**\n\n{}{}\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后将在 Mac 上通过新 Terminal 窗口启动 Agent。",
-            if todo.auto { "⚡ " } else { "" },
+            "**将启动以下 TODO；可直接启动，或回复本卡补充说明。**\n\n{}\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后将在 Mac 上通过新 Terminal 窗口启动 Agent。",
             todo.text,
             kind.label(),
             workspace_label,
             permission_label
         ),
         (Some(todo), Lang::En) => format!(
-            "**Start this TODO directly, or reply with extra instructions first.**\n\n{}{}\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on your Mac in a new Terminal window.",
-            if todo.auto { "⚡ " } else { "" },
+            "**Start this TODO directly, or reply with extra instructions first.**\n\n{}\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on your Mac in a new Terminal window.",
             todo.text,
             kind.label(),
             workspace_label,
@@ -1950,9 +1948,6 @@ pub(super) async fn handle_inbound(state: &Arc<ServerState>, channel_id: &str, t
         }
         Parsed::Command(Command::TodoRm(sel)) => {
             handle_todo_rm_cmd(state, channel_id, sel, &config, lang).await;
-        }
-        Parsed::Command(Command::TodoAuto(sel, content)) => {
-            handle_todo_auto_cmd(state, channel_id, sel, content, &config, lang).await;
         }
         // /yolo：Codex YOLO 模式管理（spec codex-permission-remember D53）。
         Parsed::Command(Command::Yolo(sel)) => {
@@ -2959,7 +2954,6 @@ mod task_input_tests {
             text: text.into(),
             created_at_ms: 1,
             agent_kind: None,
-            auto: false,
             attachments: Vec::new(),
         }
     }
@@ -2992,8 +2986,7 @@ mod task_input_tests {
     fn task_todo_choices_share_the_whats_next_prefix() {
         let mut entry = todo("fix login");
         assert_eq!(task_todo_label(&entry, Lang::En), "Run todo: fix login");
-        entry.auto = true;
-        assert_eq!(task_todo_label(&entry, Lang::Zh), "执行待办：⚡ fix login");
+        assert_eq!(task_todo_label(&entry, Lang::Zh), "执行待办：fix login");
         entry
             .attachments
             .push(crate::todo_attachments::TodoAttachment {
@@ -3009,7 +3002,7 @@ mod task_input_tests {
             });
         assert_eq!(
             task_todo_label(&entry, Lang::Zh),
-            "执行待办：⚡ fix login 【1 个附件】"
+            "执行待办：fix login 【1 个附件】"
         );
     }
 }

@@ -2,10 +2,9 @@
 //! agree with its project's entities.
 //!
 //! This is a pure function of `(todos.json, entities, history limit)`: no clock, no I/O. Whatever the
-//! entities say wins, with three local-only exceptions that are *preserved* rather than synced: the
-//! `auto` flag, attachments, and entries that have no entity (oversize text, or an id that belongs to
-//! another project). Running it twice yields the same file, which is what makes retries after a crash
-//! safe.
+//! entities say wins, with two local-only exceptions that are *preserved* rather than synced:
+//! attachments, and entries that have no entity (oversize text, or an id that belongs to another
+//! project). Running it twice yields the same file, which is what makes retries after a crash safe.
 
 use super::model::*;
 use crate::todo_attachments::TodoAttachment;
@@ -125,7 +124,6 @@ fn materialize_key(
                 text: e.text.v.clone(),
                 created_at_ms: d.created_at_ms,
                 agent_kind: d.agent_kind.clone(),
-                auto: false,
                 attachments: d.attachments.clone(),
             }
         } else {
@@ -134,7 +132,6 @@ fn materialize_key(
                 text: e.text.v.clone(),
                 created_at_ms: e.c.ms,
                 agent_kind: e.c.ak.clone(),
-                auto: false,
                 attachments: Vec::new(),
             }
         };
@@ -276,7 +273,6 @@ mod tests {
             text: text.into(),
             created_at_ms: 1,
             agent_kind: None,
-            auto: false,
             attachments: vec![],
         }
     }
@@ -319,7 +315,6 @@ mod tests {
 
         let mut file = TodoFile::default();
         let mut local_t3 = entry("t3", "stale text");
-        local_t3.auto = true;
         local_t3.attachments = vec![att("shot.png")];
         file.projects
             .insert("/a".into(), vec![local_t3, entry("solo", "no entity")]);
@@ -327,13 +322,9 @@ mod tests {
         assert_eq!(ids(&m.file, "/a"), vec!["t1", "t2", "t3", "solo"]);
         let q = &m.file.projects["/a"];
         assert_eq!(q[0].text, "text t1");
-        assert!(
-            !q[0].auto && q[0].attachments.is_empty(),
-            "remote entries arrive plain"
-        );
+        assert!(q[0].attachments.is_empty(), "remote entries arrive plain");
         assert_eq!(q[0].agent_kind.as_deref(), Some("cursor"));
         assert_eq!(q[2].text, "text t3", "text follows the entity");
-        assert!(q[2].auto, "auto stays local");
         assert_eq!(q[2].attachments.len(), 1, "attachments stay local");
         assert_eq!(m.snaps["/a"].pending, vec!["t1", "t2", "t3", "solo"]);
         assert_eq!(m.snaps["/a"].hash["t1"], text_hash("text t1"));

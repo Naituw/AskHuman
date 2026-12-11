@@ -785,10 +785,6 @@ enum PickerKind {
     TodoRm,
     /// 待办逐条删除卡：`options`＝待办条目 id，`payload`＝项目 key；点「删除」即移除并就地刷新。
     TodoRmEntry,
-    /// `/todo-auto` 的选项目卡：点选后变身为切换卡，或把 `payload` 文本加入项目并标为自动执行。
-    TodoAuto,
-    /// 待办自动执行切换卡：`options`＝待办条目 id，`payload`＝项目 key；点「切换」即开/关并就地刷新。
-    TodoAutoEntry,
     /// 待办管理卡（飞书代码卡 / 钉钉提问卡模板）：无行按钮，仅表单「新增」提交；`payload`＝项目 key。
     TodoManage,
     /// `/yolo` 的会话选择卡（D53）：选项＝开着 YOLO 的 Codex session id，点「关闭」即关。
@@ -815,11 +811,12 @@ struct PickerEntry {
     kind: PickerKind,
     /// 卡片当前标题快照（变身时随卡更新）：关停定格「已失效」终态卡时复用（第 15 轮定案）。
     title: String,
-    /// 各选项的稳定 id（下标 = 按钮 `select:<idx>`）：agent 卡＝session_id；项目卡＝项目 key；
-    /// `TodoRmEntry` / `TodoAutoEntry` 卡＝待办条目 id。
+    /// Stable id of each option (index = button `select:<idx>`): the session id for agent cards, the
+    /// project key for project cards, the todo entry id for `TodoRmEntry` cards.
     options: Vec<String>,
-    /// `Msg` / `Todo` / `TodoAuto` 卡＝待发送内容；`MsgCompose`＝目标与过期时间 JSON；
-    /// `TodoRmEntry` / `TodoAutoEntry` 卡＝项目 key；`TodoManage` 卡＝含项目 key 的 JSON；其它恒 `None`。
+    /// `Msg` / `Todo` cards: the content to send; `MsgCompose`: JSON with the target and the expiry;
+    /// `TodoRmEntry` cards: the project key; `TodoManage` cards: JSON containing the project key;
+    /// always `None` otherwise.
     payload: Option<String>,
     created_at: u64,
     /// 发卡时刻的渠道扰动水位（Unix 毫秒，同 `WatchState::disturb` 量纲）：与当前渠道水位比较判定
@@ -874,9 +871,8 @@ fn task_todo_label(todo: &crate::todos::TodoEntry, lang: Lang) -> String {
         )
     };
     format!(
-        "{}{}{}{}",
+        "{}{}{}",
         crate::i18n::tr(lang, "whatsNext.todoPrefix"),
-        if todo.auto { "⚡ " } else { "" },
         todo.text,
         attachment_badge,
     )

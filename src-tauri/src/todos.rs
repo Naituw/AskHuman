@@ -22,9 +22,6 @@ pub struct TodoEntry {
     /// Agent family that invoked CLI `todo add`; absent for human/GUI/IM additions and old data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<String>,
-    /// 自动执行（第 17 轮定案）：whats-next 时不提问、直接把最靠前的自动待办作为下一个任务返回。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub auto: bool,
     /// Files and images owned by or referenced from this todo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::todo_attachments::TodoAttachment>,
@@ -289,7 +286,7 @@ pub fn cleanup_attachment_orphans() {
     crate::todo_attachments::cleanup_orphans(&referenced);
 }
 
-/// Why [`add`] / [`add_auto`] / [`add_from_agent`] failed.
+/// Why [`add`] / [`add_with_attachments`] failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddError {
     /// Project key or text empty after trim.
@@ -341,16 +338,10 @@ pub fn add(project: &str, text: &str) -> Result<TodoEntry, AddError> {
     add_at(&todos_file(), &todos_lock(), project, text)
 }
 
-/// Append one auto-run entry (round 17; CLI `todo add --auto` / GUI toggle / IM `/todo-auto`).
-pub fn add_auto(project: &str, text: &str) -> Result<TodoEntry, AddError> {
-    add_auto_at(&todos_file(), &todos_lock(), project, text)
-}
-
 /// Append a GUI/CLI/MCP todo with files resolved relative to `cwd`.
 pub fn add_with_attachments(
     project: &str,
     text: &str,
-    auto: bool,
     agent_kind: Option<crate::agents::AgentKind>,
     raw_paths: &[String],
     cwd: &Path,
@@ -360,7 +351,6 @@ pub fn add_with_attachments(
         &todos_lock(),
         project,
         text,
-        auto,
         agent_kind.map(|agent| agent.as_str()),
         raw_paths,
         cwd,
@@ -393,7 +383,7 @@ pub fn update_with_attachments(
     )
 }
 
-/// Add/remove attachments by stable ids (MCP). Existing text and auto state are preserved.
+/// Add/remove attachments by stable ids (MCP). The existing text is preserved.
 pub fn update_attachment_ids(
     project: &str,
     id: &str,
@@ -441,16 +431,6 @@ pub fn update_attachment_ids(
 /// 1-based list index of `id` in the project's pending queue, if present.
 pub fn index_of(project: &str, id: &str) -> Option<usize> {
     list(project).iter().position(|e| e.id == id).map(|i| i + 1)
-}
-
-/// Toggle the auto-run flag of one entry (round 17). Returns the new flag, `None` if missing.
-pub fn set_auto(project: &str, id: &str, auto: bool) -> Option<bool> {
-    set_auto_at(&todos_file(), &todos_lock(), project, id, auto)
-}
-
-/// Front-most auto-run entry of a project (whats-next auto-dispatch, round 17).
-pub fn first_auto(project: &str) -> Option<TodoEntry> {
-    list(project).into_iter().find(|e| e.auto)
 }
 
 /// Remove one entry by id. Returns whether it existed.
@@ -720,16 +700,7 @@ pub fn list_at(path: &Path, project: &str) -> Vec<TodoEntry> {
 }
 
 pub fn add_at(path: &Path, lock: &Path, project: &str, text: &str) -> Result<TodoEntry, AddError> {
-    add_impl(path, lock, project, text, false, None)
-}
-
-pub fn add_auto_at(
-    path: &Path,
-    lock: &Path,
-    project: &str,
-    text: &str,
-) -> Result<TodoEntry, AddError> {
-    add_impl(path, lock, project, text, true, None)
+    add_impl(path, lock, project, text, None)
 }
 
 fn add_impl(
@@ -737,11 +708,10 @@ fn add_impl(
     lock: &Path,
     project: &str,
     text: &str,
-    auto: bool,
     agent_kind: Option<&str>,
 ) -> Result<TodoEntry, AddError> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    add_impl_with_attachments(path, lock, project, text, auto, agent_kind, &[], &cwd)
+    add_impl_with_attachments(path, lock, project, text, agent_kind, &[], &cwd)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -750,7 +720,6 @@ fn add_impl_with_attachments(
     lock: &Path,
     project: &str,
     text: &str,
-    auto: bool,
     agent_kind: Option<&str>,
     raw_paths: &[String],
     cwd: &Path,
@@ -766,7 +735,6 @@ fn add_impl_with_attachments(
         text,
         created_at_ms: now_ms(),
         agent_kind: agent_kind.map(str::to_string),
-        auto,
         attachments: staged.attachments.clone(),
     };
     staged
@@ -871,22 +839,6 @@ fn update_with_attachments_at(
     }
     crate::todo_attachments::cleanup_attachments(&removed);
     Ok(updated)
-}
-
-pub fn set_auto_at(path: &Path, lock: &Path, project: &str, id: &str, auto: bool) -> Option<bool> {
-    let _guard = lock_at(lock);
-    let mut data = load_at(path);
-    let entry = data
-        .projects
-        .get_mut(project.trim())?
-        .iter_mut()
-        .find(|e| e.id == id)?;
-    if entry.auto == auto {
-        return Some(auto);
-    }
-    entry.auto = auto;
-    store_at(path, data);
-    Some(auto)
 }
 
 pub fn set_text_at(
@@ -1139,8 +1091,6 @@ pub fn restore_at(path: &Path, lock: &Path, project: &str, id: &str) -> bool {
             text: done.text,
             created_at_ms: done.created_at_ms,
             agent_kind: done.agent_kind,
-            // 恢复为普通待办：带 auto 恢复会立刻重新触发自动链，违背「找回来看看」的意图。
-            auto: false,
             attachments: done.attachments,
         });
     store_at(path, data);
@@ -1182,7 +1132,6 @@ mod tests {
             text: "review".into(),
             created_at_ms: 1,
             agent_kind: None,
-            auto: false,
             attachments: vec![crate::todo_attachments::TodoAttachment {
                 id: "attachment-1".into(),
                 name: "brief.md".into(),
@@ -1233,15 +1182,7 @@ mod tests {
     #[test]
     fn agent_origin_round_trips_through_history_and_restore() {
         let t = TempStore::new();
-        let agent = add_impl(
-            &t.file(),
-            &t.lock(),
-            "/p",
-            "agent task",
-            false,
-            Some("codex"),
-        )
-        .unwrap();
+        let agent = add_impl(&t.file(), &t.lock(), "/p", "agent task", Some("codex")).unwrap();
         let human = add_at(&t.file(), &t.lock(), "/p", "human task").unwrap();
         assert_eq!(agent.agent_kind.as_deref(), Some("codex"));
         assert_eq!(human.agent_kind, None);
@@ -1563,7 +1504,6 @@ mod tests {
             text: "review brief".into(),
             created_at_ms: 1,
             agent_kind: None,
-            auto: false,
             attachments: vec![attachment],
         };
         let label = option_label(crate::i18n::Lang::En, &entry);
@@ -1675,55 +1615,35 @@ mod tests {
     }
 
     #[test]
-    fn auto_flag_add_toggle_and_first_auto_order() {
+    fn legacy_auto_flag_in_the_file_is_ignored_and_dropped_on_rewrite() {
+        // The auto-run (lightning) feature was retired: a file written by an older build may still
+        // carry `"auto": true`. Such an entry reads as an ordinary todo and the flag disappears the
+        // next time the file is written, so nothing can dispatch it automatically any more.
         let t = TempStore::new();
-        let a = add_at(&t.file(), &t.lock(), "/p", "normal").unwrap();
-        let b = add_auto_at(&t.file(), &t.lock(), "/p", "auto1").unwrap();
-        let c = add_auto_at(&t.file(), &t.lock(), "/p", "auto2").unwrap();
-        assert!(!a.auto);
-        assert!(b.auto && c.auto);
-        // 最靠前的自动待办 = 队列顺序里第一条 auto（b 在 c 前）。
-        let first = list_at(&t.file(), "/p")
-            .into_iter()
-            .find(|e| e.auto)
-            .unwrap();
-        assert_eq!(first.id, b.id);
-        // 切换：关掉 b 后轮到 c；开回普通条目 a 后 a 最靠前。
-        assert_eq!(
-            set_auto_at(&t.file(), &t.lock(), "/p", &b.id, false),
-            Some(false)
-        );
-        let first = list_at(&t.file(), "/p")
-            .into_iter()
-            .find(|e| e.auto)
-            .unwrap();
-        assert_eq!(first.id, c.id);
-        assert_eq!(
-            set_auto_at(&t.file(), &t.lock(), "/p", &a.id, true),
-            Some(true)
-        );
-        let first = list_at(&t.file(), "/p")
-            .into_iter()
-            .find(|e| e.auto)
-            .unwrap();
-        assert_eq!(first.id, a.id);
-        // 不存在的 id → None。
-        assert_eq!(
-            set_auto_at(&t.file(), &t.lock(), "/p", "missing", true),
-            None
-        );
-        // 序列化：auto=false 不落盘（skip_serializing_if），旧文件无该字段可读。
-        let raw = std::fs::read_to_string(t.file()).unwrap();
-        assert_eq!(raw.matches("\"auto\"").count(), 2); // a 与 c
+        std::fs::write(
+            t.file(),
+            r#"{"projects":{"/p":[
+                {"id":"a","text":"normal","createdAtMs":1},
+                {"id":"b","text":"was auto","createdAtMs":2,"auto":true}
+            ]},"history":{}}"#,
+        )
+        .unwrap();
+        let listed = list_at(&t.file(), "/p");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[1].text, "was auto");
 
-        // 恢复历史不带 auto。
-        take_at(&t.file(), &t.lock(), "/p", std::slice::from_ref(&a.id), 20);
-        assert!(restore_at(&t.file(), &t.lock(), "/p", &a.id));
-        let restored = list_at(&t.file(), "/p")
-            .into_iter()
-            .find(|e| e.id == a.id)
-            .unwrap();
-        assert!(!restored.auto);
+        add_at(&t.file(), &t.lock(), "/p", "new").unwrap();
+        let raw = std::fs::read_to_string(t.file()).unwrap();
+        assert!(
+            !raw.contains("\"auto\""),
+            "the retired flag must not survive a rewrite: {raw}"
+        );
+        assert_eq!(list_at(&t.file(), "/p").len(), 3);
+
+        // Restoring from the history never brings anything back as auto-run either.
+        take_at(&t.file(), &t.lock(), "/p", &["b".to_string()], 20);
+        assert!(restore_at(&t.file(), &t.lock(), "/p", "b"));
+        assert!(list_at(&t.file(), "/p").iter().any(|e| e.id == "b"));
     }
 
     #[test]

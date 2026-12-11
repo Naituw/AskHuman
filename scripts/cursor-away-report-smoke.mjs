@@ -194,16 +194,14 @@ try {
   config.cursorDesktop.endEscalationsWhileAway = true; saveConfig(); await sleep(2500);
   await away({ op: "start" });
   const count = records().length;
-  ok(await run(["todo", "add", "--auto", "PRIVATE AUTOMATIC WORK"]));
-  const redirect = ok(await run(["QUEUED REPORT", "--escalate", "done"]));
-  assert.match(redirect, /Automatic project todos remain/); assert.doesNotMatch(redirect, /cursor_away_report_saved/);
-  assert.equal(records().length, count);
-  const next = ok(await run(["--whats-next", "--escalate", "done"]));
-  assert.match(next, /PRIVATE AUTOMATIC WORK/); assert.doesNotMatch(next, /cursor_away_report_saved/);
-  receipt(ok(await run(["--whats-next", "QUEUE COMPLETE", "--escalate", "done"])));
-  await until(() => unread().length === 1 && cards.length === 5, "post-todo report");
+  // Auto-run todos were retired: an old prompt may still pass `--auto`, which adds an ordinary todo (with a
+  // note on stderr). A queued todo waits for the human and never redirects a report.
+  const added = await run(["todo", "add", "--auto", "PRIVATE ORDINARY WORK"]);
+  ok(added); assert.match(added.stderr, /--auto is no longer supported|--auto 已不再支持/);
+  receipt(ok(await run(["QUEUED REPORT", "--escalate", "done"])));
+  await until(() => records().length === count + 1 && unread().length === 1 && cards.length === 5, "report with a todo queued");
   await markRead(cards.at(-1));
-  console.log("PASS automatic todos precede reports for ask and whats_next");
+  console.log("PASS a queued todo does not redirect an away report");
 
   await away({ op: "session", sessionKey: "sid:private-session", setting: "mute" });
   assert.match(ok(await run(["MUTED", "--escalate", "done"])), /turned AskHuman off/);

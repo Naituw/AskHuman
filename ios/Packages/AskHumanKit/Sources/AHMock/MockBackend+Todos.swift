@@ -110,28 +110,24 @@ extension MockBackend {
                 return reply("rejected", reason: tooLong ? "tooLong" : "empty")
             }
             if operation.op == "add" {
-                if operation.auto == true, !list.canAuto { return reply("rejected", reason: "cloudOnly") }
                 counter += 1
                 let id = "todo-mock-\(counter)"
                 created = id
-                mutation = .add(localId: id, text: text, auto: operation.auto ?? false)
+                mutation = .add(localId: id, text: text)
             } else {
                 guard let id = operation.todoId, list.pending.contains(where: { $0.id == id }) else {
                     return reply("notFound", reason: "notFound")
                 }
                 mutation = .edit(id: id, text: text)
             }
-        case "complete", "remove", "restore", "auto":
+        case "complete", "remove", "restore":
             guard let id = operation.todoId else { return reply("rejected", reason: "invalid") }
             let known = operation.op == "restore" ? list.history.contains { $0.id == id } : list.pending.contains { $0.id == id }
             guard known else { return reply("notFound", reason: "notFound") }
             switch operation.op {
             case "complete": mutation = .complete(id: id)
             case "remove": mutation = .remove(id: id)
-            case "restore": mutation = .restore(id: id)
-            default:
-                if operation.auto == true, !list.canAuto { return reply("rejected", reason: "cloudOnly") }
-                mutation = .setAuto(id: id, auto: operation.auto ?? false)
+            default: mutation = .restore(id: id)
             }
         case "reorder":
             mutation = .reorder(ids: operation.order ?? [])
@@ -225,7 +221,7 @@ extension MockBackend {
         let key = todoKey(macId, projectId)
         guard var list = todoLists[key] else { return }
         counter += 1
-        TodoMutation.add(localId: "todo-remote-\(counter)", text: text, auto: false).apply(to: &list, now: now())
+        TodoMutation.add(localId: "todo-remote-\(counter)", text: text).apply(to: &list, now: now())
         todoLists[key] = list
         bumpTodoRev(macId)
     }

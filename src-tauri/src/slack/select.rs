@@ -35,13 +35,11 @@ fn button_style(action: SelectAction) -> Option<&'static str> {
         | SelectAction::Msg
         | SelectAction::MsgTarget
         | SelectAction::Stage
-        | SelectAction::TodoRm
-        | SelectAction::TodoAuto => Some("primary"),
+        | SelectAction::TodoRm => Some("primary"),
         SelectAction::Status
         | SelectAction::Diff
         | SelectAction::Transcript
-        | SelectAction::Todo
-        | SelectAction::TodoAutoEntry => None,
+        | SelectAction::Todo => None,
         SelectAction::Unwatch | SelectAction::TodoRmEntry | SelectAction::Yolo => Some("danger"),
     }
 }

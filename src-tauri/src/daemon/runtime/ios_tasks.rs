@@ -442,7 +442,8 @@ fn todo_choices(entries: Vec<crate::todos::TodoEntry>) -> TodoChoices {
         .map(|todo| TodoOption {
             id: todo.id,
             text: clip(&todo.text, TODO_PREVIEW_CHARS),
-            auto: todo.auto,
+            // The ⚡ flag is retired; the field stays on the wire for phones that still decode it.
+            auto: false,
             attachments: todo.attachments.len() as u64,
         })
         .collect();
@@ -787,7 +788,6 @@ mod tests {
             text: text.into(),
             created_at_ms: index as u64,
             agent_kind: None,
-            auto: index.is_multiple_of(2),
             attachments: Vec::new(),
         }
     }
@@ -803,7 +803,7 @@ mod tests {
         for (choice, entry) in choices.todos.iter().zip(&entries) {
             assert_eq!(choice.id, entry.id);
             assert_eq!(choice.text, entry.text);
-            assert_eq!(choice.auto, entry.auto);
+            assert!(!choice.auto, "the retired ⚡ flag is never offered");
         }
         // The id the phone selects still resolves to the complete stored task.
         let selected = &choices.todos[14];

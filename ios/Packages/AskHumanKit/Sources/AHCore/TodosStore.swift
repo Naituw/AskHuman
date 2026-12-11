@@ -612,11 +612,11 @@ public final class TodosStore {
 
     /// Adds a todo at the end of the project's queue. `nil` when it was taken; else why not.
     @discardableResult
-    public func add(_ raw: String, auto: Bool) -> TodoTextError? {
+    public func add(_ raw: String) -> TodoTextError? {
         switch TodoText.validate(raw) {
         case .failure(let error): return error
         case .success(let text):
-            write(.add(localId: "local-" + Bytes.newMsgId(), text: text, auto: auto))
+            write(.add(localId: "local-" + Bytes.newMsgId(), text: text))
             return nil
         }
     }
@@ -634,7 +634,6 @@ public final class TodosStore {
     public func complete(_ id: String) { write(.complete(id: id)) }
     public func restore(_ id: String) { write(.restore(id: id)) }
     public func remove(_ id: String) { write(.remove(id: id)) }
-    public func setAuto(_ id: String, _ auto: Bool) { write(.setAuto(id: id, auto: auto)) }
 
     /// The pending todos in their new order (SwiftUI's `onMove`).
     public func move(from source: IndexSet, to destination: Int) {

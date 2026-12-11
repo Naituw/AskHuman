@@ -45,12 +45,12 @@ final class TodoE2ETests: E2ECase {
 
     @discardableResult
     private func apply(
-        _ id: String, _ op: String, todoId: String? = nil, text: String? = nil, auto: Bool? = nil, order: [String]? = nil,
+        _ id: String, _ op: String, todoId: String? = nil, text: String? = nil, order: [String]? = nil,
         clientMsgId: String = UUID().uuidString, file: StaticString = #filePath, line: UInt = #line
     ) async throws -> TodoAck {
         let ack = try await phone.engine.todoApply(
             macId: try await macId(),
-            operation: TodoOperation(clientMsgId: clientMsgId, id: id, op: op, todoId: todoId, text: text, auto: auto, order: order)
+            operation: TodoOperation(clientMsgId: clientMsgId, id: id, op: op, todoId: todoId, text: text, order: order)
         )
         XCTAssertEqual(ack.status, "ok", "\(op): \(ack.reason ?? "")", file: file, line: line)
         return ack
@@ -63,6 +63,7 @@ final class TodoE2ETests: E2ECase {
         let first = try repository("alpha")
         let second = try repository("alpha", parent: "other")
         try await todo(["add", "write the intro"], in: first)
+        // `--auto` is retired but old prompts still pass it: the todo is added as an ordinary one.
         try await todo(["add", "--auto", "run the tests"], in: first)
         try await todo(["add", "same name, other folder"], in: second)
 
@@ -106,10 +107,15 @@ final class TodoE2ETests: E2ECase {
         snapshot = try await list(id)
         XCTAssertEqual(snapshot.pending.map(\.text), ["first", "second", "third, edited"])
 
-        // auto
-        try await apply(id, "auto", todoId: addedId, auto: true)
+        // The retired ⚡ write of an older phone is refused and changes nothing.
+        let retired = try await phone.engine.todoApply(
+            macId: try await macId(),
+            operation: TodoOperation(clientMsgId: UUID().uuidString, id: id, op: "auto", todoId: addedId, auto: true)
+        )
+        XCTAssertEqual(retired.status, "rejected")
+        XCTAssertEqual(retired.reason, "unsupported")
         snapshot = try await list(id)
-        XCTAssertEqual(snapshot.pending.last?.auto, true)
+        XCTAssertTrue(snapshot.pending.allSatisfy { !$0.auto })
 
         // reorder: the last one first.
         let ids = snapshot.pending.map(\.id)
@@ -229,7 +235,7 @@ final class TodoE2ETests: E2ECase {
         XCTAssertEqual(listed.pending, 2)
         let snapshot = try await list(listed.id)
         XCTAssertEqual(snapshot.pending.map(\.text), ["Cover the rollback path", "Ask about the retention"])
-        XCTAssertTrue(snapshot.pending.allSatisfy { !$0.auto }, "a todo from the request page carries no ⚡")
+        XCTAssertTrue(snapshot.pending.allSatisfy { !$0.auto }, "a todo from the request page is an ordinary one")
 
         // The request itself is untouched by all this and can still be answered.
         _ = try await phone.engine.submitAnswer(

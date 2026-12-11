@@ -272,12 +272,12 @@ async fn malformed_writes_are_refused_before_the_host_sees_them() {
         ),
         ("complete without id", op("c6", "p1", "complete"), "invalid"),
         (
-            "auto without flag",
+            "retired auto op",
             wire::TodoOp {
-                auto: None,
+                auto: Some(true),
                 ..with_id("auto")
             },
-            "invalid",
+            "unsupported",
         ),
         ("unknown op", op("c8", "p1", "explode"), "unsupported"),
         (
@@ -336,13 +336,8 @@ async fn every_operation_reaches_the_host_with_its_arguments() {
             ..op("e4", "p1", "remove")
         },
         wire::TodoOp {
-            todo_id: Some("t2".into()),
-            auto: Some(true),
-            ..op("e5", "p1", "auto")
-        },
-        wire::TodoOp {
             order: Some(vec!["t2".into(), "t1".into()]),
-            ..op("e6", "p1", "reorder")
+            ..op("e5", "p1", "reorder")
         },
     ];
     for message in &sent {
@@ -352,9 +347,8 @@ async fn every_operation_reaches_the_host_with_its_arguments() {
     let seen = fx.host.todo_ops.lock().unwrap().clone();
     assert_eq!(seen.len(), sent.len());
     assert_eq!(seen[0].text.as_deref(), Some("new text"));
-    assert_eq!(seen[4].auto, Some(true));
     assert_eq!(
-        seen[5].order.as_deref(),
+        seen[4].order.as_deref(),
         Some(&["t2".to_string(), "t1".to_string()][..])
     );
 }

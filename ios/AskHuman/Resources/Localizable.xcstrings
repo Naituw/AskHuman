@@ -1598,36 +1598,6 @@
         }
       }
     },
-    "Auto" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动"
-          }
-        }
-      }
-    },
-    "Auto-run" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动执行"
-          }
-        }
-      }
-    },
-    "Auto-run needs a folder on a Mac, and this project has none." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动执行需要 Mac 上的文件夹，而这个项目没有。"
-          }
-        }
-      }
-    },
     "Automatic reply" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5675,16 +5645,6 @@
         }
       }
     },
-    "Run automatically" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动执行"
-          }
-        }
-      }
-    },
     "Save" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8171,16 +8131,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新唤醒 Agent？"
-          }
-        }
-      }
-    },
-    "When on, the Agent runs this todo by itself after it finishes the task before it." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开启后，Agent 在完成前序任务后，将自动执行该待办。"
           }
         }
       }

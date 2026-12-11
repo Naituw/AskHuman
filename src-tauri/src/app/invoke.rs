@@ -360,7 +360,6 @@ fn todo(invoke: Invoke<Wry>) -> bool {
         crate::commands::todos_complete,
         crate::commands::todos_clear,
         crate::commands::todos_reorder,
-        crate::commands::todos_set_auto,
         crate::commands::todos_history,
         crate::commands::todos_restore,
         crate::commands::todos_history_clear,
