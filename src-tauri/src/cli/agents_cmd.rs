@@ -372,8 +372,10 @@ fn mode_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let target = AgentTarget::parse(agent).ok_or_else(|| {
         cfgio::t(
             lang,
-            &format!("unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity)"),
-            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity）"),
+            &format!(
+                "unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity|dsh)"
+            ),
+            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity|dsh）"),
         )
     })?;
     let kind = AgentKind::parse(agent).unwrap();
@@ -488,8 +490,10 @@ fn parse_target(agent: &str, lang: Lang) -> Result<AgentTarget, String> {
     AgentTarget::parse(agent).ok_or_else(|| {
         cfgio::t(
             lang,
-            &format!("unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity)"),
-            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity）"),
+            &format!(
+                "unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity|dsh)"
+            ),
+            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity|dsh）"),
         )
     })
 }
