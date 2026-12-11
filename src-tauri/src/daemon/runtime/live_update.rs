@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::daemon::recovery::{
-    Call, ClientOperation, Event, Outcome, OwnedCall, OwnedEffect, Request, RequestContext, Store,
-    Task, VERSION,
+    Call, ClientOperation, Event, Outcome, OwnedCall, OwnedEffect, Request, RequestContext, Saved,
+    Store, Task, VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::Digest;
@@ -316,33 +316,11 @@ impl Runtime {
             self.initialized.store(true, Ordering::SeqCst);
         }
         self.maintain()?;
-        for saved in self.store.requests()? {
-            if let (Task::Ask(task), Some(Outcome::Ask(outcome)), Some(finished)) =
-                (&saved.request.task, &saved.outcome, saved.finished_at_ms)
-            {
-                let ago = Duration::from_millis(now_ms().saturating_sub(finished));
-                let answered = saved
-                    .decision
-                    .as_ref()
-                    .and_then(|decision| decision.get("answer"))
-                    .and_then(|value| serde_json::from_value::<ChannelResult>(value.clone()).ok())
-                    .is_some_and(|answer| answer.action == ChannelAction::Send);
-                if answered && ago <= ask_dedup::REPLAY_WINDOW {
-                    if let Some(key) = ask_dedup::session_key(task) {
-                        state.replay.lock().unwrap().put(
-                            &key,
-                            ask_dedup::ReplayEntry {
-                                fingerprint: ask_dedup::fingerprint(task),
-                                outcome: outcome.clone(),
-                                request_id: saved.request.id.clone(),
-                                finished_at: Instant::now()
-                                    .checked_sub(ago)
-                                    .unwrap_or_else(Instant::now),
-                            },
-                        );
-                    }
-                }
-            }
+        let saved_requests = self.store.requests()?;
+        for (key, entry) in replay_entries(&saved_requests, now_ms()) {
+            state.replay.lock().unwrap().put(&key, entry);
+        }
+        for saved in saved_requests {
             if saved.outcome.is_none()
                 && (saved.decision.is_some() || self.store.active_calls(&saved.request.id)? > 0)
             {
@@ -613,6 +591,55 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// The replay entries to rebuild after a restart: answers handed out inside the replay window,
+/// except those whose conversation sent a note afterwards (the same rule `notes::intercept` applies
+/// to the live cache). Later answers overwrite earlier ones, as they do in the live cache.
+fn replay_entries(saved: &[Saved], now: u64) -> Vec<(String, ask_dedup::ReplayEntry)> {
+    let mut last_note: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for item in saved {
+        let Task::Ask(task) = &item.request.task else {
+            continue;
+        };
+        if let Some(key) = ask_dedup::conversation_key(task).filter(|_| task.r#async) {
+            let at = last_note.entry(key).or_default();
+            *at = (*at).max(item.request.created_at_ms);
+        }
+    }
+    saved
+        .iter()
+        .filter_map(|item| {
+            let (Task::Ask(task), Some(Outcome::Ask(outcome)), Some(finished)) =
+                (&item.request.task, &item.outcome, item.finished_at_ms)
+            else {
+                return None;
+            };
+            let ago = Duration::from_millis(now.saturating_sub(finished));
+            let answered = item
+                .decision
+                .as_ref()
+                .and_then(|decision| decision.get("answer"))
+                .and_then(|value| serde_json::from_value::<ChannelResult>(value.clone()).ok())
+                .is_some_and(|answer| answer.action == ChannelAction::Send);
+            if !answered || ago > ask_dedup::REPLAY_WINDOW {
+                return None;
+            }
+            let key = ask_dedup::session_key(task)?;
+            if last_note.get(&key).is_some_and(|note| *note > finished) {
+                return None;
+            }
+            Some((
+                key,
+                ask_dedup::ReplayEntry {
+                    fingerprint: ask_dedup::fingerprint(task),
+                    outcome: outcome.clone(),
+                    request_id: item.request.id.clone(),
+                    finished_at: Instant::now().checked_sub(ago).unwrap_or_else(Instant::now),
+                },
+            ))
+        })
+        .collect()
 }
 
 async fn wait_started(mut receiver: watch::Receiver<Option<Event>>) {
@@ -1294,5 +1321,124 @@ impl Runtime {
             },
         );
         broadcast_tray_state(state);
+    }
+}
+
+#[cfg(test)]
+mod replay_entries_tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: u64 = 2_000_000;
+
+    fn task(session: &str, note: bool) -> TaskRequest {
+        serde_json::from_value(json!({
+            "message": {"text": "Report"},
+            "questions": [{"message": "Anything else?", "predefinedOptions": ["Done"]}],
+            "isMarkdown": true, "source": "Codex", "lang": "en",
+            "async": note, "agentKind": "codex", "agentSessionId": session, "fromMcp": true,
+        }))
+        .unwrap()
+    }
+
+    /// An ask that was answered (or cancelled) at `finished`.
+    fn ask(id: &str, session: &str, finished: u64, action: &str) -> Saved {
+        Saved {
+            finished_at_ms: Some(finished),
+            request: Request {
+                id: id.into(),
+                task: Task::Ask(Box::new(task(session, false))),
+                show: None,
+                created_at_ms: finished - 1_000,
+            },
+            decision: Some(
+                json!({"answer": {"action": action, "answers": [], "sourceChannelId": "popup"}}),
+            ),
+            outcome: Some(Outcome::Ask(crate::app::RenderOutcome {
+                stdout: id.into(),
+                stderr: None,
+                exit_code: 0,
+            })),
+        }
+    }
+
+    /// A note submission that was accepted at `created`.
+    fn note(session: &str, created: u64) -> Saved {
+        Saved {
+            finished_at_ms: None,
+            request: Request {
+                id: format!("note-{created}"),
+                task: Task::Ask(Box::new(task(session, true))),
+                show: None,
+                created_at_ms: created,
+            },
+            decision: None,
+            outcome: None,
+        }
+    }
+
+    fn replayed(saved: &[Saved], session: &str) -> Option<String> {
+        let mut cache = ask_dedup::ReplayCache::new();
+        for (key, entry) in replay_entries(saved, NOW) {
+            cache.put(&key, entry);
+        }
+        let fingerprint = ask_dedup::fingerprint(&task(session, false));
+        cache
+            .get_fresh(
+                &ask_dedup::session_key(&task(session, false)).unwrap(),
+                &fingerprint,
+                Instant::now(),
+            )
+            .map(|hit| hit.request_id)
+    }
+
+    #[test]
+    fn a_recent_answer_is_rebuilt_and_a_later_one_replaces_it() {
+        let saved = [
+            ask("first", "s", NOW - 40_000, "send"),
+            ask("second", "s", NOW - 10_000, "send"),
+        ];
+        assert_eq!(replayed(&saved, "s").as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn cancelled_and_expired_asks_are_not_rebuilt() {
+        let window = ask_dedup::REPLAY_WINDOW.as_millis() as u64;
+        assert!(replayed(&[ask("cancelled", "s", NOW - 10_000, "cancel")], "s").is_none());
+        assert!(replayed(&[ask("old", "s", NOW - window - 1_000, "send")], "s").is_none());
+    }
+
+    #[test]
+    fn a_note_sent_after_the_answer_supersedes_it() {
+        let saved = [
+            ask("answered", "s", NOW - 40_000, "send"),
+            note("s", NOW - 30_000),
+        ];
+        assert!(replayed(&saved, "s").is_none());
+    }
+
+    #[test]
+    fn a_note_sent_before_the_answer_or_by_another_conversation_does_not() {
+        let before = [
+            note("s", NOW - 50_000),
+            ask("answered", "s", NOW - 40_000, "send"),
+        ];
+        assert_eq!(replayed(&before, "s").as_deref(), Some("answered"));
+
+        let other = [
+            ask("answered", "s", NOW - 40_000, "send"),
+            note("other", NOW - 30_000),
+        ];
+        assert_eq!(replayed(&other, "s").as_deref(), Some("answered"));
+    }
+
+    #[test]
+    fn an_answer_given_after_the_note_is_replayable_again() {
+        let saved = [
+            ask("before", "s", NOW - 60_000, "send"),
+            note("s", NOW - 50_000),
+            ask("after", "s", NOW - 10_000, "send"),
+        ];
+        assert_eq!(replayed(&saved, "s").as_deref(), Some("after"));
     }
 }
