@@ -2447,6 +2447,41 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     }
 }
 
+/// One title a session had (docs/specs/session-title-sync.md §7.5): what it was called, from when, and who called it
+/// so.
+public struct SessionTitleChange: Codable, Equatable, Hashable, Sendable {
+    /// When the title took effect, in milliseconds since the epoch; it held until the next change.
+    public var t: Int64
+    public var title: String
+    /// Who gave it: `agent`, `manual`, `auto` or `backfill`. Text, so a source a newer Mac adds still reads.
+    public var src: String
+
+    public init(t: Int64, title: String, src: String) {
+        self.t = t
+        self.title = title
+        self.src = src
+    }
+}
+
+extension SessionTitleChange {
+    /// What the phone keeps of a Mac's list, whatever the Mac sent: oldest first, the latest `Wire.sessionTitleHistoryMax`
+    /// at most, each title on one line and cut after `Wire.sessionTitleMaxChars` characters with a `…` (the way the Mac
+    /// words the title of a request), and none that is empty or the same as the one before it.
+    public static func clean(_ changes: [SessionTitleChange]) -> [SessionTitleChange] {
+        var kept: [SessionTitleChange] = []
+        let ordered = changes.enumerated().sorted { ($0.element.t, $0.offset) < ($1.element.t, $1.offset) }.map(\.element)
+        for change in ordered {
+            var title = change.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if title.count > Wire.sessionTitleMaxChars {
+                title = String(title.prefix(Wire.sessionTitleMaxChars)).trimmingCharacters(in: .whitespaces) + "…"
+            }
+            guard !title.isEmpty, title != kept.last?.title else { continue }
+            kept.append(SessionTitleChange(t: change.t, title: title, src: change.src))
+        }
+        return Array(kept.suffix(Wire.sessionTitleHistoryMax))
+    }
+}
+
 /// A page of a session's earlier exchanges, newest first, in answer to `history.session.get`.
 public struct SessionHistory: WireMessage {
     public static let type = "history.session"
@@ -2455,12 +2490,20 @@ public struct SessionHistory: WireMessage {
     public var items: [SessionExchange]
     /// There are exchanges older than the last of `items`.
     public var more: Bool
+    /// The titles the session has had, oldest first, when it has had more than one: the same on every page, and on
+    /// a page with no exchanges, which is how the phone asks for the titles alone (a cursor of 1 ms). A Mac that
+    /// predates it leaves it out.
+    @OmitEmpty public var titleHistory: [SessionTitleChange]
 
-    public init(reqId: String, agentKey: String, items: [SessionExchange] = [], more: Bool = false) {
+    public init(
+        reqId: String, agentKey: String, items: [SessionExchange] = [], more: Bool = false,
+        titleHistory: [SessionTitleChange] = []
+    ) {
         self.reqId = reqId
         self.agentKey = agentKey
         self.items = items
         self.more = more
+        self.titleHistory = titleHistory
     }
 }
 

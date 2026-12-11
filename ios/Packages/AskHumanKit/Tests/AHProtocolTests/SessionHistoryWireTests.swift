@@ -153,5 +153,66 @@ final class SessionHistoryWireTests: XCTestCase {
         XCTAssertEqual(Wire.historyQuestionMaxChars, 1000)
         XCTAssertEqual(Wire.historyOptionMaxChars, 500)
         XCTAssertEqual(Wire.historyInputMaxChars, 2000)
+        // `SESSION_TITLE_HISTORY_MAX` and `SESSION_TITLE_MAX_CHARS`.
+        XCTAssertEqual(Wire.sessionTitleHistoryMax, 50)
+        XCTAssertEqual(Wire.sessionTitleMaxChars, 120)
+    }
+
+    // MARK: the titles a session has had (docs/specs/session-title-sync.md §7.5)
+
+    func testThePageCarriesTheTitlesOnlyWhenThereAreSome() throws {
+        XCTAssertNil(try AHJSON.tree(SessionHistory(reqId: "h", agentKey: "k"))["titleHistory"], "an older phone is sent nothing new")
+        let titled = SessionHistory(
+            reqId: "h", agentKey: "k",
+            titleHistory: [SessionTitleChange(t: 1, title: "First", src: "agent"), SessionTitleChange(t: 2, title: "Second", src: "manual")]
+        )
+        let tree = try AHJSON.tree(titled)
+        XCTAssertEqual(
+            tree["titleHistory"],
+            .array([
+                .object(["t": .int(1), "title": .string("First"), "src": .string("agent")]),
+                .object(["t": .int(2), "title": .string("Second"), "src": .string("manual")]),
+            ])
+        )
+        XCTAssertEqual(try AHJSON.value(SessionHistory.self, from: tree), titled)
+    }
+
+    func testAPageFromAnOlderMacReadsAsHavingNoTitles() throws {
+        let page = try AHJSON.decoder.decode(
+            SessionHistory.self, from: Data(#"{"reqId":"h","agentKey":"claude:s1","items":[],"more":false}"#.utf8)
+        )
+        XCTAssertTrue(page.titleHistory.isEmpty)
+    }
+
+    func testTheTitlesFixtureCarriesTheTitlesOfAPageWithNoExchanges() throws {
+        let samples = try XCTUnwrap(Fixtures.json("messages.json")["samples"] as? [[String: Any]])
+        let sample = try XCTUnwrap(samples.first { $0["type"] as? String == SessionHistory.type && $0["name"] as? String == "titles" })
+        let data = try JSONSerialization.data(withJSONObject: XCTUnwrap(sample["body"]))
+        let page = try AHJSON.decoder.decode(SessionHistory.self, from: data)
+        XCTAssertTrue(page.items.isEmpty)
+        XCTAssertEqual(page.titleHistory.map(\.title), ["Fix the popup", "Ship the fix", "Release notes"])
+        XCTAssertEqual(page.titleHistory.map(\.src), ["backfill", "agent", "manual"])
+        XCTAssertEqual(try AHJSON.tree(page), try AHJSON.decoder.decode(JSONValue.self, from: data))
+    }
+
+    func testThePhoneKeepsTheTitlesTheWayTheMacWordsThem() {
+        func change(_ t: Int64, _ title: String) -> SessionTitleChange { SessionTitleChange(t: t, title: title, src: "agent") }
+        // Out of order, spaced oddly, repeated, and empty: oldest first, one line each, no repeat, nothing blank.
+        let cleaned = SessionTitleChange.clean([
+            change(30, "  Third \n title "), change(10, "First"), change(20, "First"), change(25, "   "), change(40, "Fourth"),
+        ])
+        XCTAssertEqual(cleaned.map(\.title), ["First", "Third title", "Fourth"])
+        XCTAssertEqual(cleaned.map(\.t), [10, 30, 40])
+
+        let long = String(repeating: "a", count: Wire.sessionTitleMaxChars + 30)
+        XCTAssertEqual(
+            SessionTitleChange.clean([change(1, long)])[0].title,
+            String(repeating: "a", count: Wire.sessionTitleMaxChars) + "…"
+        )
+
+        let many = (0..<(Wire.sessionTitleHistoryMax + 5)).map { change(Int64($0), "title \($0)") }
+        let kept = SessionTitleChange.clean(many)
+        XCTAssertEqual(kept.count, Wire.sessionTitleHistoryMax)
+        XCTAssertEqual(kept.first?.title, "title 5", "the latest ones stay")
     }
 }
