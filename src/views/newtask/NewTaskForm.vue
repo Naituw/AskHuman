@@ -11,6 +11,8 @@ import {
   type CodexLaunchStatus,
   cursorLaunchStatus,
   type CursorLaunchStatus,
+  dshLaunchStatus,
+  type DshLaunchStatus,
   newTaskInit,
   newTaskLaunch,
   newTaskProjects,
@@ -43,6 +45,7 @@ import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform
 import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { codexLaunchDescription } from "../../lib/codexLaunch";
 import { cursorLaunchDescription } from "../../lib/cursorLaunch";
+import { dshLaunchDescription } from "../../lib/dshLaunch";
 import LaunchPermission from "./LaunchPermission.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
@@ -307,18 +310,23 @@ const desktop = ref<CodexLaunchStatus | null>(null);
 const cursorLaunch = ref<CursorLaunchStatus | null>(null);
 /** Where a new Antigravity task would run; `null` while unknown, which leaves it judged by its own readiness. */
 const antigravityLaunch = ref<AntigravityLaunchStatus | null>(null);
+/** Where a new DeepSeek Harness task would run; `null` while unknown, which leaves it judged by its own readiness. */
+const dshLaunch = ref<DshLaunchStatus | null>(null);
 const operationId = ref<string>(crypto.randomUUID());
 function agentAvailable(item: AgentTaskReadiness): boolean {
   if (isRemoteHost.value) return item.ready;
   if (item.kind === "codex") return !!desktop.value?.target;
   if (item.kind === "cursor" && cursorLaunch.value) return !!cursorLaunch.value.target;
   if (item.kind === "antigravity" && antigravityLaunch.value) return !!antigravityLaunch.value.target;
+  if (item.kind === "dsh" && dshLaunch.value) return !!dshLaunch.value.target;
   return item.ready;
 }
 /** Said under Antigravity always: its App route is the usual one and the reasons it cannot run are not the CLI's. */
 const antigravityRouteNote = computed(() =>
   antigravityLaunch.value ? antigravityLaunchDescription(antigravityLaunch.value, t) : null,
 );
+/** Said under DeepSeek Harness always: a running host is the usual route and why it cannot run is not the CLI's. */
+const dshRouteNote = computed(() => (dshLaunch.value ? dshLaunchDescription(dshLaunch.value, t) : null));
 /** Said under Cursor only when its Agents window is involved; the terminal route reads as it always did. */
 const cursorRouteNote = computed(() => {
   const status = cursorLaunch.value;
@@ -329,6 +337,9 @@ const footerNote = computed(() => {
   if (selectedKind.value === "codex" && desktop.value?.target === "desktop") return "desktop.launchNote";
   if (selectedKind.value === "cursor" && cursorLaunch.value?.target === "desktop") return "newTask.cursorWindowNote";
   if (selectedKind.value === "antigravity" && antigravityLaunch.value?.target === "desktop") return "newTask.antigravityAppNote";
+  if (selectedKind.value === "dsh" && dshLaunch.value) {
+    return dshLaunch.value.target === "desktop" ? "newTask.dshHostNote" : "newTask.dshWebNote";
+  }
   return "newTask.launchNote";
 });
 /** Readiness still lists launch-unsupported families for Settings/doctor, never for this picker. */
@@ -440,16 +451,18 @@ async function onTargetHostChange(): Promise<void> {
 async function loadReadiness(): Promise<void> {
   if (isRemoteHost.value) return;
   try {
-    const [list, status, cursor, antigravity] = await Promise.all([
+    const [list, status, cursor, antigravity, dsh] = await Promise.all([
       agentTaskReadiness(),
       codexLaunchStatus(true).catch(() => null),
       cursorLaunchStatus(true).catch(() => null),
       antigravityLaunchStatus(true).catch(() => null),
+      dshLaunchStatus(true).catch(() => null),
     ]);
     if (isRemoteHost.value) return;
     desktop.value = status;
     cursorLaunch.value = cursor;
     antigravityLaunch.value = antigravity;
+    dshLaunch.value = dsh;
     readiness.value = list;
     const available = list.filter((item) => item.launchSupported && agentAvailable(item));
     if (selectedKind.value) {
@@ -720,13 +733,13 @@ const tooLong = computed(() => taskChars.value > MAX_TASK_CHARS);
 const pendingVersion = ref(0);
 function readPendingCreate(): { storageKey: string; key: string; submittedSpeed: "standard" | "fast" | undefined; inheritedSpeed: boolean; id: string | null } | null {
   const kind = selectedKind.value;
-  if (kind !== "codex" && kind !== "cursor" && kind !== "antigravity") return null;
+  if (kind !== "codex" && kind !== "cursor" && kind !== "antigravity" && kind !== "dsh") return null;
   const base = [selectedProject.value, finalTask.value, effectivePermission.value, selectedTodo.value?.project, selectedTodo.value?.id, selectedTodo.value?.attachments];
   const skills = selectedSkills.value.length ? [selectedSkills.value] : [];
   const storageKey = `${kind}-desktop-pending-create`;
   let saved: { key: string; id: string } | null = null;
   try { saved = JSON.parse(localStorage.getItem(storageKey) || "null"); } catch { /* Ignore malformed local state. */ }
-  // Antigravity's create receipts only exist from this version, so it has no earlier key to honour.
+  // Antigravity's and DeepSeek Harness's create receipts only exist from this version, so they have no earlier key to honour.
   const oldKeys = kind === "codex"
     ? [JSON.stringify(base), JSON.stringify([selectedProject.value, finalTask.value, effectivePermission.value, selectedTodo.value?.id])]
     : kind === "cursor"
@@ -1176,6 +1189,9 @@ onBeforeUnmount(() => {
                 <span v-else-if="item.kind === 'antigravity' && antigravityRouteNote" class="nt-agent-sub">
                   {{ antigravityRouteNote }}
                 </span>
+                <span v-else-if="item.kind === 'dsh' && dshRouteNote" class="nt-agent-sub">
+                  {{ dshRouteNote }}
+                </span>
                 <span v-else-if="item.ready" class="nt-agent-sub" :title="item.executable ?? ''">
                   {{ item.integrationMode.toUpperCase() }} · {{ item.executable }}
                 </span>
@@ -1277,6 +1293,7 @@ onBeforeUnmount(() => {
         />
         <p v-else class="nt-sublabel">{{ t("newTask.piPermissionHint") }}</p>
         <p v-if="selectedKind === 'antigravity' && antigravityLaunch?.target === 'desktop'" class="nt-sublabel" data-testid="nt-antigravity-permission-hint">{{ t("newTask.antigravityPermissionHint") }}</p>
+        <p v-if="selectedKind === 'dsh'" class="nt-sublabel" data-testid="nt-dsh-permission-hint">{{ t("newTask.dshPermissionHint") }}</p>
         <!-- Task: manual entry or a todo snapshot, with optional skills. -->
         <section class="nt-section">
           <span class="nt-label">{{ t("newTask.taskLabel") }}</span>

@@ -2,7 +2,7 @@
 // Agent tasks: letting the phone and the IM bots start an Agent session on this computer. The one
 // switch they share, the terminal the sessions open in, how permission prompts are handled, which
 // Agents are ready to start and what each still lacks, and the folders a task may start in. How a
-// task of Cursor, Codex or Antigravity starts is on that Agent's own page, linked from here.
+// task of Cursor, Codex, Antigravity or DeepSeek Harness starts is on that Agent's own page, linked from here.
 import { computed, unref } from "vue";
 import { useI18n } from "vue-i18n";
 import BrandBadge from "../../setup/BrandBadge.vue";
@@ -92,7 +92,7 @@ const readinessRows = computed(() =>
       blockers:
         state === "notReady" &&
         item.launch &&
-        (item.kind === "codex" || item.kind === "cursor" || item.kind === "antigravity")
+        (item.kind === "codex" || item.kind === "cursor" || item.kind === "antigravity" || item.kind === "dsh")
           ? startBlockers(item, t)
           : [],
     };
@@ -107,6 +107,7 @@ const STATE_TEXT: Record<ReadinessState, string> = {
 const OUTSIDE_TAG: Record<string, string> = {
   codex: "settings.agentTasks.readyCodexApp",
   antigravity: "settings.agentTasks.readyAntigravityApp",
+  dsh: "settings.agentTasks.readyDshHost",
 };
 function tagText(row: { item: { kind: string }; state: ReadinessState; outside: boolean }): string {
   if (!row.outside) return t(STATE_TEXT[row.state]);
@@ -134,6 +135,7 @@ const launchAgents = computed(() => {
     { id: "cursor", name: "Cursor" },
     { id: "codex", name: "Codex" },
     { id: "antigravity", name: "Antigravity" },
+    { id: "dsh", name: "DeepSeek Harness" },
   ];
   return agents.filter((agent) => agent.id !== "codex" || unref(isMac));
 });

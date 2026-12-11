@@ -100,6 +100,7 @@ export function useIntegration(
     { id: "grok", title: "Grok", hasTimeoutHook: false, hasCli: false, hasMcp: true, instructionKind: "skill", recommended: "mcp" },
     { id: "antigravity", title: "Antigravity", hasTimeoutHook: false, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "mcp" },
     { id: "pi", title: "Pi", hasTimeoutHook: true, hasCli: true, hasMcp: false, instructionKind: "rule", recommended: "cli" },
+    { id: "dsh", title: "DeepSeek Harness", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
   ];
 
   const emptyMode = (): AgentModeStatus => ({
@@ -168,6 +169,7 @@ export function useIntegration(
     grok: emptyMode(),
     pi: emptyMode(),
     antigravity: emptyMode(),
+    dsh: emptyMode(),
   });
   const modeBusy = ref<Record<AgentId, boolean>>({
     cursor: false,
@@ -176,6 +178,7 @@ export function useIntegration(
     grok: false,
     pi: false,
     antigravity: false,
+    dsh: false,
   });
   const modeMessage = ref<Record<AgentId, string | null>>({
     cursor: null,
@@ -184,6 +187,7 @@ export function useIntegration(
     grok: null,
     pi: null,
     antigravity: null,
+    dsh: null,
   });
   const modeError = ref<Record<AgentId, boolean>>({
     cursor: false,
@@ -192,6 +196,7 @@ export function useIntegration(
     grok: false,
     pi: false,
     antigravity: false,
+    dsh: false,
   });
 
   const modeReadError = ref<Partial<Record<AgentId, boolean>>>({});

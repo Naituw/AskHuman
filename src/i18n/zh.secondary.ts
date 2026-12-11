@@ -395,6 +395,7 @@ export default {
       skillLabel: "Skill",
       hookLabel: "超时 Hook",
       extensionLabel: "Pi Extension",
+      pluginLabel: "AskHuman 插件",
       mcpConfigLabel: "MCP 配置",
       reveal: "定位",
       openFile: "打开",
@@ -406,6 +407,10 @@ export default {
       hookShort: "检测到调用 AskHuman 时，自动将超时延长至 24 小时，避免长时间等待被取消。",
       piExtensionHint:
         "安装一个由 AskHuman 管理的 Pi Extension，统一处理超时、生命周期追踪、压缩恢复、插话投递与结束前确认。",
+      dshPluginHint:
+        "AskHuman 在 ~/.dsh/askhuman 下生成的一个插件文件，并由本机补丁文件引用。它负责延长 AskHuman 调用的超时、追踪会话、把你的消息送进运行中或已结束的会话、在回合结束前确认，并保持与 AskHuman 的连接，以便创建任务和列出模型。关闭集成会一并移除。",
+      dshRulesHint:
+        "以受管区块写入 DeepSeek Harness 的全局 AGENTS.md（~/.dsh/AGENTS.md），区块以外的内容不会改动。",
       piVersionUnsupported:
         "当前 Pi 版本 {version} 不受支持；AskHuman 要求 Pi {minimum} 或更高版本。",
       piVersionMissing:
@@ -432,6 +437,8 @@ export default {
       askQuestionTitle: "接管原生提问工具",
       askQuestionHint:
         "Claude 使用内置提问工具提问时，改由 AskHuman 弹窗或 IM 渠道作答，答案直接回传给 Claude，无需回到终端；取消作答则要求 Claude 重新提问。",
+      askQuestionDshHint:
+        "模型使用 DeepSeek Harness 内置的提问工具提问时，改由 AskHuman 弹窗或 IM 渠道作答，而不是在 dsh 自己的页面里；答案直接回传给模型，关闭卡片则会告知模型并允许它再次提问。dsh 带倒计时的提问以及它自己的审批提示仍留在 dsh 里。",
       stopTitle: "结束／出错时确认",
       stopHint:
         "自然完成时询问继续还是结束；整轮最终出错时显示处理卡片，支持接续的会话可要求继续。自动重试中、工具错误和用户取消不提醒，手机推送沿用现有提醒时机。",
@@ -446,6 +453,8 @@ export default {
         "将 Claude Code 权限请求交给 AskHuman。项目、managed、插件、skill 或 agent 的其它 Hook 仍可能影响最终决定；可在当前 Claude 会话使用 /hooks 查看实际来源。",
       permissionCodexHint:
         "将 Codex 权限请求交给 AskHuman。其它来源的 Hook 可能增加等待或拒绝请求。",
+      permissionDshHint:
+        "将 DeepSeek Harness 的权限请求交给 AskHuman。AskHuman 未连接或无法作答时，DeepSeek Harness 照常自行询问；链上排在前面的插件可能先做出决定。",
       permissionInflightHint:
         "开关只影响后续权限请求；AskHuman 已投递的在途审批仍然有效。",
       permissionHooksDisabled:
@@ -456,6 +465,8 @@ export default {
         "检测到其它可见的 PermissionRequest handler：其它 allow 可能覆盖 AskHuman deny，AskHuman allow 也可能覆盖其它 deny。",
       permissionCodexCoexist:
         "检测到其它可见的 PermissionRequest handler：Codex 会等待全部匹配 Hook，且 deny 胜出。",
+      permissionDshCoexist:
+        "检测到其它会回答权限请求的插件：DeepSeek Harness 链上第一个作答的决定结果。",
       modeCli: "CLI",
       modeMcp: "MCP",
       modeNone: "未集成",
@@ -527,6 +538,7 @@ export default {
       readyCodexApp: "就绪 · Desktop App",
       readyCursorWindow: "就绪 · Agents 窗口",
       readyAntigravityApp: "就绪 · Antigravity App",
+      readyDshHost: "就绪 · DeepSeek Harness 已运行",
       notReady: "未就绪",
       cliNotNeeded: "不需要：这条路径不经过 CLI",
       colBinary: "CLI",
@@ -1721,6 +1733,10 @@ export default {
     launchNote: "提交后将在新 Terminal 窗口中启动 Agent 并执行任务。",
     cursorWindowNote: "提交后将在 Cursor 的 Agents 窗口中创建会话并自动发送任务。",
     antigravityAppNote: "提交后将在 Antigravity App 中创建会话并自动发送任务。",
+    dshHostNote: "提交后将在已运行的 DeepSeek Harness 中创建任务，你可以在它的界面里立即看到。",
+    dshWebNote: "提交后将打开终端运行 dsh web，待它就绪后在其中创建任务。",
+    dshPermissionHint:
+      "在 DeepSeek Harness 中，「Agent 默认」由宿主决定权限预设，YOLO 则以它的完全访问预设（danger-full-access）启动任务。",
     antigravityPermissionHint:
       "在 Antigravity App 中，「Agent 默认」只让任务做该文件夹已允许的操作：AskHuman 自己的工具，以及你在「设置 → Agents → Antigravity」里为该文件夹添加的规则，其余会被自动拒绝。YOLO 会为该文件夹建一个宽授权的 sidecar（App 里显示「YOLO」），任务不再询问。",
     tooLong: "任务超过 3000 字符（当前 {n}）",
@@ -1888,6 +1904,40 @@ export default {
       remove: "移除",
       removeAll: "全部移除",
       removeAllConfirm: "确认移除全部 {n} 个",
+    },
+  },
+  dshHost: {
+    launch: {
+      preference: "默认运行方式",
+      preferHost: "优先已运行的 DeepSeek Harness",
+      preferCli: "优先 dsh web（终端）",
+      hint: "此处仅决定优先使用哪种方式；不可用时会自动改用另一种。已运行的 DeepSeek Harness（装有 AskHuman 插件的 dsh web、桌面 App 或 dsh headless）会自己创建任务，任务直接出现在它自己的界面里；另一种会打开系统终端运行 dsh web，待它就绪后在其中创建任务。任务开始创建后不再切换：遇到问题会直接提示，不会自动绕过。",
+      willUseHost: "新任务将使用已连接的 DeepSeek Harness",
+      willUseCli: "新任务将使用 dsh web（终端）",
+      unavailable: "未检测到可用的 DeepSeek Harness 或 dsh",
+      reasons: {
+        integrationDisabled: "DeepSeek Harness 的 AskHuman 集成未启用",
+        noHost: "没有已连接 AskHuman 的 DeepSeek Harness（先打开 dsh web 或桌面 App）",
+        hostCannotCreate: "已连接的 DeepSeek Harness 不支持新建任务",
+        cliNotDetected: "未检测到 dsh 命令行",
+        cliIntegrationNotConfigured: "CLI 的 AskHuman 集成未配置",
+        cliTrackingDisabled: "CLI 的生命周期追踪未启用",
+        cliTrackingNeedsUpdate: "CLI 的生命周期追踪需要更新",
+        cliTrackingNotConfigured: "CLI 的生命周期追踪未配置",
+        unsupportedPlatform: "当前平台不支持此运行方式",
+        terminalUnavailable: "系统终端不可用",
+      },
+    },
+    hosts: {
+      title: "已连接的 DeepSeek Harness（{n}）",
+      hint: "每一项都是一个正在运行、AskHuman 插件已连上的 dsh web、桌面 App 或 dsh headless。AskHuman 会请它把你的消息送进会话、创建任务、列出模型和项目；某个宿主做不到的事会写在它下面，只会关闭那一项功能。",
+      none: "当前没有已连接的宿主。打开 dsh web 或桌面 App 即可，插件会在它启动时自动连上。",
+      process: "进程 {pid}",
+      version: "版本 {version}",
+      send: "可发送消息",
+      create: "可创建任务",
+      catalog: "可列出模型",
+      missing: "不可用：{what}",
     },
   },
   interject: {
