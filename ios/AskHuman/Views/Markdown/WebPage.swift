@@ -209,6 +209,8 @@ struct WebPage: UIViewRepresentable {
     let onSettled: () -> Void
     @Environment(\.expandMarkdownBlock) var onExpand
     @Environment(AppStore.self) var store: AppStore?
+    /// The search of the screen the page is on, which it takes part in (see `Find/`).
+    @Environment(\.findSession) var findSession
     /// Set for the message of a request that takes notes (see `notes.js`); `nil` is a page that only shows its text.
     var notes: MessageNotes?
     /// The notes the page draws, and the passage a note is being written on (read by `WebMarkdownView`, so that a
@@ -220,7 +222,7 @@ struct WebPage: UIViewRepresentable {
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
-        "ready", "height", "rendered", "copy", "expand", "openLink", "registerHtml", "failed", "log", "selection", "noteTap", "notes",
+        "ready", "height", "rendered", "copy", "expand", "openLink", "registerHtml", "failed", "log", "selection", "noteTap", "notes", "find",
     ]
 
     /// Passes the page's script errors and policy violations on to the log, from before any of its own
@@ -276,6 +278,8 @@ struct WebPage: UIViewRepresentable {
         private var sentHtmlAnnotationCounts: [String: Int] = [:]
 
         private var webView: WKWebView? { entry?.webView }
+        /// The page's part in the search of its screen.
+        let finder = WebPageFind(endpoint: WebFindEndpoint(world: .page))
 
         /// Text a copy button may hand over, in UTF-16 units (a code block is far smaller than this).
         private static let copyLimit = 1_000_000
@@ -285,6 +289,9 @@ struct WebPage: UIViewRepresentable {
             self.leaseID = leaseID
             self.page = page
             page.notes?.host.page = self
+            finder.endpoint.webView = entry.webView
+            finder.readiness = { [weak self] in self?.ready == true && self?.failed == false }
+            finder.join(page.findSession)
             if entry.isReady {
                 ready = true
                 startWatchdog()
@@ -301,6 +308,7 @@ struct WebPage: UIViewRepresentable {
         func update(_ page: WebPage) {
             self.page = page
             page.notes?.host.page = self
+            finder.join(page.findSession)
             renderIfNeeded()
             pushNotes()
         }
@@ -312,6 +320,9 @@ struct WebPage: UIViewRepresentable {
             if page?.notes?.host.page === self {
                 page?.notes?.host.page = nil
             }
+            // Before the page is handed back: its highlights must not outlive the search.
+            finder.leave()
+            finder.endpoint.webView = nil
             if let entry {
                 let id = leaseID
                 self.entry = nil
@@ -487,6 +498,7 @@ struct WebPage: UIViewRepresentable {
                 ready = true
                 renderIfNeeded()
                 pushNotes()
+                finder.pageIsReady()
             case "height":
                 report(body, settled: false, lease: lease)
             case "rendered":
@@ -543,6 +555,8 @@ struct WebPage: UIViewRepresentable {
                 }
             case "notes":
                 page?.notes?.applyPositions(NotesPage.positions(from: body))
+            case "find":
+                finder.endpoint.receive(body)
             default:
                 break
             }

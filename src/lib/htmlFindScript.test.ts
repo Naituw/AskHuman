@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import script from "./htmlFindScript.js?raw";
+import iosScript from "../../ios/AskHuman/Resources/WebMarkdown/htmlFindScript.js?raw";
 
 interface FindApi {
   handleCommand: (msg: unknown) => void;
   onKeydown: (event: unknown) => void;
+  count: () => number;
+  rangeAt: (index: number) => Range | null;
+  setTheme: (theme: "light" | "dark") => void;
 }
 type Posted = Record<string, unknown>;
 
@@ -33,13 +37,15 @@ function trackListeners() {
   }
 }
 
-function load(options: { overlayOnly?: boolean; theme?: "light" | "dark"; mac?: boolean } = {}) {
+function load(options: { overlayOnly?: boolean; theme?: "light" | "dark"; mac?: boolean; skip?: string; hostScrolls?: boolean } = {}) {
   const posted: Posted[] = [];
   const api = factory({
     nonce: NONCE,
     theme: options.theme ?? "light",
     mac: options.mac ?? true,
     overlayOnly: options.overlayOnly,
+    skip: options.skip,
+    hostScrolls: options.hostScrolls,
     post: (message: Posted) => posted.push(message),
   });
   return { api, posted };
@@ -88,7 +94,19 @@ afterEach(() => {
   if (nativeGetClientRects) Object.defineProperty(Range.prototype, "getClientRects", nativeGetClientRects);
   else delete (Range.prototype as { getClientRects?: unknown }).getClientRects;
   delete (document as { readyState?: unknown }).readyState;
+  delete (document.documentElement as { scrollHeight?: unknown }).scrollHeight;
+  delete (document.documentElement as { scrollWidth?: unknown }).scrollWidth;
   window.getSelection()?.removeAllRanges();
+});
+
+describe("htmlFindScript as shipped", () => {
+  it("is the same file the phone app bundles", () => {
+    expect(iosScript).toBe(script);
+  });
+
+  it("can sit inside an inline script element of a page", () => {
+    expect(script).not.toMatch(/<\/script|<!--/i);
+  });
 });
 
 describe("htmlFindScript matching", () => {
@@ -122,6 +140,98 @@ describe("htmlFindScript matching", () => {
     expect(find(api, posted, "a b c")).toMatchObject({ total: 1 });
     expect(texts("ah-find")).toEqual(["a   b\nc"]);
     expect(find(api, posted, "a   b")).toMatchObject({ total: 1 });
+  });
+
+  // The text of a block read a character at a time, as the plainest reading would: what the engine has to come to without
+  // keeping an entry for every character.
+  function readByCharacter(block: Element) {
+    let text = "";
+    const where: Array<[Node, number]> = [];
+    let space = true;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const value = node.nodeValue ?? "";
+      for (let i = 0; i < value.length; i++) {
+        let ch = value.charAt(i);
+        const code = value.charCodeAt(i);
+        if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12) {
+          if (space) continue;
+          ch = " ";
+          space = true;
+        } else {
+          space = false;
+          if (code === 160) ch = " ";
+        }
+        text += ch;
+        where.push([node, i]);
+      }
+    }
+    return { text, where };
+  }
+
+  const foldByCharacter = (text: string) =>
+    Array.from({ length: text.length }, (_, i) => {
+      const lower = text.charAt(i).toLowerCase();
+      return lower.length === 1 ? lower : text.charAt(i);
+    }).join("");
+
+  it("finds the same hits, in the same places, as reading the text a character at a time", () => {
+    let state = 20260101;
+    const random = (n: number) => {
+      // mulberry32: a fixed sequence, so a failure can be run again.
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+    };
+    const tokens = ["a", "b", "ab", "A", "B", " ", "  ", "\n", "\t", "\u00a0", "\u00a0\u00a0", " \n\t ", "\u0130", "\u03a3", "\u03c3", "\u00c0", "\u00e0", "xy"];
+    const needles = ["a", "b", "A", "ab", "a b", "b a", " ", "ab ", " ab", "\u0130", "\u03c3", "\u03a3", "\u00e0", "\u00c0 a", "a  b", "x"];
+    const pick = <T,>(items: T[]) => items[random(items.length)];
+    const fill = (parent: Element, depth: number) => {
+      for (let i = 0, n = 1 + random(4); i < n; i++) {
+        if (depth < 2 && random(3) === 0) {
+          const inline = document.createElement(pick(["b", "i", "span"]));
+          fill(inline, depth + 1);
+          parent.appendChild(inline);
+        } else {
+          let value = "";
+          for (let j = 0, m = 1 + random(4); j < m; j++) value += pick(tokens);
+          parent.appendChild(document.createTextNode(value));
+        }
+      }
+    };
+
+    let hits = 0;
+    for (let round = 0; round < 250; round++) {
+      document.body.innerHTML = "";
+      const block = document.createElement(random(2) ? "p" : "pre");
+      fill(block, 0);
+      document.body.appendChild(block);
+      const { api, posted } = load();
+      const { text, where } = readByCharacter(block);
+      for (const caseSensitive of [false, true]) {
+        for (const query of [pick(needles), pick(needles)]) {
+          const needle = caseSensitive ? query : foldByCharacter(query);
+          const haystack = caseSensitive ? text : foldByCharacter(text);
+          const expected: Array<[Node, number, Node, number]> = [];
+          for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + needle.length)) {
+            expected.push([where[at][0], where[at][1], where[at + needle.length - 1][0], where[at + needle.length - 1][1] + 1]);
+          }
+          const label = `round ${round}, “${query}”${caseSensitive ? " exactly" : ""} in ${JSON.stringify(block.textContent)}`;
+          const result = find(api, posted, query, { caseSensitive });
+          expect(result?.total, label).toBe(expected.length);
+          expected.forEach(([startNode, startOffset, endNode, endOffset], i) => {
+            const range = api.rangeAt(i)!;
+            expect([range.startContainer, range.startOffset, range.endContainer, range.endOffset], label).toEqual([
+              startNode, startOffset, endNode, endOffset,
+            ]);
+          });
+          hits += expected.length;
+        }
+      }
+    }
+    // The cases are meant to find things: a run of nothing found would pass for the wrong reason.
+    expect(hits).toBeGreaterThan(500);
   });
 
   it("never matches across block boundaries or line breaks", () => {
@@ -199,6 +309,40 @@ describe("htmlFindScript matching", () => {
     expect(find(api, posted, "one")).toMatchObject({ total: 2 });
     expect(find(api, posted, "")).toEqual(expect.objectContaining({ total: 0, current: -1 }));
     expect(registry.size).toBe(0);
+  });
+
+  it("leaves out the subtrees an embedding page marks as its own furniture, and cuts the text around them", () => {
+    document.body.innerHTML = [
+      '<p>pre<span data-skip>needle</span>post needle</p>',
+      '<div data-skip><p>needle <b>needle</b></p></div>',
+      "<p>a needle here</p>",
+    ].join("");
+    const { api, posted } = load({ skip: "[data-skip]" });
+    expect(find(api, posted, "needle")).toMatchObject({ total: 2 });
+    expect(find(api, posted, "prepost")).toMatchObject({ total: 0 });
+    // Without the option nothing is left out.
+    const plain = load();
+    expect(find(plain.api, plain.posted, "needle")).toMatchObject({ total: 5 });
+  });
+
+  it("ignores a skip selector that is not valid", () => {
+    document.body.innerHTML = "<p>needle</p>";
+    const { api, posted } = load({ skip: "[" });
+    expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
+  });
+
+  it("lets the embedding page read the hits in document order", () => {
+    document.body.innerHTML = "<p>one</p><p>two one</p>";
+    const { api, posted } = load();
+    expect(api.count()).toBe(0);
+    expect(api.rangeAt(0)).toBeNull();
+    find(api, posted, "one");
+    expect(api.count()).toBe(2);
+    expect(api.rangeAt(0)?.toString()).toBe("one");
+    expect(api.rangeAt(1)?.startContainer.parentElement?.textContent).toBe("two one");
+    expect(api.rangeAt(2)).toBeNull();
+    find(api, posted, "");
+    expect(api.count()).toBe(0);
   });
 });
 
@@ -278,8 +422,13 @@ describe("htmlFindScript navigation and painting", () => {
     expect(registry.get("ah-find-current")?.size).toBe(1);
     expect(registry.get("ah-find-current")?.priority).toBe(1);
     const first = [...registry.get("ah-find-current")!][0];
+    const object = registry.get("ah-find-current");
     go(api, posted, 1);
     expect([...registry.get("ah-find-current")!][0]).not.toBe(first);
+    // The same Highlight object carries the current hit from one to the next: WebKit leaves the old one painted when the
+    // object in the registry is replaced.
+    expect(registry.get("ah-find-current")).toBe(object);
+    expect(registry.get("ah-find-current")?.size).toBe(1);
     expect(registry.get("ah-find")?.size).toBe(3);
     api.handleCommand({ type: "ah-html-find-clear" });
     expect(registry.size).toBe(0);
@@ -296,6 +445,23 @@ describe("htmlFindScript navigation and painting", () => {
     expect(document.head.querySelectorAll("style[data-ah-find-style]")).toHaveLength(1);
     find(dark.api, dark.posted, "ab");
     expect(document.head.querySelectorAll("style[data-ah-find-style]")).toHaveLength(1);
+  });
+
+  it("redraws the hits in the colours of a new theme when the host changes it", () => {
+    document.body.innerHTML = "<p>ab</p>";
+    const { api, posted } = load({ theme: "light" });
+    find(api, posted, "ab");
+    const style = document.head.querySelector("style[data-ah-find-style]");
+    expect(style?.textContent).toContain("rgba(255, 214, 10, 0.72)");
+    api.setTheme("dark");
+    expect(document.head.querySelector("style[data-ah-find-style]")).toBe(style);
+    expect(style?.textContent).toContain("rgba(255, 214, 10, 0.42)");
+    expect(style?.textContent).not.toContain("rgba(255, 214, 10, 0.72)");
+    // A search that comes after is drawn the same way, and a theme set before any search is not an error.
+    find(api, posted, "ab");
+    expect(document.head.querySelector("style[data-ah-find-style]")?.textContent).toContain("rgba(255, 159, 10, 0.62)");
+    const fresh = load();
+    expect(() => fresh.api.setTheme("light")).not.toThrow();
   });
 
   // The overlay lives in a closed shadow root; keep hold of the roots the runtime creates.
@@ -409,6 +575,40 @@ describe("htmlFindScript scrolling", () => {
     find(api, posted, "needle", { navigate: true });
     go(api, posted, 1);
     expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("never pushes the page past its top or its end", () => {
+    document.body.innerHTML = "<p>needle</p>";
+    const scrollBy = viewport();
+    Object.defineProperty(document.documentElement, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(document.documentElement, "scrollWidth", { configurable: true, value: 800 });
+    // Near the top of a page that is at its top: centring would need a scroll to a negative offset.
+    Range.prototype.getClientRects = (() => [rectOf(5)]) as unknown as Range["getClientRects"];
+    const { api, posted } = load();
+    find(api, posted, "needle", { navigate: true });
+    expect(scrollBy).not.toHaveBeenCalled();
+    // Near the end of the page: only as far as the end.
+    Range.prototype.getClientRects = (() => [rectOf(900)]) as unknown as Range["getClientRects"];
+    find(api, posted, "needle", { navigate: true });
+    expect(scrollBy).toHaveBeenCalledWith(0, 400);
+  });
+
+  it("leaves the page itself to a host that scrolls it, and still moves the containers inside it", () => {
+    document.body.innerHTML = '<div id="pane" style="overflow-y: auto; overflow-x: hidden"><p>needle</p></div>';
+    const scrollBy = viewport();
+    const pane = document.getElementById("pane")!;
+    let scrollTop = 0;
+    Object.defineProperty(pane, "scrollTop", { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; } });
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(pane, "clientHeight", { configurable: true, value: 100 });
+    pane.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 700 }) as DOMRect;
+    Range.prototype.getClientRects = (() => [rectOf(2000)]) as unknown as Range["getClientRects"];
+    const { api, posted } = load({ hostScrolls: true });
+    find(api, posted, "needle", { navigate: true });
+    expect(scrollTop).not.toBe(0);
+    expect(scrollBy).not.toHaveBeenCalled();
+    // The answer carries the rect the host scrolls by.
+    expect(posted[posted.length - 1]).toHaveProperty("rect");
   });
 
   it("scrolls the nested container that holds the hit before the page", () => {

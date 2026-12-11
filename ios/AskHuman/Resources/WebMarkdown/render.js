@@ -1006,9 +1006,11 @@
       'if(h>0&&h!==lh){lh=h;P({type:"ah-html-height",nonce:N,height:h},"*");}}' +
       'function start(){rh();if(typeof ResizeObserver!=="undefined"&&document.body){new ResizeObserver(rh).observe(document.body);}window.addEventListener("load",rh);setTimeout(rh,50);}' +
       'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start,{once:true});else start();})();';
+    // The card is searched by the page's find (find.js), through a runtime of its own inside the frame.
+    var find = window.AHFind ? '<script>' + window.AHFind.bootstrap(nonce, theme) + '</script>' : '';
     var inject = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + HTML_CSP + '">' +
       '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<meta name="color-scheme" content="' + theme + '"><style>' + css + '</style><script>' + bridge + '</script>';
+      '<meta name="color-scheme" content="' + theme + '"><style>' + css + '</style><script>' + bridge + '</script>' + find;
     var headMatch = /<head\b[^>]*>/i.exec(source);
     if (headMatch) {
       var idx = headMatch.index + headMatch[0].length;
@@ -1071,6 +1073,7 @@
       iframe.setAttribute('title', word('htmlPreview'));
       iframe.style.height = HTML_DEFAULT_HEIGHT + 'px';
       canvas.appendChild(iframe);
+      if (window.AHFind) window.AHFind.cardCreated(iframe, nonce);
       window.addEventListener('message', onMessage);
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.registerHtml) {
         var token = 'h' + Math.random().toString(36).slice(2) + Date.now().toString(36);

@@ -159,15 +159,18 @@ struct SessionRequestPage: View {
             hosts.presentedEditor = nil
         }) { route in
             AnnotationEditorSheet(edit: route.edit, composer: route.composer, host: route.host, showsSendHint: !visit.isGroup)
+                .coversFind()
                 .onAppear { hosts.presentedEditor = route.host }
         }
         .sheet(isPresented: $listing, onDismiss: afterTheList) {
             if groupedList || visit.isGroup {
                 GroupAnnotationListSheet(sections: sections, total: sectionCount) { listing = false }
+                    .coversFind()
                     .onAppear { groupedList = true }
             } else {
                 let host = hosts[owner.id]
                 AnnotationListSheet(composer: composer, host: host)
+                    .coversFind()
                     .onAppear { host.listing = true }
                     .onChange(of: host.listing) { _, up in if !up { listing = false } }
             }

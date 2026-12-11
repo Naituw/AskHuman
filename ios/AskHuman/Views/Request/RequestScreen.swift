@@ -50,6 +50,8 @@ struct RequestScreen: View {
     @State private var confirmDismiss = false
     /// Keeps the history of the earlier exchanges of this request's session, when it has one (docs/specs/ios-session-history.md).
     @State private var historyHolder = RequestHistoryHolder()
+    /// The search of the page (see `Find/`): its bar, its shortcuts, and what is on the page that takes part.
+    @State private var find = FindSession()
 
     private var hasNeighbors: Bool {
         store.adjacentRequest(to: id, direction: -1) != nil || store.adjacentRequest(to: id, direction: 1) != nil
@@ -76,12 +78,8 @@ struct RequestScreen: View {
         return visit
     }
 
-    private var hasMore: Bool {
-        if pageToCancel != nil { return true }
-        guard let item = menuItem else { return false }
-        let hasNoteRemoval = item.view?.ask?.isNote == true && store.canRemoveForNow(item)
-        return canCancel(item) || item.view?.confirm?.dismissIndex != nil || history != nil || hasNoteRemoval
-    }
+    /// The menu is there for every request that is known: the search of the page is in it.
+    private var hasMore: Bool { menuItem != nil }
 
     private func canCancel(_ item: InboxItem) -> Bool { item.view?.ask?.isNote == false }
 
@@ -107,6 +105,7 @@ struct RequestScreen: View {
         let handedOver = store.receipt.flatMap { $0.next == id ? $0 : nil }
         Arrival(from: handedOver, page: RequestPageTransition.shared.snapshot(for: id)) {
             RequestPage(id: id, history: history, cancelFailures: cancellationResult?.failures ?? [])
+                .findable(find)
                 .background { RequestPageCapture(id: id) }
         }
         // A page of its own for every request: nothing of the last one (its scroll position, what was
@@ -183,6 +182,7 @@ struct RequestScreen: View {
         .onChange(of: store.noteVisit(for: id)?.epoch) { cancellationResult = nil }
         .onChange(of: id) { old, _ in
             switching = false
+            find.dismiss()
             cancellation = nil
             confirmDismiss = false
             if store.removalPrompt == old { store.removalPrompt = nil }
@@ -223,6 +223,8 @@ struct RequestScreen: View {
     private var moreMenu: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                Button("Find", systemImage: "magnifyingglass") { find.present() }
+                    .accessibilityIdentifier("request-menu-find")
                 if let history {
                     Button("Session history", systemImage: "clock.arrow.circlepath") { Task { await history.reveal() } }
                         .accessibilityIdentifier("request-menu-session-history")
@@ -669,6 +671,7 @@ struct RequestHeader: View {
         .onTapGesture { showSessionInfo = true }
         .sheet(isPresented: $showSessionInfo) {
             SessionInfoSheet(detail: SessionInfoDetail(item: item))
+                .coversFind()
         }
     }
 

@@ -43,7 +43,7 @@ struct HistoryNoteReply<Details: View>: View {
             }
             if !text.isEmpty {
                 if expanded {
-                    Text(verbatim: text).font(textFont).textSelection(.enabled)
+                    FindableText(text: text).font(textFont).textSelection(.enabled)
                 } else {
                     Text(verbatim: text).font(textFont).lineLimit(2)
                 }

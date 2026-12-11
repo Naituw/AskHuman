@@ -266,6 +266,52 @@ export function checkAgentDocLinks(root = REPO_ROOT) {
   return errors;
 }
 
+// 8. The iOS app deploys to iOS 17, and below iOS 18.4 a few Swift-only WebKit conveniences (the async and `Result` forms
+//    of `evaluateJavaScript(_:in:contentWorld:)`, `callAsyncJavaScript`, `createPDF`, `find`, ...) are symbols of
+//    `libswiftWebKit.dylib`. The iOS 18.4+ systems no longer have that library, so an app that links it stops at launch
+//    there ("Library not loaded: /usr/lib/swift/libswiftWebKit.dylib"). The Objective-C spellings, whose handler takes
+//    `(value, error)`, are fine (`__evaluateJavaScript(_:inFrame:in:completionHandler:)` is the one with a content world).
+const WEBKIT_OVERLAY_USES = [
+  [/\bcallAsyncJavaScript\b/, "callAsyncJavaScript"],
+  [/\bcreateWebArchiveData\b/, "createWebArchiveData"],
+  [/\bcreatePDF\s*\(/, "createPDF"],
+  [/\.pdf\s*\(\s*configuration\b/, "pdf(configuration:)"],
+  [/\bWKFind(?:Configuration|Result)\b/, "WKWebView.find"],
+  [/\bWKPDFConfiguration\b/, "WKPDFConfiguration"],
+  [/\bproxyConfigurations\b/, "proxyConfigurations"],
+  [/\bevaluateJavaScript\s*\([^)]*\bcontentWorld\s*:/, "evaluateJavaScript(_:in:contentWorld:)"],
+  [
+    /\bevaluateJavaScript\s*\([^)]*\bin\s*:[^)]*\bin\s*:[^)]*\)\s*\{\s*\w+\s+in\b/,
+    "the Result handler of evaluateJavaScript(_:in:in:)",
+  ],
+];
+
+export function checkIosWebKitOverlay(root = REPO_ROOT) {
+  const files = walkFiles(path.join(root, "ios/AskHuman"), (full) => full.endsWith(".swift"));
+  const packages = path.join(root, "ios/Packages");
+  if (existsSync(packages)) {
+    for (const entry of readdirSync(packages, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      walkFiles(path.join(packages, entry.name, "Sources"), (full) => full.endsWith(".swift"), files);
+    }
+  }
+  const errors = [];
+  for (const file of files) {
+    const rel = path.relative(root, file).replaceAll("\\", "/");
+    const lines = readFileSync(file, "utf8").split(/\r?\n/).map((line) => line.replace(/\/\/.*$/, ""));
+    const text = lines.join("\n");
+    for (const [pattern, name] of WEBKIT_OVERLAY_USES) {
+      const found = pattern.exec(text);
+      if (!found) continue;
+      const line = text.slice(0, found.index).split("\n").length;
+      errors.push(
+        `${rel}:${line} uses ${name}, which links libswiftWebKit.dylib (missing from iOS 18.4+); call the Objective-C form instead (see the note above checkIosWebKitOverlay)`
+      );
+    }
+  }
+  return errors;
+}
+
 export function checkRustfmt(root = REPO_ROOT) {
   try {
     execFileSync(
@@ -288,6 +334,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["production-import-graph", () => checkProductionImportGraph(root)],
     ["manifest-versions", () => checkManifestVersions(root)],
     ["agent-doc-links", () => checkAgentDocLinks(root)],
+    ["ios-webkit-overlay", () => checkIosWebKitOverlay(root)],
   ];
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);

@@ -268,6 +268,11 @@ struct WideBlockViewer: View {
         }
         .onChange(of: compactPhone, initial: true) { WideBlockOrientation.setReaderOpen(true) }
         .onDisappear { WideBlockOrientation.setReaderOpen(false) }
+        // An expanded block is a screen of its own: it does not join the search of the page it was opened from (the cover
+        // inherits that page's environment).
+        .environment(\.findSession, nil)
+        .environment(\.textFind, nil)
+        .coversFind()
     }
 
     private var zoomResetKey: String {

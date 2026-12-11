@@ -140,7 +140,7 @@ private struct QuestionCard: View {
                         if ask.isMarkdown {
                             MarkdownView(text: question.text, baseFont: .body.weight(.semibold))
                         } else {
-                            Text(verbatim: question.text).font(.body.weight(.semibold))
+                            FindableText(text: question.text).font(.body.weight(.semibold))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

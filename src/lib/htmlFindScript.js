@@ -1,4 +1,6 @@
 /* In-page find runtime for the sandboxed HTML preview (desktop attachment panel and inline cards).
+ * The phone app bundles a byte-identical copy (ios/AskHuman/Resources/WebMarkdown/htmlFindScript.js, kept equal
+ * by a test) and runs it on its message pages, text and HTML attachments and inline cards as well.
  *
  * Injected into <head> before author scripts. The host cannot reach into the opaque-origin iframe, so
  * the text search, highlighting and scrolling live here; the host exchanges nonce-tagged messages only
@@ -9,8 +11,11 @@
  * so a phrase is found whatever its line breaks and indentation in the source, and text that is not
  * rendered (display:none, visibility:hidden, a closed <details>) is not searched.
  *
- * Exposes `initAskHumanHtmlFind(config)` (`config`: nonce, theme, mac, post) inside a private IIFE closure;
- * never leaks globals when wrapped by the host loader.
+ * Exposes `initAskHumanHtmlFind(config)` (`config`: nonce, theme, mac, post, and optionally `skip`, a CSS selector
+ * of the subtrees that are the page's own furniture and not its text, and `hostScrolls`, set by a host that scrolls the
+ * page itself and wants only the containers inside it moved) inside a private IIFE closure; never leaks
+ * globals when wrapped by the host loader. The object it returns also lets an embedding page read the hits
+ * (`count`, `rangeAt`) to put them in reading order with its own, and change the theme the hits are drawn in.
  */
 function initAskHumanHtmlFind(config) {
   "use strict";
@@ -19,6 +24,10 @@ function initAskHumanHtmlFind(config) {
   var post = config.post;
   var DARK = config.theme === "dark";
   var MAC = !!config.mac;
+  var SKIP = typeof config.skip === "string" ? config.skip : "";
+  // The phone's message page is as tall as its text and lies in a scroll view of the app, which brings a hit into view
+  // from the `rect` of the answer. Scrolling the page here would push it into the overscroll of its web view instead.
+  var SCROLLS_PAGE = config.hostScrolls !== true;
   var doc = document;
   var win = window;
 
@@ -30,6 +39,7 @@ function initAskHumanHtmlFind(config) {
   var nativeGetSelection = win.getSelection
     ? win.getSelection.bind(win)
     : function () { return null; };
+  var nativeMatches = typeof Element !== "undefined" && Element.prototype.matches ? Element.prototype.matches : null;
   var nativeSetTimeout = win.setTimeout.bind(win);
   var nativeClearTimeout = win.clearTimeout.bind(win);
   var nativeRAF = win.requestAnimationFrame
@@ -54,8 +64,13 @@ function initAskHumanHtmlFind(config) {
   // Cut the text around them, but their children (an <object>'s fallback, an <svg>'s <text>) still count.
   var BREAK_TAGS = { br: 1, hr: 1, img: 1, svg: 1, object: 1, embed: 1, input: 1 };
   // Same colours as the host's own find marks (popup.css), per theme.
-  var COLOR_ALL = DARK ? "rgba(255, 214, 10, 0.42)" : "rgba(255, 214, 10, 0.72)";
-  var COLOR_CURRENT = DARK ? "rgba(255, 159, 10, 0.62)" : "rgba(255, 159, 10, 0.9)";
+  var COLOR_ALL = "";
+  var COLOR_CURRENT = "";
+  function applyThemeColors() {
+    COLOR_ALL = DARK ? "rgba(255, 214, 10, 0.42)" : "rgba(255, 214, 10, 0.72)";
+    COLOR_CURRENT = DARK ? "rgba(255, 159, 10, 0.62)" : "rgba(255, 159, 10, 0.9)";
+  }
+  applyThemeColors();
   // Drawn over the text instead of behind it, so the fill stays translucent.
   var COLOR_OVERLAY = "rgba(255, 159, 10, 0.35)";
 
@@ -121,23 +136,50 @@ function initAskHumanHtmlFind(config) {
     return true;
   }
 
-  // Every run of whitespace reads as one space, preformatted text included: "a   b" and "a b" find each other.
+  // Whitespace that renders as one space. A no-break space is not part of it: it is a space of its own that nothing
+  // folds into.
+  var BLANKS = /[ \t\n\r\f]+/g;
+  var BLANKS_AT_START = /^[ \t\n\r\f]+/;
+  var BLANKS_AT_END = /[ \t\n\r\f]$/;
+  var SEVERAL_BLANKS = /[ \t\n\r\f]{2,}/g;
+  var NO_BREAK_SPACES = /\u00a0/g;
+
+  // Every run of whitespace reads as one space, preformatted text included: "a   b" and "a b" find each other. A run of
+  // text keeps what each of its text nodes gave it as a piece, and with it only the places where the text is shorter
+  // than the node's (the blanks that were folded away), so a log of megabytes costs a few passes of the engine's own
+  // string functions and not an entry for every character.
   function appendText(run, node, value) {
-    for (var i = 0; i < value.length; i++) {
-      var ch = value.charAt(i);
-      var code = value.charCodeAt(i);
-      if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12) {
-        if (run.space) continue;
-        ch = " ";
-        run.space = true;
-      } else {
-        run.space = false;
-        if (code === 160) ch = " ";
-      }
-      run.text += ch;
-      run.nodes.push(node);
-      run.offsets.push(i);
+    // After a space (or at the start of a run) the blanks that open the node add nothing.
+    var lead = 0;
+    if (run.space) {
+      var head = BLANKS_AT_START.exec(value);
+      if (head) lead = head[0].length;
     }
+    // `at[i]` is the index in the piece's text from which its characters sit `shift[i]` further on in the node.
+    var at = null;
+    var shift = null;
+    var dropped = lead;
+    if (lead) {
+      at = [0];
+      shift = [lead];
+    }
+    SEVERAL_BLANKS.lastIndex = lead;
+    var blanks;
+    while ((blanks = SEVERAL_BLANKS.exec(value))) {
+      if (!at) {
+        at = [];
+        shift = [];
+      }
+      // The first blank stays, the rest go: what follows starts one character after the one that stays.
+      at.push(blanks.index - dropped + 1);
+      dropped += blanks[0].length - 1;
+      shift.push(dropped);
+    }
+    var text = (lead ? value.slice(lead) : value).replace(BLANKS, " ").replace(NO_BREAK_SPACES, " ");
+    run.space = BLANKS_AT_END.test(value);
+    if (!text) return;
+    run.pieces.push({ node: node, start: run.text.length, at: at, shift: shift });
+    run.text += text;
   }
 
   function addText(node, runs, state) {
@@ -147,11 +189,21 @@ function initAskHumanHtmlFind(config) {
     if (!infoOf(parent).visible) return;
     var block = blockOf(parent);
     if (!state.run || block !== state.block) {
-      state.run = { text: "", nodes: [], offsets: [], space: true, folded: null };
+      state.run = { text: "", pieces: [], space: true, folded: null };
       state.block = block;
       runs.push(state.run);
     }
     appendText(state.run, node, value);
+  }
+
+  // The page's own furniture (an embedding page marks it): drawn, but not part of the text, like an opaque element.
+  function isSkipped(el) {
+    if (!SKIP || !nativeMatches) return false;
+    try {
+      return nativeMatches.call(el, SKIP);
+    } catch (_) {
+      return false;
+    }
   }
 
   // The next node in document order that is not inside `node`, never leaving `root`.
@@ -173,7 +225,7 @@ function initAskHumanHtmlFind(config) {
       } else if (node.nodeType === 1) {
         var name = node.localName;
         if (!HIDDEN_TAGS[name] && !hiddenByClosedDetails(node) && infoOf(node).display !== "none") {
-          if (OPAQUE_TAGS[name]) {
+          if (OPAQUE_TAGS[name] || isSkipped(node)) {
             state.run = null;
           } else {
             if (BREAK_TAGS[name]) state.run = null;
@@ -195,8 +247,15 @@ function initAskHumanHtmlFind(config) {
 
   // ===== Matching =====
 
-  // Lower-case char by char so indices stay aligned with the original text.
+  // Lower-cases without moving a character: indices of the folded text are those of the original. Only two characters
+  // lower-case to more or to less than themselves according to what is around them (a capital sigma at the end of a
+  // word, and the dotted capital I), so a text with neither is folded in one go, and any other goes char by char.
+  var CASE_BY_CONTEXT = /[\u0130\u03a3]/;
   function fold(text) {
+    if (!CASE_BY_CONTEXT.test(text)) {
+      var lower = text.toLowerCase();
+      if (lower.length === text.length) return lower;
+    }
     var out = "";
     for (var i = 0; i < text.length; i++) {
       var c = text.charAt(i);
@@ -211,12 +270,40 @@ function initAskHumanHtmlFind(config) {
     return caseSensitive ? q : fold(q);
   }
 
+  // Where the character at `index` of a run is: its text node and its offset in it.
+  function locate(run, index) {
+    var pieces = run.pieces;
+    var lo = 0;
+    var hi = pieces.length - 1;
+    while (lo < hi) {
+      var mid = (lo + hi + 1) >> 1;
+      if (pieces[mid].start <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    var piece = pieces[lo];
+    var offset = index - piece.start;
+    var at = piece.at;
+    if (at && at[0] <= offset) {
+      var first = 0;
+      var last = at.length - 1;
+      while (first < last) {
+        var between = (first + last + 1) >> 1;
+        if (at[between] <= offset) first = between;
+        else last = between - 1;
+      }
+      offset += piece.shift[first];
+    }
+    return { node: piece.node, offset: offset };
+  }
+
   function makeRange(run, start, end) {
     if (!nativeCreateRange) return null;
     var range = nativeCreateRange();
     try {
-      range.setStart(run.nodes[start], run.offsets[start]);
-      range.setEnd(run.nodes[end - 1], run.offsets[end - 1] + 1);
+      var from = locate(run, start);
+      var to = locate(run, end - 1);
+      range.setStart(from.node, from.offset);
+      range.setEnd(to.node, to.offset + 1);
     } catch (_) {
       return null;
     }
@@ -247,17 +334,32 @@ function initAskHumanHtmlFind(config) {
     if (styleEl && styleEl.isConnected) return;
     styleEl = doc.createElement("style");
     styleEl.setAttribute("data-ah-find-style", "");
-    styleEl.textContent =
-      "::highlight(" + NAME_ALL + ") { background-color: " + COLOR_ALL + "; }\n" +
-      "::highlight(" + NAME_CURRENT + ") { background-color: " + COLOR_CURRENT + "; }";
+    styleEl.textContent = highlightCss();
     (doc.head || doc.documentElement).appendChild(styleEl);
   }
 
+  function highlightCss() {
+    return "::highlight(" + NAME_ALL + ") { background-color: " + COLOR_ALL + "; }\n" +
+      "::highlight(" + NAME_CURRENT + ") { background-color: " + COLOR_CURRENT + "; }";
+  }
+
+  // For a host whose page changes its colour scheme while the runtime stays: the hits are drawn in the new colours.
+  function setTheme(theme) {
+    DARK = theme === "dark";
+    applyThemeColors();
+    if (styleEl && styleEl.isConnected) styleEl.textContent = highlightCss();
+  }
+
+  // One Highlight object stays registered and its range is swapped: replacing the object in the registry leaves the
+  // previous current hit painted in the current colour in WebKit, while `clear()` / `add()` repaint both ranges.
   function paintCurrentHighlight() {
-    highlightCurrent = new HighlightCtor();
+    if (!highlightCurrent) {
+      highlightCurrent = new HighlightCtor();
+      highlightCurrent.priority = 1;
+      cssHighlights.set(NAME_CURRENT, highlightCurrent);
+    }
+    highlightCurrent.clear();
     if (current >= 0 && matches[current]) highlightCurrent.add(matches[current]);
-    highlightCurrent.priority = 1;
-    cssHighlights.set(NAME_CURRENT, highlightCurrent);
   }
 
   function ensureOverlay() {
@@ -405,9 +507,19 @@ function initAskHumanHtmlFind(config) {
       }
       el = el.parentElement;
     }
-    var vy = centerDelta(rect.top, rect.bottom, 0, win.innerHeight);
-    var vx = centerDelta(rect.left, rect.right, 0, win.innerWidth);
+    if (!SCROLLS_PAGE) return;
+    var root = doc.documentElement || {};
+    var vy = withinPage(centerDelta(rect.top, rect.bottom, 0, win.innerHeight), win.pageYOffset, win.innerHeight, root.scrollHeight);
+    var vx = withinPage(centerDelta(rect.left, rect.right, 0, win.innerWidth), win.pageXOffset, win.innerWidth, root.scrollWidth);
     if (vx || vy) win.scrollBy(vx, vy);
+  }
+
+  // `delta` cut down to what the page can move: a page pushed past its top or end would go into the overscroll of an
+  // iOS web view instead (an unknown extent, as in a document without layout, sets no upper limit).
+  function withinPage(delta, offset, viewport, extent) {
+    offset = offset || 0;
+    var max = extent > 0 ? Math.max(0, extent - viewport) : Infinity;
+    return Math.min(max, Math.max(0, offset + delta)) - offset;
   }
 
   // ===== Commands from the host =====
@@ -559,5 +671,11 @@ function initAskHumanHtmlFind(config) {
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", announceReady);
   else announceReady();
 
-  return { handleCommand: handleCommand, onKeydown: onKeydown };
+  return {
+    handleCommand: handleCommand,
+    onKeydown: onKeydown,
+    count: function () { return matches.length; },
+    rangeAt: function (index) { return matches[index] || null; },
+    setTheme: setTheme
+  };
 }

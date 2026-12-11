@@ -172,6 +172,8 @@ private struct SessionExchangeCard: View {
     /// The Mac the exchange is from: a picture's original is fetched from it.
     let macId: String
     @State private var expanded = false
+    /// The search of the page the card is on (see `Find/`).
+    @Environment(\.findSession) private var findSession
     /// The picture just tapped: it opens the viewer, or says why there is nothing to open.
     @State private var tapped: AssetRef?
     /// About four lines of the message, whatever the text size.
@@ -194,6 +196,9 @@ private struct SessionExchangeCard: View {
                 if expanded { extras(pictures) }
             }
         }
+        // A folded card cuts what it holds short (a few lines of the message, the first two questions): only an open one
+        // takes part in the search of the page, so that no hit is counted where it cannot be seen.
+        .environment(\.findSession, expanded ? findSession : nil)
         .card()
         // An answer the Mac gave by itself (away or mute) is there to explain what the Agent did, not to be weighed.
         .opacity(automatic ? 0.6 : 1)
@@ -291,7 +296,7 @@ private struct SessionExchangeCard: View {
         if exchange.markdown {
             MarkdownView(text: text, baseFont: .subheadline)
         } else {
-            Text(verbatim: text).font(.subheadline).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            FindableText(text: text).font(.subheadline).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -336,7 +341,7 @@ private struct SessionExchangeCard: View {
         } else if exchange.markdown {
             MarkdownView(text: question.text, baseFont: .subheadline.weight(.medium))
         } else {
-            Text(verbatim: question.text).font(.subheadline.weight(.medium)).textSelection(.enabled)
+            FindableText(text: question.text).font(.subheadline.weight(.medium)).textSelection(.enabled)
         }
     }
 
@@ -348,10 +353,10 @@ private struct SessionExchangeCard: View {
         } else if expanded {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(question.selected.enumerated()), id: \.offset) { _, option in
-                    Text(verbatim: "✓ " + option).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                    FindableText(text: "✓ " + option).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if let written {
-                    Text(verbatim: written).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                    FindableText(text: written).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
