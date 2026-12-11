@@ -634,5 +634,88 @@ describe("a session's notes as one row of the Sidebar", () => {
         expect(cascade(counted("expanded").meta, "max-height")).toBe("20px");
       });
     });
+
+    // In the small window a row is its title alone, and the avatar and the title are level with each other: both at the middle
+    // of the row, for one line of title and for two. Beside a second line they hang from the top, as they always did.
+    describe("the avatar, the title and the flags of a row in the small window", () => {
+      function aligned(form: "expanded" | "collapsed", secondLine = false) {
+        document.body.innerHTML = `
+          <div class="inbox-root" data-view="${form}" data-primary="yes" data-sidebar="on">
+            <div class="inbox-entry">
+              <button class="inbox-row"><span class="inbox-avatar-slot${secondLine ? " has-meta" : ""}"><span class="inbox-avatar"></span></span><span class="inbox-row-content"><strong>Title</strong></span></button>
+              <div class="row-flags"><button class="row-flag"></button></div>
+            </div>
+          </div>`;
+        const query = (selector: string) => document.querySelector(selector)!;
+        return { slot: query(".inbox-avatar-slot"), content: query(".inbox-row-content"), flags: query(".row-flags"), flag: query(".row-flag") };
+      }
+
+      it("stands every row's avatar in a column of its own beside the title, and says whether the row has a second line", () => {
+        const rows = sidebar().findAll(".inbox-row");
+        expect(rows.length).toBeGreaterThan(1);
+        const withLine = rows.map(row => {
+          const slot = row.element.querySelector(":scope > .inbox-avatar-slot")!;
+          expect(slot, row.attributes("data-inbox-row")).not.toBeNull();
+          expect([...slot.children].map(child => child.classList.contains("inbox-avatar"))).toEqual([true]);
+          expect(slot.nextElementSibling?.classList.contains("inbox-row-content")).toBe(true);
+          const hasSecondLine = row.element.querySelector(".inbox-row-meta") !== null;
+          expect(slot.classList.contains("has-meta"), row.attributes("data-inbox-row")).toBe(hasSecondLine);
+          return hasSecondLine;
+        });
+        // Both kinds are among the rows, or the check above says nothing about one of them.
+        expect(withLine).toContain(true);
+        expect(withLine).toContain(false);
+      });
+
+      it("keeps the avatar's column and the title's column as tall as the row, with room to share between two spacers", () => {
+        for (const form of ["expanded", "collapsed"] as const) {
+          const { slot, content } = aligned(form);
+          for (const [name, column] of [["avatar", slot], ["title", content]] as const) {
+            const label = `${form} ${name}`;
+            expect(cascade(column, "display"), label).toBe("flex");
+            expect(cascade(column, "flex-direction"), label).toBe("column");
+            expect(cascade(column, "align-self"), label).toBe("stretch");
+            for (const spacer of ["::before", "::after"] as const) expect(cascade(column, "content", spacer), `${label} ${spacer}`).toBe('""');
+            expect(cascade(column, "flex-grow", "::after"), label).toBe("1");
+          }
+        }
+      });
+
+      it("hangs both from the top in the Sidebar and sits both at the middle in the small window", () => {
+        const sidebarColumns = aligned("expanded");
+        const smallColumns = aligned("collapsed");
+        for (const name of ["slot", "content"] as const) {
+          expect(cascade(sidebarColumns[name], "flex-grow", "::before"), `Sidebar ${name}`).toBe("0");
+          expect(cascade(smallColumns[name], "flex-grow", "::before"), `small window ${name}`).toBe("1");
+        }
+      });
+
+      it("glides between the two, instead of jumping", () => {
+        for (const form of ["expanded", "collapsed"] as const) {
+          const { slot, content } = aligned(form);
+          for (const column of [slot, content]) expect(cascade(column, "transition", "::before"), form).toContain("flex-grow");
+        }
+        expect(cascade(aligned("collapsed").slot, "transition-duration", "::before")).toContain("--ms");
+      });
+
+      it("keeps the avatar waiting for a second line that is going, and the title not: the room around it only appears with the line's going", () => {
+        const delay = (form: "expanded" | "collapsed", secondLine: boolean) => cascade(aligned(form, secondLine).slot, "transition-delay", "::before");
+        expect(delay("collapsed", true)).toContain("--ms");
+        expect(delay("expanded", true)).toBeUndefined();
+        // Without a second line there is nothing to wait for.
+        expect(delay("collapsed", false)).toBeUndefined();
+        for (const form of ["expanded", "collapsed"] as const) expect(cascade(aligned(form, true).content, "transition-delay", "::before"), form).toBeUndefined();
+      });
+
+      it("keeps the flags level with the first line in the Sidebar and with the middle of the row in the small window", () => {
+        const { flags: sidebarFlags } = aligned("expanded");
+        expect(cascade(sidebarFlags, "top")).toBe("7px");
+        const { flags, flag } = aligned("collapsed");
+        // The middle of the row, less half the flag: the flag is 22px tall.
+        const half = /^calc\(50% - (\d+)px\)$/.exec(cascade(flags, "top") ?? "")?.[1];
+        expect(Number(half) * 2).toBe(Number.parseInt(cascade(flag, "height")!, 10));
+        expect(cascade(flags, "transition")).toContain("top");
+      });
+    });
   });
 });
