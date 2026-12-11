@@ -1,6 +1,6 @@
 # 会话标题：同步与历史（Session Title Sync & History）
 
-- 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10）；实现进度：P1a、P1b 已合入 main，P1c 已实现（见 §9 各阶段的「实现状态」），P2 / P3 待实现
+- 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10）；实现进度：P1a、P1b、P1c 已合入 main，P2 已实现（见 §9 各阶段的「实现状态」），P3 待实现
 - 分支：`feat/session-title-sync`（独立 Dev Worktree `../HumanInLoop-title-sync`）· 关联项目待办 #4
 - 范围：把 dotfiles 的 `agent-title` 产品化为 AskHuman 的配套功能；新增「会话标题历史」
 - 阅读顺序：§0 决策表 → §3 架构 → §6 标题历史 → §7 UI → §9 阶段与验收；其余按需
@@ -292,6 +292,12 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 
 - `agents title` 编排器（§3.2）、容器层与 Antigravity 的 Rust 移植、配置 / 设置 UI / `AgentModeStatus`、协议段落与 MCP 工具、`skipped: disabled` 语义、`--agent-help`、cutover（§10）。
 - 验收：在 Rex / tmux / Zellij / 普通终端 / Antigravity 里各跑一次，标题同步；总开关关闭后命令 `skipped: disabled` 且协议里无该节；切换开关后各 Agent 协议被正确重渲染；Windows 仅 OSC 2 不报错。
+- 实现状态：已完成，与上文有以下落差（均不改变已定决策）：
+  - 编排器与各层在 `agents/title_sync.rs`，CLI 与 MCP 共用：终端层（Rex → tmux → Zellij → OSC 2，首个命中即止，命中后失败也不再落到下一个）、Antigravity 层（只连回环地址，token 不出本机；MCP 调用必须绑定到环境里的那个会话才走这一层）、AskHuman 层（daemon IPC，MCP 里放进 `spawn_blocking`）；本地层与 daemon 调用并发。Rex / tmux / Zellij 的命令都带 `--`，以 `-` 开头的标题仍是标题。标题进入任何一层之前统一清洗并截到 64 字，去掉控制字符与双向标记。
+  - 命令增加 `--dry-run`（只打印每层会做什么，永不动真实终端与宿主；沿用 `agent-title` 的同名选项）与 `-v`（每层一行 `✓ / – / ✗`）；除用法错误外退出码恒为 0。`--clear` 只触达 AskHuman 层。
+  - MCP 工具 `set_session_title { title, clear? }` 已加入工具目录、Grok 侧信道绑定、Claude / Cursor 的 hook 绑定与权限白名单；总开关关闭时 MCP 服务把该工具撤掉。Codex / Claude 的权限白名单同时放行 `agents title`（`--history` / `--clear` / `--dry-run` / `-v` 与 `--` 之后的字面标题），否则每次命名都会弹权限确认。
+  - 设置：`AppConfig.sessionTitle`（总开关、`perAgent`、`syncTerminal`、`syncNative`、`recordHistory`，缺省全开）；Agents 页新增「会话标题」一组（含「清除标题历史」），各 Agent 页在已接入时多一行「会话标题规则」。保存走 `save_session_title_settings`，只重渲染规则真正变化的 Agent，并返回逐 Agent 的结果（失败可重试）；`AskHuman config set/unset sessionTitle.*` 同样重渲染。没有新增 `AgentModeStatus.title`：行状态由配置 + 现有 `ruleNeedsUpdate` 得出，原生等级标注（L0 / L1 / L2）留给 P3 随各宿主结论一起加。
+  - 与 D5 的差异：升级 AskHuman 后**不会**静默改写你的 Agent 规则文件（这是全项目的托管产物约定：升级只显示「有更新」，由你点「更新」或运行 `AskHuman agents update`）。所以「默认开启」对新装与已装用户都成立，但已装用户要点一次「更新」规则才会带上这一节；发布说明里写明这一步。
 
 ### P3 逐宿主原生回写
 
@@ -302,7 +308,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 
 顺序不可颠倒：
 
-1. 发布 P2；两台电脑都升级 AskHuman，各自实测 `AskHuman agents title -v` 与协议刷新（Cursor / Claude / Codex / Grok / Pi / Antigravity 的托管协议里出现「会话标题」一节）。
+1. 发布 P2；两台电脑都升级 AskHuman，各自对每个 Agent 点一次「更新」（或运行 `AskHuman agents update`），再实测 `AskHuman agents title -v` 与协议刷新（Cursor / Claude / Codex / Grok / Pi / Antigravity 的托管协议里出现「会话标题」一节；Codex 在下个会话开始时生效）。
 2. 同一步清理：删除 dotfiles 的 `private_dot_local/private_bin/executable_agent-title` 与 README「跨环境会话标题工具」一节；删除 my-skills 的 `rules/global/auto-session-title.md` 并 `skills-sync link`；两台电脑 `chezmoi apply` 确认旧命令消失。
 3. 清理前不要提前删，否则旧规则会调用不存在的命令（只会报错，不会阻塞 Agent，但会有噪音）。
 
