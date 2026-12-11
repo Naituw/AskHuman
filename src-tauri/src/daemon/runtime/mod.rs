@@ -3459,6 +3459,21 @@ async fn handle_set_session_title(
             return "skipped: empty title".into();
         };
         let clean = entry.title;
+        // File the change in the title history. Disk work, so off the async threads.
+        {
+            let project = state.agents.cwd_of(kind, &sid);
+            let (sid, clean) = (sid.clone(), clean.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::agents::title_history::observe(
+                    kind,
+                    &sid,
+                    &clean,
+                    crate::agents::title_history::TitleSource::Agent,
+                    project.as_deref(),
+                )
+            })
+            .await;
+        }
         let reg_changed = state.agents.set_explicit_title(
             kind,
             &sid,

@@ -57,6 +57,13 @@ pub(crate) struct FileStamp {
     ino: u64,
 }
 
+impl FileStamp {
+    /// What identifies one version of the file at `path`; `None` when it does not exist.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        file_stamp(path)
+    }
+}
+
 struct CachedStore {
     stamp: Option<FileStamp>,
     entries: HashMap<String, Entry>,
@@ -121,10 +128,13 @@ pub fn sanitize(raw: &str) -> Option<String> {
     }
 }
 
+/// Whether an entry still names its session: it has a title and has not outlived the time to live.
+fn in_force(entry: &Entry, now: u64) -> bool {
+    !entry.title.trim().is_empty() && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
+}
+
 fn prune(entries: &mut BTreeMap<String, Entry>, now: u64) {
-    entries.retain(|_, entry| {
-        !entry.title.trim().is_empty() && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
-    });
+    entries.retain(|_, entry| in_force(entry, now));
     while entries.len() > MAX_ENTRIES {
         let Some(oldest_key) = entries
             .iter()
@@ -281,6 +291,36 @@ pub fn get(kind: AgentKind, session_id: &str) -> Option<String> {
     get_entry(kind, session_id).map(|entry| entry.title)
 }
 
+/// One stored explicit title with the time it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredTitle {
+    pub kind: AgentKind,
+    pub session_id: String,
+    pub title: String,
+    pub updated_at_ms: u64,
+}
+
+/// Every explicit title still in force, for the title history's first backfill.
+pub(crate) fn entries_snapshot() -> Vec<StoredTitle> {
+    entries_snapshot_at(&store_path(), now_ms())
+}
+
+fn entries_snapshot_at(path: &Path, now: u64) -> Vec<StoredTitle> {
+    read_entries_cached(path, now)
+        .into_iter()
+        .filter(|(_, entry)| in_force(entry, now))
+        .filter_map(|(k, entry)| {
+            let (kind, session_id) = k.split_once(':')?;
+            Some(StoredTitle {
+                kind: AgentKind::parse(kind)?,
+                session_id: session_id.to_string(),
+                title: entry.title,
+                updated_at_ms: entry.updated_at_ms,
+            })
+        })
+        .collect()
+}
+
 fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<ExplicitTitle> {
     if session_id.trim().is_empty() {
         return None;
@@ -289,9 +329,7 @@ fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Opt
     let entries = read_entries_cached(path, now);
     entries
         .get(&k)
-        .filter(|entry| {
-            !entry.title.trim().is_empty() && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
-        })
+        .filter(|entry| in_force(entry, now))
         .map(|entry| ExplicitTitle {
             title: entry.title.clone(),
             baseline_native_title: entry
@@ -395,6 +433,36 @@ mod tests {
         let clipped = sanitize(&long).unwrap();
         assert_eq!(clipped.chars().count(), MAX_TITLE_CHARS);
         assert!(clipped.ends_with('…'));
+    }
+
+    #[test]
+    fn entries_snapshot_lists_every_title_in_force_with_its_write_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        let now = 1_700_000_000_000u64;
+        set_at(&file, AgentKind::Codex, "s1", "First task", None, now);
+        set_at(&file, AgentKind::Claude, "s2", "Second task", None, now + 5);
+        let mut stored = entries_snapshot_at(&file, now + 10);
+        stored.sort_by_key(|entry| entry.updated_at_ms);
+        assert_eq!(
+            stored,
+            vec![
+                StoredTitle {
+                    kind: AgentKind::Codex,
+                    session_id: "s1".into(),
+                    title: "First task".into(),
+                    updated_at_ms: now,
+                },
+                StoredTitle {
+                    kind: AgentKind::Claude,
+                    session_id: "s2".into(),
+                    title: "Second task".into(),
+                    updated_at_ms: now + 5,
+                },
+            ]
+        );
+        // A title past its time to live is not in force any more.
+        assert!(entries_snapshot_at(&file, now + TTL_MS + 1_000).is_empty());
     }
 
     #[test]

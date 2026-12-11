@@ -1044,6 +1044,26 @@ export interface HistorySessionTitleResult {
   title: string;
 }
 
+/** Who changed a session's title (mirror of Rust `agents::title_history::TitleSource`). */
+export type SessionTitleSource = "agent" | "manual" | "auto" | "backfill";
+
+/** One stretch of time a session showed one title (mirror of Rust `title_history::TitlePeriod`). */
+export interface SessionTitlePeriod {
+  title: string;
+  src: SessionTitleSource;
+  fromMs: number;
+  /** When the next title replaced this one; null for the title in force now. */
+  toMs: number | null;
+  /** Requests the session sent under this title; set by `session_title_timeline` only. */
+  requests?: number;
+}
+
+/** The title periods of the session a History request belongs to. */
+export interface HistoryTitleTimeline {
+  token: string;
+  periods: SessionTitlePeriod[];
+}
+
 /** Popup-originated initial/retarget filter for the global history window. */
 export type HistoryOpenTarget =
   | { type: "agent"; agentKind: string; sessionId: string }
@@ -1631,6 +1651,13 @@ export interface AppConfig {
   permissions: PermissionsConfig;
   experimental: ExperimentalConfig;
   todoSync?: TodoSyncConfig;
+  sessionTitle?: SessionTitleConfig;
+}
+
+/** Session title settings (Rust `config::SessionTitleConfig`). */
+export interface SessionTitleConfig {
+  /** Keep a history of every change of a session's title (default on). */
+  recordHistory: boolean;
 }
 
 /** Whether each channel secret is currently stored (drives the "Saved" placeholder). */

@@ -32,6 +32,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
     let r = match sub {
         "monitor" => monitor(rest, lang),
         "title" => title_cmd(rest, lang),
+        "find" => super::title_history_cmd::find_cmd(rest, lang),
         "mode" => mode_cmd(rest, lang),
         "update" => update_cmd(rest, lang),
         "permission" => permission_cmd(rest, lang),
@@ -183,18 +184,21 @@ enum TitleCommand {
     Empty { verbose: bool },
     Set { title: String, verbose: bool },
     Clear { verbose: bool },
+    History { json: bool },
 }
 
 fn title_usage(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "usage: agents title [--verbose] [--] <title>\n       agents title --clear [--verbose]",
-        "用法: agents title [--verbose] [--] <标题>\n       agents title --clear [--verbose]",
+        "usage: agents title [--verbose] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "用法: agents title [--verbose] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
     )
 }
 
 fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String> {
     let mut clear = false;
+    let mut history = false;
+    let mut json = false;
     let mut verbose = false;
     let mut literal = false;
     let mut words: Vec<&str> = Vec::new();
@@ -206,6 +210,8 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         match arg.as_str() {
             "--" => literal = true,
             "--clear" => clear = true,
+            "--history" => history = true,
+            "--json" => json = true,
             "-v" | "--verbose" => verbose = true,
             "-h" | "--help" => return Ok(TitleCommand::Help),
             flag if flag.starts_with('-') && flag.len() > 1 => {
@@ -217,6 +223,29 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
             }
             word => words.push(word),
         }
+    }
+    if history {
+        if clear || !words.is_empty() {
+            return Err(cfgio::t(
+                lang,
+                &format!(
+                    "--history cannot be combined with a title or --clear\n\n{}",
+                    title_usage(lang)
+                ),
+                &format!(
+                    "--history 不能与标题或 --clear 同时使用\n\n{}",
+                    title_usage(lang)
+                ),
+            ));
+        }
+        return Ok(TitleCommand::History { json });
+    }
+    if json {
+        return Err(cfgio::t(
+            lang,
+            &format!("--json only goes with --history\n\n{}", title_usage(lang)),
+            &format!("--json 只能与 --history 一起使用\n\n{}", title_usage(lang)),
+        ));
     }
     if clear {
         if !words.is_empty() {
@@ -256,6 +285,9 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
         }
         TitleCommand::Set { title, verbose } => (Some(title), false, verbose),
         TitleCommand::Clear { verbose } => (None, true, verbose),
+        TitleCommand::History { json } => {
+            return super::title_history_cmd::history_cmd(json, lang);
+        }
     };
     if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
         if verbose {
@@ -1390,6 +1422,8 @@ fn help(lang: Lang) -> String {
 \n\
   agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
   agents title [--clear] <title>     Override the current Agent session's display title (silent no-op outside a session or when daemon is stopped)\n\
+  agents title --history [--json]    How the current session's title changed over time\n\
+  agents find [--limit N] [--json] <keyword>...  Find sessions by any title they have had (not only the current one)\n\
   agents mode <agent> [none|cli|mcp] Switch the integration mode (omit to query); auto-swaps products\n\
   agents mode codex mcp [--env NAME=VALUE] Repeatable; merge explicit environment overrides\n\
   agents update [<agent>]            Refresh each current mode's complete managed bundle\n\
@@ -1412,6 +1446,8 @@ fn help(lang: Lang) -> String {
 \n\
   agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
   agents title [--clear] <标题>      显式更新当前 Agent 会话的展示标题（非会话内或 daemon 未运行时静默退出）\n\
+  agents title --history [--json]    当前会话的标题变更历史\n\
+  agents find [--limit N] [--json] <关键词>...  按会话用过的任意标题（不止当前标题）查找会话\n\
   agents mode <agent> [none|cli|mcp] 切换集成模式（省略则查询）；自动切换底层产物\n\
   agents mode codex mcp [--env NAME=VALUE] 可重复，合并显式环境变量\n\
   agents update [<agent>]            更新当前模式的完整托管产物包\n\
@@ -1589,5 +1625,33 @@ mod title_cmd_tests {
         assert!(parse_title_args(&args(&[]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--bogus", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--clear", "hello"]), Lang::En).is_err());
+    }
+
+    #[test]
+    fn parses_the_history_view_with_or_without_json() {
+        assert_eq!(
+            parse_title_args(&args(&["--history"]), Lang::En),
+            Ok(TitleCommand::History { json: false })
+        );
+        assert_eq!(
+            parse_title_args(&args(&["--json", "--history"]), Lang::En),
+            Ok(TitleCommand::History { json: true })
+        );
+    }
+
+    #[test]
+    fn keeps_the_history_view_apart_from_setting_a_title() {
+        assert!(parse_title_args(&args(&["--history", "hello"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--history", "--clear"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--json", "hello"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--json", "--clear"]), Lang::Zh).is_err());
+        // Past `--` a word that looks like a flag is part of the title.
+        assert_eq!(
+            parse_title_args(&args(&["--", "--history"]), Lang::En),
+            Ok(TitleCommand::Set {
+                title: "--history".into(),
+                verbose: false
+            })
+        );
     }
 }

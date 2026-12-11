@@ -25,6 +25,7 @@ import type {
   HistoryInit,
   HistorySessionTitleRequest,
   HistorySessionTitleResult,
+  HistoryTitleTimeline,
   InterjectInit,
   InterjectPending,
   IosConnectionFields,
@@ -46,6 +47,7 @@ import type {
   ProjectInfo,
   SecretActions,
   QuickReplyDefaults,
+  SessionTitlePeriod,
   SettingsPayload,
   SetupAgentRow,
   SetupApplyResult,
@@ -486,6 +488,21 @@ export const resolveHistorySessionTitles = (
   invoke<HistorySessionTitleResult[]>("resolve_history_session_titles", {
     requests,
     force,
+  });
+
+/** The titles the sessions of History requests have had; sessions with none are left out. */
+export const resolveHistoryTitleTimelines = (
+  requests: HistorySessionTitleRequest[]
+) =>
+  invoke<HistoryTitleTimeline[]>("resolve_history_title_timelines", {
+    requests,
+  });
+
+/** Every title one session has had, oldest first, with the requests it sent under each. */
+export const sessionTitleTimeline = (agentKind: string, sessionId: string) =>
+  invoke<SessionTitlePeriod[]>("session_title_timeline", {
+    agentKind,
+    sessionId,
   });
 
 export const applyWindowEffect = (effect: WindowEffect) =>

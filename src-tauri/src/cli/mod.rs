@@ -18,6 +18,7 @@ pub mod ios_guide;
 pub mod output;
 pub mod popup_cmd;
 pub mod setup_cmd;
+mod title_history_cmd;
 pub mod todo_cmd;
 pub mod todo_sync_cmd;
 pub mod update_cmd;

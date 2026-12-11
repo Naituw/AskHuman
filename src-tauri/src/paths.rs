@@ -233,6 +233,17 @@ pub fn session_titles_file() -> PathBuf {
     state_dir().join("session-titles.json")
 }
 
+/// Per-session title history: one JSON event per change of a session's effective title, so a
+/// session can be found by any name it ever had (`docs/specs/session-title-sync.md` §6).
+pub fn session_title_history_file() -> PathBuf {
+    state_dir().join("session-title-history.jsonl")
+}
+
+/// Cross-process lock held while the title history is appended to, compacted or cleared.
+pub fn session_title_history_lock() -> PathBuf {
+    state_dir().join("session-title-history.lock")
+}
+
 /// Workspaces discovered from recent local Agent sessions and user curation.
 pub fn agent_workspaces_file() -> PathBuf {
     config_dir().join("agent-workspaces.json")
