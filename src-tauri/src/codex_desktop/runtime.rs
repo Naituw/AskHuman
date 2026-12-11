@@ -966,6 +966,39 @@ pub fn enqueue_message(
     })
 }
 
+/// How naming an existing thread ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadRename {
+    Renamed,
+    /// Codex has no saved thread with this ID.
+    UnknownThread,
+}
+
+const RENAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Name an existing thread through an independent app-server (`thread/name/set`). Codex saves the
+/// name with the thread (`threads.name` and the session index), where the App reads it the next
+/// time it lists or reads the thread; a thread the App holds open is not told about it. The
+/// server is not kept: it exits as soon as the call is answered.
+pub fn rename_thread(
+    installation: &Installation,
+    thread_id: &str,
+    name: &str,
+) -> Result<ThreadRename, String> {
+    const SET: &str = "thread/name/set";
+    run_app_server(installation, None, RENAME_TIMEOUT, |server| {
+        server.request(SET, json!({"threadId": thread_id, "name": name}))
+    })
+    .map(|_| ThreadRename::Renamed)
+    .or_else(|error| {
+        if error.method == Some(SET) && error.invalid_request() {
+            Ok(ThreadRename::UnknownThread)
+        } else {
+            Err(error.message)
+        }
+    })
+}
+
 struct RpcError {
     message: String,
     stage: &'static str,
@@ -1663,9 +1696,9 @@ for line in sys.stdin:
         sys.exit(0)
     if method == 'thread/start' and FAULT == 'start-timeout':
         continue
-    rejected = (method == 'initialize' and FAULT == 'initialize-reject') or (method == 'config/read' and FAULT == 'config-reject') or (method == 'thread/start' and FAULT in ['start-reject', 'start-other']) or (method == 'thread/read' and (FAULT == 'read-reject' or (FAULT == 'history-unsupported' and req['params'].get('includeTurns')))) or (method == 'thread/queue/add' and FAULT == 'queue-reject')
+    rejected = (method == 'initialize' and FAULT == 'initialize-reject') or (method == 'config/read' and FAULT == 'config-reject') or (method == 'thread/start' and FAULT in ['start-reject', 'start-other']) or (method == 'thread/read' and (FAULT == 'read-reject' or (FAULT == 'history-unsupported' and req['params'].get('includeTurns')))) or (method == 'thread/queue/add' and FAULT == 'queue-reject') or (method == 'thread/name/set' and FAULT in ['name-unknown', 'name-other'])
     if rejected:
-        resp = {'id':req['id'], 'error':{'code':-32000 if FAULT == 'start-other' else -32602, 'message':'injected rejection'}}
+        resp = {'id':req['id'], 'error':{'code':-32000 if FAULT in ['start-other', 'name-other'] else -32602, 'message':'injected rejection'}}
     elif method == 'config/read':
         resp = {'id': req['id'], 'result': {'config': {'model': 'configured-model', 'model_reasoning_effort': 'max'}}}
     elif method == 'model/list':
@@ -1694,6 +1727,49 @@ sys.exit(1 if FAULT == 'exit' else 0)
             .lines()
             .map(|s| serde_json::from_str(s).unwrap())
             .collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn renaming_a_thread_is_one_call_to_an_independent_app_server() {
+        let (dir, installation) = fake_runtime("success");
+        let thread = "20000000-0000-4000-8000-000000000002";
+        assert_eq!(
+            rename_thread(&installation, thread, "Fix the login redirect"),
+            Ok(ThreadRename::Renamed)
+        );
+        let calls = trace(&dir);
+        assert_eq!(
+            calls
+                .iter()
+                .map(|v| v["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["initialize", "initialized", "thread/name/set"],
+            "the thread is neither started nor resumed: only its name changes"
+        );
+        assert_eq!(
+            calls[2]["params"],
+            json!({"threadId": thread, "name": "Fix the login redirect"})
+        );
+        assert_eq!(calls[0]["params"]["clientInfo"]["name"], "askhuman");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_thread_codex_does_not_know_is_reported_apart_from_a_failure() {
+        let thread = "20000000-0000-4000-8000-000000000002";
+        let (_dir, installation) = fake_runtime("name-unknown");
+        assert_eq!(
+            rename_thread(&installation, thread, "Anything"),
+            Ok(ThreadRename::UnknownThread)
+        );
+        let (_dir, installation) = fake_runtime("name-other");
+        assert_eq!(
+            rename_thread(&installation, thread, "Anything"),
+            Err("injected rejection".to_string())
+        );
+        let (_dir, installation) = fake_runtime("initialize-reject");
+        assert!(rename_thread(&installation, thread, "Anything").is_err());
     }
 
     #[test]
