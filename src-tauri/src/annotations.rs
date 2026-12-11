@@ -856,6 +856,15 @@ fn authorized_linked_files(
                 | Event::Start(Tag::Image { dest_url, .. }) => dest_url,
                 _ => continue,
             };
+            if let Some(norm) = crate::inline_links::normalize_inline_href(&dest) {
+                if let Some(resolved) =
+                    crate::inline_links::resolve_local_path(&norm.canonical, base_dir.as_deref())
+                {
+                    if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                        allowed.insert(canon);
+                    }
+                }
+            }
             if !crate::attachment_markdown::local_file_destination(&dest) {
                 continue;
             }

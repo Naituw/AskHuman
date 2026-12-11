@@ -13,9 +13,9 @@ use super::crypto;
 use super::preview;
 use super::wire::{
     AgentRef, AskView, AssetRef, ConfirmChoiceView, ConfirmDetailView, ConfirmFieldView,
-    ConfirmInputView, ConfirmView, MessageView, OptionView, ProjectRef, QuestionView, RequestView,
-    HISTORY_THUMB_MAX_BYTES, MAX_ASSET_BYTES, MAX_REQUEST_IMAGES, SESSION_TITLE_MAX_CHARS,
-    THUMB_MAX_BYTES,
+    ConfirmInputView, ConfirmView, InlineAssetRef, InlineAssetStatus, MessageView, OptionView,
+    ProjectRef, QuestionView, RequestView, HISTORY_THUMB_MAX_BYTES, MAX_ASSET_BYTES,
+    MAX_INLINE_ASSETS, MAX_REQUEST_IMAGES, SESSION_TITLE_MAX_CHARS, THUMB_MAX_BYTES,
 };
 
 /// A file the phone may fetch with `asset.get` while the request is pending.
@@ -302,6 +302,71 @@ fn asset_for(file: &FileAttachment, with_thumb: bool) -> (AssetRef, Option<Asset
     (reference, source)
 }
 
+/// Build `inline_assets` sidecar entries and matching `AssetSource`s for Markdown text blocks.
+fn build_inline_assets(
+    texts: &[&str],
+    base_dir: Option<&std::path::Path>,
+    existing_files: &[(&FileAttachment, &AssetRef)],
+    assets: &mut Vec<AssetSource>,
+    thumbs_left: &mut usize,
+) -> Vec<InlineAssetRef> {
+    let resolved = crate::inline_links::resolve_inline_targets(
+        texts,
+        base_dir,
+        MAX_INLINE_ASSETS,
+        MAX_ASSET_BYTES,
+    );
+    let mut out = Vec::with_capacity(resolved.len());
+    for target in resolved {
+        if target.status != InlineAssetStatus::File {
+            out.push(InlineAssetRef {
+                ref_keys: target.ref_keys,
+                status: target.status,
+                asset: None,
+                name: Some(target.name),
+            });
+            continue;
+        }
+        let Some(path) = target.path else {
+            continue;
+        };
+        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        // Reuse an explicit `-f` attachment's AssetRef when pointing at the same file on disk.
+        if let Some((_, existing_ref)) = existing_files.iter().find(|(file, _)| {
+            std::fs::canonicalize(&file.path)
+                .map(|c| c == canon)
+                .unwrap_or_else(|_| std::path::Path::new(&file.path) == path.as_path())
+        }) {
+            out.push(InlineAssetRef {
+                ref_keys: target.ref_keys,
+                status: InlineAssetStatus::File,
+                asset: Some((*existing_ref).clone()),
+                name: None,
+            });
+            continue;
+        }
+        let file = FileAttachment {
+            path: path.to_string_lossy().into_owned(),
+            name: target.name,
+            size: target.size,
+            is_image: target.is_image,
+        };
+        let with_thumb = *thumbs_left > 0;
+        if with_thumb && file.is_image {
+            *thumbs_left -= 1;
+        }
+        let (reference, source) = asset_for(&file, with_thumb);
+        assets.extend(source);
+        out.push(InlineAssetRef {
+            ref_keys: target.ref_keys,
+            status: InlineAssetStatus::File,
+            asset: Some(reference),
+            name: None,
+        });
+    }
+    out
+}
+
 /// The phone view of a question. Blocking (reads and decodes attachments): call it from a
 /// blocking context.
 pub fn ask_view(
@@ -322,6 +387,20 @@ pub fn ask_view(
         files.push(reference);
         assets.extend(source);
     }
+    let inline_assets = if request.is_markdown {
+        let mut texts: Vec<&str> = Vec::with_capacity(1 + request.questions.len());
+        texts.push(request.message.text.as_str());
+        for q in &request.questions {
+            texts.push(q.message.as_str());
+        }
+        let base_dir = looks_like_workspace_path(origin.project_key())
+            .then(|| std::path::Path::new(origin.project_key()));
+        let existing: Vec<(&FileAttachment, &AssetRef)> =
+            request.message.files.iter().zip(files.iter()).collect();
+        build_inline_assets(&texts, base_dir, &existing, &mut assets, &mut thumbs_left)
+    } else {
+        Vec::new()
+    };
     let questions = request
         .questions
         .iter()
@@ -372,6 +451,7 @@ pub fn ask_view(
             away_report: request.away_report,
         }),
         confirm: None,
+        inline_assets,
     };
     BuiltView { view, assets }
 }
@@ -401,11 +481,21 @@ fn variant_visible(choice: &crate::models::ConfirmChoice) -> bool {
         .is_none_or(|variant| variant.recommended)
 }
 
+/// The view alone, for the tests that do not look at the assets behind it.
+#[cfg(test)]
 pub fn confirm_view(
     request: &ConfirmRequest,
     origin: &ConversationOrigin,
     sequence: u64,
 ) -> RequestView {
+    confirm_view_with_assets(request, origin, sequence).view
+}
+
+pub fn confirm_view_with_assets(
+    request: &ConfirmRequest,
+    origin: &ConversationOrigin,
+    sequence: u64,
+) -> BuiltView {
     let form = request.choice_form_view();
     let choices: Vec<ConfirmChoiceView> = request
         .choices
@@ -439,7 +529,22 @@ pub fn confirm_view(
                 .is_some_and(|spec| spec.requires_value()),
         }
     });
-    RequestView {
+    let mut assets = Vec::new();
+    let mut thumbs_left = MAX_REQUEST_IMAGES;
+    let inline_assets = if !request.detail.body_md.is_empty() {
+        let base_dir = looks_like_workspace_path(origin.project_key())
+            .then(|| std::path::Path::new(origin.project_key()));
+        build_inline_assets(
+            &[request.detail.body_md.as_str()],
+            base_dir,
+            &[],
+            &mut assets,
+            &mut thumbs_left,
+        )
+    } else {
+        Vec::new()
+    };
+    let view = RequestView {
         popup_kind: None,
         id: request.id.clone(),
         sequence: Some(sequence),
@@ -478,7 +583,9 @@ pub fn confirm_view(
             submit_label: form.submit_label,
             expires_at: request.expires_at_ms as i64,
         }),
-    }
+        inline_assets,
+    };
+    BuiltView { view, assets }
 }
 
 #[cfg(test)]

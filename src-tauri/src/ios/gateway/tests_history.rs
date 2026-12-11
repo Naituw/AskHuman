@@ -28,6 +28,7 @@ fn get(req_id: &str, key: &str, limit: u32) -> wire::SessionHistoryGet {
         before_id: None,
         limit,
         pictures: false,
+        inline_assets: false,
     }
 }
 
@@ -61,6 +62,7 @@ fn exchange(
         r#async: false,
         away_report: false,
         note_reply: None,
+        inline_assets: Vec::new(),
     }
 }
 
@@ -334,6 +336,7 @@ fn history_get(req_id: &str, id: &str) -> wire::HistoryExchangeGet {
     wire::HistoryExchangeGet {
         req_id: req_id.into(),
         id: id.into(),
+        inline_assets: false,
     }
 }
 

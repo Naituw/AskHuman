@@ -51,6 +51,7 @@ mod i18n;
 mod idle;
 mod image_bake;
 mod image_resource;
+mod inline_links;
 mod integrations;
 mod ios;
 mod ipc;

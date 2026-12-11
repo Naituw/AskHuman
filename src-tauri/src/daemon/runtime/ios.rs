@@ -607,6 +607,7 @@ pub(super) fn desktop_caps() -> Caps {
         binary: true,
         asset_preview: true,
         notes: true,
+        inline_assets: true,
     }
 }
 

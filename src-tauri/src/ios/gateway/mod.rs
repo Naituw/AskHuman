@@ -857,6 +857,8 @@ pub(crate) struct PhoneRt {
     pub binary: bool,
     /// The phone said in its last `hello` that it accepts optional `inlineViews` in `inbox.snapshot`.
     pub inline_snapshot: bool,
+    /// The phone/peer said in its last `hello` that it renders `inlineAssets` sidecars.
+    pub inline_assets: bool,
     pub device_name: String,
     pub dedup: Dedup,
     /// Revision of this phone's `agents` stream (the stream differs per phone: `followed`).
@@ -2054,6 +2056,7 @@ impl Actor {
             rt.compression = hello.compression;
             rt.binary = hello.binary && caps.binary;
             rt.inline_snapshot = hello.inline_snapshot;
+            rt.inline_assets = hello.inline_assets && caps.inline_assets;
             rt.device_name = sanitize_name(&hello.device_name);
             // A hello starts a session: the phone dropped what it held and what it had open. It asks for its live
             // views again after the snapshot it is sent now, and the snapshots below become the baseline that
@@ -2138,8 +2141,9 @@ impl Actor {
                     return;
                 }
                 let inline = self.rt.get(phone_id).is_some_and(|rt| rt.inline_snapshot);
+                let inline_assets = self.rt.get(phone_id).is_some_and(|rt| rt.inline_assets);
                 let message = if inline {
-                    self.inbox_snapshot_with_inline()
+                    self.inbox_snapshot_with_inline(inline_assets)
                 } else {
                     summary_snapshot
                 };

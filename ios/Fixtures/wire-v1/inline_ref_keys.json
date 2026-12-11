@@ -1,0 +1,79 @@
+{
+  "cases": [
+    {
+      "raw": "file:///Users/dev/project/src/inline_links.rs#L45-L51",
+      "canonical": "file:///Users/dev/project/src/inline_links.rs",
+      "ref_key": "4xvjbtiqvupapzvitauq",
+      "line_range": {
+        "start": 45,
+        "end": 51
+      }
+    },
+    {
+      "raw": "file:///Users/dev/project/src/inline_links.rs#L45",
+      "canonical": "file:///Users/dev/project/src/inline_links.rs",
+      "ref_key": "4xvjbtiqvupapzvitauq",
+      "line_range": {
+        "start": 45,
+        "end": 45
+      }
+    },
+    {
+      "raw": "file:///Users/dev/My%20Project/%E6%B5%8B%E8%AF%95%20file.md#12-20",
+      "canonical": "file:///Users/dev/My Project/测试 file.md",
+      "ref_key": "ei3bi6rv2iuyekejjuxa",
+      "line_range": {
+        "start": 12,
+        "end": 20
+      }
+    },
+    {
+      "raw": "/Users/dev/project/src/main.rs:42:7",
+      "canonical": "/Users/dev/project/src/main.rs",
+      "ref_key": "vrlwxcjc3wq36dj7dzmq",
+      "line_range": {
+        "start": 42,
+        "end": 42
+      }
+    },
+    {
+      "raw": "/Users/dev/project/src/main.rs:10-25",
+      "canonical": "/Users/dev/project/src/main.rs",
+      "ref_key": "vrlwxcjc3wq36dj7dzmq",
+      "line_range": {
+        "start": 10,
+        "end": 25
+      }
+    },
+    {
+      "raw": "/Users/dev/project/src/main.rs:99",
+      "canonical": "/Users/dev/project/src/main.rs",
+      "ref_key": "vrlwxcjc3wq36dj7dzmq",
+      "line_range": {
+        "start": 99,
+        "end": 99
+      }
+    },
+    {
+      "raw": "src/lib/inlineRef.ts?raw=1#L1-L5",
+      "canonical": "src/lib/inlineRef.ts",
+      "ref_key": "cmrvrxchsit7kffszbtq",
+      "line_range": {
+        "start": 1,
+        "end": 5
+      }
+    },
+    {
+      "raw": "file:///Users/dev/bad%FF%FEname.txt",
+      "canonical": "file:///Users/dev/bad%FF%FEname.txt",
+      "ref_key": "jdr5ulln2q5kn7iuyjoq",
+      "line_range": null
+    },
+    {
+      "raw": "docs/README.md",
+      "canonical": "docs/README.md",
+      "ref_key": "4ni4awjv474no32ls7ca",
+      "line_range": null
+    }
+  ]
+}

@@ -46,6 +46,8 @@ pub const MAX_REPLY_ATTACHMENTS: usize = 5;
 pub const MAX_IMAGE_EDGE: u32 = 2048;
 pub const MAX_ASSET_CHUNKS_PER_GET: usize = 8;
 pub const MAX_REQUEST_IMAGES: usize = 20;
+/// Maximum distinct inline Markdown links/images resolved into `inline_assets` per request/exchange.
+pub const MAX_INLINE_ASSETS: usize = 32;
 /// Longest session title a request carries (characters). The push copy is cut shorter.
 pub const SESSION_TITLE_MAX_CHARS: usize = 120;
 
@@ -343,6 +345,10 @@ pub struct Caps {
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
+    /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
+    /// (`docs/specs/remote-inline-assets.md`). Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline_assets: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,6 +471,9 @@ pub struct Hello {
     /// The phone accepts optional `inlineViews` inside `inbox.snapshot` to skip `request.get` RTTs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline_snapshot: bool,
+    /// The peer renders `inlineAssets` sidecars on requests and history exchanges.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline_assets: bool,
 }
 msg!(Hello, t::HELLO);
 
@@ -730,6 +739,28 @@ pub struct RequestSessionInfo {
     pub reported_at: Option<i64>,
 }
 
+/// Availability of a local Markdown link or inline image resolved on the originating Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InlineAssetStatus {
+    File,
+    Directory,
+    Missing,
+    TooLarge,
+}
+
+/// Sidecar entry mapping one or more normalized `refKey`s in Markdown text to a host-side asset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineAssetRef {
+    pub ref_keys: Vec<String>,
+    pub status: InlineAssetStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<AssetRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestView {
@@ -771,6 +802,9 @@ pub struct RequestView {
     pub ask: Option<AskView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<ConfirmView>,
+    /// Local Markdown links and inline images resolved on the originating Mac.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_assets: Vec<InlineAssetRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1689,6 +1723,9 @@ pub struct SessionHistoryGet {
     /// announced `Caps::history_pictures`; without it the page is what it always was.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pictures: bool,
+    /// The phone wants `SessionExchange::inline_assets` resolved for each exchange.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline_assets: bool,
 }
 msg!(SessionHistoryGet, t::HISTORY_SESSION_GET);
 
@@ -1755,6 +1792,9 @@ pub struct SessionExchange {
     /// What the user wrote back to the note; absent when it was only received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_reply: Option<SessionNoteReply>,
+    /// Local Markdown links and inline images resolved on the originating Mac.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_assets: Vec<InlineAssetRef>,
 }
 
 /// Path-free projection of an attachment or image annotation group for iOS session history replay.
@@ -1822,6 +1862,11 @@ impl SessionExchange {
         let mut stripped = false;
         for picture in self.pictures_mut() {
             stripped |= picture.thumb.take().is_some();
+        }
+        for inline in &mut self.inline_assets {
+            if let Some(asset) = inline.asset.as_mut() {
+                stripped |= asset.thumb.take().is_some();
+            }
         }
         stripped
     }
@@ -1896,6 +1941,9 @@ pub struct HistoryExchangeGet {
     /// The phone's own number for this call, handed back in the answer (like `SessionHistoryGet::req_id`).
     pub req_id: String,
     pub id: String,
+    /// The phone wants `SessionExchange::inline_assets` resolved for this exchange.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline_assets: bool,
 }
 msg!(HistoryExchangeGet, t::HISTORY_EXCHANGE_GET);
 
@@ -2316,6 +2364,7 @@ mod tests {
             compression: false,
             binary: false,
             inline_snapshot: false,
+            inline_assets: false,
         };
         assert!(serde_json::to_value(hello(false))
             .unwrap()
@@ -2358,6 +2407,7 @@ mod tests {
             compression,
             binary: false,
             inline_snapshot: false,
+            inline_assets: false,
         };
         let plain = serde_json::to_value(hello(false, false)).unwrap();
         assert!(plain.get("leanAgents").is_none() && plain.get("compression").is_none());
@@ -2394,6 +2444,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             notes: false,
+            inline_assets: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2508,6 +2559,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             notes: false,
+            inline_assets: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2667,6 +2719,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             notes: false,
+            inline_assets: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2730,6 +2783,7 @@ mod tests {
             r#async: false,
             away_report: false,
             note_reply: None,
+            inline_assets: Vec::new(),
         }
     }
 
@@ -2801,6 +2855,7 @@ mod tests {
             before_id: None,
             limit: 8,
             pictures: false,
+            inline_assets: false,
         };
         assert_eq!(
             get.to_value(),
@@ -2827,6 +2882,7 @@ mod tests {
             r#async: false,
             away_report: false,
             note_reply: None,
+            inline_assets: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&bare).unwrap(),
@@ -2922,6 +2978,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             notes: false,
+            inline_assets: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2945,6 +3002,7 @@ mod tests {
             before_id: None,
             limit: 8,
             pictures,
+            inline_assets: false,
         };
         assert!(get(false).to_value().get("pictures").is_none());
         assert_eq!(get(true).to_value()["pictures"], true);
@@ -3071,6 +3129,7 @@ mod tests {
             binary: false,
             asset_preview,
             notes: false,
+            inline_assets: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3096,6 +3155,7 @@ mod tests {
         let get = HistoryExchangeGet {
             req_id: "x1".into(),
             id: "request".into(),
+            inline_assets: false,
         };
         assert_eq!(
             get.to_value(),
