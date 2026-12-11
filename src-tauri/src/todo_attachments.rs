@@ -34,6 +34,10 @@ pub struct TodoAttachment {
     pub thumbnail_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_modified_ms: Option<u64>,
+    /// The Agent that put this attachment on the todo. Absent for a person's attachments and for every
+    /// one stored before this was recorded: an Agent may remove only the ones it added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<crate::todos::Actor>,
 }
 
 impl TodoAttachment {
@@ -97,6 +101,13 @@ impl StagedAttachmentBatch {
             stage_dir: PathBuf::new(),
             storage_root: PathBuf::new(),
             committed: Vec::new(),
+        }
+    }
+
+    /// Records who attached these files (`None`: a person).
+    pub fn record_added_by(&mut self, added_by: Option<&crate::todos::Actor>) {
+        for attachment in &mut self.attachments {
+            attachment.added_by = added_by.cloned();
         }
     }
 
@@ -292,6 +303,7 @@ fn stage_attachments_at(
             storage,
             thumbnail_path,
             source_modified_ms: modified_ms(&metadata),
+            added_by: None,
         });
     }
 
@@ -862,6 +874,7 @@ mod tests {
             storage: TodoAttachmentStorage::Managed,
             thumbnail_path: None,
             source_modified_ms: None,
+            added_by: None,
         };
         let delivery_dir = temp.path().join("delivery");
         let delivered = prepare_delivery_at(

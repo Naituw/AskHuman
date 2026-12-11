@@ -1,17 +1,19 @@
-//! `AskHuman mcp`: runs an MCP server over STDIO that exposes `ask`, `show_last` and `todo_*`.
+//! `AskHuman mcp`: runs an MCP server over STDIO that exposes `ask`, `show_last` and `todo`.
 //!
 //! `ask` is a thin shell: every tool call spawns an existing `AskHuman …` child process (text
 //! mode), reusing the whole ask flow (popup / IM / first answer wins / history / persistence /
 //! draining and automatic reconnect), then reads the images the human attached back into MCP
-//! `ImageContent` and returns them as well. `todo_add` writes `todos.json` directly inside the MCP
-//! process. The end-of-task handoff is the `whats_next` parameter of `ask`
-//! (docs/specs/ask-call-shapes.md); the old standalone `whats_next` tool is no longer listed but
-//! can still be called. One implementation for every platform; after the daemon is replaced or
+//! `ImageContent` and returns them as well. `todo` writes `todos.json` directly inside the MCP
+//! process, through the todo command layer (`crate::todo_command`). The end-of-task handoff is the
+//! `whats_next` parameter of `ask` (docs/specs/ask-call-shapes.md); the old standalone `whats_next`
+//! tool and the old `todo_add` / `todo_list` / `todo_update` / `todo_complete` tools are no longer
+//! listed but can still be called. One implementation for every platform; after the daemon is replaced or
 //! restarted the next ask call reconnects automatically (every call starts a new child process and
 //! connects to the daemon afresh, so the MCP server process can live long and survive daemon
 //! restarts).
 
 pub(crate) mod ask;
+pub(crate) mod todo;
 mod transport;
 
 use rmcp::{

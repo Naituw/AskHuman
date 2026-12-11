@@ -239,7 +239,7 @@ fn mcp_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> 
 - The end-of-turn rules above have one preauthorized exception for Cursor. If AskHuman returns an automatic status receipt beginning with `[cursor_away_report_saved]`, the user has enabled saving Cursor away escalations for later reading and authorizes ending immediately. Treat that receipt from either ask or whats-next as approval, append the end marker, and end without another handoff or waiting for the report to be read.
 {cursor_bg_rule}</mandatory_interaction_protocol>
 
-- When I ask for a project todo or defer a concrete task or suggestion until later, call the AskHuman MCP `todo_add` tool with the task text. Never use project todos for your own work plan or an unaccepted suggestion.
+- When I ask for a project todo or defer a concrete task or suggestion until later, call the AskHuman MCP `todo` tool with `action: "add"` and the task text. Never use project todos for your own work plan or an unaccepted suggestion.
 {collab}"#,
         end_marker = USER_CONFIRMED_END_TURN_MARKER,
         scope_rules = scope_rules,
@@ -779,12 +779,14 @@ mod tests {
 
         for prompt in [mcp_reference(), grok_skill_body()] {
             assert!(prompt.contains("defer a concrete task or suggestion until later"));
-            assert!(prompt.contains("AskHuman MCP `todo_add` tool"));
+            assert!(prompt.contains("AskHuman MCP `todo` tool with `action: \"add\"`"));
             assert!(prompt.contains("own work plan or an unaccepted suggestion"));
             // MCP path must not direct agents to shell todo add.
             assert!(!prompt.contains("AskHuman todo add"));
-            assert!(!prompt.contains("todo_list"));
-            assert!(!prompt.contains("todo_update"));
+            // The tools `todo` replaced are not named any more.
+            for old in ["todo_add", "todo_list", "todo_update", "todo_complete"] {
+                assert!(!prompt.contains(old), "{old}");
+            }
             assert!(!prompt.contains("pass `files` when adding"));
         }
     }

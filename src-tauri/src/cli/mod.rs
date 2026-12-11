@@ -544,7 +544,7 @@ pub fn dispatch() {
         "update" => {
             exit(update_cmd::dispatch(&argv[2..]));
         }
-        // MCP server role: exposes ask (with its whats_next handoff parameter) / show_last / todo_* over STDIO for MCP clients such as Codex / Claude Code / Cursor.
+        // MCP server role: exposes ask (with its whats_next handoff parameter) / show_last / todo over STDIO for MCP clients such as Codex / Claude Code / Cursor.
         // 每次工具调用都 spawn 一个 `AskHuman --output json …` 子进程复用既有 ask 流程（见 mcp 模块）。
         // 极端歧义（问题正好是 "mcp"）可用 `AskHuman -q mcp` 规避。
         "mcp" => {
@@ -733,7 +733,7 @@ pub fn dispatch() {
             doctor::dispatch(&argv[2..], lang);
             exit(0);
         }
-        // 项目级待办队列（spec todo-whats-next D6）：add / list / rm / clear。
+        // Project todo queue (spec todo-whats-next D6): add / list / show / done / attach / detach / rm / clear / help.
         // 极端歧义（问题正好是 "todo"）可用 `AskHuman -q todo` 规避。
         "todo" => {
             todo_cmd::dispatch(&argv[2..], lang);

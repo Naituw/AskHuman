@@ -350,9 +350,39 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todo.unknownSubcommand" => pick(
             lang,
-            "unknown todo subcommand: {cmd} (use add / list / done / attach / detach / rm / clear)",
-            "未知的 todo 子命令: {cmd}（可用 add / list / done / attach / detach / rm / clear）",
+            "unknown todo subcommand: {cmd} (use add / list / show / done / attach / detach / rm / clear / help)",
+            "未知的 todo 子命令: {cmd}（可用 add / list / show / done / attach / detach / rm / clear / help）",
         ),
+        "todo.notFound" => pick(
+            lang,
+            "no pending todo matches {ref} (run `{prog} todo list --ids` to see ids)",
+            "没有匹配 {ref} 的待办（运行 `{prog} todo list --ids` 查看 id）",
+        ),
+        "todo.ambiguous" => pick(
+            lang,
+            "{ref} matches {n} todos ({ids}); use more characters of the id",
+            "{ref} 匹配到 {n} 条待办（{ids}）；请多写几位 id",
+        ),
+        "todo.invalidAttachment" => pick(
+            lang,
+            "invalid attachment number: {n}",
+            "无效的附件编号: {n}",
+        ),
+        "todo.attachmentNotYours" => pick(
+            lang,
+            "refused: {name} was not added by an agent; only the human can remove it",
+            "已拒绝：{name} 不是 Agent 添加的附件，只能由人来移除",
+        ),
+        "todo.showOneAtATime" => pick(
+            lang,
+            "todo show takes exactly one todo (its number, id, or the start of its id)",
+            "todo show 一次只接受一条待办（编号、id 或 id 的开头几位）",
+        ),
+        "todo.showHeader" => pick(lang, "Todo #{n} (id: {id})", "待办 #{n}（id: {id}）"),
+        "todo.showOrigin" => pick(lang, "Origin: {agent}", "来源：{agent}"),
+        "todo.showAdded" => pick(lang, "Added: {time}", "添加时间：{time}"),
+        "todo.showAttachments" => pick(lang, "Attachments:", "附件："),
+        "todo.showNoAttachments" => pick(lang, "Attachments: none", "附件：无"),
 
         // —— 文件附件解析错误 ——
         "cli.fileNotFound" => pick(lang, "file not found or inaccessible: {path}", "文件不存在或无法访问: {path}"),

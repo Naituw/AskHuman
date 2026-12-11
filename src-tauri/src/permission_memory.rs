@@ -86,7 +86,7 @@ pub fn analyze_codex_with(input: &Value, zh: bool, shell_runner: ShellRunner<'_>
             .map(Pending::Ready)
     } else if tool_name.starts_with("mcp__") {
         // MCP tool call: tool_name is registry-generated, not model-forgeable (D40).
-        if mcp_self_call(tool_name, cwd) {
+        if mcp_self_call(tool_name, &tool_input, cwd) {
             Some(Pending::SelfCall)
         } else {
             mcp_enhancement(tool_name, cwd, zh).map(Pending::Ready)
@@ -770,27 +770,48 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// MCP whitelist: `mcp__askhuman__{ask,whats_next,todo_add}` where every readable config layer
+/// The AskHuman MCP tools whose calls are self-calls. `whats_next` and `todo_add` are tools that are
+/// not listed any more but that a session may still call, and must not be asked for approval either
+/// (docs/specs/ask-call-shapes.md D13). `todo` is one tool for several actions: only `add` (what
+/// `todo_add` was) is a self-call, the others keep the normal approval flow.
+fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
+    match tool_name {
+        "mcp__askhuman__ask" | "mcp__askhuman__whats_next" | "mcp__askhuman__todo_add" => true,
+        "mcp__askhuman__todo" => {
+            tool_input
+                .and_then(|input| input.get("action"))
+                .and_then(Value::as_str)
+                == Some("add")
+        }
+        _ => false,
+    }
+}
+
+/// MCP whitelist: the calls [`is_askhuman_self_tool`] names, where every readable config layer
 /// defining an `askhuman` server points its `command` at this binary, and none sets an
 /// explicit prompt/writes approval mode for the tool (user intent wins, mirrors D40).
-/// `whats_next` is the old tool of the handoff: not listed any more, but a session that still
-/// calls it must not be asked for approval either (docs/specs/ask-call-shapes.md D13).
-fn mcp_self_call(tool_name: &str, cwd: &str) -> bool {
+fn mcp_self_call(tool_name: &str, tool_input: &Value, cwd: &str) -> bool {
     let Some(codex_home) = default_codex_home() else {
         return false;
     };
     let Ok(current) = std::env::current_exe() else {
         return false;
     };
-    mcp_self_call_at(tool_name, cwd, &codex_home, &current)
+    mcp_self_call_at(tool_name, tool_input, cwd, &codex_home, &current)
 }
 
-fn mcp_self_call_at(tool_name: &str, cwd: &str, codex_home: &Path, current_exe: &Path) -> bool {
-    let tool = match tool_name {
-        "mcp__askhuman__ask" => "ask",
-        "mcp__askhuman__whats_next" => "whats_next",
-        "mcp__askhuman__todo_add" => "todo_add",
-        _ => return false,
+fn mcp_self_call_at(
+    tool_name: &str,
+    tool_input: &Value,
+    cwd: &str,
+    codex_home: &Path,
+    current_exe: &Path,
+) -> bool {
+    if !is_askhuman_self_tool(tool_name, Some(tool_input)) {
+        return false;
+    }
+    let Some(tool) = tool_name.strip_prefix("mcp__askhuman__") else {
+        return false;
     };
     let Ok(current) = std::fs::canonicalize(current_exe) else {
         return false;
@@ -878,7 +899,7 @@ pub(crate) fn claude_self_call_at(
             !claude_explicit_rule_conflict(cwd, home, true)
                 && shell_self_call_at(script, cwd, current_exe, path_var)
         }
-        "mcp__askhuman__ask" | "mcp__askhuman__whats_next" | "mcp__askhuman__todo_add" => {
+        name if is_askhuman_self_tool(name, object.get("tool_input")) => {
             !claude_explicit_rule_conflict(cwd, home, false)
                 && claude_mcp_self_call_at(cwd, home, current_exe)
         }
@@ -2285,31 +2306,57 @@ mod tests {
         write_config(&exe.to_string_lossy(), "");
         assert!(mcp_self_call_at(
             "mcp__askhuman__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
         ));
         assert!(mcp_self_call_at(
             "mcp__askhuman__whats_next",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
         ));
         assert!(mcp_self_call_at(
             "mcp__askhuman__todo_add",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
         ));
+        // The one `todo` tool: only its `add` action is a self-call.
+        assert!(mcp_self_call_at(
+            "mcp__askhuman__todo",
+            &json!({ "action": "add", "text": "x" }),
+            &cwd,
+            &codex_home,
+            &exe
+        ));
+        for other_action in [
+            json!({ "action": "done" }),
+            json!({ "action": "update" }),
+            json!({}),
+        ] {
+            assert!(!mcp_self_call_at(
+                "mcp__askhuman__todo",
+                &other_action,
+                &cwd,
+                &codex_home,
+                &exe
+            ));
+        }
         // Other tools of the server (none exist today) and other servers never match.
         assert!(!mcp_self_call_at(
             "mcp__askhuman__evil",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
         ));
         assert!(!mcp_self_call_at(
             "mcp__other__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
@@ -2322,6 +2369,7 @@ mod tests {
         );
         assert!(!mcp_self_call_at(
             "mcp__askhuman__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
@@ -2332,6 +2380,7 @@ mod tests {
         write_config(&impostor.to_string_lossy(), "");
         assert!(!mcp_self_call_at(
             "mcp__askhuman__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
@@ -2341,6 +2390,7 @@ mod tests {
         write_config("AskHuman", "");
         assert!(!mcp_self_call_at(
             "mcp__askhuman__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
@@ -2350,6 +2400,7 @@ mod tests {
         std::fs::remove_file(codex_home.join("config.toml")).unwrap();
         assert!(!mcp_self_call_at(
             "mcp__askhuman__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe
@@ -2458,6 +2509,17 @@ mod tests {
         assert!(claude_self_call_at(&whats_next, &home, &exe, None));
         let todo_add = claude_input("mcp__askhuman__todo_add", json!({ "text": "x" }), &cwd);
         assert!(claude_self_call_at(&todo_add, &home, &exe, None));
+        // The one `todo` tool: only its `add` action is a self-call.
+        let todo_tool_add = claude_input(
+            "mcp__askhuman__todo",
+            json!({ "action": "add", "text": "x" }),
+            &cwd,
+        );
+        assert!(claude_self_call_at(&todo_tool_add, &home, &exe, None));
+        for action in ["list", "get", "update", "done", "help"] {
+            let other = claude_input("mcp__askhuman__todo", json!({ "action": action }), &cwd);
+            assert!(!claude_self_call_at(&other, &home, &exe, None), "{action}");
+        }
         // Other tools / servers never match.
         let other = claude_input("mcp__askhuman__evil", json!({}), &cwd);
         assert!(!claude_self_call_at(&other, &home, &exe, None));
@@ -2552,6 +2614,7 @@ mod tests {
         let cwd = project.to_string_lossy().to_string();
         assert!(!mcp_self_call_at(
             "mcp__askhuman__ask",
+            &Value::Null,
             &cwd,
             &codex_home,
             &exe

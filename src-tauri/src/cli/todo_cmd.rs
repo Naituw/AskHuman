@@ -1,36 +1,58 @@
-//! CLI `todo` 子命令（spec todo-whats-next D6 + todo-attachments）：
-//! add / list / done / attach / detach / rm / clear.
+//! CLI `todo` subcommands (specs todo-whats-next D6, todo-attachments, todo-collaboration):
+//! add / list / show / done / attach / detach / rm / clear / help.
 //!
-//! 项目 key 取调用 cwd 的 git 根（`project::detect`，与回复历史同规则）；
-//! 存储直读直写 `todos.json`（D1 第 9 轮定案，不依赖 daemon 存活，跨平台同一套代码）。
+//! The project key is the git root of the caller's cwd (`project::detect`, the same rule as the
+//! reply history). Storage is read and written directly in `todos.json` (todo-whats-next D1, round
+//! 9: no dependency on a live daemon, one code path on every platform).
+//!
+//! `add` / `list` / `show` / `done` / `attach` / `detach` / `help` run through the todo command
+//! layer (`crate::todo_command`), the same one the MCP `todo` tool uses, so what a caller may do is
+//! decided in one place; this file words the result for a terminal. `rm` and `clear` are the
+//! person's housekeeping and still act on the store directly.
 
 use super::print_line;
 use crate::i18n::{self, Lang};
+use crate::todo_command::{
+    self, AttachmentRef, Caller, TodoAction, TodoError, TodoOutcome, TodoRef, TodoRequest,
+};
+use crate::todos::Actor;
 use std::process::exit;
 
-/// Entry point of `AskHuman todo <add|list|done|attach|detach|rm|clear> …` (`args` excludes "todo").
+/// Entry point of `AskHuman todo <add|list|show|done|attach|detach|rm|clear|help> …` (`args`
+/// excludes "todo").
 pub fn dispatch(args: &[String], lang: Lang) -> ! {
+    let verb = args.first().map(String::as_str);
+    // The help needs no project.
+    if matches!(verb, Some("help" | "-h" | "--help")) {
+        print_line(&todo_command::help_text(
+            args.get(1).map(String::as_str),
+            lang,
+        ));
+        exit(0);
+    }
     let project = crate::project::detect();
     if project.is_empty() {
         // cwd 都取不到（极端环境）：无法归属项目。
         eprintln!("{}cannot determine project", i18n::err_prefix(lang));
         exit(1);
     }
-    // iCloud todo sync: a new worktree gets its todos before any of the commands below look.
-    crate::todo_sync::service::before_read(&project);
-    match args.first().map(String::as_str) {
+    match verb {
         Some("add") => {
             guard_delegated_todo("todo_add");
             add(&project, &args[1..], lang)
         }
         // 无子命令时默认 list（顺手查看）。
-        Some("list") | None => list(&project, lang),
+        Some("list") | None => list(&project, args.get(1..).unwrap_or_default(), lang),
+        Some("show") => show(&project, &args[1..], lang),
         Some("done") => {
             guard_delegated_todo("todo_done");
             done(&project, &args[1..], lang)
         }
         Some("rm") => {
             guard_delegated_todo("todo_rm");
+            // The verbs below do not run through the command layer, which is what brings in the
+            // iCloud todo sync (a new worktree gets its todos before anything looks).
+            crate::todo_sync::service::before_read(&project);
             rm(&project, &args[1..], lang)
         }
         Some("attach") => {
@@ -43,6 +65,7 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
         }
         Some("clear") => {
             guard_delegated_todo("todo_clear");
+            crate::todo_sync::service::before_read(&project);
             clear(&project, &args[1..], lang)
         }
         Some(other) => {
@@ -67,6 +90,75 @@ fn guard_delegated_todo(tool: &'static str) {
     }
 }
 
+/// Who runs this command. An Agent is told apart from a person the way `away off` does it: also by
+/// the Agent host processes above this one, so a cleared environment does not turn an Agent into a
+/// person.
+fn caller(project: &str) -> Caller {
+    let origin = super::caller_agent_hint().or_else(crate::agents::detect::detect_invoking_agent);
+    let actor = if let Some(kind) = origin {
+        Actor::Agent {
+            agent_kind: kind.as_str().to_string(),
+            session_id: super::caller_context().agent_session_id,
+        }
+    } else if crate::agents::detect::has_any_agent_ancestor_from_self() {
+        Actor::Agent {
+            agent_kind: "unknown".to_string(),
+            session_id: None,
+        }
+    } else {
+        Actor::Human
+    };
+    Caller {
+        project: project.to_string(),
+        actor,
+        origin,
+        cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    }
+}
+
+/// Runs a request; a refusal is printed and ends the process.
+fn run(project: &str, request: &TodoRequest, lang: Lang) -> TodoOutcome {
+    match todo_command::execute(&caller(project), request) {
+        Ok(outcome) => outcome,
+        Err(error) => cli_error(lang, &error_message(&error, lang)),
+    }
+}
+
+/// The words of a refusal for a terminal. Messages that name a command say which program to run.
+fn error_message(error: &TodoError, lang: Lang) -> String {
+    let prog = super::help::program_name();
+    match error {
+        TodoError::MissingText => i18n::tr(lang, "todo.missingText").to_string(),
+        TodoError::Persist => i18n::tr(lang, "todo.persistFailed").to_string(),
+        TodoError::NotPending { index } => i18n::tr(lang, "todo.notPending")
+            .replace("{n}", &index.to_string())
+            .replace("{prog}", &prog),
+        TodoError::TodoNotFound(reference) if reference.chars().all(|c| c.is_ascii_digit()) => {
+            i18n::tr(lang, "todo.invalidIndex")
+                .replace("{n}", reference)
+                .replace("{prog}", &prog)
+        }
+        TodoError::TodoNotFound(reference) => i18n::tr(lang, "todo.notFound")
+            .replace("{ref}", reference)
+            .replace("{prog}", &prog),
+        // A missing reference is the same mistake as a wrong one.
+        TodoError::MissingTodo(_) => i18n::tr(lang, "todo.invalidIndex")
+            .replace("{n}", "")
+            .replace("{prog}", &prog),
+        TodoError::AmbiguousTodo { prefix, matches } => i18n::tr(lang, "todo.ambiguous")
+            .replace("{ref}", prefix)
+            .replace("{n}", &matches.len().to_string())
+            .replace("{ids}", &matches.join(", ")),
+        TodoError::AttachmentNotFound(id) => {
+            i18n::tr(lang, "todo.invalidAttachment").replace("{n}", id)
+        }
+        TodoError::Denied(todo_command::Denial::NotYourAttachment { name, .. }) => {
+            i18n::tr(lang, "todo.attachmentNotYours").replace("{name}", name)
+        }
+        other => todo_command::error_text(other),
+    }
+}
+
 fn add(project: &str, args: &[String], lang: Lang) -> ! {
     let (retired_auto, files, text) = match parse_add_args(args) {
         Ok(parsed) => parsed,
@@ -76,44 +168,15 @@ fn add(project: &str, args: &[String], lang: Lang) -> ! {
         // Auto-run todos were retired; keep old prompts that still pass the flag working.
         eprintln!("{}", i18n::tr(lang, "todo.autoRetired"));
     }
-    let agent = super::caller_agent_hint().or_else(crate::agents::detect::detect_invoking_agent);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let added = crate::todos::add_with_attachments(project, &text, agent, &files, &cwd);
-    let entry = match added {
-        Ok(entry) => entry,
-        Err(crate::todos::AddError::EmptyInput) => {
-            eprintln!(
-                "{}{}",
-                i18n::err_prefix(lang),
-                i18n::tr(lang, "todo.missingText")
-            );
-            exit(1);
-        }
-        Err(crate::todos::AddError::Persist) => {
-            eprintln!(
-                "{}{}",
-                i18n::err_prefix(lang),
-                i18n::tr(lang, "todo.persistFailed")
-            );
-            exit(1);
-        }
-        Err(crate::todos::AddError::Attachment(message)) => {
-            cli_error(lang, &message);
-        }
+    let mut request = TodoRequest::new(TodoAction::Add);
+    request.text = Some(text.clone());
+    request.files = files;
+    let TodoOutcome::Added { index, .. } = run(project, &request, lang) else {
+        cli_error(lang, "unexpected result of todo add");
     };
-    // Prefer the real 1-based index of the new id (never report #0 on a hollow write).
-    let n = crate::todos::index_of(project, &entry.id).unwrap_or(0);
-    if n == 0 {
-        eprintln!(
-            "{}{}",
-            i18n::err_prefix(lang),
-            i18n::tr(lang, "todo.persistFailed")
-        );
-        exit(1);
-    }
     print_line(
         &i18n::tr(lang, "todo.added")
-            .replace("{n}", &n.to_string())
+            .replace("{n}", &index.to_string())
             .replace("{text}", text.trim()),
     );
     exit(0);
@@ -152,8 +215,19 @@ fn parse_add_args(args: &[String]) -> Result<(bool, Vec<String>, String), String
     Ok((retired_auto, files, words.join(" ")))
 }
 
-fn list(project: &str, lang: Lang) -> ! {
-    let entries = crate::todos::list(project);
+fn list(project: &str, args: &[String], lang: Lang) -> ! {
+    let mut with_ids = false;
+    for arg in args {
+        match arg.as_str() {
+            "--ids" => with_ids = true,
+            other => cli_error(lang, &format!("unknown todo list option: {other}")),
+        }
+    }
+    let TodoOutcome::Listed { entries, .. } =
+        run(project, &TodoRequest::new(TodoAction::List), lang)
+    else {
+        cli_error(lang, "unexpected result of todo list");
+    };
     if entries.is_empty() {
         print_line(i18n::tr(lang, "todo.empty"));
         exit(0);
@@ -163,60 +237,94 @@ fn list(project: &str, lang: Lang) -> ! {
             .replace("{project}", &crate::project::display_name(project)),
     );
     for (i, entry) in entries.iter().enumerate() {
-        print_line(&format!("{:>3}. {}", i + 1, entry.text));
+        if with_ids {
+            print_line(&format!("{:>3}. [{}] {}", i + 1, entry.id, entry.text));
+        } else {
+            print_line(&format!("{:>3}. {}", i + 1, entry.text));
+        }
         for (attachment_index, attachment) in entry.attachments.iter().enumerate() {
-            let unavailable = if attachment.available() {
-                ""
-            } else {
-                " [missing]"
-            };
-            let storage = match attachment.storage {
-                crate::todo_attachments::TodoAttachmentStorage::Managed => "managed",
-                crate::todo_attachments::TodoAttachmentStorage::Reference => "reference",
-            };
-            print_line(&format!(
-                "       📎 {}. {} ({} bytes, {storage}){unavailable}",
-                attachment_index + 1,
-                attachment.name,
-                attachment.size,
-            ));
+            print_line(&attachment_line(attachment_index + 1, attachment));
         }
     }
     exit(0);
 }
 
-/// `todo done <n>`: the Agent-side twin of ticking the checkbox in the Todos window. The todo
+fn attachment_line(number: usize, attachment: &crate::todo_attachments::TodoAttachment) -> String {
+    let unavailable = if attachment.available() {
+        ""
+    } else {
+        " [missing]"
+    };
+    let storage = match attachment.storage {
+        crate::todo_attachments::TodoAttachmentStorage::Managed => "managed",
+        crate::todo_attachments::TodoAttachmentStorage::Reference => "reference",
+    };
+    format!(
+        "       📎 {number}. {} ({} bytes, {storage}){unavailable}",
+        attachment.name, attachment.size,
+    )
+}
+
+/// `todo show <todo>`: one todo in full, which `list` only summarizes.
+fn show(project: &str, args: &[String], lang: Lang) -> ! {
+    if args.len() > 1 {
+        cli_error(lang, i18n::tr(lang, "todo.showOneAtATime"));
+    }
+    let mut request = TodoRequest::new(TodoAction::Get);
+    request.todo = Some(todo_ref(args.first(), lang));
+    let TodoOutcome::Got { index, entry } = run(project, &request, lang) else {
+        cli_error(lang, "unexpected result of todo show");
+    };
+    print_line(
+        &i18n::tr(lang, "todo.showHeader")
+            .replace("{n}", &index.to_string())
+            .replace("{id}", &entry.id),
+    );
+    print_line(&entry.text);
+    if let Some(agent) = entry.agent_kind.as_deref() {
+        print_line(&i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
+    }
+    if let Some(stamp) = i64::try_from(entry.created_at_ms / 1000)
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .and_then(crate::local_time::absolute)
+    {
+        print_line(&i18n::tr(lang, "todo.showAdded").replace("{time}", &stamp));
+    }
+    if entry.attachments.is_empty() {
+        print_line(i18n::tr(lang, "todo.showNoAttachments"));
+    } else {
+        print_line(i18n::tr(lang, "todo.showAttachments"));
+        for (attachment_index, attachment) in entry.attachments.iter().enumerate() {
+            print_line(&attachment_line(attachment_index + 1, attachment));
+        }
+    }
+    exit(0);
+}
+
+/// `todo done <todo>`: the Agent-side twin of ticking the checkbox in the Todos window. The todo
 /// leaves the queue and is kept in the restorable execution history, unlike `rm`, which forgets
-/// it. One number per call: an extra number silently ignored would read as "all done", and the
+/// it. One todo per call: an extra argument silently ignored would read as "all done", and the
 /// remaining numbers shift after every completion anyway.
 fn done(project: &str, args: &[String], lang: Lang) -> ! {
     if args.len() > 1 {
         cli_error(lang, i18n::tr(lang, "todo.doneOneAtATime"));
     }
-    let (entry, index) = todo_by_index(project, args.first().map(String::as_str), lang);
-    match crate::todos::complete_checked(project, &entry.id) {
-        Ok(Some(done)) => {
-            print_line(
-                &i18n::tr(lang, "todo.completed")
-                    .replace("{n}", &index.to_string())
-                    .replace("{text}", &done.text),
-            );
-            exit(0);
-        }
-        // Completed or removed elsewhere between reading the queue and committing: say so
-        // instead of reporting a success that never happened here.
-        Ok(None) => cli_error(
-            lang,
-            &i18n::tr(lang, "todo.notPending")
-                .replace("{n}", &index.to_string())
-                .replace("{prog}", &super::help::program_name()),
-        ),
-        Err(error) => cli_error(lang, &error.to_string()),
-    }
+    let mut request = TodoRequest::new(TodoAction::Done);
+    request.todo = Some(todo_ref(args.first(), lang));
+    let TodoOutcome::Done { index, entry } = run(project, &request, lang) else {
+        cli_error(lang, "unexpected result of todo done");
+    };
+    print_line(
+        &i18n::tr(lang, "todo.completed")
+            .replace("{n}", &index.to_string())
+            .replace("{text}", &entry.text),
+    );
+    exit(0);
 }
 
 fn attach(project: &str, args: &[String], lang: Lang) -> ! {
-    let (entry, index) = todo_by_index(project, args.first().map(String::as_str), lang);
+    let reference = todo_ref(args.first(), lang);
     let mut paths = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -235,72 +343,47 @@ fn attach(project: &str, args: &[String], lang: Lang) -> ! {
     if paths.is_empty() {
         cli_error(lang, "todo attach requires at least one -f/--file path");
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    match crate::todos::update_attachment_ids(project, &entry.id, &paths, &[], &cwd) {
-        Ok(updated) => {
-            print_line(&format!(
-                "Updated todo #{index}: {} attachment(s)",
-                updated.attachments.len()
-            ));
-            exit(0);
-        }
-        Err(error) => cli_error(lang, &error.to_string()),
-    }
+    let mut request = TodoRequest::new(TodoAction::Update);
+    request.todo = Some(reference);
+    request.files = paths;
+    print_updated(run(project, &request, lang))
 }
 
 fn detach(project: &str, args: &[String], lang: Lang) -> ! {
-    let (entry, index) = todo_by_index(project, args.first().map(String::as_str), lang);
-    let mut positions = Vec::new();
-    for raw in args.iter().skip(1) {
-        let Some(position) = raw
-            .parse::<usize>()
-            .ok()
-            .filter(|position| (1..=entry.attachments.len()).contains(position))
-        else {
-            cli_error(lang, &format!("invalid attachment number: {raw}"));
-        };
-        if !positions.contains(&position) {
-            positions.push(position);
-        }
-    }
-    if positions.is_empty() {
+    let reference = todo_ref(args.first(), lang);
+    let removals: Vec<AttachmentRef> = args
+        .iter()
+        .skip(1)
+        .map(|raw| match raw.parse::<usize>() {
+            Ok(number) => AttachmentRef::Number(number),
+            Err(_) => AttachmentRef::Id(raw.clone()),
+        })
+        .collect();
+    if removals.is_empty() {
         cli_error(lang, "todo detach requires at least one attachment number");
     }
-    let ids: Vec<String> = positions
-        .iter()
-        .map(|position| entry.attachments[*position - 1].id.clone())
-        .collect();
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    match crate::todos::update_attachment_ids(project, &entry.id, &[], &ids, &cwd) {
-        Ok(updated) => {
-            print_line(&format!(
-                "Updated todo #{index}: {} attachment(s)",
-                updated.attachments.len()
-            ));
-            exit(0);
-        }
-        Err(error) => cli_error(lang, &error.to_string()),
-    }
+    let mut request = TodoRequest::new(TodoAction::Update);
+    request.todo = Some(reference);
+    request.remove_attachments = removals;
+    print_updated(run(project, &request, lang))
 }
 
-fn todo_by_index(project: &str, raw: Option<&str>, lang: Lang) -> (crate::todos::TodoEntry, usize) {
-    let raw = raw.unwrap_or("");
-    let entries = crate::todos::list(project);
-    let Some(index) = raw
-        .parse::<usize>()
-        .ok()
-        .filter(|n| (1..=entries.len()).contains(n))
-    else {
-        eprintln!(
-            "{}{}",
-            i18n::err_prefix(lang),
-            i18n::tr(lang, "todo.invalidIndex")
-                .replace("{n}", raw)
-                .replace("{prog}", &super::help::program_name())
-        );
+fn print_updated(outcome: TodoOutcome) -> ! {
+    let TodoOutcome::Updated { index, entry } = outcome else {
+        eprintln!("unexpected result of todo update");
         exit(1);
     };
-    (entries[index - 1].clone(), index)
+    print_line(&format!(
+        "Updated todo #{index}: {} attachment(s)",
+        entry.attachments.len()
+    ));
+    exit(0);
+}
+
+/// The todo a command names: its number in `todo list`, its id, or the start of its id.
+fn todo_ref(raw: Option<&String>, lang: Lang) -> TodoRef {
+    TodoRef::from_cli(raw.map(String::as_str).unwrap_or(""))
+        .unwrap_or_else(|error| cli_error(lang, &error_message(&error, lang)))
 }
 
 fn cli_error(lang: Lang, message: &str) -> ! {
@@ -402,5 +485,42 @@ mod tests {
     fn add_parser_rejects_missing_file_value_and_unknown_flags() {
         assert!(parse_add_args(&args(&["task", "-f"])).is_err());
         assert!(parse_add_args(&args(&["--wat", "task"])).is_err());
+    }
+
+    #[test]
+    fn a_refusal_is_worded_for_the_terminal_in_both_languages() {
+        for lang in [Lang::En, Lang::Zh] {
+            // A number that names no todo, an id that names none, an id start that fits several.
+            let number = error_message(&TodoError::TodoNotFound("7".into()), lang);
+            assert!(
+                number.contains('7') && number.contains("todo list"),
+                "{number}"
+            );
+            let id = error_message(&TodoError::TodoNotFound("a1b2c3".into()), lang);
+            assert!(id.contains("a1b2c3") && id.contains("todo list"), "{id}");
+            let several = error_message(
+                &TodoError::AmbiguousTodo {
+                    prefix: "a1b2".into(),
+                    matches: vec!["a1b2-1".into(), "a1b2-2".into()],
+                },
+                lang,
+            );
+            assert!(
+                several.contains("a1b2-1, a1b2-2") && several.contains('2'),
+                "{several}"
+            );
+            let denied = error_message(
+                &TodoError::Denied(todo_command::Denial::NotYourAttachment {
+                    name: "spec.pdf".into(),
+                    id: "att".into(),
+                }),
+                lang,
+            );
+            assert!(denied.contains("spec.pdf"), "{denied}");
+            // No placeholder is left unfilled.
+            for text in [number, id, several, denied] {
+                assert!(!text.contains('{'), "{text}");
+            }
+        }
     }
 }

@@ -403,6 +403,7 @@ fn askhuman_tool_name(kind: AgentKind, raw: &str) -> Option<&'static str> {
         "ask" => Some("ask"),
         "whats_next" => Some("whats_next"),
         "show_last" => Some("show_last"),
+        "todo" => Some("todo"),
         "todo_add" => Some("todo_add"),
         "todo_list" => Some("todo_list"),
         "todo_update" => Some("todo_update"),
@@ -446,6 +447,8 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         // The tool the handoff used to be, still callable (docs/specs/ask-call-shapes.md D13).
         "whats_next" => &["message", "options", "files", "escalate"],
         "show_last" => &["count"],
+        "todo" => crate::mcp::todo::TODO_PARAM_KEYS,
+        // `auto` is retired but still sent by sessions that learned the old tool.
         "todo_add" => &["text", "auto", "files"],
         "todo_list" => &[],
         "todo_update" => &["todoId", "addFiles", "removeAttachmentIds"],
@@ -500,14 +503,15 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
             _ => false,
         },
         "whats_next" | "todo_list" => true,
+        "todo" => serde_json::from_value::<crate::mcp::todo::TodoParams>(input.clone()).is_ok(),
         "todo_add" => {
-            serde_json::from_value::<crate::mcp::ask::TodoAddParams>(input.clone()).is_ok()
+            serde_json::from_value::<crate::mcp::todo::TodoAddParams>(input.clone()).is_ok()
         }
         "todo_update" => {
-            serde_json::from_value::<crate::mcp::ask::TodoUpdateParams>(input.clone()).is_ok()
+            serde_json::from_value::<crate::mcp::todo::TodoUpdateParams>(input.clone()).is_ok()
         }
         "todo_complete" => {
-            serde_json::from_value::<crate::mcp::ask::TodoCompleteParams>(input.clone()).is_ok()
+            serde_json::from_value::<crate::mcp::todo::TodoCompleteParams>(input.clone()).is_ok()
         }
         _ => false,
     }
@@ -546,6 +550,9 @@ mod tests {
     #[test]
     fn todo_tools_share_trusted_hook_binding_without_exposing_identity_arguments() {
         for (tool, input) in [
+            ("todo", json!({"action":"add", "text":"later"})),
+            ("todo", json!({"action":"list"})),
+            ("todo", json!({"action":"done", "todoId":"id"})),
             ("todo_add", json!({"text":"later", "auto":true})),
             ("todo_list", json!({})),
             (
@@ -567,6 +574,13 @@ mod tests {
             "todo_list",
             &json!({"session_id":"guessed"})
         ));
+        // A guessed identity is refused on the one `todo` tool too, and `action` is not optional.
+        assert!(!input_shape_matches(
+            "todo",
+            &json!({"action":"list", "session_id":"guessed"})
+        ));
+        assert!(!input_shape_matches("todo", &json!({})));
+        assert!(!input_shape_matches("todo", &json!({"action":"unknown"})));
         // `todo_complete` takes the todo id and nothing else, so a guessed identity is refused.
         assert!(!input_shape_matches(
             "todo_complete",

@@ -34,6 +34,11 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::todo::{
+    TodoAddParams, TodoCompleteParams, TodoListParams, TodoParams, TodoUpdateParams,
+    TODO_DESCRIPTION,
+};
+
 const CODEX_TURN_METADATA_KEY: &str = "x-codex-turn-metadata";
 const CODEX_THREAD_SOURCE_KEY: &str = "thread_source";
 /// Thread origins whose AskHuman calls must be silently rejected. `system` is the label used by
@@ -234,7 +239,7 @@ fn codex_session_id<'a>(
 /// failing open invisibly.
 ///
 /// `todo_list` does not call this: it only reads, and a delegated run listing todos changes nothing.
-fn codex_thread_guard(meta: &RequestMetaObject, tool: &str) -> Option<CallToolResult> {
+pub(super) fn codex_thread_guard(meta: &RequestMetaObject, tool: &str) -> Option<CallToolResult> {
     codex_thread_guard_with(meta, tool, &crate::agents::delegated::marker_silenced)
 }
 
@@ -273,7 +278,7 @@ fn codex_thread_guard_with(
 /// agents (spec `agent-profiles-and-host-guards`, L3 / P6). Checks both the MCP server's own
 /// environment (the host's thread-id variable) and the session-keyed marker written by hooks
 /// (for shared MCP processes).
-fn delegated_child_guard(
+pub(super) fn delegated_child_guard(
     binding: Option<&crate::context_binding::AgentBinding>,
     tool: &str,
 ) -> Option<CallToolResult> {
@@ -427,59 +432,6 @@ pub struct WhatsNextSpec {
     pub options: Option<Vec<AskOption>>,
 }
 
-// Input for `todo_add` (project-scoped queue; same store as CLI `todo add`).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TodoAddParams {
-    /// Concise task text to append to the current project's todo queue.
-    /// Prefer a single executable sentence, ideally under 100 characters.
-    pub text: String,
-    /// Optional local file paths to attach. Paths may be absolute or relative to the MCP
-    /// server's working directory. Files up to 10 MiB are copied into managed storage;
-    /// larger files are retained as references.
-    #[serde(default)]
-    pub files: Option<Vec<String>>,
-    #[serde(default, rename = "__askhuman_session_token_v1")]
-    #[schemars(skip)]
-    session_token: Option<String>,
-}
-
-// Publicly zero-argument input for `todo_list`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct TodoListParams {
-    #[serde(default, rename = "__askhuman_session_token_v1")]
-    #[schemars(skip)]
-    session_token: Option<String>,
-}
-
-// Input for stable-id attachment edits on an existing todo.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TodoUpdateParams {
-    /// Stable todo UUID returned by `todo_add` or `todo_list`.
-    pub todo_id: String,
-    /// Local paths to append to this todo. Relative paths use the MCP server cwd.
-    #[serde(default)]
-    pub add_files: Option<Vec<String>>,
-    /// Stable attachment UUIDs to remove from this todo.
-    #[serde(default)]
-    pub remove_attachment_ids: Option<Vec<String>>,
-    #[serde(default, rename = "__askhuman_session_token_v1")]
-    #[schemars(skip)]
-    session_token: Option<String>,
-}
-
-// Input for `todo_complete`: one pending todo, selected by its stable id.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TodoCompleteParams {
-    /// Stable todo UUID returned by `todo_add` or `todo_list`.
-    pub todo_id: String,
-    #[serde(default, rename = "__askhuman_session_token_v1")]
-    #[schemars(skip)]
-    session_token: Option<String>,
-}
-
 // Input of the legacy `whats_next` tool (spec todo-whats-next D2). The handoff is now the
 // `whats_next` parameter of `ask` (docs/specs/ask-call-shapes.md D9); the tool is no longer listed
 // but stays callable (D13), so a session that already knows it keeps working. These field docs are
@@ -601,8 +553,15 @@ const MESSAGE_NO_REPLY_CLAUSE: &str = "; with `no_reply` it is the note.";
 const WHATS_NEXT_NO_REPLY_WORDS: &str = " or `no_reply`";
 
 /// Tools that are still callable but no longer listed: the handoff is a parameter of `ask` now
-/// (docs/specs/ask-call-shapes.md D13).
-const UNLISTED_TOOLS: &[&str] = &["whats_next"];
+/// (docs/specs/ask-call-shapes.md D13), and the four `todo_*` tools became actions of `todo`
+/// (docs/specs/todo-collaboration.md D2, I3).
+const UNLISTED_TOOLS: &[&str] = &[
+    "whats_next",
+    "todo_add",
+    "todo_list",
+    "todo_update",
+    "todo_complete",
+];
 
 /// Whether this MCP process offers `no_reply` on `ask`. Unit tests run wherever the developer runs
 /// them, so the real config must never decide what their server offers.
@@ -968,16 +927,33 @@ summarization/compaction, or whenever prior AskHuman details are uncertain. Opti
         }
     }
 
-    /// Append a project todo (same queue as CLI `AskHuman todo add`).
-    /// Writes from the MCP server process directly into `todos.json`.
+    /// The project's todo queue (same queue as CLI `AskHuman todo`); the `action` picks what to do.
+    /// The work is in `mcp/todo.rs`.
+    #[tool(
+        name = "todo",
+        description = TODO_DESCRIPTION,
+        // No action destroys anything: `done` moves a todo to the history, where the human can restore it,
+        // and an Agent may remove only the attachments an Agent added.
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn todo(
+        &self,
+        Parameters(params): Parameters<TodoParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let public_arguments = todo_arguments_value(&params);
+        self.run_todo("todo", public_arguments, params, &context)
+            .await
+    }
+
+    // The four tools below are what `todo` replaced. They stay callable under their old names for the
+    // sessions that learned them, but are not listed ([`UNLISTED_TOOLS`]); each turns its call into the
+    // equivalent `todo` request.
+
+    /// Old `todo_add`: `todo` with `action: add`.
     #[tool(
         name = "todo_add",
-        description = "Add a project todo for the human to pick up later (whats-next chips / todos \
-window / IM). Use only when the human asked to record a deferred task or accepted a concrete \
-suggestion for later — never for your own work plan. Uses the trusted native session's project \
-when available, otherwise the MCP server's cwd (git root). Optional `files` attach local files explicitly requested by the human. Returns the \
-stable todo ID, 1-based index, stored text, and attachment IDs on success.",
-        // Appending a todo is additive (not destructive) and touches no external world.
+        description = "Old form of `todo` with `action: \"add\"`.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn todo_add(
@@ -985,82 +961,15 @@ stable todo ID, 1-based index, stored text, and attachment IDs on success.",
         Parameters(params): Parameters<TodoAddParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(blocked) = codex_thread_guard(&context.meta, "todo_add") {
-            return Ok(blocked);
-        }
-        let text = params.text.trim();
-        if text.is_empty() {
-            return Err(McpError::invalid_params(
-                "todo_add requires non-empty `text`",
-                None,
-            ));
-        }
-        let binding = self
-            .resolve_binding(
-                &context.meta,
-                params.session_token.as_deref(),
-                "todo_add",
-                &todo_arguments_value(&params),
-            )
-            .await;
-        if let Some(blocked) = delegated_child_guard(binding.as_ref(), "todo_add") {
-            return Ok(blocked);
-        }
-        let project = self.project_for_binding(binding).await;
-        if project.is_empty() {
-            return Err(McpError::internal_error(
-                "cannot determine project (cwd unavailable)",
-                None,
-            ));
-        }
-        let files = params.files.unwrap_or_default();
-        let agent = crate::agents::detect::detect_invoking_agent();
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let project_for_add = project.clone();
-        let text_for_add = text.to_string();
-        let added = tokio::task::spawn_blocking(move || {
-            crate::todos::add_with_attachments(&project_for_add, &text_for_add, agent, &files, &cwd)
-        })
-        .await
-        .map_err(|error| {
-            McpError::internal_error(format!("todo_add task failed: {error}"), None)
-        })?;
-        let entry = match added {
-            Ok(entry) => entry,
-            Err(crate::todos::AddError::EmptyInput) => {
-                return Err(McpError::invalid_params(
-                    "todo_add requires non-empty `text`",
-                    None,
-                ));
-            }
-            Err(crate::todos::AddError::Persist) => {
-                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                    "Failed to save todo: could not write ~/.askhuman/state/todos.json \
-(check permissions).",
-                )]));
-            }
-            Err(crate::todos::AddError::Attachment(message)) => {
-                return Err(McpError::invalid_params(message, None));
-            }
-        };
-        let Some(index) = crate::todos::index_of(&project, &entry.id) else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "Failed to save todo: entry missing after write (not persisted).",
-            )]));
-        };
-        let attachment_summary = format_attachment_ids(&entry.attachments);
-        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Added todo #{index} (id: {}): {}{}",
-            entry.id, entry.text, attachment_summary
-        ))]))
+        let public_arguments = todo_arguments_value(&params);
+        self.run_todo("todo_add", public_arguments, params.into(), &context)
+            .await
     }
 
-    /// Read the current project's pending todos, including stable todo and attachment IDs.
+    /// Old `todo_list`: `todo` with `action: list`.
     #[tool(
         name = "todo_list",
-        description = "List pending todos for the MCP server's current project. Returns stable todo \
-and attachment IDs plus text, storage kind, size, and current availability. Use \
-these IDs before calling `todo_update`.",
+        description = "Old form of `todo` with `action: \"list\"`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1072,121 +981,31 @@ these IDs before calling `todo_update`.",
         Parameters(params): Parameters<TodoListParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        let project = self
-            .bound_project(
-                &context.meta,
-                params.session_token.as_deref(),
-                "todo_list",
-                &todo_arguments_value(&params),
-            )
-            .await;
-        let entries = tokio::task::spawn_blocking(move || {
-            crate::todo_sync::service::before_read(&project);
-            crate::todos::list(&project)
-        })
-        .await
-        .map_err(|error| {
-            McpError::internal_error(format!("todo_list task failed: {error}"), None)
-        })?;
-        let output = format_todo_list(&entries);
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
+        let public_arguments = todo_arguments_value(&params);
+        self.run_todo("todo_list", public_arguments, params.into(), &context)
+            .await
     }
 
-    /// Add or remove attachments on a todo selected by its stable UUID.
+    /// Old `todo_update`: `todo` with `action: update`.
     #[tool(
         name = "todo_update",
-        description = "Modify attachments on an existing project todo by stable IDs. Use only when \
-the human explicitly asks to attach or remove files. `todo_id` comes from `todo_add` or \
-`todo_list`; `remove_attachment_ids` must belong to that todo. At least one add/remove operation is \
-required.",
-        annotations(destructive_hint = true, open_world_hint = false)
+        description = "Old form of `todo` with `action: \"update\"`.",
+        annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn todo_update(
         &self,
         Parameters(params): Parameters<TodoUpdateParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(blocked) = codex_thread_guard(&context.meta, "todo_update") {
-            return Ok(blocked);
-        }
-        let todo_id = params.todo_id.trim().to_string();
-        if uuid::Uuid::parse_str(&todo_id).is_err() {
-            return Err(McpError::invalid_params(
-                "todo_update requires a valid UUID in `todoId`",
-                None,
-            ));
-        }
-        let binding = self
-            .resolve_binding(
-                &context.meta,
-                params.session_token.as_deref(),
-                "todo_update",
-                &todo_arguments_value(&params),
-            )
-            .await;
-        if let Some(blocked) = delegated_child_guard(binding.as_ref(), "todo_update") {
-            return Ok(blocked);
-        }
-        let project = self.project_for_binding(binding).await;
-        let add_files = params.add_files.unwrap_or_default();
-        let remove_ids = params.remove_attachment_ids.unwrap_or_default();
-        if add_files.is_empty() && remove_ids.is_empty() {
-            return Err(McpError::invalid_params(
-                "todo_update requires at least one `addFiles` or `removeAttachmentIds` entry",
-                None,
-            ));
-        }
-        if remove_ids
-            .iter()
-            .any(|id| uuid::Uuid::parse_str(id).is_err())
-        {
-            return Err(McpError::invalid_params(
-                "every `removeAttachmentIds` entry must be a valid UUID",
-                None,
-            ));
-        }
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let updated = tokio::task::spawn_blocking(move || {
-            crate::todos::update_attachment_ids(&project, &todo_id, &add_files, &remove_ids, &cwd)
-        })
-        .await
-        .map_err(|error| {
-            McpError::internal_error(format!("todo_update task failed: {error}"), None)
-        })?;
-        match updated {
-            Ok(entry) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "Updated todo {}: {} attachment(s){}",
-                entry.id,
-                entry.attachments.len(),
-                format_attachment_ids(&entry.attachments)
-            ))])),
-            Err(crate::todos::UpdateError::NotFound) => Err(McpError::invalid_params(
-                "todo_update target was not found in this project",
-                None,
-            )),
-            Err(crate::todos::UpdateError::UnknownAttachment) => Err(McpError::invalid_params(
-                "one or more attachment IDs do not belong to this todo",
-                None,
-            )),
-            Err(crate::todos::UpdateError::Conflict) => {
-                Ok(CallToolResult::error(vec![ContentBlock::text(
-                    "Todo changed concurrently; call todo_list and retry.",
-                )]))
-            }
-            Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "Failed to update todo: {error}"
-            ))])),
-        }
+        let public_arguments = todo_arguments_value(&params);
+        self.run_todo("todo_update", public_arguments, params.into(), &context)
+            .await
     }
 
-    /// Complete a pending todo by its stable UUID, like ticking it in the Todos window.
-    /// Not destructive: the human can restore it from the execution history.
+    /// Old `todo_complete`: `todo` with `action: done`.
     #[tool(
         name = "todo_complete",
-        description = "Mark a pending project todo complete: it leaves the queue and is kept in the \
-execution history, where the human can restore it. Call it only after you finished the work the human \
-asked you to do for that todo; never complete a reminder meant for the human or a todo you were not \
-asked to handle. `todoId` comes from `todo_add` or `todo_list`.",
+        description = "Old form of `todo` with `action: \"done\"`.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn todo_complete(
@@ -1194,61 +1013,12 @@ asked to handle. `todoId` comes from `todo_add` or `todo_list`.",
         Parameters(params): Parameters<TodoCompleteParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(blocked) = codex_thread_guard(&context.meta, "todo_complete") {
-            return Ok(blocked);
-        }
-        let todo_id = params.todo_id.trim().to_string();
-        if uuid::Uuid::parse_str(&todo_id).is_err() {
-            return Err(McpError::invalid_params(
-                "todo_complete requires a valid UUID in `todoId`",
-                None,
-            ));
-        }
-        let binding = self
-            .resolve_binding(
-                &context.meta,
-                params.session_token.as_deref(),
-                "todo_complete",
-                &todo_arguments_value(&params),
-            )
-            .await;
-        if let Some(blocked) = delegated_child_guard(binding.as_ref(), "todo_complete") {
-            return Ok(blocked);
-        }
-        let project = self.project_for_binding(binding).await;
-        let completed =
-            tokio::task::spawn_blocking(move || crate::todos::complete_checked(&project, &todo_id))
-                .await
-                .map_err(|error| {
-                    McpError::internal_error(format!("todo_complete task failed: {error}"), None)
-                })?;
-        match completed {
-            Ok(Some(entry)) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "Completed todo (id: {}): {}",
-                entry.id, entry.text
-            ))])),
-            Ok(None) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                "Todo is not pending in this project (already completed or removed); call \
-todo_list to refresh.",
-            )])),
-            Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "Failed to complete todo: {error}"
-            ))])),
-        }
+        let public_arguments = todo_arguments_value(&params);
+        self.run_todo("todo_complete", public_arguments, params.into(), &context)
+            .await
     }
 
-    async fn bound_project(
-        &self,
-        meta: &RequestMetaObject,
-        token: Option<&str>,
-        tool: &str,
-        arguments: &Value,
-    ) -> String {
-        let binding = self.resolve_binding(meta, token, tool, arguments).await;
-        self.project_for_binding(binding).await
-    }
-
-    async fn project_for_binding(
+    pub(super) async fn project_for_binding(
         &self,
         binding: Option<crate::context_binding::AgentBinding>,
     ) -> String {
@@ -1316,7 +1086,7 @@ todo_list to refresh.",
         }
     }
 
-    async fn resolve_binding(
+    pub(super) async fn resolve_binding(
         &self,
         meta: &RequestMetaObject,
         token: Option<&str>,
@@ -1349,53 +1119,6 @@ pub(crate) fn todo_arguments_value(params: &impl Serialize) -> Value {
         object.retain(|_, value| !value.is_null());
     }
     value
-}
-
-fn format_attachment_ids(attachments: &[crate::todo_attachments::TodoAttachment]) -> String {
-    if attachments.is_empty() {
-        return String::new();
-    }
-    let items = attachments
-        .iter()
-        .map(|attachment| format!("{} (id: {})", attachment.name, attachment.id))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("; attachments: {items}")
-}
-
-fn format_todo_list(entries: &[crate::todos::TodoEntry]) -> String {
-    if entries.is_empty() {
-        return "No pending todos for this project.".to_string();
-    }
-    let mut lines = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        let origin = entry
-            .agent_kind
-            .as_deref()
-            .map(|kind| format!(", origin: {kind}"))
-            .unwrap_or_default();
-        lines.push(format!(
-            "{}. {} (todo id: {}{origin})",
-            index + 1,
-            entry.text,
-            entry.id
-        ));
-        for attachment in &entry.attachments {
-            let storage = match attachment.storage {
-                crate::todo_attachments::TodoAttachmentStorage::Managed => "managed",
-                crate::todo_attachments::TodoAttachmentStorage::Reference => "reference",
-            };
-            lines.push(format!(
-                "   - {} (attachment id: {}, {} bytes, storage: {}, available: {})",
-                attachment.name,
-                attachment.id,
-                attachment.size,
-                storage,
-                attachment.available()
-            ));
-        }
-    }
-    lines.join("\n")
 }
 
 fn show_last_scope(
@@ -1674,8 +1397,8 @@ impl ServerHandler for AskServer {
 need the human to decide, clarify, review, or approve something; it blocks until they reply. \
 Call the `ask` tool with the `whats_next` parameter after completing the current task and before \
 ending your turn to ask the human what to do next. Call `show_last` after context summarization \
-when exact prior AskHuman details may be missing. Call the `todo_add` tool when the human asks to \
-record a deferred project todo.",
+when exact prior AskHuman details may be missing. Call the `todo` tool (`action: \"add\"`) when the \
+human asks to record a deferred project todo.",
             );
         }
         // `from_build_env()` 的名字/版本来自 rmcp crate 自身，改成本应用的品牌名与版本。
@@ -2088,6 +1811,11 @@ mod tests {
             // Whitespace is valid at schema decoding time but would fail handler validation.
             // Receiving the blocked-thread result proves the guard ran before any todo write.
             ("todo_add", "ambient_suggestions", json!({ "text": " " })),
+            (
+                "todo",
+                "ambient_suggestions",
+                json!({ "action": "add", "text": " " }),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2327,22 +2055,18 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        for expected in [
-            "ask",
-            "show_last",
-            "todo_add",
-            "todo_list",
-            "todo_update",
-            "todo_complete",
-        ] {
+        for expected in ["ask", "show_last", "todo"] {
             assert!(
                 names.contains(&expected),
                 "{expected} missing from {names:?}"
             );
         }
-        // The handoff is a parameter of `ask` now; the old tool is not offered any more
-        // (docs/specs/ask-call-shapes.md D13) but is still routed (see the call tests below).
-        assert!(!names.contains(&"whats_next"), "{names:?}");
+        // The handoff is a parameter of `ask` now and the four `todo_*` tools are actions of `todo`: the
+        // old tools are not offered any more (docs/specs/ask-call-shapes.md D13,
+        // docs/specs/todo-collaboration.md I3) but are still routed (see the call tests below).
+        for old in UNLISTED_TOOLS {
+            assert!(!names.contains(old), "{old} listed in {names:?}");
+        }
         assert!(initialized
             .pointer("/result/instructions")
             .and_then(Value::as_str)
@@ -2855,23 +2579,56 @@ mod tests {
     }
 
     #[test]
-    fn whats_next_tool_is_routed_but_not_listed() {
-        // docs/specs/ask-call-shapes.md D13: the old tool keeps working for sessions that know it,
-        // but `tools/list` no longer offers it.
+    fn replaced_tools_are_routed_but_not_listed() {
+        // docs/specs/ask-call-shapes.md D13 and docs/specs/todo-collaboration.md I3: an old tool keeps
+        // working for sessions that know it, but `tools/list` no longer offers it.
         let server = AskServer::new();
-        assert!(server.tool_router.get("whats_next").is_some());
         let listed: Vec<String> = server
             .listed_tools()
             .into_iter()
             .map(|tool| tool.name.to_string())
             .collect();
-        assert!(
-            !listed.iter().any(|name| name == "whats_next"),
-            "{listed:?}"
+        assert_eq!(
+            UNLISTED_TOOLS,
+            [
+                "whats_next",
+                "todo_add",
+                "todo_list",
+                "todo_update",
+                "todo_complete"
+            ]
         );
-        for name in ["ask", "show_last", "todo_add", "todo_list"] {
+        for name in UNLISTED_TOOLS {
+            assert!(server.tool_router.get(name).is_some(), "{name} not routed");
+            assert!(!listed.iter().any(|listed| listed == name), "{listed:?}");
+        }
+        for name in ["ask", "show_last", "todo"] {
             assert!(listed.iter().any(|listed| listed == name), "{name}");
         }
+    }
+
+    /// What `tools/list` costs every session that connects over MCP, in bytes of JSON.
+    fn listed_tools_size(server: &AskServer) -> usize {
+        server
+            .listed_tools()
+            .iter()
+            .map(|tool| serde_json::to_string(tool).unwrap().len())
+            .sum()
+    }
+
+    #[test]
+    fn the_listed_tools_stay_within_their_context_budget() {
+        // Every listed tool is read into the context of every session that uses AskHuman over MCP, so
+        // adding a tool, or growing one, is a decision: raise this number on purpose. Folding the four
+        // `todo_*` tools into `todo` (docs/specs/todo-collaboration.md D2) is what keeps the catalog
+        // from growing with every new todo action: it measured 7495 bytes when `todo` replaced them
+        // (9208 before), and the budget leaves about 5% of room.
+        const BUDGET: usize = 7900;
+        let size = listed_tools_size(&AskServer::with_features(false, true));
+        assert!(
+            size <= BUDGET,
+            "tools/list is {size} bytes, budget {BUDGET}"
+        );
     }
 
     #[test]
@@ -3100,37 +2857,61 @@ mod tests {
     }
 
     #[test]
-    fn todo_add_tool_is_registered() {
+    fn the_todo_tool_is_one_flat_tool_with_an_action() {
         let server = AskServer::new();
-        assert!(server.tool_router.get("todo_add").is_some());
-        let tool = server.tool_router.get("todo_add").unwrap();
+        let tool = server.tool_router.get("todo").unwrap();
         let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(schema.pointer("/required"), Some(&json!(["action"])));
         assert_eq!(
-            schema.pointer("/properties/text/type"),
-            Some(&json!("string"))
+            schema.pointer("/properties/action/enum"),
+            Some(&json!(["list", "get", "add", "update", "done", "help"]))
         );
-        // The auto-run (lightning) flag was retired: it is no longer advertised ...
+        for property in ["text", "files", "todoId", "removeAttachmentIds", "topic"] {
+            assert!(
+                schema.pointer(&format!("/properties/{property}")).is_some(),
+                "{property}"
+            );
+        }
+        // The hidden session token is injected by the hook and never part of the public schema.
+        assert!(!schema.to_string().contains("__askhuman"));
+        // The auto-run (lightning) flag was retired and is not advertised ...
         assert!(schema.pointer("/properties/auto").is_none());
-        // ... but a caller that still sends it (old prompt, cached schema) must not be rejected.
+        // ... but a caller that still sends it (old prompt, cached schema) must not be rejected, on
+        // the old tool or the new one.
         let legacy: TodoAddParams =
             serde_json::from_value(json!({ "text": "t", "auto": true })).unwrap();
         assert_eq!(legacy.text, "t");
-        assert!(schema.pointer("/properties/files").is_some());
-        assert!(tool
-            .description
-            .as_deref()
-            .unwrap_or("")
-            .contains("never for your own work plan"));
+        let current: TodoParams =
+            serde_json::from_value(json!({ "action": "add", "text": "t", "auto": true })).unwrap();
+        assert_eq!(current.text.as_deref(), Some("t"));
+        assert!(tool.output_schema.is_none());
     }
 
     #[test]
-    fn todo_list_and_update_tools_expose_stable_id_contracts() {
+    fn the_todo_tool_binds_an_agent_by_the_rules_of_the_old_tools() {
         let server = AskServer::new();
+        let tool = server.tool_router.get("todo").unwrap();
+        // No action destroys anything, so the host need not ask before it runs (docs D21).
+        let annotations = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.open_world_hint, Some(false));
+        assert_ne!(annotations.read_only_hint, Some(true));
+        let description = tool.description.as_deref().unwrap_or("");
+        assert!(description.contains("never use todos for your own work plan"));
+        assert!(description.contains("only after you finished the work the human asked you to do"));
+        assert!(description.contains("never for a reminder meant for the human"));
+        // The server instructions announce adding a todo, and nothing else of the tool.
         let instructions = server.get_info().instructions.unwrap_or_default();
-        assert!(instructions.contains("todo_add"));
-        assert!(!instructions.contains("todo_list"));
-        assert!(!instructions.contains("todo_update"));
+        assert!(instructions.contains("`todo` tool"));
+        for old in ["todo_add", "todo_list", "todo_update", "todo_complete"] {
+            assert!(!instructions.contains(old), "{old}");
+        }
         assert!(!instructions.contains("attachments"));
+    }
+
+    #[test]
+    fn the_old_todo_tools_keep_their_stable_id_contracts() {
+        let server = AskServer::new();
         let list = server.tool_router.get("todo_list").unwrap();
         assert_eq!(
             list.annotations.as_ref().and_then(|a| a.read_only_hint),
@@ -3144,41 +2925,11 @@ mod tests {
         );
         assert!(schema.pointer("/properties/addFiles").is_some());
         assert!(schema.pointer("/properties/removeAttachmentIds").is_some());
-        assert_eq!(
-            update
-                .annotations
-                .as_ref()
-                .and_then(|annotations| annotations.destructive_hint),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn todo_complete_tool_takes_a_stable_id_and_limits_itself_to_requested_work() {
-        let server = AskServer::new();
-        // Like the other todo tools beyond `todo_add`, it is found from the tool list, not announced
-        // in the server instructions.
-        let instructions = server.get_info().instructions.unwrap_or_default();
-        assert!(!instructions.contains("todo_complete"));
-
-        let tool = server.tool_router.get("todo_complete").unwrap();
-        let schema = Value::Object((*tool.input_schema).clone());
-        assert_eq!(
-            schema.pointer("/properties/todoId/type"),
-            Some(&json!("string"))
-        );
+        let complete = server.tool_router.get("todo_complete").unwrap();
+        let schema = Value::Object((*complete.input_schema).clone());
         assert_eq!(schema.pointer("/required"), Some(&json!(["todoId"])));
-        // The hidden session token is injected by the hook and never part of the public schema.
-        assert!(!schema.to_string().contains("session_token"));
         assert!(!schema.to_string().contains("__askhuman"));
-        assert!(tool.output_schema.is_none());
-        // The human can restore a completed todo from the history, so it is not destructive.
-        let annotations = tool.annotations.as_ref().unwrap();
-        assert_eq!(annotations.destructive_hint, Some(false));
-        assert_ne!(annotations.read_only_hint, Some(true));
-        let description = tool.description.as_deref().unwrap_or("");
-        assert!(description.contains("only after you finished the work the human asked you to do"));
-        assert!(description.contains("never complete a reminder meant for the human"));
+        assert!(complete.output_schema.is_none());
     }
 
     /// The description text of one property of `ask`, whitespace collapsed (doc comments keep
@@ -3365,10 +3116,10 @@ tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the end
     }
 
     #[test]
-    fn ask_and_todo_add_declare_no_output_schema() {
+    fn ask_and_todo_declare_no_output_schema() {
         // 方案 A（spec mcp.md D5）：不声明 output schema，结果为 CLI 同款文本区块。
         let server = AskServer::new();
-        for name in ["ask", "todo_add"] {
+        for name in ["ask", "todo"] {
             let tool = server.tool_router.get(name).unwrap();
             assert!(tool.output_schema.is_none(), "{name}");
         }
@@ -3490,6 +3241,7 @@ becomes the single question. With `whats_next` it is your completion report."
         for name in [
             "whats_next",
             "show_last",
+            "todo",
             "todo_add",
             "todo_list",
             "todo_update",

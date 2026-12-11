@@ -2999,6 +2999,7 @@ mod task_input_tests {
                 storage: crate::todo_attachments::TodoAttachmentStorage::Reference,
                 thumbnail_path: None,
                 source_modified_ms: None,
+                added_by: None,
             });
         assert_eq!(
             task_todo_label(&entry, Lang::Zh),
