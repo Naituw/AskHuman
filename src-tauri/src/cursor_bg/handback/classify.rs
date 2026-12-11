@@ -248,7 +248,7 @@ fn leading_cd_split(root: Node<'_>, src: &str) -> Result<usize, Impurity> {
         }
         return Ok(0);
     }
-    if statements.len() == 1 && first.kind() == "list" {
+    if statements.len() == 1 {
         return Ok(and_chain_split(first, src).unwrap_or(0));
     }
     Ok(0)
@@ -256,8 +256,11 @@ fn leading_cd_split(root: Node<'_>, src: &str) -> Result<usize, Impurity> {
 
 /// For `cd X && A && B ...` (a left-nested chain whose every operator is `&&` and whose leftmost
 /// operand is a plain `cd`), the start of `A`.
-fn and_chain_split(list: Node<'_>, src: &str) -> Option<usize> {
-    let mut node = list;
+fn and_chain_split(statement: Node<'_>, src: &str) -> Option<usize> {
+    if !joins_only_with_and(statement) {
+        return None;
+    }
+    let mut node = chain_of(statement)?;
     loop {
         let mut cursor = node.walk();
         let parts: Vec<Node<'_>> = node
@@ -270,11 +273,58 @@ fn and_chain_split(list: Node<'_>, src: &str) -> Option<usize> {
         if operator.kind() != "&&" {
             return None;
         }
-        if left.kind() == "list" {
-            node = *left;
+        if let Some(inner) = chain_of(*left) {
+            node = inner;
             continue;
         }
         return is_plain_cd(*left, src).then(|| right.start_byte());
+    }
+}
+
+/// The `&&` chain a statement stands for: the list itself, or the list that tree-sitter-bash
+/// hides behind a redirection. It hangs a redirection that ends a chain on the whole chain
+/// (`cd d && make 2>&1` is a redirected statement whose body is the list `cd d && make`), and a
+/// pipeline that follows takes that as its first operand, although zsh reads
+/// `cd d && make 2>&1 | tail` as `cd d && { make 2>&1 | tail }`. The text is what gets split, so
+/// where the redirection hangs does not matter; that the chain is one does.
+fn chain_of(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "list" => Some(node),
+        "redirected_statement" => chain_of(node.child_by_field_name("body")?),
+        "pipeline" => {
+            let mut cursor = node.walk();
+            let first = node
+                .named_children(&mut cursor)
+                .find(|operand| operand.kind() != "comment");
+            first.and_then(chain_of)
+        }
+        _ => None,
+    }
+}
+
+/// Whether every `&&` or `||` that joins statements at the level of `node`, outside any group,
+/// substitution or compound command, is an `&&`. With one `||` among them, what follows a `cd X &&`
+/// is no longer simply what `cd` guards.
+fn joins_only_with_and(node: Node<'_>) -> bool {
+    match node.kind() {
+        "list" => {
+            let mut cursor = node.walk();
+            let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+            children.iter().all(|child| match child.kind() {
+                "&&" | "comment" => true,
+                _ if !child.is_named() => false,
+                _ => joins_only_with_and(*child),
+            })
+        }
+        "pipeline" | "negated_command" => {
+            let mut cursor = node.walk();
+            let operands: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
+            operands.iter().all(|operand| joins_only_with_and(*operand))
+        }
+        "redirected_statement" => node
+            .child_by_field_name("body")
+            .is_none_or(joins_only_with_and),
+        _ => true,
     }
 }
 
@@ -623,6 +673,95 @@ mod tests {
     }
 
     #[test]
+    fn a_redirection_that_ends_the_chain_does_not_hide_the_leading_cd() {
+        // tree-sitter-bash hangs such a redirection (and a pipeline after it) on the whole chain.
+        for (command, body) in [
+            ("cd /x && make 2>&1", "make 2>&1"),
+            ("cd /x && make >build.log 2>&1", "make >build.log 2>&1"),
+            ("cd /x && make 2>&1 | tail -n 5", "make 2>&1 | tail -n 5"),
+            (
+                "cd /x && make 2>&1 && make test 2>&1 | tail",
+                "make 2>&1 && make test 2>&1 | tail",
+            ),
+            ("cd /x && a | b 2>&1", "a | b 2>&1"),
+            ("cd /x && a | b 2>&1 | c", "a | b 2>&1 | c"),
+            ("cd /x && (a || b) 2>&1", "(a || b) 2>&1"),
+            ("cd /x && a <in 2>&1 | b", "a <in 2>&1 | b"),
+            (
+                "cd /x && cat <<EOF | tail\nhi\nEOF",
+                "cat <<EOF | tail\nhi\nEOF",
+            ),
+        ] {
+            let plan = pure(command);
+            assert_eq!(plan.prefix, "cd /x && ", "{command}");
+            assert_eq!(plan.body, body, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_redirection_does_not_let_a_cd_with_a_fallback_through() {
+        // The same shapes with a `||`, a `;` or a background `&` somewhere after the `cd`.
+        for command in [
+            "cd /x && a 2>&1 || b",
+            "cd /x && a || b 2>&1",
+            "cd /x && a 2>&1 | b || c",
+            "cd /x && a || b 2>&1 | c",
+            "cd /x && a 2>&1; b",
+            "cd /x && a 2>&1 &",
+            "cd /x && a 2>&1 && b || c 2>&1 | d",
+        ] {
+            assert!(
+                matches!(
+                    impure(command),
+                    Impurity::StatefulBuiltin(_) | Impurity::Background
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    /// Every way to put a redirection, a pipe and a second joiner after a leading `cd X <joiner>`.
+    /// Whenever the `cd` is split off, what is forked must not depend on the `cd` succeeding in any
+    /// way the original does not: after `&&`, the rest may only be joined with `&&` again.
+    #[test]
+    fn a_split_never_forks_a_fallback_that_the_cd_was_guarding() {
+        let operands = [
+            "a",
+            "a 2>&1",
+            "a >f",
+            "a | b",
+            "a 2>&1 | b",
+            "a | b 2>&1",
+            "(a || b)",
+            "{ a; b; }",
+        ];
+        let mut split = 0;
+        for first_joiner in ["&&", ";", "\n"] {
+            for first in operands {
+                for second_joiner in ["&&", "||", ";", "\n", " &\n"] {
+                    for second in operands {
+                        let command =
+                            format!("cd /x {first_joiner} {first} {second_joiner} {second}");
+                        let Verdict::Pure(plan) = classify(&command) else {
+                            continue;
+                        };
+                        if plan.prefix.is_empty() {
+                            continue;
+                        }
+                        split += 1;
+                        assert_eq!(format!("{}{}", plan.prefix, plan.body), command);
+                        assert!(plan.prefix.starts_with("cd /x "), "{command:?}");
+                        if first_joiner == "&&" {
+                            assert_eq!(second_joiner, "&&", "{command:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(split > 100, "only {split} of the commands were split");
+    }
+
+    #[test]
     fn prefix_and_body_always_rebuild_the_original_text() {
         for command in [
             "cd /tmp && cargo test",
@@ -630,6 +769,8 @@ mod tests {
             "cd /x\n\n  a",
             "cargo test",
             "cd /x && a && b && c",
+            "cd /x && a 2>&1 | b",
+            "cd /x && a >f 2>&1 && b",
         ] {
             let plan = pure(command);
             assert_eq!(format!("{}{}", plan.prefix, plan.body), command);
