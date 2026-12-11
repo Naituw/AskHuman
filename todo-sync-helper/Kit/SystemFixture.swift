@@ -156,11 +156,10 @@ struct SystemFixture: Equatable {
     func probeEnvironment(_ original: [String: String]) -> [String: String] {
         var environment = original
         for key in [
-            Self.targetEnvironment, "ASKHUMAN_HOME", "ASKHUMAN_DEV_TEST_PROFILE",
+            Self.targetEnvironment, "ASKHUMAN_DEV_TEST_PROFILE",
             "ASKHUMAN_DEV_VERIFICATION_ID", "ASKHUMAN_DEV_DRIVER_PID", "ASKHUMAN_DEV_TEST_WINDOW",
         ] { environment.removeValue(forKey: key) }
         environment["HOME"] = accountHome.path
-        environment["ASKHUMAN_NO_KEYCHAIN"] = "1"
         environment["ASKHUMAN_TODO_SYNC_DIR"] = paths.stateDir.path
         environment["ASKHUMAN_TODO_SYNC_CALLER"] = "helper"
         return environment
@@ -220,9 +219,6 @@ struct SystemFixture: Equatable {
     fileprivate func validateEnvironment(_ environment: [String: String], inherited: FixtureIdentity?) throws {
         if let inherited, !(try Self.samePath(inherited.accountHome, accountHome)) {
             throw FixtureError("fixture arguments conflict with the inherited account")
-        }
-        if let home = environment["ASKHUMAN_HOME"], !home.isEmpty {
-            throw FixtureError("a System helper fixture cannot inherit ASKHUMAN_HOME")
         }
         if let state = environment["ASKHUMAN_TODO_SYNC_DIR"], !state.isEmpty,
             !(try Self.samePath(state, paths.stateDir))

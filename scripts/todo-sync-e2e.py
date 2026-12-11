@@ -86,8 +86,8 @@ def PDIR(r, name):
 
 
 def env_for(r):
-    e = {k: v for k, v in os.environ.items() if k not in ("ASKHUMAN_HOME", "ASKHUMAN_RESOLVED_TARGET_V1", "ASKHUMAN_DEV_TEST_PROFILE")}
-    e.update(HOME=H(r), ASKHUMAN_NO_KEYCHAIN="1")
+    e = {k: v for k, v in os.environ.items() if k not in ("ASKHUMAN_RESOLVED_TARGET_V1", "ASKHUMAN_DEV_TEST_PROFILE")}
+    e.update(HOME=H(r))
     return e
 
 
