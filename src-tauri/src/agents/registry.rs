@@ -324,6 +324,14 @@ impl AgentRegistry {
             return reg;
         };
         let now = now_secs();
+        // Versions that did not know draft composers registered them as sessions; they have no
+        // turns to show and nobody to message, so they are not restored.
+        parsed
+            .active
+            .retain(|rec| !rec.kind.is_draft_session(&rec.session_id));
+        parsed
+            .ended
+            .retain(|rec| !rec.kind.is_draft_session(&rec.session_id));
         // The card journal is authoritative, including a crash after writing the card but
         // before persisting its registry lease. Apply it before any history trimming.
         for record in parsed.active.iter_mut().chain(parsed.ended.iter_mut()) {
@@ -3725,6 +3733,30 @@ mod tests {
         assert_eq!(restored.inner.lock().unwrap().ended.len(), MAX_ENDED + 1);
         assert!(!AgentRegistry::load_file(&file, &[])
             .knows_session(AgentKind::Cursor, "failed-before-lease-was-written"));
+    }
+
+    #[test]
+    fn cold_load_drops_the_draft_composers_older_versions_registered() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("agents.json");
+        let real = "123e4567-e89b-12d3-a456-426614174000";
+        let mut ended_draft = failed_record("empty-state-draft");
+        ended_draft.state = AgentState::Ended;
+        let mut ended_real = failed_record(real);
+        ended_real.state = AgentState::Ended;
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&Persisted {
+                active: vec![failed_record("tile-draft-1")],
+                ended: vec![ended_draft, ended_real],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let restored = AgentRegistry::load_file(&file, &[]);
+        assert!(!restored.knows_session(AgentKind::Cursor, "empty-state-draft"));
+        assert!(!restored.knows_session(AgentKind::Cursor, "tile-draft-1"));
+        assert!(restored.knows_session(AgentKind::Cursor, real));
     }
 
     #[test]

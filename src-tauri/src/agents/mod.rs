@@ -101,6 +101,26 @@ impl AgentKind {
         AgentKind::Pi,
         AgentKind::Antigravity,
     ];
+
+    /// Whether `session_id` names a draft the agent's UI keeps for a message that has not been
+    /// sent, not a conversation. Cursor fires lifecycle hooks for such a composer, but it has no
+    /// turns, no transcript and nobody who could be messaged, so it is never a session.
+    pub fn is_draft_session(self, session_id: &str) -> bool {
+        match self {
+            AgentKind::Cursor => is_cursor_draft_id(session_id),
+            _ => false,
+        }
+    }
+}
+
+/// Cursor's own definition of a draft composer id (`draftIds.js` of its workbench): the shared
+/// `empty-state-draft`, a `tile-draft-` id, or `draft-` followed by a hyphenated UUID.
+fn is_cursor_draft_id(id: &str) -> bool {
+    id == "empty-state-draft"
+        || id.starts_with("tile-draft-")
+        || id
+            .strip_prefix("draft-")
+            .is_some_and(|rest| rest.len() == 36 && uuid::Uuid::parse_str(rest).is_ok())
 }
 
 /// 归一化后的生命周期事件（线上 `<event>` 取值）。
@@ -164,5 +184,41 @@ mod tests {
             assert_eq!(LifecycleEvent::parse(e.as_str()), Some(e));
         }
         assert_eq!(LifecycleEvent::parse("bogus"), None);
+    }
+
+    #[test]
+    fn cursor_draft_composer_ids_follow_cursors_own_definition() {
+        let cursor = AgentKind::Cursor;
+        for draft in [
+            "empty-state-draft",
+            "tile-draft-1",
+            "tile-draft-",
+            "draft-123e4567-e89b-12d3-a456-426614174000",
+            "draft-123E4567-E89B-12D3-A456-426614174000",
+        ] {
+            assert!(cursor.is_draft_session(draft), "{draft}");
+        }
+        for conversation in [
+            "123e4567-e89b-12d3-a456-426614174000",
+            "draft-notes",
+            "draft-",
+            // Only the hyphenated UUID form is a draft id: the other spellings a UUID parser
+            // accepts are not what Cursor generates.
+            "draft-123e4567e89b12d3a456426614174000",
+            "draft-{123e4567-e89b-12d3-a456-426614174000}",
+            "my-empty-state-draft",
+            "",
+        ] {
+            assert!(!cursor.is_draft_session(conversation), "{conversation}");
+        }
+    }
+
+    #[test]
+    fn draft_ids_are_only_a_cursor_concept() {
+        for kind in AgentKind::ALL {
+            if kind != AgentKind::Cursor {
+                assert!(!kind.is_draft_session("empty-state-draft"), "{kind:?}");
+            }
+        }
     }
 }
