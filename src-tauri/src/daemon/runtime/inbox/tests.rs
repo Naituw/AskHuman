@@ -504,6 +504,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         last_waiting: Default::default(),
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
         ios: Default::default(),
+        native_titles: Arc::new(crate::agents::native_title::Recording::default()),
     })
 }
 
