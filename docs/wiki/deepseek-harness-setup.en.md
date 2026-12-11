@@ -47,6 +47,7 @@ The patch file is yours: nothing outside the block is changed. If its top level 
 | Sub-agent guard | On | dsh sub-agents do not call AskHuman: they are told they are sub-agents, and their calls are blocked. |
 | Context recovery | On | After a session is compacted, the next request reminds the model of the interaction rules again. |
 | Interjections | With lifecycle | A message sent from the console, the phone or IM to a "working" session is delivered at its next tool call: that one call is held back and the model reads your words in the reason. |
+| Session titles | On | When the Agent names a conversation (`AskHuman agents title`, or `set_session_title` over MCP), a connected host writes the title into dsh's own session list: it shows at once and survives a restart. With no connected host the title shows in AskHuman and the terminal only. Turn off "Show the title in the Agent's own interface" under Settings → Agents → Session titles to stop it. |
 
 In CLI mode, once the bash tool's timeout cap is 24 hours, dsh blocks an AskHuman call whose timeout is too small and tells the model to retry with `timeoutMs: 86400000`. The dsh shell sandbox only lets a command write inside the workspace, so the plugin grants every session one more writable directory: the folder where AskHuman keeps the full text for `--show-last`. That is the whole grant the command line needs to ask and to run `--show-last` in the sandbox. Operations such as `AskHuman todo add/done`, which write to AskHuman's state directory, are outside the grant and are handled by dsh's own sandbox permission prompt when needed.
 
@@ -54,7 +55,7 @@ In CLI mode, once the bash tool's timeout cap is 24 hours, dsh blocks an AskHuma
 
 - **Agent console**: dsh sessions show up in the Agent console and the phone app; the activity of a sub-agent is attributed to the session that started it. The plugin mirrors the conversation into a transcript AskHuman can read, kept under `state/dsh/transcripts` in AskHuman's state directory; the title, history and details come from it.
 - **Messages from the console**: to a "working" session they are delivered as an interjection (above); to an "idle" or finished session AskHuman asks a connected host to put the message into the session (a finished session is resumed). The host that owns the session comes first, then other hosts that use the same dsh home. Attachments are named by file path in the message text. When no host is available the message is not sent and the reason is shown.
-- **Connected hosts**: Settings lists every connected DeepSeek Harness with what it can do (send messages, create tasks, list models); when one thing is missing only that one feature is switched off.
+- **Connected hosts**: Settings lists every connected DeepSeek Harness with what it can do (send messages, create tasks, list models, rename a session); when one thing is missing only that one feature is switched off.
 
 ## Creating tasks
 
