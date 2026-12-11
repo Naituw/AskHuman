@@ -1177,15 +1177,40 @@ pub(crate) fn classify_tool(name: &str, args: Option<&Value>) -> ToolDisplay {
         ToolLabel::Read
     } else if is_write(&lower) {
         ToolLabel::Write
+    } else if lower == "calldynamictool" {
+        // A call through the dynamic-tool gateway is shown by its target, like an MCP call.
+        ToolLabel::Other(dynamic_tool_target(args).unwrap_or_else(|| name.to_string()))
     } else {
         ToolLabel::Other(name.to_string())
     };
     let object = match &label {
         ToolLabel::Run => arg_command(args),
         ToolLabel::Read | ToolLabel::Write => arg_filename(args),
+        ToolLabel::Other(_) if lower == "getdynamictools" => {
+            dynamic_tool_target(args).or_else(|| arg_generic(args))
+        }
         ToolLabel::Other(_) => arg_generic(args),
     };
     ToolDisplay { label, object }
+}
+
+/// The target a Cursor host-native dynamic-tool call names (`CallDynamicTool` runs one tool of a
+/// namespace, `GetDynamicTools` looks tools up): `namespace/toolName`, or whichever of the two
+/// is given.
+fn dynamic_tool_target(args: Option<&Value>) -> Option<String> {
+    let o = args?;
+    let text = |key: &str| {
+        o.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let target = match (text("namespace"), text("toolName")) {
+        (Some(namespace), Some(tool)) => format!("{namespace}/{tool}"),
+        (Some(only), None) | (None, Some(only)) => only.to_string(),
+        (None, None) => return None,
+    };
+    Some(truncate(&target, MAX_TOOL_OBJECT_CHARS))
 }
 
 fn is_run(n: &str) -> bool {
@@ -1498,6 +1523,51 @@ mod tests {
         assert_eq!(
             classify_tool("Grep", Some(&serde_json::json!({ "pattern": "needle" }))).label,
             ToolLabel::Other("Grep".to_string())
+        );
+    }
+
+    #[test]
+    fn dynamic_tool_calls_of_cursor_host_native_sessions_show_their_target() {
+        let call = classify_tool(
+            "CallDynamicTool",
+            Some(&serde_json::json!({
+                "namespace": "cursor-ide-browser",
+                "toolName": "browser_navigate",
+                "arguments": { "url": "https://example.com" }
+            })),
+        );
+        assert_eq!(
+            call.label,
+            ToolLabel::Other("cursor-ide-browser/browser_navigate".to_string())
+        );
+        assert_eq!(call.object, None);
+        // A call that names nothing keeps the tool's own name.
+        assert_eq!(
+            classify_tool("CallDynamicTool", None).label,
+            ToolLabel::Other("CallDynamicTool".to_string())
+        );
+
+        let lookup = |args: serde_json::Value| classify_tool("GetDynamicTools", Some(&args));
+        let both = lookup(serde_json::json!({
+            "namespace": "cursor-ide-browser", "toolName": "browser_navigate"
+        }));
+        assert_eq!(both.label, ToolLabel::Other("GetDynamicTools".to_string()));
+        assert_eq!(
+            both.object.as_deref(),
+            Some("cursor-ide-browser/browser_navigate")
+        );
+        assert_eq!(
+            lookup(serde_json::json!({ "namespace": "user-Hopper" }))
+                .object
+                .as_deref(),
+            Some("user-Hopper")
+        );
+        // A search without a namespace still shows what was searched for.
+        assert_eq!(
+            lookup(serde_json::json!({ "pattern": "browser" }))
+                .object
+                .as_deref(),
+            Some("browser")
         );
     }
 
