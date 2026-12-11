@@ -384,19 +384,15 @@ async fn desktop_op(
                 ipc::TaskOp::Skills(t) => t.req_id.clone(),
                 ipc::TaskOp::Create(t) => t.client_msg_id.clone(),
             };
-            {
-                let mut bridge = state.remote.inner.lock().unwrap();
-                if matches!(operation, ipc::TaskOp::Create(_))
-                    && bridge
-                        .task
-                        .contains_key(&(target_host.clone(), key.clone()))
-                {
-                    return Err("operation already pending".into());
-                }
-                bridge
-                    .task
-                    .insert((target_host.clone(), key.clone()), (op_id, generation));
-            }
+            // A create that asks again under a `clientMsgId` that is still waiting is the retry of
+            // one whose answer never came: the peer outbox holds that create once, and answers it
+            // to whoever asks now.
+            state.remote.inner.lock().unwrap().expect_task(
+                &target_host,
+                &key,
+                op_id.clone(),
+                generation,
+            );
             let sent = match operation {
                 ipc::TaskOp::Options => g.remote_send(&target_host, &wire::TaskOptionsGet {}).await,
                 ipc::TaskOp::Todos(t) => g.remote_send(&target_host, &t).await,
@@ -409,8 +405,7 @@ async fn desktop_op(
                     .inner
                     .lock()
                     .unwrap()
-                    .task
-                    .remove(&(target_host, key));
+                    .forget_task(&target_host, &key, &op_id);
             }
             sent
         }

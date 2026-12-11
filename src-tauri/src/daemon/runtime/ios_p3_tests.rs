@@ -752,6 +752,128 @@ async fn remote_submission_timeout_withdraws_outbox_emits_timeout_and_blocks_sta
     assert!(peer.gateway.has_pending_outbound());
 }
 
+// ------------------------------------------------------------------ remote task creation
+
+fn create_task(op_id: &str, client_msg_id: &str, origin: &str) -> DesktopOp {
+    DesktopOp::TargetTask {
+        target_host: origin.into(),
+        op_id: op_id.into(),
+        generation: 1,
+        operation: crate::ipc::TaskOp::Create(Box::new(wire::TaskCreate {
+            files: vec![],
+            skills: vec![],
+            speed: None,
+            allow_max: false,
+            client_msg_id: client_msg_id.into(),
+            workspace_id: "workspace".into(),
+            agent_kind: "claude".into(),
+            permission: "default".into(),
+            todo_id: None,
+            text: "do it".into(),
+            model: None,
+            effort: None,
+        })),
+    }
+}
+
+/// The next event of a desktop control stream, `None` when it stays quiet for a (virtual) second.
+async fn next_desktop_event<R: tokio::io::AsyncBufRead + Unpin>(
+    events: &mut crate::ipc::MessageReader<R>,
+) -> Option<DesktopEvent> {
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        events.read::<crate::ipc::ServerMsg>(),
+    )
+    .await;
+    match read {
+        Ok(Ok(Some(crate::ipc::ServerMsg::DesktopV7(event)))) => Some(*event),
+        Ok(other) => panic!("unexpected read {other:?}"),
+        Err(_) => None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_create_nobody_answered_is_told_to_its_asker_and_can_be_asked_again() {
+    let net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.pair("origin", "desktop").await;
+    let origin_id = net.nodes["origin"].mac_id.clone();
+    let peer = &net.nodes["desktop"];
+    let state = super::super::test_state(peer.dir.path());
+    state.draining.store(false, Ordering::SeqCst);
+    state.config.lock().unwrap().channels.ios = testkit::test_config();
+    reconcile_ios_gateway(&state, |_, _| Arc::new(peer.gateway.clone()))
+        .await
+        .unwrap();
+    state.remote.connection(&origin_id, true);
+    // The origin does not answer, so the create stays in the outbox of this Mac.
+    net.offline("origin");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    // One control stream of the desktop, which the console and the new-task form of a window share.
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (server_read, server_write) = tokio::io::split(server);
+    let (client_read, mut client_write) = tokio::io::split(client);
+    let connection = tokio::spawn({
+        let state = state.clone();
+        let first = create_task("first", "message", &origin_id);
+        async move {
+            super::super::ios_multiplex::desktop_connection(
+                &state,
+                first,
+                Box::new(tokio::io::BufReader::new(server_read)),
+                Box::new(server_write),
+            )
+            .await
+        }
+    });
+    let mut events = crate::ipc::MessageReader::new(tokio::io::BufReader::new(client_read));
+
+    // The create is queued: nothing is said until it is answered or fails.
+    assert!(next_desktop_event(&mut events).await.is_none());
+    assert!(peer.gateway.has_pending_outbound());
+
+    // The outbox gave up waiting, and says so under the id the origin knows the create by.
+    super::super::ios_multiplex::error(&state, &origin_id, "message", "timeout");
+    assert!(matches!(
+        next_desktop_event(&mut events).await,
+        Some(DesktopEvent::OperationError { op_id, error, .. })
+            if op_id == "first" && error == "timeout"
+    ));
+
+    // The same create asked again is accepted, though the outbox reports no second timeout for it,
+    // and so is a third ask when the second one gave up without any word.
+    for asker in ["second", "third"] {
+        let op = create_task(asker, "message", &origin_id);
+        crate::ipc::write_msg(
+            &mut client_write,
+            &crate::ipc::ClientMsg::DesktopV7(Box::new(op)),
+        )
+        .await
+        .unwrap();
+        assert!(
+            next_desktop_event(&mut events).await.is_none(),
+            "{asker} is accepted"
+        );
+    }
+    assert!(peer.gateway.has_pending_outbound(), "still one create");
+
+    // The one durable create is answered to whoever asked last.
+    host(&state).on_remote_task_result(RemoteReply {
+        origin: &origin_id,
+        message_type: wire::t::TASK_STATUS,
+        body: &json!({"clientMsgId": "message", "stage": "launched", "agentKey": "claude:session"}),
+    });
+    assert!(matches!(
+        next_desktop_event(&mut events).await,
+        Some(DesktopEvent::TargetTaskResult { op_id, body, .. })
+            if op_id == "third" && body["agentKey"] == "claude:session"
+    ));
+
+    drop(client_write);
+    drop(events);
+    connection.await.unwrap();
+}
+
 // ------------------------------------------------------------------ remote requests in the history
 
 /// A remote request that was put in front of the user, the only kind that leaves a history entry.

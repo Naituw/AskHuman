@@ -1677,6 +1677,8 @@ export default {
       "In the Antigravity App, \"Agent default\" lets the task do only what the folder allows: AskHuman's own tools and the rules you added for the folder in Settings → Agents → Antigravity; anything else is declined automatically. YOLO makes a wide-grant sidecar for the folder (shown as \"YOLO\" in the App), and the task asks for nothing.",
     tooLong: "Task exceeds 3000 characters (currently {n})",
     launchFailed: "Failed to launch: {e}",
+    launchUnknown:
+      "The other Mac did not answer, so the task may already exist or may still be created later. Check the Agents list first. If it is not there, press Launch to try again; the same request is never created twice.",
     todoMissing: "This todo has been removed; launching uses its saved snapshot.",
     modelLabel: "Model",
     modelDefault: "Default",

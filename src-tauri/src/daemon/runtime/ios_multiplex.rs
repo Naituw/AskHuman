@@ -1,6 +1,8 @@
 //! The desktop receiver for authenticated events from other Macs.
 use super::*;
 mod desktop;
+#[cfg(test)]
+mod tests;
 use crate::ios::multiplex::wire as mx;
 pub(super) use desktop::{apply_remote_away, desktop_connection};
 
@@ -144,6 +146,9 @@ struct BridgeState {
     assets: AssetTargets,
     away_replies: Map<(String, String), tokio::sync::oneshot::Sender<ipc::AwayResult>>,
     transcript: Map<(String, String), u64>,
+    /// The desktop operation (and host generation) waiting for the answer to a task request, by
+    /// `(host, key)`. The key is the id the origin answers under: the `clientMsgId` of a create, the
+    /// `reqId` of a skills request, and a fixed one for options and todos.
     task: Map<(String, String), (String, u64)>,
     todos: Map<(String, String), Vec<(PopupRef, String)>>,
     interject: Map<(String, String), String>,
@@ -203,6 +208,22 @@ impl BridgeState {
             !ours
         });
         accepted.or(waiting)
+    }
+
+    /// Notes which desktop operation waits for the answer under `key`. A request under a key that is
+    /// already waiting takes it over: a create is durable and answered once per `clientMsgId`, so the
+    /// operation that asks again is the retry of the one that gave up, and the answer is for it.
+    fn expect_task(&mut self, host: &str, key: &str, op_id: String, generation: u64) {
+        self.task
+            .insert((host.to_owned(), key.to_owned()), (op_id, generation));
+    }
+
+    /// Drops a task request that was never sent, unless a later request has taken its key over.
+    fn forget_task(&mut self, host: &str, key: &str, op_id: &str) {
+        let key = (host.to_owned(), key.to_owned());
+        if self.task.get(&key).is_some_and(|(asked, _)| asked == op_id) {
+            self.task.remove(&key);
+        }
     }
 }
 
@@ -806,6 +827,27 @@ impl RemoteBridge {
 }
 
 pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str) {
+    // A task request fails under the id its origin knows it by, but only the desktop operation that
+    // asked can be told. Reason `timeout` is no answer: a create stays queued for its origin and may
+    // still run, so the asker has to treat its outcome as unknown rather than as a failure.
+    let asked = state
+        .remote
+        .inner
+        .lock()
+        .unwrap()
+        .task
+        .remove(&(host.to_owned(), op.to_owned()));
+    if let Some((op_id, _generation)) = asked {
+        emit(
+            state,
+            DesktopEvent::OperationError {
+                host_id: host.into(),
+                op_id,
+                error: reason.into(),
+            },
+        );
+        return;
+    }
     let (submission, assets, todos) = {
         let mut inner = state.remote.inner.lock().unwrap();
         let sub_key = format!("{host}/{op}");
@@ -941,6 +983,8 @@ impl RemoteBridge {
                 .pending
                 .retain(|_, op| op.request().is_none_or(|r| r.target_host != host));
             inner.accepted.retain(|((h, _), _)| h != host);
+            // Nothing is answered once the pairing is gone.
+            inner.task.retain(|(h, _), _| h != host);
         }
         for id in state.remote.held_ids(&state.registry, host) {
             Self::resolved(
