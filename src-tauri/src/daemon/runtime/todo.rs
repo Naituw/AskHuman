@@ -432,15 +432,25 @@ pub(super) async fn select_pick_todo_more(
 
 // ===== 内容渲染 =====
 
-/// 待办列表主体（markdown / 纯文本通用）：`1. text` 逐行；空 → 「（暂无待办）」。
+/// The todo list body (markdown and plain text alike): one `1. text` per line, followed by the
+/// status in brackets when there is one (in progress · Agent, reminder only, waiting for you);
+/// empty → "(no pending todos)".
 fn todo_lines(entries: &[crate::todos::TodoEntry], lang: Lang) -> String {
     if entries.is_empty() {
         return crate::i18n::tr(lang, "todoIm.empty").to_string();
     }
+    let now = crate::todos::now_ms();
     entries
         .iter()
         .enumerate()
-        .map(|(i, e)| format!("{}. {}", i + 1, e.text))
+        .map(|(i, e)| {
+            format!(
+                "{}. {}{}",
+                i + 1,
+                e.text,
+                crate::todos::status::suffix(e, now, lang)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -753,7 +763,7 @@ fn todo_rm_view(project: &str, lang: Lang) -> Option<(crate::select::SelectView,
     let name = crate::project::display_name(project);
     let mut view = crate::select::build_view(
         crate::select::title_todo_rm_entries(&name, lang),
-        crate::select::todo_rm_options(&entries),
+        crate::select::todo_rm_options(&entries, crate::todos::now_ms(), lang),
         crate::select::SelectAction::TodoRmEntry,
         lang,
     );
@@ -1228,6 +1238,54 @@ mod tests {
         assert_eq!(candidates[0].activity_rank, 0);
         assert_eq!(candidates[1].activity_rank, 1);
         assert_eq!(candidates[4].todo_count, 1);
+    }
+
+    #[test]
+    fn the_list_tells_the_person_what_each_todo_is_up_to() {
+        let agent = |kind: &str| crate::todos::Actor::Agent {
+            agent_kind: kind.into(),
+            session_id: Some("s1".into()),
+        };
+        let todo = |id: &str, text: &str| crate::todos::TodoEntry {
+            id: id.into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        let mut taken = todo("b", "Refactor login");
+        taken.claim = Some(crate::todos::Claim {
+            by: agent("cursor"),
+            at_ms: 1,
+            lease_until_ms: crate::todos::now_ms() + 3_600_000,
+        });
+        let mut reminder = todo("c", "Call the bank");
+        reminder.reminder_only = true;
+        let mut asked = todo("d", "Pick a database");
+        asked.thread.push(crate::todos::ThreadItem {
+            id: "q1".into(),
+            at_ms: 1,
+            by: agent("claude"),
+            body: crate::todos::ThreadBody::Question(crate::todos::Asked {
+                question: "Which one?".into(),
+                options: Vec::new(),
+                answer: None,
+            }),
+            remote: false,
+        });
+        let entries = vec![todo("a", "Write docs"), taken, reminder, asked];
+
+        assert_eq!(
+            todo_lines(&entries, Lang::En),
+            "1. Write docs\n2. Refactor login (In progress · Cursor)\n3. Call the bank (Reminder only)\n\
+             4. Pick a database (Waiting for you)"
+        );
+        assert_eq!(
+            todo_lines(&entries, Lang::Zh),
+            "1. Write docs\n2. Refactor login（进行中 · Cursor）\n3. Call the bank（仅提醒我）\n\
+             4. Pick a database（等你回复）"
+        );
+        // The text fallback of the card channels carries the same lines.
+        assert!(todo_list_text("/work/app", &entries, "/", Lang::En)
+            .contains("2. Refactor login (In progress · Cursor)"));
     }
 
     #[test]
