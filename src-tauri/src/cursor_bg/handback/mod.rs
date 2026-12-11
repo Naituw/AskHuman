@@ -9,19 +9,33 @@
 //!
 //! Spec and decisions: `docs/specs/cursor-foreground-shell-handback.md`.
 
+// The waiter and its event source exist on macOS only (the rewrite is only ever sent there), so
+// what only they use is unused elsewhere.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 pub(crate) mod classify;
+pub(crate) mod job;
+#[cfg(target_os = "macos")]
+mod kq;
+#[cfg(all(test, target_os = "macos"))]
+mod lab;
+pub(crate) mod registry;
 pub(crate) mod rewrite;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod testkit;
+#[cfg(target_os = "macos")]
+mod waiter;
 
 use classify::{Impurity, Verdict};
 use std::io::Read;
 
 /// `AskHuman __bg handback <subcommand> ...` (`args` are the arguments after `handback`).
 ///
-/// The subcommands are internal: `explain` shows why a command is or is not rewritten.
+/// The subcommands are internal: `await` is the foreground half of a rewritten command and
+/// `explain` shows why a command is or is not rewritten.
 pub(super) fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
+        Some("await") => run_await(&args[1..]),
         Some("explain") => explain(&args[1..]),
         Some(other) => {
             eprintln!("unknown __bg handback subcommand: {other}");
@@ -32,6 +46,19 @@ pub(super) fn run(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// `handback await` (`args` are the arguments after `await`): waits for a forked job, forwarding
+/// its output, and returns the exit status of the whole rewritten command.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_await(args: &[String]) -> i32 {
+    waiter::run(args)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn run_await(_args: &[String]) -> i32 {
+    eprintln!("AskHuman __bg handback await is only available on macOS");
+    1
 }
 
 const EXPLAIN_USAGE: &str =
