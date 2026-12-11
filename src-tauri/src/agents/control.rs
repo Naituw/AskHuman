@@ -235,6 +235,28 @@ impl ControlStore {
         Ok(())
     }
 
+    /// Moves a message that is still `queued` to `dispatched`, under the id of the turn it is about
+    /// to start. `false` when it is not queued any more (a turn that started on its own cancelled
+    /// it, see [`ControlStore::cancel_unsubmitted`]): such a message must not be sent.
+    pub fn dispatch(&self, id: &str, turn_id: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(operation) = inner.operations.get_mut(id) else {
+            return false;
+        };
+        if operation.status != "queued" {
+            return false;
+        }
+        operation.status = "dispatched".into();
+        operation.turn_id = Some(turn_id.into());
+        if self.persist(operation).is_err() {
+            operation.status = "queued".into();
+            operation.turn_id = None;
+            return false;
+        }
+        self.changed.notify_waiters();
+        true
+    }
+
     pub fn reject(&self, id: &str, reason: &str) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
         let operation = inner
@@ -639,6 +661,41 @@ mod tests {
             .started(AgentKind::Antigravity, "s", Some(&id), Some("turn-1"))
             .unwrap();
         assert!(store.awaiting_start(AgentKind::Antigravity, "s").is_none());
+    }
+
+    #[test]
+    fn a_message_is_dispatched_only_while_nothing_has_cancelled_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let message = |kind: AgentKind| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut op = operation(id.clone(), "g");
+            op.kind = kind;
+            store.begin(op).unwrap();
+            id
+        };
+        // The terminal route types a message while it is queued, and only dispatches it right
+        // before Enter: a turn that started meanwhile cancelled it, and it must not go out.
+        let id = message(AgentKind::Claude);
+        assert!(store.awaiting_start(AgentKind::Claude, "s").is_none());
+        assert!(store.dispatch(&id, "turn-1"));
+        let waiting = store.awaiting_start(AgentKind::Claude, "s").unwrap();
+        assert_eq!(waiting.turn_id.as_deref(), Some("turn-1"));
+        // Once only.
+        assert!(!store.dispatch(&id, "turn-2"));
+        store
+            .started(AgentKind::Claude, "s", Some(&id), None)
+            .unwrap();
+        assert_eq!(
+            store.existing(&id).unwrap().unwrap().turn_id.as_deref(),
+            Some("turn-1")
+        );
+
+        let id = message(AgentKind::Grok);
+        store.cancel_unsubmitted(AgentKind::Grok, "s");
+        assert!(!store.dispatch(&id, "turn-3"));
+        assert_eq!(store.existing(&id).unwrap().unwrap().status, "rejected");
+        assert!(!store.dispatch("not-an-operation", "turn"));
     }
 
     #[test]

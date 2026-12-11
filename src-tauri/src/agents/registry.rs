@@ -1390,6 +1390,20 @@ impl AgentRegistry {
         true
     }
 
+    /// The terminal a test says a session runs in, instead of the one found from its process.
+    #[cfg(test)]
+    pub fn set_terminal_for_test(&self, session_id: &str, terminal: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        for record in active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .filter(|record| record.session_id == session_id)
+        {
+            record.terminal = Some(terminal.into());
+        }
+    }
+
     /// Resolve a unique active session owned by `pid` (optionally filtered by `kind`).
     /// Returns `None` when zero or multiple active sessions share `pid`.
     pub fn active_session_by_pid(

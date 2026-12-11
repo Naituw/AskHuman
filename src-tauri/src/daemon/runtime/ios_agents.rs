@@ -313,6 +313,19 @@ fn with_session_model(mut frame: Value, session: &SessionInfo) -> Value {
     frame
 }
 
+/// The attachments of a message, as the journal records them.
+fn staged_attachments(files: &[StagedFile]) -> Vec<FileAttachment> {
+    files
+        .iter()
+        .map(|file| FileAttachment {
+            path: file.path.to_string_lossy().into_owned(),
+            name: file.name.clone(),
+            size: file.size,
+            is_image: file.is_image,
+        })
+        .collect()
+}
+
 /// Sends directly to Desktop, or queues text and files for a working session's next hook.
 /// Only queued hook messages register the phone for a consumption receipt.
 pub(super) async fn interject(
@@ -358,6 +371,28 @@ pub(super) async fn interject(
         )
         .await;
         return super::agent_control::for_phone(sent);
+    }
+    // A session that waits for background work reads nothing that is queued for its next hook
+    // until that work ends, while what is typed into its terminal is read at once. If the
+    // terminal cannot take the message, it is queued like any other for a working session.
+    if super::agent_control::parked_in_terminal(state, rec) {
+        let sent = super::agent_control::send(
+            state,
+            super::agent_control::Message {
+                continuation_instruction: None,
+                phone: phone_id,
+                message_id: client_msg_id,
+                kind,
+                sid: session_id,
+                text: text_in,
+                files: staged_attachments(&files),
+                expected_result_id: None,
+            },
+        )
+        .await;
+        if !super::agent_control::falls_back_to_queue(sent.reason.as_deref()) {
+            return super::agent_control::for_phone(sent);
+        }
     }
     let can = super::agent_control::can_send(state, rec);
     if !can.ok {

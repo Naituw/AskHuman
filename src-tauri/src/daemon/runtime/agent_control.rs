@@ -310,6 +310,116 @@ pub(super) fn can_send(state: &Arc<ServerState>, rec: &Value) -> crate::ios::wir
     can_send_with(state, rec, &cached_chat)
 }
 
+/// Whether a message to this session could be typed into its Rex terminal: it is still running
+/// (an ended session keeps the process and terminal it had, and nobody is there to read), it runs
+/// in one on this Mac, and its Agent's screen is one that [`crate::integrations::rex_terminal`]
+/// can read. Only what the registry already knows is looked at; whether the terminal is ready is
+/// found out when the message is typed.
+fn terminal_offered(kind: AgentKind, rec: &Value) -> bool {
+    matches!(rec["state"].as_str(), Some("idle" | "working"))
+        && crate::integrations::rex_terminal::offered(
+            kind,
+            rec["terminal"].as_str(),
+            rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()),
+        )
+}
+
+/// Whether the session waits for background work: it reports `working`, but its turn is paused.
+/// What is queued for its next hook is not read until that work ends, while what is typed into
+/// its terminal is read at once.
+fn parked(state: &Arc<ServerState>, kind: AgentKind, rec: &Value) -> bool {
+    kind == AgentKind::Antigravity
+        && rec["state"] == "working"
+        && rec["waitingRequestId"]
+            .as_str()
+            .is_none_or(|request| request.is_empty())
+        && rec["sessionId"]
+            .as_str()
+            .is_some_and(|sid| state.antigravity_trees.parked_on_tasks(sid))
+}
+
+/// Whether a message to this working session is better typed into its terminal than queued for
+/// its next hook: it is parked, and its terminal can be typed into.
+pub(super) fn parked_in_terminal(state: &Arc<ServerState>, rec: &Value) -> bool {
+    let Some(kind) = rec["kind"].as_str().and_then(AgentKind::parse) else {
+        return false;
+    };
+    parked(state, kind, rec) && terminal_offered(kind, rec)
+}
+
+/// A message the Mac console appends for a session. One that waits for background work reads
+/// nothing queued, so the message is typed into its terminal instead, and queued only when the
+/// terminal did not take it (as for a message from IM). Returns whether the message was taken over
+/// here, typed or queued; `false` leaves it to the caller's queue.
+pub(super) fn append_to_parked(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    text: &str,
+    attachments: &[FileAttachment],
+) -> bool {
+    let snapshot = state.agents.snapshot();
+    let Some(rec) = super::inbound::find_agent_by_session(&snapshot, session_id) else {
+        return false;
+    };
+    let Some(kind) = rec["kind"].as_str().and_then(AgentKind::parse) else {
+        return false;
+    };
+    if !parked_in_terminal(state, rec) {
+        return false;
+    }
+    let (state, sid, text, files) = (
+        state.clone(),
+        session_id.to_string(),
+        text.to_string(),
+        attachments.to_vec(),
+    );
+    tokio::spawn(async move {
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let sent = send(
+            &state,
+            Message {
+                phone: CONSOLE_SENDER,
+                message_id: &message_id,
+                kind,
+                sid: &sid,
+                text: &text,
+                files: files.clone(),
+                expected_result_id: None,
+                continuation_instruction: None,
+            },
+        )
+        .await;
+        if sent.status == "rejected" && falls_back_to_queue(sent.reason.as_deref()) {
+            state.interject.append(&sid, &text, files, None);
+            state.interject.persist();
+            broadcast_agents_state(&state);
+        }
+    });
+    true
+}
+
+/// Whether a message that the terminal did not take may be queued for the next hook instead: the
+/// terminal never got it, or the session is not what it was a moment ago. A message that was left
+/// in the input box is not queued as well: it would be sent twice.
+pub(super) fn falls_back_to_queue(reason: Option<&str>) -> bool {
+    reason.is_some_and(|reason| {
+        (reason.starts_with("terminal") && reason != "terminalLeftover")
+            || matches!(reason, "stateChanged" | "controlStarting")
+    })
+}
+
+/// Whether another session that has not ended is registered on the same process: the terminal
+/// holds one of them, and nothing says which.
+fn shares_process(snapshot: &Value, rec: &Value) -> bool {
+    snapshot.as_array().is_some_and(|records| {
+        records.iter().any(|other| {
+            other["pid"] == rec["pid"]
+                && !(other["kind"] == rec["kind"] && other["sessionId"] == rec["sessionId"])
+                && other["state"] != "ended"
+        })
+    })
+}
+
 /// `has_chat` says whether the session has a native chat to be messaged (a Cursor Desktop chat, an
 /// Antigravity App conversation); it is asked at most once, and only for the states and the Agents
 /// that need it.
@@ -356,7 +466,8 @@ pub(super) fn can_send_with(
         }
         _ => false,
     };
-    if available {
+    // A session in a Rex terminal can be typed to, where it has no channel of its own.
+    if available || terminal_offered(kind, rec) {
         crate::ios::wire::CanInterject {
             ok: true,
             reason: None,
@@ -433,8 +544,11 @@ pub(super) async fn send_with(
     }) else {
         return InterjectResult::rejected("notFound");
     };
+    // A session that waits for background work reports `working`, and still takes a message at
+    // once, in its terminal.
+    let parked = parked_in_terminal(state, rec);
     // Registry lifecycle states do not determine whether a native message channel still exists.
-    let sendable = matches!(rec["state"].as_str(), Some("idle" | "ended"));
+    let sendable = parked || matches!(rec["state"].as_str(), Some("idle" | "ended"));
     if !sendable
         || state.registry.waiting_for_session(message.sid)
         || rec["waitingRequestId"]
@@ -448,9 +562,27 @@ pub(super) async fn send_with(
             return InterjectResult::rejected("resultChanged");
         }
     }
-    let can = can_send_with(state, rec, &|kind, sid| chats.available(kind, sid));
-    if !can.ok {
-        return InterjectResult::rejected(can.reason.as_deref().unwrap_or("nativeUnavailable"));
+    if parked {
+        // `can_send_with` speaks for the message that is queued to a working session.
+        if state.agent_controls.pending(message.kind, message.sid) {
+            return InterjectResult::rejected("controlStarting");
+        }
+    } else {
+        let can = can_send_with(state, rec, &|kind, sid| chats.available(kind, sid));
+        if !can.ok {
+            return InterjectResult::rejected(can.reason.as_deref().unwrap_or("nativeUnavailable"));
+        }
+    }
+    // Typed into the terminal when that is the way in: the session's own chat is asked first, and
+    // a session that is parked has none.
+    let terminal_pid = (terminal_offered(message.kind, rec)
+        && (parked
+            || message.kind != AgentKind::Antigravity
+            || !chats.available(message.kind, message.sid)))
+    .then(|| rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()))
+    .flatten();
+    if terminal_pid.is_some() && shares_process(&snapshot, rec) {
+        return InterjectResult::rejected("terminalUnavailable");
     }
     let legacy_desktop = rec["desktop"]["connected"] == true;
     let attachments_in_message = super::notes::has_formatted_attachments(&message);
@@ -484,6 +616,18 @@ pub(super) async fn send_with(
     };
     if operation.status != "queued" {
         return receipt(&operation);
+    }
+    if let Some(pid) = terminal_pid {
+        let mut text = operation.text.clone();
+        if !attachments_in_message {
+            for file in &operation.files {
+                text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+            }
+        }
+        // Typing takes seconds, and the message is already recorded (as queued, which refuses
+        // another one for this session). Messages for other sessions need not wait for it.
+        drop(guard);
+        return send_to_terminal(state, &id, message.kind, message.sid, pid, &text, parked).await;
     }
     if message.kind != AgentKind::Pi {
         // The turn an Antigravity message starts is announced by the conversation's own hook,
@@ -625,10 +769,71 @@ pub(super) async fn send_with(
 /// sidecar delivered the message, so this is the model's start-up, not a network call.
 const ANTIGRAVITY_START_WINDOW: Duration = Duration::from_secs(15);
 
-/// Matches the turn an Antigravity hook announces to the message that woke the conversation. The
-/// hook cannot carry our operation's id, so the turn that starts while one message is waiting
-/// answers it: the event takes the message's id and the turn id the daemon named at dispatch,
-/// which is what [`ControlStore::started`] and the phone's follow look for.
+/// Types the message into the Agent's Rex terminal and presses Enter.
+///
+/// The journal keeps the message `queued` while it is typed: a turn that starts on its own in the
+/// meantime (the person is typing too) cancels it, and it must not be taken for that turn's
+/// answer. Right before Enter it becomes `dispatched`, under the id of the turn it is about to
+/// start, and the hook's `TurnStart` takes that id (see [`claim_turn_start`]). Delivery is never
+/// proven by what the terminal shows: only the conversation's own hook starts a turn.
+async fn send_to_terminal(
+    state: &Arc<ServerState>,
+    id: &str,
+    kind: AgentKind,
+    sid: &str,
+    pid: u32,
+    text: &str,
+    parked: bool,
+) -> InterjectResult {
+    use crate::integrations::rex_terminal::{deliver, Outcome};
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    let outcome = deliver(kind, pid, text, parked, || {
+        state.agent_controls.dispatch(id, &turn_id)
+    })
+    .await;
+    let queued = || {
+        state
+            .agent_controls
+            .existing(id)
+            .ok()
+            .flatten()
+            .is_some_and(|operation| operation.status == "queued")
+    };
+    match outcome {
+        Outcome::Submitted { .. } => {}
+        // A turn that started on its own has cancelled the message already, and said why.
+        Outcome::NotSent(reason) if queued() => {
+            let _ = state.agent_controls.reject(id, reason.code());
+        }
+        Outcome::NotSent(_) => {}
+        Outcome::Left => {
+            let _ = state.agent_controls.reject(id, "terminalLeftover");
+        }
+        Outcome::Unknown => {
+            let _ = state.agent_controls.finish(id, "unknown", None);
+        }
+    }
+    broadcast_agents_state(state);
+    log(&format!(
+        "terminal message to {} {sid}: {outcome:?}",
+        kind.as_str()
+    ));
+    let window = if kind == AgentKind::Antigravity {
+        ANTIGRAVITY_START_WINDOW
+    } else {
+        Duration::from_secs(5)
+    };
+    match state.agent_controls.wait_for_submission(id, window).await {
+        Ok(operation) => receipt(&operation),
+        Err(_) => InterjectResult::rejected("controlUnknown"),
+    }
+}
+
+/// Matches the turn that an Agent's hook announces to the message that started it. The hook
+/// cannot carry our operation's id, so the turn that starts while one message is waiting answers
+/// it: the event takes the message's id and the turn id the daemon named at dispatch, which is
+/// what [`ControlStore::started`] and the phone's follow look for. Claude's and Grok's hooks may
+/// carry a turn id of their own, which is then the turn's; ours stands in for a missing one.
 pub(super) fn claim_turn_start(
     state: &Arc<ServerState>,
     kind: AgentKind,
@@ -636,12 +841,19 @@ pub(super) fn claim_turn_start(
     event: LifecycleEvent,
     observation: &mut Observation,
 ) {
-    if kind != AgentKind::Antigravity || event != LifecycleEvent::TurnStart {
+    if event != LifecycleEvent::TurnStart
+        || !matches!(
+            kind,
+            AgentKind::Antigravity | AgentKind::Claude | AgentKind::Grok
+        )
+    {
         return;
     }
     if let Some(operation) = state.agent_controls.awaiting_start(kind, session_id) {
         observation.control_operation_id = Some(operation.id);
-        observation.turn_id = operation.turn_id;
+        if kind == AgentKind::Antigravity || observation.turn_id.is_none() {
+            observation.turn_id = operation.turn_id;
+        }
     }
 }
 
@@ -685,6 +897,16 @@ pub(super) fn message_refusal(reason: &str, lang: crate::i18n::Lang) -> String {
         ("stateChanged" | "resultChanged", En) => "This chat is not idle right now (it is running, waiting for you, or has a queued message), so nothing was sent.".into(),
         ("controlStarting", Zh) => "上一条消息还在等 Agent 开始运行，请稍候再发。".into(),
         ("controlStarting", En) => "The previous message is still waiting for the Agent to start. Try again in a moment.".into(),
+        ("terminalUnavailable", Zh) => "没能操作这个会话所在的终端（Rex 没有响应，或终端里运行的已不是这个 Agent），没有发送。".into(),
+        ("terminalUnavailable", En) => "The terminal of this session could not be used (Rex did not answer, or the terminal no longer runs this Agent), so nothing was sent.".into(),
+        ("terminalNotReady", Zh) => "Agent 的输入框此刻没有就绪（它正在运行、在等你确认，或在显示菜单），没有发送。".into(),
+        ("terminalNotReady", En) => "The Agent’s input box is not ready right now (it is running, waiting for you, or showing a menu), so nothing was sent.".into(),
+        ("terminalDraft", Zh) => "终端的输入框里有一段无法安全保留的草稿，为免覆盖它，没有发送。".into(),
+        ("terminalDraft", En) => "The terminal’s input box holds a draft that cannot be kept safely, so nothing was sent to avoid overwriting it.".into(),
+        ("terminalRefusedText", Zh) => "这条消息不能原样打进终端（为空、超过 8000 字，或以 / 之类 Agent 会当成命令的字符开头），没有发送。".into(),
+        ("terminalRefusedText", En) => "This message cannot be typed into the terminal as it is (empty, longer than 8000 characters, or starting with a character such as / that the Agent takes for a command), so nothing was sent.".into(),
+        ("terminalLeftover", Zh) => "消息已经打进终端的输入框，但没能确认发送，也没能清掉。请到终端里查看输入框。".into(),
+        ("terminalLeftover", En) => "The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the input box in the terminal.".into(),
         ("notFound", Zh) => "找不到这个会话，没有发送。".into(),
         ("notFound", En) => "This session cannot be found, so nothing was sent.".into(),
         ("empty", Zh) => "没有可发送的内容。".into(),
@@ -1836,6 +2058,616 @@ mod tests {
         assert!(chat.sent().is_empty());
     }
 
+    // MARK: Rex terminal
+
+    const REX_PID: u32 = 4242;
+
+    /// A live session in a Rex terminal, as the registry knows it once its hooks have run.
+    fn in_rex(state: &Arc<ServerState>, kind: AgentKind, sid: &str, pid: u32) {
+        state.agents.apply_event(
+            kind,
+            LifecycleEvent::SessionStart,
+            sid,
+            Some(pid),
+            Some("/tmp/project".into()),
+            0,
+        );
+        state.agents.set_terminal_for_test(sid, "rex");
+    }
+
+    fn terminal_message<'a>(
+        kind: AgentKind,
+        id: &'a str,
+        sid: &'a str,
+        text: &'a str,
+    ) -> Message<'a> {
+        Message {
+            kind,
+            ..message(id, sid, text)
+        }
+    }
+
+    /// What a hook does when an Agent starts a turn: the daemon's handler matches the turn to the
+    /// message waiting for it, and the registry applies it.
+    fn turn_starts(state: &Arc<ServerState>, kind: AgentKind, sid: &str, hook_turn: Option<&str>) {
+        let mut observation = Observation {
+            turn_id: hook_turn.map(str::to_string),
+            ..Observation::default()
+        };
+        claim_turn_start(
+            state,
+            kind,
+            sid,
+            LifecycleEvent::TurnStart,
+            &mut observation,
+        );
+        apply(
+            state,
+            kind,
+            sid,
+            LifecycleEvent::TurnStart,
+            observation,
+            None,
+        );
+    }
+
+    mod terminal {
+        use super::super::super::antigravity_tree::Seen;
+        use super::*;
+        use crate::integrations::rex_terminal::fake::{self, Script, Typed};
+        use crate::integrations::rex_terminal::{DraftFate, Outcome, Reason};
+
+        fn submitted() -> Outcome {
+            Outcome::Submitted {
+                draft: DraftFate::None,
+            }
+        }
+
+        fn no_app_chat() -> Chat {
+            Chat::new(false, None).antigravity(false, None)
+        }
+
+        #[tokio::test]
+        async fn a_message_to_an_idle_session_in_a_rex_terminal_is_typed_and_its_turn_answers_it() {
+            for (kind, sid, hook_turn) in [
+                (AgentKind::Claude, "cl", None),
+                (AgentKind::Grok, "gk", Some("grok-turn")),
+                (AgentKind::Antigravity, "ag", None),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let state = state(directory.path());
+                in_rex(&state, kind, sid, REX_PID);
+                let rex = fake::install(None);
+                let rec = record(&state, sid);
+                assert_eq!(rec["state"], "idle");
+                // Nothing but the terminal carries a message to it.
+                assert!(can_send_with(&state, &rec, &|_, _| false).ok, "{kind:?}");
+                rex.script(Script::new(submitted()).on_enter({
+                    let state = state.clone();
+                    move || turn_starts(&state, kind, sid, hook_turn)
+                }));
+                let sent = send_with(
+                    &state,
+                    terminal_message(kind, "m1", sid, "please go on"),
+                    &no_app_chat(),
+                )
+                .await;
+                assert_eq!(sent.status, "delivered", "{kind:?}");
+                let started = sent.started_control.expect("the turn answered the message");
+                assert_eq!(
+                    rex.typed(),
+                    [Typed {
+                        pid: REX_PID,
+                        text: "please go on".into(),
+                        parked: false,
+                        entered: true,
+                    }],
+                    "{kind:?}"
+                );
+                // The turn the registry runs is the one the operation was told about; an Agent
+                // that names its turns gets to name this one.
+                let rec = record(&state, sid);
+                assert_eq!(rec["state"], "working");
+                assert_eq!(rec["activeTurnId"], started.turn_id);
+                if let Some(hook_turn) = hook_turn {
+                    assert_eq!(started.turn_id, hook_turn);
+                }
+                apply(
+                    &state,
+                    kind,
+                    sid,
+                    LifecycleEvent::TurnEnd,
+                    completed(),
+                    None,
+                );
+                let result = state.agents.last_turn_result(kind, sid).unwrap();
+                assert_eq!(result.turn_id.as_deref(), Some(started.turn_id.as_str()));
+                // The same message again is answered from the journal; nothing is typed twice.
+                let again = send_with(
+                    &state,
+                    terminal_message(kind, "m1", sid, "please go on"),
+                    &no_app_chat(),
+                )
+                .await;
+                assert_eq!(again.status, "delivered");
+                assert_eq!(rex.typed().len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn the_files_of_a_message_are_named_in_the_text_that_is_typed() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            in_rex(&state, AgentKind::Claude, "cl", REX_PID);
+            let rex = fake::install(Some(Script::new(Outcome::NotSent(Reason::NotReady))));
+            let mut with_file = terminal_message(AgentKind::Claude, "m1", "cl", "look");
+            with_file.files = vec![FileAttachment {
+                path: "/tmp/a.png".into(),
+                name: "a.png".into(),
+                size: 3,
+                is_image: true,
+            }];
+            send_with(&state, with_file, &no_app_chat()).await;
+            assert_eq!(
+                rex.typed()[0].text,
+                "look\n\nAttached file: a.png (/tmp/a.png)"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_message_the_terminal_did_not_take_is_refused_for_good_in_the_callers_words() {
+            for (outcome, reason) in [
+                (Outcome::NotSent(Reason::Unavailable), "terminalUnavailable"),
+                (Outcome::NotSent(Reason::NotReady), "terminalNotReady"),
+                (Outcome::NotSent(Reason::Draft), "terminalDraft"),
+                (Outcome::NotSent(Reason::RefusedText), "terminalRefusedText"),
+                (Outcome::Left, "terminalLeftover"),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let state = state(directory.path());
+                in_rex(&state, AgentKind::Claude, "cl", REX_PID);
+                let rex = fake::install(Some(Script::new(outcome)));
+                let kind = AgentKind::Claude;
+                let sent = send_with(
+                    &state,
+                    terminal_message(kind, "m1", "cl", "hello"),
+                    &no_app_chat(),
+                )
+                .await;
+                assert_eq!(sent, InterjectResult::rejected(reason));
+                // Final for its id: the stand-in has no second answer queued.
+                let again = send_with(
+                    &state,
+                    terminal_message(kind, "m1", "cl", "hello"),
+                    &no_app_chat(),
+                )
+                .await;
+                assert_eq!(again, sent);
+                assert_eq!(rex.typed().len(), 1);
+                // Nothing is left waiting, so a new message is a new operation, and the console
+                // says what happened in words.
+                assert!(!state.agent_controls.pending(kind, "cl"));
+                rex.script(Script::new(outcome));
+                let answer = send_from_console_with(
+                    &state,
+                    ConsoleMessage {
+                        kind,
+                        ..console("m2", "cl", "hello")
+                    },
+                    &no_app_chat(),
+                    Lang::En,
+                )
+                .await
+                .unwrap();
+                assert_eq!(answer["status"], "rejected", "{reason}");
+                assert_eq!(answer["reason"], reason);
+                let words = answer["message"].as_str().unwrap();
+                assert!(!words.contains(reason), "{words}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_message_that_may_have_been_entered_is_unknown_and_is_not_claimed_by_a_later_turn(
+        ) {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            in_rex(&state, AgentKind::Grok, "gk", REX_PID);
+            let rex = fake::install(Some(Script::new(Outcome::Unknown)));
+            let kind = AgentKind::Grok;
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m1", "gk", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent, InterjectResult::rejected("controlUnknown"));
+            assert!(rex.typed()[0].entered);
+            assert!(!state.agent_controls.pending(kind, "gk"));
+            let mut observation = Observation::default();
+            claim_turn_start(
+                &state,
+                kind,
+                "gk",
+                LifecycleEvent::TurnStart,
+                &mut observation,
+            );
+            assert_eq!(observation.control_operation_id, None);
+        }
+
+        #[tokio::test]
+        async fn a_turn_that_starts_while_the_message_is_typed_cancels_it_before_enter() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            let kind = AgentKind::Claude;
+            in_rex(&state, kind, "cl", REX_PID);
+            // The person pressed Enter on something of their own meanwhile.
+            let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                let state = state.clone();
+                move || turn_starts(&state, kind, "cl", None)
+            })));
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m1", "cl", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent, InterjectResult::rejected("stateChanged"));
+            assert!(!rex.typed()[0].entered);
+            // Their turn is theirs: it was not taken for the answer to the message.
+            assert_eq!(record(&state, "cl")["state"], "working");
+            assert!(state.agent_controls.awaiting_start(kind, "cl").is_none());
+        }
+
+        #[tokio::test]
+        async fn only_the_session_that_owns_the_process_is_typed_to() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            let kind = AgentKind::Claude;
+            // A new conversation in the same terminal ends the old one.
+            in_rex(&state, kind, "old", REX_PID);
+            in_rex(&state, kind, "new", REX_PID);
+            assert_eq!(record(&state, "old")["state"], "ended");
+            let rex = fake::install(None);
+            // The old one keeps the process it had, and nothing is typed for it.
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m1", "old", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent, InterjectResult::rejected("idleUnsupported"));
+            assert!(rex.typed().is_empty());
+            rex.script(Script::new(Outcome::NotSent(Reason::NotReady)));
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m2", "new", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent, InterjectResult::rejected("terminalNotReady"));
+            assert_eq!(rex.typed().len(), 1);
+        }
+
+        #[test]
+        fn a_process_with_two_live_sessions_is_shared() {
+            let snapshot = json!([
+                {"kind": "claude", "sessionId": "a", "pid": 7, "state": "idle"},
+                {"kind": "claude", "sessionId": "b", "pid": 7, "state": "ended"},
+                {"kind": "claude", "sessionId": "c", "pid": 8, "state": "idle"},
+            ]);
+            let records = snapshot.as_array().unwrap();
+            // An ended session next to a live one does not share anything with it, the other
+            // way round it does: the terminal belongs to the live one.
+            assert!(!shares_process(&snapshot, &records[0]));
+            assert!(shares_process(&snapshot, &records[1]));
+            assert!(!shares_process(&snapshot, &records[2]));
+            let mut two = snapshot.clone();
+            two[1]["state"] = json!("working");
+            assert!(shares_process(&two, &two.as_array().unwrap()[0]));
+        }
+
+        #[test]
+        fn no_terminal_is_offered_without_rex_a_supported_agent_and_a_process() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            in_rex(&state, AgentKind::Claude, "cl", REX_PID);
+            let rec = record(&state, "cl");
+            // No Rex on this machine (a test never reaches a real one).
+            assert!(!can_send_with(&state, &rec, &|_, _| false).ok);
+            let _rex = fake::install(None);
+            assert!(can_send_with(&state, &rec, &|_, _| false).ok);
+            // Not the terminal of a Rex block, no process to find the block by, or a session that
+            // ended (it keeps the process and the terminal it had, and nobody is there).
+            for (field, value) in [
+                ("terminal", json!("iterm2")),
+                ("terminal", json!(null)),
+                ("pid", json!(null)),
+                ("state", json!("ended")),
+            ] {
+                let mut other = rec.clone();
+                other[field] = value;
+                let can = can_send_with(&state, &other, &|_, _| false);
+                assert_eq!(can.reason.as_deref(), Some("idleUnsupported"), "{field}");
+            }
+            // An Agent whose screen nobody has read, and one that has a channel of its own.
+            for kind in ["pi", "cursor", "codex"] {
+                let mut other = rec.clone();
+                other["kind"] = json!(kind);
+                assert!(!can_send_with(&state, &other, &|_, _| false).ok, "{kind}");
+            }
+        }
+
+        #[test]
+        fn the_console_offers_its_composer_for_an_idle_session_in_a_rex_terminal() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            in_rex(&state, AgentKind::Grok, "gk", REX_PID);
+            let flagged = |state: &Arc<ServerState>| {
+                let mut snapshot = state.agents.snapshot();
+                mark_messageable(state, &mut snapshot, &|_, _| false);
+                snapshot[0]["canMessage"] == true
+            };
+            assert!(!flagged(&state));
+            let _rex = fake::install(None);
+            assert!(flagged(&state));
+        }
+
+        #[tokio::test]
+        async fn a_conversation_waiting_for_background_work_is_typed_to_and_a_working_one_is_not() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            let kind = AgentKind::Antigravity;
+            in_rex(&state, kind, "ag", REX_PID);
+            state.agents.apply_event(
+                kind,
+                LifecycleEvent::TurnStart,
+                "ag",
+                Some(REX_PID),
+                None,
+                0,
+            );
+            let rex = fake::install(None);
+            // Working, with nothing that paused it: queued messages are read at the next hook.
+            assert!(!parked_in_terminal(&state, &record(&state, "ag")));
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m1", "ag", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent, InterjectResult::rejected("stateChanged"));
+            assert!(rex.typed().is_empty());
+            // Paused on a background command: nothing queued is read until it ends.
+            state.antigravity_trees.park_for_test("ag");
+            assert!(parked_in_terminal(&state, &record(&state, "ag")));
+            rex.script(Script::new(submitted()).on_enter({
+                let state = state.clone();
+                move || turn_starts(&state, AgentKind::Antigravity, "ag", None)
+            }));
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m2", "ag", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent.status, "delivered");
+            assert!(sent.started_control.is_some());
+            assert_eq!(
+                rex.typed(),
+                [Typed {
+                    pid: REX_PID,
+                    text: "hello".into(),
+                    parked: true,
+                    entered: true,
+                }]
+            );
+            // The turn it started is the working one now: not parked any more.
+            state.antigravity_trees.record("ag", Seen::Running);
+            assert!(!parked_in_terminal(&state, &record(&state, "ag")));
+        }
+
+        /// A working Antigravity conversation in a Rex terminal that waits for a background
+        /// command, once a terminal is installed.
+        fn parked_conversation(state: &Arc<ServerState>) {
+            let kind = AgentKind::Antigravity;
+            in_rex(state, kind, "ag", REX_PID);
+            state.agents.apply_event(
+                kind,
+                LifecycleEvent::TurnStart,
+                "ag",
+                Some(REX_PID),
+                None,
+                0,
+            );
+            state.antigravity_trees.park_for_test("ag");
+        }
+
+        #[tokio::test]
+        async fn the_phones_message_to_a_parked_conversation_is_typed_or_else_queued() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            let key = super::super::super::ios_agents::agent_key(AgentKind::Antigravity, "ag");
+            parked_conversation(&state);
+            let rex = fake::install(Some(Script::new(Outcome::NotSent(Reason::NotReady))));
+            assert!(parked_in_terminal(&state, &record(&state, "ag")));
+            // The terminal says no: the message waits in the queue, for the next hook.
+            let sent = super::super::super::ios_agents::interject(
+                &state,
+                "phone",
+                "m1",
+                &key,
+                "first",
+                Vec::new(),
+            )
+            .await;
+            assert_eq!((sent.status, sent.pending), ("queued", 1));
+            assert_eq!(rex.typed().len(), 1);
+            assert_eq!(state.interject.pending_count("ag"), 1);
+            state.interject.clear("ag");
+            // The terminal takes it: nothing is queued as well.
+            rex.script(Script::new(submitted()).on_enter({
+                let state = state.clone();
+                move || turn_starts(&state, AgentKind::Antigravity, "ag", None)
+            }));
+            let sent = super::super::super::ios_agents::interject(
+                &state,
+                "phone",
+                "m2",
+                &key,
+                "second",
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(sent.status, "delivered");
+            assert!(sent.started_control.is_some());
+            assert_eq!(state.interject.pending_count("ag"), 0);
+            // A message left in the input box is never queued as well: it would arrive twice.
+            state.antigravity_trees.park_for_test("ag");
+            rex.script(Script::new(Outcome::Left));
+            let sent = super::super::super::ios_agents::interject(
+                &state,
+                "phone",
+                "m3",
+                &key,
+                "third",
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(sent, InterjectResult::rejected("terminalLeftover"));
+            assert_eq!(state.interject.pending_count("ag"), 0);
+        }
+
+        #[tokio::test]
+        async fn the_consoles_append_to_a_parked_conversation_is_typed_or_else_queued() {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            parked_conversation(&state);
+            // No terminal to type into: the console's queue takes the message, as it always did.
+            assert!(!append_to_parked(&state, "ag", "queued as ever", &[]));
+            assert!(!append_to_parked(&state, "nobody", "hello", &[]));
+            let rex = fake::install(Some(Script::new(Outcome::NotSent(Reason::NotReady))));
+            // The terminal says no: the message waits in the queue, for the next hook.
+            assert!(append_to_parked(&state, "ag", "first", &[]));
+            until(|| state.interject.pending_count("ag") == 1).await;
+            assert_eq!(rex.typed().len(), 1);
+            assert!(state.interject.queued_text("ag").contains("first"));
+            state.interject.clear("ag");
+            // The terminal takes it: nothing is queued as well.
+            rex.script(Script::new(submitted()).on_enter({
+                let state = state.clone();
+                move || turn_starts(&state, AgentKind::Antigravity, "ag", None)
+            }));
+            assert!(append_to_parked(&state, "ag", "second", &[]));
+            until(|| rex.typed().len() == 2 && rex.typed()[1].entered).await;
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(state.interject.pending_count("ag"), 0);
+            // Once the turn it started runs, the conversation reads its queue at the next hook.
+            state.antigravity_trees.record("ag", Seen::Running);
+            assert!(!append_to_parked(&state, "ag", "third", &[]));
+            assert_eq!(rex.typed().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn an_im_message_to_a_parked_conversation_is_queued_when_the_terminal_will_not_take_it(
+        ) {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            parked_conversation(&state);
+            let rex = fake::install(Some(Script::new(Outcome::NotSent(Reason::Draft))));
+            let text =
+                super::super::super::deliver_msg(&state, "test", "ag", "hello", Lang::En).unwrap();
+            assert_eq!(text, crate::i18n::tr(Lang::En, "autoChannel.msgSubmitting"));
+            until(|| state.interject.pending_count("ag") == 1).await;
+            assert_eq!(rex.typed().len(), 1);
+            assert!(state.interject.queued_text("ag").contains("hello"));
+        }
+
+        #[test]
+        fn only_a_message_the_terminal_never_got_falls_back_to_the_queue() {
+            for reason in [
+                "terminalUnavailable",
+                "terminalNotReady",
+                "terminalDraft",
+                "terminalRefusedText",
+                "stateChanged",
+                "controlStarting",
+            ] {
+                assert!(falls_back_to_queue(Some(reason)), "{reason}");
+            }
+            // Typed and left in the box, or maybe sent: queueing it as well would send it twice.
+            for reason in [
+                None,
+                Some("terminalLeftover"),
+                Some("controlUnknown"),
+                Some("notFound"),
+                Some("resultChanged"),
+            ] {
+                assert!(!falls_back_to_queue(reason), "{reason:?}");
+            }
+        }
+
+        #[test]
+        fn claude_and_grok_turn_starts_are_matched_to_a_waiting_message_without_losing_their_own_turn_id(
+        ) {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            for (kind, own_turn) in [
+                (AgentKind::Claude, None),
+                (AgentKind::Claude, Some("claude-turn")),
+                (AgentKind::Grok, Some("grok-turn")),
+            ] {
+                let id = operation_id("mac-console", &format!("m-{kind:?}-{own_turn:?}"));
+                state
+                    .agent_controls
+                    .begin(Operation {
+                        id: id.clone(),
+                        kind,
+                        session_id: "s".into(),
+                        phone_id: "mac-console".into(),
+                        generation: None,
+                        text: "hello".into(),
+                        files: Vec::new(),
+                        expected_result_id: None,
+                        status: "queued".into(),
+                        reason: None,
+                        turn_id: None,
+                    })
+                    .unwrap();
+                state
+                    .agent_controls
+                    .finish(&id, "dispatched", Some("ours".into()))
+                    .unwrap();
+                let mut observation = Observation {
+                    turn_id: own_turn.map(str::to_string),
+                    ..Observation::default()
+                };
+                claim_turn_start(
+                    &state,
+                    kind,
+                    "s",
+                    LifecycleEvent::TurnStart,
+                    &mut observation,
+                );
+                assert_eq!(observation.control_operation_id, Some(id.clone()));
+                assert_eq!(
+                    observation.turn_id.as_deref(),
+                    Some(own_turn.unwrap_or("ours"))
+                );
+                state
+                    .agent_controls
+                    .started(
+                        kind,
+                        "s",
+                        observation.control_operation_id.as_deref(),
+                        observation.turn_id.as_deref(),
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn every_refusal_the_console_can_get_is_worded_in_both_languages() {
         for reason in [
@@ -1849,12 +2681,21 @@ mod tests {
             "notFound",
             "empty",
             "tooLong",
+            "terminalUnavailable",
+            "terminalNotReady",
+            "terminalDraft",
+            "terminalRefusedText",
+            "terminalLeftover",
             "something-new",
         ] {
             let zh = message_refusal(reason, Lang::Zh);
             let en = message_refusal(reason, Lang::En);
             assert!(!zh.is_empty() && !en.is_empty(), "{reason}");
             assert_ne!(zh, en, "{reason}");
+            // Each reason has a sentence of its own: the catch-all only names the code.
+            if reason.starts_with("terminal") {
+                assert!(!zh.contains(reason) && !en.contains(reason), "{reason}");
+            }
         }
     }
 
