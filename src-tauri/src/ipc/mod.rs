@@ -529,6 +529,10 @@ pub struct TrayMacPeerInfo {
     pub receive_paused: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub away: bool,
+    /// Unix milliseconds that Mac's global away switch went on, as last heard (`away` only; absent
+    /// from a daemon that predates the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_since_ms: Option<u64>,
 }
 
 /// 一条活动 agent 的菜单栏摘要（D→宿主，托盘「Agent 状态」子菜单用，spec agent-interject D7）。

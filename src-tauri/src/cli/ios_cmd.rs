@@ -317,7 +317,7 @@ fn display_name(phone: &PhoneView) -> String {
         .unwrap_or_else(|| phone.name.clone())
 }
 
-fn mac_display_name(mac: &MacPeerView) -> String {
+pub(crate) fn mac_display_name(mac: &MacPeerView) -> String {
     mac.alias
         .clone()
         .filter(|n| !n.trim().is_empty())

@@ -250,7 +250,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect((w.vm as unknown as { ctx: { canSubmit: { value: boolean } } }).ctx.canSubmit.value).toBe(true);
   });
 
-  it("routes remote todos without double-merging text and passes hostId to away_end", async () => {
+  it("routes remote todos without double-merging text and ends away mode on every Mac from a remote popup", async () => {
     const askInit: PopupInit = {
       interaction: {
         type: "ask",
@@ -312,10 +312,11 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     await chip.trigger("contextmenu");
     expect(mocks.invoke).not.toHaveBeenCalledWith("popup_preview_menu", expect.anything());
 
-    // End away mode passes target hostId.
+    // End away mode is not limited to the Mac the question came from: it ends every Mac that has it on.
     await w.get(".qr-banner-action").trigger("click");
     await flushPromises();
-    expect(mocks.invoke).toHaveBeenCalledWith("away_end", { hostId: "mac-a" });
+    expect(mocks.invoke).toHaveBeenCalledWith("away_end");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("away_end", expect.anything());
 
     // Pick remote todo and submit -> raw userInput WITHOUT double-merged todo line, plus todoIds.
     const ctx = (w.vm as unknown as {

@@ -53,6 +53,11 @@ pub enum AwayScope {
     Local,
     Host(String),
     AllOnline,
+    /// This Mac plus every paired Mac whose global away switch is on, as this Mac last heard of
+    /// it: what a one-tap "End away mode" means. A Mac that is away but unreachable answers
+    /// `Offline` (its switch stays on until it is ended there); Macs that are not away are not
+    /// touched and not listed. Only `AwayOp::End` is accepted.
+    AllAway,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

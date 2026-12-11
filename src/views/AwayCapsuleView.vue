@@ -10,6 +10,7 @@ import { useI18n } from "vue-i18n";
 import { applyLanguage } from "../i18n";
 import {
   awayApply,
+  awayEnd,
   capsuleDismissWelcome,
   capsuleFocusWaiting,
   capsuleInit,
@@ -22,6 +23,7 @@ import { awayDuration } from "./console/away";
 import {
   WELCOME_TIMEOUT_MS,
   endSteps,
+  endableMacs,
   useCapsuleExpansion,
   useWindowDrag,
 } from "./awayCapsule";
@@ -47,10 +49,13 @@ function duration(sinceMs: number): string {
   return t("console.away.durationHM", { h: d.h, m: d.m });
 }
 
-const elapsed = computed(() => (view.value ? duration(view.value.sinceMs) : ""));
+// A Mac that did not say when its switch went on has no start time; nothing is shown for it.
+const elapsed = computed(() =>
+  view.value && view.value.sinceMs > 0 ? duration(view.value.sinceMs) : "",
+);
 
 const startedAt = computed(() => {
-  if (!view.value) return "";
+  if (!view.value || view.value.sinceMs <= 0) return "";
   return new Date(view.value.sinceMs).toLocaleTimeString(locale.value === "zh" ? "zh-CN" : "en-US", {
     hour: "2-digit",
     minute: "2-digit",
@@ -61,22 +66,62 @@ const startedAt = computed(() => {
 const scopeText = computed(() => {
   const v = view.value;
   if (!v) return "";
-  return v.scope === "all"
-    ? t("capsule.scopeAll")
-    : t("capsule.scopeSessions", { n: v.sessions });
+  if (v.scope === "all") return t("capsule.scopeAll");
+  if (v.scope === "sessions") return t("capsule.scopeSessions", { n: v.sessions });
+  return t("capsule.scopeMacs", { n: v.macs.length });
+});
+
+// The pill's right-hand text: how long, or how many sessions / Macs; other Macs ride along as "+n".
+const pillText = computed(() => {
+  const v = view.value;
+  if (!v) return "";
+  const own = v.scope === "all" ? elapsed.value : scopeText.value;
+  return v.scope !== "macs" && v.macs.length > 0
+    ? `${own} · ${t("capsule.pillMacs", { n: v.macs.length })}`
+    : own;
+});
+
+function macDuration(sinceMs: number): string {
+  return sinceMs > 0 ? t("capsule.awayFor", { d: duration(sinceMs) }) : "";
+}
+
+// What the End button reaches: this Mac (unless nothing is away here) plus the other Macs that can be
+// ended right now. The label names them so a click is never a surprise.
+const endSteplist = computed(() => (view.value ? endSteps(view.value) : []));
+const endLabel = computed(() => {
+  const v = view.value;
+  if (!v) return "";
+  const macs = endableMacs(v);
+  if (macs.length === 0) return t("capsule.end");
+  const targets = [
+    ...(v.scope === "macs" ? [] : [t("capsule.thisMac")]),
+    ...macs.map((mac) => mac.name),
+  ];
+  const scope =
+    targets.length <= 3 ? targets.join(" + ") : t("capsule.manyMacs", { n: targets.length });
+  return t("capsule.endScoped", { scope });
 });
 
 function kindLabel(kind: string): string {
   return t(`agents.kind.${kind}`);
 }
 
+const endError = ref("");
+
 async function end(): Promise<void> {
   const v = view.value;
   if (!v) return;
+  endError.value = "";
   try {
-    for (const step of endSteps(v)) await awayApply(step);
+    for (const step of endSteps(v)) {
+      if (step.op === "endEverywhere") await awayEnd();
+      else await awayApply(step);
+    }
   } catch (err) {
     console.warn("ending away mode failed", err);
+    // The card stays open: another Mac that did not end is still listed in it.
+    endError.value = err instanceof Error ? err.message : String(err);
+    return;
   }
   collapse();
 }
@@ -135,6 +180,7 @@ onMounted(async () => {
   unlistenState = await listen<CapsuleState>("capsule-state", (event) => {
     state.value = event.payload;
     nowMs.value = Date.now();
+    endError.value = "";
   });
   unlistenSettings = await listen<{ theme?: ThemeMode; language?: string }>(
     "settings-updated",
@@ -185,7 +231,7 @@ onBeforeUnmount(() => {
     >
       <svg class="cap-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
       <span class="cap-pill-title">{{ t("capsule.title") }}</span>
-      <span class="cap-pill-time" data-testid="capsule-elapsed">{{ view.scope === "all" ? elapsed : t("capsule.scopeSessions", { n: view.sessions }) }}</span>
+      <span class="cap-pill-time" data-testid="capsule-elapsed">{{ pillText }}</span>
       <span v-if="view.waiting > 0" class="cap-badge" data-testid="capsule-badge">{{ view.waiting }}</span>
     </div>
 
@@ -205,16 +251,18 @@ onBeforeUnmount(() => {
             {{ welcome ? t("capsule.welcomeTitle") : t("capsule.title") }}
           </div>
           <div class="cap-sub" data-testid="capsule-sub">
-            <template v-if="welcome">{{ t("capsule.welcomeSub", { d: elapsed }) }}</template>
-            <template v-else>{{ scopeText }} · {{ t("capsule.startedAt", { time: startedAt }) }}</template>
+            <template v-if="welcome && view.scope === 'macs'">{{ t("capsule.welcomeSubMacs") }}</template>
+            <template v-else-if="welcome">{{ t("capsule.welcomeSub", { d: elapsed }) }}</template>
+            <template v-else-if="startedAt">{{ scopeText }} · {{ t("capsule.startedAt", { time: startedAt }) }}</template>
+            <template v-else>{{ scopeText }}</template>
           </div>
         </div>
-        <span v-if="!welcome" class="cap-elapsed">{{ t("capsule.awayFor", { d: elapsed }) }}</span>
+        <span v-if="!welcome && elapsed" class="cap-elapsed">{{ t("capsule.awayFor", { d: elapsed }) }}</span>
       </div>
 
       <div v-if="view.note" class="cap-note" data-testid="capsule-note">{{ t("capsule.note", { note: view.note }) }}</div>
 
-      <div class="cap-sec" data-testid="capsule-replies">{{ t("capsule.replies", { n: view.replies }) }}</div>
+      <div v-if="view.scope !== 'macs'" class="cap-sec" data-testid="capsule-replies">{{ t("capsule.replies", { n: view.replies }) }}</div>
       <ul v-if="view.rows.length > 0" class="cap-rows">
         <li v-for="(row, i) in view.rows" :key="i" class="cap-row">
           <span class="cap-row-kind">{{ kindLabel(row.kind) }}</span>
@@ -223,6 +271,24 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <div v-if="view.more > 0" class="cap-more">{{ t("capsule.more", { n: view.more }) }}</div>
+
+      <!-- The other Macs that are still in away mode; an offline one stays listed until it is ended. -->
+      <template v-if="view.macs.length > 0">
+        <div class="cap-sec" data-testid="capsule-macs-title">{{ t("capsule.macsTitle") }}</div>
+        <ul class="cap-rows" data-testid="capsule-macs">
+          <li
+            v-for="mac in view.macs"
+            :key="mac.hostId"
+            class="cap-row"
+            :data-testid="`capsule-mac-${mac.hostId}`"
+          >
+            <span class="cap-mac-name">{{ mac.name }}</span>
+            <span class="cap-mac-state" :class="{ offline: !mac.online }">{{
+              mac.online ? macDuration(mac.sinceMs) : t("capsule.macOffline")
+            }}</span>
+          </li>
+        </ul>
+      </template>
 
       <div v-if="view.waiting > 0" class="cap-waiting" data-testid="capsule-waiting">
         <span class="cap-waiting-dot" />
@@ -240,9 +306,18 @@ onBeforeUnmount(() => {
           {{ t("capsule.viewRecord") }}
         </button>
         <span class="cap-spacer" />
-        <button class="btn btn-primary" type="button" data-testid="capsule-end" @click="end">
-          {{ t("capsule.end") }}
+        <button
+          v-if="endSteplist.length > 0"
+          class="btn btn-primary"
+          type="button"
+          data-testid="capsule-end"
+          @click="end"
+        >
+          {{ endLabel }}
         </button>
+      </div>
+      <div v-if="endError" class="cap-error" data-testid="capsule-end-error">
+        {{ t("capsule.endFailed", { error: endError }) }}
       </div>
     </div>
   </div>
@@ -408,6 +483,28 @@ html.capsule-window body {
   padding: 2px 0;
   font-size: 12px;
   color: var(--text-tertiary);
+}
+.cap-mac-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.cap-mac-state {
+  flex: none;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.cap-mac-state.offline {
+  color: var(--text-tertiary);
+}
+.cap-error {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--danger, #d70015);
+  overflow-wrap: anywhere;
 }
 .cap-waiting {
   display: flex;

@@ -70,7 +70,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
             "  mcp                     Run as an MCP server over STDIO, exposing ask, whats_next, show_last, todo_add, todo_list, todo_update, and todo_complete".to_string(),
             "  todo <sub>              Project todos: add [--auto] [-f path] <text> / list / done <n> / attach / detach / rm / clear".to_string(),
-            "  away <sub>              Away mode: on [note] [--session] / off [--session] / status (Agents may turn it on, only you can turn it off)".to_string(),
+            "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
             "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
             "  cursor [-- <args>]      Launch Cursor CLI; the Node-based CLI gets experimental session protection (macOS)".to_string(),
@@ -119,7 +119,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
             "  mcp                     以 MCP server（STDIO）运行，暴露 ask、whats_next、show_last、todo_add、todo_list、todo_update 与 todo_complete".to_string(),
             "  todo <子命令>            项目待办：add [--auto] [-f 路径] <文本> / list / done <编号> / attach / detach / rm / clear".to_string(),
-            "  away <子命令>            离开模式：on [备注] [--session] / off [--session] / status（Agent 可以开启，只有你能关闭）".to_string(),
+            "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
             "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
             "  cursor [-- <参数>]     启动 Cursor CLI；基于 Node 的旧版 CLI 附带实验性会话防护（macOS）".to_string(),
@@ -615,6 +615,7 @@ mod tests {
             let help = help_text(lang, true);
             assert!(help.contains("away "));
             assert!(help.contains("--session"));
+            assert!(help.contains("--here"));
         }
     }
 

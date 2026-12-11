@@ -120,6 +120,87 @@ impl TrayData {
     fn away_on(&self) -> bool {
         self.away.as_ref().is_some_and(|away| away.is_away())
     }
+
+    /// Whether this Mac's menu bar should keep reminding of away mode: its own switch, or the
+    /// switch of any paired Mac (an offline one keeps the state it was last heard in, so a Mac
+    /// that was left away and then went offline still counts).
+    fn any_away(&self) -> bool {
+        self.away_on() || self.mac_peers.iter().any(|m| m.away)
+    }
+}
+
+/// The tray's way out of away mode, worded by what it reaches: this Mac when its own switch is
+/// on, plus every other Mac that is away and online. `None` when there is nothing to end here
+/// (an away Mac that is offline cannot be ended; its status row stays instead).
+fn away_end_label(data: &TrayData, lang: Lang) -> Option<String> {
+    let local = data.away.as_ref().is_some_and(|a| a.global.is_some());
+    let remote: Vec<&str> = data
+        .mac_peers
+        .iter()
+        .filter(|m| m.away && m.online)
+        .map(|m| m.name.as_str())
+        .collect();
+    if !local && remote.is_empty() {
+        return None;
+    }
+    if remote.is_empty() {
+        return Some(i18n::tr(lang, "tray.awayEnd").to_string());
+    }
+    let mut names: Vec<String> = Vec::new();
+    if local {
+        names.push(i18n::tr(lang, "tray.awayThisMac").to_string());
+    }
+    names.extend(remote.iter().map(|name| name.to_string()));
+    let scope = if names.len() <= 3 {
+        names.join(" + ")
+    } else {
+        i18n::tr(lang, "tray.awayManyMacs").replace("{n}", &names.len().to_string())
+    };
+    Some(i18n::tr(lang, "tray.awayEndScoped").replace("{scope}", &scope))
+}
+
+/// One status row for a paired Mac whose away switch is on: how long it has been on, or that the
+/// Mac is offline and so cannot be ended from here.
+fn away_mac_row(peer: &ipc::TrayMacPeerInfo, lang: Lang) -> String {
+    let key = if peer.online {
+        "tray.awayMacStatus"
+    } else {
+        "tray.awayMacOffline"
+    };
+    let text = i18n::tr(lang, key).replace("{name}", &peer.name);
+    match peer.away_since_ms {
+        Some(since) => text.replace("{d}", &fmt_away_for(since, lang)),
+        // A daemon that predates the field does not say since when.
+        None => text.replace(" · {d}", ""),
+    }
+}
+
+/// What an away operation on several Macs left undone, one entry per Mac (named the way the
+/// Macs submenu names them).
+fn away_issues(
+    results: &std::collections::BTreeMap<String, ipc::AwayResult>,
+    peers: &[ipc::TrayMacPeerInfo],
+    lang: Lang,
+) -> Vec<String> {
+    let name_of = |id: &str| -> String {
+        if id == "local" {
+            return i18n::tr(lang, "tray.awayThisMac").to_string();
+        }
+        peers
+            .iter()
+            .find(|p| p.host_id == id)
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    };
+    results
+        .iter()
+        .filter_map(|(id, result)| match result {
+            ipc::AwayResult::Applied(_) => None,
+            ipc::AwayResult::Offline => {
+                Some(i18n::tr(lang, "tray.awayUnreached").replace("{name}", &name_of(id)))
+            }
+            ipc::AwayResult::Failed(error) => Some(format!("{}: {error}", name_of(id))),
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -816,7 +897,7 @@ pub fn refresh_tray(app: &AppHandle) {
         up,
         data.active_requests,
         !integration_updates.is_empty(),
-        up && data.away_on(),
+        up && data.any_away(),
         dark_tray,
     ) {
         let _ = tray.set_icon(Some(img));
@@ -827,7 +908,7 @@ pub fn refresh_tray(app: &AppHandle) {
     } else {
         i18n::tr(lang, "tray.tooltipStopped").to_string()
     };
-    if up && data.away_on() {
+    if up && data.any_away() {
         tip.push_str(" · ");
         tip.push_str(i18n::tr(lang, "tray.awayTooltip"));
     }
@@ -871,13 +952,21 @@ fn menu_signature(
         .collect::<Vec<_>>()
         .join(";");
     // 关联 Mac 状态也入签名（含稳定 hostId、名称、在线态、暂停态与离开态）。
+    // An away Mac's row tells how long it has been away, to the minute, so that text is part of it.
     let macs: String = data
         .mac_peers
         .iter()
         .map(|m| {
             format!(
-                "{}:{}:{}:{}:{}",
-                m.host_id, m.name, m.online as u8, m.receive_paused as u8, m.away as u8
+                "{}:{}:{}:{}:{}:{}",
+                m.host_id,
+                m.name,
+                m.online as u8,
+                m.receive_paused as u8,
+                m.away as u8,
+                m.away_since_ms
+                    .map(|since| fmt_away_for(since, lang))
+                    .unwrap_or_default()
             )
         })
         .collect::<Vec<_>>()
@@ -1255,42 +1344,42 @@ fn build_specs(
     // on there is a status row with the way out. Questions that are pending sit right below. ——
     if up {
         nodes.push(Node::separator("sep.away"));
-        match data.away.as_ref().and_then(|a| a.global.as_ref()) {
-            Some(global) => {
-                nodes.push(Node::item(
-                    "st.away",
-                    i18n::tr(lang, "tray.awayStatus")
-                        .replace("{d}", &fmt_away_for(global.since_ms, lang)),
-                    false,
-                ));
-                nodes.push(Node::item(
-                    "away_end",
-                    i18n::tr(lang, "tray.awayEnd").to_string(),
-                    true,
-                ));
-            }
-            None => nodes.push(Node::item(
+        // One status row for every Mac that is away (this one first), then a single way out that
+        // reaches all of them: ending away mode on one Mac and forgetting the others is what
+        // these rows are here to prevent. An away Mac that is offline only shows its row.
+        let local_global = data.away.as_ref().and_then(|a| a.global.as_ref());
+        if let Some(global) = local_global {
+            nodes.push(Node::item(
+                "st.away",
+                i18n::tr(lang, "tray.awayStatus")
+                    .replace("{d}", &fmt_away_for(global.since_ms, lang)),
+                false,
+            ));
+        }
+        for peer in data.mac_peers.iter().filter(|m| m.away) {
+            nodes.push(Node::item(
+                format!("st.away.mac:{}", peer.host_id),
+                away_mac_row(peer, lang),
+                false,
+            ));
+        }
+        if let Some(label) = away_end_label(data, lang) {
+            nodes.push(Node::item("away_end", label, true));
+        }
+        if local_global.is_none() {
+            nodes.push(Node::item(
                 "away_start",
                 i18n::tr(lang, "tray.awayStart").to_string(),
                 true,
-            )),
+            ));
         }
         if !data.mac_peers.is_empty() {
             let any_online_not_away =
                 !data.away_on() || data.mac_peers.iter().any(|m| m.online && !m.away);
-            let any_online_away =
-                data.away_on() || data.mac_peers.iter().any(|m| m.online && m.away);
             if any_online_not_away {
                 nodes.push(Node::item(
                     "away_all_start",
                     i18n::tr(lang, "tray.awayAllStart").to_string(),
-                    true,
-                ));
-            }
-            if any_online_away {
-                nodes.push(Node::item(
-                    "away_all_end",
-                    i18n::tr(lang, "tray.awayAllEnd").to_string(),
                     true,
                 ));
             }
@@ -2120,40 +2209,34 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                     crate::client::away_op(crate::daemon::away::AwayOp::Start { note: None }).await;
             });
         }
-        "away_end" => {
-            tauri::async_runtime::spawn(async {
-                let _ = crate::client::away_op(crate::daemon::away::AwayOp::End).await;
-            });
-        }
-        "away_all_start" | "away_all_end" => {
-            let op = if id == "away_all_start" {
-                crate::daemon::away::AwayOp::Start { note: None }
+        // The way out ends away mode on this Mac and on every other Mac that has it on; one that
+        // cannot be reached keeps its status row and is named in the dialog.
+        "away_end" | "away_all_start" => {
+            let (scope, op) = if id == "away_end" {
+                (ipc::AwayScope::AllAway, crate::daemon::away::AwayOp::End)
             } else {
-                crate::daemon::away::AwayOp::End
+                (
+                    ipc::AwayScope::AllOnline,
+                    crate::daemon::away::AwayOp::Start { note: None },
+                )
             };
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
-                if let Ok(results) =
-                    crate::client::target_away_op(ipc::AwayScope::AllOnline, op).await
-                {
-                    let issues: Vec<String> = results
-                        .iter()
-                        .filter_map(|(host, res)| match res {
-                            ipc::AwayResult::Applied(_) => None,
-                            ipc::AwayResult::Offline => Some(format!("{host}: offline")),
-                            ipc::AwayResult::Failed(e) => Some(format!("{host}: {e}")),
-                        })
-                        .collect();
+                if let Ok(results) = crate::client::target_away_op(scope, op).await {
+                    let (lang, peers) = {
+                        let state = handle.state::<HostState>();
+                        let peers = state.data.lock().unwrap().mac_peers.clone();
+                        (state.lang(), peers)
+                    };
+                    let issues = away_issues(&results, &peers, lang);
                     if !issues.is_empty() {
                         use tauri_plugin_dialog::DialogExt;
-                        let lang = handle.state::<HostState>().lang();
-                        let prefix = match lang {
-                            Lang::Zh => "部分 Mac 未生效：",
-                            Lang::En => "Some Macs did not apply Away mode: ",
-                        };
                         handle
                             .dialog()
-                            .message(format!("{prefix}{}", issues.join(", ")))
+                            .message(
+                                i18n::tr(lang, "tray.awayPartial")
+                                    .replace("{list}", &issues.join(", ")),
+                            )
                             .title("AskHuman")
                             .show(|_| {});
                     }
@@ -3774,6 +3857,190 @@ mod tests {
         assert!(position("away_end") < position("open_settings"));
     }
 
+    /// A paired Mac; `away_for_min` is how long its away mode has been on (`None` = not away).
+    fn mac_peer(
+        id: &str,
+        name: &str,
+        online: bool,
+        away_for_min: Option<u64>,
+    ) -> ipc::TrayMacPeerInfo {
+        ipc::TrayMacPeerInfo {
+            host_id: id.into(),
+            name: name.into(),
+            online,
+            receive_paused: false,
+            away: away_for_min.is_some(),
+            away_since_ms: away_for_min.map(|m| now_ms_u64() - m * 60_000 - 1_000),
+        }
+    }
+
+    #[test]
+    fn tray_lists_every_mac_that_is_away_and_one_way_out_ends_them_all() {
+        let nodes = menu_for(&TrayData {
+            away: Some(away_snapshot(now_ms_u64() - (83 * 60_000 + 5_000))),
+            mac_peers: vec![
+                mac_peer("lap", "Laptop", false, Some(190)),
+                mac_peer("off", "Office", true, None),
+                mac_peer("stu", "Studio", true, Some(65)),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            item(&nodes, "st.away"),
+            ("☾ Away mode on · for 1 h 23 min", false)
+        );
+        assert_eq!(
+            item(&nodes, "st.away.mac:stu"),
+            ("☾ Studio · away mode on · for 1 h 5 min", false)
+        );
+        assert_eq!(
+            item(&nodes, "st.away.mac:lap"),
+            (
+                "☾ Laptop (offline) · away mode still on · for 3 h 10 min",
+                false
+            )
+        );
+        assert!(!has_item(&nodes, "st.away.mac:off"));
+        // One way out for this Mac and the online Mac that is away; the offline one cannot be
+        // reached, so it is not named there and its row stays.
+        assert_eq!(
+            item(&nodes, "away_end"),
+            ("End Away Mode (This Mac + Studio)", true)
+        );
+        assert!(!has_item(&nodes, "away_all_end"));
+        assert!(!has_item(&nodes, "away_start"));
+    }
+
+    #[test]
+    fn tray_keeps_prompting_while_only_other_macs_are_away() {
+        let studio_only = TrayData {
+            mac_peers: vec![mac_peer("stu", "Studio", true, Some(10))],
+            ..Default::default()
+        };
+        let nodes = menu_for(&studio_only);
+        assert!(!has_item(&nodes, "st.away"));
+        assert!(has_item(&nodes, "st.away.mac:stu"));
+        assert_eq!(item(&nodes, "away_end"), ("End Away Mode (Studio)", true));
+        // This Mac is not away: it can still be turned on.
+        assert_eq!(item(&nodes, "away_start"), ("Turn On Away Mode", true));
+        // The menu bar icon and the tooltip follow any Mac that is away, not only this one.
+        assert!(studio_only.any_away() && !studio_only.away_on());
+
+        // An away Mac that is offline cannot be ended from here: its row and the moon stay, the
+        // way out does not offer something that cannot work.
+        let offline = TrayData {
+            mac_peers: vec![mac_peer("stu", "Studio", false, Some(10))],
+            ..Default::default()
+        };
+        let nodes = menu_for(&offline);
+        assert!(has_item(&nodes, "st.away.mac:stu"));
+        assert!(!has_item(&nodes, "away_end"));
+        assert!(offline.any_away());
+
+        let nobody = TrayData {
+            mac_peers: vec![mac_peer("stu", "Studio", true, None)],
+            ..Default::default()
+        };
+        assert!(!nobody.any_away());
+        assert!(!has_item(&menu_for(&nobody), "away_end"));
+    }
+
+    #[test]
+    fn the_way_out_names_what_it_reaches_and_folds_a_long_list() {
+        let label = |local: bool, names: &[&str]| {
+            away_end_label(
+                &TrayData {
+                    away: local.then(|| away_snapshot(1_000)),
+                    mac_peers: names
+                        .iter()
+                        .map(|name| mac_peer(name, name, true, Some(1)))
+                        .collect(),
+                    ..Default::default()
+                },
+                Lang::Zh,
+            )
+        };
+        assert_eq!(label(true, &[]).as_deref(), Some("结束离开模式"));
+        assert_eq!(label(false, &["A"]).as_deref(), Some("结束离开模式（A）"));
+        assert_eq!(
+            label(true, &["A", "B"]).as_deref(),
+            Some("结束离开模式（本机 + A + B）")
+        );
+        assert_eq!(
+            label(true, &["A", "B", "C"]).as_deref(),
+            Some("结束离开模式（4 台 Mac）")
+        );
+        assert_eq!(label(false, &[]), None);
+    }
+
+    #[test]
+    fn a_mac_row_without_a_start_time_just_says_it_is_away() {
+        let mut peer = mac_peer("stu", "Studio", true, Some(1));
+        peer.away_since_ms = None;
+        assert_eq!(away_mac_row(&peer, Lang::En), "☾ Studio · away mode on");
+        peer.online = false;
+        assert_eq!(
+            away_mac_row(&peer, Lang::Zh),
+            "☾ Studio（离线）· 仍在离开模式"
+        );
+    }
+
+    #[test]
+    fn menu_signature_follows_how_long_another_mac_has_been_away() {
+        let signature = |minutes| {
+            menu_signature(
+                true,
+                Lang::En,
+                &TrayData {
+                    mac_peers: vec![mac_peer("stu", "Studio", true, Some(minutes))],
+                    ..Default::default()
+                },
+                &[],
+                false,
+                false,
+                &UpdateActionState::Idle,
+                false,
+                false,
+            )
+        };
+        assert_eq!(signature(5), signature(5));
+        assert_ne!(signature(5), signature(6));
+    }
+
+    #[test]
+    fn away_issues_name_the_macs_that_were_not_reached() {
+        use ipc::AwayResult;
+        let peers = vec![
+            mac_peer("stu", "Studio", true, Some(1)),
+            mac_peer("lap", "Laptop", false, Some(1)),
+        ];
+        let mut results = std::collections::BTreeMap::new();
+        results.insert(
+            "local".to_string(),
+            AwayResult::Applied(serde_json::json!({})),
+        );
+        results.insert("stu".to_string(), AwayResult::Failed("no ack".into()));
+        results.insert("lap".to_string(), AwayResult::Offline);
+        // A Mac that has since been unpaired is still named by its id.
+        results.insert("gone".to_string(), AwayResult::Offline);
+        assert_eq!(
+            away_issues(&results, &peers, Lang::En),
+            ["gone (offline)", "Laptop (offline)", "Studio: no ack"]
+        );
+        assert_eq!(
+            away_issues(&results, &peers, Lang::Zh),
+            ["gone（离线）", "Laptop（离线）", "Studio: no ack"]
+        );
+        results.insert("local".to_string(), AwayResult::Failed("busy".into()));
+        assert!(away_issues(&results, &peers, Lang::En).contains(&"This Mac: busy".to_string()));
+        let applied: std::collections::BTreeMap<_, _> = [(
+            "local".to_string(),
+            AwayResult::Applied(serde_json::json!({})),
+        )]
+        .into();
+        assert!(away_issues(&applied, &peers, Lang::En).is_empty());
+    }
+
     #[test]
     fn away_duration_is_told_to_the_minute() {
         let now = now_ms_u64();
@@ -4143,6 +4410,7 @@ mod tests {
                     online: true,
                     receive_paused: false,
                     away: false,
+                    away_since_ms: None,
                 },
                 ipc::TrayMacPeerInfo {
                     host_id: "mac-b".into(),
@@ -4150,6 +4418,7 @@ mod tests {
                     online: false,
                     receive_paused: true,
                     away: false,
+                    away_since_ms: None,
                 },
             ],
             ..TrayData::default()
@@ -4162,6 +4431,7 @@ mod tests {
                     online: true,
                     receive_paused: true,
                     away: true,
+                    away_since_ms: Some(now_ms_u64() - 5_000),
                 },
                 base.mac_peers[1].clone(),
             ],
@@ -4227,13 +4497,16 @@ mod tests {
             &offline.1[1],
             Node::Item { key, enabled: false, .. } if key == "mac_away:start:mac-b"
         ));
-        // Mixed Away state (mac-a away, local not away) offers BOTH start and end for all online Macs.
+        // Mixed Away state (mac-a away, local not away): the bulk "turn on" stays, and the way out
+        // is the single "End Away Mode" that names the Mac it reaches (no separate bulk end).
         assert!(nodes_b
             .iter()
             .any(|n| matches!(n, Node::Item { key, .. } if key == "away_all_start")));
-        assert!(nodes_b
-            .iter()
-            .any(|n| matches!(n, Node::Item { key, .. } if key == "away_all_end")));
+        assert!(!has_item(&nodes_b, "away_all_end"));
+        assert_eq!(
+            item(&nodes_b, "away_end"),
+            ("End Away Mode (Home Studio)", true)
+        );
     }
 
     #[test]

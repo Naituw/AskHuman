@@ -491,7 +491,8 @@ pub async fn reload_popup_host(
     }
 }
 
-/// Apply an away-mode operation across a negotiated v7 target scope (`Local`, `Host`, `AllOnline`).
+/// Apply an away-mode operation across a negotiated v7 target scope (`Local`, `Host`, `AllOnline`,
+/// and `AllAway` for ending away mode on this Mac and every Mac heard as away).
 pub async fn target_away_op(
     scope: ipc::AwayScope,
     operation: crate::daemon::away::AwayOp,

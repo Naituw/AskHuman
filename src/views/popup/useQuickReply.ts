@@ -63,8 +63,6 @@ export interface QuickReplyDeps {
   sendPreset: (text: string) => void | Promise<void>;
   /** Opens the settings window at the quick-reply card ("Manage quick replies…"). */
   openManage: () => void;
-  /** Target host ID when ending away mode on a remote Mac; empty/undefined = local. */
-  hostId?: Ref<string>;
 }
 
 export function useQuickReply(deps: QuickReplyDeps) {
@@ -183,13 +181,16 @@ export function useQuickReply(deps: QuickReplyDeps) {
     deps.armed.value = null;
   }
 
-  /** The banner's button and the menu's "end away mode" row. */
+  /**
+   * The banner's button and the menu's "end away mode" row. It ends away mode on every Mac that has
+   * it on, whichever Mac this question came from, so no other Mac is left away by mistake.
+   */
   async function endAwayMode() {
     if (ending.value || !escalated.value) return;
     ending.value = true;
     awayError.value = "";
     try {
-      await awayEnd(deps.hostId?.value || undefined);
+      await awayEnd();
       awayEnded.value = true;
     } catch (error) {
       awayError.value = String(error);

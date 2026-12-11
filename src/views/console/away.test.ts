@@ -1,9 +1,12 @@
 import { mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 import { i18n } from "../../i18n";
+import type { ConsoleHost } from "../../lib/desktopV7";
 import type { AgentRecord, AwaySnapshot } from "../../lib/types";
 import {
+  type AwayMac,
   awayDuration,
+  awayMacs,
   emptyAway,
   glyphModes,
   ownMode,
@@ -81,20 +84,74 @@ describe("console away helpers", () => {
   });
 });
 
+describe("awayMacs", () => {
+  const host = (overrides: Partial<ConsoleHost>): ConsoleHost => ({
+    hostId: "mac-a",
+    hostName: "Studio",
+    online: true,
+    receivePaused: false,
+    brokerConnected: true,
+    recentProjects: [],
+    agents: [],
+    ...overrides,
+  });
+
+  it("lists the Macs whose global switch is on, offline ones included", () => {
+    const hosts = [
+      host({ hostId: "local", hostName: "This Mac", away: { global: { sinceMs: 1 } } }),
+      host({ hostId: "mac-a", away: { rev: 3, global: { sinceMs: 5_000, replies: 1 }, sessions: [] } }),
+      host({ hostId: "mac-b", hostName: "Laptop", online: false, away: { global: { sinceMs: 9_000 } } }),
+      // Away on a session of its own, not globally: nothing to end from here.
+      host({ hostId: "mac-c", away: { rev: 1, sessions: [{ sessionId: "s", mode: "away" }] } }),
+      host({ hostId: "mac-d", away: null }),
+      host({ hostId: "mac-e" }),
+      // The older flat shape.
+      host({ hostId: "mac-f", hostName: "", away: { on: true, sinceMs: 7_000 } }),
+      host({ hostId: "mac-g", away: { on: false } }),
+    ];
+    expect(awayMacs(hosts)).toEqual<AwayMac[]>([
+      { hostId: "mac-a", name: "Studio", online: true, sinceMs: 5_000 },
+      { hostId: "mac-b", name: "Laptop", online: false, sinceMs: 9_000 },
+      { hostId: "mac-f", name: "mac-f", online: true, sinceMs: 7_000 },
+    ]);
+  });
+
+  it("says 0 when a Mac did not tell since when", () => {
+    expect(awayMacs([host({ away: { global: { replies: 2 } } })])[0].sinceMs).toBe(0);
+  });
+});
+
 describe("AwayBanner", () => {
   beforeEach(() => {
     i18n.global.locale.value = "zh";
   });
 
-  const mountBanner = (props: { replies?: number; waiting?: number; since?: number } = {}) =>
+  const mountBanner = (
+    props: {
+      replies?: number;
+      waiting?: number;
+      since?: number;
+      global?: boolean;
+      macs?: AwayMac[];
+    } = {},
+  ) =>
     mount(AwayBanner, {
       props: {
-        global: { sinceMs: props.since ?? 0, replies: props.replies ?? 6 },
+        global: props.global === false ? null : { sinceMs: props.since ?? 0, replies: props.replies ?? 6 },
+        macs: props.macs ?? [],
         waiting: props.waiting ?? 0,
         nowMs: 83 * 60_000,
       },
       global: { plugins: [i18n] },
     });
+
+  const mac = (name: string, overrides: Partial<AwayMac> = {}): AwayMac => ({
+    hostId: `mac-${name.toLowerCase()}`,
+    name,
+    online: true,
+    sinceMs: 53 * 60_000,
+    ...overrides,
+  });
 
   it("says how long and how many auto-replies, and offers the record and the way out", async () => {
     const wrapper = mountBanner();
@@ -110,6 +167,48 @@ describe("AwayBanner", () => {
   it("mentions escalated questions that are waiting", () => {
     const wrapper = mountBanner({ waiting: 2 });
     expect(wrapper.text()).toContain("2 个升级提问待答");
+  });
+
+  it("lists the other Macs that are away and ends them with this one", async () => {
+    const wrapper = mountBanner({ macs: [mac("Studio"), mac("Laptop", { online: false })] });
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("离开模式开启中");
+    expect(wrapper.get('[data-testid="away-banner-desc"]').text()).toBe(
+      "所有 Agent · 已 1 小时 23 分 · 自动回复 6 次 · 另有：Studio · 已 30 分 / Laptop · 离线，仍在离开模式",
+    );
+    // The one click names who it ends; the Mac that cannot be reached is not on the list.
+    expect(wrapper.get('[data-testid="away-banner-end"]').text()).toBe("结束离开模式（本机 + Studio）");
+    await wrapper.get('[data-testid="away-banner-end"]').trigger("click");
+    expect(wrapper.emitted("end")).toHaveLength(1);
+  });
+
+  it("stays up as a reminder when only other Macs are away", () => {
+    const wrapper = mountBanner({ global: false, macs: [mac("Studio", { sinceMs: 0 })] });
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("其他 Mac 仍在离开模式");
+    expect(wrapper.get('[data-testid="away-banner-desc"]').text()).toBe("Studio");
+    // There is no record of this Mac to open, and the end button reaches only the other Mac.
+    expect(wrapper.find('[data-testid="away-banner-record"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="away-banner-end"]').text()).toBe("结束离开模式（Studio）");
+  });
+
+  it("has nothing to end when every Mac that is away is offline, and keeps listing it", () => {
+    const wrapper = mountBanner({ global: false, macs: [mac("Studio", { online: false })] });
+    expect(wrapper.get('[data-testid="away-banner-desc"]').text()).toBe("Studio · 离线，仍在离开模式");
+    expect(wrapper.find('[data-testid="away-banner-end"]').exists()).toBe(false);
+  });
+
+  it("says how many Macs when there are too many to name", () => {
+    const wrapper = mountBanner({ macs: [mac("A"), mac("B"), mac("C")] });
+    expect(wrapper.get('[data-testid="away-banner-end"]').text()).toBe("结束离开模式（4 台 Mac）");
+  });
+
+  it("speaks English about the other Macs", () => {
+    i18n.global.locale.value = "en";
+    const wrapper = mountBanner({ global: false, macs: [mac("Studio"), mac("Laptop", { online: false })] });
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("Other Macs are in away mode");
+    expect(wrapper.get('[data-testid="away-banner-desc"]').text()).toBe(
+      "Studio · for 30 min / Laptop · offline, still in away mode",
+    );
+    expect(wrapper.get('[data-testid="away-banner-end"]').text()).toBe("End away mode (Studio)");
   });
 
   it("speaks English", () => {

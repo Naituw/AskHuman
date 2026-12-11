@@ -135,9 +135,12 @@ export const popupShowWindow = (requestId?: string) => invoke<void>("popup_show_
 export const submitPopup = (submission: PopupSubmission, requestId?: string, wake?: boolean) =>
   invoke<void>("submit_popup", { submission, requestId, ...(wake ? { wake } : {}) });
 
-/** Turn global away mode off (the escalation banner and the quick-reply menu; docs/specs/special-replies.md D21). */
-export const awayEnd = (hostId?: string) =>
-  hostId ? invoke<void>("away_end", { hostId }) : invoke<void>("away_end");
+/**
+ * Turn global away mode off on this Mac and on every other paired Mac that has it on (the escalation
+ * banner, the quick-reply menu and the capsule; docs/specs/special-replies.md D21). A Mac that is
+ * offline keeps its switch; that is not an error.
+ */
+export const awayEnd = () => invoke<void>("away_end");
 
 export interface RemoteTodoItem {
   id: string;

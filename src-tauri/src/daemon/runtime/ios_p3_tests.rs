@@ -193,6 +193,81 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
     ));
 }
 
+fn away_since(since_ms: i64) -> wire::AwayState {
+    wire::AwayState {
+        mute_all: None,
+        rev: 1,
+        global: Some(wire::AwayGlobal {
+            since_ms,
+            note: None,
+            replies: 0,
+        }),
+        sessions: Vec::new(),
+        escalated_waiting: 0,
+    }
+}
+
+#[tokio::test]
+async fn ending_every_away_mac_lists_only_the_macs_that_are_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let h = host(&state);
+    // Studio went away and then dropped offline; Office is offline but was not away; Attic has
+    // not reported anything since this daemon started.
+    h.on_remote_away("studio", &away_since(5_000));
+    h.on_remote_connection("studio", false);
+    let mut office = away_since(0);
+    office.global = None;
+    h.on_remote_away("office", &office);
+    h.on_remote_connection("office", false);
+    h.on_remote_connection("attic", false);
+    super::super::away_ops::apply_away_op(&state, &AwayOp::Start { note: None });
+    assert!(state.away.is_away());
+
+    let results =
+        super::super::away_ops::target_away(&state, ipc::AwayScope::AllAway, "end", AwayOp::End)
+            .await;
+    assert!(matches!(results["local"], ipc::AwayResult::Applied(_)));
+    assert!(
+        matches!(results["studio"], ipc::AwayResult::Offline),
+        "an away Mac that cannot be reached is reported, not skipped"
+    );
+    assert_eq!(
+        results.len(),
+        2,
+        "Macs that are not away are neither touched nor listed: {results:?}"
+    );
+    assert!(!state.away.is_away());
+
+    // The unreachable Mac keeps its marker, with the time it went away.
+    let peers = state.remote.tray_peers();
+    let studio = peers.iter().find(|p| p.host_id == "studio").unwrap();
+    assert!(studio.away && !studio.online);
+    assert_eq!(studio.away_since_ms, Some(5_000));
+    assert!(peers
+        .iter()
+        .filter(|p| p.host_id != "studio")
+        .all(|p| !p.away && p.away_since_ms.is_none()));
+}
+
+#[tokio::test]
+async fn only_ending_applies_to_every_away_mac() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let results = super::super::away_ops::target_away(
+        &state,
+        ipc::AwayScope::AllAway,
+        "start",
+        AwayOp::Start { note: None },
+    )
+    .await;
+    assert!(matches!(results["allAway"], ipc::AwayResult::Failed(_)));
+    assert!(
+        !results.contains_key("local") && !state.away.is_away(),
+        "a refused request changes nothing"
+    );
+}
+
 fn submission(request: ipc::PopupRef, id: &str) -> DesktopOp {
     let answer=serde_json::from_value(json!({"requestId":request.origin_request_id,"clientMsgId":id,"action":"send","answers":[{"q":0,"text":"yes"}]})).unwrap();
     DesktopOp::PopupAnswer {

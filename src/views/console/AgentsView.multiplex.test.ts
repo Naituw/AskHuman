@@ -270,6 +270,109 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(note).toContain("Laptop Mac");
   });
 
+  describe("away banner for other Macs", () => {
+    const awayFor = (minutes: number) => ({
+      rev: 1,
+      global: { sinceMs: Date.now() - minutes * 60_000 - 5_000, replies: 0 },
+      sessions: [],
+      escalatedWaiting: 0,
+    });
+
+    async function openWithAwayMacs() {
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", [{
+        kind: "claude",
+        sessionId: "s-local",
+        title: "Local work",
+        cwd: "/work/app",
+        startedAt: 1_700_000_000,
+        lastActivity: 1_700_000_020,
+        state: "working",
+      }]);
+      const hosts = sampleHosts();
+      hosts[1].away = awayFor(90); // Studio Mac, online
+      hosts[2].away = awayFor(30); // Laptop Mac, offline
+      mocks.emitV7({ event: "consoleState", hosts });
+      await flushPromises();
+      return { w, hosts };
+    }
+
+    it("stays up for Macs that are away while this one is not, and ends them with one click", async () => {
+      const { w, hosts } = await openWithAwayMacs();
+      expect(w.get('[data-testid="away-banner-title"]').text()).toBe("Other Macs are in away mode");
+      expect(w.get('[data-testid="away-banner-desc"]').text()).toBe(
+        "Studio Mac · for 1 h 30 min / Laptop Mac · offline, still in away mode",
+      );
+      // The offline Mac cannot be reached, so the button names only the Mac it can end.
+      expect(w.get('[data-testid="away-banner-end"]').text()).toBe("End away mode (Studio Mac)");
+
+      await w.get('[data-testid="away-banner-end"]').trigger("click");
+      const call = mocks.v7Sent.find((op) => op.op === "targetAway")!;
+      expect(call.scope).toEqual({ kind: "allAway" });
+      expect(call.operation).toEqual({ op: "end" });
+
+      mocks.emitV7({
+        event: "targetAwayResult",
+        opId: call.opId as string,
+        resultsByHost: {
+          local: { status: "applied", state: { global: null, sessions: [], escalatedWaiting: 0 } },
+          "mac-a": { status: "applied", state: {} },
+          "mac-b": { status: "offline" },
+        },
+      });
+      // The Mac that ended tells so; the offline one keeps its switch and its marker.
+      hosts[1].away = { rev: 2, sessions: [], escalatedWaiting: 0 };
+      mocks.emitV7({ event: "consoleState", hosts });
+      await flushPromises();
+      expect(w.get('[data-testid="away-banner-desc"]').text()).toBe("Laptop Mac · offline, still in away mode");
+      expect(w.find('[data-testid="away-banner-end"]').exists()).toBe(false);
+      // Ending everywhere does not repeat in a note what the banner already says.
+      expect(w.find('[data-testid="cross-away-note"]').exists()).toBe(false);
+    });
+
+    it("ends this Mac together with the other Macs, and says when one did not apply it", async () => {
+      const { w } = await openWithAwayMacs();
+      mocks.emitTauri("away-updated", {
+        global: { sinceMs: Date.now() - 5 * 60_000 - 5_000, replies: 2, note: null },
+        sessions: [],
+        escalatedWaiting: 0,
+      });
+      await flushPromises();
+      expect(w.get('[data-testid="away-banner-title"]').text()).toBe("Away mode is on");
+      expect(w.get('[data-testid="away-banner-end"]').text()).toBe("End away mode (This Mac + Studio Mac)");
+
+      await w.get('[data-testid="away-banner-end"]').trigger("click");
+      const call = mocks.v7Sent.find((op) => op.op === "targetAway")!;
+      expect(call.scope).toEqual({ kind: "allAway" });
+      mocks.emitV7({
+        event: "targetAwayResult",
+        opId: call.opId as string,
+        resultsByHost: {
+          local: { status: "applied", state: { global: null, sessions: [], escalatedWaiting: 0 } },
+          "mac-a": { status: "failed", state: "Origin did not acknowledge the change" },
+          "mac-b": { status: "offline" },
+        },
+      });
+      await flushPromises();
+      const banner = w.get('[data-testid="away-banner"]').text();
+      expect(banner).toContain("Applied: This Mac");
+      expect(banner).toContain("Failed: Studio Mac (Origin did not acknowledge the change)");
+      expect(banner).toContain("Offline, still in away mode: Laptop Mac");
+    });
+
+    it("the scope menu still picks a single Mac", async () => {
+      const { w } = await openWithAwayMacs();
+      await w.get('[data-testid="cross-away-trigger"]').trigger("click");
+      await w.get('[data-testid="cross-away-scope"]').setValue("mac-a");
+      await w.get('[data-away-action="off"]').trigger("click");
+      const call = mocks.v7Sent.find((op) => op.op === "targetAway")!;
+      expect(call.scope).toEqual({ kind: "host", id: "mac-a" });
+      expect(call.operation).toEqual({ op: "end" });
+    });
+  });
+
   it("preserves typed task text across target Mac switches, isolates remote Skills catalogs, and reuses clientMsgId on retry", async () => {
     const hosts = sampleHosts();
     const w = mount(NewTaskForm, {

@@ -1357,6 +1357,16 @@ export default {
     viewRecord: "查看记录",
     keepAway: "保持离开",
     end: "结束离开模式",
+    // The other paired Macs that are still in away mode (the one-tap "end" reaches every Mac that has it on).
+    thisMac: "本机",
+    manyMacs: "{n} 台 Mac",
+    endScoped: "结束离开模式（{scope}）",
+    endFailed: "没能结束所有 Mac：{error}",
+    scopeMacs: "{n} 台 Mac",
+    pillMacs: "+{n} 台 Mac",
+    macsTitle: "其他 Mac 仍在离开模式",
+    macOffline: "离线，仍在离开模式",
+    welcomeSubMacs: "其他 Mac 仍在离开模式",
   },
   console: {
     away: {
@@ -1367,6 +1377,13 @@ export default {
       bannerWaiting: "{n} 个升级提问待答",
       viewRecord: "查看记录",
       end: "结束离开模式",
+      // Other paired Macs that are still in away mode (one click ends every Mac that has it on).
+      bannerTitleMacs: "其他 Mac 仍在离开模式",
+      bannerAlso: "另有：{list}",
+      macOffline: "离线，仍在离开模式",
+      endScoped: "结束离开模式（{scope}）",
+      endManyMacs: "{n} 台 Mac",
+      mixedOfflineStill: "离线，仍在离开模式：{offline}",
       glyphAway: "此会话处于离开模式",
       glyphMute: "此会话不再使用 AskHuman",
       menuKey: "AskHuman",

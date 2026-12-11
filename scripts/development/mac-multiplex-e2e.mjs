@@ -3,7 +3,7 @@
 // Spawns two completely isolated AskHuman daemons (Mac A & Mac B) with isolated HOME and an
 // `--instance isolated --home` sandbox each (which never touches the keychain) against ios/Tools/local-broker, verifying:
 //   1. Zero-phone bootstrap & async invite -> stdin join -> matching 6-digit SAS -> approve -> mutual online sync
-//   2. Live TraySubscribe on Mac B (mac_peers online, rename, pause/resume, per-Mac Away, bulk AllOnline Away)
+//   2. Live TraySubscribe on Mac B (mac_peers online, rename, pause/resume, per-Mac Away, bulk AllOnline Away, one-tap AllAway end + offline marker)
 //   3. Live Claude session on Mac A -> ConsoleSubscribeV7 on Mac B
 //   4. Cross-Mac Watch (ConsoleFocus -> ConsoleDetail)
 //   5. Cross-Mac backwards-paginated Transcript (TranscriptGet + nextCursor)
@@ -736,6 +736,132 @@ async function main() {
     await waitTray("TrayState reflects Away ended on both Macs", (t) =>
       !t.away?.global && (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && !p.away),
     );
+
+    // One-tap "End away mode" (AwayScope::AllAway) ends this Mac and every Mac heard as away, never
+    // queues an end for a Mac that is offline, and keeps that Mac listed as still away.
+    const startAwayOnBoth = async (opId) => {
+      v7B.send({
+        type: "desktopV7",
+        op: "targetAway",
+        scope: { kind: "allOnline" },
+        opId,
+        operation: { op: "start", note: "e2e-everywhere" },
+      });
+      const started = await v7B.waitEvent(`TargetAway allOnline start ${opId}`, (m) =>
+        m.type === "desktopV7" && m.event === "targetAwayResult" && m.opId === opId,
+      );
+      assert(started.resultsByHost?.local?.status === "applied", JSON.stringify(started));
+      assert(started.resultsByHost?.[peerOnB.hostId]?.status === "applied", JSON.stringify(started));
+      await waitTray(`TrayState shows both Macs away (${opId})`, (t) =>
+        !!t.away?.global &&
+        (t.mac_peers || []).some(
+          (p) => p.hostId === peerOnB.hostId && p.online && p.away === true && p.awaySinceMs > 0,
+        ),
+      );
+    };
+
+    // Nothing is away: the AllAway scope reaches this Mac only, and a Mac that is not away is not listed.
+    v7B.send({
+      type: "desktopV7",
+      op: "targetAway",
+      scope: { kind: "allAway" },
+      opId: "away-everywhere-none",
+      operation: { op: "end" },
+    });
+    const noneAway = await v7B.waitEvent("TargetAway allAway while nobody remote is away", (m) =>
+      m.type === "desktopV7" && m.event === "targetAwayResult" && m.opId === "away-everywhere-none",
+    );
+    assert(
+      Object.keys(noneAway.resultsByHost || {}).join(",") === "local",
+      `a Mac that is not away must not be listed: ${JSON.stringify(noneAway)}`,
+    );
+    // Starting is not something AllAway can do.
+    v7B.send({
+      type: "desktopV7",
+      op: "targetAway",
+      scope: { kind: "allAway" },
+      opId: "away-everywhere-start",
+      operation: { op: "start", note: "nope" },
+    });
+    const refusedStart = await v7B.waitEvent("TargetAway allAway start refused", (m) =>
+      m.type === "desktopV7" && m.event === "targetAwayResult" && m.opId === "away-everywhere-start",
+    );
+    assert(
+      Object.values(refusedStart.resultsByHost || {}).every((r) => r.status === "failed") &&
+        !refusedStart.resultsByHost?.local,
+      JSON.stringify(refusedStart),
+    );
+
+    // `AskHuman away off` is refused inside an Agent process by design (only the user turns away
+    // mode off), so a run started by an Agent cannot use the command line here; it then applies the
+    // same operation over v7, the path the command line takes, and says so.
+    let awayOffViaV7 = false;
+    const awayOff = async (args, scope, opId) => {
+      if (!awayOffViaV7) {
+        try {
+          return { text: runCli(homeRootB, askHomeB, ["away", "off", ...args]), results: null };
+        } catch (e) {
+          if (!/can only be turned off by the user|离开模式只能由用户关闭/.test(String(e))) throw e;
+          awayOffViaV7 = true;
+          console.log("[e2e] note: `away off` is refused inside an Agent process; using the same operation over v7");
+        }
+      }
+      v7B.send({ type: "desktopV7", op: "targetAway", scope, opId, operation: { op: "end" } });
+      const res = await v7B.waitEvent(`TargetAway ${opId}`, (m) =>
+        m.type === "desktopV7" && m.event === "targetAwayResult" && m.opId === opId,
+      );
+      return { text: JSON.stringify(res.resultsByHost), results: res.resultsByHost };
+    };
+
+    // Ending with `--here` (scope local) ends this Mac only; Mac A stays away and stays listed.
+    await startAwayOnBoth("away-both-1");
+    const here = await awayOff(["--here"], { kind: "local" }, "away-here");
+    if (!here.results) assert(/this Mac|本机/i.test(here.text), `unexpected --here output: ${here.text}`);
+    await waitTray("TrayState: this Mac ended, Mac A still away (--here)", (t) =>
+      !t.away?.global && (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && p.online && p.away === true),
+    );
+
+    // A plain `away off` (scope allAway) ends this Mac and Mac A.
+    const everywhere = await awayOff([], { kind: "allAway" }, "away-everywhere");
+    if (everywhere.results) {
+      assert(everywhere.results[peerOnB.hostId]?.status === "applied", everywhere.text);
+    } else {
+      assert(/Studio Office Mac/.test(everywhere.text), `the report must name the other Mac: ${everywhere.text}`);
+    }
+    await waitTray("TrayState: Mac A ended by ending everywhere", (t) =>
+      !t.away?.global && (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && p.online && !p.away),
+    );
+
+    // A Mac that is offline is reported, kept as "still away" and ended once it is back.
+    await startAwayOnBoth("away-both-2");
+    runCli(homeRootA, askHomeA, ["daemon", "stop", "--force"]);
+    await waitTray("TrayState: Mac A offline but still marked away", (t) =>
+      !!t.away?.global &&
+      (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && !p.online && p.away === true && p.awaySinceMs > 0),
+    );
+    const offline = await awayOff([], { kind: "allAway" }, "away-everywhere-offline");
+    if (offline.results) {
+      assert(offline.results[peerOnB.hostId]?.status === "offline", offline.text);
+      assert(offline.results.local?.status === "applied", offline.text);
+    } else {
+      assert(
+        /offline and still in away mode|离线，仍处于离开模式/.test(offline.text),
+        `an offline Mac must be reported: ${offline.text}`,
+      );
+    }
+    await waitTray("TrayState: this Mac ended, offline Mac A keeps its marker", (t) =>
+      !t.away?.global && (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && !p.online && p.away === true),
+    );
+    runCli(homeRootA, askHomeA, ["daemon", "start"]);
+    await waitTray("TrayState: Mac A back online and still away", (t) =>
+      (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && p.online && p.away === true),
+    );
+    await awayOff([], { kind: "allAway" }, "away-everywhere-back");
+    await waitTray("TrayState: Mac A ended once it was back", (t) =>
+      (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && p.online && !p.away),
+    );
+    console.log("[e2e] 8b/9 One-tap End away mode (AllAway), `away off [--here]` and the offline marker verified");
+
     runCli(homeRootB, askHomeB, ["channel", "ios", "mac", "resume", peerOnB.hostId]);
     await waitTray("TrayState reflects resumed", (t) =>
       (t.mac_peers || []).some((p) => p.hostId === peerOnB.hostId && p.receivePaused === false),
