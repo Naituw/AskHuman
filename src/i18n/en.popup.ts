@@ -25,6 +25,21 @@ export default {
     "copyFailed": "Copy failed. Select the text to copy it manually.",
     "terminalFailed": "Could not open this directory in a terminal."
 },
+  // The titles a session has had (docs/specs/session-title-sync.md §7): the strip button, the Agent card and the Console.
+  titleHistory: {
+    heading: "Title history · {n}",
+    button: "Title history ({n})",
+    now: "Now",
+    source: { agent: "Agent", manual: "Renamed by you", auto: "Auto" },
+    requests: "{n} request | {n} requests",
+    showAll: "Show all {n} titles",
+    showLess: "Show fewer",
+    openSession: "Open this session in History",
+    copy: "Copy title",
+    copied: "Copied",
+    openPeriod: "View this period’s requests in History",
+    openFailed: "Could not open History.",
+  },
   desktop: {
     refresh: "Refresh",
     checking: "Checking…",

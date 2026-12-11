@@ -1064,9 +1064,25 @@ export interface HistoryTitleTimeline {
   periods: SessionTitlePeriod[];
 }
 
+/** A session that once had a title matching a search (mirror of Rust `title_history::FindHit`). */
+export interface SessionTitleSearchHit {
+  agentKind: string;
+  sessionId: string;
+  project?: string;
+  /** The latest title on record. */
+  currentTitle: string;
+  /** The later of the last title change and the last request. */
+  lastActiveMs: number;
+  /** How many titles the session has had. */
+  titleCount: number;
+  /** The stretches whose title matched, oldest first. */
+  matches: SessionTitlePeriod[];
+}
+
 /** Popup-originated initial/retarget filter for the global history window. */
 export type HistoryOpenTarget =
-  | { type: "agent"; agentKind: string; sessionId: string }
+  /** `fromMs` / `toMs` narrow it to the stretch in which one of the session's titles was in force. */
+  | { type: "agent"; agentKind: string; sessionId: string; fromMs?: number; toMs?: number }
   | { type: "mcp"; project: string; instanceId: string }
   /** Every reply of one channel: the away-mode "view the record" link (channel `away` / `mute`). */
   | { type: "channel"; channel: string };

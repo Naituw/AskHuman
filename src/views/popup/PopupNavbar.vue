@@ -8,6 +8,9 @@ import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // the page's own todo list (that Mac's project has no Todos window here), offered only while the page has one.
 import { computed } from "vue";
 import SessionIcon from "../../components/SessionIcon.vue";
+import TitleHistoryMenu from "../../components/TitleHistoryMenu.vue";
+import { isMac } from "../../lib/platform";
+import { useSessionTitleTimeline } from "../../lib/useSessionTitleTimeline";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import SourcePopover from "./SourcePopover.vue";
@@ -77,6 +80,16 @@ const sessionTitle = computed(() => {
     : (agentSessionTitle.value || "").trim();
 });
 usePopupWindowTitle(sessionTitle, popupActive);
+
+// The titles this session has had (docs/specs/session-title-sync.md §7.2): a button beside the strip title opens them once
+// there are two. Only macOS draws the strip, a Dev verification popup shows its own title, and a session of another Mac
+// has no history here, so those look nothing up.
+const titles = useSessionTitleTimeline({
+  agentKind: () => agentKind?.value,
+  sessionId: () => agentSessionId?.value,
+  title: () => agentSessionTitle?.value,
+  enabled: () => isMac && !!popupActive?.value && !isRemote?.value && !request.value?.message.development,
+});
 </script>
 
 <template>
@@ -86,6 +99,12 @@ usePopupWindowTitle(sessionTitle, popupActive);
       <div v-if="sessionTitle" class="session-strip">
         <SessionIcon />
         <span class="session-strip-title">{{ sessionTitle }}</span>
+        <TitleHistoryMenu
+          v-if="titles.periods.value.length >= 2"
+          :periods="titles.periods.value"
+          :agent-kind="agentKind ?? ''"
+          :session-id="agentSessionId ?? ''"
+        />
       </div>
     </Transition>
     <span class="brand" :class="{ inline: agentInline }">
@@ -341,7 +360,9 @@ usePopupWindowTitle(sessionTitle, popupActive);
  * It sits in the title strip the traffic lights leave empty (the navbar's 30px top padding in popup.css),
  * centered between the lights and the right edge. It is out of flow, so it adds no height and a title that
  * arrives late moves nothing, and with no title the window is exactly as it was. It is display only: pointer
- * events pass through to the draggable navbar, and the full title stays in the Agent chip's hover card.
+ * events pass through to the draggable navbar, and the full title stays in the Agent chip's hover card. The one
+ * exception is the title-history button beside it (docs/specs/session-title-sync.md §7.2), which takes pointer
+ * events itself and so leaves the rest of the strip a place to drag the window by.
  */
 .session-strip {
   display: none;

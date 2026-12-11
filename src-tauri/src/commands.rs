@@ -3085,6 +3085,8 @@ fn history_open_target(
         return Some(crate::gui_host::HistoryOpenTarget::Agent {
             agent_kind: agent_kind.to_string(),
             session_id: session_id.to_string(),
+            from_ms: None,
+            to_ms: None,
         });
     }
     nonempty(mcp_instance_id).and_then(|instance_id| {
@@ -3569,6 +3571,49 @@ pub async fn session_title_timeline(
     })
     .await
     .unwrap_or_default()
+}
+
+/// Most sessions a History search lists by title alone.
+const TITLE_SEARCH_MAX: usize = 50;
+
+/// The sessions that ever had a title containing every word of `query`, most recently active
+/// first. History uses it to list the sessions that sent no request of their own.
+#[tauri::command]
+pub async fn search_session_titles(
+    query: String,
+    limit: Option<usize>,
+) -> Vec<crate::agents::title_history::FindHit> {
+    let limit = limit.unwrap_or(TITLE_SEARCH_MAX).clamp(1, TITLE_SEARCH_MAX);
+    tauri::async_runtime::spawn_blocking(move || crate::agents::title_history::find(&query, limit))
+        .await
+        .unwrap_or_default()
+}
+
+/// Open the History window on one session. With `from_ms` it shows only the requests the session
+/// sent from then until `to_ms` (none: until now), which is how one title's stretch is looked up.
+#[tauri::command]
+pub fn open_history_session(
+    app: AppHandle,
+    agent_kind: String,
+    session_id: String,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+) -> Result<(), String> {
+    let (agent_kind, session_id) = (agent_kind.trim(), session_id.trim());
+    if agent_kind.is_empty() || session_id.is_empty() {
+        return Err("a session is required".to_string());
+    }
+    route_open_history_window(
+        app,
+        String::new(),
+        Some(crate::gui_host::HistoryOpenTarget::Agent {
+            agent_kind: agent_kind.to_string(),
+            session_id: session_id.to_string(),
+            from_ms,
+            to_ms: from_ms.and(to_ms),
+        }),
+    );
+    Ok(())
 }
 
 // ===== 设置页命令 =====
@@ -7291,6 +7336,8 @@ mod tests {
             Some(crate::gui_host::HistoryOpenTarget::Agent {
                 agent_kind: "codex".into(),
                 session_id: "session".into(),
+                from_ms: None,
+                to_ms: None,
             })
         );
         assert_eq!(
