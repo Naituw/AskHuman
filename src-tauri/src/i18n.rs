@@ -381,6 +381,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.showHeader" => pick(lang, "Todo #{n} (id: {id})", "待办 #{n}（id: {id}）"),
         "todo.showOrigin" => pick(lang, "Origin: {agent}", "来源：{agent}"),
         "todo.showAdded" => pick(lang, "Added: {time}", "添加时间：{time}"),
+        // The link an Agent pastes to mention the todo to the person (spec todo-collaboration §6).
+        "todo.showRef" => pick(lang, "Ref: {ref}", "引用：{ref}"),
         "todo.showAttachments" => pick(lang, "Attachments:", "附件："),
         "todo.showNoAttachments" => pick(lang, "Attachments: none", "附件：无"),
         // Claims (spec todo-collaboration D3): which Agent is working on a todo.
