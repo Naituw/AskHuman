@@ -740,6 +740,76 @@ async fn call_json(
     ))
 }
 
+/// How long the Agent host gets to take a session's new title.
+const SESSION_TITLE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How a request to name a session in its Agent host ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SessionTitleWrite {
+    /// The host took the title: its sidebar shows the name at once and it keeps the name with the
+    /// session.
+    Written,
+    /// No running host holds this session: the app is closed, or the chat is one the host never
+    /// owned (a chat from before Molten, or a `cursor-agent` CLI chat).
+    NotHosted,
+}
+
+/// Name a session in the running Agent host that owns it (`SetSessionTitle`, the call a task
+/// created from AskHuman uses to seed its title).
+pub(crate) async fn set_session_title(
+    session_id: &str,
+    title: &str,
+) -> Result<SessionTitleWrite, String> {
+    let Some(molten_dir) = crate::paths::cursor_molten_dir() else {
+        return Ok(SessionTitleWrite::NotHosted);
+    };
+    set_session_title_in(
+        crate::paths::cursor_agent_host_dirs(),
+        &molten_dir,
+        session_id,
+        title,
+        SESSION_TITLE_TIMEOUT,
+    )
+    .await
+}
+
+async fn set_session_title_in(
+    daemon_roots: Vec<PathBuf>,
+    molten_dir: &Path,
+    session_id: &str,
+    title: &str,
+    timeout: Duration,
+) -> Result<SessionTitleWrite, String> {
+    let Some(sid) = valid_session_id(session_id) else {
+        return Ok(SessionTitleWrite::NotHosted);
+    };
+    // The host that owns a session is the one whose folder holds the session's files; another
+    // live host would answer "no such session", and a title must not go to a guess.
+    let Some(endpoint) =
+        discover_endpoint_for_session_in(daemon_roots, Some(molten_dir), Some(sid)).filter(
+            |endpoint| {
+                endpoint
+                    .daemon_root
+                    .join("sessions")
+                    .join(sid)
+                    .join("meta.json")
+                    .is_file()
+            },
+        )
+    else {
+        return Ok(SessionTitleWrite::NotHosted);
+    };
+    call_json(
+        &endpoint.socket_path,
+        "SetSessionTitle",
+        &json!({ "sessionId": sid, "title": title }),
+        timeout,
+    )
+    .await
+    .map(|_| SessionTitleWrite::Written)
+    .map_err(|failure| failure.summary())
+}
+
 fn read_molten_prefs_selection(molten_dir: Option<&Path>) -> Option<MaxSelection> {
     let dir = molten_dir?;
     let path = dir.join("prefs.json");
@@ -2867,5 +2937,181 @@ mod tests {
                 .unwrap(),
             vec!["<user_query>Follow-up human task</user_query>".to_string()]
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod session_title_tests {
+    use super::*;
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use std::sync::{Arc, Mutex};
+
+    const SESSION: &str = "6a1f0f3e-8a54-4f0e-b9a0-0d7e6c3f5a21";
+
+    struct FakeHost {
+        root: PathBuf,
+        molten_dir: PathBuf,
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for FakeHost {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    /// A live fake `agent-host-daemon`: a socket speaking Connect-RPC over h2c, the files of one
+    /// session, and the desktop shell's `client-instance-id`. `reply` answers `SetSessionTitle`.
+    fn fake_host(
+        dir: &Path,
+        name: &str,
+        owns_session: bool,
+        reply: fn(&Value) -> (u16, Value),
+    ) -> FakeHost {
+        let root = dir.join(name);
+        let molten_dir = dir.join("molten");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&molten_dir).unwrap();
+        std::fs::write(molten_dir.join("client-instance-id"), "client-1\n").unwrap();
+        std::fs::write(
+            root.join("molten-daemon.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        if owns_session {
+            let session = root.join("sessions").join(SESSION);
+            std::fs::create_dir_all(&session).unwrap();
+            std::fs::write(session.join("meta.json"), "{}").unwrap();
+        }
+        let listener = tokio::net::UnixListener::bind(root.join("daemon.sock")).unwrap();
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let seen = Arc::clone(&calls);
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: http::Request<hyper::body::Incoming>| {
+                        let seen = Arc::clone(&seen);
+                        async move {
+                            let path = req.uri().path().to_string();
+                            let body = req.into_body().collect().await.unwrap().to_bytes();
+                            let payload: Value = serde_json::from_slice(&body).unwrap_or_default();
+                            seen.lock().unwrap().push((path, payload.clone()));
+                            let (status, answer) = reply(&payload);
+                            Ok::<_, std::convert::Infallible>(
+                                http::Response::builder()
+                                    .status(status)
+                                    .header(http::header::CONTENT_TYPE, "application/json")
+                                    .body(Full::new(Bytes::from(answer.to_string())))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+        FakeHost {
+            root,
+            molten_dir,
+            calls,
+            server,
+        }
+    }
+
+    fn accept(_: &Value) -> (u16, Value) {
+        (200, json!({}))
+    }
+
+    fn unknown_session(_: &Value) -> (u16, Value) {
+        (
+            404,
+            json!({"code": "not_found", "message": "session not found"}),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_host_that_owns_the_session_is_asked_to_name_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = fake_host(dir.path(), "other-host", false, unknown_session);
+        let owner = fake_host(dir.path(), "owner-host", true, accept);
+
+        let written = set_session_title_in(
+            vec![other.root.clone(), owner.root.clone()],
+            &owner.molten_dir,
+            SESSION,
+            "Fix the login redirect",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(written, Ok(SessionTitleWrite::Written));
+        assert_eq!(
+            owner.calls.lock().unwrap().as_slice(),
+            [(
+                "/agent.v1.AgentHostService/SetSessionTitle".to_string(),
+                json!({"sessionId": SESSION, "title": "Fix the login redirect"})
+            )]
+        );
+        assert!(
+            other.calls.lock().unwrap().is_empty(),
+            "a host that does not own the session is never asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_no_live_host_owns_is_not_hosted() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fake_host(dir.path(), "host", false, accept);
+        let result = set_session_title_in(
+            vec![host.root.clone()],
+            &host.molten_dir,
+            SESSION,
+            "Anything",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(result, Ok(SessionTitleWrite::NotHosted));
+        assert!(host.calls.lock().unwrap().is_empty());
+
+        // No running host at all, and a session id that cannot be a folder name.
+        let nobody = set_session_title_in(
+            Vec::new(),
+            &host.molten_dir,
+            SESSION,
+            "Anything",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(nobody, Ok(SessionTitleWrite::NotHosted));
+        let escaping = set_session_title_in(
+            vec![host.root.clone()],
+            &host.molten_dir,
+            "../outside",
+            "Anything",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(escaping, Ok(SessionTitleWrite::NotHosted));
+    }
+
+    #[tokio::test]
+    async fn a_host_that_refuses_the_title_is_reported_with_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fake_host(dir.path(), "host", true, unknown_session);
+        let result = set_session_title_in(
+            vec![host.root.clone()],
+            &host.molten_dir,
+            SESSION,
+            "Anything",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(result, Err("not_found: session not found".to_string()));
     }
 }
