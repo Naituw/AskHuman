@@ -165,24 +165,49 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(w.findAll(".is-group")).toHaveLength(0);
     });
 
-    it.each([
-      ["en", 1, "+1 note", "1 note and 1 question:"],
-      ["en", 2, "+2 notes", "2 notes and 1 question:"],
-      ["zh", 1, "+1 留言", "共 1 条留言和 1 个提问："],
-      ["zh", 2, "+2 留言", "共 2 条留言和 1 个提问："],
-    ] as const)("labels a mixed row in %s with %i notes", (locale, count, badge, spoken) => {
-      const requests = mixedRequests().filter(request => count === 2 || request.requestId !== "n2");
-      const w = sidebar({ requests, locale });
-      expect(rows(w)).toEqual(["q1"]);
-      const row = w.get('[data-inbox-row="q1"]');
-      expect(row.get(".inbox-kind").text()).toBe(badge);
-      expect(row.get(".inbox-kind").attributes("aria-hidden")).toBe("true");
-      expect(row.get(".inbox-sr-only").text()).toBe(spoken);
-      expect(row.attributes("title")).toBe("Question q1");
+    describe("a question that came with notes", () => {
+      it.each([
+        ["en", 1, "+1 note", "1 note and 1 question:"],
+        ["en", 2, "+2 notes", "2 notes and 1 question:"],
+        ["zh", 1, "+1 留言", "共 1 条留言和 1 个提问："],
+        ["zh", 2, "+2 留言", "共 2 条留言和 1 个提问："],
+      ] as const)("is a question's row in %s, with the %i notes counted on its second line", (locale, count, hover, spoken) => {
+        const requests = mixedRequests().filter(request => count === 2 || request.requestId !== "n2");
+        const w = sidebar({ requests, locale });
+        expect(rows(w)).toEqual(["q1"]);
+        const row = w.get('[data-inbox-row="q1"]');
+        // No tag leads the title: that place is for a note's own row, and a question must not be taken for one.
+        expect(row.find(".inbox-kind").exists()).toBe(false);
+        const chip = row.get('.inbox-row-count[data-kind="note"]');
+        expect(chip.text()).toBe(String(count));
+        expect(chip.attributes("title")).toBe(hover);
+        expect(row.get(".inbox-row-counts").attributes("aria-hidden")).toBe("true");
+        expect(row.get(".inbox-row-meta").element.contains(chip.element)).toBe(true);
+        // The words are still the first thing a screen reader hears, before the title.
+        expect(row.get("strong").element.firstElementChild!.className).toBe("inbox-sr-only");
+        expect(row.get(".inbox-sr-only").text()).toBe(spoken);
+        expect(row.attributes("title")).toBe("Question q1");
+      });
+
+      it("has its second line for the counts even when nothing else would", () => {
+        const w = sidebar({ requests: mixedRequests(), locale: "en" });
+        // The Agent is known and no title is set: a question alone has no such line, a question with notes has.
+        expect(w.find('[data-inbox-row="q1"] .inbox-row-meta').exists()).toBe(true);
+        expect(sidebar({ requests: [question("q2", 1)], locale: "en" }).find(".inbox-row-meta").exists()).toBe(false);
+      });
+
+      it("keeps the draft marker after the counts, and the note's own tag out of the second line", () => {
+        const w = sidebar({ requests: mixedRequests(), drafts: ["q1"], locale: "en" });
+        const meta = w.get('[data-inbox-row="q1"] .inbox-row-meta');
+        expect(Array.from(meta.element.children).map(child => child.className || child.tagName)).toEqual(["inbox-row-counts", "EM"]);
+        expect(meta.get("em").text()).toBe("Draft");
+        expect(meta.find(".inbox-kind").exists()).toBe(false);
+      });
     });
 
     describe("an Agent's away report among them", () => {
       const tags = (w: VueWrapper, id: string) => w.findAll(`[data-inbox-row="${id}"] .inbox-kind`).map(tag => [tag.attributes("data-kind"), tag.text()]);
+      const counts = (w: VueWrapper, id: string) => w.findAll(`[data-inbox-row="${id}"] .inbox-row-count`).map(chip => [chip.attributes("data-kind"), chip.attributes("title"), chip.text()]);
       const solo = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`);
       const row = (...requests: PopupInboxRequest[]) => sidebar({ requests, locale: "en" });
 
@@ -212,11 +237,16 @@ describe("a session's notes as one row of the Sidebar", () => {
         expect(solo(w, "n9").find(".inbox-kind svg").exists()).toBe(false);
       });
 
-      it("rides with a question as \"+1 away report\", beside the notes that come with it", () => {
+      it("rides with a question as a count of its own, beside the count of the notes that come with it", () => {
         const askOf = (id: string, sequence: number) => ({ ...question(id, sequence), agentSessionId: "s1" });
-        expect(tags(row(report("r1", 1), askOf("q1", 2)), "q1")).toEqual([["report", "+1 away report"]]);
-        expect(tags(row(request("n1", 1), report("r2", 2), askOf("q1", 3)), "q1")).toEqual([["report", "+1 away report"], ["note", "+1 note"]]);
-        expect(tags(row(report("r1", 1), report("r2", 2), askOf("q1", 3)), "q1")).toEqual([["report", "+2 away reports"]]);
+        expect(counts(row(report("r1", 1), askOf("q1", 2)), "q1")).toEqual([["report", "+1 away report", "1"]]);
+        expect(counts(row(request("n1", 1), report("r2", 2), askOf("q1", 3)), "q1"))
+          .toEqual([["report", "+1 away report", "1"], ["note", "+1 note", "1"]]);
+        expect(counts(row(report("r1", 1), report("r2", 2), askOf("q1", 3)), "q1")).toEqual([["report", "+2 away reports", "2"]]);
+        // The question leads with no tag, whatever came with it, and a screen reader still hears the tags in words.
+        const both = row(request("n1", 1), report("r2", 2), askOf("q1", 3));
+        expect(tags(both, "q1")).toEqual([]);
+        expect(solo(both, "q1").get(".inbox-sr-only").text()).toBe("+1 away report +1 note:");
       });
     });
 
@@ -408,7 +438,10 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(rows(w)).toEqual(["q1", "n3"]);
       expect(w.get(".inbox-group h2 span").text()).toBe("5");
       const q = w.get('[data-inbox-row="q1"]'), late = w.get('[data-inbox-row="n3"]');
-      expect(q.get(".inbox-kind").text()).toBe("+2 留言");
+      // The question has the notes before it as a count, and the later notes are a row of notes with the tag that says so.
+      expect(q.find(".inbox-kind").exists()).toBe(false);
+      expect(q.get(".inbox-row-count").text()).toBe("2");
+      expect(q.get(".inbox-row-count").attributes("title")).toBe("+2 留言");
       expect(late.get(".inbox-kind").text()).toBe("留言 ×2");
       expect(q.attributes("aria-current")).toBe("true");
       expect(q.classes()).not.toContain("flash");
@@ -563,6 +596,43 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(padding("collapsed")).toBe("46px");
       expect(padding("measuring")).toBe(padding("collapsed"));
       expect(cascade(drawn("expanded", "single").title, "padding-right")).toBe("18px");
+    });
+
+    describe("the counts of a question that came with notes", () => {
+      function counted(form: "expanded" | "collapsed" | "measuring") {
+        const attributes = form === "measuring" ? 'data-view="expanded" data-measure' : `data-view="${form}"`;
+        document.body.innerHTML = `
+          <div class="inbox-root" ${attributes} data-primary="yes" data-sidebar="on">
+            <div class="inbox-entry is-group"><button class="inbox-row"><span class="inbox-row-meta">
+              <span class="inbox-row-counts"><span class="inbox-row-count" data-kind="note"></span><span class="inbox-row-count" data-kind="report"></span></span><em>Draft</em>
+            </span></button></div>
+          </div>`;
+        const query = (selector: string) => document.querySelector(selector)!;
+        return { meta: query(".inbox-row-meta"), counts: query(".inbox-row-counts"), note: query('[data-kind="note"]'), report: query('[data-kind="report"]'), draft: query("em") };
+      }
+
+      it("sit at the end of the second line, with the draft marker right after them", () => {
+        const { counts, draft } = counted("expanded");
+        expect(cascade(counts, "margin-left")).toBe("auto");
+        expect(cascade(draft, "margin-left")).toBe("0");
+      });
+
+      it("are no tag: they have no frame or fill, only the colour of the tag they stand for", () => {
+        const { note, report } = counted("expanded");
+        for (const chip of [note, report]) {
+          expect(cascade(chip, "border"), chip.getAttribute("data-kind")!).toBeUndefined();
+          expect(cascade(chip, "background"), chip.getAttribute("data-kind")!).toBeUndefined();
+        }
+        expect(cascade(note, "color")).toBe("var(--note-ink)");
+        expect(cascade(report, "color")).toBe("var(--away-ink)");
+      });
+
+      it("go with the second line, which the small window and its measuring pass do not have", () => {
+        for (const form of ["collapsed", "measuring"] as const) {
+          expect(cascade(counted(form).meta, "max-height"), form).toBe("0");
+        }
+        expect(cascade(counted("expanded").meta, "max-height")).toBe("20px");
+      });
     });
   });
 });

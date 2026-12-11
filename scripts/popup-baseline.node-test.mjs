@@ -23,7 +23,7 @@ test("the first 336 cells keep their enumeration and fixture inputs", () => {
 
 test("the first 340 cells keep their enumeration and fixture inputs", () => {
   const prefix = JSON.stringify(matrix.slice(0, 340));
-  assert.equal(createHash("sha256").update(prefix).digest("hex"), "4c7b51ac1d29812ccde8fdc25706a4c0c21999236d80063447f90432f5855c2d");
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "6d1af0b05ea708c759c1662c4a517570cb8cb3569a8cedcfb052e3fcd8d82e0e");
 });
 
 test("the 348-cell inventory deterministically appends the exact mixed keys", async () => {

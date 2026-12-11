@@ -247,10 +247,14 @@ export function splitScenarios(lang) {
   const count = n => `document.querySelectorAll(".inbox-row").length === ${n}`;
   const cards = (...ids) => ids.map(id => visible(inVisit(`.ng-head[data-note-member="${id}"]`))).join(" && ");
   const tag = (id, text) => `${query(`${row(id)} .inbox-kind`)}?.textContent.trim() === ${JSON.stringify(text)}`;
+  // What came with a question is a count on its second line, and no tag leads its title.
+  const notesWith = (id, count, hover) => `!${query(`${row(id)} .inbox-kind`)}
+    && ${query(`${row(id)} .inbox-row-count[data-kind="note"]`)}?.textContent.trim() === ${JSON.stringify(String(count))}
+    && ${query(`${row(id)} .inbox-row-count[data-kind="note"]`)}?.title === ${JSON.stringify(hover)}`;
   const zh = lang === "zh";
   const question = `${visible(mixedPane)} && ${cards("n1", "n2", questionId)}
     && ${query(`${mixedPane} .popup-main`)}.getBoundingClientRect().width === 420
-    && ${tag(questionId, zh ? "+2 留言" : "+2 notes")}`;
+    && ${notesWith(questionId, 2, zh ? "+2 留言" : "+2 notes")}`;
   const twoRows = `${count(2)} && ${visible(row(questionId))} && ${visible(row("n3"))}`;
   const groupTag = tag("n3", zh ? "留言 ×2" : "Notes ×2");
   const notesPageVisible = `${visible(late)} && ${cards("n3", "n4")}`;
@@ -274,6 +278,7 @@ export function splitScenarios(lang) {
 export function mixedMiniScenario(lang, noteCount) {
   const bystander = '[data-inbox-request="b"]:not([inert])';
   const entry = `.inbox-entry[data-note-group="${noteCount + 1}"]`;
+  // The tooltip of the question's count of notes. The small window has no second line, so the question stands alone there.
   const badge = lang === "zh" ? `+${noteCount} 留言` : noteCount === 1 ? "+1 note" : "+2 notes";
   return {
     name: "mini",
@@ -284,7 +289,8 @@ export function mixedMiniScenario(lang, noteCount) {
       wait(visible(`${bystander} .btn-later`)),
       click(`${bystander} .btn-later`),
       wait(`${visible('.inbox-root[data-view="collapsed"][data-settled="yes"] .mini-expand')}
-        && ${query(`${entry} [data-inbox-row="${questionId}"] .inbox-kind`)}?.textContent.trim() === ${JSON.stringify(badge)}
+        && !${query(`${entry} [data-inbox-row="${questionId}"] .inbox-kind`)}
+        && ${query(`${entry} [data-inbox-row="${questionId}"] .inbox-row-count[data-kind="note"]`)}?.title === ${JSON.stringify(badge)}
         && ${visible('[data-inbox-row="b"]')}`),
     ],
   };

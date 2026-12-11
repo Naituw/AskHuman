@@ -28,7 +28,10 @@ it("projects a mixed inbox row", async () => {
   try {
     await flushPromises();
     expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["separate", "q"]);
-    expect(wrapper.get('[data-inbox-row="q"] .inbox-kind').text()).toBe("+2 notes");
+    // The row is the question's: what came with it is a count, not a tag that would read as a note's row.
+    expect(wrapper.find('[data-inbox-row="q"] .inbox-kind').exists()).toBe(false);
+    expect(wrapper.get('[data-inbox-row="q"] .inbox-row-count[data-kind="note"]').text()).toBe("2");
+    expect(wrapper.get('[data-inbox-row="q"] .inbox-row-count[data-kind="note"]').attributes("title")).toBe("+2 notes");
     expect(wrapper.get("[data-form-id]").attributes("data-form-id")).toBe("separate");
   } finally {
     wrapper.unmount();
