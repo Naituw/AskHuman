@@ -14,9 +14,9 @@ const binary = path.resolve(process.argv[2] ?? "src-tauri/target/local-install/A
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(process.platform === "darwin" ? "/tmp" : os.tmpdir(), "ahr-")));
 const home = path.join(temp, "user"), root = path.join(temp, "tree");
 fs.mkdirSync(home); fs.mkdirSync(root);
-const env = { ...process.env, HOME: home, ASKHUMAN_NO_KEYCHAIN: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(temp,"gitconfig") };
+const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(temp,"gitconfig") };
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
-for (const key of Object.keys(env)) if (key.startsWith("ASKHUMAN_") && key !== "ASKHUMAN_NO_KEYCHAIN") delete env[key];
+for (const key of Object.keys(env)) if (key.startsWith("ASKHUMAN_")) delete env[key];
 const prefix = ["--development-capabilities", "--internal-system-fixture-v2", home, "--"];
 const formalHome = path.join(home, ".askhuman"), devHome = path.join(root, ".askhuman-dev/home");
 const system = path.join(temp, "formal/AskHuman");

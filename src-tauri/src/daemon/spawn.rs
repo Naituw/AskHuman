@@ -350,7 +350,7 @@ fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 /// Whether the daemon of `config_dir` must not use the production launchd label.
 ///
-/// That is every instance (`ASKHUMAN_HOME`), and also any process whose config directory is not
+/// That is every instance (a pinned Dev or isolated target), and also any process whose config directory is not
 /// the account's own `~/.askhuman`, e.g. a sandbox that only overrides `$HOME`. The label is
 /// global to the `gui/<uid>` domain, so sharing it would let such a daemon `bootout` the user's
 /// real one. When the account's home is unknown the instance flag alone decides, as before.
@@ -400,10 +400,12 @@ fn instance_launchd_label(config_dir: &std::path::Path) -> String {
     launchd_label(config_dir, isolated)
 }
 
-/// 经 `gui/<uid>` launchd 域 bootstrap 一个跑 `daemon run` 的任务，使 daemon 落在 Aqua 会话。
+/// Bootstraps a `daemon run` job in the `gui/<uid>` launchd domain so the daemon lands in the
+/// Aqua session.
 ///
-/// 透传 HOME / TMPDIR / PATH 及全部 `ASKHUMAN_*` 环境变量，保住 perf/隔离调用方（隔离 HOME、
-/// `ASKHUMAN_NO_KEYCHAIN`、mock API base 等）的语义。成功返回 `Ok(())`，否则 `Err`（调用方回退）。
+/// Forwards HOME / TMPDIR / PATH and every `ASKHUMAN_*` environment variable (the pinned target,
+/// mock API bases, ...), which keeps the semantics of perf and isolated callers. Returns `Ok(())`
+/// on success, otherwise `Err` (the caller falls back).
 #[cfg(target_os = "macos")]
 fn spawn_via_gui_launchd(
     domain: &str,
@@ -647,7 +649,7 @@ mod tests {
 
     #[test]
     fn a_home_only_sandbox_gets_its_own_label() {
-        // `HOME=/tmp/sandbox` moves the config dir without setting `ASKHUMAN_HOME`.
+        // `HOME=/tmp/sandbox` moves the config dir without pinning an instance target.
         let account = Path::new("/Users/test");
         let sandbox = Path::new("/tmp/sandbox/.askhuman");
         assert!(needs_isolated_label(false, sandbox, Some(account)));
@@ -665,7 +667,10 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
         let vars = vec![
-            (OsString::from("ASKHUMAN_HOME"), OsString::from("/tmp/a&b")),
+            (
+                OsString::from("ASKHUMAN_SAMPLE"),
+                OsString::from("/tmp/a&b"),
+            ),
             (OsString::from("UNRELATED"), OsString::from("x")),
             // A non-Unicode entry makes `std::env::vars()` panic, whichever variable holds it.
             (
@@ -686,7 +691,7 @@ mod tests {
             askhuman_env_xml(vars.into_iter()),
             format!(
                 "{}{}",
-                plist_env_entry("ASKHUMAN_HOME", "/tmp/a&b"),
+                plist_env_entry("ASKHUMAN_SAMPLE", "/tmp/a&b"),
                 plist_env_entry("ASKHUMAN_MOCK", "1")
             )
         );
@@ -737,7 +742,7 @@ mod tests {
             "/Applications/A&B/AskHuman",
             "/Users/test/log<1>",
             DAEMON_LAUNCHD_LABEL,
-            "        <key>ASKHUMAN_HOME</key>\n        <string>/tmp/dev</string>\n",
+            "        <key>ASKHUMAN_SAMPLE</key>\n        <string>/tmp/dev</string>\n",
             false,
         );
 
@@ -748,7 +753,7 @@ mod tests {
         assert!(plist.contains("<string>Interactive</string>"));
         assert!(plist.contains("/Applications/A&amp;B/AskHuman"));
         assert!(plist.contains("/Users/test/log&lt;1&gt;"));
-        assert!(plist.contains("<key>ASKHUMAN_HOME</key>"));
+        assert!(plist.contains("<key>ASKHUMAN_SAMPLE</key>"));
         assert!(!plist.contains("<key>KeepAlive</key>"));
         assert!(!plist.contains("--wait-for-gui-handoff"));
         let successor = launchd_plist_contents("/test/AskHuman", "/test/log", "test", "", true);

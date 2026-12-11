@@ -392,10 +392,13 @@ async fn mac_answer_interrupts_the_origin_popup_and_records_one_result_for_four_
         let dir = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST])
-            .env("ASKHUMAN_HOME", dir.path())
             .env("ASKHUMAN_P3_RACE_CHILD", "1")
-            // An inherited target would pin the child's home to the real account.
-            .env_remove(crate::development::routing::TARGET_ENV)
+            // The child's own sandbox replaces any inherited target, which would pin its home to
+            // the real account.
+            .env(
+                crate::development::routing::TARGET_ENV,
+                crate::development::testkit::isolated_target_json(dir.path()),
+            )
             .status()
             .unwrap();
         assert!(status.success());
@@ -559,10 +562,13 @@ async fn suspended_gateway_replays_one_checkpointed_submission_when_origin_retur
         let dir = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST, "--nocapture"])
-            .env("ASKHUMAN_HOME", dir.path())
             .env("ASKHUMAN_P3_RECEIVER_CHILD", "1")
-            // An inherited target would pin the child's home to the real account.
-            .env_remove(crate::development::routing::TARGET_ENV)
+            // The child's own sandbox replaces any inherited target, which would pin its home to
+            // the real account.
+            .env(
+                crate::development::routing::TARGET_ENV,
+                crate::development::testkit::isolated_target_json(dir.path()),
+            )
             .status()
             .unwrap();
         assert!(status.success());
@@ -575,7 +581,8 @@ async fn suspended_gateway_replays_one_checkpointed_submission_when_origin_retur
         let hooks = crate::hooks::hooks_dir();
         std::fs::create_dir_all(&hooks).unwrap();
         let script = hooks.join("ask-received");
-        std::fs::write(&script, b"#!/bin/sh\n: > \"$ASKHUMAN_HOME/hook-fired\"\n").unwrap();
+        let marker = crate::paths::config_dir().join("hook-fired");
+        std::fs::write(&script, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let mut net = TestMultiplex::new(&["origin", "desktop"]).await;

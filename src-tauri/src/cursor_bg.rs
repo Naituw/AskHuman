@@ -3525,9 +3525,9 @@ mod tests {
                 .collect()
         };
 
-        let explicit_home = "/tmp/askhuman-bg-explicit-home";
+        let explicit_value = "/tmp/askhuman-bg-explicit-value";
         let direct = build_exec_command(&StartExecSpec::DirectArgv(vec![
-            format!("ASKHUMAN_HOME={explicit_home}"),
+            format!("ASKHUMAN_BG_SAMPLE_OVERRIDE={explicit_value}"),
             "/usr/bin/env".to_string(),
         ]))
         .unwrap();
@@ -3541,9 +3541,9 @@ mod tests {
             Some(&None)
         );
         assert_eq!(
-            direct_envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
-            Some(&Some(explicit_home.to_string())),
-            "leading KEY=VAL assignments after `--` must override scrubbed defaults"
+            direct_envs.get("ASKHUMAN_BG_SAMPLE_OVERRIDE"),
+            Some(&Some(explicit_value.to_string())),
+            "leading KEY=VAL assignments after `--` must reach the job"
         );
 
         let shell = build_exec_command(&StartExecSpec::ShellScript("true".to_string())).unwrap();
@@ -3632,10 +3632,10 @@ mod tests {
             );
         }
 
-        // Mode 2: `--argv` with an explicit leading `ASKHUMAN_HOME=...` override.
+        // Mode 2: `--argv` with an explicit leading `ASKHUMAN_BG_SAMPLE_OVERRIDE=...` assignment.
         let argv_job_dir = bg_job_dir(state_root.path(), "sess-env", "bg-argv");
         ensure_private_dir(&argv_job_dir).unwrap();
-        let override_home = state_root.path().join("explicit-child-home");
+        let override_value = state_root.path().join("explicit-child-value");
         let rc = run_shim(&[
             argv_job_dir.to_string_lossy().into_owned(),
             "sess-env".to_string(),
@@ -3643,7 +3643,7 @@ mod tests {
             work_cwd.path().to_string_lossy().into_owned(),
             String::new(),
             "--argv".to_string(),
-            format!("ASKHUMAN_HOME={}", override_home.display()),
+            format!("ASKHUMAN_BG_SAMPLE_OVERRIDE={}", override_value.display()),
             "/usr/bin/env".to_string(),
         ]);
         assert_eq!(rc, 0);
@@ -3660,10 +3660,10 @@ mod tests {
                 "`--argv` leaked {forbidden} into child output:\n{argv_out}"
             );
         }
-        let expected_home_line = format!("ASKHUMAN_HOME={}", override_home.display());
+        let expected_line = format!("ASKHUMAN_BG_SAMPLE_OVERRIDE={}", override_value.display());
         assert!(
-            argv_out.lines().any(|line| line == expected_home_line),
-            "`--argv` did not preserve explicit ASKHUMAN_HOME override:\n{argv_out}"
+            argv_out.lines().any(|line| line == expected_line),
+            "`--argv` did not preserve the explicit assignment:\n{argv_out}"
         );
     }
 }

@@ -2,14 +2,10 @@
 //!
 //! When the process cwd sits under a worktree that has been `dev enable`d
 //! (marker: `<root>/.askhuman-dev/enabled`), the CLI routes data and (when
-//! present) re-execs into that tree's isolated binary + `ASKHUMAN_HOME`.
+//! present) re-execs into that tree's isolated binary with a pinned Dev target.
 //! See `docs/specs/dev-instance-parallel.md`.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-
-/// Env var: overrides `paths::config_dir()` (instance home root).
-pub const ASKHUMAN_HOME_ENV: &str = "ASKHUMAN_HOME";
 
 /// Marker file created by `dev enable` under the worktree root.
 pub const ENABLED_MARKER: &str = "enabled";
@@ -17,39 +13,38 @@ pub const ENABLED_MARKER: &str = "enabled";
 /// Relative directory name under the worktree root.
 pub const DEV_DIR: &str = ".askhuman-dev";
 
-/// Whether this process is running in a Dev Instance (non-empty `ASKHUMAN_HOME`).
+/// Whether this process runs in a Dev or isolated instance, that is, whether the resolved target
+/// pinned for it (`routing::TARGET_ENV`) is anything but the System instance. The pinned target is
+/// the only record of which instance a process belongs to.
 pub fn is_dev_instance() -> bool {
-    std::env::var_os(ASKHUMAN_HOME_ENV).is_some_and(|v| !v.is_empty())
+    crate::development::routing::inherited()
+        .ok()
+        .flatten()
+        .is_some_and(|target| target.kind != crate::development::routing::TargetKind::System)
 }
 
 /// Whether this process must leave **user-level global state** alone: the login items and the
 /// Agent hook files (`~/.cursor/hooks.json`, `~/.codex/hooks.json`, `~/.claude/settings.json`, the
 /// Pi extension).
 ///
-/// An instance (a Dev Instance, or any process run with its own `ASKHUMAN_HOME`) shares those
-/// files with the production install. Writing them from an instance hijacks production: the
-/// entries would point at the instance binary and follow the instance's own, usually empty,
-/// preferences. This happened to the login items (2026-07-25) and twice more in 2026-10, when an
-/// isolated QA daemon's startup migration rewrote the user's Stop hooks and dropped `confirm`.
+/// An instance (a Dev Instance, or an isolated sandbox) shares those files with the production
+/// install. Writing them from an instance hijacks production: the entries would point at the
+/// instance binary and follow the instance's own, usually empty, preferences. This happened to the
+/// login items (2026-07-25) and twice more in 2026-10, when an isolated QA daemon's startup
+/// migration rewrote the user's Stop hooks and dropped `confirm`.
 ///
-/// The env var alone is not enough: launchd restarts a daemon without the instance env, so the
-/// executable path (a `.askhuman-dev` segment) is checked as well.
+/// The pinned target alone is not enough: launchd can restart a daemon from a stale plist without
+/// it, so the executable path (a `.askhuman-dev` segment) is checked as well.
 ///
 /// This guards *automatic* writes. Explicit user actions (`AskHuman agents ...`, the settings
 /// page) are not blocked.
 pub fn is_dev_instance_context() -> bool {
     crate::development::routing::shared_writes_blocked()
-        || is_dev_instance_context_for(
-            std::env::var_os(ASKHUMAN_HOME_ENV).as_deref(),
-            std::env::current_exe().ok().as_deref(),
-        )
+        || is_dev_instance()
+        || runs_from_dev_directory(std::env::current_exe().ok().as_deref())
 }
 
-fn is_dev_instance_context_for(home_env: Option<&OsStr>, exe: Option<&Path>) -> bool {
-    // An empty value counts as unset, exactly like `paths::config_dir()`.
-    if home_env.is_some_and(|value| !value.is_empty()) {
-        return true;
-    }
+fn runs_from_dev_directory(exe: Option<&Path>) -> bool {
     exe.is_some_and(|path| path.components().any(|part| part.as_os_str() == DEV_DIR))
 }
 
@@ -128,71 +123,44 @@ pub fn classify_command(argv: &[String]) -> CommandClass {
     }
 }
 
-/// Whether `argv` changes an instance's configuration or processes, or opens a window onto them
-/// (settings, history, todos). On the wrong instance these do real damage, so `development::routing`
-/// stops them when `ASKHUMAN_HOME` disagrees with an instance the command line did not name.
-/// Everything else (the ask, `todo`, `mcp`, hooks, ...) only talks to the human and is routed to the
-/// selected instance whatever that variable says.
-pub fn administers_instance(argv: &[String]) -> bool {
-    // `--caller-agent <name>` is the one prefix the dispatcher accepts before the command word.
-    let word = if argv.get(1).is_some_and(|first| first == "--caller-agent") {
-        argv.get(3)
-    } else {
-        argv.get(1)
-    };
-    matches!(
-        word.map(String::as_str),
-        Some(
-            "config"
-                | "channel"
-                | "setup"
-                | "daemon"
-                | "popup"
-                | "update"
-                | "agents"
-                | "--settings"
-                | "--history"
-                | "--todos"
-        )
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
 
     #[test]
-    fn instance_context_follows_home_env_or_exe_path() {
+    fn a_process_belongs_to_a_dev_directory_by_its_executable_path() {
         let ordinary = Path::new("/usr/local/bin/AskHuman");
         let in_worktree = Path::new("/work/wt/.askhuman-dev/bin/AskHuman");
-        let home = OsStr::new("/tmp/qa/home");
 
-        // The case that rewrote the user's Stop hooks: an isolated home with an ordinary binary.
-        assert!(is_dev_instance_context_for(Some(home), Some(ordinary)));
-        // launchd restarts a daemon without the instance env; its path still gives it away.
-        assert!(is_dev_instance_context_for(None, Some(in_worktree)));
-        assert!(is_dev_instance_context_for(Some(home), Some(in_worktree)));
-        // The production install: no instance env, ordinary path.
-        assert!(!is_dev_instance_context_for(None, Some(ordinary)));
+        // launchd can restart a daemon without its pinned target; its path still gives it away.
+        assert!(runs_from_dev_directory(Some(in_worktree)));
+        // The production install: an ordinary path.
+        assert!(!runs_from_dev_directory(Some(ordinary)));
         // Nothing to go on: not treated as an instance.
-        assert!(!is_dev_instance_context_for(None, None));
-        // An empty value is "unset", like `paths::config_dir()`.
-        assert!(!is_dev_instance_context_for(
-            Some(OsStr::new("")),
-            Some(ordinary)
-        ));
+        assert!(!runs_from_dev_directory(None));
         // Only a whole path segment counts, not a lookalike.
         for lookalike in [
             "/x/not.askhuman-dev/bin/AskHuman",
             "/x/.askhuman-dev-old/bin/AskHuman",
             "/x/askhuman-dev/bin/AskHuman",
         ] {
-            assert!(!is_dev_instance_context_for(
-                None,
-                Some(Path::new(lookalike))
-            ));
+            assert!(!runs_from_dev_directory(Some(Path::new(lookalike))));
         }
+    }
+
+    #[test]
+    fn the_pinned_target_decides_whether_a_process_is_an_instance() {
+        use crate::development::testkit;
+        let _guard = testkit::process_env_lock();
+        let home = tempfile::tempdir().unwrap();
+
+        let _unpinned = testkit::unpin_target();
+        assert!(!is_dev_instance());
+
+        let _pinned = testkit::pin_isolated_target(home.path());
+        assert!(is_dev_instance());
+        assert!(is_dev_instance_context());
     }
 
     #[test]
@@ -253,53 +221,5 @@ mod tests {
             CommandClass::Runtime
         );
         assert_eq!(classify_command(&prog(&["hello?"])), CommandClass::Runtime);
-    }
-
-    #[test]
-    fn administering_commands_are_the_ones_that_change_an_instance() {
-        let prog = |rest: &[&str]| {
-            let mut v = vec!["AskHuman".to_string()];
-            v.extend(rest.iter().map(|s| (*s).to_string()));
-            v
-        };
-        for word in [
-            "config",
-            "channel",
-            "setup",
-            "daemon",
-            "popup",
-            "update",
-            "agents",
-            "--settings",
-            "--history",
-            "--todos",
-        ] {
-            assert!(administers_instance(&prog(&[word, "x"])), "{word}");
-        }
-        assert!(administers_instance(&prog(&[
-            "--caller-agent",
-            "antigravity",
-            "config",
-            "set"
-        ])));
-        // What an Agent runs while talking to the human.
-        for rest in [
-            &["hello?"][..],
-            &["-q", "config", "-o", "yes"],
-            &["--whats-next"],
-            &["--async", "note"],
-            &["--show-last"],
-            &["todo", "add", "x"],
-            &["todo", "clear"],
-            &["mcp"],
-            &["__agent-hook", "codex", "stop"],
-            &["__bg", "status"],
-            &["doctor"],
-            &["dev", "target"],
-            &["--caller-agent", "antigravity", "hello?"],
-        ] {
-            assert!(!administers_instance(&prog(rest)), "{rest:?}");
-        }
-        assert!(!administers_instance(&["AskHuman".to_string()]));
     }
 }

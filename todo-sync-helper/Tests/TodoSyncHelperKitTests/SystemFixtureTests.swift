@@ -121,7 +121,6 @@ final class SystemFixtureTests: XCTestCase {
     func testGuardRejectsConflictingInheritedEnvironment() throws {
         let fixture = try tree.fixture()
         for environment in [
-            ["ASKHUMAN_HOME": tree.root.path],
             ["ASKHUMAN_TODO_SYNC_DIR": tree.root.path],
             [SystemFixture.targetEnvironment: #"{"version":1}"#],
         ] {
@@ -302,7 +301,7 @@ final class SystemFixtureTests: XCTestCase {
     func testProbeClearsContextAndTickInjectsExactV2SystemEnvelope() throws {
         let fixture = try tree.fixture()
         let oldEnvironment = [
-            SystemFixture.targetEnvironment: "old", "ASKHUMAN_HOME": "/untrusted",
+            SystemFixture.targetEnvironment: "old",
             "ASKHUMAN_DEV_TEST_PROFILE": "old", "ASKHUMAN_DEV_VERIFICATION_ID": "old",
             "ASKHUMAN_DEV_DRIVER_PID": "old", "ASKHUMAN_DEV_TEST_WINDOW": "old", "KEEP_ME": "kept",
         ]
@@ -310,7 +309,6 @@ final class SystemFixtureTests: XCTestCase {
         for key in oldEnvironment.keys where key != "KEEP_ME" { XCTAssertNil(probe[key], key) }
         XCTAssertEqual(probe["KEEP_ME"], "kept")
         XCTAssertEqual(probe["HOME"], tree.account.path)
-        XCTAssertEqual(probe["ASKHUMAN_NO_KEYCHAIN"], "1")
         let tick = try fixture.tickEnvironment(oldEnvironment, config: tree.config(fixture))
         XCTAssertEqual(try SystemFixture.inheritedIdentity(tick), fixture.identity)
         let raw = try XCTUnwrap(tick[SystemFixture.targetEnvironment])

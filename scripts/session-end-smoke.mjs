@@ -17,7 +17,6 @@ const environment = { ...process.env };
 for (const key of Object.keys(environment)) {
   if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_)/.test(key)) delete environment[key];
 }
-environment.ASKHUMAN_NO_KEYCHAIN = "1";
 const children = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 

@@ -16,8 +16,8 @@ const binary = path.join(root, 'AskHuman'), home = path.join(root, 'user'), ah =
 fs.mkdirSync(home); fs.mkdirSync(ah); fs.copyFileSync(source, binary); fs.chmodSync(binary, 0o700);
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete env[key];
-Object.assign(env, { HOME: home, ASKHUMAN_NO_KEYCHAIN: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig') });
-// The sandbox is named on every command line; ASKHUMAN_HOME never selects an instance.
+Object.assign(env, { HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig') });
+// The sandbox is named on every command line, never in the environment.
 const sandbox = ['--instance', 'isolated', '--home', ah];
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));

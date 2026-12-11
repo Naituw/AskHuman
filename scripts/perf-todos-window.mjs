@@ -8,8 +8,8 @@
 //   * --update-baseline -> overwrite the baseline with the current numbers.
 //
 // Scenario, per data tier:
-//   * Throwaway $HOME + `--instance isolated --home` (its own GUI host, socket, perf.log; ASKHUMAN_NO_KEYCHAIN keeps
-//     it off the real keychain) holding synthetic todos.json / agent-workspaces.json:
+//   * Throwaway $HOME + `--instance isolated --home` (its own GUI host, socket, perf.log; an isolated instance
+//     stays off the real keychain) holding synthetic todos.json / agent-workspaces.json:
 //       real   = the SHAPE of a real data set (8 projects, 19 todos, 72 history entries, 12 workspaces),
 //       stress = 200 projects, 2000 todos, 2000 history entries, 50 workspaces.
 //     The window is opened by `AskHuman --todos` from inside the busiest project, so the first paint
@@ -309,8 +309,8 @@ function writeTierData(home, tierName) {
 
 // ---- processes -------------------------------------------------------------
 
-/** Command-line prefix that makes every spawned AskHuman an instance of its own; ASKHUMAN_HOME never
- *  selects an instance. */
+/** Command-line prefix that makes every spawned AskHuman an instance of its own; the sandbox is
+ *  named on the command line, never in the environment. */
 function sandboxArgs(home) {
   return ["--instance", "isolated", "--home", join(home, ".askhuman")];
 }
@@ -319,12 +319,10 @@ function childEnv(home, perfId) {
   const env = {
     ...process.env,
     HOME: home,
-    ASKHUMAN_NO_KEYCHAIN: "1",
     ASKHUMAN_PERF: "1",
     ASKHUMAN_PERF_ID: perfId,
     ASKHUMAN_PERF_AUTODISMISS: "1",
   };
-  delete env.ASKHUMAN_HOME;
   return env;
 }
 

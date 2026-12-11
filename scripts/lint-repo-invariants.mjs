@@ -2,7 +2,7 @@
 // Enforce cross-language, build-profile, import-graph, manifest-version, and doc-link invariants
 // that were previously maintained only as unstructured prose in AGENTS.md / docs/.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -312,6 +312,61 @@ export function checkIosWebKitOverlay(root = REPO_ROOT) {
   return errors;
 }
 
+// 8. The environment variables AskHuman retired may be named only where they are refused: the checkpoint at the
+//    process entry (the single list this check reads) and the scripts that prove that refusal against a real
+//    process or a real Agent. Anywhere else a mention means something still writes, reads or documents them,
+//    and the instance would again be named in two places (the command line and the environment).
+const RETIRED_ENV_SOURCE = "src-tauri/src/development/retired_env.rs";
+const RETIRED_ENV_PROOFS = new Set([
+  RETIRED_ENV_SOURCE,
+  "scripts/system-home-routing-smoke.mjs",
+  "scripts/real-agent-routing-e2e.mjs",
+]);
+const RETIRED_ENV_SCAN_LIMIT_BYTES = 4 * 1024 * 1024;
+
+export function parseRetiredEnvNames(rustText) {
+  const list = /const RETIRED:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\]/.exec(rustText);
+  return list ? [...list[1].matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map((match) => match[1]) : [];
+}
+
+function listRepoFiles(root) {
+  const listed = execFileSync(
+    "git",
+    ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+  );
+  return listed.split("\0").filter(Boolean);
+}
+
+export function checkRetiredEnvNames(root = REPO_ROOT, files = undefined) {
+  const source = path.join(root, RETIRED_ENV_SOURCE);
+  const names = existsSync(source) ? parseRetiredEnvNames(readFileSync(source, "utf8")) : [];
+  if (names.length === 0) {
+    return [`cannot read the retired variable names from ${RETIRED_ENV_SOURCE}`];
+  }
+  const patterns = names.map((name) => [name, new RegExp(`\\b${name}\\b`)]);
+  const errors = [];
+  for (const rel of files ?? listRepoFiles(root)) {
+    const normalized = rel.replaceAll("\\", "/");
+    if (RETIRED_ENV_PROOFS.has(normalized)) continue;
+    const full = path.join(root, rel);
+    // A file git still lists but the working tree no longer has is not a mention.
+    if (!existsSync(full) || statSync(full).size > RETIRED_ENV_SCAN_LIMIT_BYTES) continue;
+    const buffer = readFileSync(full);
+    if (buffer.includes(0)) continue;
+    const text = buffer.toString("utf8");
+    for (const [name, pattern] of patterns) {
+      const found = pattern.exec(text);
+      if (!found) continue;
+      const line = text.slice(0, found.index).split("\n").length;
+      errors.push(
+        `${normalized}:${line} names the retired variable ${name}; only ${RETIRED_ENV_SOURCE} and the scripts that prove its refusal may (an instance is named on the command line, never in the environment)`
+      );
+    }
+  }
+  return errors;
+}
+
 export function checkRustfmt(root = REPO_ROOT) {
   try {
     execFileSync(
@@ -335,6 +390,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["manifest-versions", () => checkManifestVersions(root)],
     ["agent-doc-links", () => checkAgentDocLinks(root)],
     ["ios-webkit-overlay", () => checkIosWebKitOverlay(root)],
+    ["retired-env-names", () => checkRetiredEnvNames(root)],
   ];
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);
