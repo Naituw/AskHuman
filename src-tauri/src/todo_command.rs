@@ -357,9 +357,15 @@ impl Store {
 
 /// Runs a request against the account's queue.
 pub fn execute(caller: &Caller, request: &TodoRequest) -> Result<TodoOutcome, TodoError> {
-    if request.action != TodoAction::Help {
+    match request.action {
+        TodoAction::Help => {}
+        // An Agent about to decide what to do reads what the other Macs know, too (within a
+        // second and a half; a slow cloud is not waited for).
+        TodoAction::List | TodoAction::Get | TodoAction::Claim => {
+            crate::todo_sync::service::before_agent_read(&caller.project);
+        }
         // iCloud todo sync: a worktree that has none of its todos yet gets them before anything reads.
-        crate::todo_sync::service::before_read(&caller.project);
+        _ => crate::todo_sync::service::before_read(&caller.project),
     }
     execute_in(&Store::account(), caller, request)
 }
@@ -2583,6 +2589,7 @@ mod tests {
                     text: format!("note {n}"),
                     files: vec![],
                 }),
+                remote: false,
             })
             .collect();
         let shown = thread_lines(&many, Lang::En).join("\n");

@@ -10,13 +10,19 @@
 //!   pass after a half-finished tick (entities saved, file or snapshot not) is a no-op.
 //! * Reorders are recognised against the snapshot **and** against the entities' own order: a file that
 //!   merely lags behind merged remote changes is never mistaken for a local drag.
+//!
+//! The marks on a todo (a claim, "only remind me", who completed it) and the items of its thread follow
+//! the same two rules: a mark or an answer is written to the entity only when the file differs from the
+//! snapshot (it changed here) *and* from the entity (it is not just a remote change the file has not
+//! caught up with).
 
 use super::hlc;
 use super::model::*;
 use super::order_key;
+use super::threads;
 use crate::todo_attachments::TodoAttachment;
-use crate::todos::{DoneTodoEntry, TodoEntry, TodoFile};
-use std::collections::{HashMap, HashSet};
+use crate::todos::{DoneTodoEntry, ThreadItem, TodoEntry, TodoFile};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Most attachment names carried in the hint (the hint is only a hint).
 const HINT_NAMES: usize = 10;
@@ -124,6 +130,8 @@ fn new_entity(
         } else {
             None
         },
+        cl: None,
+        ro: None,
         extra: Default::default(),
     }
 }
@@ -262,6 +270,8 @@ fn process_key(
         let done = DoneInfo {
             ms: d.done_at_ms,
             dev: me.clone(),
+            by: d.done_by.as_ref().map(threads::who_of),
+            how: d.done_how.map(|how| threads::how_name(how).to_string()),
         };
         match state.entities.get(&d.id) {
             None => {
@@ -442,6 +452,9 @@ fn process_key(
         }
     }
 
+    // E. Marks and thread items.
+    diff_marks_and_threads(state, p, &queue, &hist, snap.as_ref(), now_ms, report);
+
     // D. Order keys.
     let current: Vec<String> = queue
         .iter()
@@ -472,6 +485,209 @@ fn process_key(
     if too_long {
         renumber_project(state, p, now_ms);
         report.renumbered += 1;
+    }
+}
+
+// ---- marks and threads -----------------------------------------------------
+
+/// Write a todo's marks and thread items to the entities wherever this Mac changed them. Queue
+/// entries count only while their entity is pending and history entries only while it is done: a
+/// stale file entry must not write to an entity that has moved on.
+fn diff_marks_and_threads(
+    state: &mut State,
+    p: &str,
+    queue: &[TodoEntry],
+    hist: &[DoneTodoEntry],
+    snap: Option<&Snap>,
+    now_ms: u64,
+    report: &mut DiffReport,
+) {
+    let usable = |state: &State, id: &str, st: St| {
+        state
+            .entities
+            .get(id)
+            .is_some_and(|r| r.e.p == p && r.e.st.v == st)
+    };
+    let seen_mark = |id: &str| {
+        snap.and_then(|s| s.marks.get(id))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let no_items = BTreeMap::new();
+    let seen_items = snap.map_or(&no_items, |s| &s.items);
+
+    let mut present: HashSet<&str> = HashSet::new();
+    for t in queue {
+        for item in &t.thread {
+            present.insert(item.id.as_str());
+        }
+        if !usable(state, &t.id, St::Pending) {
+            continue;
+        }
+        diff_claim(state, t, &seen_mark(&t.id), now_ms, report);
+        diff_reminder(
+            state,
+            &t.id,
+            t.reminder_only,
+            &seen_mark(&t.id),
+            now_ms,
+            report,
+        );
+        diff_items(state, &t.id, &t.thread, seen_items, now_ms, report);
+    }
+    for d in hist {
+        for item in &d.thread {
+            present.insert(item.id.as_str());
+        }
+        if !usable(state, &d.id, St::Done) {
+            continue;
+        }
+        diff_reminder(
+            state,
+            &d.id,
+            d.reminder_only,
+            &seen_mark(&d.id),
+            now_ms,
+            report,
+        );
+        diff_items(state, &d.id, &d.thread, seen_items, now_ms, report);
+    }
+
+    // An item that was in this directory at the last sync and is not any more was taken off the
+    // thread, provided its todo is still here (a todo that left is another event's business).
+    let todos_here: HashSet<&str> = queue
+        .iter()
+        .map(|t| t.id.as_str())
+        .chain(hist.iter().map(|d| d.id.as_str()))
+        .collect();
+    for id in seen_items.keys() {
+        if present.contains(id.as_str()) {
+            continue;
+        }
+        let Some(rec) = state.items.get(id) else {
+            continue;
+        };
+        if !todos_here.contains(rec.e.todo.as_str()) || rec.e.del.as_ref().is_some_and(|d| d.v) {
+            continue;
+        }
+        let h = state.stamp(now_ms);
+        if let Some(rec) = state.items.get_mut(id) {
+            rec.e.del = Some(Reg { v: true, h });
+            rec.dirty = true;
+        }
+        report.touched += 1;
+    }
+}
+
+/// The claim: written when it begins, ends or changes hands on this Mac, and when its lease has grown
+/// by [`threads::LEASE_SYNC_STEP_MS`] (a lease renewed every few minutes would otherwise be a record
+/// write every few minutes). A lease that ran out is a claim nobody holds, which is how the other
+/// Macs read it too (the lease end travels with the claim), so running out writes nothing.
+fn diff_claim(state: &mut State, t: &TodoEntry, seen: &Mark, now_ms: u64, report: &mut DiffReport) {
+    let Some(rec) = state.entities.get(&t.id) else {
+        return;
+    };
+    let fingerprint = t
+        .claim
+        .as_ref()
+        .map(threads::claim_fingerprint)
+        .unwrap_or_default();
+    let want: Option<ClaimInfo> = t.live_claim(now_ms).map(threads::claim_info);
+    let have: Option<&ClaimInfo> = rec.e.cl.as_ref().and_then(|r| r.v.as_ref());
+    let changed_here = fingerprint != seen.claim && want.as_ref() != have;
+    let lease_grew = match (&want, have) {
+        (Some(w), Some(h)) => {
+            w.ak == h.ak
+                && w.ms == h.ms
+                && w.until >= h.until.saturating_add(threads::LEASE_SYNC_STEP_MS)
+        }
+        _ => false,
+    };
+    if !changed_here && !lease_grew {
+        return;
+    }
+    let h = state.stamp(now_ms);
+    if let Some(rec) = state.entities.get_mut(&t.id) {
+        rec.e.cl = Some(Reg { v: want, h });
+        rec.dirty = true;
+    }
+    report.touched += 1;
+}
+
+fn diff_reminder(
+    state: &mut State,
+    id: &str,
+    reminder_only: bool,
+    seen: &Mark,
+    now_ms: u64,
+    report: &mut DiffReport,
+) {
+    let Some(rec) = state.entities.get(id) else {
+        return;
+    };
+    let have = rec.e.ro.as_ref().is_some_and(|r| r.v);
+    if reminder_only == seen.ro || reminder_only == have {
+        return;
+    }
+    let h = state.stamp(now_ms);
+    if let Some(rec) = state.entities.get_mut(id) {
+        rec.e.ro = Some(Reg {
+            v: reminder_only,
+            h,
+        });
+        rec.dirty = true;
+    }
+    report.touched += 1;
+}
+
+/// New items become item entities; an answer written here becomes the entity's answer. An item whose
+/// body is too large for a record stays on this Mac.
+fn diff_items(
+    state: &mut State,
+    todo: &str,
+    thread: &[ThreadItem],
+    seen: &BTreeMap<String, String>,
+    now_ms: u64,
+    report: &mut DiffReport,
+) {
+    for item in thread {
+        match state.items.get(&item.id) {
+            None => {
+                let too_large = serde_json::to_vec(&item.body).map_or(true, |b| b.len() > TEXT_MAX);
+                if too_large {
+                    continue;
+                }
+                let h = state.stamp(now_ms);
+                let e = threads::item_entity(todo, item, &state.device_id, &h);
+                state.items.insert(
+                    item.id.clone(),
+                    ItemRec {
+                        e,
+                        dirty: true,
+                        tag: None,
+                    },
+                );
+                report.touched += 1;
+            }
+            Some(rec) => {
+                let Some(answer) = threads::answer_of_item(item) else {
+                    continue;
+                };
+                if rec.e.ans.as_ref().is_some_and(|a| a.v == answer) {
+                    continue;
+                }
+                // Answered here only if the file differs from what it showed at the last sync.
+                if seen.get(&item.id) == Some(&threads::answer_fingerprint(item)) {
+                    continue;
+                }
+                let h = state.stamp(now_ms);
+                if let Some(rec) = state.items.get_mut(&item.id) {
+                    rec.e.ans = Some(Reg { v: answer, h });
+                    rec.dirty = true;
+                }
+                report.touched += 1;
+            }
+        }
     }
 }
 
@@ -1055,11 +1271,10 @@ mod tests {
                             dev: "bbbbbbbb".into(),
                             ak: None,
                         },
-                        dn: Some(DoneInfo {
-                            ms,
-                            dev: "bbbbbbbb".into(),
-                        }),
+                        dn: Some(DoneInfo::at(ms, "bbbbbbbb")),
                         att: None,
+                        cl: None,
+                        ro: None,
                         extra: Default::default(),
                     },
                     dirty: false,
@@ -1201,6 +1416,8 @@ mod tests {
                         },
                         dn: None,
                         att: None,
+                        cl: None,
+                        ro: None,
                         extra: Default::default(),
                     },
                     dirty: false,
@@ -1367,5 +1584,478 @@ mod tests {
         assert_eq!(r.renumbered, 1);
         assert_eq!(pending_order(&s), vec!["t1", "t3", "t2"]);
         assert!(s.entities.values().all(|r| r.e.ord.v.len() <= 2));
+    }
+
+    // ---- marks and threads ----
+
+    use crate::todos::{Actor, Answer, Asked, AskedOption, Claim, DoneHow, Note, ThreadBody};
+
+    const HOUR: u64 = 3_600_000;
+
+    fn agent(kind: &str, session: &str) -> Actor {
+        Actor::Agent {
+            agent_kind: kind.into(),
+            session_id: Some(session.into()),
+        }
+    }
+
+    fn claim_by(kind: &str, at: u64, until: u64) -> Claim {
+        Claim {
+            by: agent(kind, "s1"),
+            at_ms: at,
+            lease_until_ms: until,
+        }
+    }
+
+    fn note_item(id: &str, at: u64) -> ThreadItem {
+        ThreadItem {
+            id: id.into(),
+            at_ms: at,
+            by: agent("cursor", "s1"),
+            body: ThreadBody::Note(Note {
+                text: format!("note {id}"),
+                files: vec![],
+            }),
+            remote: false,
+        }
+    }
+
+    fn question_item(id: &str, at: u64) -> ThreadItem {
+        ThreadItem {
+            id: id.into(),
+            at_ms: at,
+            by: agent("cursor", "s1"),
+            body: ThreadBody::Question(Asked {
+                question: "Ship it?".into(),
+                options: vec![AskedOption::new("Yes", true), AskedOption::new("No", false)],
+                answer: None,
+            }),
+            remote: false,
+        }
+    }
+
+    fn answered(mut item: ThreadItem, option: &str, at: u64) -> ThreadItem {
+        if let ThreadBody::Question(asked) = &mut item.body {
+            asked.answer = Some(Answer {
+                at_ms: at,
+                by: Actor::Human,
+                selected: vec![option.into()],
+                text: None,
+            });
+        }
+        item
+    }
+
+    fn queue_mut<'a>(f: &'a mut TodoFile, key: &str) -> &'a mut Vec<TodoEntry> {
+        f.projects.get_mut(key).expect("queue")
+    }
+
+    fn mark_clean(s: &mut State) {
+        s.entities.values_mut().for_each(|r| r.dirty = false);
+        s.items.values_mut().for_each(|r| r.dirty = false);
+    }
+
+    /// A file with one pending todo `t1`, already synced once and marked clean.
+    fn synced_one(thread: Vec<ThreadItem>) -> (TodoFile, State) {
+        let mut s = linked(&["/a"]);
+        let mut t = entry("t1", "one", 1);
+        t.thread = thread;
+        let mut f = file_with("/a", vec![t], vec![]);
+        sync(&mut f, &mut s, 100, 50);
+        mark_clean(&mut s);
+        (f, s)
+    }
+
+    #[test]
+    fn a_claim_made_here_is_written_once_and_renewals_inside_a_step_are_not() {
+        let (mut f, mut s) = synced_one(vec![]);
+        queue_mut(&mut f, "/a")[0].claim = Some(claim_by("cursor", 1_000, 1_000 + 2 * HOUR));
+        let r = sync(&mut f, &mut s, 2_000, 50);
+        assert_eq!(r.touched, 1);
+        let info = ClaimInfo {
+            ak: "cursor".into(),
+            ms: 1_000,
+            until: 1_000 + 2 * HOUR,
+        };
+        assert_eq!(s.entities["t1"].e.cl.as_ref().unwrap().v, Some(info));
+        assert!(s.entities["t1"].dirty);
+        let wire = String::from_utf8(encode_entity(&s.entities["t1"].e)).unwrap();
+        assert!(!wire.contains("\"s1\""), "no conversation id in {wire}");
+
+        mark_clean(&mut s);
+        assert_eq!(sync(&mut f, &mut s, 3_000, 50).touched, 0, "same claim");
+        queue_mut(&mut f, "/a")[0]
+            .claim
+            .as_mut()
+            .unwrap()
+            .lease_until_ms += 10 * 60_000;
+        assert_eq!(
+            sync(&mut f, &mut s, 4_000, 50).touched,
+            0,
+            "a short renewal"
+        );
+
+        // The lease is now 41 minutes longer than the cloud knows: worth a write.
+        queue_mut(&mut f, "/a")[0]
+            .claim
+            .as_mut()
+            .unwrap()
+            .lease_until_ms += 31 * 60_000;
+        assert_eq!(sync(&mut f, &mut s, 5_000, 50).touched, 1);
+        let until = s.entities["t1"]
+            .e
+            .cl
+            .as_ref()
+            .unwrap()
+            .v
+            .as_ref()
+            .unwrap()
+            .until;
+        assert_eq!(until, 1_000 + 2 * HOUR + 41 * 60_000);
+
+        mark_clean(&mut s);
+        queue_mut(&mut f, "/a")[0].claim = None;
+        assert_eq!(sync(&mut f, &mut s, 6_000, 50).touched, 1);
+        assert_eq!(s.entities["t1"].e.cl.as_ref().unwrap().v, None, "released");
+        assert!(s.entities["t1"].dirty);
+    }
+
+    #[test]
+    fn a_lease_that_ran_out_writes_nothing_and_a_new_claim_replaces_the_old() {
+        let (mut f, mut s) = synced_one(vec![]);
+        queue_mut(&mut f, "/a")[0].claim = Some(claim_by("cursor", 1_000, 5_000));
+        assert_eq!(sync(&mut f, &mut s, 2_000, 50).touched, 1);
+        mark_clean(&mut s);
+
+        // Past the lease: the other Macs read the lease end, so there is nothing to tell them.
+        assert_eq!(sync(&mut f, &mut s, 10_000, 50).touched, 0);
+        assert!(!s.entities["t1"].dirty);
+
+        queue_mut(&mut f, "/a")[0].claim = Some(claim_by("claude", 11_000, 11_000 + 2 * HOUR));
+        assert_eq!(sync(&mut f, &mut s, 12_000, 50).touched, 1);
+        assert_eq!(
+            s.entities["t1"]
+                .e
+                .cl
+                .as_ref()
+                .unwrap()
+                .v
+                .as_ref()
+                .unwrap()
+                .ak,
+            "claude"
+        );
+    }
+
+    #[test]
+    fn a_claim_from_the_cloud_has_no_conversation_and_is_never_echoed_back() {
+        let (mut f, mut s) = synced_one(vec![]);
+        let info = ClaimInfo {
+            ak: "claude".into(),
+            ms: 500,
+            until: 500 + 2 * HOUR,
+        };
+        let h = s.stamp(1_500);
+        s.entities.get_mut("t1").unwrap().e.cl = Some(Reg { v: Some(info), h });
+        assert_eq!(sync(&mut f, &mut s, 2_000, 50).touched, 0);
+        let shown = f.projects["/a"][0]
+            .claim
+            .clone()
+            .expect("the claim is shown here");
+        assert_eq!(
+            shown.by,
+            Actor::Agent {
+                agent_kind: "claude".into(),
+                session_id: None
+            }
+        );
+        assert_eq!((shown.at_ms, shown.lease_until_ms), (500, 500 + 2 * HOUR));
+        assert_eq!(
+            sync(&mut f, &mut s, 3_000, 50).touched,
+            0,
+            "not echoed back"
+        );
+        assert!(!s.entities["t1"].dirty);
+
+        // This Mac may know a longer lease for the same claim than the cloud does.
+        queue_mut(&mut f, "/a")[0]
+            .claim
+            .as_mut()
+            .unwrap()
+            .lease_until_ms += 5 * 60_000;
+        sync(&mut f, &mut s, 4_000, 50);
+        assert_eq!(
+            f.projects["/a"][0].claim.as_ref().unwrap().lease_until_ms,
+            500 + 2 * HOUR + 5 * 60_000
+        );
+
+        // Released on the other Mac.
+        let h = s.stamp(5_000);
+        s.entities.get_mut("t1").unwrap().e.cl = Some(Reg { v: None, h });
+        assert_eq!(sync(&mut f, &mut s, 6_000, 50).touched, 0);
+        assert!(f.projects["/a"][0].claim.is_none());
+    }
+
+    #[test]
+    fn a_file_that_lags_behind_a_merged_claim_is_not_a_local_claim() {
+        // The merged entity says "claude holds it"; a crash lost the file write, so the file still
+        // shows the claim the snapshot knows nothing about, while the entity already moved on.
+        let (mut f, mut s) = synced_one(vec![]);
+        queue_mut(&mut f, "/a")[0].claim = Some(claim_by("cursor", 1_000, 1_000 + 2 * HOUR));
+        sync(&mut f, &mut s, 2_000, 50);
+        mark_clean(&mut s);
+        let stale_file = f.clone();
+        let h = s.stamp(3_000);
+        s.entities.get_mut("t1").unwrap().e.cl = Some(Reg {
+            v: Some(ClaimInfo {
+                ak: "claude".into(),
+                ms: 2_500,
+                until: 2_500 + 2 * HOUR,
+            }),
+            h,
+        });
+        let mut f2 = stale_file;
+        // The snapshot is the one of the stale file, so nothing differs from it...
+        let r = diff(&mut f2, &mut s, 4_000);
+        assert_eq!(r.touched, 0);
+        assert_eq!(
+            s.entities["t1"]
+                .e
+                .cl
+                .as_ref()
+                .unwrap()
+                .v
+                .as_ref()
+                .unwrap()
+                .ak,
+            "claude"
+        );
+    }
+
+    #[test]
+    fn a_claim_that_raced_the_reminder_mark_loses_to_it() {
+        let (mut f, mut s) = synced_one(vec![]);
+        let h = s.stamp(1_000);
+        let entity = &mut s.entities.get_mut("t1").unwrap().e;
+        entity.cl = Some(Reg {
+            v: Some(ClaimInfo {
+                ak: "cursor".into(),
+                ms: 900,
+                until: 900 + 2 * HOUR,
+            }),
+            h: h.clone(),
+        });
+        entity.ro = Some(Reg { v: true, h });
+        assert_eq!(sync(&mut f, &mut s, 2_000, 50).touched, 0);
+        let shown = &f.projects["/a"][0];
+        assert!(shown.reminder_only && shown.claim.is_none());
+        assert_eq!(
+            sync(&mut f, &mut s, 3_000, 50).touched,
+            0,
+            "and it stays that way"
+        );
+    }
+
+    #[test]
+    fn only_remind_me_travels_both_ways_for_queued_and_finished_todos() {
+        let (mut f, mut s) = synced_one(vec![]);
+        queue_mut(&mut f, "/a")[0].reminder_only = true;
+        assert_eq!(sync(&mut f, &mut s, 200, 50).touched, 1);
+        assert!(s.entities["t1"].e.ro.as_ref().unwrap().v);
+        mark_clean(&mut s);
+        assert_eq!(sync(&mut f, &mut s, 300, 50).touched, 0);
+
+        // Switched off on another Mac.
+        let h = s.stamp(400);
+        s.entities.get_mut("t1").unwrap().e.ro = Some(Reg { v: false, h });
+        assert_eq!(sync(&mut f, &mut s, 500, 50).touched, 0);
+        assert!(!f.projects["/a"][0].reminder_only);
+        assert_eq!(sync(&mut f, &mut s, 600, 50).touched, 0, "not echoed back");
+
+        // A finished todo keeps the mark, too.
+        let mut d = done("d1", "old", 5);
+        d.reminder_only = true;
+        f.history.entry("/a".into()).or_default().push(d);
+        sync(&mut f, &mut s, 700, 50);
+        assert!(s.entities["d1"].e.ro.as_ref().unwrap().v);
+    }
+
+    #[test]
+    fn thread_items_become_entities_and_an_answer_written_here_updates_the_entity() {
+        let mut s = linked(&["/a"]);
+        let mut t = entry("t1", "one", 1);
+        t.thread = vec![note_item("n1", 10), question_item("q1", 20)];
+        let mut f = file_with("/a", vec![t], vec![]);
+        let r = sync(&mut f, &mut s, 100, 50);
+        assert!(
+            r.touched >= 3,
+            "the todo, its order key and its items: {r:?}"
+        );
+        assert_eq!((s.entities.len(), s.items.len()), (1, 2));
+        let q = &s.items["q1"];
+        assert_eq!((q.e.todo.as_str(), q.e.at), ("t1", 20));
+        assert!(q.e.ans.is_none() && q.dirty);
+        assert_eq!(s.items["n1"].e.body["kind"], "note");
+        assert_eq!(sync(&mut f, &mut s, 200, 50).touched, 0, "idempotent");
+
+        mark_clean(&mut s);
+        queue_mut(&mut f, "/a")[0].thread[1] = answered(question_item("q1", 20), "Yes", 300);
+        assert_eq!(sync(&mut f, &mut s, 400, 50).touched, 1);
+        assert_eq!(s.items["q1"].e.ans.as_ref().unwrap().v.sel, ["Yes"]);
+        assert!(s.items["q1"].dirty && !s.items["n1"].dirty);
+        assert_eq!(sync(&mut f, &mut s, 500, 50).touched, 0);
+    }
+
+    #[test]
+    fn an_answer_from_the_cloud_reaches_the_file_and_is_not_sent_back() {
+        let (mut f, mut s) = synced_one(vec![question_item("q1", 20)]);
+        let h = s.stamp(1_000);
+        let remote = Ans {
+            ms: 900,
+            by: Who::Human,
+            sel: vec!["No".into()],
+            txt: Some("later".into()),
+        };
+        s.items.get_mut("q1").unwrap().e.ans = Some(Reg {
+            v: remote.clone(),
+            h,
+        });
+        assert_eq!(sync(&mut f, &mut s, 2_000, 50).touched, 0);
+        let asked = f.projects["/a"][0].thread[0].asked().unwrap().clone();
+        let shown = asked.answer.expect("answered");
+        assert_eq!(shown.selected, ["No"]);
+        assert_eq!(shown.text.as_deref(), Some("later"));
+        assert!(!s.items["q1"].dirty);
+        assert_eq!(sync(&mut f, &mut s, 3_000, 50).touched, 0);
+
+        // A file that shows the cloud's answer before its snapshot caught up is not an edit either.
+        let (mut f, mut s) = synced_one(vec![question_item("q1", 20)]);
+        let h = s.stamp(1_000);
+        s.items.get_mut("q1").unwrap().e.ans = Some(Reg { v: remote, h });
+        queue_mut(&mut f, "/a")[0].thread[0] = answered(question_item("q1", 20), "No", 900);
+        queue_mut(&mut f, "/a")[0].thread[0] = {
+            let mut item = queue_mut(&mut f, "/a")[0].thread[0].clone();
+            if let ThreadBody::Question(asked) = &mut item.body {
+                asked.answer.as_mut().unwrap().text = Some("later".into());
+            }
+            item
+        };
+        assert_eq!(diff(&mut f, &mut s, 2_000).touched, 0);
+    }
+
+    #[test]
+    fn an_item_taken_off_here_is_marked_removed_and_one_removed_elsewhere_leaves_the_file() {
+        let (mut f, mut s) = synced_one(vec![
+            note_item("n1", 10),
+            note_item("n2", 20),
+            note_item("n3", 30),
+        ]);
+        queue_mut(&mut f, "/a")[0].thread.retain(|i| i.id != "n2");
+        assert_eq!(sync(&mut f, &mut s, 200, 50).touched, 1);
+        assert!(s.items["n2"].e.del.as_ref().unwrap().v);
+        assert!(s.items["n2"].dirty && !s.items["n1"].dirty && !s.items["n3"].dirty);
+        assert_eq!(sync(&mut f, &mut s, 300, 50).touched, 0);
+
+        let h = s.stamp(400);
+        s.items.get_mut("n3").unwrap().e.del = Some(Reg { v: true, h });
+        assert_eq!(sync(&mut f, &mut s, 500, 50).touched, 0);
+        let ids: Vec<&str> = f.projects["/a"][0]
+            .thread
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(ids, ["n1"]);
+        assert_eq!(
+            sync(&mut f, &mut s, 600, 50).touched,
+            0,
+            "and it stays gone"
+        );
+    }
+
+    #[test]
+    fn items_of_a_todo_that_left_are_not_removed_on_their_own_account() {
+        let (mut f, mut s) = synced_one(vec![note_item("n1", 10)]);
+        queue_mut(&mut f, "/a").clear();
+        sync(&mut f, &mut s, 200, 50);
+        assert_eq!(st(&s, "t1"), St::Deleted);
+        assert!(
+            s.items["n1"].e.del.is_none(),
+            "the todo's deletion says it all"
+        );
+    }
+
+    #[test]
+    fn who_completed_a_todo_is_recorded_and_a_completion_from_elsewhere_names_who_did_it() {
+        // Completed here by an Agent.
+        let mut s = linked(&["/a"]);
+        let mut d = done("d1", "old", 50);
+        d.done_by = Some(agent("cursor", "s1"));
+        d.done_how = Some(DoneHow::Agent);
+        d.thread = vec![note_item("n1", 5)];
+        let mut f = file_with("/a", vec![], vec![d]);
+        sync(&mut f, &mut s, 100, 50);
+        let dn = s.entities["d1"].e.dn.clone().unwrap();
+        assert_eq!(dn.ms, 50);
+        assert_eq!(
+            dn.by,
+            Some(Who::Agent {
+                ak: "cursor".into()
+            })
+        );
+        assert_eq!(dn.how.as_deref(), Some("agent"));
+        assert!(
+            s.items.contains_key("n1"),
+            "a finished todo's thread is synced too"
+        );
+        // The history entry keeps this Mac's own copy, conversation included.
+        assert_eq!(f.history["/a"][0].done_by, Some(agent("cursor", "s1")));
+
+        // Completed on another Mac by a person ticking it off.
+        let (mut f, mut s) = synced_one(vec![question_item("q2", 20)]);
+        let h = s.stamp(1_000);
+        let e = &mut s.entities.get_mut("t1").unwrap().e;
+        e.st = Reg { v: St::Done, h };
+        e.dn = Some(DoneInfo {
+            ms: 900,
+            dev: "other-mac".into(),
+            by: Some(Who::Human),
+            how: Some("checked".into()),
+        });
+        sync(&mut f, &mut s, 2_000, 50);
+        assert!(f.projects.get("/a").is_none_or(|q| q.is_empty()));
+        let entry = &f.history["/a"][0];
+        assert_eq!(entry.done_by, Some(Actor::Human));
+        assert_eq!(entry.done_how, Some(DoneHow::Checked));
+        assert_eq!(entry.done_at_ms, 900);
+        assert_eq!(
+            entry.thread.len(),
+            1,
+            "its thread went to the history with it"
+        );
+    }
+
+    #[test]
+    fn a_thread_goes_through_the_history_and_a_restore_on_another_mac() {
+        let mut s = linked(&["/a"]);
+        let mut d = done("d1", "old", 50);
+        d.thread = vec![note_item("n1", 5)];
+        let mut f = file_with("/a", vec![], vec![d]);
+        sync(&mut f, &mut s, 100, 50);
+        mark_clean(&mut s);
+
+        // Restored on another Mac.
+        let h = s.stamp(1_000);
+        let e = &mut s.entities.get_mut("d1").unwrap().e;
+        e.st = Reg {
+            v: St::Pending,
+            h: h.clone(),
+        };
+        e.dn = None;
+        e.ord = Reg { v: "V".into(), h };
+        sync(&mut f, &mut s, 2_000, 50);
+        let back = &f.projects["/a"][0];
+        assert_eq!(back.id, "d1");
+        assert_eq!(back.thread.len(), 1, "the thread comes back with the todo");
+        assert!(f.history.get("/a").is_none_or(|h| h.is_empty()));
     }
 }

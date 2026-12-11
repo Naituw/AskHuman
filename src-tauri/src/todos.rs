@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 mod thread;
 pub use thread::{
     answer, apply_card_answer, ask_at, open_questions_at, remove_item, write_note, write_note_at,
-    AskedOption, OpenQuestion, Reply, ThreadBody, ThreadError, ThreadItem, Waiting, MAX_TEXT_CHARS,
+    Answer, AskedOption, OpenQuestion, Reply, ThreadBody, ThreadError, ThreadItem, Waiting,
+    MAX_TEXT_CHARS,
 };
 #[cfg(test)]
-pub use thread::{answer_at, Note};
+pub use thread::{answer_at, remove_item_at, Asked, Note};
 
 /// Who did something to a todo: a person, or an Agent session. What a caller may do can depend on it
 /// (an Agent removes only the attachments an Agent added).

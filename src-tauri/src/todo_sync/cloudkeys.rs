@@ -140,6 +140,8 @@ mod tests {
                 },
                 dn: None,
                 att: None,
+                cl: None,
+                ro: None,
                 extra: Default::default(),
             },
             dirty: false,
