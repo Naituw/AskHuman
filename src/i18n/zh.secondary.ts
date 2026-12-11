@@ -1654,6 +1654,8 @@ export default {
       "在 Antigravity App 中，「Agent 默认」只让任务做该文件夹已允许的操作：AskHuman 自己的工具，以及你在「设置 → Agents → Antigravity」里为该文件夹添加的规则，其余会被自动拒绝。YOLO 会为该文件夹建一个宽授权的 sidecar（App 里显示「YOLO」），任务不再询问。",
     tooLong: "任务超过 3000 字符（当前 {n}）",
     launchFailed: "启动失败：{e}",
+    launchUnknown:
+      "没有收到对方 Mac 的回复：任务可能已经创建，也可能稍后才会创建。请先到 Agents 列表确认；确认没有后再点「启动」重试，同一请求不会重复创建。",
     todoMissing: "该待办已被删除；启动将使用其原文快照。",
     modelLabel: "模型",
     modelDefault: "默认",

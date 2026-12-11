@@ -82,7 +82,7 @@ impl TestMultiplex {
         .expect("broker deliveries settled before virtual deadline");
     }
 
-    pub(super) fn offline(&self, name: &str) {
+    pub(crate) fn offline(&self, name: &str) {
         let client = if let Some(phone) = self.phones.get(name) {
             format!("phone-{}", phone.phone_id)
         } else {

@@ -369,4 +369,160 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await flushPromises();
     expect(w.find(".lp-group").exists() || w.text()).toBeTruthy();
   });
+
+  describe("a create on another Mac whose answer does not come", () => {
+    /** The newest request of `kind` that was sent to Studio Mac, answered with `body`. */
+    function answer(kind: string, body: Record<string, unknown>): void {
+      const op = mocks.v7Sent
+        .filter((o) => o.op === "targetTask" && o.targetHost === "mac-a" && (o.operation as { kind: string }).kind === kind)
+        .pop();
+      if (!op) return;
+      mocks.emitV7({
+        event: "targetTaskResult",
+        hostId: "mac-a",
+        opId: op.opId as string,
+        generation: op.generation as number,
+        body,
+      });
+    }
+
+    function creates(): Array<{ opId: string; generation: number; clientMsgId: string }> {
+      return mocks.v7Sent
+        .filter((o) => o.op === "targetTask" && (o.operation as { kind: string }).kind === "create")
+        .map((o) => ({
+          opId: o.opId as string,
+          generation: o.generation as number,
+          clientMsgId: (o.operation as { body: { clientMsgId: string } }).body.clientMsgId,
+        }));
+    }
+
+    /** A form aimed at Studio Mac, with the options that Mac answered, ready to launch `text`. */
+    async function remoteForm(text: string): Promise<VueWrapper> {
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts() },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      await w.get("textarea").setValue(text);
+      await w.get('[data-testid="nt-target-host"]').setValue("mac-a");
+      await flushPromises();
+      answer("options", {
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [{ id: "ws-studio", label: "studio-repo", pinned: false }],
+        agents: [{ kind: "claude", label: "Claude Code", ready: true }],
+      });
+      await flushPromises();
+      answer("todos", { workspaceId: "ws-studio", todos: [], overflow: 0 });
+      answer("skills", { reqId: "r", workspaceId: "ws-studio", agentKind: "claude", status: "ok", deliveryMode: "nativeMulti", skills: [] });
+      await flushPromises();
+      return w;
+    }
+
+    async function launch(w: VueWrapper): Promise<void> {
+      await w.get("button.nt-btn-launch").trigger("click");
+      await flushPromises();
+    }
+
+    function timeout(opId: string): void {
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId, error: "timeout" });
+    }
+
+    const unknownNotice = (w: VueWrapper) => w.find('[data-testid="nt-launch-unknown"]');
+
+    it("is not called a failure when the daemon reports that it timed out", async () => {
+      const w = await remoteForm("Investigate memory spike");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+
+      expect(unknownNotice(w).exists()).toBe(true);
+      expect(unknownNotice(w).text()).toContain("may already exist");
+      expect(w.find(".nt-error").exists()).toBe(false);
+      expect(w.get("button.nt-btn-launch").attributes("disabled")).toBeUndefined();
+    });
+
+    it("is not called a failure when the form's own wait runs out either", async () => {
+      const w = await remoteForm("Investigate memory spike");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await launch(w);
+        expect(unknownNotice(w).exists()).toBe(false);
+        vi.advanceTimersByTime(30_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      await flushPromises();
+
+      expect(unknownNotice(w).exists()).toBe(true);
+      expect(w.find(".nt-error").exists()).toBe(false);
+    });
+
+    it("is a failure when the other Mac or the daemon refuses it", async () => {
+      const w = await remoteForm("Investigate memory spike");
+      await launch(w);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: creates()[0].opId, error: "Origin is offline" });
+      await flushPromises();
+      expect(w.get(".nt-error").text()).toContain("Failed to launch:");
+      expect(w.get(".nt-error").text()).toContain("Origin is offline");
+      expect(unknownNotice(w).exists()).toBe(false);
+
+      await launch(w);
+      answer("create", { clientMsgId: creates()[1].clientMsgId, stage: "failed", reason: "agentNotReady" });
+      await flushPromises();
+      expect(w.get(".nt-error").text()).toContain("agentNotReady");
+      expect(unknownNotice(w).exists()).toBe(false);
+    });
+
+    it("keeps its request id for the same ask and takes a new one for another ask", async () => {
+      const w = await remoteForm("Investigate memory spike");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+
+      // The same ask again is the retry of the same create: the other Mac answers it from its journal.
+      await launch(w);
+      expect(creates()).toHaveLength(2);
+      expect(creates()[1].clientMsgId).toBe(creates()[0].clientMsgId);
+      expect(unknownNotice(w).exists()).toBe(false);
+      timeout(creates()[1].opId);
+      await flushPromises();
+      expect(unknownNotice(w).exists()).toBe(true);
+
+      // Another ask is another task, and the id of the first one would only conflict with it.
+      await w.get("textarea").setValue("Investigate memory spike, but only the cache");
+      await launch(w);
+      expect(creates()).toHaveLength(3);
+      expect(creates()[2].clientMsgId).not.toBe(creates()[0].clientMsgId);
+      timeout(creates()[2].opId);
+      await flushPromises();
+
+      // ... which is then kept for that ask in turn.
+      await launch(w);
+      expect(creates()[3].clientMsgId).toBe(creates()[2].clientMsgId);
+    });
+
+    it("is settled by the answer to a retry", async () => {
+      const w = await remoteForm("Investigate memory spike");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+      expect(unknownNotice(w).exists()).toBe(true);
+
+      await launch(w);
+      const retry = creates()[1];
+      mocks.emitV7({
+        event: "targetTaskResult",
+        hostId: "mac-a",
+        opId: retry.opId,
+        generation: retry.generation,
+        body: { clientMsgId: retry.clientMsgId, stage: "launched", agentKey: "claude:new-sess" },
+      });
+      await flushPromises();
+
+      expect(unknownNotice(w).exists()).toBe(false);
+      expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", retry.clientMsgId]]);
+    });
+  });
 });

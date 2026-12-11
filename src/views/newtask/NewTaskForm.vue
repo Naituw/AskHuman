@@ -95,6 +95,12 @@ let v7Client: DesktopV7Client | null = null;
 let v7Off: (() => void) | null = null;
 const taskWaiters = new Map<string, (res: { ok: boolean; body?: Record<string, unknown>; error?: string }) => void>();
 
+/**
+ * No answer came back, from the other Mac or from the daemon waiting for it. The request may well
+ * have reached that Mac, so what became of it is not known; a refusal is a different error.
+ */
+class RemoteOutcomeUnknown extends Error {}
+
 function sendRemoteTaskOp(
   operation: Record<string, unknown>,
   gen: number,
@@ -108,11 +114,12 @@ function sendRemoteTaskOp(
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       taskWaiters.delete(opId);
-      reject(new Error("Remote task request timed out"));
+      reject(new RemoteOutcomeUnknown("Remote task request timed out"));
     }, timeoutMs);
     taskWaiters.set(opId, (res) => {
       window.clearTimeout(timer);
       if (res.ok && res.body) resolve(res.body);
+      else if (res.error === "timeout") reject(new RemoteOutcomeUnknown(res.error));
       else reject(new Error(res.error || "Remote task operation failed"));
     });
     v7Client!
@@ -267,6 +274,7 @@ async function onProjectChange(): Promise<void> {
   projectKey.value = "";
   todos.value = [];
   launchError.value = "";
+  launchUnknown.value = false;
   await loadTodosFor(selectedProject.value);
 }
 
@@ -413,9 +421,11 @@ async function onTargetHostChange(): Promise<void> {
   remoteLockedUnmatched.value = false;
   permissionPrompt.value = localPermissionPrompt;
   launchError.value = "";
+  launchUnknown.value = false;
   clearSkills();
   dismissSkillPicker();
   operationId.value = crypto.randomUUID();
+  unansweredCreate = null;
   if (isRemoteHost.value) {
     await loadRemoteHostOptions();
   } else {
@@ -762,6 +772,17 @@ const canLaunch = computed(() => {
 // ===== 启动 =====
 const launching = ref(false);
 const launchError = ref("");
+/**
+ * The other Mac did not answer a create, so it may or may not have started the task. That is not a
+ * failure: the request is durable there, and asking again with the same id gets the answer.
+ */
+const launchUnknown = ref(false);
+/**
+ * What the last remote create without an answer asked for. Asking for the same again keeps its
+ * request id, which the other Mac answers from its journal instead of starting a second task;
+ * asking for something else is another task and takes a new id.
+ */
+let unansweredCreate: string | null = null;
 
 async function launch(): Promise<void> {
   if (!canLaunch.value || !selectedKind.value || !effectivePermission.value) {
@@ -769,6 +790,7 @@ async function launch(): Promise<void> {
   }
   launching.value = true;
   launchError.value = "";
+  launchUnknown.value = false;
   let launchedAgentKey: string | null = null;
   let launchedOpId: string | null = null;
   const launchedHost = targetHost.value;
@@ -778,27 +800,28 @@ async function launch(): Promise<void> {
       rememberPermission(selectedKind.value, permissionChoice.value);
       try { localStorage.setItem(lastAgentStorageKey(), selectedKind.value); } catch { /* optional */ }
       const gen = hostGeneration;
+      const created = {
+        workspaceId: selectedProject.value,
+        agentKind: selectedKind.value,
+        permission: effectivePermission.value === "yolo" ? "yolo" : "default",
+        ...(selectedTodo.value ? { todoId: selectedTodo.value.id } : {}),
+        text: selectedTodo.value ? inputText.value.trim() : finalTask.value,
+        ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
+        ...(pickedModel.value?.id ? { model: pickedModel.value.id } : {}),
+        ...(effortId.value ? { effort: effortId.value } : {}),
+        ...(speed.value ? { speed: speed.value } : {}),
+        ...(maxControl.value && allowMax.value ? { allowMax: true } : {}),
+      };
+      const asked = JSON.stringify(created);
+      if (unansweredCreate !== null && unansweredCreate !== asked) operationId.value = crypto.randomUUID();
+      unansweredCreate = asked;
       const submittedOpId = operationId.value;
       const status = (await sendRemoteTaskOp(
-        {
-          kind: "create",
-          body: {
-            clientMsgId: submittedOpId,
-            workspaceId: selectedProject.value,
-            agentKind: selectedKind.value,
-            permission: effectivePermission.value === "yolo" ? "yolo" : "default",
-            ...(selectedTodo.value ? { todoId: selectedTodo.value.id } : {}),
-            text: selectedTodo.value ? inputText.value.trim() : finalTask.value,
-            ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
-            ...(pickedModel.value?.id ? { model: pickedModel.value.id } : {}),
-            ...(effortId.value ? { effort: effortId.value } : {}),
-            ...(speed.value ? { speed: speed.value } : {}),
-            ...(maxControl.value && allowMax.value ? { allowMax: true } : {}),
-          },
-        },
+        { kind: "create", body: { clientMsgId: submittedOpId, ...created } },
         gen,
         30_000,
       )) as unknown as RemoteTaskStatus;
+      unansweredCreate = null;
       if (status.stage === "failed") {
         operationId.value = crypto.randomUUID();
         throw new Error(status.reason || status.stage);
@@ -845,6 +868,10 @@ async function launch(): Promise<void> {
       resetTaskChoices();
     }
   } catch (err) {
+    if (err instanceof RemoteOutcomeUnknown) {
+      launchUnknown.value = true;
+      return;
+    }
     const reason = String(err).replace(/^Error: /, "");
     const key = `newTask.optionErrors.${reason}`;
     launchError.value = t("newTask.launchFailed", { e: te(key) ? t(key) : String(err) });
@@ -890,6 +917,7 @@ async function applyPreselect(
   projectKey.value = "";
   todos.value = [];
   launchError.value = "";
+  launchUnknown.value = false;
   inputText.value = "";
   clearSkills();
   dismissSkillPicker();
@@ -1396,6 +1424,9 @@ onBeforeUnmount(() => {
 
     <footer v-if="loaded && (locked || projects.length)" class="nt-footer">
       <p v-if="launchError" class="nt-error">{{ launchError }}</p>
+      <p v-if="launchUnknown" class="nt-unknown" role="status" data-testid="nt-launch-unknown">
+        {{ t("newTask.launchUnknown") }}
+      </p>
       <div class="nt-footer-row">
         <span class="nt-note">{{ t(footerNote) }}</span>
         <button
@@ -1793,6 +1824,15 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   color: #ff453a;
   white-space: pre-wrap;
+  word-break: break-word;
+}
+/* An outcome that is not known is no failure: said in the app's warning orange, not in error red. */
+.nt-unknown {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent-orange, #ff9500);
+  font-size: 11.5px;
+  color: var(--text-primary);
   word-break: break-word;
 }
 .nt-footer {
