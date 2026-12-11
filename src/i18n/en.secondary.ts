@@ -932,7 +932,7 @@ export default {
         "Renames the Rex window, tmux window or Zellij tab the Agent runs in; in any other terminal it sets the tab title.",
       nativeTitle: "Show the title in the Agent's own interface",
       nativeTip:
-        "Writes the title into the Agent's own conversation list where the Agent has a way to take it (today: Antigravity). Other Agents show it in AskHuman only.",
+        "Writes the title into the Agent's own conversation list where the Agent has a way to take it (Cursor, Codex, Claude Code, Antigravity). Grok and Pi show it in AskHuman only. Each Agent's \"Session title rule\" row says when it shows.",
       historyTitle: "Keep the title history",
       historyTip:
         "Remembers every title a session has had, so you can find what you did in a long session. It is kept on this Mac only.",
@@ -949,6 +949,17 @@ export default {
       agentTip:
         "Adds the rule to this Agent's instructions so it names each conversation. It needs the switch on the Agents page.",
       agentMasterOff: "Turned off for every Agent on the Agents page.",
+      native: {
+        live: "The title is written into this Agent's own conversation list at once.",
+        later: "This Agent shows the title in its own interface when it next reads it.",
+        laterCodex:
+          "Codex shows the title when it next reads the thread (for example after reopening the conversation). It needs the Codex desktop app on this Mac.",
+        laterClaude:
+          "Claude Code takes the title only when you send your next message or start or resume the session; inside one long turn its own interface does not change.",
+        claudeNeedsTracking:
+          "Claude Code takes the title from its lifecycle hook, so until lifecycle tracking is on it shows in AskHuman and the terminal only.",
+        none: "This Agent has no way to take a title from outside, so it shows in AskHuman and the terminal only.",
+      },
     },
     about: {
       title: "About",

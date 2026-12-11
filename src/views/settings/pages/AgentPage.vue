@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import type { AgentId, AgentMode } from "../../../lib/types";
 import BrandBadge from "../../setup/BrandBadge.vue";
 import { agentTags, hasDetails, type AgentCardInput } from "../agentCard";
+import { nativeTitleNote } from "../sessionTitleNative";
 import AgentArtifactRow from "../AgentArtifactRow.vue";
 import AgentCapabilityRow from "../AgentCapabilityRow.vue";
 import AgentProfilesSection from "../AgentProfilesSection.vue";
@@ -143,6 +144,16 @@ const permissionTip = computed(
   () =>
     `${t(id.value === "claude" ? "settings.integration.permissionClaudeHint" : "settings.integration.permissionCodexHint")} ${t("settings.integration.permissionInflightHint")}`,
 );
+// Under the session title rule: with the master switch off the rule is in no Agent's instructions;
+// otherwise what writing the title into the Agent's own interface does for this Agent.
+const sessionTitleDesc = computed(() => {
+  if (!sessionTitle.value.enabled) return t("settings.sessionTitle.agentMasterOff");
+  const note = nativeTitleNote(id.value, status.value.titleNative, {
+    syncNative: sessionTitle.value.syncNative,
+    tracking: status.value.lifecycle.installed,
+  });
+  return note ? t(`settings.sessionTitle.native.${note}`) : undefined;
+});
 const lifecycleState = computed(() => {
   const lifecycle = status.value.lifecycle;
   if (!lifecycle.supported) return "unsupported" as const;
@@ -273,7 +284,7 @@ const piVersionMessage = computed(() =>
           :id="`session-title-${meta.id}`"
           :title="t('settings.sessionTitle.agentTitle')"
           :tip="t('settings.sessionTitle.agentTip')"
-          :desc="sessionTitle.enabled ? undefined : t('settings.sessionTitle.agentMasterOff')"
+          :desc="sessionTitleDesc"
           :enabled="sessionTitle.enabled && sessionTitle.perAgent[meta.id]"
           :outdated="sessionTitle.enabled && sessionTitle.perAgent[meta.id] && status.ruleNeedsUpdate"
           :busy="busy || sessionTitleBusy || !sessionTitle.enabled"

@@ -88,6 +88,7 @@ export function modeStatus(overrides: Partial<AgentModeStatus> = {}): AgentModeS
     mcpGrant: null,
     profiles: [],
     discoveredProfiles: [],
+    titleNative: "live",
     ...overrides,
   };
 }
