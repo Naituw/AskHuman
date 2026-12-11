@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
+import { todoLink } from "./todoRefs";
 
 // The renderer is loaded lazily (R4 bundle split); tests exercise the real one.
 beforeAll(() => markdownReady);
@@ -137,6 +138,23 @@ describe("references to todos", () => {
     const host = document.createElement("div");
     host.innerHTML = renderMarkdown(`before ${link} after`, { todoRefs: true });
     expect(host.textContent?.trim()).toBe("before Fix login after");
+  });
+
+  it("stay chips when the todo's text holds characters that bind tighter than a link", () => {
+    // A trailing backslash would escape the closing bracket; a backtick left open by the cut would pair
+    // with the one in the code span that follows and swallow the target.
+    const texts = [
+      "ends with a backslash \\",
+      "\\",
+      "Handle `ask_later` action in `todo_command.rs` soon",
+      "an odd backtick `",
+      "see C:\\Users\\me",
+    ];
+    for (const text of texts) {
+      const html = renderMarkdown(`see ${todoLink(text, id)} and \`code\` after`, { todoRefs: true });
+      expect(html, JSON.stringify(text)).toContain(`data-todo-ref="${id}"`);
+      expect(html, JSON.stringify(text)).toContain("<code>code</code>");
+    }
   });
 });
 

@@ -48,6 +48,18 @@ function isWhitespace(point: number): boolean {
   );
 }
 
+/**
+ * What a label shows in place of a character that could change how the link parses: a bracket would end the
+ * label early, a backslash could escape the bracket that closes it, and a lone backtick could pair with one
+ * further on in the message and swallow the target.
+ */
+const LABEL_SUBSTITUTES: ReadonlyMap<string, string> = new Map([
+  ["[", "("],
+  ["]", ")"],
+  ["\\", "/"],
+  ["`", "'"],
+]);
+
 /** The label the tool writes for a todo: its text on one line, cut after {@link TODO_LABEL_CHARS} characters. */
 export function todoLabelFor(text: string): string {
   let label = "";
@@ -64,7 +76,7 @@ export function todoLabelFor(text: string): string {
       chars += 1;
       pendingSpace = false;
     }
-    label += c === "[" ? "(" : c === "]" ? ")" : c;
+    label += LABEL_SUBSTITUTES.get(c) ?? c;
     chars += 1;
   }
   return label === "" ? "todo" : label;
