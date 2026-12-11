@@ -2122,6 +2122,7 @@ mod tests {
             created_at_ms: index as u64,
             agent_kind: None,
             attachments: Vec::new(),
+            ..Default::default()
         }
     }
 

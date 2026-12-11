@@ -52,9 +52,11 @@ import {
   todosList,
   todosProjects,
   todosProjectsEnriched,
+  todosReleaseClaim,
   todosRemove,
   todosReorder,
   todosRestore,
+  todosSetReminderOnly,
   todosAttachPastedImages,
   todosUpdate,
   todosUpdateAttachments,
@@ -64,6 +66,7 @@ import type {
   PopupSubmitKey,
   ThemeMode,
   ImageAttachment,
+  TodoClaim,
   TodoDoneEntry,
   TodoEntry,
   TodoGroup,
@@ -283,6 +286,52 @@ function agentLabel(kind?: string | null): string {
   const key = `agents.kind.${kind}`;
   const label = t(key);
   return label === key ? kind : label;
+}
+
+// ===== Claims and reminders (spec todo-collaboration D3, D18) =====
+/** Re-read every half minute so a claim whose lease ran out stops showing without a file change. */
+const nowMs = ref(Date.now());
+let nowTimer: number | undefined;
+
+/** The claim on a row while its lease has not run out. */
+function liveClaim(e: TodoEntry): TodoClaim | null {
+  const claim = e.claim;
+  return claim && claim.leaseUntilMs > nowMs.value ? claim : null;
+}
+
+function claimAgent(claim: TodoClaim): string {
+  return agentLabel(claim.agentKind) || claim.agentKind;
+}
+
+/** The person lets go of an Agent's claim: the todo goes back to the queue. */
+async function releaseClaim(e: TodoEntry): Promise<void> {
+  if (!selected.value) return;
+  try {
+    await todosReleaseClaim(selected.value, e.id);
+  } catch (err) {
+    console.warn("todo release failed", err);
+  }
+  await reloadAll();
+}
+
+/** Turns "reminder only" on or off: no Agent claims or completes a todo that has it on. */
+async function toggleReminderOnly(e: TodoEntry): Promise<void> {
+  if (!selected.value) return;
+  try {
+    await todosSetReminderOnly(selected.value, e.id, !e.reminderOnly);
+  } catch (err) {
+    console.warn("todo reminder switch failed", err);
+  }
+  await reloadAll();
+}
+
+/** Who finished a todo, for the history row: an Agent that reported it, or a task it was started as. */
+function doneByLabel(h: TodoDoneEntry): string {
+  if (h.doneHow === "agent" && h.doneBy) {
+    return t("todosWin.doneByAgent", { agent: agentLabel(h.doneBy) });
+  }
+  if (h.doneHow === "dispatched") return t("todosWin.doneDispatched");
+  return "";
 }
 
 /** Apply a project candidate list without clobbering an existing selection. */
@@ -1350,6 +1399,9 @@ onMounted(async () => {
   window.addEventListener("keydown", onWindowKeydown);
   window.addEventListener("paste", onTodoPaste);
   document.addEventListener("mouseleave", onSortPointerEnd);
+  nowTimer = window.setInterval(() => {
+    nowMs.value = Date.now();
+  }, 30_000);
   try {
     const init = await todosInit();
     // Perf harness only: report the buffered `fe.bootstrap` / `fe.mounted` marks and the ones below.
@@ -1439,6 +1491,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+  if (nowTimer !== undefined) window.clearInterval(nowTimer);
   clearAllPendingComplete();
   window.removeEventListener("pointerup", onSortPointerEnd);
   window.removeEventListener("pointercancel", onSortPointerEnd);
@@ -1846,6 +1899,37 @@ onBeforeUnmount(() => {
               <span v-if="agentLabel(e.agentKind)" class="td-source">
                 · {{ agentLabel(e.agentKind) }}
               </span>
+              <template v-if="liveClaim(e)">
+                <span
+                  class="td-claim"
+                  :title="
+                    t('todosWin.claimedTitle', {
+                      agent: claimAgent(liveClaim(e)!),
+                      time: absoluteTime(liveClaim(e)!.leaseUntilMs),
+                    })
+                  "
+                >
+                  {{ t("todosWin.claimedBy", { agent: claimAgent(liveClaim(e)!) }) }}
+                </span>
+                <button
+                  type="button"
+                  class="td-claim-release"
+                  :title="t('todosWin.releaseClaimTitle')"
+                  @click.stop="releaseClaim(e)"
+                >
+                  {{ t("todosWin.releaseClaim") }}
+                </button>
+              </template>
+              <button
+                v-if="e.reminderOnly"
+                type="button"
+                class="td-reminder-tag"
+                :title="t('todosWin.reminderOnlyOn')"
+                :aria-pressed="true"
+                @click.stop="toggleReminderOnly(e)"
+              >
+                {{ t("todosWin.reminderOnly") }}
+              </button>
               <span
                 v-if="createdOn(e.id) !== null"
                 class="td-origin"
@@ -1965,6 +2049,30 @@ onBeforeUnmount(() => {
                   aria-hidden="true"
                 >
                   <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                </svg>
+              </button>
+              <!-- Reminder only (spec todo-collaboration D18): off here, the tag above turns it off again. -->
+              <button
+                v-if="!e.reminderOnly"
+                type="button"
+                class="td-edit-btn td-remind-btn"
+                :title="t('todosWin.reminderOnlyOff')"
+                :aria-label="t('todosWin.reminderOnly')"
+                :aria-pressed="false"
+                :disabled="isCompleting(e.id)"
+                @click.stop="toggleReminderOnly(e)"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                 </svg>
               </button>
               <!-- 创建 Agent 任务（spec gui-agent-task-launch G12）：带该项目 + 该待办打开新建任务窗口。 -->
@@ -2097,6 +2205,9 @@ onBeforeUnmount(() => {
                 </span>
                 <span v-if="agentLabel(h.agentKind)" class="td-source">
                   · {{ agentLabel(h.agentKind) }}
+                </span>
+                <span v-if="doneByLabel(h)" class="td-source">
+                  · {{ doneByLabel(h) }}
                 </span>
                 <span v-if="doneOn(h.id) !== null" class="td-origin">
                   ·
@@ -2891,6 +3002,49 @@ onBeforeUnmount(() => {
 .td-origin svg {
   width: 11px;
   height: 11px;
+}
+/* An Agent is working on the todo: a quiet blue pill, with the person's "release" beside it. */
+.td-claim {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, #0a84ff 14%, transparent);
+  color: #0a84ff;
+  font-weight: 600;
+}
+.td-claim-release,
+.td-reminder-tag {
+  appearance: none;
+  height: 16px;
+  padding: 0 6px;
+  border: var(--hairline) solid var(--control-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.td-claim-release:hover,
+.td-claim-release:focus-visible {
+  background: var(--control-hover-bg);
+  color: var(--text-primary);
+}
+/* Reminder for the person only: amber, always visible, click to turn off. */
+.td-reminder-tag {
+  border-color: transparent;
+  background: color-mix(in srgb, #ff9f0a 16%, transparent);
+  color: #c77700;
+  font-weight: 600;
+}
+.td-reminder-tag:hover,
+.td-reminder-tag:focus-visible {
+  background: color-mix(in srgb, #ff9f0a 26%, transparent);
+}
+.td-remind-btn:hover:not(:disabled),
+.td-remind-btn:focus-visible:not(:disabled) {
+  color: #c77700;
+  background: color-mix(in srgb, #ff9f0a 16%, transparent);
 }
 .td-att-hint {
   padding: 0 6px;

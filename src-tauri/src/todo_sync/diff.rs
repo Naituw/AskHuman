@@ -704,6 +704,7 @@ mod tests {
             created_at_ms: created,
             agent_kind: None,
             attachments: vec![],
+            ..Default::default()
         }
     }
 
@@ -715,6 +716,7 @@ mod tests {
             agent_kind: None,
             done_at_ms: done_at,
             attachments: vec![],
+            ..Default::default()
         }
     }
 

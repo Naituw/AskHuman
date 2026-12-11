@@ -125,6 +125,10 @@ fn materialize_key(
                 created_at_ms: d.created_at_ms,
                 agent_kind: d.agent_kind.clone(),
                 attachments: d.attachments.clone(),
+                // Local-only state (not synced yet) comes back with it; a claim does not.
+                created_by: d.created_by.clone(),
+                reminder_only: d.reminder_only,
+                ..Default::default()
             }
         } else {
             TodoEntry {
@@ -133,6 +137,7 @@ fn materialize_key(
                 created_at_ms: e.c.ms,
                 agent_kind: e.c.ak.clone(),
                 attachments: Vec::new(),
+                ..Default::default()
             }
         };
         queue.push(entry);
@@ -179,6 +184,10 @@ fn materialize_key(
                         agent_kind: t.agent_kind.clone(),
                         done_at_ms: done_ms(e),
                         attachments: t.attachments.clone(),
+                        // Completed on another Mac, so who did it is not known here.
+                        created_by: t.created_by.clone(),
+                        reminder_only: t.reminder_only,
+                        ..Default::default()
                     });
                 }
             }
@@ -198,6 +207,7 @@ fn materialize_key(
                     agent_kind: e.c.ak.clone(),
                     done_at_ms: done_ms(e),
                     attachments: Vec::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -274,6 +284,7 @@ mod tests {
             created_at_ms: 1,
             agent_kind: None,
             attachments: vec![],
+            ..Default::default()
         }
     }
 
@@ -334,6 +345,65 @@ mod tests {
     }
 
     #[test]
+    fn local_only_marks_survive_what_arrives_from_another_mac() {
+        use crate::todos::{Actor, Claim};
+        let cursor = Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: Some("s1".into()),
+        };
+        let claim = Claim {
+            by: cursor.clone(),
+            at_ms: 1,
+            lease_until_ms: 99,
+        };
+        let mut s = linked(&[("/a", Some(P))]);
+        put(&mut s, "held", St::Pending, "A", 1);
+        put(&mut s, "back", St::Pending, "B", 2);
+        put(&mut s, "ran", St::Done, "", 500);
+
+        let mut file = TodoFile::default();
+        let mut held = entry("held", "stale text");
+        held.claim = Some(claim.clone());
+        held.reminder_only = true;
+        held.created_by = Some(cursor.clone());
+        let mut ran = entry("ran", "x");
+        ran.reminder_only = true;
+        ran.created_by = Some(cursor.clone());
+        ran.claim = Some(claim.clone());
+        file.projects.insert("/a".into(), vec![held, ran]);
+        file.history.insert(
+            "/a".into(),
+            vec![DoneTodoEntry {
+                id: "back".into(),
+                text: "x".into(),
+                created_at_ms: 1,
+                done_at_ms: 5,
+                reminder_only: true,
+                created_by: Some(cursor.clone()),
+                done_by: Some(cursor.clone()),
+                ..Default::default()
+            }],
+        );
+        let m = materialize(&file, &s, 50);
+
+        // A remote edit changes the text and nothing else of what this Mac knows about the todo.
+        let queue = &m.file.projects["/a"];
+        let held = queue.iter().find(|t| t.id == "held").unwrap();
+        assert_eq!(held.text, "text held");
+        assert_eq!(held.claim, Some(claim));
+        assert!(held.reminder_only);
+        assert_eq!(held.created_by, Some(cursor.clone()));
+        // Restored on another Mac: its marks come back with it, a claim does not.
+        let back = queue.iter().find(|t| t.id == "back").unwrap();
+        assert!(back.reminder_only && back.claim.is_none());
+        assert_eq!(back.created_by, Some(cursor.clone()));
+        // Completed on another Mac: who finished it is not known here, the marks stay with the record.
+        let ran = m.file.history["/a"].iter().find(|d| d.id == "ran").unwrap();
+        assert!(ran.reminder_only && ran.done_by.is_none() && ran.done_how.is_none());
+        assert_eq!(ran.created_by, Some(cursor));
+    }
+
+    #[test]
     fn moves_between_queue_and_history_carrying_attachments() {
         let mut s = linked(&[("/a", Some(P))]);
         put(&mut s, "ran", St::Done, "", 500);
@@ -351,6 +421,7 @@ mod tests {
                 agent_kind: None,
                 done_at_ms: 5,
                 attachments: vec![att("b.txt")],
+                ..Default::default()
             }],
         );
         let m = materialize(&file, &s, 50);

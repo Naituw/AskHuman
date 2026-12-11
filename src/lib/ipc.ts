@@ -799,6 +799,17 @@ export const todosComplete = (project: string, id: string) =>
 export const todosClear = (project: string) =>
   invoke<number>("todos_clear", { project });
 
+/** Let go of an Agent's claim on a todo (the person's "release"): it goes back to the queue. */
+export const todosReleaseClaim = (project: string, id: string) =>
+  invoke<boolean>("todos_release_claim", { project, id });
+
+/** The "reminder only" switch: while on, no Agent claims or completes the todo. */
+export const todosSetReminderOnly = (
+  project: string,
+  id: string,
+  reminderOnly: boolean
+) => invoke<boolean>("todos_set_reminder_only", { project, id, reminderOnly });
+
 /** 拖拽排序（GUI 待办窗口）：按给定 id 顺序重排。 */
 export const todosReorder = (project: string, ids: string[]) =>
   invoke<boolean>("todos_reorder", { project, ids });

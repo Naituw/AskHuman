@@ -396,6 +396,14 @@ export interface TodoAttachmentSnapshot {
   storage: TodoAttachmentStorage;
 }
 
+/** The Agent working on a todo (spec todo-collaboration D3). */
+export interface TodoClaim {
+  /** Agent family; `agents.kind.<kind>` names it. */
+  agentKind: string;
+  /** The claim counts only until this moment (epoch ms); nothing sweeps lapsed claims away. */
+  leaseUntilMs: number;
+}
+
 /** 项目级待办条目（spec todo-whats-next D1）。 */
 export interface TodoEntry {
   id: string;
@@ -404,6 +412,10 @@ export interface TodoEntry {
   /** Agent family that added the todo through the CLI; absent for human-created and legacy rows. */
   agentKind?: string | null;
   attachments?: TodoAttachmentView[];
+  /** Set while an Agent holds the todo and its lease has not run out. */
+  claim?: TodoClaim | null;
+  /** Marked as a reminder for the person: no Agent claims or completes it. */
+  reminderOnly?: boolean;
 }
 
 /** 已执行的历史待办（仅执行出队进历史）。 */
@@ -415,6 +427,10 @@ export interface TodoDoneEntry {
   agentKind?: string | null;
   doneAtMs: number;
   attachments?: TodoAttachmentView[];
+  /** The Agent family that completed it, when an Agent did. */
+  doneBy?: string | null;
+  /** How it left the queue; absent in history recorded before this was kept. */
+  doneHow?: "agent" | "dispatched" | "checked" | null;
 }
 
 /** 待办窗口项目选择器候选（spec todo-whats-next D9）。 */

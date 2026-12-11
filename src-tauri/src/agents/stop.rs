@@ -1123,6 +1123,7 @@ mod tests {
                 created_at_ms: 1,
                 agent_kind: None,
                 attachments: Vec::new(),
+                ..Default::default()
             },
             crate::todos::TodoEntry {
                 id: "id-2".into(),
@@ -1130,6 +1131,7 @@ mod tests {
                 created_at_ms: 2,
                 agent_kind: None,
                 attachments: Vec::new(),
+                ..Default::default()
             },
         ]
     }
@@ -1467,6 +1469,7 @@ mod tests {
                 created_at_ms: i as u64,
                 agent_kind: None,
                 attachments: Vec::new(),
+                ..Default::default()
             })
             .collect();
         let task = build_task(

@@ -1471,6 +1471,18 @@ async fn serve(
                 state
                     .agents
                     .refresh_by_session_ids(&state.registry.in_flight_agent_session_ids());
+                // Todo claims (docs/specs/todo-collaboration.md I4): a conversation that waits for a
+                // person's answer is alive however long that takes, so its leases keep running; one
+                // that ended without a word (killed, crashed) never lets go of its claims itself.
+                {
+                    let waiting = state.registry.in_flight_agent_session_ids();
+                    let ended = state.agents.ended_session_ids();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::todos::renew_claims_of_sessions(&waiting);
+                        crate::todos::release_claims_of_ended_sessions(&ended);
+                    })
+                    .await;
+                }
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
                 let mut changed = state.agents.poll_liveness()
                     | state.agents.ttl_sweep()
@@ -2558,6 +2570,11 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                                 );
                             }
                         }
+                        // The todos a conversation claimed are free again once its turn or itself is over
+                        // (a Stop that the human continues is not reported as a turn end).
+                        if matches!(ev, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+                            release_todo_claims(kind, &session_id);
+                        }
                         if matches!(ev, LifecycleEvent::SessionEnd) {
                             state.agents.clear_pid_cache(&session_id);
                             if state.interject.remove_session(&session_id) {
@@ -3489,6 +3506,15 @@ async fn handle_set_session_title(
     }
 }
 
+/// A conversation that is over (or whose turn is) holds no todo claims any more. Runs off the
+/// connection's task: the todo file is read and written under a lock.
+fn release_todo_claims(kind: AgentKind, session_id: &str) {
+    let session_id = session_id.to_string();
+    drop(tokio::task::spawn_blocking(move || {
+        crate::todos::release_claims_of_session(kind.as_str(), &session_id)
+    }));
+}
+
 /// CLI 提交一次任务：建请求、spawn GUI Helper、流式回结果；CLI 断开则取消。
 async fn handle_submit(
     task: TaskRequest,
@@ -3594,6 +3620,13 @@ async fn handle_submit_recoverable(
     if changed {
         state.agents.persist();
         broadcast_agents_state(state);
+    }
+    // Any call a conversation makes to AskHuman shows it is alive: its todo claims run on
+    // (docs/specs/todo-collaboration.md I4).
+    if let (Some(kind), Some(session)) = (kind_env, sid_env.clone().filter(|id| !id.is_empty())) {
+        drop(tokio::task::spawn_blocking(move || {
+            crate::todos::renew_claims_of_session(kind.as_str(), &session)
+        }));
     }
     // Agent Window shortcut is exposed only for an exact active registry match. Every supported
     // family reaches this path through the same authoritative kind + session binding.

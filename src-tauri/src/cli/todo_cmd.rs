@@ -1,11 +1,11 @@
 //! CLI `todo` subcommands (specs todo-whats-next D6, todo-attachments, todo-collaboration):
-//! add / list / show / done / attach / detach / rm / clear / help.
+//! add / list / show / claim / release / done / attach / detach / rm / clear / help.
 //!
 //! The project key is the git root of the caller's cwd (`project::detect`, the same rule as the
 //! reply history). Storage is read and written directly in `todos.json` (todo-whats-next D1, round
 //! 9: no dependency on a live daemon, one code path on every platform).
 //!
-//! `add` / `list` / `show` / `done` / `attach` / `detach` / `help` run through the todo command
+//! `add` / `list` / `show` / `claim` / `release` / `done` / `attach` / `detach` / `help` run through the todo command
 //! layer (`crate::todo_command`), the same one the MCP `todo` tool uses, so what a caller may do is
 //! decided in one place; this file words the result for a terminal. `rm` and `clear` are the
 //! person's housekeeping and still act on the store directly.
@@ -18,8 +18,8 @@ use crate::todo_command::{
 use crate::todos::Actor;
 use std::process::exit;
 
-/// Entry point of `AskHuman todo <add|list|show|done|attach|detach|rm|clear|help> …` (`args`
-/// excludes "todo").
+/// Entry point of `AskHuman todo <add|list|show|claim|release|done|attach|detach|rm|clear|help> …`
+/// (`args` excludes "todo").
 pub fn dispatch(args: &[String], lang: Lang) -> ! {
     let verb = args.first().map(String::as_str);
     // The help needs no project.
@@ -44,6 +44,14 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
         // 无子命令时默认 list（顺手查看）。
         Some("list") | None => list(&project, args.get(1..).unwrap_or_default(), lang),
         Some("show") => show(&project, &args[1..], lang),
+        Some("claim") => {
+            guard_delegated_todo("todo_claim");
+            claim(&project, &args[1..], lang)
+        }
+        Some("release") => {
+            guard_delegated_todo("todo_release");
+            release(&project, &args[1..], lang)
+        }
         Some("done") => {
             guard_delegated_todo("todo_done");
             done(&project, &args[1..], lang)
@@ -118,7 +126,12 @@ fn caller(project: &str) -> Caller {
 
 /// Runs a request; a refusal is printed and ends the process.
 fn run(project: &str, request: &TodoRequest, lang: Lang) -> TodoOutcome {
-    match todo_command::execute(&caller(project), request) {
+    run_as(&caller(project), request, lang)
+}
+
+/// [`run`] for a caller that is already known (the verbs that also need to know who is reading).
+fn run_as(caller: &Caller, request: &TodoRequest, lang: Lang) -> TodoOutcome {
+    match todo_command::execute(caller, request) {
         Ok(outcome) => outcome,
         Err(error) => cli_error(lang, &error_message(&error, lang)),
     }
@@ -133,7 +146,7 @@ fn error_message(error: &TodoError, lang: Lang) -> String {
         TodoError::NotPending { index } => i18n::tr(lang, "todo.notPending")
             .replace("{n}", &index.to_string())
             .replace("{prog}", &prog),
-        TodoError::TodoNotFound(reference) if reference.chars().all(|c| c.is_ascii_digit()) => {
+        TodoError::TodoNotFound(reference) if todo_command::is_cli_position(reference) => {
             i18n::tr(lang, "todo.invalidIndex")
                 .replace("{n}", reference)
                 .replace("{prog}", &prog)
@@ -223,8 +236,9 @@ fn list(project: &str, args: &[String], lang: Lang) -> ! {
             other => cli_error(lang, &format!("unknown todo list option: {other}")),
         }
     }
-    let TodoOutcome::Listed { entries, .. } =
-        run(project, &TodoRequest::new(TodoAction::List), lang)
+    let reader = caller(project);
+    let TodoOutcome::Listed { entries, now_ms } =
+        run_as(&reader, &TodoRequest::new(TodoAction::List), lang)
     else {
         cli_error(lang, "unexpected result of todo list");
     };
@@ -237,10 +251,18 @@ fn list(project: &str, args: &[String], lang: Lang) -> ! {
             .replace("{project}", &crate::project::display_name(project)),
     );
     for (i, entry) in entries.iter().enumerate() {
+        let status = status_tag(entry, &reader.actor, now_ms, lang)
+            .map(|tag| format!("  [{tag}]"))
+            .unwrap_or_default();
         if with_ids {
-            print_line(&format!("{:>3}. [{}] {}", i + 1, entry.id, entry.text));
+            print_line(&format!(
+                "{:>3}. [{}] {}{status}",
+                i + 1,
+                entry.id,
+                entry.text
+            ));
         } else {
-            print_line(&format!("{:>3}. {}", i + 1, entry.text));
+            print_line(&format!("{:>3}. {}{status}", i + 1, entry.text));
         }
         for (attachment_index, attachment) in entry.attachments.iter().enumerate() {
             print_line(&attachment_line(attachment_index + 1, attachment));
@@ -272,7 +294,13 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
     }
     let mut request = TodoRequest::new(TodoAction::Get);
     request.todo = Some(todo_ref(args.first(), lang));
-    let TodoOutcome::Got { index, entry } = run(project, &request, lang) else {
+    let reader = caller(project);
+    let TodoOutcome::Got {
+        index,
+        entry,
+        now_ms,
+    } = run_as(&reader, &request, lang)
+    else {
         cli_error(lang, "unexpected result of todo show");
     };
     print_line(
@@ -281,6 +309,7 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
             .replace("{id}", &entry.id),
     );
     print_line(&entry.text);
+    print_line(&status_line(&entry, &reader.actor, now_ms, lang));
     if let Some(agent) = entry.agent_kind.as_deref() {
         print_line(&i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
     }
@@ -299,6 +328,116 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
             print_line(&attachment_line(attachment_index + 1, attachment));
         }
     }
+    exit(0);
+}
+
+/// The short tag `list` puts after a todo that is not simply waiting.
+fn status_tag(
+    entry: &crate::todos::TodoEntry,
+    viewer: &Actor,
+    now_ms: u64,
+    lang: Lang,
+) -> Option<String> {
+    use todo_command::TodoStatus;
+    match todo_command::status_of(entry, viewer, now_ms) {
+        TodoStatus::Pending => None,
+        TodoStatus::ReminderOnly => Some(i18n::tr(lang, "todo.tagReminder").to_string()),
+        TodoStatus::ClaimedByYou(_) => Some(i18n::tr(lang, "todo.tagClaimedByYou").to_string()),
+        TodoStatus::ClaimedByOther(claim) => Some(
+            i18n::tr(lang, "todo.tagClaimed")
+                .replace("{who}", &todo_command::describe_actor(&claim.by)),
+        ),
+    }
+}
+
+/// The full status line `show` prints.
+fn status_line(entry: &crate::todos::TodoEntry, viewer: &Actor, now_ms: u64, lang: Lang) -> String {
+    use todo_command::TodoStatus;
+    let times = |claim: &crate::todos::Claim| {
+        (
+            todo_command::absolute_time(claim.at_ms),
+            todo_command::absolute_time(claim.lease_until_ms),
+        )
+    };
+    match todo_command::status_of(entry, viewer, now_ms) {
+        TodoStatus::Pending => i18n::tr(lang, "todo.statusPending").to_string(),
+        TodoStatus::ReminderOnly => i18n::tr(lang, "todo.statusReminder").to_string(),
+        TodoStatus::ClaimedByYou(claim) => {
+            let (since, until) = times(&claim);
+            i18n::tr(lang, "todo.statusClaimedByYou")
+                .replace("{since}", &since)
+                .replace("{until}", &until)
+        }
+        TodoStatus::ClaimedByOther(claim) => {
+            let (since, until) = times(&claim);
+            i18n::tr(lang, "todo.statusClaimed")
+                .replace("{who}", &todo_command::describe_actor(&claim.by))
+                .replace("{since}", &since)
+                .replace("{until}", &until)
+        }
+    }
+}
+
+/// `todo claim <todo>`: an Agent takes a todo so that no other Agent starts it. The todo stays in
+/// the queue, labelled as in progress.
+fn claim(project: &str, args: &[String], lang: Lang) -> ! {
+    if args.len() > 1 {
+        cli_error(lang, i18n::tr(lang, "todo.claimOneAtATime"));
+    }
+    let mut request = TodoRequest::new(TodoAction::Claim);
+    request.todo = Some(todo_ref(args.first(), lang));
+    let TodoOutcome::Claimed {
+        index,
+        entry,
+        claim,
+        renewed,
+        ..
+    } = run(project, &request, lang)
+    else {
+        cli_error(lang, "unexpected result of todo claim");
+    };
+    let key = if renewed {
+        "todo.claimRenewed"
+    } else {
+        "todo.claimed"
+    };
+    print_line(
+        &i18n::tr(lang, key)
+            .replace("{n}", &index.to_string())
+            .replace("{text}", &entry.text)
+            .replace(
+                "{until}",
+                &todo_command::absolute_time(claim.lease_until_ms),
+            ),
+    );
+    exit(0);
+}
+
+/// `todo release <todo>`: gives a claimed todo back to the queue.
+fn release(project: &str, args: &[String], lang: Lang) -> ! {
+    if args.len() > 1 {
+        cli_error(lang, i18n::tr(lang, "todo.releaseOneAtATime"));
+    }
+    let mut request = TodoRequest::new(TodoAction::Release);
+    request.todo = Some(todo_ref(args.first(), lang));
+    let TodoOutcome::Released {
+        index,
+        entry,
+        released,
+    } = run(project, &request, lang)
+    else {
+        cli_error(lang, "unexpected result of todo release");
+    };
+    let key = if released.is_some() {
+        "todo.released"
+    } else {
+        "todo.releaseNothing"
+    };
+    print_line(
+        &i18n::tr(lang, key)
+            .replace("{n}", &index.to_string())
+            .replace("{text}", &entry.text),
+    );
     exit(0);
 }
 

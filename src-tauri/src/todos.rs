@@ -32,10 +32,97 @@ impl Actor {
     pub fn is_agent(&self) -> bool {
         matches!(self, Self::Agent { .. })
     }
+
+    /// Whether `other` is the same claimant: the same Agent family and conversation. An Agent whose
+    /// host did not say which conversation it was is told apart by its family alone.
+    pub fn is_same_claimant(&self, other: &Actor) -> bool {
+        match (self, other) {
+            (Actor::Human, Actor::Human) => true,
+            (
+                Actor::Agent {
+                    agent_kind,
+                    session_id,
+                },
+                Actor::Agent {
+                    agent_kind: other_kind,
+                    session_id: other_session,
+                },
+            ) => agent_kind == other_kind && session_id == other_session,
+            _ => false,
+        }
+    }
+}
+
+/// How long a claim holds without a sign of life from its owner (docs/specs/todo-collaboration.md I4).
+pub const DEFAULT_LEASE_MS: u64 = 2 * 60 * 60 * 1000;
+
+/// "I am working on this": an Agent's hold on a pending todo. It stays in the queue, labeled with who
+/// holds it, and lapses by itself: the lease runs out, or the owner's conversation ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Claim {
+    pub by: Actor,
+    #[serde(default)]
+    pub at_ms: u64,
+    /// The claim counts only until this moment. Nothing sweeps expired claims away: every reader
+    /// asks [`Claim::is_live`], so an expired one is simply not there.
+    #[serde(default)]
+    pub lease_until_ms: u64,
+}
+
+impl Claim {
+    pub fn is_live(&self, now_ms: u64) -> bool {
+        self.lease_until_ms > now_ms
+    }
+}
+
+/// How a todo left the queue (recorded in the execution history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DoneHow {
+    /// An Agent reported it finished (`todo done`).
+    Agent,
+    /// It was picked as the next task: chosen on the end-of-task handoff, or started as a new task.
+    Dispatched,
+    /// A person ticked it in the window, in IM or on the phone.
+    Checked,
+}
+
+/// Who completed a todo and how, as the history records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    pub by: Option<Actor>,
+    pub how: DoneHow,
+}
+
+impl Completion {
+    /// A person picked it as the next task.
+    pub fn dispatched() -> Self {
+        Self {
+            by: Some(Actor::Human),
+            how: DoneHow::Dispatched,
+        }
+    }
+
+    /// A person ticked it off.
+    pub fn checked() -> Self {
+        Self {
+            by: Some(Actor::Human),
+            how: DoneHow::Checked,
+        }
+    }
+
+    /// An Agent reported it done.
+    pub fn by_agent(actor: Actor) -> Self {
+        Self {
+            by: Some(actor),
+            how: DoneHow::Agent,
+        }
+    }
 }
 
 /// One pending todo entry. FIFO order is the `Vec` order in the file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoEntry {
     pub id: String,
@@ -48,11 +135,27 @@ pub struct TodoEntry {
     /// Files and images owned by or referenced from this todo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::todo_attachments::TodoAttachment>,
+    /// The Agent conversation that added it; absent when a person did (and in old data).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Actor>,
+    /// The Agent working on it now. May have lapsed: read it through [`TodoEntry::live_claim`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<Claim>,
+    /// The person marked it as a reminder for themself: no Agent may claim or complete it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reminder_only: bool,
+}
+
+impl TodoEntry {
+    /// The claim on this todo at `now_ms`, ignoring one whose lease has run out.
+    pub fn live_claim(&self, now_ms: u64) -> Option<&Claim> {
+        self.claim.as_ref().filter(|claim| claim.is_live(now_ms))
+    }
 }
 
 /// 一条已执行的历史待办（第 16 轮定案：仅「执行出队」进历史，手动删除/清空不记）。
 /// 文件内按完成时间正序追加，展示端倒序。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoneTodoEntry {
     pub id: String,
@@ -66,6 +169,17 @@ pub struct DoneTodoEntry {
     pub done_at_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::todo_attachments::TodoAttachment>,
+    /// Kept from the pending entry so a restored todo is the one that was completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Actor>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reminder_only: bool,
+    /// Who completed it; absent in history recorded before this was kept, and for completions that
+    /// reached this Mac from another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_by: Option<Actor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_how: Option<DoneHow>,
 }
 
 /// 选项类展示点（whats-next 卡 / Stop 卡 / IM `/todo-rm` 删除卡）最多列出的待办条数
@@ -152,7 +266,7 @@ pub(crate) fn todos_lock() -> PathBuf {
     crate::paths::state_dir().join("todos.lock")
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -508,10 +622,23 @@ pub fn clear_checked(project: &str) -> Result<usize, MutationError> {
 /// path that records execution history (round 16; capped by the `todo_history_limit` setting,
 /// `0` = stop recording, existing history kept — same semantics as the reply history limit).
 pub fn take(project: &str, ids: &[String]) -> Vec<TodoEntry> {
+    take_as(project, ids, &Completion::dispatched())
+}
+
+/// [`take`] with the completion recorded as the caller says: a person ticking a todo off in the
+/// window is `Completion::checked()`, whereas picking it as the next task is the default.
+pub fn take_as(project: &str, ids: &[String], completion: &Completion) -> Vec<TodoEntry> {
     let limit = crate::config::AppConfig::load_without_secrets()
         .general
         .todo_history_limit as usize;
-    take_at(&todos_file(), &todos_lock(), project, ids, limit)
+    take_as_at(
+        &todos_file(),
+        &todos_lock(),
+        project,
+        ids,
+        limit,
+        completion,
+    )
 }
 
 /// Execution history of a project, newest first (GUI history section).
@@ -751,8 +878,8 @@ fn add_impl(
     add_with_attachments_at(path, lock, project, text, agent_kind, None, &[], &cwd)
 }
 
-/// [`add_with_attachments`] on the given store. `added_by` is recorded on every attachment this call
-/// stages (`None`: a person did it).
+/// [`add_with_attachments`] on the given store. `added_by` is recorded as the creator of the todo and
+/// on every attachment this call stages (`None`: a person did it).
 #[allow(clippy::too_many_arguments)]
 pub fn add_with_attachments_at(
     path: &Path,
@@ -777,6 +904,8 @@ pub fn add_with_attachments_at(
         created_at_ms: now_ms(),
         agent_kind: agent_kind.map(str::to_string),
         attachments: staged.attachments.clone(),
+        created_by: added_by.cloned(),
+        ..TodoEntry::default()
     };
     staged
         .commit_files()
@@ -1019,6 +1148,8 @@ pub fn reorder_at(path: &Path, lock: &Path, project: &str, ids: &[String]) -> bo
     changed
 }
 
+/// Dequeue entries by id from the store at `path`, recorded as taken up for execution.
+#[cfg(test)]
 pub fn take_at(
     path: &Path,
     lock: &Path,
@@ -1026,41 +1157,110 @@ pub fn take_at(
     ids: &[String],
     history_limit: usize,
 ) -> Vec<TodoEntry> {
-    take_impl(path, lock, project, ids, history_limit).0
+    take_as_at(
+        path,
+        lock,
+        project,
+        ids,
+        history_limit,
+        &Completion::dispatched(),
+    )
 }
 
-/// [`take_at`] that reports a failed disk commit instead of returning entries that are still
-/// pending on disk. For callers that tell an Agent or a user the todo is done.
-pub fn take_checked_at(
+/// [`take_at`] with the completion recorded as the caller says (a person ticking a todo off, say).
+pub fn take_as_at(
     path: &Path,
     lock: &Path,
     project: &str,
     ids: &[String],
     history_limit: usize,
-) -> Result<Vec<TodoEntry>, MutationError> {
-    match take_impl(path, lock, project, ids, history_limit) {
-        (taken, true) => Ok(taken),
-        (_, false) => Err(MutationError::Persist),
+    completion: &Completion,
+) -> Vec<TodoEntry> {
+    let allow = |_: &TodoEntry| -> Result<(), std::convert::Infallible> { Ok(()) };
+    match take_impl(path, lock, project, ids, history_limit, completion, &allow) {
+        Ok((taken, _)) => taken,
+        Err(never) => match never {},
+    }
+}
+
+/// Why an Agent may not complete a todo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompleteRefusal {
+    /// The person marked it as a reminder for themself.
+    ReminderOnly,
+    /// Another conversation holds it and its claim has not lapsed.
+    ClaimedByOther(Claim),
+}
+
+/// Why [`complete_for_agent_at`] completed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompleteError {
+    /// No such pending todo: finished, removed or never there.
+    NotPending,
+    Refused(CompleteRefusal),
+    Persist,
+}
+
+/// An Agent reports a todo done: it leaves the queue for the restorable history, recorded as
+/// completed by that Agent. Whether it may is decided under the same lock that dequeues it, so two
+/// Agents cannot both win.
+pub fn complete_for_agent_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    actor: &Actor,
+    now_ms: u64,
+    history_limit: usize,
+) -> Result<TodoEntry, CompleteError> {
+    let gate = |entry: &TodoEntry| {
+        if entry.reminder_only {
+            return Err(CompleteRefusal::ReminderOnly);
+        }
+        match entry.live_claim(now_ms) {
+            Some(claim) if !claim.by.is_same_claimant(actor) => {
+                Err(CompleteRefusal::ClaimedByOther(claim.clone()))
+            }
+            _ => Ok(()),
+        }
+    };
+    match take_impl(
+        path,
+        lock,
+        project,
+        std::slice::from_ref(&id.to_string()),
+        history_limit,
+        &Completion::by_agent(actor.clone()),
+        &gate,
+    ) {
+        Err(refusal) => Err(CompleteError::Refused(refusal)),
+        Ok((taken, true)) => taken.into_iter().next().ok_or(CompleteError::NotPending),
+        Ok((_, false)) => Err(CompleteError::Persist),
     }
 }
 
 /// The entries dequeued, and whether the queue on disk now agrees (nothing to write counts as
-/// agreeing).
-fn take_impl(
+/// agreeing). A refusal from `gate` for any of the entries leaves the queue as it was.
+fn take_impl<E>(
     path: &Path,
     lock: &Path,
     project: &str,
     ids: &[String],
     history_limit: usize,
-) -> (Vec<TodoEntry>, bool) {
+    completion: &Completion,
+    gate: &dyn Fn(&TodoEntry) -> Result<(), E>,
+) -> Result<(Vec<TodoEntry>, bool), E> {
     if ids.is_empty() {
-        return (Vec::new(), true);
+        return Ok((Vec::new(), true));
     }
     let _guard = lock_at(lock);
     let mut data = load_at(path);
     let Some(entries) = data.projects.get_mut(project.trim()) else {
-        return (Vec::new(), true);
+        return Ok((Vec::new(), true));
     };
+    for entry in entries.iter().filter(|e| ids.iter().any(|id| id == &e.id)) {
+        gate(entry)?;
+    }
     let mut taken = Vec::new();
     entries.retain(|e| {
         if ids.iter().any(|id| id == &e.id) {
@@ -1084,6 +1284,10 @@ fn take_impl(
                     agent_kind: e.agent_kind.clone(),
                     done_at_ms: done_at,
                     attachments: e.attachments.clone(),
+                    created_by: e.created_by.clone(),
+                    reminder_only: e.reminder_only,
+                    done_by: completion.by.clone(),
+                    done_how: Some(completion.how),
                 });
             }
             if hist.len() > history_limit {
@@ -1100,10 +1304,10 @@ fn take_impl(
         if store_at(path, data) {
             crate::todo_attachments::cleanup_attachments(&cleanup_after_store);
         } else {
-            return (taken, false);
+            return Ok((taken, false));
         }
     }
-    (taken, true)
+    Ok((taken, true))
 }
 
 pub fn history_at(path: &Path, project: &str) -> Vec<DoneTodoEntry> {
@@ -1135,9 +1339,387 @@ pub fn restore_at(path: &Path, lock: &Path, project: &str, id: &str) -> bool {
             created_at_ms: done.created_at_ms,
             agent_kind: done.agent_kind,
             attachments: done.attachments,
+            created_by: done.created_by,
+            claim: None,
+            reminder_only: done.reminder_only,
         });
     store_at(path, data);
     true
+}
+
+// ===== Claims (docs/specs/todo-collaboration.md D3, I4) =====
+//
+// A claim is advisory and lapses on its own. These functions read it with `now_ms` passed in, so a
+// claim whose lease ran out is never reported; none of them sweeps the file for expired ones.
+
+/// Why [`claim_at`] did not take the todo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimError {
+    NotFound,
+    /// The person marked it as a reminder for themself.
+    ReminderOnly,
+    /// Another conversation holds it and its claim has not lapsed.
+    Taken(Claim),
+    Persist,
+}
+
+/// A todo an Agent now holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    pub entry: TodoEntry,
+    pub claim: Claim,
+    /// The Agent already held it: only the lease was extended.
+    pub renewed: bool,
+}
+
+/// Take a pending todo for `by`, or extend the lease if `by` already holds it. An expired claim of
+/// someone else counts as no claim. The check and the write happen under one lock, so of two
+/// Agents claiming at once exactly one wins.
+pub fn claim_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    by: &Actor,
+    now_ms: u64,
+    lease_ms: u64,
+) -> Result<Claimed, ClaimError> {
+    let _guard = lock_at(lock);
+    let mut data = load_at(path);
+    let entry = data
+        .projects
+        .get_mut(project.trim())
+        .and_then(|entries| entries.iter_mut().find(|entry| entry.id == id))
+        .ok_or(ClaimError::NotFound)?;
+    if entry.reminder_only {
+        return Err(ClaimError::ReminderOnly);
+    }
+    let (claim, renewed) = match entry.live_claim(now_ms) {
+        Some(held) if !held.by.is_same_claimant(by) => {
+            return Err(ClaimError::Taken(held.clone()));
+        }
+        Some(held) => (
+            Claim {
+                by: held.by.clone(),
+                at_ms: held.at_ms,
+                lease_until_ms: held.lease_until_ms.max(now_ms.saturating_add(lease_ms)),
+            },
+            true,
+        ),
+        None => (
+            Claim {
+                by: by.clone(),
+                at_ms: now_ms,
+                lease_until_ms: now_ms.saturating_add(lease_ms),
+            },
+            false,
+        ),
+    };
+    entry.claim = Some(claim.clone());
+    let entry = entry.clone();
+    if !store_at(path, data) {
+        return Err(ClaimError::Persist);
+    }
+    Ok(Claimed {
+        entry,
+        claim,
+        renewed,
+    })
+}
+
+/// Why [`release_at`] did not release the todo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseError {
+    NotFound,
+    /// Another conversation holds it; only that one, or a person, may let it go.
+    HeldByOther(Claim),
+    Persist,
+}
+
+/// What [`release_at`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Released {
+    /// The claim that was let go.
+    Released(Claim),
+    /// There was nothing to let go: the todo is not claimed, or its claim had already lapsed.
+    NotClaimed,
+}
+
+/// Let go of a claim. The claim's owner may, and so may a person (`by` is `Actor::Human`: the
+/// "force release" in the window); another Agent may not.
+pub fn release_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    by: &Actor,
+    now_ms: u64,
+) -> Result<Released, ReleaseError> {
+    let _guard = lock_at(lock);
+    let mut data = load_at(path);
+    let entry = data
+        .projects
+        .get_mut(project.trim())
+        .and_then(|entries| entries.iter_mut().find(|entry| entry.id == id))
+        .ok_or(ReleaseError::NotFound)?;
+    let Some(held) = entry.claim.clone() else {
+        return Ok(Released::NotClaimed);
+    };
+    let live = held.is_live(now_ms);
+    if live && !matches!(by, Actor::Human) && !held.by.is_same_claimant(by) {
+        return Err(ReleaseError::HeldByOther(held));
+    }
+    entry.claim = None;
+    if !store_at(path, data) {
+        return Err(ReleaseError::Persist);
+    }
+    Ok(if live {
+        Released::Released(held)
+    } else {
+        Released::NotClaimed
+    })
+}
+
+/// Let go of every claim `matches` picks (a conversation ended, say). Returns how many.
+pub fn release_claims_where(path: &Path, lock: &Path, matches: impl Fn(&Claim) -> bool) -> usize {
+    // The daemon asks every few seconds and there is usually nothing to let go of: look before taking
+    // the lock and writing.
+    if !load_at(path)
+        .projects
+        .values()
+        .flatten()
+        .any(|entry| entry.claim.as_ref().is_some_and(&matches))
+    {
+        return 0;
+    }
+    let _guard = lock_at(lock);
+    let mut data = load_at(path);
+    let mut released = 0;
+    for entry in data.projects.values_mut().flatten() {
+        if entry.claim.as_ref().is_some_and(&matches) {
+            entry.claim = None;
+            released += 1;
+        }
+    }
+    if released > 0 && !store_at(path, data) {
+        return 0;
+    }
+    released
+}
+
+/// Extend the lease of every live claim `matches` picks, as a sign of life from its owner. A lease
+/// with more than half of `lease_ms` left is left alone, so a busy Agent does not rewrite the file
+/// with every call. Returns how many leases were extended.
+pub fn renew_claims_where(
+    path: &Path,
+    lock: &Path,
+    matches: impl Fn(&Claim) -> bool,
+    now_ms: u64,
+    lease_ms: u64,
+) -> usize {
+    // Most calls renew nothing: look before taking the lock and writing.
+    let due = |claim: &Claim| {
+        claim.is_live(now_ms)
+            && matches(claim)
+            && claim.lease_until_ms.saturating_sub(now_ms) < lease_ms / 2
+    };
+    if !load_at(path)
+        .projects
+        .values()
+        .flatten()
+        .any(|entry| entry.claim.as_ref().is_some_and(due))
+    {
+        return 0;
+    }
+    let _guard = lock_at(lock);
+    let mut data = load_at(path);
+    let mut renewed = 0;
+    for claim in data
+        .projects
+        .values_mut()
+        .flatten()
+        .filter_map(|entry| entry.claim.as_mut())
+    {
+        if due(claim) {
+            claim.lease_until_ms = now_ms.saturating_add(lease_ms);
+            renewed += 1;
+        }
+    }
+    if renewed > 0 && !store_at(path, data) {
+        return 0;
+    }
+    renewed
+}
+
+/// Sign of life on one todo: when `by` is the owner of its claim, the lease runs from now again, and a
+/// claim that lapsed comes back if nobody else took the todo in the meantime. Does nothing for
+/// anyone else. Returns whether the claim changed.
+pub fn touch_claim_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    by: &Actor,
+    now_ms: u64,
+    lease_ms: u64,
+) -> bool {
+    let _guard = lock_at(lock);
+    let mut data = load_at(path);
+    let Some(claim) = data
+        .projects
+        .get_mut(project.trim())
+        .and_then(|entries| entries.iter_mut().find(|entry| entry.id == id))
+        .and_then(|entry| entry.claim.as_mut())
+    else {
+        return false;
+    };
+    let lease_until_ms = claim.lease_until_ms.max(now_ms.saturating_add(lease_ms));
+    if !claim.by.is_same_claimant(by) || claim.lease_until_ms == lease_until_ms {
+        return false;
+    }
+    claim.lease_until_ms = lease_until_ms;
+    store_at(path, data)
+}
+
+/// A person completes one todo from a terminal: recorded as ticked off by a person. `None` when it is
+/// no longer pending.
+pub fn take_checked_by_person_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    history_limit: usize,
+) -> Result<Option<TodoEntry>, MutationError> {
+    let allow = |_: &TodoEntry| -> Result<(), std::convert::Infallible> { Ok(()) };
+    match take_impl(
+        path,
+        lock,
+        project,
+        std::slice::from_ref(&id.to_string()),
+        history_limit,
+        &Completion::checked(),
+        &allow,
+    ) {
+        Ok((taken, true)) => Ok(taken.into_iter().next()),
+        Ok((_, false)) => Err(MutationError::Persist),
+        Err(never) => match never {},
+    }
+}
+
+/// Why [`set_reminder_only_at`] changed nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderError {
+    NotFound,
+    Persist,
+}
+
+/// Mark a todo as a reminder for the person (or take the mark off). Marking it drops any claim, since
+/// no Agent is to work on it. Returns whether anything changed.
+pub fn set_reminder_only_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    reminder_only: bool,
+) -> Result<bool, ReminderError> {
+    let _guard = lock_at(lock);
+    let mut data = load_at(path);
+    let entry = data
+        .projects
+        .get_mut(project.trim())
+        .and_then(|entries| entries.iter_mut().find(|entry| entry.id == id))
+        .ok_or(ReminderError::NotFound)?;
+    let claim_dropped = reminder_only && entry.claim.take().is_some();
+    if entry.reminder_only == reminder_only && !claim_dropped {
+        return Ok(false);
+    }
+    entry.reminder_only = reminder_only;
+    if !store_at(path, data) {
+        return Err(ReminderError::Persist);
+    }
+    Ok(true)
+}
+
+/// [`release_at`] on the account's queue, for a person (the window's "release" action).
+pub fn release_by_person(project: &str, id: &str) -> Result<Released, ReleaseError> {
+    release_at(
+        &todos_file(),
+        &todos_lock(),
+        project,
+        id,
+        &Actor::Human,
+        now_ms(),
+    )
+}
+
+/// [`set_reminder_only_at`] on the account's queue.
+pub fn set_reminder_only(
+    project: &str,
+    id: &str,
+    reminder_only: bool,
+) -> Result<bool, ReminderError> {
+    set_reminder_only_at(&todos_file(), &todos_lock(), project, id, reminder_only)
+}
+
+/// Let go of the claims a finished conversation held, on the account's queue.
+pub fn release_claims_of_session(kind: &str, session_id: &str) -> usize {
+    release_claims_where(&todos_file(), &todos_lock(), |claim| {
+        claim_is_of_session(claim, kind, session_id)
+    })
+}
+
+/// Sign of life from a conversation: extend the leases it holds, on the account's queue.
+pub fn renew_claims_of_session(kind: &str, session_id: &str) -> usize {
+    renew_claims_where(
+        &todos_file(),
+        &todos_lock(),
+        |claim| claim_is_of_session(claim, kind, session_id),
+        now_ms(),
+        DEFAULT_LEASE_MS,
+    )
+}
+
+fn claim_is_of_session(claim: &Claim, kind: &str, session_id: &str) -> bool {
+    matches!(
+        &claim.by,
+        Actor::Agent { agent_kind, session_id: Some(held) }
+            if agent_kind == kind && held == session_id
+    )
+}
+
+/// Sign of life from conversations that wait for a person's answer, on the account's queue: a
+/// question can stay open for hours, and the claims behind it must not lapse meanwhile.
+pub fn renew_claims_of_sessions(sessions: &[String]) -> usize {
+    if sessions.is_empty() {
+        return 0;
+    }
+    renew_claims_where(
+        &todos_file(),
+        &todos_lock(),
+        |claim| claim_is_of_any_session(claim, sessions),
+        now_ms(),
+        DEFAULT_LEASE_MS,
+    )
+}
+
+/// Let go of the claims of conversations the registry saw end, on the account's queue: one that was
+/// killed or crashed never lets go of its claims itself. A conversation the registry never tracked
+/// (its host reports no lifecycle), or one that never named itself, is not among `ended` and keeps
+/// its claims until the lease runs out.
+pub fn release_claims_of_ended_sessions(ended: &[String]) -> usize {
+    if ended.is_empty() {
+        return 0;
+    }
+    release_claims_where(&todos_file(), &todos_lock(), |claim| {
+        claim_is_of_any_session(claim, ended)
+    })
+}
+
+fn claim_is_of_any_session(claim: &Claim, sessions: &[String]) -> bool {
+    matches!(
+        &claim.by,
+        Actor::Agent { session_id: Some(held), .. } if sessions.contains(held)
+    )
 }
 
 #[cfg(test)]
@@ -1187,6 +1769,7 @@ mod tests {
                 source_modified_ms: None,
                 added_by: None,
             }],
+            ..Default::default()
         };
         assert_eq!(
             option_label(crate::i18n::Lang::Zh, &entry),
@@ -1344,31 +1927,37 @@ mod tests {
         assert!(take_at(&t.file(), &t.lock(), "/q", std::slice::from_ref(&b.id), 20).is_empty());
     }
 
+    fn agent(session: &str) -> Actor {
+        Actor::Agent {
+            agent_kind: "claude".into(),
+            session_id: Some(session.into()),
+        }
+    }
+
     #[test]
-    fn take_checked_completes_into_history_and_reports_nothing_for_the_missing() {
+    fn an_agent_completing_a_todo_moves_it_into_the_history_as_that_agent() {
         let t = TempStore::new();
         let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
         let b = add_at(&t.file(), &t.lock(), "/p", "b").unwrap();
-        let taken =
-            take_checked_at(&t.file(), &t.lock(), "/p", std::slice::from_ref(&a.id), 20).unwrap();
-        assert_eq!(taken.len(), 1);
-        assert_eq!(taken[0].id, a.id);
-        // Same effect as the GUI checkbox: out of the queue, into the history, restorable.
+        let done =
+            complete_for_agent_at(&t.file(), &t.lock(), "/p", &a.id, &agent("s1"), 1_000, 20)
+                .unwrap();
+        assert_eq!(done.id, a.id);
+        // Out of the queue, into the history, restorable.
         let pending: Vec<_> = list_at(&t.file(), "/p").into_iter().map(|e| e.id).collect();
         assert_eq!(pending, vec![b.id.clone()]);
         let hist = history_at(&t.file(), "/p");
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0].id, a.id);
         assert!(hist[0].done_at_ms > 0);
-        // Already gone, unknown project, no ids: nothing taken, and that is not an error.
-        for (project, ids) in [
-            ("/p", vec![a.id.clone()]),
-            ("/q", vec![b.id.clone()]),
-            ("/p", Vec::new()),
-        ] {
-            assert!(take_checked_at(&t.file(), &t.lock(), project, &ids, 20)
-                .unwrap()
-                .is_empty());
+        assert_eq!(hist[0].done_by, Some(agent("s1")));
+        assert_eq!(hist[0].done_how, Some(DoneHow::Agent));
+        // Already gone, or in no such project: nothing to complete.
+        for (project, id) in [("/p", &a.id), ("/q", &b.id)] {
+            assert_eq!(
+                complete_for_agent_at(&t.file(), &t.lock(), project, id, &agent("s1"), 1_000, 20),
+                Err(CompleteError::NotPending)
+            );
         }
         assert!(restore_at(&t.file(), &t.lock(), "/p", &a.id));
         assert_eq!(list_at(&t.file(), "/p").len(), 2);
@@ -1376,22 +1965,395 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn take_checked_reports_a_failed_commit_and_leaves_the_entry_pending() {
+    fn completing_reports_a_failed_commit_and_leaves_the_entry_pending() {
         use std::os::unix::fs::PermissionsExt;
         let t = TempStore::new();
         let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
         // A read-only directory refuses the temp file the atomic write starts with.
         std::fs::set_permissions(&t.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let writable_anyway = std::fs::File::create(t.dir.join("probe")).is_ok();
-        let result = take_checked_at(&t.file(), &t.lock(), "/p", std::slice::from_ref(&a.id), 20);
+        let result =
+            complete_for_agent_at(&t.file(), &t.lock(), "/p", &a.id, &agent("s1"), 1_000, 20);
         std::fs::set_permissions(&t.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         if writable_anyway {
             // root ignores directory permissions, so the failure cannot be provoked there.
             return;
         }
-        assert_eq!(result, Err(MutationError::Persist));
+        assert_eq!(result, Err(CompleteError::Persist));
         assert_eq!(list_at(&t.file(), "/p").len(), 1);
         assert!(history_at(&t.file(), "/p").is_empty());
+    }
+
+    /// A pending todo in `/p`, claimed by `by` at `T` for the default lease.
+    const T: u64 = 1_800_000_000_000;
+
+    fn claimed_todo(t: &TempStore, text: &str, by: &Actor) -> TodoEntry {
+        let entry = add_at(&t.file(), &t.lock(), "/p", text).unwrap();
+        claim_at(
+            &t.file(),
+            &t.lock(),
+            "/p",
+            &entry.id,
+            by,
+            T,
+            DEFAULT_LEASE_MS,
+        )
+        .unwrap();
+        entry
+    }
+
+    #[test]
+    fn of_two_agents_claiming_at_once_exactly_one_wins() {
+        let t = TempStore::new();
+        let todo = add_at(&t.file(), &t.lock(), "/p", "contended").unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let winners: Vec<bool> = (0..8)
+            .map(|n| {
+                let (file, lock, id, barrier) =
+                    (t.file(), t.lock(), todo.id.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    claim_at(
+                        &file,
+                        &lock,
+                        "/p",
+                        &id,
+                        &agent(&format!("s{n}")),
+                        T,
+                        DEFAULT_LEASE_MS,
+                    )
+                    .is_ok()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(winners.iter().filter(|won| **won).count(), 1, "{winners:?}");
+        let held = list_at(&t.file(), "/p")[0].claim.clone().unwrap();
+        assert_eq!(held.lease_until_ms, T + DEFAULT_LEASE_MS);
+    }
+
+    #[test]
+    fn a_claim_belongs_to_one_conversation_and_lapses_with_its_lease() {
+        let t = TempStore::new();
+        let todo = claimed_todo(&t, "a", &agent("s1"));
+        let taken = |by: &Actor, now: u64| {
+            claim_at(
+                &t.file(),
+                &t.lock(),
+                "/p",
+                &todo.id,
+                by,
+                now,
+                DEFAULT_LEASE_MS,
+            )
+        };
+        // Same family, another conversation: not the same claimant.
+        assert!(matches!(
+            taken(&agent("s2"), T + 1),
+            Err(ClaimError::Taken(_))
+        ));
+        // The owner renews, and the lease never shrinks.
+        let renewed = taken(&agent("s1"), T + 10).unwrap();
+        assert!(renewed.renewed);
+        assert_eq!(renewed.claim.at_ms, T);
+        assert_eq!(renewed.claim.lease_until_ms, T + 10 + DEFAULT_LEASE_MS);
+        // Once the lease ran out the todo is free, whoever held it.
+        let free_at = T + 10 + DEFAULT_LEASE_MS;
+        let took_over = taken(&agent("s2"), free_at).unwrap();
+        assert!(!took_over.renewed);
+        assert_eq!(took_over.claim.by, agent("s2"));
+        assert_eq!(
+            claim_at(&t.file(), &t.lock(), "/p", "nope", &agent("s1"), T, 1),
+            Err(ClaimError::NotFound)
+        );
+    }
+
+    #[test]
+    fn an_agent_without_a_session_is_told_apart_by_its_family_alone() {
+        let t = TempStore::new();
+        let bare = |kind: &str| Actor::Agent {
+            agent_kind: kind.into(),
+            session_id: None,
+        };
+        let todo = claimed_todo(&t, "a", &bare("cursor"));
+        let again = claim_at(&t.file(), &t.lock(), "/p", &todo.id, &bare("cursor"), T, 1);
+        assert!(again.unwrap().renewed);
+        let other = claim_at(&t.file(), &t.lock(), "/p", &todo.id, &bare("codex"), T, 1);
+        assert!(matches!(other, Err(ClaimError::Taken(_))));
+        // A conversation of a family whose host said nothing is a different claimant.
+        let session = claim_at(&t.file(), &t.lock(), "/p", &todo.id, &agent("s1"), T, 1);
+        assert!(matches!(session, Err(ClaimError::Taken(_))));
+    }
+
+    #[test]
+    fn releasing_is_for_the_owner_or_a_person() {
+        let t = TempStore::new();
+        let todo = claimed_todo(&t, "a", &agent("s1"));
+        let release =
+            |by: &Actor, now: u64| release_at(&t.file(), &t.lock(), "/p", &todo.id, by, now);
+        assert!(matches!(
+            release(&agent("s2"), T + 1),
+            Err(ReleaseError::HeldByOther(_))
+        ));
+        let held = list_at(&t.file(), "/p")[0].claim.clone().unwrap();
+        assert_eq!(release(&Actor::Human, T + 1), Ok(Released::Released(held)));
+        assert_eq!(release(&agent("s1"), T + 2), Ok(Released::NotClaimed));
+        // A lapsed claim is no obstacle to anybody and reads as "nothing to release".
+        claim_at(&t.file(), &t.lock(), "/p", &todo.id, &agent("s1"), T, 10).unwrap();
+        assert_eq!(release(&agent("s2"), T + 10), Ok(Released::NotClaimed));
+        assert!(list_at(&t.file(), "/p")[0].claim.is_none());
+    }
+
+    #[test]
+    fn a_reminder_for_the_person_refuses_agents_and_drops_the_claim() {
+        let t = TempStore::new();
+        let todo = claimed_todo(&t, "call her", &agent("s1"));
+        assert_eq!(
+            set_reminder_only_at(&t.file(), &t.lock(), "/p", &todo.id, true),
+            Ok(true)
+        );
+        let entry = list_at(&t.file(), "/p").remove(0);
+        assert!(entry.reminder_only && entry.claim.is_none());
+        assert_eq!(
+            set_reminder_only_at(&t.file(), &t.lock(), "/p", &todo.id, true),
+            Ok(false)
+        );
+        assert_eq!(
+            claim_at(&t.file(), &t.lock(), "/p", &todo.id, &agent("s1"), T, 1),
+            Err(ClaimError::ReminderOnly)
+        );
+        assert_eq!(
+            complete_for_agent_at(&t.file(), &t.lock(), "/p", &todo.id, &agent("s1"), T, 20),
+            Err(CompleteError::Refused(CompleteRefusal::ReminderOnly))
+        );
+        assert_eq!(
+            list_at(&t.file(), "/p").len(),
+            1,
+            "refusing completes nothing"
+        );
+        // Turned off, it is an ordinary todo again; a missing one is reported.
+        assert_eq!(
+            set_reminder_only_at(&t.file(), &t.lock(), "/p", &todo.id, false),
+            Ok(true)
+        );
+        assert!(claim_at(&t.file(), &t.lock(), "/p", &todo.id, &agent("s1"), T, 1).is_ok());
+        assert_eq!(
+            set_reminder_only_at(&t.file(), &t.lock(), "/p", "nope", true),
+            Err(ReminderError::NotFound)
+        );
+    }
+
+    #[test]
+    fn an_agent_may_not_complete_a_todo_another_conversation_holds() {
+        let t = TempStore::new();
+        let todo = claimed_todo(&t, "a", &agent("s1"));
+        let done = |by: &Actor, now: u64| {
+            complete_for_agent_at(&t.file(), &t.lock(), "/p", &todo.id, by, now, 20)
+        };
+        assert!(matches!(
+            done(&agent("s2"), T + 1),
+            Err(CompleteError::Refused(CompleteRefusal::ClaimedByOther(_)))
+        ));
+        assert_eq!(list_at(&t.file(), "/p").len(), 1);
+        // Once the lease lapsed it is anyone's, and the completion names the one who did it.
+        let finished = done(&agent("s2"), T + DEFAULT_LEASE_MS).unwrap();
+        assert_eq!(finished.id, todo.id);
+        let record = history_at(&t.file(), "/p").remove(0);
+        assert_eq!(record.done_by, Some(agent("s2")));
+    }
+
+    #[test]
+    fn completion_records_who_and_how_and_a_restore_leaves_no_claim() {
+        let t = TempStore::new();
+        let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
+        let b = add_at(&t.file(), &t.lock(), "/p", "b").unwrap();
+        let c = claimed_todo(&t, "c", &agent("s1"));
+        take_at(&t.file(), &t.lock(), "/p", std::slice::from_ref(&a.id), 20);
+        take_as_at(
+            &t.file(),
+            &t.lock(),
+            "/p",
+            std::slice::from_ref(&b.id),
+            20,
+            &Completion::checked(),
+        );
+        take_as_at(
+            &t.file(),
+            &t.lock(),
+            "/p",
+            std::slice::from_ref(&c.id),
+            20,
+            &Completion::by_agent(agent("s1")),
+        );
+        let history = history_at(&t.file(), "/p");
+        let of = |id: &str| history.iter().find(|done| done.id == id).unwrap();
+        assert_eq!(
+            (of(&a.id).done_by.clone(), of(&a.id).done_how),
+            (Some(Actor::Human), Some(DoneHow::Dispatched))
+        );
+        assert_eq!(
+            (of(&b.id).done_by.clone(), of(&b.id).done_how),
+            (Some(Actor::Human), Some(DoneHow::Checked))
+        );
+        assert_eq!(
+            (of(&c.id).done_by.clone(), of(&c.id).done_how),
+            (Some(agent("s1")), Some(DoneHow::Agent))
+        );
+        // Restored, the todo is pending again and nobody holds it.
+        assert!(restore_at(&t.file(), &t.lock(), "/p", &c.id));
+        assert!(list_at(&t.file(), "/p")[0].claim.is_none());
+    }
+
+    #[test]
+    fn a_sign_of_life_extends_only_the_owners_lease() {
+        let t = TempStore::new();
+        let todo = claimed_todo(&t, "a", &agent("s1"));
+        let touch = |by: &Actor, now: u64| {
+            touch_claim_at(
+                &t.file(),
+                &t.lock(),
+                "/p",
+                &todo.id,
+                by,
+                now,
+                DEFAULT_LEASE_MS,
+            )
+        };
+        assert!(!touch(&agent("s2"), T + 5));
+        assert!(touch(&agent("s1"), T + 5));
+        assert_eq!(
+            list_at(&t.file(), "/p")[0]
+                .claim
+                .as_ref()
+                .unwrap()
+                .lease_until_ms,
+            T + 5 + DEFAULT_LEASE_MS
+        );
+        // Not claimed: nothing to extend.
+        let free = add_at(&t.file(), &t.lock(), "/p", "free").unwrap();
+        assert!(!touch_claim_at(
+            &t.file(),
+            &t.lock(),
+            "/p",
+            &free.id,
+            &agent("s1"),
+            T,
+            1
+        ));
+    }
+
+    #[test]
+    fn leases_are_renewed_when_half_gone_and_claims_of_ended_conversations_let_go() {
+        let t = TempStore::new();
+        let lease = 1_000;
+        let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
+        let b = add_at(&t.file(), &t.lock(), "/p", "b").unwrap();
+        claim_at(&t.file(), &t.lock(), "/p", &a.id, &agent("s1"), T, lease).unwrap();
+        claim_at(&t.file(), &t.lock(), "/p", &b.id, &agent("s2"), T, lease).unwrap();
+        let lease_of = |id: &str| {
+            list_at(&t.file(), "/p")
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .and_then(|entry| entry.claim)
+                .map(|claim| claim.lease_until_ms)
+        };
+        let of_s1 = |claim: &Claim| claim_is_of_any_session(claim, &["s1".to_string()]);
+
+        // More than half of the lease left: the file is not rewritten.
+        assert_eq!(
+            renew_claims_where(&t.file(), &t.lock(), of_s1, T + 100, lease),
+            0
+        );
+        assert_eq!(lease_of(&a.id), Some(T + lease));
+        // Past half: the lease runs from now again, for the matching conversation only.
+        assert_eq!(
+            renew_claims_where(&t.file(), &t.lock(), of_s1, T + 600, lease),
+            1
+        );
+        assert_eq!(lease_of(&a.id), Some(T + 600 + lease));
+        assert_eq!(lease_of(&b.id), Some(T + lease));
+        // A lapsed claim is not revived by this: only its owner's own write does that.
+        assert_eq!(
+            renew_claims_where(&t.file(), &t.lock(), of_s1, T + 5_000, lease),
+            0
+        );
+
+        // A conversation that ended lets go; the one still running keeps its claim.
+        let ended = vec!["s1".to_string()];
+        assert_eq!(
+            release_claims_where(&t.file(), &t.lock(), |claim| claim_is_of_any_session(
+                claim, &ended
+            )),
+            1
+        );
+        assert_eq!(lease_of(&a.id), None);
+        assert!(lease_of(&b.id).is_some());
+        // Nothing left to let go: no rewrite, no change.
+        assert_eq!(
+            release_claims_where(&t.file(), &t.lock(), |claim| claim_is_of_any_session(
+                claim, &ended
+            )),
+            0
+        );
+        let bare = Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: None,
+        };
+        let claim = Claim {
+            by: bare,
+            at_ms: 1,
+            lease_until_ms: 2,
+        };
+        assert!(
+            !claim_is_of_any_session(&claim, &ended),
+            "no session: only the lease ends it"
+        );
+        assert!(!claim_is_of_session(&claim, "cursor", "s9"));
+        assert!(claim_is_of_session(
+            &Claim {
+                by: agent("s9"),
+                at_ms: 1,
+                lease_until_ms: 2
+            },
+            "claude",
+            "s9"
+        ));
+    }
+
+    #[test]
+    fn the_person_completing_a_todo_from_a_terminal_is_recorded_as_ticking_it() {
+        let t = TempStore::new();
+        let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
+        let done = take_checked_by_person_at(&t.file(), &t.lock(), "/p", &a.id, 20).unwrap();
+        assert_eq!(done.map(|entry| entry.id), Some(a.id.clone()));
+        assert_eq!(
+            history_at(&t.file(), "/p")[0].done_how,
+            Some(DoneHow::Checked)
+        );
+        assert_eq!(
+            take_checked_by_person_at(&t.file(), &t.lock(), "/p", &a.id, 20).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn claims_and_marks_written_before_they_existed_read_back_as_none() {
+        // A todos.json from before claims: no fields, so nothing is claimed or marked.
+        let legacy = r#"{"projects":{"/p":[{"id":"x","text":"old","createdAtMs":1}]},
+            "history":{"/p":[{"id":"y","text":"older","createdAtMs":1,"doneAtMs":2}]}}"#;
+        let file: TodoFile = serde_json::from_str(legacy).unwrap();
+        let entry = &file.projects["/p"][0];
+        assert!(entry.claim.is_none() && !entry.reminder_only && entry.created_by.is_none());
+        let done = &file.history["/p"][0];
+        assert!(done.done_by.is_none() && done.done_how.is_none() && !done.reminder_only);
+        // And what is written for an unmarked todo stays as small as it was.
+        let json = serde_json::to_string(entry).unwrap();
+        assert!(
+            !json.contains("claim") && !json.contains("reminderOnly"),
+            "{json}"
+        );
     }
 
     #[test]
@@ -1551,6 +2513,7 @@ mod tests {
             created_at_ms: 1,
             agent_kind: None,
             attachments: vec![attachment],
+            ..Default::default()
         };
         let label = option_label(crate::i18n::Lang::En, &entry);
         let request = AskRequest::new(

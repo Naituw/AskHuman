@@ -1331,6 +1331,27 @@ impl AgentRegistry {
         inner.active.iter().map(|r| r.session_id.clone()).collect()
     }
 
+    /// Session ids the registry tracked and saw end (it keeps the recent ones). A session that is
+    /// active again under the same id is not over, and one the registry never tracked is not here:
+    /// callers that act on "ended" must not mistake "unknown" for it.
+    pub fn ended_session_ids(&self) -> Vec<String> {
+        let inner = self.inner.lock().unwrap();
+        let mut ids: Vec<String> = inner
+            .ended
+            .iter()
+            .filter(|record| {
+                !inner
+                    .active
+                    .iter()
+                    .any(|active| active.session_id == record.session_id)
+            })
+            .map(|record| record.session_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// 弹窗 → Agent 状态窗口的严格寻址门控：只有家族与会话 ID 同时命中活动记录才算匹配。
     /// 不按 pid / cwd / 家族单独猜测，避免并发会话时把快捷入口指向错误 Agent。
     pub fn has_active_session(&self, kind: AgentKind, session_id: &str) -> bool {
@@ -2337,6 +2358,24 @@ mod tests {
         assert!(!r.knows_session(AgentKind::Cursor, "other"));
         assert_eq!(r.inner.lock().unwrap().active.len(), 0);
         assert_eq!(r.inner.lock().unwrap().ended.len(), 1);
+    }
+
+    #[test]
+    fn only_a_session_seen_to_end_is_listed_as_ended() {
+        let r = reg();
+        let event = |event, session: &str, at| {
+            r.apply_event(AgentKind::Cursor, event, session, None, None, at);
+        };
+        // Never tracked, running, and ended: only the last is "ended"; an unknown one is not.
+        event(LifecycleEvent::SessionStart, "running", 100);
+        event(LifecycleEvent::SessionStart, "gone", 101);
+        event(LifecycleEvent::SessionEnd, "gone", 110);
+        assert_eq!(r.ended_session_ids(), vec!["gone".to_string()]);
+        // Resumed under the same id: it is running again, so it is not over.
+        event(LifecycleEvent::SessionStart, "gone", 120);
+        assert!(r.ended_session_ids().is_empty());
+        event(LifecycleEvent::SessionEnd, "gone", 130);
+        assert_eq!(r.ended_session_ids(), vec!["gone".to_string()]);
     }
 
     #[test]

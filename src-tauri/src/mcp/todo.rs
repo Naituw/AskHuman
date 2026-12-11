@@ -23,22 +23,23 @@ use crate::todos::Actor;
 /// The description of the `todo` tool (what the Agent reads in `tools/list`).
 pub(super) const TODO_DESCRIPTION: &str = "Manage the todo queue of the current project: tasks the human saved to \
 pick up later (they appear as choices at the end-of-task handoff, in the Todos window and in IM). Pick an `action`: \
-`list` shows the pending todos with their stable ids, origin and attachments; `get` shows one todo in full \
+`list` shows the pending todos with their stable ids, status, origin and attachments; `get` shows one todo in full \
 (`todoId`); `add` appends a todo (`text`, optional `files` to attach); `update` attaches `files` to a todo or removes \
-`removeAttachmentIds` from it (`todoId`); `done` marks a todo complete (`todoId`); `help` explains the actions \
-(optional `topic`). `todoId` is the id that `list` or `add` returned. Add a todo only when the human asked to record \
-a deferred task or accepted a concrete suggestion for later, and attach files only when they asked for it; never use \
-todos for your own work plan. Use `update` only when the human explicitly asks to attach or remove files; you can \
-remove only attachments an agent added. Use `done` only after you finished the work the human asked you to do for \
-that todo: never for a reminder meant for the human or a todo you were not asked to handle. A completed todo moves to \
-the execution history, where the human can restore it. Uses the trusted native session's project when available, \
-otherwise the MCP server's cwd (git root).";
+`removeAttachmentIds` from it (`todoId`); `claim` takes a todo you are going to work on so no other agent does \
+(`todoId`); `release` gives a claimed todo back (`todoId`); `done` marks a todo complete (`todoId`); `help` explains \
+the actions (optional `topic`). `todoId` is the id that `list` or `add` returned. Add a todo only when the human asked \
+to record a deferred task or accepted a concrete suggestion for later, and attach files only when they asked for it; \
+never use todos for your own work plan. Use `update` only when the human explicitly asks to attach or remove files; \
+you can remove only attachments an agent added. `claim` a todo before you work on it and `done` it once you finished \
+the work; never claim or complete a reminder meant for the human (one marked `status: reminder for the human` is \
+refused) or a todo another agent holds. A completed todo moves to the execution history, where the human can restore \
+it. Uses the trusted native session's project when available, otherwise the MCP server's cwd (git root).";
 
 /// Input of the `todo` tool. Which fields matter depends on the `action`; the rest are ignored.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoParams {
-    /// What to do: `list`, `get`, `add`, `update`, `done` or `help`.
+    /// What to do: `list`, `get`, `add`, `update`, `claim`, `release`, `done` or `help`.
     pub action: TodoAction,
     /// `add`: the todo as one concrete, executable sentence, ideally under 100 characters.
     #[serde(default)]
@@ -47,13 +48,13 @@ pub struct TodoParams {
     /// Files up to 10 MiB are copied into managed storage; larger ones are kept as references.
     #[serde(default)]
     pub files: Option<Vec<String>>,
-    /// `get`, `update`, `done`: the stable id of the todo, as returned by `list` or `add`.
+    /// `get`, `update`, `claim`, `release`, `done`: the stable id of the todo, as returned by `list` or `add`.
     #[serde(default)]
     pub todo_id: Option<String>,
     /// `update`: ids of attachments to remove from the todo; only attachments an agent added can be removed.
     #[serde(default)]
     pub remove_attachment_ids: Option<Vec<String>>,
-    /// `help`: a topic to explain (`attachments`); omit it for the overview of the actions.
+    /// `help`: a topic to explain (`attachments`, `claims`); omit it for the overview of the actions.
     #[serde(default)]
     pub topic: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
@@ -180,7 +181,11 @@ fn request_from(params: &TodoParams) -> Result<TodoRequest, TodoError> {
     request.topic = params.topic.clone();
     if matches!(
         params.action,
-        TodoAction::Get | TodoAction::Update | TodoAction::Done
+        TodoAction::Get
+            | TodoAction::Update
+            | TodoAction::Claim
+            | TodoAction::Release
+            | TodoAction::Done
     ) {
         request.todo = params
             .todo_id
@@ -360,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             schema["properties"]["action"]["enum"],
-            json!(["list", "get", "add", "update", "done", "help"])
+            json!(["list", "get", "add", "update", "claim", "release", "done", "help"])
         );
     }
 
@@ -426,10 +431,37 @@ mod tests {
     }
 
     #[test]
+    fn claiming_and_releasing_work_on_one_todo_named_by_its_id() {
+        let id = "5f3c9a1e-0000-4000-8000-000000000001";
+        for action in ["claim", "release"] {
+            let request = request_from(&params(json!({"action": action, "todoId": id}))).unwrap();
+            assert_eq!(request.todo, Some(TodoRef::Id(id.into())), "{action}");
+            let missing = request_from(&params(json!({"action": action}))).unwrap();
+            assert_eq!(missing.todo, None, "{action}");
+        }
+        assert!(TodoAction::Claim.writes() && TodoAction::Release.writes());
+        assert!(!TodoAction::List.writes() && !TodoAction::Get.writes());
+    }
+
+    #[test]
     fn well_formed_calls_that_did_not_go_through_read_as_tool_errors() {
         let viewer = Actor::Human;
         let refused = finish(Err(TodoError::NotPending { index: 1 }), &viewer).unwrap();
         assert_eq!(refused.is_error, Some(true));
+        // Holding back a todo is an answer, not a mistake in the call.
+        for error in [
+            TodoError::ReminderOnly { text: "x".into() },
+            TodoError::ClaimedByOther {
+                claim: crate::todos::Claim {
+                    by: Actor::Human,
+                    at_ms: 1,
+                    lease_until_ms: 2,
+                },
+                action: TodoAction::Claim,
+            },
+        ] {
+            assert!(!is_invalid_params(&error));
+        }
         let wrong = finish(Err(TodoError::MissingText), &viewer).unwrap_err();
         assert_eq!(wrong.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     }
@@ -460,7 +492,9 @@ mod tests {
 
     #[test]
     fn the_tool_description_names_every_action_and_the_rules_that_bind_an_agent() {
-        for action in ["list", "get", "add", "update", "done", "help"] {
+        for action in [
+            "list", "get", "add", "update", "claim", "release", "done", "help",
+        ] {
             assert!(
                 TODO_DESCRIPTION.contains(&format!("`{action}`")),
                 "{action}"
@@ -469,7 +503,8 @@ mod tests {
         for rule in [
             "never use todos for your own work plan",
             "only attachments an agent added",
-            "never for a reminder meant for the human",
+            "never claim or complete a reminder meant for the human",
+            "or a todo another agent holds",
         ] {
             assert!(TODO_DESCRIPTION.contains(rule), "{rule}");
         }
