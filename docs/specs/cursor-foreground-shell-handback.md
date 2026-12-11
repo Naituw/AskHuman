@@ -1,0 +1,359 @@
+# Cursor 前台 Shell 超时「透明交还」（B2）规格
+
+> 状态：**设计定稿，待实现** · 日期：2026-12-11 · 分支：`feat/cursor-shell-handback`（独立 Dev Worktree `../HumanInLoop-handback`）· 关联项目待办 #5
+> 适用：Cursor Desktop 3.33.x（`agent-host-daemon`）· macOS · zsh。其他平台 / 其他 Shell 不改写（特性自动关闭）。
+> 标记：✅ 已验证（源码 / 本机实测）· 🔶 推断（有源码依据但未端到端验证）· ❓ 未验证（实现阶段由测试或真机实验覆盖）
+
+## 0. 一句话
+
+对 Cursor 前台 `Shell` 调用中「声明 `timeout` > 30 s 且没有状态副作用的**纯命令**」，在 `preToolUse` hook 里把命令改写成：**原命令逐字**放进 Cursor 自己那个 zsh 的子 shell 里后台运行，由 `AskHuman __bg handback await` 在前台转发输出、返回原退出码；到达声明时限 T 时，等待器把**仍在运行**的作业「交还」给 `__bg` 登记表并正常返回。于是这次调用**从不进入 Cursor 的后台登记表**，作业结束时 Cursor 不会再发起那一轮**计费的唤醒**。
+
+## 1. 背景
+
+### 1.1 问题（来源①）
+
+Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `timeout`，缺省 30 s）后会被自动「收编」进后台登记表（`backgroundShellManager.adopt`）。被收编的命令一旦退出，Cursor 会**立刻同步发起一轮新的唤醒对话**（`setOnCompletionEnqueued` → `startTurn`），这一轮**单独计费**（按次套餐多扣 1 次 Request，按量套餐重发整段上下文）。
+
+已有的 `AskHuman __bg` 只覆盖「agent 显式后台化」的命令（来源②）；来源①是 agent 以为在前台等、实际被 Cursor 偷偷收编的命令，`__bg` 管不到。详见 `docs/investigations/cursor-3.33-molten-integration.md` §3.6。
+
+### 1.2 为什么只能在进入 Cursor 之前拦
+
+- 唤醒在「完成入队」那一刻同步决定：创建宿主时未开启 `coalesceBackgroundWakeups`（默认 `false`），任何已进入后台登记表的任务一旦退出，`setOnCompletionEnqueued`（`daemon.cjs:16552`）当场同步调用 `startTurn(...)`。✅（`docs/investigations/cursor-3.33-molten-integration.md` §3.5）
+- 唯一的静默唤醒路径是 `daemon.sock` 的 `abortAllBackgroundWork(..., { suppressWakeups: true })`，它会**强杀**运行中的进程，且属于未公开 RPC，已评估并排除（同文档 §3.5-4）。✅
+- 所以**任何**「事后取消 / 静默唤醒」都不可用；只能让命令**根本不进入**登记表。
+- 唯一能影响执行的杠杆是 `preToolUse` hook：`updated_input` 只允许改 `command` / `cwd` / `timeout` 三个字段；多个 hook 同时给出改写时**先到先得**。✅
+
+### 1.3 现状数据（本机 hook 日志，约 9 小时窗口）
+
+| 指标 | 数值 |
+|---|---|
+| 非 AskHuman 的 `Shell` preToolUse 事件 | 1557 |
+| 声明 `timeout` > 30 s | 243（15.6%） |
+| 其中「纯命令」（AST 判定） | 185（占全部 11.9%） |
+| 声明较长但 < 30 s 就结束的比例 | ≈ 86%（T 多半是 agent 的「保险性」填写） |
+| 实际在 T 附近被收编（耗时 ≈ T） | 2 次（T=900000 / 实耗 900009 ms；T=180000 / 实耗 180005 ms），**都是纯命令** |
+| 全部命令中纯命令占比 | 87.2% |
+
+性能基线（本机 hook 日志）：
+
+| 项 | p10 | p50 | p90 | p99 |
+|---|---|---|---|---|
+| 原生 Shell 调用下限 | 84 ms | 118 ms | — | — |
+| `AskHuman __agent-hook cursor activity` 一次（n=6363） | — | 23 ms | 34 ms | 228 ms |
+
+原生 118 ms 的下限主要来自 zsh 启动、快照回放与 `dump_zsh_state`。B2 每个被改写的调用额外增加一次 AskHuman 进程启动（≈ 25–50 ms，约占全部调用的 12%）。
+
+## 2. 目标与非目标
+
+**目标**
+
+1. 被接管的命令**不再进入** Cursor 后台登记表 → 作业结束不触发计费唤醒。
+2. **不延长等待时间**：agent 在它声明的 T 准点拿回控制权，不改变 agent 的意图与「卡住自愈」能力。
+3. **尽量不改变命令行为**：别名、函数、环境、选项、cwd、退出码、输出、行号一致；做不到的地方显式列在 §7。
+4. 任何异常一律**回退到原命令**（fail-open），宁可不保护也不能让命令跑不起来或语义变化。
+
+**非目标**
+
+- 不接管 `timeout` ≤ 30 s 的调用（首版；先验证再扩）。
+- 不接管有状态副作用的命令（`cd` 非开头位置、`export`、`source`、`alias`、函数定义、赋值链等）。
+- 不接管 AskHuman 自身命令（它们由既有 `askhuman-timeout` hook 拉满 24 h）。
+- 不处理「用户在 UI 手动点 Move to background / 运行中插话 Steer」产生的收编，它们由既有 B1+ 兜底护栏处理。
+- 不做 Linux / Windows（首版）。
+
+## 3. 决策记录
+
+| # | 决策 | 日期 / 来源 |
+|---|---|---|
+| D1 | 不延长等待时间、不让 agent 改 `timeout`：「违反 agent 意图，并且可能导致 agent 性能下降」 | 2026-12-11 用户 |
+| D2 | 采用 **B「透明接管超时」**：hook 改写命令，AskHuman 在 T 准点交还；否决 A（超 T 拒绝并要求改用 `__bg`）、延长等待（B/G/F）、D+、「等 Cursor 修复」 | 2026-12-11 用户 |
+| D3 | 具体实现取 **B2**：原命令在 Cursor 自己的 zsh 里 fork 子 shell 执行（B1 的「子进程 `zsh -c`」会丢别名 / 函数，已否决，见 §4.1 证据） | 本规格 |
+| D4 | 范围：**只接管声明 T > 30 s 的纯命令**（约 12%），先验证再扩 | 2026-12-11 用户 |
+| D5 | 先写文档；测试要覆盖完整（「这个改动影响很大」） | 2026-12-11 用户 |
+| D6 | 真机（Cursor 真实执行器）实验**运行前必须先向用户申请**（用户需切换到有配额的账号） | 2026-12-11 用户 |
+| D7 | 实现位置：独立 Dev Worktree（主 worktree 有无关的未提交改动） | 2026-12-11 用户 |
+| D8 | **开关**：跟随既有「后台完成防护」开关（`cursorDesktop.suppressBackgroundCompletionFollowUp`，默认关），**不单设子开关** | 2026-12-11 用户 |
+| D9 | **形态**：采用 §5.3 的 exec + trap 形态，**开放给所有权限模式**；接受非 Run Everything 用户的权限审批变多（含 §6 的风险）；**在设置说明里写明会导致审批变多即可** | 2026-12-11 用户 |
+| D10 | 备选「权限中性形态」（管道 + 仅新增 AskHuman，见附录 A）**未采用**，保留作为审批代价不可接受时的后手 | 2026-12-11 用户 |
+
+## 4. Cursor 原生实现事实
+
+> 来源：`/Applications/Cursor.app/.../agent-host-daemon/dist/bin/daemon.cjs`（3.33.23，约 24 MB 单文件）。字符偏移随版本变化，**以函数名检索**。
+
+### 4.1 Shell 执行模型 ✅
+
+- 每次调用启动一个新的 `/bin/zsh -c`（login、非交互），`detached: true`（独立进程组，`pgid == pid`）。
+- stdio 为 `[stdin, stdout(pipe), stderr(pipe), fd3, fd4, fd5]`：
+  - stdin：`pipeStdin` 为真时是一根管道（agent 可向运行中的命令写入），否则为 `ignore` 且命令末尾追加 ` < /dev/null`；本机各模式实际取值在真机实验里核对（R11）；
+  - fd3：状态快照（读端）；fd4：状态回写（写端）；fd5：命令文本。
+- 脚本前导（`ZshState.execute`）：从 fd5 读出命令后 `exec 5<&-` → `snap=$(command cat <&3)` → `unsetopt aliases; unalias -m '*'` → 定义 `dump_zsh_state` → `eval "$snap"`（还原环境 / 选项 / 函数 / 别名）→ 还原沙箱环境变量 → `export PWD` → `setopt aliases` → **`builtin eval "$1"`**（命令文本；`keepBackgroundJobs` 时追加 ` 3<&- 4>&-`，非 `pipeStdin` 时追加 ` < /dev/null`）→ `COMMAND_EXIT_CODE=$?; dump_zsh_state >&4; exit $COMMAND_EXIT_CODE`。
+- stdout / stderr 都是管道（非 tty），`TERM=dumb`、`NO_COLOR=1`。
+- **状态快照内容**（`dump_zsh_state`）：`$PWD`、**已导出**环境变量（`typeset -xp`，过滤 `*_proxy`、`CURSOR_SANDBOX`、`CURSOR_CONVERSATION_ID`、`CURSOR_REQUEST_ID` 等）、`setopt` 选项（排除 `errreturn / nounset / pipefail`）、**全部函数**（`typeset +f`）、别名（普通 / 全局 / 后缀）。**不含**未导出的 shell 变量 → 改写用的临时变量不会泄漏进下一条命令，但**函数会**（所以改写绝不定义函数）。
+- **别名 / 函数是真实存在的**：本机快照约 1100 个函数、234 个别名，如 `ls='ls -G'`、`grep='grep --color=auto --exclude-dir={.bzr,CVS,.git,.hg,.svn,.idea,.tox,.venv,venv}'`、`history=omz_history`、函数 `d` / `title` / `diff` / `default`。若命令跑在**子进程 `zsh -c`**（B1）里，这些全部丢失（`grep` 会去搜 `.git` / `.venv`）→ 必须在**原生 zsh 内 fork**（B2）。
+- **关闭陷阱**：zsh 退出后，若 stdio 在 **5000 ms** 内没有全部关闭（后台进程仍持有 fd），Cursor 对**整个进程组** `SIGKILL`（`killDetachedProcessGroup`，`daemon.cjs:5872`；`keepBackgroundJobs` 除外）。✅（本机 `287415.txt` 实证，见调查文档 §3.5）交还后的孤儿作业必须不持有 Cursor 的 stdout / stderr / fd3 / fd4。
+- **沙箱**：沙箱内的 shell 带 `CURSOR_SANDBOX=native`（以及 `__CURSOR_SANDBOX_OWNED_ENV` 等）；请求级环境变量 `CURSOR_CONVERSATION_ID`、`CURSOR_REQUEST_ID` 每次注入（`__bg` 已用前者解析会话）。
+
+### 4.2 超时、收编与唤醒 ✅
+
+- 前台调用的等待上限是 agent 声明的 `block_until_ms`（缺省 30 s）。`BackgroundableIterator` 的计时器到点 → `backgroundShellManager.adopt` → 模型看到「Command exceeded block_until_ms and was moved to background … Shell ID … PID … Output will continue to be written to <path>」。
+- 工具调用级执行守卫（取 agent 声明的 `block_until_ms`）：`max(tierHeadroom, blockMs + 30 s)`。⇒ **改写后设置的 Cursor 侧 `timeout` 必须 ≤ T + 30 s**，本规格取 **T + 15 s**，只作 fail-safe（等待器出问题时退回原生收编）。
+- 被收编的命令一旦退出 ⇒ 同步 `startTurn` 唤醒（§1.2）。本特性的全部意义就是让命令**不进入**这条路径。
+
+### 4.3 Hook 契约 ✅
+
+- `ShellExecutorWithHooks.applyUpdatedInput` 只落地 `args.command` / `args.workingDirectory` / `args.timeout`；**之后**才进入 `LocalShellStreamExecutor.run` 的 tree-sitter 解析、管理员黑名单和权限判定。⇒ **权限判定看到的是改写后的命令文本**（🔶 审批弹窗显示的文本也是它）。
+- 多个 hook 同时返回 `updated_input` 时，**第一个**非空者生效；各 hook 看到的都是**原始**输入（互不串联）。既有 `askhuman-timeout` hook 只对含 AskHuman 的原命令生效，与本特性互不重叠。
+- hook 输入**没有**权限模式 / 沙箱标志字段。
+
+### 4.4 权限判定（`shouldBlockShellCommand`）✅
+
+> 本节回答「不开 Run Everything 会怎样」。读自 `shouldBlockShellCommand`、`getShellAutoApprovalPolicy`、`buildShellApprovalDecisionFacts`、`cmdIsAllowedByAllowlist`、`isInShellAllowlist`、`matchesShell`、`unwrapCommandWrappers`、`COMMAND_WRAPPERS`、`analyzeWithParser`（shell-parser）、`areShellRedirectsAllowlistSafeForWorkspace`、`classifyRedirectPathTarget`、`isAllowedTmpPathWithOptions`。
+
+**解析**：tree-sitter-bash（上限 256 KB / 1 s）。**递归遍历整棵 AST**，每个 `command` 节点（含 `( )` 子 shell、管道、`if` / `for` 体、`$(…)`、`>(…)` 内的）都成为一个「可执行命令」`{name, args, fullText}`；`test_command`（`[[ … ]]`）、`declaration_command`（`export` / `typeset` …）、`unset_command`、纯赋值**不是** `command` 节点。解析失败（`ERROR` 节点、带反引号的命令替换等）⇒ `parsingFailed`。
+
+**判定**（`approvalMode` ∈ `unrestricted` / `allowlist` / `ask-every-time`；另有沙箱策略 `userConfiguredPolicy`）：
+
+| 模式 | 行为 |
+|---|---|
+| Run Everything（`unrestricted`） | 免审（不依赖解析结果；硬拒绝与管理员 / 团队黑名单仍按改写后的文本判定） |
+| Allowlist（非沙箱） | 每一个解析出的简单命令都要命中某条 `Shell(...)` 白名单（前缀匹配：`entry` 等于命令名，或 `command.startsWith(entry + " ")`；`env` / `time` / `nohup` / `timeout` / `xargs` / `nice` / `stdbuf` / `caffeinate` / `command` 等 wrapper 会先剥掉；路径形式的命令名同时生成 basename 形式）；**并且**所有重定向必须「白名单安全」，否则**整条命令里没有任何命令算命中 → 弹审批**；解析失败 / 无命令 ⇒ 弹审批 |
+| Ask every time | 自动批准只存在于 `unrestricted` / `allowlist` 两种模式 ⇒ **原生就是每条都弹**，与白名单无关 |
+| 沙箱自动运行（`allowlist` + 沙箱策略） | 命令被判为 `preapproved`（请求策略 ≤ 用户沙箱策略），**不看白名单**，在沙箱里直接运行；环境带 `CURSOR_SANDBOX=native`；若请求 `insecure_none`（需要出沙箱）则回到白名单判定 |
+
+**「白名单安全重定向」**只有三类：`/dev/null`；对安全 fd 的复制（`2>&1`）；**字面量**目标路径（不含 `$ ~ * ? [ { ( # ^` 反引号，不以 `=` 开头）且落在工作区或系统 tmp（macOS：`/private/tmp/`、`/private/var/folders/`；且不在 home 下、不在 `.git` 等受保护位置）。**目标里有变量展开一律不安全**；关闭 fd（`3>&-`）与 `<>`、process substitution 目标同样不安全。
+
+**审批弹窗**：列出「未在白名单」的命令并提供「加入白名单」；用户加入的是**前缀条目**。（🔶 弹窗展示的命令文本是改写后的文本，真机核对见 R1。）
+
+## 5. 设计（B2）
+
+### 5.1 适用门槛（hook 侧，任何一条不满足 ⇒ 不改写）
+
+1. 开关打开（跟随 `cursorDesktop.suppressBackgroundCompletionFollowUp`）且为 macOS、非 Dev 实例上下文。
+2. Cursor 的 `preToolUse`、`tool_name == "Shell"`、非子代理事件、`toolInputTruncated != true`。
+3. `tool_input.timeout` 存在且 **> 30 000 ms**（首版范围，D4）。hook 看到的 `timeout` 对普通前台命令总是已填好（agent 未声明时为缺省 30 000），所以 ≤ 30 s 的调用不改写；`timeout` 缺失 = 显式原生后台（来源②），由既有 `pre_tool_use_shell_denial` 处理。该 deny 判定**先于**本特性（给出 deny 时不再改写）。
+4. 命令文本不含 AskHuman 程序名（避免与 `askhuman-timeout` hook、`__bg` 自身冲突）。
+5. 命令通过 §5.2 的「纯命令」判定，长度 ≤ 64 KB（因为 §5.3 会复制一份，留足 256 KB 解析上限余量）。
+6. 作业目录创建成功（§5.5）；AskHuman 可执行文件的绝对路径可解析。
+
+任何一步出错（解析、IO、序列化）⇒ **不输出任何 `updated_input`**（fail-open），命令原样执行。
+
+### 5.2 「纯命令」静态判定（AST，tree-sitter-bash `=0.25.1`，复用 `shell_safety.rs`）
+
+纯 = 把命令放进子 shell 执行，**除输出与退出码外没有任何对父 shell 可见的效果**。必须全部满足：
+
+| 规则 | 说明 |
+|---|---|
+| 语法干净 | `tree.root_node().has_error()` 为假；含 zsh 专有语法（glob 限定符、`=(…)`、`foreach`、`repeat`、`&!`）会产生 `ERROR` ⇒ 不纯 |
+| 无状态变更内建 | 不含 `cd`（**开头的 `cd X &&` 例外，见下**）、`pushd` / `popd`、`export`、`unset`、`set` / `setopt` / `unsetopt`、`alias` / `unalias`、`source` / `.`、`eval`、`exec`、`trap`、`umask`、`ulimit`、`typeset` / `declare` / `local` / `readonly`、`read`、`let`、`getopts`、`shift`、`wait` / `fg` / `bg` / `jobs` / `disown`、`emulate`、`autoload`、`zmodload`、`hash`、`enable`、`builtin`（除 `builtin print` 之类显式无副作用者，首版一律不纯） |
+| 无顶层赋值 | `x=1`、`x=1; cmd`、`export` 链 ⇒ 不纯；命令前缀赋值 `FOO=1 cmd`（作用域限于该命令）允许 |
+| 无函数定义、无 `&`、无 `coproc`、无 `exit` / `return` | `exit` 会绕过 EXIT trap 之外的路径；`&` / `nohup … &` 是来源②的事 |
+| 无位置参数 / 特殊参数 | `$0 $1…$9 $@ $* $# $-` 在子 shell 里语义不同 |
+| 命令名可静态确定 | `$cmd args`、`${…}` 作命令名 ⇒ 不纯（无法做运行时守卫） |
+| 开头 `cd X &&` | 仅当第一个语句是 `cd <一个词> && …`，且其后顶层只出现 `&&` 与管道（没有 `\|\|` / `;` / 换行 / `&`）时，把 `cd X && ` **留在原 shell**（cwd 持久化），只包装其后的部分；否则整条不纯 |
+
+**运行时守卫**（§5.3 的 `[[ … ]]`）补足静态判定看不到的用户环境：对命令中出现的每一个**不同命令名** `n`（只对匹配 `[A-Za-z0-9_.+-]+` 的裸命令名生成守卫；含 `/` 的路径形式命令不会命中函数 / 别名，跳过；含其他字符的命令名 ⇒ 不纯）——
+
+- `n` 是 shell **函数**（`${functions[n]-}` 非空）⇒ 走原生分支（函数可能改 cwd / PATH，例如 `nvm`、`z`；子 shell 里的改动会丢）；
+- `n` 是**别名**且其展开以状态变更内建开头 ⇒ 走原生分支；普通别名（`ls`、`grep` 等）放行，因为别名在解析期已展开、行为一致。
+
+`$functions` / `$aliases` 在普通 `zsh -fc` 里无需 `zmodload` 即可用（zsh 5.9 实测 ✅）。
+
+### 5.3 改写形态
+
+记：`A` = AskHuman 可执行文件**绝对路径**（单引号转义）；`D` = 作业目录（hook 创建，绝对路径，§5.5）；`T` = 声明的 `timeout`（ms）；`PREFIX` = 被拆出的开头 `cd X && `（若有）；`ORIGINAL` = 原命令（或拆掉 `PREFIX` 后的剩余部分）**逐字节不变**。
+
+```zsh
+PREFIX if [[ -n ${ZSH_VERSION-} && -z ${CURSOR_SANDBOX-} && -x 'A' <函数/别名守卫> ]]; then ( __ah_d='D'; builtin exec 3>&- 4>&- </dev/null >"$__ah_d/stdout.log" 2>"$__ah_d/stderr.log" || exit 126; builtin trap 'builtin print -r -- $? >|"$__ah_d/exit"' EXIT; ORIGINAL
+) &
+'A' __bg handback await --dir 'D' --ms T --pid $!
+else
+ORIGINAL
+fi
+```
+
+要点：
+
+1. **`ORIGINAL` 在第一行**：前缀（`if … then ( … ;`）全部写在同一行，不插入换行 ⇒ 运行时错误信息里的 `(eval):N:` 行号与原生一致（原生分支的那一份在后面，行号偏移，只影响回退路径）。
+2. **fork 在 Cursor 自己的 zsh 内**（`( … ) &`），别名 / 函数 / 环境 / 选项 / cwd 全部继承。
+3. **`exec` 只带重定向**：把作业的 stdin 设为 `/dev/null`，stdout / stderr 指向作业目录里的两个文件，**关闭 fd3 / fd4**（否则孤儿作业持有 Cursor 的状态回写管道，触发 5 s 关闭陷阱）。stdout 与 stderr 分文件，保持 Cursor 的 `stdout` / `stderr` 字段与原生同构。
+4. **退出码经 `EXIT` trap 写文件**：覆盖 `exit` 之外的所有终止路径（含被信号杀死的子进程 `128+n`）。纯命令里不允许 `trap` / `exit`，所以不会被覆盖。
+5. 等待器**在前台**运行：它的退出码就是整条命令的退出码（原生 epilogue 的 `COMMAND_EXIT_CODE=$?` 照常工作，状态回写 `dump_zsh_state` 照常执行）。
+6. 全部临时变量（`__ah_d`）**不导出**，不会进入状态快照；不定义函数。
+7. 守卫不成立（沙箱 / 非 zsh / AskHuman 不可执行 / 命中函数别名守卫）⇒ 走 `else`，**原命令原样在原 shell 里跑**。
+8. `updated_input.timeout = T + 15000`（§4.2）。
+
+**Cursor 侧看到的 `command` = 上面整段文本**（权限判定、审批弹窗）。原命令的每个简单命令仍出现在 AST 里并参与判定（**不遮蔽权限检查**）。
+
+**已验证（2026-12-11，zsh 5.9 / macOS 27.2.1 arm64，用假等待器）** ✅：模板通过 `zsh -n`；`builtin eval` 下 stdout / stderr 分流正确；退出码经 trap 文件传递正确（`false` → 1、`sh -c 'exit 7'` → 7、`sh -c 'kill -TERM $$'` → 143）；管道、`&&` / `||`、heredoc、行尾注释均正常；第 2 行的 `command not found` 报 `(eval):2:`、`$LINENO` 在第 1 行为 1，与原生一致。真实等待器的行为见 §10 的 L2。
+
+### 5.4 等待器：`AskHuman __bg handback await --dir D --ms T --pid PID`
+
+事件驱动，**不轮询**（AGENTS.md：不得用轮询 / 延时重试当修复）：
+
+| 事件 | 机制（macOS） |
+|---|---|
+| 作业输出增长 | `kqueue` `EVFILT_VNODE`（`NOTE_WRITE \| NOTE_EXTEND`）监视 `stdout.log` / `stderr.log`，增量读出后写到自己的 stdout / stderr |
+| 作业退出 | `kqueue` `EVFILT_PROC` `NOTE_EXIT`（`--pid`） |
+| 交还时限 | `kqueue` `EVFILT_TIMER` / 或等价的单次定时 |
+
+流程：
+
+1. 启动即登记 pid 的进程指纹（`process_start_sig`）。
+2. 输出转发：与原生同样**到达即转发**（不缓冲整段），stdout / stderr 各自对应；等待器转发的字节流与原生一致，Cursor 对超大输出的既有处理保持不变。
+3. **作业先退出**：排空两个文件 → 读 `exit` 文件 → 删除作业目录 → 以该退出码退出。`exit` 文件缺失（作业被 `SIGKILL`，trap 来不及运行）⇒ 向 stderr 打一行诊断并以 255 退出。
+4. **到达 T 作业仍在运行** ⇒ 交还（§5.5）。
+5. 等待器自身被信号终止：作业继续写文件、`exit` 文件照常落盘；Cursor 侧由 `T + 15 s` 的 fail-safe 收编（退回原生行为）。
+
+### 5.5 作业目录、登记与交还
+
+- **目录**：沿用 `__bg` 的会话目录布局 `<state>/bg/<session_id>/<job_id>/`，由 **hook 在改写前创建**（`0700`）；`session_id` 是 hook 解析出的会话 ID（与 `__bg` / `clean_session` 同一身份），`job_id` 为 hook 生成（`bg-` + 8 位十六进制，沿用 `generate_job_id`）。命令从未真正执行（审批被拒 / 中止）时留下的空目录由 `clean_session` 在回合结束时清理。
+- **文件**：hook 预先写入 `spec.json`（`session_id`、`job_id`、原命令、`cwd`、`T`、`started_at_ms`，等待器交还时据此生成 `meta.json`，使「从未启动的目录」不会被 `__bg list` 当成作业）；作业写 `stdout.log`、`stderr.log`、`exit`（纯文本整数）；交还时等待器生成 `meta.json`（`JobMeta`：`job_id`、`session_id`、`label`、`command` = 原命令、`cwd`、`pid` = 作业子 shell、`pgid`、`process_start_sig`、`started_at_ms`，新增 `kind: "handback"` 与 `stderr_file`）。
+- **登记发生在打印提示之前**：agent 永远不会看到一个尚未登记的作业。
+- **交还时的输出**（stdout，退出码 0，措辞对照原生收编提示）：
+
+  ```
+  [AskHuman handback] The command is still running after <T/1000>s. It was NOT moved to Cursor's background registry; it continues as AskHuman job <job_id> (pid <pid>).
+  Output so far is shown above and keeps being written to <dir>/stdout.log and <dir>/stderr.log.
+  Next: <program> __bg wait <job_id>   (≤20s per call)  |  <program> __bg status <job_id>  |  <program> __bg stop <job_id>
+  ```
+- **`__bg` 兼容**：`status` / `wait` / `stop` / `kill` / `list` / `clean` 对 `kind: "handback"` 的作业：输出读取 `stdout.log` 后接 `stderr.log`（标注）；退出状态在 `exit.json` 缺失时回落到 `exit` 文件；`pgid` 即 Cursor 那次调用的进程组（每次调用独立一组，`killpg` 只会杀这个作业树）；`clean_session` 在回合真正结束时与其他 `__bg` 作业一样整组清理（已由 `agents/stop.rs` 调用）。
+- **孤儿作业的 fd 卫生**：作业只持有 `stdin=/dev/null`、两个日志文件，fd3 / fd4 已关闭，fd5 在 Cursor 的前导里本来就已关闭 ⇒ zsh 退出后 stdio 在 5 s 内必然全部关闭，作业**不会**被 Cursor 的进程组 `SIGKILL` 波及。
+
+### 5.6 运行时守卫与失败开放（汇总）
+
+| 情形 | 处理 |
+|---|---|
+| hook 侧：开关关 / 非 macOS / 门槛不满足 / 解析失败 / 目录创建失败 / 找不到 AskHuman | 不改写，原命令原样 |
+| 运行时：`CURSOR_SANDBOX` 非空 / 非 zsh / AskHuman 不可执行 | `else` 分支，原命令原样（原生行为） |
+| 运行时：命中函数 / 别名守卫 | `else` 分支，原命令原样 |
+| `exec` 重定向失败（磁盘满 / 目录被删） | 作业以 126 退出，等待器报告失败并以 126 退出；**响亮失败**，不静默跳过 |
+| 等待器异常退出 | 作业继续；`T + 15 s` 后 Cursor 按原生收编（退回旧行为，仍有 B1+ 护栏） |
+| 命令从未执行 | 空目录在回合结束清理 |
+
+### 5.7 配置与文案
+
+- **无新增配置项**（D8）：随 `cursorDesktop.suppressBackgroundCompletionFollowUp` 开关一起生效；该开关本身默认关，所以只影响主动开启防护的用户。
+- **设置说明**（`CursorDesktopSettings`，中英文）追加一句：开启后，对声明了较长超时的纯命令，AskHuman 会接管等待；**在「Run Everything」之外的权限模式下，这类命令可能多出权限审批**（命令文本会被包装，并包含 `exec` / `trap` 与 AskHuman）。（D9）
+- **rules**（`prompts.rs` 的 `cursor_bg_protocol_rule`）基本不变：交还提示自带 `__bg wait/status/stop` 用法，且开启防护时规则里本来就教了 `__bg`。
+
+## 6. 权限审批影响（已被接受的代价，D9）
+
+改写后的文本相对原命令多出：`exec`、`trap`、`AskHuman` 三个简单命令（`[[ … ]]`、赋值、`print` 在 trap 字符串里不计），以及指向变量路径的文件重定向（不安全重定向）和 `3>&- 4>&-` 关闭重定向。
+
+| 模式 | 影响 |
+|---|---|
+| Run Everything | 无 |
+| 沙箱自动运行 | 预批准，不弹；运行时 `CURSOR_SANDBOX` 非空 ⇒ 走 `else` = 原生行为（**无保护但无风险**） |
+| Ask every time | 数量不变（本来每条都弹）；弹窗文本变长（原命令出现两次） |
+| Allowlist（非沙箱） | **被接管的调用（约 12%）每次都弹审批，且靠配规则消不掉**：变量路径重定向是「不安全重定向」，整条命令里没有任何命令算白名单命中。弹窗还会把 `exec`、`trap` 列为「未在白名单」并提供「加入白名单」——**用户一点就把「任意命令」放进了白名单**（`exec` 不在 wrapper 列表，`trap '…'` 的字符串内容不被解析），而放行后**仍然会弹**（因为重定向问题） |
+
+结论（用户已决定接受）：该特性与「Allowlist 且不愿多审批」的使用方式**天然冲突**；设置说明里写明即可。若实际使用中代价不可接受，改用附录 A 的权限中性形态。
+
+## 7. 与原生行为的兼容性矩阵
+
+| 维度 | 原生 | B2 | 判定 |
+|---|---|---|---|
+| 别名 / 函数 / 环境 / 选项 | 继承自快照 | fork 继承 | 一致 |
+| cwd 持久化（`cd X && …`） | 持久 | 开头 `cd` 留在原 shell | 一致 |
+| 其他 shell 状态变更 | 持久 | 纯命令定义里排除 | 一致（不接管） |
+| stdout / stderr | 两条管道，到达即转发 | 两个文件 + 事件驱动转发 | 内容一致；跨流相对顺序为事件到达顺序（与原生同量级的不确定性） |
+| 退出码 | `$?` | EXIT trap → 文件 → 等待器退出码 | 一致（信号杀死 `128+n`） |
+| 错误行号 `(eval):N:` | 行 1 起 | `ORIGINAL` 仍在第 1 行 | 一致（回退分支偏移） |
+| stdin | `pipeStdin` 时是管道；否则 `/dev/null`（R11：本机实际取值待真机核对） | `/dev/null` | **可能的差异**：若原生是不被写入的开放管道，读 stdin 的命令原生会卡到超时，B2 立刻 EOF（更快失败；交还后的作业无法再接收 stdin） |
+| tty | 非 tty | 非 tty | 一致 |
+| `$$` | 主 zsh pid | 同（子 shell 内 `$$` 不变） | 一致 |
+| 进程树 | `zsh → 命令` | `zsh → ( 子 shell ) → 命令`，外加 AskHuman 等待器 | 差异（`pkill -f` 之类按命令行匹配时，原生同样会匹配到 zsh -c 的命令行） |
+| 耗时 | 118 ms 下限 | +≈ 25–50 ms（一次 AskHuman 启动）+ 退出时的文件读取 | 可接受（只影响约 12% 的调用，且这些调用本来就声明了 > 30 s） |
+| 超时到点 | Cursor 收编并提示 Shell ID | 交还并提示 `__bg` job id | 语义等价（命令仍在跑，agent 稍后查询）；**区别**：不再触发唤醒轮 |
+| 用户点「Move to background」/ Steer | Cursor 收编等待器这次调用 | 同：等待器连同作业被收编 | 与原生等价（由 B1+ 兜底） |
+| Stop / 中止 | 杀进程组 | 同（等待器、子 shell、作业同组） | 一致 |
+| 沙箱 / 非 zsh / 无 AskHuman | — | `else` 分支 = 原命令 | 一致 |
+| 磁盘 | 管道在内存 | 日志落盘（回合结束清理） | 差异（极端洪泛输出的磁盘占用，见 §9） |
+
+## 8. 性能
+
+- 热路径新增：hook 侧 AST 解析 + 创建目录 + 序列化（预期 ≪ 1 ms 量级，L7 实测）；运行时新增：一次 AskHuman 进程启动（≈ 25–50 ms，取自既有 hook 启动耗时）+ 子 shell fork + 事件注册（μs 级）。
+- 输出延迟：事件驱动，写入到转发之间只有一次 `kqueue` 唤醒 + `read`/`write`（亚毫秒级）。
+- 空闲开销：等待器阻塞在 `kqueue`，**0 CPU**。
+- 大输出：吞吐受文件系统 + 两次拷贝限制，测试里用 100 MB 输出对比原生。
+
+## 9. 风险与未验证项
+
+| # | 项 | 状态 | 处理 |
+|---|---|---|---|
+| R1 | Cursor 弹窗实际显示的是否为改写后的文本 | 🔶 | 真机实验核对 |
+| R2 | Cursor 内置 tree-sitter-bash 版本对改写文本的解析结果（是否出现 `ERROR`、解析出的命令集合） | ❓ | 用同版本 grammar 做对拍单测；真机核对 `parserCommandCount` 日志 |
+| R3 | 沙箱内 AskHuman 能否执行、状态目录是否可写 | ❓ | 运行时 `CURSOR_SANDBOX` 守卫已规避；真机实验核对「预批准」与回退分支 |
+| R4 | `zshexit` / `TRAPEXIT` 等用户 rc 钩子在子 shell 退出时的行为（可能覆盖或重复我们的 EXIT trap） | ❓ | 差分测试加入带 `zshexit` 的快照 |
+| R5 | 用户函数 / 别名守卫的覆盖面（运行时动态定义的函数、`autoload` 桩函数） | 🔶 | `autoload` 桩函数也是 `$functions` 条目，会被守卫命中（保守走原生） |
+| R6 | 极端洪泛输出占满磁盘 | ❓ | 回合结束清理；`__bg status` 对超大日志告警；必要时加上限（首版不做，列入后续） |
+| R7 | Cursor 升级后执行模型变化（前导、fd 布局、5 s 陷阱） | 🔶 | 差分测试夹具复刻前导；`doctor` 不做版本探测（不做私有探测），靠测试在升级后失败来发现 |
+| R8 | 与第三方 hook 的 `updated_input` 抢占 | 🔶 | 先到先得，落选则等于未改写（安全） |
+| R9 | 审批变多 / 弹窗诱导放行 `exec`、`trap` | ✅ 已知，已接受（D9） | 设置说明写明；附录 A 为后手 |
+| R10 | 作业持有的子进程在 zsh 退出后继续运行时的归属（进程组、`clean_session` 杀组） | 🔶 | 集成测试覆盖 `killpg` 范围只含该次调用 |
+| R11 | 原生 stdin 到底是管道还是 `/dev/null`（`pipeStdin` 的实际取值），决定读 stdin 的命令行为差异 | ❓ | 真机实验核对；若原生为开放管道，纯命令判定里把 `read`/`cat` 无参、`-` 等「可能读 stdin」的形态排除或接受差异 |
+| R12 | Cursor 的 `postToolUse` / 其他 hook 看到的 `command` 可能是**改写后**的文本；daemon 的活动展示只在 Pre 阶段取原命令，但 Post 阶段的 `observation` 若含命令文本会出现包装串 | ❓ | 真机核对 Post 输入；必要时在 `result.rs` 按签名（`__bg handback await --dir`）从 `spec.json` 还原原命令；L3 覆盖 |
+
+## 10. 测试计划（必须全部落地后才能默认对用户开放）
+
+### L0 · 静态判定（Rust 单测，复用 `shell_safety` 测试风格）
+- 语料：由真实 hook 日志脱敏 / 归纳的合成语料（成功 / 失败 / 管道 / 重定向 / heredoc / 引号 / `$(…)` / 进程替换 / `&&` `||` `;` 链 / 前缀赋值 / 开头 `cd` / 中间 `cd` / `export` / `source` / `alias` / 函数定义 / `exit` / `trap` / `&` / `wait` / 反引号 / zsh 专有语法 / ≥ 64 KB / 空 / 仅注释 / 非 UTF-8 / 超长行）。
+- 属性：任何输入不 panic；`has_error` ⇒ 不纯；判定对「顶层 `;` 与换行」「引号内的 `&&`」「heredoc 内的伪命令」不误判；开头 `cd` 拆分后重组 ≡ 原文本。
+
+### L1 · 改写生成器（纯函数 golden 测试）
+- 不变量：`ORIGINAL` 逐字节在第 1 行出现且在 `else` 分支再出现一次；整段 tree-sitter-bash 无 `ERROR`，且（若本机有 zsh）`zsh -n` 通过；路径含空格 / 单引号 / Unicode / 换行时转义正确；job id / 路径注入安全；`timeout = T + 15000`。
+- **权限解析对拍**（对应 §4.4 / §6）：用 tree-sitter-bash 解析改写文本，断言：命令集合 = 原命令集合 ∪ {`exec`, `trap`, `A`, 以及 `else` 分支里的原命令}；重定向集合与 §6 描述一致；`[[ ]]` 不产生命令。该测试同时是「审批影响」的活文档。
+
+### L2 · 差分执行（真 zsh + 复刻 Cursor 前导的夹具，核心）
+夹具复刻 §4.1 的前导与 stdio 布局（`[stdin, stdout, stderr, fd3, fd4, fd5]` + 独立进程组 + 快照回放，快照含类用户的别名 / 函数 / 选项 / 环境，如 `grep` 别名、`ls -G`、一个会改 cwd 的函数、一个 `zshexit` 钩子）。对每条语料分别**原生运行**与**改写运行**（真 `AskHuman` 二进制，隔离 HOME，遵守 AGENTS.md 的测试隔离规则：`.env_remove(TARGET_ENV)`、`onboarding::testutil::throwaway_home()`），逐项比较：stdout、stderr、交织输出、退出码（含信号）、回写的状态（cwd / 导出环境 / 函数 / 别名 / 选项）、`(eval):N:` 行号、耗时、残留进程、fd 泄漏（`lsof`）。
+
+语料维度：成功 / 各种失败码 / `exit N`（纯判定会拒绝，覆盖回退分支）/ 信号（自杀 `kill -TERM $$`、子进程被杀）/ `set -e`、`pipefail`（快照内）/ 读 stdin / 10 MB 与 100 MB 输出 / 二进制输出 / 无结尾换行 / stdout 与 stderr 交织 / `$$` / `$?` 链 / `time` / heredoc / 别名使用 / 函数命中守卫（⇒ 原生分支）/ 开头 `cd` 与持久化 / `CURSOR_SANDBOX` 设置（⇒ 原生分支）/ AskHuman 缺失（⇒ 原生分支）/ 目录不可写（⇒ 126 响亮失败）。
+
+交还专项：T 到点的交还内容与登记；**孤儿存活**（zsh 退出后作业继续跑）；夹具模拟 Cursor 的「stdio 5 s 内必须全部关闭」检查并断言**不会**触发进程组 SIGKILL；交还后 `__bg status / wait / stop / kill / clean` 全流程；回合结束 `clean_session` 杀组；`kill -9` 等待器 → 作业完成 + Cursor 侧 `T+15 s` 回退；作业恰在 T 退出 / 恰在交还写 `meta.json` 时退出（竞态）；50 个并发改写调用；输出洪泛。
+
+### L3 · Hook 集成
+`__agent-hook cursor activity` 的 stdin JSON → stdout JSON：开关关 ⇒ 无输出；子代理事件 / 非 Shell / `toolInputTruncated` / `timeout` 缺失或 ≤ 30 s / AskHuman 命令 ⇒ 无输出；与 deny / interjection 的优先级（deny 优先）；`updated_input` 形状；任何内部错误 ⇒ 无输出（fail-open）；与既有 `askhuman-timeout` hook 并存。
+
+### L4 · `__bg` 集成
+`handback` 作业的 list / status / wait（≤ 20 s 上限）/ stop / kill / clean；输出游标；`stderr_file`；pid / pgid 复用安全（指纹校验）；与 B1+ 回合结束后唤醒判定的交互。
+
+### L5 · 配置与界面
+设置说明含「审批可能变多」的中英文；`CursorDesktopSettings.test.ts` 更新；i18n 对齐检查；无新增配置键（保证旧配置兼容）。
+
+### L6 · 真机实验（**运行前必须先向用户申请**，D6）
+在真实 Cursor 执行器里 fork 一个约 5 s 的 `sleep`，用最终改写形态，观察：未被收编 / 未被杀 / 未触发唤醒；各权限模式（Run Everything / Allowlist / Ask every time / 沙箱）下的审批行为与弹窗文本（R1、R3）；`parserCommandCount` 等日志（R2）；命令里 stdin 的实际形态（R11）；`postToolUse` hook 输入里 `command` 是原文还是改写文本（R12）。最坏情况多一次计费唤醒。
+
+### L7 · 性能
+对比原生 / 改写的 p50 / p90（琐碎命令与重命令）；100 MB 输出吞吐；等待器空闲 CPU ≈ 0。
+
+## 11. 实施顺序与提交拆分
+
+1. `docs(cursor): record the foreground shell handback design`（本文档 + 调查文档更新）。
+2. `feat(cursor): classify pure foreground shell commands`（L0）。
+3. `test(cursor): add a native-shell differential harness`（L2 夹具，先于改写逻辑）。
+4. `feat(cursor): add the __bg handback waiter`（等待器 + 登记 + `__bg` 兼容，L2 交还专项 / L4）。
+5. `feat(cursor): rewrite long foreground shell commands in preToolUse`（L1 / L3，含设置说明）。
+6. `docs: record the handback invariants`（`docs/architecture-invariants.md`）。
+
+提交信息遵循 Conventional Commits，非用户可见变更带 `Release-Note: skip`，并按功能拆分，不做一个大提交。
+
+## 附录 A · 备选「权限中性」形态（B2-N，未采用，D10）
+
+约束：改写后 Cursor 解析出的可执行命令集合 = 原命令集合 ∪ {`AskHuman`}；重定向只用 `/dev/null` 与 `2>&1`；不出现 `exec` / `trap` / `eval` / `wait` / `echo`、`$(…)`、`>(…)`、临时文件。则 Allowlist 下与原命令同样自动批准（只要求 `AskHuman` 已在白名单）。
+
+```zsh
+if [[ -z ${CURSOR_SANDBOX-} && -x 'A' ]]; then
+  ( ( ORIGINAL
+  'A' __bg handback done 'ID' $? ) 2>&1 3</dev/null 4>/dev/null & ) \
+    | 'A' __bg handback pump 'ID' --ms T 3</dev/null 4>/dev/null
+else
+  ORIGINAL
+fi
+```
+
+- 作业输出走**匿名管道**进 `pump`；到 T 时 `pump` 打印提示、留一个 drainer 继续接管道（避免作业收到 SIGPIPE）、**自己先退出**，zsh 随之正常结束；`done` 在作业末尾记录 `$?`，`pump` 读到 EOF 后以它退出。
+- **本机 zsh 5.9（macOS 27.2.1 arm64）实测（2026-12-11）**：右端 `pump` 约 1 s 退出、作业再跑 3 s：
+  - `( job & ) | pump`：zsh 约 1.16 s 结束，作业继续 ✅；
+  - `{ job & } | pump`：zsh **等满 3.1 s** ❌（大括号组会等其中的后台作业）；
+  - `{ job & } &!`（`&!` 禁用作业）：约 1.03 s ✅，但 `&!` 是 zsh 专有语法，Cursor 的 bash 解析器很可能判为解析失败 ⇒ 弹审批，不可用。
+- 代价：作业 stdin 为 `/dev/null`（zsh 异步语义）；stdout / stderr 合并成一路；`pump` 若被外部杀掉，作业会收到 SIGPIPE；每次多两次 AskHuman 进程启动；`else` 分支复制原命令。
+- 不采用的原因：用户决定接受审批变多并保留 exec + trap 形态（D9），且 B2-N 实现更复杂。若 R9 在使用中不可接受，再切换。
