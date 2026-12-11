@@ -108,9 +108,9 @@ await withVite(root, base => withChrome(async client => {
       assert.ok(hue.away && hue.note && hue.away !== hue.note, `${theme}: the away hue is not a token of its own: ${JSON.stringify(hue)}`);
       assert.equal(hue.report, hue.away, `${theme}: the report's card is not the away hue`);
       assert.equal(hue.plain, hue.note, `${theme}: an ordinary note beside it changed hue`);
-      const tag = kind => `[data-inbox-row="q1"] .inbox-kind[data-kind="${kind}"]`;
-      const edge = ["color", "backgroundColor", "borderTopColor"];
-      differs(await palette(tag("report"), edge), await palette(tag("note"), edge), "the sidebar's tag for the report");
+      // The question's row counts what came with it, one count per kind, with no tag: the colour is all that tells them apart.
+      const count = kind => `[data-inbox-row="q1"] .inbox-row-count[data-kind="${kind}"]`;
+      differs(await palette(count("report"), ["color"]), await palette(count("note"), ["color"]), "the sidebar's count for the report");
       if (!filter) await shot(`away-report-en-${theme}-900`);
       log({ scenario: "away report hue", theme, hue });
     }

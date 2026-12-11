@@ -67,15 +67,18 @@ function agentLabel(request: PopupInboxRequest) {
 function hasKnownAgent(request: PopupInboxRequest) {
   return hasAgentBadge(request.agentKind);
 }
+// A question that came with notes keeps what came with it on this line, so it has the line even when nothing else would.
 function showRowMeta(row: PageRow) {
-  return !hasKnownAgent(row.face) || Boolean(row.sessionTitle) || row.hasDraft;
+  return !hasKnownAgent(row.face) || Boolean(row.sessionTitle) || row.hasDraft || isMixed(row);
 }
 function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || t("popup.inbox.unknownProject"); }
 
 const isFolded = (row: PageRow) => row.memberIds.length > 1;
 const isMixed = (row: PageRow) => row.askId !== null && row.noteCount > 0;
 // A folded row says what it folds. An Agent's away report is a note of its own colour, so it gets its own tag next to the
-// one that counts the ordinary notes (the tag's count leaves the report out).
+// one that counts the ordinary notes (the tag's count leaves the report out). A tag leading the title belongs to the row of a
+// note itself. A question that came with notes is a question, so it has no such tag: what came with it is a quiet count on
+// the second line, whose tooltip and the screen reader's words say the "+N".
 const plainNotes = (row: PageRow) => row.noteCount - row.reportCount;
 const reportTag = (row: PageRow) => isMixed(row)
   ? t("popup.inbox.reportWithAsk", { n: row.reportCount })
@@ -161,7 +164,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
                 <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
               </span>
               <span class="inbox-row-content">
-                <strong><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <strong><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span v-if="showRowMeta(row)" class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
                   <span v-if="!hasKnownAgent(row.face)" class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
                   <template v-if="row.sessionTitle">
@@ -171,6 +174,11 @@ function chooseFromMenu(act: (row: PageRow) => void) {
                       <span class="inbox-session-title" :title="row.sessionTitle">{{ row.sessionTitle }}</span>
                     </span>
                   </template>
+                  <!-- What came with a question: the notes and away reports as counts. The words are in the title's screen reader text. -->
+                  <span v-if="isMixed(row)" class="inbox-row-counts" aria-hidden="true">
+                    <span v-if="row.reportCount" class="inbox-row-count" data-kind="report" :title="reportTag(row)"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ row.reportCount }}</span>
+                    <span v-if="plainNotes(row)" class="inbox-row-count" data-kind="note" :title="noteTag(row)"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>{{ plainNotes(row) }}</span>
+                  </span>
                   <em v-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
                 </span>
               </span>
@@ -320,6 +328,12 @@ function chooseFromMenu(act: (row: PageRow) => void) {
   background: color-mix(in srgb, var(--away) 10%, transparent);
 }
 .inbox-kind[data-kind="report"] svg { flex: none; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* What came with a question is a quiet count at the end of the second line, in the colours of the tags above. It is no tag, so
+   the row is not taken for a note's, and the small window, which has no second line, shows the question alone. */
+.inbox-row-counts { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.inbox-row-count { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--note-ink); }
+.inbox-row-count[data-kind="report"] { color: var(--away-ink); }
+.inbox-row-count svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .inbox-row-meta {
   display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; line-height: 1.5; color: var(--text-secondary); margin-top: 6px;
   max-height: 20px; overflow: hidden;
@@ -334,6 +348,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 .inbox-session svg { flex: none; width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .inbox-session-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-row-meta em { flex: none; font-size: 9px; font-style: normal; margin-left: auto; }
+.inbox-row-counts ~ em { margin-left: 0; }
 /* Set aside rows are only dimmed next to requests that are still waiting; when all are set aside they read normally. */
 .inbox-root[data-primary="yes"] .inbox-row.secondary .inbox-row-content { opacity: .5; }
 .inbox-root[data-primary="yes"] .inbox-row.secondary:hover .inbox-row-content { opacity: .85; }
