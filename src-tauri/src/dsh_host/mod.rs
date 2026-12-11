@@ -12,6 +12,7 @@ mod launch;
 mod link;
 mod ops;
 mod presence;
+mod rename;
 mod stage;
 
 pub use bridge::main as bridge_main;
@@ -25,6 +26,7 @@ pub use link::{
 pub use link::{Abilities, Outcome};
 pub use ops::{catalog_blocking, create, create_on, execute, serve_here, Operation};
 pub use presence::publish as publish_hosts;
+pub use rename::{rename, Rename, RENAME_TIMEOUT};
 pub use stage::{claim, stage, unstage, Staged, YOLO_PRESET};
 
 /// A project directory that counts as absolute on the platform the tests run on: a command to

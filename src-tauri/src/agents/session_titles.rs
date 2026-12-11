@@ -262,8 +262,9 @@ pub fn normalize_native(raw: &str) -> Option<String> {
 ///
 /// - A native title equal to the explicit title is no rename at all: it is what this side wrote
 ///   into the Agent (or what the person typed to match it), so nothing supersedes.
-/// - For Codex / Claude / Grok / Pi / Antigravity, `current_manual` only carries manual renames,
-///   so any non-empty value that differs from `baseline` supersedes the explicit title.
+/// - For Codex / Claude / Grok / Pi / Antigravity / DeepSeek Harness, `current_manual` only carries
+///   manual renames, so any non-empty value that differs from `baseline` supersedes the explicit
+///   title.
 /// - For Cursor, the native title field mixes automatic and manual titles; require a non-empty
 ///   `baseline` that changed so a turn-1 async automatic title does not clobber an explicit title.
 pub fn manual_title_supersedes(

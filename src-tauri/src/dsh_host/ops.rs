@@ -220,6 +220,7 @@ mod tests {
             send: true,
             create: true,
             catalog: true,
+            title: true,
             missing: Vec::new(),
         }
     }

@@ -94,7 +94,18 @@ test('the host still names every event the plugin listens to', { skip }, () => {
 test('the host still offers the services and methods the plugin calls', { skip }, () => {
   const services = new Set([...PLUGIN.matchAll(/(?:service|ctx\.get)\("([A-Za-z]+)"\)/g)].map((match) => match[1]));
   assert.ok(services.size >= 5, 'the plugin looks up its services');
-  const methods = ['registerWritableRoot', 'modelCatalog', 'selectModel', 'snapshotEvents', 'onReady', 'inject', 'steer'];
+  // `SessionRenameRequest` is what the session controller's `rename` takes; the bare word `rename` would
+  // match anywhere in the host.
+  const methods = [
+    'registerWritableRoot',
+    'modelCatalog',
+    'selectModel',
+    'SessionRenameRequest',
+    'snapshotEvents',
+    'onReady',
+    'inject',
+    'steer',
+  ];
   const { all } = hostSources();
   const missing = [...services, ...methods].filter((name) => !new RegExp(`\\b${name}\\b`).test(all));
   assert.deepEqual(missing, [], `names the installed host no longer mentions: ${missing.join(', ')}`);

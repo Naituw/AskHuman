@@ -784,6 +784,7 @@ pub struct SessionTitleAgents {
     pub grok: bool,
     pub pi: bool,
     pub antigravity: bool,
+    pub dsh: bool,
 }
 
 impl Default for SessionTitleAgents {
@@ -795,6 +796,7 @@ impl Default for SessionTitleAgents {
             grok: true,
             pi: true,
             antigravity: true,
+            dsh: true,
         }
     }
 }
@@ -809,6 +811,7 @@ impl SessionTitleAgents {
             AgentKind::Grok => self.grok,
             AgentKind::Pi => self.pi,
             AgentKind::Antigravity => self.antigravity,
+            AgentKind::Dsh => self.dsh,
         }
     }
 }

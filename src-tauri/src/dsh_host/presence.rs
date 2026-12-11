@@ -25,6 +25,7 @@ pub struct HostRow {
     pub send: bool,
     pub create: bool,
     pub catalog: bool,
+    pub title: bool,
     /// What the host cannot do and why.
     pub missing: Vec<String>,
     pub connected_at: u64,
@@ -42,6 +43,7 @@ impl From<&LinkInfo> for HostRow {
             send: info.abilities.send,
             create: info.abilities.create,
             catalog: info.abilities.catalog,
+            title: info.abilities.title,
             missing: info.abilities.missing.clone(),
             connected_at: info.connected_at,
         }
@@ -126,6 +128,7 @@ mod tests {
                 send: true,
                 create,
                 catalog: true,
+                title: true,
                 missing: if create {
                     Vec::new()
                 } else {
