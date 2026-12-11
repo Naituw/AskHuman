@@ -1638,6 +1638,16 @@
         }
       }
     },
+    "Automatic title" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动标题"
+          }
+        }
+      }
+    },
     "Away" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3120,6 +3130,16 @@
         }
       }
     },
+    "Former name: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "曾用名：%@"
+          }
+        }
+      }
+    },
     "General" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4328,6 +4348,16 @@
         }
       }
     },
+    "Now" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5505,6 +5535,16 @@
         }
       }
     },
+    "Renamed by you" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你改的"
+          }
+        }
+      }
+    },
     "Rendering diagram…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5981,6 +6021,16 @@
         }
       }
     },
+    "Set by the Agent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 设置"
+          }
+        }
+      }
+    },
     "Share" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6023,6 +6073,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看全部"
+          }
+        }
+      }
+    },
+    "Show all %lld titles" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部 %lld 个标题"
           }
         }
       }
@@ -7595,6 +7655,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个视频压缩后可能仍超过 10 MB，请先裁短再添加。"
+          }
+        }
+      }
+    },
+    "Title History" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标题历史"
           }
         }
       }

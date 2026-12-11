@@ -77,7 +77,7 @@ private struct HistoryList: View {
                 let isPicked = selection?.wrappedValue == entry.id
                 let nextIsPicked = index + 1 < entries.count && selection?.wrappedValue == entries[index + 1].id
                 let showsSeparator = isSidebar && index + 1 < entries.count && !isPicked && !nextIsPicked
-                row(entry, picked: isPicked, showsSeparator: showsSeparator)
+                row(entry, picked: isPicked, showsSeparator: showsSeparator, formerName: formerName(for: entry))
                     .swipeActions {
                         Button("Delete", role: .destructive) { Task { await store.deleteHistory(id: entry.id) } }
                     }
@@ -118,9 +118,9 @@ private struct HistoryList: View {
     }
 
     @ViewBuilder
-    private func row(_ entry: HistoryEntry, picked: Bool, showsSeparator: Bool) -> some View {
+    private func row(_ entry: HistoryEntry, picked: Bool, showsSeparator: Bool, formerName: String?) -> some View {
         if let selection {
-            HistoryRow(entry: entry, now: referenceDate)
+            HistoryRow(entry: entry, now: referenceDate, formerName: formerName)
                 .pickable(
                     picked: picked,
                     card: .sidebar,
@@ -130,14 +130,27 @@ private struct HistoryList: View {
                     selection.wrappedValue = entry.id
                 }
         } else {
-            NavigationLink(value: entry.id) { HistoryRow(entry: entry, now: referenceDate) }
+            NavigationLink(value: entry.id) { HistoryRow(entry: entry, now: referenceDate, formerName: formerName) }
         }
     }
 
+    private var searchedText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// A request is found by what it carries, and by a title its session had when it was asked
+    /// (docs/specs/session-title-sync.md §7.5), for the sessions the phone was told the titles of.
     private var filtered: [HistoryEntry] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = searchedText
         guard !text.isEmpty else { return store.history }
-        return store.history.filter { $0.searchText.localizedCaseInsensitiveContains(text) }
+        return store.history.filter {
+            $0.searchText.localizedCaseInsensitiveContains(text) || store.formerTitle(of: $0, matching: text) != nil
+        }
+    }
+
+    /// The name that made a row a hit when nothing the request carries did.
+    private func formerName(for entry: HistoryEntry) -> String? {
+        let text = searchedText
+        guard !text.isEmpty, !entry.searchText.localizedCaseInsensitiveContains(text) else { return nil }
+        return store.formerTitle(of: entry, matching: text)
     }
 }
 
@@ -172,6 +185,8 @@ extension HistoryEntry {
 private struct HistoryRow: View {
     let entry: HistoryEntry
     let now: Date
+    /// The earlier title of the session that a search matched, shown under the row.
+    var formerName: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -216,6 +231,13 @@ private struct HistoryRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(isNote ? 1 : 2)
+                if let formerName {
+                    Text("Former name: \(formerName)")
+                        .font(.footnote)
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("history-former-name")
+                }
                 FlowLayout(spacing: 6, lineSpacing: 4) {
                     Chip(
                         verbatim: entry.outcome.title(by: entry.by),

@@ -49,6 +49,8 @@ public final class JSONDirectory<Value: Codable & Sendable>: @unchecked Sendable
 public final class LocalStore: @unchecked Sendable {
     public static let historyLimit = 500
     public static let historyMaxAge: TimeInterval = 90 * 24 * 3600
+    /// How many sessions' title histories are kept (the most recently told ones).
+    public static let titleTimelineLimit = 300
 
     public let root: URL
     private let requests: JSONDirectory<CachedRequest>
@@ -56,6 +58,7 @@ public final class LocalStore: @unchecked Sendable {
     private let outbox: JSONDirectory<OutboxItem>
     private let metas: JSONDirectory<MacMeta>
     private let historyFile: JSONFile<[HistoryEntry]>
+    private let titleTimelinesFile: JSONFile<[SavedTitleTimeline]>
     private let trafficFile: JSONFile<TrafficStats>
     private let trafficLedgerFile: JSONFile<TrafficLedger>
     private let phoneTrafficFile: JSONFile<[String: TrafficStats]>
@@ -66,6 +69,7 @@ public final class LocalStore: @unchecked Sendable {
     private var draftExistingFiles: Set<String>?
     private var draftGeneration: [String: UInt64] = [:]
     private var cachedHistory: [HistoryEntry]?
+    private var cachedTitleTimelines: [SavedTitleTimeline]?
     private var cachedTrafficLedger: TrafficLedger?
 
     public init(root: URL) {
@@ -75,6 +79,7 @@ public final class LocalStore: @unchecked Sendable {
         outbox = JSONDirectory(url: root.appendingPathComponent("outbox", isDirectory: true))
         metas = JSONDirectory(url: root.appendingPathComponent("macs", isDirectory: true))
         historyFile = JSONFile(url: root.appendingPathComponent("history.json"))
+        titleTimelinesFile = JSONFile(url: root.appendingPathComponent("title-timelines.json"))
         trafficFile = JSONFile(url: root.appendingPathComponent("traffic.json"))
         trafficLedgerFile = JSONFile(url: root.appendingPathComponent("traffic-ledger.json"))
         phoneTrafficFile = JSONFile(url: root.appendingPathComponent("phone-traffic.json"))
@@ -259,6 +264,7 @@ public final class LocalStore: @unchecked Sendable {
         cachedHistory = kept
         lock.unlock()
         saveHistory(kept)
+        removeTitleTimelines { $0.macId == macId }
     }
 
     // MARK: history
@@ -294,12 +300,74 @@ public final class LocalStore: @unchecked Sendable {
         cachedHistory = []
         lock.unlock()
         saveHistory([])
+        removeTitleTimelines { _ in true }
     }
 
     private func saveHistory(_ entries: [HistoryEntry]) {
         lock.lock(); defer { lock.unlock() }
         cachedHistory = entries
         historyFile.save(entries)
+    }
+
+    // MARK: title timelines (docs/specs/session-title-sync.md §7.5)
+
+    /// The key a session's timeline is kept under: the Mac that told it and the Agent session (`{kind}:{sessionId}`).
+    public static func titleTimelineKey(macId: String, agentKey: String) -> String { macId + "|" + agentKey }
+
+    /// The titles each session has had, as the Macs last said them, by `titleTimelineKey`. Cleared with the history.
+    public func titleTimelines() -> [String: [SessionTitleChange]] {
+        lock.lock(); defer { lock.unlock() }
+        let saved = loadedTitleTimelinesLocked()
+        return Dictionary(saved.map { ($0.key, $0.changes) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Keeps what a Mac said of one session's titles in place of what was kept; the newest `titleTimelineLimit` sessions
+    /// stay and those older than the history's age go. Returns whether anything changed (the same list again is not a
+    /// change, so a page that repeats it costs no write).
+    @discardableResult
+    public func saveTitleTimeline(
+        _ changes: [SessionTitleChange], macId: String, agentKey: String, now: Date = Date()
+    ) -> Bool {
+        let key = Self.titleTimelineKey(macId: macId, agentKey: agentKey)
+        lock.lock()
+        var saved = loadedTitleTimelinesLocked()
+        if let existing = saved.first(where: { $0.key == key }), existing.changes == changes {
+            lock.unlock()
+            return false
+        }
+        saved.removeAll { $0.key == key }
+        saved.append(SavedTitleTimeline(key: key, macId: macId, savedAt: now, changes: changes))
+        let kept = Self.pruneTitleTimelines(saved, now: now)
+        cachedTitleTimelines = kept
+        let snapshot = kept
+        lock.unlock()
+        titleTimelinesFile.save(snapshot)
+        return true
+    }
+
+    private func removeTitleTimelines(where drop: (SavedTitleTimeline) -> Bool) {
+        lock.lock()
+        let saved = loadedTitleTimelinesLocked()
+        let kept = saved.filter { !drop($0) }
+        guard kept.count != saved.count else {
+            lock.unlock()
+            return
+        }
+        cachedTitleTimelines = kept
+        lock.unlock()
+        if kept.isEmpty { titleTimelinesFile.remove() } else { titleTimelinesFile.save(kept) }
+    }
+
+    private func loadedTitleTimelinesLocked() -> [SavedTitleTimeline] {
+        if let cachedTitleTimelines { return cachedTitleTimelines }
+        let loaded = titleTimelinesFile.load() ?? []
+        cachedTitleTimelines = loaded
+        return loaded
+    }
+
+    static func pruneTitleTimelines(_ saved: [SavedTitleTimeline], now: Date) -> [SavedTitleTimeline] {
+        let fresh = saved.filter { now.timeIntervalSince($0.savedAt) <= historyMaxAge }
+        return Array(fresh.sorted { $0.savedAt > $1.savedAt }.prefix(titleTimelineLimit))
     }
 
     static func prune(_ entries: [HistoryEntry], now: Date) -> [HistoryEntry] {
@@ -360,4 +428,12 @@ public final class LocalStore: @unchecked Sendable {
         cachedTrafficLedger = ledger
         return trafficLedgerFile.save(ledger)
     }
+}
+
+/// The titles one session has had, as a Mac last said them, kept on the phone (docs/specs/session-title-sync.md §7.5).
+struct SavedTitleTimeline: Codable, Equatable, Sendable {
+    var key: String
+    var macId: String
+    var savedAt: Date
+    var changes: [SessionTitleChange]
 }

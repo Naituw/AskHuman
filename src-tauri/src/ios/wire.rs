@@ -95,6 +95,10 @@ pub const HISTORY_MESSAGE_MAX_CHARS: usize = 4000;
 pub const HISTORY_QUESTION_MAX_CHARS: usize = 1000;
 pub const HISTORY_OPTION_MAX_CHARS: usize = 500;
 pub const HISTORY_INPUT_MAX_CHARS: usize = 2000;
+/// The titles a session has had, on a page of its history (docs/specs/session-title-sync.md §7.5): the most
+/// a page carries (the latest ones). Each is cut like the title of a request (`SESSION_TITLE_MAX_CHARS`).
+/// The Swift `Wire` constant must match.
+pub const SESSION_TITLE_HISTORY_MAX: usize = 50;
 /// Pictures in the history (docs/specs/ios-history-pictures.md §5): the most picture references the message of
 /// an exchange (and, apart, the reply to one question) carries, and the most bytes of JPEG one thumbnail of the
 /// history may take (the phone gets it as base64). The Swift `Wire` constants must match.
@@ -1968,6 +1972,19 @@ impl SessionExchange {
     }
 }
 
+/// One title a session had (docs/specs/session-title-sync.md §7.5): what it was called, from when, and who
+/// called it so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTitleChange {
+    /// When the title took effect, in milliseconds since the epoch; it held until the next change.
+    pub t: i64,
+    pub title: String,
+    /// Who gave it: `agent`, `manual`, `auto` or `backfill`. Text, so a source a newer Mac adds does not stop
+    /// an older phone from reading the rest.
+    pub src: String,
+}
+
 /// A page of a session's earlier exchanges, newest first, in answer to `history.session.get`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1977,6 +1994,11 @@ pub struct SessionHistory {
     pub items: Vec<SessionExchange>,
     /// There are exchanges older than the last of `items`.
     pub more: bool,
+    /// The titles the session has had, oldest first, when it has had more than one. Left out when it has had
+    /// one or none, and by a Mac that predates it; a phone that predates it never reads it. It is the same on
+    /// every page of a session, even on one with no exchanges (a cursor of 1 ms asks for the titles alone).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub title_history: Vec<SessionTitleChange>,
 }
 msg!(SessionHistory, t::HISTORY_SESSION);
 
@@ -1989,6 +2011,7 @@ impl SessionHistory {
             agent_key: agent_key.to_string(),
             items: Vec::new(),
             more: false,
+            title_history: Vec::new(),
         }
     }
 
@@ -2881,6 +2904,7 @@ mod tests {
                 .map(|index| exchange(index, 40_000))
                 .collect(),
             more: false,
+            title_history: Vec::new(),
         };
         assert!(items_len(&page) > SESSION_HISTORY_BYTES);
         let mut rounds = 0;
@@ -2903,6 +2927,7 @@ mod tests {
             agent_key: "claude:s".into(),
             items: vec![exchange(0, 2_000_000)],
             more: false,
+            title_history: Vec::new(),
         };
         let mut rounds = 0;
         while items_len(&page) > SESSION_HISTORY_BYTES {
@@ -3264,6 +3289,7 @@ mod tests {
                 .map(|index| exchange_with_pictures(index, true))
                 .collect(),
             more: false,
+            title_history: Vec::new(),
         };
         // One call strips one exchange, the oldest (the last) first; nothing is dropped meanwhile.
         for (round, oldest_first) in [2usize, 1, 0].into_iter().enumerate() {

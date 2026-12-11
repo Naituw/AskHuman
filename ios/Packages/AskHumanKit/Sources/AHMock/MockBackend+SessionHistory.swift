@@ -1,6 +1,7 @@
 import Foundation
 import AHProtocol
 import AHCore
+import AHStore
 
 // Session history of the mock Macs (docs/specs/ios-session-history.md): pages of earlier exchanges, cut by the cursor
 // the real Mac uses, so the screens and the thread model meet the same paging they will on a real Mac.
@@ -31,7 +32,22 @@ extension MockBackend {
             guard let beforeId else { return exchange.at < beforeMs }
             return exchange.at < beforeMs || (exchange.at == beforeMs && exchange.id < beforeId)
         }
-        return SessionHistory(reqId: "mock", agentKey: agentKey, items: Array(older.prefix(limit)), more: older.count > limit)
+        let titles = sessionTitleHistories[agentKey] ?? []
+        tellTitles(titles, macId: macId, agentKey: agentKey)
+        return SessionHistory(
+            reqId: "mock", agentKey: agentKey, items: Array(older.prefix(limit)), more: older.count > limit, titleHistory: titles
+        )
+    }
+
+    /// The phone keeps the titles a page tells, as the real one does, and the history list reloads.
+    private func tellTitles(_ titles: [SessionTitleChange], macId: String, agentKey: String) {
+        let changes = SessionTitleChange.clean(titles)
+        guard changes.count >= 2 else { return }
+        let key = LocalStore.titleTimelineKey(macId: macId, agentKey: agentKey)
+        guard toldTitleTimelines[key] != changes else { return }
+        toldTitleTimelines[key] = changes
+        state.historyRevision += 1
+        publish()
     }
 
     /// A read takes its delay, then waits for the gate a UI test may have set.
@@ -57,6 +73,11 @@ extension MockBackend {
         sessionExchangeCalls.append(SessionExchangeCall(macId: macId, id: id))
         await waitForSessionHistoryRead()
         return sessionHistories.values.lazy.flatMap { $0 }.first { $0.id == id }
+    }
+
+    /// The titles a session has had, oldest first, which every page of it carries (a test sets up its own).
+    public func setSessionTitleHistory(_ changes: [SessionTitleChange], for agentKey: String) {
+        sessionTitleHistories[agentKey] = changes
     }
 
     /// What the Mac holds of a session (a test sets up its own), kept newest first the way the Mac orders it.

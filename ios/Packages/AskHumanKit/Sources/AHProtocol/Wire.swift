@@ -54,6 +54,12 @@ public enum Wire {
     public static let historyQuestionMaxChars = 1000
     public static let historyOptionMaxChars = 500
     public static let historyInputMaxChars = 2000
+    /// The titles a session has had, on a page of its history (docs/specs/session-title-sync.md §7.5); mirror
+    /// `SESSION_TITLE_HISTORY_MAX` and `SESSION_TITLE_MAX_CHARS` (the longest session title a request carries): the
+    /// most a page carries (the latest ones) and how long each title may be (characters, before its `…`). The phone
+    /// applies both to what it keeps, whatever a Mac sends.
+    public static let sessionTitleHistoryMax = 50
+    public static let sessionTitleMaxChars = 120
     /// Pictures in the history (docs/specs/ios-history-pictures.md §5); mirror `HISTORY_PICTURES_MAX` and
     /// `HISTORY_THUMB_MAX_BYTES`: the most picture references the message of an exchange (and, apart, the reply to
     /// one question) carries, and the most bytes of JPEG one thumbnail of the history may take.

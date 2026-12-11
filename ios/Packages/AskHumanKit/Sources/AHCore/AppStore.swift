@@ -137,6 +137,9 @@ public final class AppStore {
     public private(set) var pairingSlice: PairingState?
     var requestConnectionsSlice: [String: RequestConnection] = [:]
     public private(set) var history: [HistoryEntry] = []
+    /// The titles of the sessions this phone asked a Mac about, by `LocalStore.titleTimelineKey` (docs/specs/
+    /// session-title-sync.md §7.5): what the session info sheet lists and the History search looks through.
+    public internal(set) var titleTimelines: [String: SessionTitleTimeline] = [:]
     /// Requests that ended while open, by inbox item id.
     public private(set) var finished: [String: FinishedRequest] = [:]
     /// Bumps when a live foreground arrival is ready to present (the UI plays a haptic).
@@ -518,8 +521,10 @@ public final class AppStore {
             // waiting on PhoneEngine to read/decode up to 500 entries from history.json.
             Task { [weak self] in
                 let loaded = await backend.history()
+                let timelines = await backend.titleTimelines()
                 guard let self, self.lastHistoryRevision == targetRevision else { return }
                 self.history = loaded
+                self.titleTimelines = timelines.mapValues(SessionTitleTimeline.init)
             }
         }
         // Drop composers of requests that left the inbox and are not open any more. One that was only taken off the

@@ -210,6 +210,10 @@ public actor MockBackend: RemoteBackend {
     // Session history (`MockBackend+SessionHistory.swift`).
     /// What the Macs hold of each Agent session, newest first, by agent key.
     var sessionHistories: [String: [SessionExchange]] = [:]
+    /// The titles each session has had, oldest first, by agent key: they ride on every page of the session.
+    var sessionTitleHistories: [String: [SessionTitleChange]] = [:]
+    /// What the phone was told of them (kept like the real phone keeps it), by `LocalStore.titleTimelineKey`.
+    var toldTitleTimelines: [String: [SessionTitleChange]] = [:]
     /// A read of a session's history as the mock received it (for tests).
     public struct SessionHistoryCall: Equatable, Sendable {
         public var macId: String
@@ -427,7 +431,11 @@ public actor MockBackend: RemoteBackend {
         }
         #endif
         state = initial
-        if scenario == .sessionHistory { sessionHistories = MockData.sessionHistories(now: date) }
+        if scenario == .sessionHistory {
+            sessionHistories = MockData.sessionHistories(now: date)
+            sessionTitleHistories[MockData.longSessionKey] = MockData.longSessionTitles(now: date)
+            entries.append(MockData.longSessionHistoryEntry(now: date))
+        }
         if scenario == .sessionNotes { sessionHistories[MockData.notesSessionKey] = MockData.sessionNoteExchanges(now: date) }
         if scenario == .historyPictures { sessionHistories = MockData.sessionHistories(now: date, withPictures: true) }
         if scenario == .find { sessionHistories[MockData.findThreadSessionKey] = MockData.findThreadExchanges(now: date) }
@@ -818,6 +826,8 @@ public actor MockBackend: RemoteBackend {
 
     public func history() async -> [HistoryEntry] { entries }
 
+    public func titleTimelines() async -> [String: [SessionTitleChange]] { toldTitleTimelines }
+
     public func deleteHistory(id: String) async {
         entries.removeAll { $0.id == id }
         state.historyRevision += 1
@@ -826,6 +836,7 @@ public actor MockBackend: RemoteBackend {
 
     public func clearHistory() async {
         entries.removeAll()
+        toldTitleTimelines.removeAll()
         state.historyRevision += 1
         publish()
     }
