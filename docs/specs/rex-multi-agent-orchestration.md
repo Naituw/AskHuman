@@ -72,7 +72,7 @@ flowchart TB
 | **D5** | 一期 (Item 2) | 双层防死循环升级规则 | 不拍脑袋设单一小次数：① **`whats_next` 交卷连续打回上限 `3 轮`**（第 4 次未收敛带双方观点转交人类）；② **`ask` 途中请示查实质进展**（两次间有工具/代码进展则重置计数并设 12 轮总安全阀；**连续 `2 次` 无实质进展原地打转**或 Master 主动 Escalate 时立即转人类） |
 | **D6** | 一期 (Item 2) | 离席 Away Mode 树级继承 | 由 **Master 唯一承接 Away 策略**：离席期间子会话请示及常规挑刺分歧均由 Master 按对齐原则自主做可逆裁决并记入交卷摘要，仅触及硬安全/范围红线时带 `escalate` 推手机 |
 | **D7** | 一期 (Item 3) | 全 6 家 Agent 零浪费插话升级（人类 & Sub 共用） | 人类普通插话与 Sub 汇报统一升级为**不废当次 ToolCall 的无损优先通道**：Claude/Codex 走 `PostToolUse (additionalContext)`、Agy 走 `PreInvocation (injectSteps)`、Pi 走 `tool_result / sendUserMessage`、Cursor 因底层限制保留 `preToolUse + deny` 兜底、Grok 仅边界交互；空闲等活跃 Sub 时走 `Stop` Gate Hold 0 Token 唤醒 |
-| **D8** | 一期 (Item 4) | `OSC 7501` 终端状态序列同步 | AskHuman 向会话关联终端 / `$REX_BLOCK` 补发标准 `OSC 7501` 状态：为不原生发该协议的 `agy` 补亮 Rex `Activity Mode`，反映 Master 聚合子任务进度（如 `2/4 Subs`）与等待人类批复的 `blocked(question)` 状态；子窗格不抢顶层红灯 |
+| **D8** | 一期 (Item 4) | `OSC 7501` 终端状态序列同步 | AskHuman 向会话关联终端 / `$REX_BLOCK` 补发标准 `OSC 7501` 状态：反映 Master 聚合子任务进度（如 `2/4 Subs`）与等待人类批复的 `blocked(question)` 状态；子窗格不抢顶层红灯。（真机实测 `agy` 1.5.28、Claude Code 2.1.341、Grok 1.0.106、Codex 0.176 在 Rex 里都已原生发出该协议，不需要为任何一家补亮 `working` / `done`。）|
 | **D9** | 二期 (Item 5) | Rex 空间映射与原生 TUI 借用 | `1 Rex Session = 1 Project`，`1 Rex Tab = 1 任务大会话`；所有子 Agent 必须在**同一 Tab** 内直接运行**原生 CLI TUI**（零自研流式渲染器），人类平时只与主窗格对话 |
 | **D10** | 二期 (Item 5) | 单 Tab 自适应混合排法 | **1~2 个子窗格**：`左 60% Master + 右 40% 分屏`（2 个时右列上下切分）；**≥3 个子窗格**：自动转入同 Tab 的 **Rex 扑克牌浮动层**（一卡一 Agent `70%×80%` `Floating Layer`，支持一键最小化隐藏与前后翻牌切换，开 5–10 个亦绝不压扁） |
 | **D11** | 二期 (Item 5) | 子窗格受控权限与退场策略 | 启动 Sub 时赋予当前项目目录常规读写/测试权限 + 越界 Hook 拦截转结构化请示，防后台浮动卡死在无人看见的原生 `y/n`；Master 验收放行后**自动关闭子窗格**，异常报错或熔断时**保留现场窗格**排查 |
@@ -168,7 +168,7 @@ Daemon 在内存中为每个 `sub_session` 维护两个独立计数器：
    ```
    - `msg` 与 `title` 严格剥离一切控制字符（`\n`、`\r`、`\t`、`0x00..0x1F`、`0x7F..0x9F`）后做单行 UTF-8 Base64 编码，总序列长度控制在 `<= 4096` 字节以内，确保不被 Rex 协议解析器丢弃。
 2. **发送策略与防冲突分工**：
-   - **补齐无原生支持宿主**：针对不原生发射 `OSC 7501` 的 Agent（如 `agy`），由 AskHuman Hook / Daemon 通过其外层关联控制 TTY（或当运行在 Rex 内时关联的 `$REX_BLOCK`）在 `TurnStart`/`Activity` 写 `state=working`，在 `TurnEnd` 写 `state=done`（失败时 `state=error`）。
+   - **补齐无原生支持宿主**：针对不原生发射 `OSC 7501` 的 Agent，由 AskHuman Hook / Daemon 通过其外层关联控制 TTY（或当运行在 Rex 内时关联的 `$REX_BLOCK`）在 `TurnStart`/`Activity` 写 `state=working`，在 `TurnEnd` 写 `state=done`（失败时 `state=error`）。真机实测 `agy`、Claude Code、Grok、Codex 都原生发射，所以目前没有需要补齐的宿主，这条留给日后确认不发射的 Agent。
    - **AskHuman 等待态精准点亮**：当顶层主会话进入阻塞式 `AskHuman ask` 或需人工确认的 `whats_next`（且未被 Away 模式自动消化）时，写入 `state=blocked:kind=question:msg=<问题首行摘要Base64>`；一旦人类在 Mac 弹窗、iOS 或 IM 任一端完成作答，立即覆盖回 `state=working`。
    - **父子聚合与子窗格降噪**：当 Master 名下有活跃子会话时，Master 的 `msg` / `progress` 可展示聚合状态（如 `working` + `msg="2/4 Sub-agents running"`）；带 `ASKHUMAN_PARENT_SESSION_ID` 的子会话在等待 Master 回复期间**不向终端发射顶层 `state=blocked`**，防止子窗格假阳性挤占 Rex `Activity Mode (By Priority)` 榜首干扰人类视线。
 
