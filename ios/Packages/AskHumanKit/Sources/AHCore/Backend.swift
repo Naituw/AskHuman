@@ -142,6 +142,10 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
     // history
     func history() async -> [HistoryEntry]
+    /// The titles the sessions have had, as the Macs said them on the pages of session history the phone asked for
+    /// (docs/specs/session-title-sync.md §7.5), by `LocalStore.titleTimelineKey`. Kept with the history: clearing it
+    /// clears them.
+    func titleTimelines() async -> [String: [SessionTitleChange]]
     func deleteHistory(id: String) async
     func clearHistory() async
 

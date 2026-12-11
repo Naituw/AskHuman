@@ -17,7 +17,15 @@ final class AskHumanSessionHistoryUITests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        if let run = testRun, run.totalFailureCount > 0, app != nil { shot("failed-" + name.filter { $0.isLetter }) }
+        if let run = testRun, run.totalFailureCount > 0, app != nil {
+            let label = "failed-" + name.filter { $0.isLetter }
+            shot(label)
+            // What the app showed, for the run that has a folder for its pictures.
+            if let folder = ProcessInfo.processInfo.environment["AH_UI_SHOTS"], !folder.isEmpty {
+                let url = URL(fileURLWithPath: folder).appendingPathComponent("history-\(language)-\(label).txt")
+                try? app.debugDescription.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
     }
 
     // MARK: helpers
@@ -997,5 +1005,71 @@ final class AskHumanSessionHistoryUITests: XCTestCase {
         XCTAssertEqual(title.frame.minY, held, accuracy: 1, "the request moved when the row came")
         XCTAssertLessThanOrEqual(row.frame.maxY, held + 1, "the row is above the request")
         XCTAssertEqual(pullState(), "idle")
+    }
+
+    // MARK: the titles a session has had (docs/specs/session-title-sync.md §7.5)
+
+    private func titleRows() -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(identifier: "session-info-title-row")
+    }
+
+    /// Opens the session info and pulls it up: the half-height sheet draws only what is in view, and the titles come below the
+    /// session's own rows.
+    private func openSessionInfo() {
+        requireElement("request-title").tap()
+        requireElement("session-info-sheet").swipeUp()
+    }
+
+    /// The session info lists the titles the session has had, the newest first, the one in force marked, and says who gave
+    /// each when that is known.
+    func testTheSessionInfoListsTheTitlesTheSessionHad() {
+        launch()
+        openSessionInfo()
+        waitFor("the four titles of the session did not appear (\(titleRows().count))") { titleRows().count == 4 }
+        let newest = titleRows().element(boundBy: 0).label
+        XCTAssertTrue(newest.contains("Plan the cache migration"), newest)
+        XCTAssertTrue(newest.contains(localized("Now", "当前")), "the title in force is marked: \(newest)")
+        XCTAssertTrue(newest.contains(localized("Set by the Agent", "Agent 设置")), newest)
+        let renamed = titleRows().element(boundBy: 1).label
+        XCTAssertTrue(renamed.contains("Cache migration notes"), renamed)
+        XCTAssertTrue(renamed.contains(localized("Renamed by you", "你改的")), renamed)
+        XCTAssertFalse(renamed.contains(localized("Now", "当前")), "only the title in force is marked: \(renamed)")
+        let oldest = titleRows().element(boundBy: 3).label
+        XCTAssertTrue(oldest.contains("Look into the pairing timeouts"), oldest)
+        shot("title-history")
+    }
+
+    /// A session that has had one title has no history of titles to show.
+    func testASessionWithOneTitleHasNoTitleHistory() {
+        launch("req-history-short")
+        openSessionInfo()
+        settle()
+        XCTAssertEqual(titleRows().count, 0)
+    }
+
+    /// The History tab's search finds a request by a title its session had when it was asked, for a session the phone
+    /// was told the titles of (the session info did, above), and the row says which name it was.
+    func testTheHistorySearchFindsARequestByAFormerNameOfItsSession() {
+        launch()
+        openSessionInfo()
+        waitFor("the titles did not come (\(titleRows().count))") { titleRows().count == 4 }
+        requireElement("session-info-done").tap()
+        waitFor("the sheet did not close") { !self.element("session-info-sheet").exists }
+
+        // The tab bar belongs to the list: on an iPhone the request page is left first.
+        if UIDevice.current.userInterfaceIdiom != .pad { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        app.tabBars.buttons[localized("History", "历史")].tap()
+        let titled = requireElement("history-row-req-history-titled")
+        XCTAssertFalse(titled.label.contains(localized("Former name", "曾用名")), "nothing is searched yet: \(titled.label)")
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("pairing")
+        waitFor("the other requests stayed in the list") { !self.element("history-row-req-old-1").exists }
+        let found = requireElement("history-row-req-history-titled")
+        XCTAssertTrue(found.label.contains("Fix the pairing timeout"), "the row names the title that matched: \(found.label)")
+        XCTAssertTrue(found.label.contains(localized("Former name", "曾用名")), found.label)
+        shot("title-history-search")
     }
 }

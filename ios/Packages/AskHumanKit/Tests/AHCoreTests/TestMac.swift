@@ -122,6 +122,8 @@ final class TestMac: @unchecked Sendable {
     // Session history: see `TestMac+SessionHistory.swift`.
     /// What the Mac holds of each session, newest first; it pages it with the cursor the real Mac uses.
     var sessionHistories: [String: [SessionExchange]] = [:]
+    /// The titles each session has had, oldest first; they ride on every page of it (docs/specs/session-title-sync.md §7.5).
+    var sessionTitleHistories: [String: [SessionTitleChange]] = [:]
     /// The `history.session.get` messages received, in order.
     var sessionHistoryGets: [SessionHistoryGet] = []
     var ignoreSessionHistory = false

@@ -279,6 +279,62 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(store.meta(macId: "m2").lastEpoch, "e")
     }
 
+    // MARK: title timelines (docs/specs/session-title-sync.md §7.5)
+
+    private func titles(_ prefix: String) -> [SessionTitleChange] {
+        [SessionTitleChange(t: 1, title: prefix + " one", src: "agent"), SessionTitleChange(t: 2, title: prefix + " two", src: "manual")]
+    }
+
+    func testTitleTimelinesAreKeptPerMacAndSessionAndSurviveARestart() {
+        XCTAssertTrue(store.titleTimelines().isEmpty)
+        XCTAssertTrue(store.saveTitleTimeline(titles("a"), macId: "m1", agentKey: "claude:s1"))
+        XCTAssertTrue(store.saveTitleTimeline(titles("b"), macId: "m2", agentKey: "claude:s1"), "another Mac, the same session id")
+        let key1 = LocalStore.titleTimelineKey(macId: "m1", agentKey: "claude:s1")
+        XCTAssertEqual(store.titleTimelines()[key1], titles("a"))
+        XCTAssertEqual(store.titleTimelines().count, 2)
+
+        let reopened = LocalStore(root: root)
+        XCTAssertEqual(reopened.titleTimelines()[key1], titles("a"), "on disk")
+    }
+
+    func testTheSameListAgainIsNotAChange() {
+        XCTAssertTrue(store.saveTitleTimeline(titles("a"), macId: "m1", agentKey: "claude:s1"))
+        XCTAssertFalse(store.saveTitleTimeline(titles("a"), macId: "m1", agentKey: "claude:s1"))
+        XCTAssertTrue(store.saveTitleTimeline(titles("b"), macId: "m1", agentKey: "claude:s1"), "a different list replaces")
+        XCTAssertEqual(store.titleTimelines().count, 1)
+        XCTAssertEqual(store.titleTimelines().values.first, titles("b"))
+    }
+
+    func testTitleTimelinesAreBoundedByCountAndAge() {
+        let now = Date()
+        let longAgo = now.addingTimeInterval(-LocalStore.historyMaxAge - 3600)
+        store.saveTitleTimeline(titles("old"), macId: "m", agentKey: "claude:old", now: longAgo)
+        XCTAssertEqual(store.titleTimelines().count, 1)
+        store.saveTitleTimeline(titles("new"), macId: "m", agentKey: "claude:new", now: now)
+        XCTAssertEqual(
+            Array(store.titleTimelines().keys), [LocalStore.titleTimelineKey(macId: "m", agentKey: "claude:new")],
+            "a list kept longer than the history's age is dropped when the next one is saved"
+        )
+
+        for index in 0..<(LocalStore.titleTimelineLimit + 20) {
+            store.saveTitleTimeline(titles("t\(index)"), macId: "m", agentKey: "claude:s\(index)", now: now.addingTimeInterval(Double(index)))
+        }
+        let kept = store.titleTimelines()
+        XCTAssertEqual(kept.count, LocalStore.titleTimelineLimit)
+        XCTAssertNil(kept[LocalStore.titleTimelineKey(macId: "m", agentKey: "claude:s0")], "the oldest told go first")
+        XCTAssertNotNil(kept[LocalStore.titleTimelineKey(macId: "m", agentKey: "claude:s\(LocalStore.titleTimelineLimit + 19)")])
+    }
+
+    func testClearingTheHistoryAndForgettingAMacTakeTheirTitleTimelines() {
+        store.saveTitleTimeline(titles("a"), macId: "m1", agentKey: "claude:s1")
+        store.saveTitleTimeline(titles("b"), macId: "m2", agentKey: "claude:s1")
+        store.forget(macId: "m1")
+        XCTAssertEqual(Array(store.titleTimelines().keys), [LocalStore.titleTimelineKey(macId: "m2", agentKey: "claude:s1")])
+        store.clearHistory()
+        XCTAssertTrue(store.titleTimelines().isEmpty)
+        XCTAssertTrue(LocalStore(root: root).titleTimelines().isEmpty, "gone from disk as well")
+    }
+
     func testTrafficIsPerMonth() {
         XCTAssertEqual(store.traffic(month: "2026-10").sentBytes, 0)
         store.saveTraffic(TrafficStats(month: "2026-10", sentBytes: 5, receivedBytes: 7, sentMessages: 1, receivedMessages: 2))

@@ -10,10 +10,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use crate::agents::title_history::TitlePeriod;
 use crate::history::{HistoryEntry, SendsPage};
 use crate::ios::history_view::{
     exchange_of, exchange_with_pictures, find_inline_asset, find_picture, populate_inline_assets,
-    PictureProbe,
+    title_changes, PictureProbe,
 };
 use crate::ios::views::{history_thumbnail, mime_for, split_agent_key, AssetSource};
 use crate::ios::wire::{self, SESSION_HISTORY_PAGE_MAX};
@@ -27,7 +28,8 @@ fn history_enabled() -> bool {
 }
 
 /// The page for one `history.session.get`. An unreadable key, a session without records and a
-/// history that is switched off all give an empty page, never an error.
+/// history that is switched off all give an empty page, never an error. The titles the session has had
+/// ride on the page whatever the reply history holds (docs/specs/session-title-sync.md §7.5).
 pub(super) async fn session_history(get: &wire::SessionHistoryGet) -> wire::SessionHistory {
     let get = get.clone();
     let fallback = wire::SessionHistory::empty(&get.req_id, &get.agent_key);
@@ -36,6 +38,7 @@ pub(super) async fn session_history(get: &wire::SessionHistoryGet) -> wire::Sess
             &get,
             history_enabled(),
             crate::history::sends_for_session_before,
+            crate::agents::title_history::periods,
             &DiskPictures,
         )
     })
@@ -79,18 +82,23 @@ pub(super) async fn history_picture(asset_id: &str) -> Option<AssetSource> {
 }
 
 /// `read` fetches the exchanges older than a cursor: `(agent kind, session id, before_ms, before_id,
-/// limit)`. The daemon passes the history file's reader; the tests pass a script. The pictures are only
-/// looked at when the phone asked for them.
+/// limit)`, and `titles` the titles a session has had: `(agent kind, session id)`. The daemon passes the
+/// history file's readers; the tests pass scripts. The pictures are only looked at when the phone asked for
+/// them. A cursor below every exchange (the phone passes 1 ms) gets no exchanges, and still the titles.
 fn page_with(
     get: &wire::SessionHistoryGet,
     enabled: bool,
     read: impl FnOnce(&str, &str, i64, Option<&str>, usize) -> SendsPage,
+    titles: impl FnOnce(&str, &str) -> Vec<TitlePeriod>,
     probe: &dyn PictureProbe,
 ) -> wire::SessionHistory {
     let mut page = wire::SessionHistory::empty(&get.req_id, &get.agent_key);
     let Some((kind, session_id)) = split_agent_key(&get.agent_key) else {
         return page;
     };
+    // The titles are not part of the reply history: a Mac that keeps no replies still knows what its sessions
+    // were called, and the switch of the title history only decides whether new changes are recorded.
+    page.title_history = title_changes(&titles(kind.as_str(), session_id));
     if !enabled {
         return page;
     }
@@ -362,9 +370,43 @@ mod tests {
                 ));
                 found
             },
+            |_, _| Vec::new(),
             probe,
         );
         (page, calls.into_inner())
+    }
+
+    fn period(title: &str, from_ms: i64) -> TitlePeriod {
+        TitlePeriod {
+            title: title.into(),
+            src: crate::agents::title_history::TitleSource::Agent,
+            from_ms,
+            to_ms: None,
+            requests: None,
+        }
+    }
+
+    /// Runs `page_with` over a session whose titles are `periods`, returning the page and what the title
+    /// reader was asked for.
+    fn run_titles(
+        get: &wire::SessionHistoryGet,
+        enabled: bool,
+        periods: Vec<TitlePeriod>,
+    ) -> (wire::SessionHistory, Vec<(String, String)>) {
+        let asked = RefCell::new(Vec::new());
+        let page = page_with(
+            get,
+            enabled,
+            |_, _, _, _, _| found(&["a"], false),
+            |kind, session| {
+                asked
+                    .borrow_mut()
+                    .push((kind.to_string(), session.to_string()));
+                periods
+            },
+            &Disk::default(),
+        );
+        (page, asked.into_inner())
     }
 
     fn found(ids: &[&str], more: bool) -> SendsPage {
@@ -430,6 +472,58 @@ mod tests {
         let (page, calls) = run(&get("codex:s1", 8), false, found(&["a"], true));
         assert!(calls.is_empty());
         assert!(page.items.is_empty() && !page.more);
+    }
+
+    // ------------------------------------------------------------ title history
+
+    #[test]
+    fn a_session_with_several_titles_sends_them_oldest_first_on_its_page() {
+        let (page, asked) = run_titles(
+            &get("codex:s:1", 8),
+            true,
+            vec![period("First", 100), period("Second", 200)],
+        );
+        assert_eq!(asked, [("codex".to_string(), "s:1".to_string())]);
+        let titles: Vec<_> = page
+            .title_history
+            .iter()
+            .map(|change| (change.t, change.title.as_str(), change.src.as_str()))
+            .collect();
+        assert_eq!(titles, [(100, "First", "agent"), (200, "Second", "agent")]);
+        assert_eq!(page.items.len(), 1, "the exchanges are served as before");
+    }
+
+    #[test]
+    fn a_session_with_one_title_or_none_sends_no_title_history() {
+        for periods in [Vec::new(), vec![period("Only", 100)]] {
+            let (page, _) = run_titles(&get("codex:s1", 8), true, periods);
+            assert!(page.title_history.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_titles_come_with_a_page_of_no_exchanges_and_when_the_reply_history_is_off() {
+        // The phone asks for the titles alone with a cursor below every exchange.
+        let mut ask = get("codex:s1", 1);
+        ask.before_ms = 1;
+        ask.before_id = None;
+        let periods = || vec![period("First", 100), period("Second", 200)];
+        let (page, _) = run_titles(&ask, true, periods());
+        assert_eq!(page.title_history.len(), 2);
+
+        let (page, _) = run_titles(&get("codex:s1", 8), false, periods());
+        assert!(page.items.is_empty() && !page.more);
+        assert_eq!(page.title_history.len(), 2);
+    }
+
+    #[test]
+    fn a_key_that_is_not_a_session_reads_no_titles() {
+        for key in ["", "codex", "nope:s1", "mcp:instance"] {
+            let (page, asked) =
+                run_titles(&get(key, 8), true, vec![period("a", 1), period("b", 2)]);
+            assert!(asked.is_empty(), "{key} asked for titles");
+            assert!(page.title_history.is_empty(), "{key} has titles");
+        }
     }
 
     // ------------------------------------------------------------ pictures

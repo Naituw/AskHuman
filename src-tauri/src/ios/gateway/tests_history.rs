@@ -72,6 +72,7 @@ fn page_of(key: &str, items: Vec<wire::SessionExchange>, more: bool) -> wire::Se
         agent_key: key.into(),
         items,
         more,
+        title_history: Vec::new(),
     }
 }
 
