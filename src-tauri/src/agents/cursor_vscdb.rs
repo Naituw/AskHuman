@@ -1182,10 +1182,16 @@ mod tests {
     #[test]
     fn real_vscdb_roundtrip_when_available() {
         let Some(conn) = open() else { return };
+        // Only a session that still has bubbles parses into events. The largest `composerData` row
+        // alone may be a placeholder such as `empty-state-draft` (it has none), or a session whose
+        // bubbles are gone, so pick the largest one that has some and pass quietly if none does.
         let sid: Option<String> = conn
             .query_row(
-                "SELECT key FROM cursorDiskKV WHERE key LIKE 'composerData:%' \
-                 ORDER BY LENGTH(value) DESC LIMIT 1",
+                "SELECT c.key FROM cursorDiskKV c WHERE c.key LIKE 'composerData:%' \
+                 AND EXISTS (SELECT 1 FROM cursorDiskKV b \
+                             WHERE b.key >= 'bubbleId:' || substr(c.key, 14) || ':' \
+                             AND b.key < 'bubbleId:' || substr(c.key, 14) || ';') \
+                 ORDER BY LENGTH(c.value) DESC LIMIT 1",
                 [],
                 |row| row.get::<_, String>(0),
             )
