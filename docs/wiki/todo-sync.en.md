@@ -26,6 +26,11 @@ uses its own iCloud private database. Todos are not shared between different App
   copies of the same queue. Directories without a remote remain local only.
 - Text, ordering, completion, restoration, deletion, and run history sync between Macs. You can also
   view and edit projects whose directory is not on this Mac yet.
+- A todo's **thread** (Agent notes and questions, your answers and notes), **who is working on it** (an
+  Agent's claim: only the Agent family travels, never a conversation, and it is advisory), **who
+  finished it and how**, and the "only remind me" mark sync too. An Agent's question card appears
+  only on the Mac it was asked from; on another Mac you can answer it in the todo window, and the
+  answer travels back and withdraws the card.
 - **Attachment files do not sync.** Other Macs show which device has them.
 - **Clearing a project's run history clears that history on every Mac and in iCloud.** The confirmation
   explains this. Removing a project from iCloud also removes its synced todos and history everywhere.
@@ -38,7 +43,9 @@ in the background. You can also click Sync now.
 
 What's next tries to refresh when the last successful pull is older than 20 seconds, waiting at most
 an extra 1.5 seconds. On timeout or offline it uses the local copy and catches up in the background.
-An already-displayed card does not change its options when later data arrives.
+An already-displayed card does not change its options when later data arrives. An Agent that lists,
+reads or claims todos (`todo list` / `get` / `claim`) gets the same refresh first, so an answer or a
+claim from another Mac shows up promptly.
 
 You can read and edit local todos offline; they merge after reconnection. Wait for the other Mac to
 finish syncing before assuming it has received a particular change.

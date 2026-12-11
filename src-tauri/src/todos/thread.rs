@@ -37,6 +37,10 @@ pub struct ThreadItem {
     pub at_ms: u64,
     pub by: Actor,
     pub body: ThreadBody,
+    /// The item came in from another Mac through sync. It was asked over there, so the card that puts a
+    /// question of it in front of the person is over there too; this Mac only shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote: bool,
 }
 
 /// What an item says.
@@ -164,6 +168,7 @@ impl ThreadItem {
             at_ms,
             by: by.clone(),
             body,
+            remote: false,
         }
     }
 
@@ -589,7 +594,9 @@ pub fn open_questions_at(path: &Path) -> Vec<OpenQuestion> {
                 let ThreadBody::Question(asked) = &item.body else {
                     continue;
                 };
-                if asked.answer.is_some() {
+                // A question another Mac's Agent left is carded on that Mac (docs/specs/
+                // todo-collaboration.md D16 is about asks, which never cross Macs either).
+                if asked.answer.is_some() || item.remote {
                     continue;
                 }
                 open.push(OpenQuestion {
@@ -913,6 +920,7 @@ mod tests {
                         size: 12,
                     }],
                 }),
+                remote: false,
             },
             ThreadItem {
                 id: "q".into(),
@@ -928,6 +936,7 @@ mod tests {
                         text: Some("because".into()),
                     }),
                 }),
+                remote: true,
             },
         ];
         let json = serde_json::to_value(&items).unwrap();

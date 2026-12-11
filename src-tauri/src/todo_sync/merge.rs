@@ -19,6 +19,31 @@ fn join_reg<T: Ord + Clone>(a: &mut Reg<T>, b: &Reg<T>) -> bool {
     }
 }
 
+/// [`join_reg`] for a register that may not exist yet: one that exists beats one that does not.
+fn join_opt_reg<T: Ord + Clone>(a: &mut Option<Reg<T>>, b: &Option<Reg<T>>) {
+    match (a.as_mut(), b) {
+        (Some(mine), Some(theirs)) => {
+            join_reg(mine, theirs);
+        }
+        (None, Some(theirs)) => *a = Some(theirs.clone()),
+        _ => {}
+    }
+}
+
+/// Unknown fields of a newer build: keep both sides', the larger serialization wins a clash.
+fn join_extra(
+    local: &mut std::collections::BTreeMap<String, Value>,
+    remote: &std::collections::BTreeMap<String, Value>,
+) {
+    for (key, value) in remote {
+        let keep = match local.get(key) {
+            Some(mine) => larger_serialization(mine, value).clone(),
+            None => value.clone(),
+        };
+        local.insert(key.clone(), keep);
+    }
+}
+
 /// Merge `remote` into `local`; returns whether `local` changed.
 pub fn join(local: &mut Entity, remote: &Entity) -> bool {
     let before = local.clone();
@@ -59,14 +84,40 @@ pub fn join(local: &mut Entity, remote: &Entity) -> bool {
         local.c = remote.c.clone();
     }
 
-    // Fields only a newer build understands: keep both sides', larger serialization wins a clash.
-    for (key, value) in &remote.extra {
-        let keep = match local.extra.get(key) {
-            Some(mine) => larger_serialization(mine, value).clone(),
-            None => value.clone(),
-        };
-        local.extra.insert(key.clone(), keep);
+    // The claim and the "only remind me" mark are registers like the others.
+    join_opt_reg(&mut local.cl, &remote.cl);
+    join_opt_reg(&mut local.ro, &remote.ro);
+
+    join_extra(&mut local.extra, &remote.extra);
+
+    *local != before
+}
+
+/// Merge `remote` into `local`, two copies of one thread item; returns whether `local` changed. Like
+/// [`join`] it is commutative, associative and idempotent.
+pub fn join_item(local: &mut ItemEntity, remote: &ItemEntity) -> bool {
+    let before = local.clone();
+
+    local.v = local.v.max(remote.v);
+    // What an item says never changes. If two copies disagree (an id collision), every Mac settles on
+    // the earlier write, and on the larger text when even that is the same.
+    let key = |item: &ItemEntity| {
+        (
+            item.at,
+            item.dev.clone(),
+            serde_json::to_string(&(&item.todo, &item.by, &item.body)).unwrap_or_default(),
+        )
+    };
+    if key(remote) < key(local) {
+        local.todo = remote.todo.clone();
+        local.at = remote.at;
+        local.dev = remote.dev.clone();
+        local.by = remote.by.clone();
+        local.body = remote.body.clone();
     }
+    join_opt_reg(&mut local.ans, &remote.ans);
+    join_opt_reg(&mut local.del, &remote.del);
+    join_extra(&mut local.extra, &remote.extra);
 
     *local != before
 }
@@ -92,6 +143,8 @@ pub fn merge_remote(state: &mut State, name: &str, remote: Entity, tag: &str, no
         Some(&remote.ord.h),
         Some(&remote.st.h),
         remote.att.as_ref().map(|a| &a.h),
+        remote.cl.as_ref().map(|r| &r.h),
+        remote.ro.as_ref().map(|r| &r.h),
     ]
     .into_iter()
     .flatten()
@@ -110,6 +163,47 @@ pub fn merge_remote(state: &mut State, name: &str, remote: Entity, tag: &str, no
             state.entities.insert(
                 name.to_string(),
                 Rec {
+                    e: remote,
+                    dirty: false,
+                    tag: Some(tag.to_string()),
+                },
+            );
+            true
+        }
+    }
+}
+
+/// [`merge_remote`] for a thread item. A record without a todo to belong to is skipped.
+pub fn merge_remote_item(
+    state: &mut State,
+    name: &str,
+    remote: ItemEntity,
+    tag: &str,
+    now_ms: u64,
+) -> bool {
+    if remote.todo.is_empty() {
+        return false;
+    }
+    for h in [
+        remote.ans.as_ref().map(|r| &r.h),
+        remote.del.as_ref().map(|r| &r.h),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        state.clock.observe(now_ms, h);
+    }
+    match state.items.get_mut(name) {
+        Some(rec) => {
+            let changed = join_item(&mut rec.e, &remote);
+            rec.tag = Some(tag.to_string());
+            rec.dirty = rec.e != remote;
+            changed
+        }
+        None => {
+            state.items.insert(
+                name.to_string(),
+                ItemRec {
                     e: remote,
                     dirty: false,
                     tag: Some(tag.to_string()),
@@ -152,6 +246,8 @@ mod tests {
             },
             dn: None,
             att: None,
+            cl: None,
+            ro: None,
             extra: BTreeMap::new(),
         }
     }
@@ -185,10 +281,7 @@ mod tests {
             v: St::Done,
             h: h(5, "aaaaaaaa"),
         };
-        a.dn = Some(DoneInfo {
-            ms: 5,
-            dev: "dev-a".into(),
-        });
+        a.dn = Some(DoneInfo::at(5, "dev-a"));
         b.st = Reg {
             v: St::Deleted,
             h: h(7, "bbbbbbbb"),
@@ -307,9 +400,19 @@ mod tests {
                         v: st,
                         h: h(next(6), d),
                     };
-                    e.dn = (st == St::Done).then(|| DoneInfo {
-                        ms: next(9),
-                        dev: d.into(),
+                    e.dn = (st == St::Done).then(|| {
+                        let mut dn = DoneInfo::at(next(9), d);
+                        if next(2) == 0 {
+                            dn.by = Some(if next(2) == 0 {
+                                Who::Human
+                            } else {
+                                Who::Agent {
+                                    ak: ["cursor", "claude"][next(2) as usize].into(),
+                                }
+                            });
+                            dn.how = Some(["agent", "checked"][next(2) as usize].into());
+                        }
+                        dn
                     });
                 }
                 if next(3) == 0 {
@@ -317,6 +420,22 @@ mod tests {
                         n: next(3) as u32,
                         names: vec![],
                         dev: d.into(),
+                        h: h(next(6), d),
+                    });
+                }
+                if next(2) == 0 {
+                    e.cl = Some(Reg {
+                        v: (next(3) != 0).then(|| ClaimInfo {
+                            ak: ["cursor", "claude"][next(2) as usize].into(),
+                            ms: next(4),
+                            until: next(5),
+                        }),
+                        h: h(next(6), d),
+                    });
+                }
+                if next(2) == 0 {
+                    e.ro = Some(Reg {
+                        v: next(2) == 0,
                         h: h(next(6), d),
                     });
                 }
@@ -345,6 +464,230 @@ mod tests {
             join(&mut a_bc, &bc);
             assert_eq!(a_bc, reference, "case {case}");
         }
+    }
+
+    #[test]
+    fn a_claim_and_a_release_compete_like_any_register() {
+        let claim = ClaimInfo {
+            ak: "cursor".into(),
+            ms: 10,
+            until: 100,
+        };
+        let mut a = base("aaaaaaaa", 1);
+        let mut b = a.clone();
+        a.cl = Some(Reg {
+            v: Some(claim.clone()),
+            h: h(5, "aaaaaaaa"),
+        });
+        b.cl = Some(Reg {
+            v: None,
+            h: h(7, "bbbbbbbb"),
+        });
+        let mut left = a.clone();
+        join(&mut left, &b);
+        let mut right = b.clone();
+        join(&mut right, &a);
+        assert_eq!(left, right);
+        assert_eq!(left.cl.as_ref().unwrap().v, None, "the later release wins");
+
+        // A copy written before claims existed neither beats nor erases one.
+        let mut old = a.clone();
+        old.cl = None;
+        let mut with_claim = a.clone();
+        assert!(!join(&mut with_claim, &old));
+        assert_eq!(with_claim.cl.as_ref().unwrap().v, Some(claim));
+        let mut without = old.clone();
+        assert!(join(&mut without, &a));
+        assert_eq!(without.cl, a.cl);
+    }
+
+    #[test]
+    fn who_completed_a_todo_follows_the_completion_register() {
+        let mut a = base("aaaaaaaa", 1);
+        let mut b = a.clone();
+        a.st = Reg {
+            v: St::Done,
+            h: h(5, "aaaaaaaa"),
+        };
+        a.dn = Some(DoneInfo {
+            ms: 5,
+            dev: "dev-a".into(),
+            by: Some(Who::Agent {
+                ak: "cursor".into(),
+            }),
+            how: Some("agent".into()),
+        });
+        b.st = Reg {
+            v: St::Done,
+            h: h(9, "bbbbbbbb"),
+        };
+        b.dn = Some(DoneInfo {
+            ms: 9,
+            dev: "dev-b".into(),
+            by: Some(Who::Human),
+            how: Some("checked".into()),
+        });
+        let mut left = a.clone();
+        join(&mut left, &b);
+        let mut right = b.clone();
+        join(&mut right, &a);
+        assert_eq!(left, right);
+        assert_eq!(
+            left.dn.as_ref().unwrap().by,
+            Some(Who::Human),
+            "the later completion wins"
+        );
+    }
+
+    fn item(dev: &str, wall: u64) -> ItemEntity {
+        ItemEntity {
+            v: 1,
+            todo: "t1".into(),
+            at: wall,
+            dev: dev.into(),
+            by: Who::Agent {
+                ak: "cursor".into(),
+            },
+            body: serde_json::json!({"kind": "question", "question": "Ship it?", "options": []}),
+            ans: None,
+            del: None,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn answer(sel: &str, wall: u64, dev: &str) -> Reg<Ans> {
+        Reg {
+            v: Ans {
+                ms: wall,
+                by: Who::Human,
+                sel: vec![sel.into()],
+                txt: None,
+            },
+            h: h(wall, dev),
+        }
+    }
+
+    #[test]
+    fn an_item_answered_on_two_macs_keeps_the_later_answer_and_a_removal_wins_once_made() {
+        let mut a = item("aaaaaaaa", 1);
+        let mut b = a.clone();
+        a.ans = Some(answer("Yes", 5, "aaaaaaaa"));
+        b.ans = Some(answer("No", 8, "bbbbbbbb"));
+        b.del = Some(Reg {
+            v: true,
+            h: h(9, "bbbbbbbb"),
+        });
+        let mut left = a.clone();
+        assert!(join_item(&mut left, &b));
+        let mut right = b.clone();
+        join_item(&mut right, &a);
+        assert_eq!(left, right, "commutative");
+        assert_eq!(left.ans.as_ref().unwrap().v.sel, ["No"]);
+        assert!(left.del.as_ref().unwrap().v);
+        assert!(!join_item(&mut left, &a), "an older copy changes nothing");
+        assert!(!join_item(&mut left, &b.clone()), "idempotent");
+    }
+
+    #[test]
+    fn two_copies_of_one_item_id_settle_on_the_earlier_write() {
+        let early = item("aaaaaaaa", 1);
+        let mut late = item("bbbbbbbb", 7);
+        late.body = serde_json::json!({"kind": "note", "text": "other"});
+        let mut left = late.clone();
+        join_item(&mut left, &early);
+        let mut right = early.clone();
+        join_item(&mut right, &late);
+        assert_eq!(left, right);
+        assert_eq!(left.at, 1);
+        assert_eq!(left.body["kind"], "question");
+    }
+
+    #[test]
+    fn item_join_laws_hold_for_random_items() {
+        let mut s = 0x0bad_cafe_1234_5678u64;
+        let mut next = move |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let devs = ["aaaaaaaa", "bbbbbbbb", "cccccccc"];
+        for case in 0..300 {
+            let mut reps: Vec<ItemEntity> = Vec::new();
+            for d in devs {
+                let mut e = item("aaaaaaaa", 1);
+                if next(2) == 0 {
+                    e.ans = Some(answer(["Yes", "No", "Maybe"][next(3) as usize], next(6), d));
+                }
+                if next(3) == 0 {
+                    e.del = Some(Reg {
+                        v: next(2) == 0,
+                        h: h(next(6), d),
+                    });
+                }
+                if next(4) == 0 {
+                    e.extra.insert("x".into(), serde_json::json!(next(3)));
+                }
+                reps.push(e);
+            }
+            let fold = |order: [usize; 3]| {
+                let mut acc = reps[order[0]].clone();
+                for &i in &order[1..] {
+                    join_item(&mut acc, &reps[i]);
+                }
+                acc
+            };
+            let reference = fold([0, 1, 2]);
+            for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+                assert_eq!(fold(order), reference, "case {case}: order {order:?}");
+            }
+            let mut again = reference.clone();
+            for r in &reps {
+                assert!(!join_item(&mut again, r), "case {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn merge_remote_item_marks_dirty_only_when_local_has_something_the_server_lacks() {
+        let mut state = State::new("device-1".into(), "n".into(), 0);
+        let remote = item("bbbbbbbb", 5);
+        assert!(merge_remote_item(
+            &mut state,
+            "i1",
+            remote.clone(),
+            "tag1",
+            100
+        ));
+        assert!(!state.items["i1"].dirty);
+
+        state.items.get_mut("i1").unwrap().e.ans = Some(answer("Yes", 9, "aaaaaaaa"));
+        assert!(!merge_remote_item(&mut state, "i1", remote, "tag2", 100));
+        assert!(
+            state.items["i1"].dirty,
+            "the server does not have the answer yet"
+        );
+        assert_eq!(state.items["i1"].tag.as_deref(), Some("tag2"));
+
+        let ours = state.items["i1"].e.clone();
+        merge_remote_item(&mut state, "i1", ours, "tag3", 100);
+        assert!(!state.items["i1"].dirty);
+
+        // A record that belongs to no todo is not an item.
+        let mut orphan = item("bbbbbbbb", 5);
+        orphan.todo = String::new();
+        assert!(!merge_remote_item(&mut state, "i2", orphan, "t", 100));
+        assert!(!state.items.contains_key("i2"));
+
+        // The local clock follows what other Macs stamped.
+        let mut far = item("bbbbbbbb", 5);
+        far.ans = Some(answer("No", 7_000_000, "bbbbbbbb"));
+        merge_remote_item(&mut state, "i3", far.clone(), "tag", 1_000);
+        let next = state.stamp(1_000);
+        assert!(
+            next > far.ans.unwrap().h,
+            "{next} must follow the remote stamp"
+        );
     }
 
     #[test]

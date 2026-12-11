@@ -413,6 +413,13 @@ fn absorb(state: &mut State, page: &FetchPage, now_ms: u64, report: &mut TickRep
                     }
                 }
             }
+            TYPE_ITEM => {
+                if let Some(e) = decode_item(&c.payload) {
+                    if merge::merge_remote_item(state, &c.name, e, &c.tag, now_ms) {
+                        report.merged += 1;
+                    }
+                }
+            }
             TYPE_DEVICE => {
                 if let Ok(d) = serde_json::from_slice::<DevicePayload>(&c.payload) {
                     state.devices.insert(
@@ -431,11 +438,20 @@ fn absorb(state: &mut State, page: &FetchPage, now_ms: u64, report: &mut TickRep
     // A record the server no longer has is not a deletion by the user: keep the local copy and
     // upload it again (spec §5.7: the cloud is never allowed to silently delete local todos).
     for d in &page.deletions {
-        if d.rtype == TYPE_TODO {
-            if let Some(rec) = state.entities.get_mut(&d.name) {
-                rec.dirty = true;
-                rec.tag = None;
+        match d.rtype.as_str() {
+            TYPE_TODO => {
+                if let Some(rec) = state.entities.get_mut(&d.name) {
+                    rec.dirty = true;
+                    rec.tag = None;
+                }
             }
+            TYPE_ITEM => {
+                if let Some(rec) = state.items.get_mut(&d.name) {
+                    rec.dirty = true;
+                    rec.tag = None;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -507,6 +523,21 @@ fn reconcile_into(
 }
 
 fn merge_conflict(state: &mut State, name: &str, payload: &[u8], tag: &str, now_ms: u64) {
+    if state.items.contains_key(name) {
+        match decode_item(payload) {
+            Some(e) => {
+                merge::merge_remote_item(state, name, e, tag, now_ms);
+            }
+            None => {
+                // Unusable server copy: overwrite it with ours on the retry.
+                if let Some(rec) = state.items.get_mut(name) {
+                    rec.tag = Some(tag.to_string());
+                    rec.dirty = true;
+                }
+            }
+        }
+        return;
+    }
     match decode_entity(payload) {
         Some(e) => {
             merge::merge_remote(state, name, e, tag, now_ms);
@@ -521,6 +552,33 @@ fn merge_conflict(state: &mut State, name: &str, payload: &[u8], tag: &str, now_
     }
 }
 
+/// What a push has to send: the dirty todos first, then the dirty thread items (so a todo's record
+/// is in the cloud before the items that hang on it).
+fn dirty_records(state: &State) -> Vec<(&'static str, String)> {
+    let todos = state
+        .entities
+        .iter()
+        .filter(|(_, r)| r.dirty)
+        .map(|(id, _)| (TYPE_TODO, id.clone()));
+    let items = state
+        .items
+        .iter()
+        .filter(|(_, r)| r.dirty)
+        .map(|(id, _)| (TYPE_ITEM, id.clone()));
+    todos.chain(items).collect()
+}
+
+/// The payload and server tag of a record as the state holds it now.
+fn wire_of(state: &State, rtype: &str, name: &str) -> (Vec<u8>, Option<String>) {
+    if rtype == TYPE_ITEM {
+        let rec = &state.items[name];
+        (encode_item(&rec.e), rec.tag.clone())
+    } else {
+        let rec = &state.entities[name];
+        (encode_entity(&rec.e), rec.tag.clone())
+    }
+}
+
 /// Upload dirty entities; on conflict merge the server's version and retry.
 fn push<T: Transport>(
     ctx: &Ctx<'_>,
@@ -529,12 +587,7 @@ fn push<T: Transport>(
     report: &mut TickReport,
 ) -> Result<(), TickError> {
     for _round in 0..SAVE_RETRIES {
-        let dirty: Vec<String> = state
-            .entities
-            .iter()
-            .filter(|(_, r)| r.dirty)
-            .map(|(id, _)| id.clone())
-            .collect();
+        let dirty = dirty_records(state);
         if dirty.is_empty() {
             break;
         }
@@ -544,19 +597,18 @@ fn push<T: Transport>(
                 report.timed_out = true;
                 return Ok(());
             }
-            let sent: HashMap<String, Vec<u8>> = chunk
-                .iter()
-                .map(|id| (id.clone(), encode_entity(&state.entities[id].e)))
-                .collect();
-            let records: Vec<OutRecord> = chunk
-                .iter()
-                .map(|id| OutRecord {
-                    name: id.clone(),
-                    rtype: TYPE_TODO.to_string(),
-                    payload: sent[id].clone(),
-                    tag: state.entities[id].tag.clone(),
-                })
-                .collect();
+            let mut sent: HashMap<String, Vec<u8>> = HashMap::new();
+            let mut records: Vec<OutRecord> = Vec::with_capacity(chunk.len());
+            for (rtype, name) in chunk {
+                let (payload, tag) = wire_of(state, rtype, name);
+                sent.insert(name.clone(), payload.clone());
+                records.push(OutRecord {
+                    name: name.clone(),
+                    rtype: (*rtype).to_string(),
+                    payload,
+                    tag,
+                });
+            }
             ctx.fp.hit("net.before-save")?;
             let results = match transport.save(&records) {
                 Ok(r) => r,
@@ -570,10 +622,17 @@ fn push<T: Transport>(
             for res in results {
                 match res {
                     SaveResult::Saved { name, tag } => {
+                        // Edited again since we encoded it? Then it still has something to send.
+                        let unchanged = |now: Vec<u8>| sent.get(&name).is_some_and(|s| *s == now);
                         if let Some(rec) = state.entities.get_mut(&name) {
                             rec.tag = Some(tag);
-                            // Edited again since we encoded it? Then it still has something to send.
-                            if sent.get(&name).is_some_and(|s| *s == encode_entity(&rec.e)) {
+                            if unchanged(encode_entity(&rec.e)) {
+                                rec.dirty = false;
+                            }
+                            report.pushed += 1;
+                        } else if let Some(rec) = state.items.get_mut(&name) {
+                            rec.tag = Some(tag);
+                            if unchanged(encode_item(&rec.e)) {
                                 rec.dirty = false;
                             }
                             report.pushed += 1;
@@ -609,7 +668,7 @@ fn push<T: Transport>(
             break;
         }
     }
-    report.unacked = state.entities.values().filter(|r| r.dirty).count();
+    report.unacked = dirty_records(state).len();
     if report.unacked == 0 {
         state.last_push_ok_ms = ctx.now_ms;
         persist(ctx.env, state)?;
@@ -834,6 +893,10 @@ pub fn restart_from_local(env: &Env) -> Result<(), TickError> {
     state.device_rec_tag = None;
     state.last_device_push_ms = 0;
     for rec in state.entities.values_mut() {
+        rec.dirty = true;
+        rec.tag = None;
+    }
+    for rec in state.items.values_mut() {
         rec.dirty = true;
         rec.tag = None;
     }

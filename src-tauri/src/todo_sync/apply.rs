@@ -5,10 +5,15 @@
 //! entities say wins, with two local-only exceptions that are *preserved* rather than synced:
 //! attachments, and entries that have no entity (oversize text, or an id that belongs to another
 //! project). Running it twice yields the same file, which is what makes retries after a crash safe.
+//!
+//! A todo's marks (claim, "only remind me", who completed it) and its thread come from the entities
+//! too, but they are merged *into* the entry this Mac already has rather than replacing it: the
+//! entry knows things the cloud never hears (the conversation an Agent's note or claim came from).
 
 use super::model::*;
+use super::threads::{self, TodoItems};
 use crate::todo_attachments::TodoAttachment;
-use crate::todos::{DoneTodoEntry, TodoEntry, TodoFile};
+use crate::todos::{Actor, DoneTodoEntry, ThreadItem, TodoEntry, TodoFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +58,7 @@ fn index(state: &State) -> HashMap<&str, View<'_>> {
     by_project
 }
 
-pub fn snap_of(queue: &[TodoEntry], history: &[DoneTodoEntry]) -> Snap {
+pub fn snap_of(queue: &[TodoEntry], history: &[DoneTodoEntry], state: &State) -> Snap {
     Snap {
         pending: queue.iter().map(|t| t.id.clone()).collect(),
         history: history.iter().map(|d| d.id.clone()).collect(),
@@ -61,13 +66,66 @@ pub fn snap_of(queue: &[TodoEntry], history: &[DoneTodoEntry]) -> Snap {
             .iter()
             .map(|t| (t.id.clone(), text_hash(&t.text)))
             .collect(),
+        marks: threads::marks_of(queue, history, state),
+        items: threads::items_of(queue, history, state),
     }
+}
+
+/// The cloud's claim and "only remind me" mark, laid over a pending entry. A register that was never
+/// written leaves the entry's own value alone (an older build wrote the entity).
+fn take_marks(entry: &mut TodoEntry, e: &Entity) {
+    if let Some(cl) = &e.cl {
+        match &cl.v {
+            Some(info) => match entry.claim.as_mut() {
+                // The same claim: this Mac may know a longer lease than the cloud does.
+                Some(own) if threads::is_claim(own, info) => {
+                    own.lease_until_ms = own.lease_until_ms.max(info.until);
+                }
+                _ => entry.claim = Some(threads::claim_of(info)),
+            },
+            None => entry.claim = None,
+        }
+    }
+    if let Some(ro) = &e.ro {
+        entry.reminder_only = ro.v;
+    }
+    // "Only remind me" and a claim never go together (marking a todo drops its claim here, too); when
+    // two Macs raced, the person's mark is the one that counts.
+    if entry.reminder_only {
+        entry.claim = None;
+    }
+}
+
+/// Who completed a todo and how, as the entity records it, laid over a history entry.
+fn take_completion(d: &mut DoneTodoEntry, e: &Entity) {
+    let Some(dn) = &e.dn else { return };
+    if let Some(by) = &dn.by {
+        if !d.done_by.as_ref().is_some_and(|a| threads::is_who(a, by)) {
+            d.done_by = Some(threads::actor_of(by));
+        }
+    }
+    if let Some(how) = dn.how.as_deref().and_then(threads::how_of) {
+        d.done_how = Some(how);
+    }
+    if let Some(ro) = &e.ro {
+        d.reminder_only = ro.v;
+    }
+}
+
+/// Where a todo that arrived from the cloud was said to come from: an Agent family, without a
+/// conversation (a person's own todo has no creator recorded, like one written before creators were).
+fn created_by_of(e: &Entity) -> Option<Actor> {
+    e.c.ak.as_ref().map(|ak| Actor::Agent {
+        agent_kind: ak.clone(),
+        session_id: None,
+    })
 }
 
 /// Compute the materialized file. `history_limit` is this device's `todo_history_limit`
 /// (`0` = do not record: remote executions are not added, existing history is left alone).
 pub fn materialize(file: &TodoFile, state: &State, history_limit: usize) -> Materialized {
     let views = index(state);
+    let items = threads::items_by_todo(state);
     let empty = View::default();
     let mut out = file.clone();
     let mut snaps = BTreeMap::new();
@@ -80,9 +138,10 @@ pub fn materialize(file: &TodoFile, state: &State, history_limit: usize) -> Mate
         let view = views.get(p).unwrap_or(&empty);
         let old_q = file.projects.get(key).map(Vec::as_slice).unwrap_or(&[]);
         let old_h = file.history.get(key).map(Vec::as_slice).unwrap_or(&[]);
-        let (queue, history, gone) = materialize_key(old_q, old_h, p, state, view, history_limit);
+        let (queue, history, gone) =
+            materialize_key(old_q, old_h, p, state, view, &items, history_limit);
         cleanup.extend(gone);
-        snaps.insert(key.clone(), snap_of(&queue, &history));
+        snaps.insert(key.clone(), snap_of(&queue, &history, state));
         out.projects.insert(key.clone(), queue);
         out.history.insert(key.clone(), history);
     }
@@ -99,6 +158,7 @@ fn materialize_key(
     p: &str,
     state: &State,
     view: &View<'_>,
+    items: &HashMap<&str, TodoItems<'_>>,
     limit: usize,
 ) -> (Vec<TodoEntry>, Vec<DoneTodoEntry>, Vec<TodoAttachment>) {
     // The entity of an id, if it is one of this project's.
@@ -107,11 +167,18 @@ fn materialize_key(
     let in_history: HashMap<&str, &DoneTodoEntry> =
         old_h.iter().map(|d| (d.id.as_str(), d)).collect();
     let mut gone: Vec<TodoAttachment> = Vec::new();
+    // A thread with the cloud's items taken into account.
+    let thread_of = |id: &str, local: Vec<ThreadItem>| -> Vec<ThreadItem> {
+        match items.get(id) {
+            Some(list) => threads::merged_thread(local, list, &state.device_id),
+            None => local,
+        }
+    };
 
     // ---- queue: the project's pending entities, then entries that have no entity ----
     let mut queue: Vec<TodoEntry> = Vec::with_capacity(view.pending.len());
     for (id, e) in &view.pending {
-        let entry = if let Some(t) = in_queue.get(id) {
+        let mut entry = if let Some(t) = in_queue.get(id) {
             let mut t = (*t).clone();
             if t.text != e.text.v {
                 t.text = e.text.v.clone();
@@ -125,9 +192,9 @@ fn materialize_key(
                 created_at_ms: d.created_at_ms,
                 agent_kind: d.agent_kind.clone(),
                 attachments: d.attachments.clone(),
-                // Local-only state (not synced yet) comes back with it; a claim does not.
                 created_by: d.created_by.clone(),
                 reminder_only: d.reminder_only,
+                thread: d.thread.clone(),
                 ..Default::default()
             }
         } else {
@@ -137,9 +204,12 @@ fn materialize_key(
                 created_at_ms: e.c.ms,
                 agent_kind: e.c.ak.clone(),
                 attachments: Vec::new(),
+                created_by: created_by_of(e),
                 ..Default::default()
             }
         };
+        take_marks(&mut entry, e);
+        entry.thread = thread_of(id, std::mem::take(&mut entry.thread));
         queue.push(entry);
     }
     let mut queued: HashSet<String> = queue.iter().map(|t| t.id.clone()).collect();
@@ -164,6 +234,8 @@ fn materialize_key(
                     let mut d = d.clone();
                     d.text = e.text.v.clone();
                     d.done_at_ms = done_ms(e);
+                    take_completion(&mut d, e);
+                    d.thread = thread_of(&d.id, std::mem::take(&mut d.thread));
                     kept.push(d);
                 }
             }
@@ -177,18 +249,22 @@ fn materialize_key(
         match e.st.v {
             St::Done if limit > 0 => {
                 if have.insert(t.id.clone()) {
-                    kept.push(DoneTodoEntry {
+                    let mut d = DoneTodoEntry {
                         id: t.id.clone(),
                         text: e.text.v.clone(),
                         created_at_ms: t.created_at_ms,
                         agent_kind: t.agent_kind.clone(),
                         done_at_ms: done_ms(e),
                         attachments: t.attachments.clone(),
-                        // Completed on another Mac, so who did it is not known here.
                         created_by: t.created_by.clone(),
                         reminder_only: t.reminder_only,
+                        thread: t.thread.clone(),
                         ..Default::default()
-                    });
+                    };
+                    // Completed on another Mac: the entity says who did it and how.
+                    take_completion(&mut d, e);
+                    d.thread = thread_of(&d.id, std::mem::take(&mut d.thread));
+                    kept.push(d);
                 }
             }
             // Executed elsewhere while recording is off, or deleted: nothing to keep.
@@ -200,15 +276,19 @@ fn materialize_key(
         // Executions from other Macs: only the newest `limit` of the project's history is shown.
         for (id, e) in view.done.iter().rev().take(limit) {
             if have.insert((*id).to_string()) {
-                kept.push(DoneTodoEntry {
+                let mut d = DoneTodoEntry {
                     id: (*id).to_string(),
                     text: e.text.v.clone(),
                     created_at_ms: e.c.ms,
                     agent_kind: e.c.ak.clone(),
                     done_at_ms: done_ms(e),
                     attachments: Vec::new(),
+                    created_by: created_by_of(e),
                     ..Default::default()
-                });
+                };
+                take_completion(&mut d, e);
+                d.thread = thread_of(id, Vec::new());
+                kept.push(d);
             }
         }
         // Chronological, oldest first; the sort is stable so equal times keep their order.
@@ -264,11 +344,10 @@ mod tests {
                         dev: "bbbbbbbb".into(),
                         ak: Some("cursor".into()),
                     },
-                    dn: (st == St::Done).then(|| DoneInfo {
-                        ms,
-                        dev: "bbbbbbbb".into(),
-                    }),
+                    dn: (st == St::Done).then(|| DoneInfo::at(ms, "bbbbbbbb")),
                     att: None,
+                    cl: None,
+                    ro: None,
                     extra: Default::default(),
                 },
                 dirty: false,
@@ -345,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn local_only_marks_survive_what_arrives_from_another_mac() {
+    fn marks_nobody_has_synced_yet_survive_what_arrives_from_another_mac() {
         use crate::todos::{Actor, Claim};
         let cursor = Actor::Agent {
             agent_kind: "cursor".into(),
@@ -359,18 +438,20 @@ mod tests {
         let mut s = linked(&[("/a", Some(P))]);
         put(&mut s, "held", St::Pending, "A", 1);
         put(&mut s, "back", St::Pending, "B", 2);
+        put(&mut s, "note", St::Pending, "C", 3);
         put(&mut s, "ran", St::Done, "", 500);
 
         let mut file = TodoFile::default();
         let mut held = entry("held", "stale text");
         held.claim = Some(claim.clone());
-        held.reminder_only = true;
         held.created_by = Some(cursor.clone());
+        let mut reminder = entry("note", "stale text");
+        reminder.reminder_only = true;
         let mut ran = entry("ran", "x");
         ran.reminder_only = true;
         ran.created_by = Some(cursor.clone());
         ran.claim = Some(claim.clone());
-        file.projects.insert("/a".into(), vec![held, ran]);
+        file.projects.insert("/a".into(), vec![held, reminder, ran]);
         file.history.insert(
             "/a".into(),
             vec![DoneTodoEntry {
@@ -391,8 +472,10 @@ mod tests {
         let held = queue.iter().find(|t| t.id == "held").unwrap();
         assert_eq!(held.text, "text held");
         assert_eq!(held.claim, Some(claim));
-        assert!(held.reminder_only);
+        assert!(!held.reminder_only);
         assert_eq!(held.created_by, Some(cursor.clone()));
+        let reminder = queue.iter().find(|t| t.id == "note").unwrap();
+        assert!(reminder.reminder_only && reminder.claim.is_none());
         // Restored on another Mac: its marks come back with it, a claim does not.
         let back = queue.iter().find(|t| t.id == "back").unwrap();
         assert!(back.reminder_only && back.claim.is_none());

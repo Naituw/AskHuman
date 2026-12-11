@@ -443,6 +443,13 @@ pub fn before_whats_next_with(env: &Env, project: &str, effects: &dyn Effects) {
     }
 }
 
+/// Before an Agent reads todos to decide what to do next (`todo list`, `get`, `claim`): the same
+/// guarantee as [`before_whats_next`], so an answer another Mac collected, or a claim it made, is
+/// seen as soon as the cloud has it (docs/specs/todo-collaboration.md I7).
+pub fn before_agent_read(project: &str) {
+    before_whats_next(project);
+}
+
 /// The todos window opened or got focus: pull if stale, without a deadline (the caller is a
 /// background thread; nothing waits for it).
 pub fn refresh_if_stale() {
@@ -817,7 +824,8 @@ pub fn status_with(env: &Env, supported: bool) -> Status {
                 .map(|p| pause_name(p.reason).to_string());
             out.last_pull_ok_ms = state.last_pull_ok_ms;
             out.last_push_ok_ms = state.last_push_ok_ms;
-            out.unsynced = state.entities.values().filter(|r| r.dirty).count();
+            out.unsynced = state.entities.values().filter(|r| r.dirty).count()
+                + state.items.values().filter(|r| r.dirty).count();
             for rec in state.entities.values() {
                 match rec.e.st.v {
                     St::Pending => out.todos += 1,

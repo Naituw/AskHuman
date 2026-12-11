@@ -6,13 +6,17 @@
 //! seed can be replayed on its own (`cargo test todo_sync::sim -- --nocapture`).
 
 use super::links::testing::MapResolver;
-use super::model::{PauseReason, St, State};
+use super::model::{Entity, ItemEntity, PauseReason, St, State};
+use super::threads;
 use super::tick::{self, Env, Failpoints, Opts, TickError, TickReport};
 use super::transport::mem::{Cloud, Faults, MemTransport};
 use super::transport::{
     AccountInfo, AccountStatus, FetchPage, NetError, OutRecord, SaveResult, Transport,
 };
-use crate::todos::{self, TodoFile};
+use crate::todos::{
+    self, Actor, AskedOption, DoneHow, DoneTodoEntry, Reply, ThreadBody, ThreadItem, TodoEntry,
+    TodoFile,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -22,6 +26,8 @@ const P1: &str = "github.com/acme/app";
 const P2: &str = "github.com/acme/tools";
 /// Large enough that trimming never kicks in unless a test wants it.
 const LIMIT: usize = 1000;
+/// How long a claim lasts in these tests (the default lease).
+const LEASE_MS: u64 = 2 * 3_600_000;
 
 fn real_now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -288,6 +294,305 @@ impl Device {
         }
         assert!(session.write(file));
     }
+
+    // ---- what Agents and people do with a todo's thread and marks ----
+
+    fn claim(&self, key: &str, id: &str, by: &Actor) -> bool {
+        todos::claim_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            by,
+            self.now,
+            LEASE_MS,
+        )
+        .is_ok()
+    }
+
+    fn release(&self, key: &str, id: &str, by: &Actor) -> bool {
+        todos::release_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            by,
+            self.now,
+        )
+        .is_ok()
+    }
+
+    fn set_reminder_only(&self, key: &str, id: &str, on: bool) -> bool {
+        todos::set_reminder_only_at(&self.env.todos_path, &self.env.todos_lock, key, id, on).is_ok()
+    }
+
+    /// `None` when the todo refuses the note (another Agent holds it).
+    fn try_note(&self, key: &str, id: &str, by: &Actor, text: &str) -> Option<String> {
+        todos::write_note_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            by,
+            text,
+            &[],
+            std::path::Path::new("/"),
+            self.now,
+        )
+        .ok()
+        .map(|appended| appended.item.id)
+    }
+
+    fn note(&self, key: &str, id: &str, by: &Actor, text: &str) -> String {
+        self.try_note(key, id, by, text).expect("note")
+    }
+
+    /// `None` when the todo refuses the question (another Agent holds it).
+    fn try_ask(
+        &self,
+        key: &str,
+        id: &str,
+        by: &Actor,
+        question: &str,
+        options: &[&str],
+    ) -> Option<String> {
+        let options: Vec<AskedOption> = options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| AskedOption::new(*o, i == 0))
+            .collect();
+        todos::ask_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            by,
+            question,
+            &options,
+            self.now,
+        )
+        .ok()
+        .map(|appended| appended.item.id)
+    }
+
+    fn ask(&self, key: &str, id: &str, by: &Actor, question: &str, options: &[&str]) -> String {
+        self.try_ask(key, id, by, question, options).expect("ask")
+    }
+
+    fn answer(&self, key: &str, id: &str, item: &str, pick: &str) -> bool {
+        todos::answer_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            item,
+            &Actor::Human,
+            &Reply {
+                selected: vec![pick.into()],
+                text: None,
+            },
+            self.now,
+        )
+        .is_ok()
+    }
+
+    fn remove_item(&self, key: &str, id: &str, item: &str) -> bool {
+        todos::remove_item_at(&self.env.todos_path, &self.env.todos_lock, key, id, item).is_ok()
+    }
+
+    /// An Agent reports the todo done.
+    fn complete(&self, key: &str, id: &str, by: &Actor) -> bool {
+        todos::complete_for_agent_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            by,
+            self.now,
+            self.env.history_limit,
+        )
+        .is_ok()
+    }
+
+    /// A person ticks the todo off.
+    fn check_off(&self, key: &str, id: &str) -> bool {
+        todos::take_checked_by_person_at(
+            &self.env.todos_path,
+            &self.env.todos_lock,
+            key,
+            id,
+            self.env.history_limit,
+        )
+        .is_ok_and(|taken| taken.is_some())
+    }
+
+    fn entry(&self, key: &str, id: &str) -> Option<TodoEntry> {
+        todos::list_at(&self.env.todos_path, key)
+            .into_iter()
+            .find(|e| e.id == id)
+    }
+
+    fn finished(&self, key: &str, id: &str) -> Option<DoneTodoEntry> {
+        todos::history_at(&self.env.todos_path, key)
+            .into_iter()
+            .find(|e| e.id == id)
+    }
+
+    /// The thread of a todo, queued or finished.
+    fn thread(&self, key: &str, id: &str) -> Vec<ThreadItem> {
+        match (self.entry(key, id), self.finished(key, id)) {
+            (Some(e), _) => e.thread,
+            (None, Some(d)) => d.thread,
+            (None, None) => panic!("{}: no todo {id} in {key}", self.name),
+        }
+    }
+
+    fn open_questions(&self) -> Vec<todos::OpenQuestion> {
+        todos::open_questions_at(&self.env.todos_path)
+    }
+}
+
+fn cursor(session: &str) -> Actor {
+    Actor::Agent {
+        agent_kind: "cursor".into(),
+        session_id: Some(session.into()),
+    }
+}
+
+fn claude(session: &str) -> Actor {
+    Actor::Agent {
+        agent_kind: "claude".into(),
+        session_id: Some(session.into()),
+    }
+}
+
+/// A thread as every Mac must show it: no conversations, no "came from elsewhere" flag.
+fn thread_view(thread: &[ThreadItem]) -> Vec<String> {
+    thread
+        .iter()
+        .map(|item| {
+            let mut body = serde_json::to_value(&item.body).expect("body");
+            if let Some(answer) = threads::answer_of_item(item) {
+                body["answer"] = serde_json::to_value(answer).expect("answer");
+            }
+            format!(
+                "{}|{}|{:?}|{body}",
+                item.id,
+                item.at_ms,
+                threads::who_of(&item.by)
+            )
+        })
+        .collect()
+}
+
+fn item_view(s: &State) -> BTreeMap<String, ItemEntity> {
+    s.items
+        .iter()
+        .map(|(id, r)| (id.clone(), r.e.clone()))
+        .collect()
+}
+
+/// What the entities say a todo's replica in `key` of `d` must show of its thread and marks.
+fn assert_marks_and_threads(
+    d: &Device,
+    key: &str,
+    entities: &BTreeMap<String, Entity>,
+    items: &BTreeMap<String, ItemEntity>,
+    ctx: &str,
+) {
+    let file = d.file();
+    let expected_thread = |todo: &str| -> Vec<String> {
+        let mut live: Vec<(&String, &ItemEntity)> = items
+            .iter()
+            .filter(|(_, e)| e.todo == todo && !e.del.as_ref().is_some_and(|r| r.v))
+            .collect();
+        live.sort_by(|a, b| (a.1.at, a.0).cmp(&(b.1.at, b.0)));
+        let thread: Vec<ThreadItem> = live
+            .iter()
+            .map(|(id, e)| threads::thread_item(id, e, ""))
+            .collect();
+        thread_view(&thread)
+    };
+    for t in file.projects.get(key).into_iter().flatten() {
+        let Some(e) = entities.get(&t.id) else {
+            continue;
+        };
+        assert_eq!(
+            thread_view(&t.thread),
+            expected_thread(&t.id),
+            "{ctx}: thread of {} in {}:{key}",
+            t.id,
+            d.name
+        );
+        // A todo marked "only remind me" shows no claim, whichever register was written last.
+        let reminder = e.ro.as_ref().is_some_and(|r| r.v);
+        let want =
+            e.cl.as_ref()
+                .and_then(|r| r.v.as_ref())
+                .filter(|c| c.until > d.now && !reminder)
+                .map(|c| (c.ak.clone(), c.ms));
+        let got = t
+            .live_claim(d.now)
+            .map(|c| (threads::claim_info(c).ak, c.at_ms));
+        assert_eq!(got, want, "{ctx}: claim of {} in {}:{key}", t.id, d.name);
+        assert_eq!(
+            t.reminder_only,
+            e.ro.as_ref().is_some_and(|r| r.v),
+            "{ctx}: reminder mark of {} in {}:{key} (entity: {:?}, file entry: {t:?}, state: {:?})",
+            t.id,
+            d.name,
+            e.ro,
+            d.state()
+                .snapshot
+                .get(key)
+                .map(|s| s.marks.get(&t.id).cloned())
+        );
+    }
+    for done in file.history.get(key).into_iter().flatten() {
+        let Some(e) = entities.get(&done.id) else {
+            continue;
+        };
+        assert_eq!(
+            thread_view(&done.thread),
+            expected_thread(&done.id),
+            "{ctx}: thread of finished {} in {}:{key}",
+            done.id,
+            d.name
+        );
+        assert_eq!(
+            done.reminder_only,
+            e.ro.as_ref().is_some_and(|r| r.v),
+            "{ctx}: reminder mark of finished {} in {}:{key} (entity: {:?}/{:?}, file entry: {done:?}, snapshot: {:?}, other replicas: {:?})",
+            done.id,
+            d.name,
+            e.ro,
+            e.st,
+            d.state().snapshot.get(key).map(|s| s.marks.get(&done.id).cloned()),
+            d.keys_of(&e.p)
+                .iter()
+                .map(|k| (k.clone(), d.finished(k, &done.id).map(|x| x.reminder_only), d.entry(k, &done.id).map(|x| x.reminder_only)))
+                .collect::<Vec<_>>()
+        );
+        if let Some(by) = e.dn.as_ref().and_then(|dn| dn.by.as_ref()) {
+            assert!(
+                done.done_by
+                    .as_ref()
+                    .is_some_and(|actor| threads::is_who(actor, by)),
+                "{ctx}: who finished {} in {}:{key}",
+                done.id,
+                d.name
+            );
+        }
+        if let Some(how) = e.dn.as_ref().and_then(|dn| dn.how.as_deref()) {
+            assert_eq!(
+                done.done_how.map(threads::how_name),
+                Some(how),
+                "{ctx}: how {} was finished in {}:{key}",
+                done.id,
+                d.name
+            );
+        }
+    }
 }
 
 /// Faults off, then ticks until nothing moves any more.
@@ -353,6 +658,22 @@ fn assert_converged(devs: &[Device], projects: &[&str], ctx: &str) {
             devs[0].name
         );
     }
+    let item_reference = item_view(&devs[0].state());
+    for d in devs {
+        let s = d.state();
+        assert!(
+            s.items.values().all(|r| !r.dirty),
+            "{ctx}: {} still has unacknowledged thread items",
+            d.name
+        );
+        assert_eq!(
+            item_view(&s),
+            item_reference,
+            "{ctx}: thread items of {} differ from {}",
+            d.name,
+            devs[0].name
+        );
+    }
     for p in projects {
         let pending: BTreeSet<String> = reference
             .iter()
@@ -367,6 +688,7 @@ fn assert_converged(devs: &[Device], projects: &[&str], ctx: &str) {
         let mut first: Option<Replica> = None;
         for d in devs {
             for key in d.keys_of(p) {
+                assert_marks_and_threads(d, &key, &reference, &item_reference, ctx);
                 let q = d.queue(&key);
                 let h = d.done(&key);
                 let ids: BTreeSet<String> = q.iter().map(|(id, _)| id.clone()).collect();
@@ -1018,6 +1340,329 @@ fn a_directory_that_moves_to_another_project_does_not_delete_in_the_old_one() {
     assert_eq!(moved.len(), 2, "they joined the new project under new ids");
 }
 
+// ---- threads, claims and who finished ---------------------------------------------------------
+
+#[test]
+fn a_thread_travels_with_its_todo_and_an_answer_travels_back() {
+    let cloud = Cloud::shared(41);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let id = a.add("/a", "migrate the schema");
+    a.tick();
+    b.tick();
+
+    let agent = cursor("session-on-a");
+    let note = a.note(
+        "/a",
+        &id,
+        &agent,
+        "Plan: add the column, backfill, drop the old one",
+    );
+    a.now += 10;
+    let ask = a.ask(
+        "/a",
+        &id,
+        &agent,
+        "Backfill in one migration?",
+        &["Yes", "No"],
+    );
+    assert_eq!(a.open_questions().len(), 1);
+    a.tick();
+    b.tick();
+
+    // B shows the whole thread, and the Agent is only a family there.
+    let thread = b.thread("/b", &id);
+    let ids: Vec<&str> = thread.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, [note.as_str(), ask.as_str()]);
+    assert!(thread.iter().all(|i| i.remote), "it was written on A");
+    assert!(thread.iter().all(|i| matches!(
+        &i.by,
+        Actor::Agent { agent_kind, session_id: None } if agent_kind == "cursor"
+    )));
+    assert!(
+        b.entry("/b", &id).unwrap().waiting_question().is_some(),
+        "B knows the todo waits for a person"
+    );
+    assert!(
+        b.open_questions().is_empty(),
+        "the card belongs to the Mac the Agent asked from"
+    );
+
+    // The person answers on B.
+    assert!(b.answer("/b", &id, &ask, "No"));
+    b.tick();
+    a.tick();
+    let item = a
+        .thread("/a", &id)
+        .into_iter()
+        .find(|i| i.id == ask)
+        .unwrap();
+    let answer = item
+        .asked()
+        .unwrap()
+        .answer
+        .clone()
+        .expect("the answer arrived");
+    assert_eq!(answer.selected, ["No"]);
+    assert_eq!(
+        item.by, agent,
+        "A keeps its own copy, conversation included"
+    );
+    assert!(!item.remote);
+    assert!(
+        a.open_questions().is_empty(),
+        "so A's card has nothing left to ask"
+    );
+
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "thread round trip");
+    assert_converged(&devs, &[P1], "thread round trip");
+}
+
+#[test]
+fn two_answers_at_once_settle_on_the_later_one_everywhere() {
+    let cloud = Cloud::shared(42);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let id = a.add("/a", "decide");
+    let ask = {
+        a.tick();
+        b.tick();
+        a.ask("/a", &id, &cursor("sa"), "Which one?", &["Yes", "No"])
+    };
+    a.tick();
+    b.tick();
+
+    // Both people answer before they hear from each other; B's answer is the later one.
+    assert!(a.answer("/a", &id, &ask, "Yes"));
+    b.now = a.now + 60_000;
+    assert!(b.answer("/b", &id, &ask, "No"));
+    a.tick();
+    b.tick();
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "concurrent answers");
+    for (d, key) in devs.iter().zip(["/a", "/b"]) {
+        let item = d
+            .thread(key, &id)
+            .into_iter()
+            .find(|i| i.id == ask)
+            .unwrap();
+        assert_eq!(
+            item.asked().unwrap().answer.as_ref().unwrap().selected,
+            ["No"],
+            "{}",
+            d.name
+        );
+    }
+    assert_converged(&devs, &[P1], "concurrent answers");
+}
+
+#[test]
+fn a_claim_shows_on_the_other_mac_until_it_is_released_or_its_lease_runs_out() {
+    let cloud = Cloud::shared(43);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let id = a.add("/a", "refactor the loader");
+    a.tick();
+    b.tick();
+
+    let agent = cursor("sa");
+    assert!(a.claim("/a", &id, &agent));
+    a.tick();
+    b.tick();
+    let entry = b.entry("/b", &id).unwrap();
+    let claim = entry.live_claim(b.now).expect("B sees who works on it");
+    assert_eq!(
+        claim.by,
+        Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: None
+        },
+        "a family, never a conversation"
+    );
+
+    // A renewal inside a step is not even sent; one that adds a lot is.
+    a.now += 10 * 60_000;
+    assert!(a.claim("/a", &id, &agent));
+    let r = a.tick();
+    assert_eq!(r.pushed, 0, "{r:?}");
+    a.now += 100 * 60_000;
+    assert!(a.claim("/a", &id, &agent));
+    let r = a.tick();
+    assert_eq!(r.pushed, 1, "{r:?}");
+    b.tick();
+    let longer = b.entry("/b", &id).unwrap().claim.unwrap().lease_until_ms;
+    assert_eq!(
+        longer,
+        a.entry("/a", &id).unwrap().claim.unwrap().lease_until_ms
+    );
+
+    // Released on A: B stops showing it.
+    assert!(a.release("/a", &id, &agent));
+    a.tick();
+    b.tick();
+    assert!(b.entry("/b", &id).unwrap().claim.is_none());
+
+    // A lease that runs out needs nobody to say so.
+    a.now += 1_000;
+    assert!(a.claim("/a", &id, &agent));
+    a.tick();
+    b.tick();
+    let held = b.entry("/b", &id).unwrap();
+    assert!(held.live_claim(b.now).is_some());
+    assert!(held.live_claim(b.now + 5 * 3_600_000).is_none());
+
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "claims");
+    assert_converged(&devs, &[P1], "claims");
+}
+
+#[test]
+fn two_claims_at_once_settle_on_one_holder_everywhere() {
+    let cloud = Cloud::shared(44);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let id = a.add("/a", "one task, two Agents");
+    a.tick();
+    b.tick();
+
+    // Neither Mac knows about the other's claim (the claim is advice, not a lock).
+    assert!(a.claim("/a", &id, &cursor("sa")));
+    b.now = a.now + 5_000;
+    assert!(b.claim("/b", &id, &claude("sb")));
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "concurrent claims");
+    let on_a = devs[0].entry("/a", &id).unwrap().claim.unwrap();
+    let on_b = devs[1].entry("/b", &id).unwrap().claim.unwrap();
+    assert_eq!(threads::claim_info(&on_a).ak, threads::claim_info(&on_b).ak);
+    assert_eq!(on_a.at_ms, on_b.at_ms);
+    assert_converged(&devs, &[P1], "concurrent claims");
+}
+
+#[test]
+fn who_finished_a_todo_and_its_thread_reach_the_other_mac_and_survive_a_restore() {
+    let cloud = Cloud::shared(45);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let ship = a.add("/a", "ship the release");
+    let docs = a.add("/a", "update the docs");
+    a.tick();
+    b.tick();
+
+    let agent = cursor("sa");
+    a.note("/a", &ship, &agent, "tagged v1.2");
+    a.ask("/a", &ship, &agent, "Announce it?", &["Yes", "No"]);
+    assert!(a.complete("/a", &ship, &agent));
+    // B ticks the other one off.
+    assert!(b.check_off("/b", &docs));
+    for _ in 0..2 {
+        a.tick();
+        b.tick();
+    }
+
+    let done = b.finished("/b", &ship).expect("in B's history");
+    assert_eq!(
+        done.done_by,
+        Some(Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: None
+        })
+    );
+    assert_eq!(done.done_how, Some(DoneHow::Agent));
+    assert_eq!(done.thread.len(), 2, "a finished todo keeps its thread");
+    let by_person = a.finished("/a", &docs).expect("in A's history");
+    assert_eq!(by_person.done_by, Some(Actor::Human));
+    assert_eq!(by_person.done_how, Some(DoneHow::Checked));
+
+    // Restoring it on B brings the todo back on A with its thread.
+    assert!(b.restore("/b", &ship));
+    b.tick();
+    a.tick();
+    assert_eq!(a.entry("/a", &ship).unwrap().thread.len(), 2);
+
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "completion");
+    assert_converged(&devs, &[P1], "completion");
+}
+
+#[test]
+fn only_remind_me_follows_the_todo_and_a_removed_note_disappears_everywhere() {
+    let cloud = Cloud::shared(46);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let id = a.add("/a", "call the landlord");
+    a.tick();
+    b.tick();
+
+    assert!(a.set_reminder_only("/a", &id, true));
+    let keep = a.note("/a", &id, &Actor::Human, "number is on the fridge");
+    let drop = a.note("/a", &id, &Actor::Human, "never mind, wrong todo");
+    a.tick();
+    b.tick();
+    assert!(b.entry("/b", &id).unwrap().reminder_only);
+    assert_eq!(b.thread("/b", &id).len(), 2);
+
+    assert!(b.remove_item("/b", &id, &drop));
+    assert!(b.set_reminder_only("/b", &id, false));
+    b.tick();
+    a.tick();
+    assert!(!a.entry("/a", &id).unwrap().reminder_only);
+    let ids: Vec<String> = a.thread("/a", &id).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, [keep]);
+
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "reminder and removal");
+    assert_converged(&devs, &[P1], "reminder and removal");
+}
+
+#[test]
+fn the_replicas_of_one_project_on_a_mac_share_its_thread() {
+    let cloud = Cloud::shared(47);
+    let mut a = Device::new("A", &cloud, &[("/a", Some(P1)), ("/a-wt", Some(P1))]);
+    let mut b = Device::new("B", &cloud, &[("/b", Some(P1))]);
+    a.enable();
+    b.enable();
+    let id = a.add("/a", "tidy the CI config");
+    a.tick();
+    b.tick();
+
+    let ask = a.ask(
+        "/a",
+        &id,
+        &cursor("sa"),
+        "Drop the old runner?",
+        &["Yes", "No"],
+    );
+    a.tick();
+    let in_worktree = a.thread("/a-wt", &id);
+    assert_eq!(in_worktree.len(), 1, "the worktree shows it after one tick");
+    assert!(!in_worktree[0].remote, "the same Mac wrote it");
+
+    // The person answers in the worktree; the other replica and the other Mac follow.
+    assert!(a.answer("/a-wt", &id, &ask, "Yes"));
+    a.tick();
+    b.tick();
+    for (d, key) in [(&a, "/a"), (&b, "/b")] {
+        let item = d.thread(key, &id).into_iter().next().unwrap();
+        assert!(item.asked().unwrap().answer.is_some(), "{}:{key}", d.name);
+    }
+    let mut devs = vec![a, b];
+    settle(&mut devs, &cloud, "replicas");
+    assert_converged(&devs, &[P1], "replicas");
+}
+
 // ---- crash injection ------------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1027,6 +1672,42 @@ struct Outcome {
     b_queue: Vec<String>,
     b_done: BTreeSet<String>,
     todo_records: usize,
+    /// The thread of the todo both Macs wrote to, by what it says (ids and times differ per run).
+    a_thread: Vec<String>,
+    b_thread: Vec<String>,
+    /// Its claim and "only remind me" mark.
+    a_marks: String,
+    b_marks: String,
+    /// Whether the history entry of the todo that was finished carries the "only remind me" mark.
+    a_done_mark: bool,
+    b_done_mark: bool,
+}
+
+/// What a thread says, whichever ids and times its items got.
+fn thread_texts(thread: &[ThreadItem]) -> Vec<String> {
+    let mut out: Vec<String> = thread
+        .iter()
+        .map(|item| match &item.body {
+            ThreadBody::Note(note) => format!("note: {}", note.text),
+            ThreadBody::Question(asked) => format!(
+                "question: {} -> {:?}",
+                asked.question,
+                asked.answer.as_ref().map(|a| a.selected.clone())
+            ),
+            ThreadBody::Unknown(_) => "unknown".to_string(),
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn marks_text(d: &Device, key: &str, id: &str) -> String {
+    let entry = d.entry(key, id).expect("the todo is queued");
+    format!(
+        "claim={:?} reminder_only={}",
+        entry.live_claim(d.now).map(|c| threads::claim_info(c).ak),
+        entry.reminder_only
+    )
 }
 
 /// Two Macs edit concurrently (different fields of the same todos), then `who` ticks — crashing at the
@@ -1055,6 +1736,16 @@ fn crash_scenario(who: usize, crashes: &[u32]) -> (Outcome, u64) {
     b.remove("/b", &three);
     let two = b.id_of("/b", "two");
     b.edit("/b", &two, "two!");
+
+    // A thread, a claim and a mark ride along with the edits: an Agent claims `one` on A and writes
+    // to it, a person writes to it on B, and B marks `two` (which A finishes meanwhile).
+    let agent = cursor("sa");
+    assert!(a.claim("/a", &one, &agent));
+    a.note("/a", &one, &agent, "plan");
+    a.ask("/a", &one, &agent, "Ship it?", &["Yes", "No"]);
+    let one_on_b = b.id_of("/b", "one");
+    b.note("/b", &one_on_b, &Actor::Human, "remember the docs");
+    assert!(b.set_reminder_only("/b", &two, true));
 
     let mut devs = vec![a, b];
     let mut seen = 0;
@@ -1096,6 +1787,18 @@ fn crash_scenario(who: usize, crashes: &[u32]) -> (Outcome, u64) {
         b_queue: devs[1].texts("/b"),
         b_done: devs[1].done_texts("/b"),
         todo_records,
+        a_thread: thread_texts(&devs[0].thread("/a", &one)),
+        b_thread: thread_texts(&devs[1].thread("/b", &one)),
+        a_marks: marks_text(&devs[0], "/a", &one),
+        b_marks: marks_text(&devs[1], "/b", &one),
+        a_done_mark: devs[0]
+            .finished("/a", &two)
+            .expect("finished")
+            .reminder_only,
+        b_done_mark: devs[1]
+            .finished("/b", &two)
+            .expect("finished")
+            .reminder_only,
     };
     (out, seen)
 }
@@ -1107,6 +1810,14 @@ fn a_crash_at_any_point_converges_to_the_same_result() {
         assert_eq!(expected.a_queue, ["one!", "four"], "{expected:?}");
         assert_eq!(expected.a_done, ["two!".to_string()].into(), "{expected:?}");
         assert_eq!(expected.a_queue, expected.b_queue);
+        assert_eq!(expected.a_thread, expected.b_thread, "{expected:?}");
+        assert_eq!(expected.a_thread.len(), 3, "{expected:?}");
+        assert_eq!(expected.a_marks, expected.b_marks, "{expected:?}");
+        assert_eq!(
+            expected.a_marks, "claim=Some(\"cursor\") reminder_only=false",
+            "{expected:?}"
+        );
+        assert!(expected.a_done_mark && expected.b_done_mark, "{expected:?}");
         assert!(
             points >= 6,
             "the tick should pass many failpoints, saw {points}"
@@ -1237,6 +1948,62 @@ fn user_op(
         }
         other => unreachable!("{other}"),
     }
+}
+
+/// One random action on a todo's thread or marks, on whatever this replica shows. Returns what it
+/// did, or `None` when there was nothing to act on.
+fn thread_op(rng: &mut Rng, d: &Device, key: &str, counter: &mut usize) -> Option<String> {
+    let queue = d.queue(key);
+    if queue.is_empty() {
+        return None;
+    }
+    *counter += 1;
+    let n = *counter;
+    let (id, text) = queue[rng.below(queue.len())].clone();
+    let agent = if rng.chance(50) {
+        cursor(&format!("s{}", n % 3))
+    } else {
+        claude(&format!("s{}", n % 3))
+    };
+    let thread = d.thread(key, &id);
+    Some(match rng.below(8) {
+        0 | 1 => {
+            d.try_note(key, &id, &agent, &format!("note {n}"))?;
+            format!("note on {text}")
+        }
+        2 => {
+            d.try_ask(key, &id, &agent, &format!("question {n}"), &["Yes", "No"])?;
+            format!("ask on {text}")
+        }
+        3 | 4 => {
+            let open = thread.iter().find(|i| i.is_open_question())?;
+            let pick = if rng.chance(50) { "Yes" } else { "No" };
+            d.answer(key, &id, &open.id, pick);
+            format!("answer {pick} on {text}")
+        }
+        5 => {
+            if thread.is_empty() {
+                return None;
+            }
+            let item = &thread[rng.below(thread.len())];
+            d.remove_item(key, &id, &item.id);
+            format!("remove an item of {text}")
+        }
+        6 => {
+            if rng.chance(60) {
+                d.claim(key, &id, &agent);
+                format!("claim {text}")
+            } else {
+                d.release(key, &id, &agent);
+                format!("release {text}")
+            }
+        }
+        _ => {
+            let on = rng.chance(50);
+            d.set_reminder_only(key, &id, on);
+            format!("reminder_only={on} on {text}")
+        }
+    })
 }
 
 /// No concurrency at all: after every action everybody syncs, so the replicas must equal a plain
@@ -1393,6 +2160,7 @@ fn run_chaos(seed: u64, steps: usize) {
     let mut counter = 0usize;
     let mut log: Vec<String> = Vec::new();
     let mut crashes = 0usize;
+    let mut thread_ops = 0usize;
 
     for step in 0..steps {
         let di = rng.below(devs.len());
@@ -1415,6 +2183,14 @@ fn run_chaos(seed: u64, steps: usize) {
                     }
                     Some(identity) => {
                         let project: &'static str = if identity == P1 { P1 } else { P2 };
+                        // Some of the time the action is on a thread or a mark, not on the list.
+                        if rng.chance(30) {
+                            if let Some(what) = thread_op(&mut rng, &devs[di], &key, &mut counter) {
+                                thread_ops += 1;
+                                log.push(format!("#{step} {}:{key} {what}", devs[di].name));
+                                continue;
+                            }
+                        }
                         // Act on what this Mac currently shows.
                         let mut model = Model {
                             queue: devs[di].queue(&key),
@@ -1478,6 +2254,10 @@ fn run_chaos(seed: u64, steps: usize) {
     }
 
     let ctx = format!("seed {seed} ({crashes} crashes)");
+    assert!(
+        thread_ops > 0,
+        "{ctx}: no thread or mark action was generated"
+    );
     settle(&mut devs, &cloud, &ctx);
     assert_converged(&devs, &[P1, P2], &ctx);
 
@@ -2160,6 +2940,12 @@ fn handover_scenario(crashes: &[u32]) -> (Outcome, u64) {
         b_queue: devs[1].texts("/b"),
         b_done: devs[1].done_texts("/b"),
         todo_records,
+        a_thread: Vec::new(),
+        b_thread: Vec::new(),
+        a_marks: String::new(),
+        b_marks: String::new(),
+        a_done_mark: false,
+        b_done_mark: false,
     };
     (out, seen)
 }
