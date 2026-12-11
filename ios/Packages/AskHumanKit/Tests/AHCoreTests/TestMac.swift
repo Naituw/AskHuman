@@ -112,6 +112,8 @@ final class TestMac: @unchecked Sendable {
     // Todos: see `TestMac+Todos.swift`.
     var todoProjectsReply = TodoProjects(rev: 1, mode: "local", projects: [])
     var todoLists: [String: ProjectTodos] = [:]
+    /// What the Mac says of a todo asked for by its id alone (`todo.get`); a todo it has no entry for is not on it.
+    var todoDetails: [String: TodoDetail] = [:]
     var todoOps: [TodoOperation] = []
     /// What the Mac answers to `todo.op` (nil = no answer at all).
     var todoAnswer: ((TodoOperation) -> TodoAck?)?

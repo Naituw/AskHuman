@@ -97,6 +97,86 @@ final class TodoEngineTests: XCTestCase {
         _ = try? await first.value
     }
 
+    // MARK: one todo by its id
+
+    private func linkingHarness() async -> Harness {
+        let h = Harness()
+        h.mac.caps = Caps(newTask: true, interject: true, watch: true, todos: true, messageRefs: true)
+        h.mac.todoDetails["t1"] = TodoDetail(
+            todoId: "t1", state: "waiting", project: TodoDetailProject(id: "p1", name: "AskHuman"), text: "One",
+            claimedBy: "Cursor", thread: [TodoThreadEntry(id: "e1", atMs: 5, by: "Cursor", kind: "note", text: "Started")]
+        )
+        await h.pair()
+        return h
+    }
+
+    func testATodoIsReadByItsIdAloneWithItsThread() async throws {
+        let h = await linkingHarness()
+        let detail = try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t1")
+        XCTAssertTrue(detail.found)
+        XCTAssertEqual(detail.state, "waiting")
+        XCTAssertEqual(detail.project, TodoDetailProject(id: "p1", name: "AskHuman"))
+        XCTAssertEqual(detail.claimedBy, "Cursor")
+        XCTAssertEqual(detail.thread.map(\.text), ["Started"])
+    }
+
+    func testATodoTheMacDoesNotHaveIsAnAnswerNotAnError() async throws {
+        let h = await linkingHarness()
+        let detail = try await h.engine.todoDetail(macId: h.mac.macId, todoId: "nobody")
+        XCTAssertFalse(detail.found)
+        XCTAssertEqual(detail.state, "gone")
+    }
+
+    func testAMacThatDoesNotOpenTodoLinksIsNotAsked() async throws {
+        let h = await pairedHarness()
+        do {
+            _ = try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t1")
+            XCTFail("unsupported")
+        } catch BackendError.rejected(let reason) {
+            XCTAssertEqual(reason, "unsupported")
+        }
+        XCTAssertEqual(h.mac.count(TodoGet.type), 0, "nothing goes out to a Mac that cannot answer")
+    }
+
+    func testNoAnswerToAReadOfATodoIsATimeoutAndAMacThatGoesAwayFailsItAtOnce() async throws {
+        let h = await linkingHarness()
+        h.mac.ignoreTodoReads = true
+        let slow = Task { try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t1") }
+        await eventually("the Mac to get the request") { h.mac.count(TodoGet.type) == 1 }
+        await h.pass(seconds: Int(PhoneEngine.todoReadTimeout) + 2)
+        do {
+            _ = try await slow.value
+            XCTFail("timeout")
+        } catch BackendError.timedOut {}
+
+        let lost = Task { try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t1") }
+        await eventually("the second request") { h.mac.count(TodoGet.type) == 2 }
+        await h.mac.publishPresence(online: false)
+        do {
+            _ = try await lost.value
+            XCTFail("offline")
+        } catch BackendError.macOffline {}
+    }
+
+    func testTwoTodosAreReadAtOnceButNotTheSameOneTwice() async throws {
+        let h = await linkingHarness()
+        h.mac.todoDetails["t2"] = TodoDetail(todoId: "t2", state: "pending", text: "Two")
+        h.mac.ignoreTodoReads = true
+        let first = Task { try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t1") }
+        await eventually("the first request to be out") { h.mac.count(TodoGet.type) == 1 }
+        do {
+            _ = try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t1")
+            XCTFail("busy")
+        } catch BackendError.unavailable(let reason) {
+            XCTAssertEqual(reason, "busy")
+        }
+        h.mac.ignoreTodoReads = false
+        let other = try await h.engine.todoDetail(macId: h.mac.macId, todoId: "t2")
+        XCTAssertEqual(other.text, "Two")
+        first.cancel()
+        _ = try? await first.value
+    }
+
     // MARK: writes
 
     func testAWriteComesBackWithTheMacsListAndTheIdItMade() async throws {

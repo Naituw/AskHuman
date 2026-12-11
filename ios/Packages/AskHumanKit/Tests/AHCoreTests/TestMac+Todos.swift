@@ -16,6 +16,11 @@ extension TestMac {
             guard !ignoreTodoReads, let get = try? plain.body(as: TodoListGet.self) else { return }
             let list = lock.withLock { todoLists[get.id] } ?? ProjectTodos(id: get.id, found: false, name: "")
             await sendDown(list, to: phoneId)
+        case TodoGet.type:
+            guard !ignoreTodoReads, let get = try? plain.body(as: TodoGet.self) else { return }
+            let detail = lock.withLock { todoDetails[get.todoId] }
+                ?? TodoDetail(todoId: get.todoId, found: false, state: "gone", text: "")
+            await sendDown(detail, to: phoneId)
         case TodoOperation.type:
             guard let op = try? plain.body(as: TodoOperation.self) else { return }
             lock.withLock { todoOps.append(op) }

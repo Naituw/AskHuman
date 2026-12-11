@@ -23,6 +23,25 @@ extension MockBackend {
             return ProjectTodos(id: projectId, found: false, rev: todoRev, name: "", canAuto: false)
         }
         list.rev = todoRev
+        return withCollaboration(list)
+    }
+
+    /// The list with who is on each todo, what waits for the person and how long each thread is.
+    private func withCollaboration(_ list: ProjectTodos) -> ProjectTodos {
+        guard !todoCollab.isEmpty else { return list }
+        var list = list
+        for index in list.pending.indices {
+            guard let collab = todoCollab[list.pending[index].id] else { continue }
+            list.pending[index].claimedBy = collab.reminderOnly ? nil : collab.claimedBy
+            list.pending[index].reminderOnly = collab.reminderOnly
+            list.pending[index].waiting = collab.waiting
+            list.pending[index].thread = UInt64(collab.thread.count)
+        }
+        for index in list.history.indices {
+            guard let collab = todoCollab[list.history[index].id] else { continue }
+            list.history[index].doneBy = collab.doneBy
+            list.history[index].thread = UInt64(collab.thread.count)
+        }
         return list
     }
 
@@ -61,6 +80,48 @@ extension MockBackend {
         await pause(0.12)
         try requireTodoMac(macId)
         return todoSnapshot(macId, projectId)
+    }
+
+    /// One todo by its id, from whichever of the Mac's projects holds it.
+    public func todoDetail(macId: String, todoId: String) async throws -> TodoDetail {
+        try requireTodoMac(macId)
+        guard state.macs.first(where: { $0.id == macId })?.caps.messageRefs == true else {
+            throw BackendError.rejected("unsupported")
+        }
+        let asked = detailSnapshot(macId: macId, todoId: todoId)
+        #if DEBUG
+        if holdNextTodoDetail {
+            holdNextTodoDetail = false
+            await withCheckedContinuation { todoDetailRead = $0 }
+            return asked
+        }
+        #endif
+        await pause(0.12)
+        try requireTodoMac(macId)
+        return detailSnapshot(macId: macId, todoId: todoId)
+    }
+
+    private func detailSnapshot(macId: String, todoId: String) -> TodoDetail {
+        let collab = todoCollab[todoId] ?? MockTodoCollab()
+        for (key, list) in todoLists where key.hasPrefix(macId + "|") {
+            let project = TodoDetailProject(id: list.id, name: list.name)
+            if let item = list.pending.first(where: { $0.id == todoId }) {
+                let claimed = collab.reminderOnly ? nil : collab.claimedBy
+                let standing = collab.waiting ? "waiting" : (claimed == nil ? "pending" : "claimed")
+                return TodoDetail(
+                    todoId: todoId, rev: todoRev, state: standing, project: project, text: item.text, createdAtMs: item.createdAtMs,
+                    agent: item.agent, att: item.att, claimedBy: claimed, claimUntilMs: claimed == nil ? 0 : collab.claimUntilMs,
+                    reminderOnly: collab.reminderOnly, thread: collab.thread
+                )
+            }
+            if let item = list.history.first(where: { $0.id == todoId }) {
+                return TodoDetail(
+                    todoId: todoId, rev: todoRev, state: "done", project: project, text: item.text, createdAtMs: item.createdAtMs,
+                    agent: item.agent, att: item.att, doneAtMs: item.doneAtMs, doneBy: collab.doneBy ?? item.doneBy, thread: collab.thread
+                )
+            }
+        }
+        return TodoDetail(todoId: todoId, found: false, rev: todoRev, state: "gone", text: "")
     }
 
     // MARK: writes
@@ -131,6 +192,8 @@ extension MockBackend {
             }
         case "reorder":
             mutation = .reorder(ids: operation.order ?? [])
+        case "note", "release", "remind":
+            return collaborate(macId: macId, operation: operation, list: list, reply: reply)
         default:
             return reply("rejected", reason: "invalid")
         }
@@ -139,6 +202,43 @@ extension MockBackend {
         if started { listProject(macId: macId, list: list) }
         bumpTodoRev(macId)
         return reply("ok", todoId: created)
+    }
+
+    /// The writes of the person on a todo Agents work on: a note on its thread, the claim taken away, "remind me only".
+    private func collaborate(
+        macId: String, operation: TodoOperation, list: ProjectTodos, reply: (String, String?, String?) -> TodoAck
+    ) -> TodoAck {
+        guard let id = operation.todoId else { return reply("rejected", "invalid", nil) }
+        let pending = list.pending.contains { $0.id == id }
+        guard pending || list.history.contains(where: { $0.id == id }) else { return reply("notFound", "notFound", nil) }
+        var collab = todoCollab[id] ?? MockTodoCollab()
+        switch operation.op {
+        case "note":
+            guard case .success(let text) = TodoText.validate(operation.text ?? "") else {
+                let tooLong = (operation.text ?? "").count > Wire.todoTextMaxChars
+                return reply("rejected", tooLong ? "tooLong" : "empty", nil)
+            }
+            counter += 1
+            collab.thread.append(
+                TodoThreadEntry(
+                    id: "entry-mock-\(counter)", atMs: UInt64(max(0, now().timeIntervalSince1970 * 1000)), human: true, kind: "note",
+                    text: text
+                )
+            )
+        case "release":
+            collab.claimedBy = nil
+            collab.claimUntilMs = 0
+        default:
+            guard pending else { return reply("rejected", "invalid", nil) }
+            collab.reminderOnly = operation.on ?? false
+            if collab.reminderOnly {
+                collab.claimedBy = nil
+                collab.claimUntilMs = 0
+            }
+        }
+        todoCollab[id] = collab
+        bumpTodoRev(macId)
+        return reply("ok", nil, nil)
     }
 
     /// The Mac holds todos of a project it did not list before: its project list names the project from now on
@@ -208,11 +308,29 @@ extension MockBackend {
 
     /// A todo is finished or removed from elsewhere (another phone, the popup, an Agent).
     public func simulateTodoGone(macId: String, projectKey: String, todoId: String) {
-        let key = todoKey(macId, TodoProjectId.of(key: projectKey))
+        simulateTodoGone(macId: macId, projectId: TodoProjectId.of(key: projectKey), todoId: todoId)
+    }
+
+    /// The same, for a project named by its id.
+    public func simulateTodoGone(macId: String, projectId: String, todoId: String) {
+        let key = todoKey(macId, projectId)
         guard var list = todoLists[key] else { return }
         list.pending.removeAll { $0.id == todoId }
         list.pendingTotal = UInt64(list.pending.count)
         todoLists[key] = list
+        bumpTodoRev(macId)
+    }
+
+    /// An Agent writes on a todo's thread (a note, or a question that then waits for the person).
+    public func simulateThreadEntry(macId: String, todoId: String, _ entry: TodoThreadEntry) {
+        todoCollab[todoId, default: MockTodoCollab()].thread.append(entry)
+        bumpTodoRev(macId)
+    }
+
+    /// An Agent takes a todo on (`by` is its family), or lets go of it.
+    public func simulateClaim(macId: String, todoId: String, by agent: String?) {
+        todoCollab[todoId, default: MockTodoCollab()].claimedBy = agent
+        todoCollab[todoId, default: MockTodoCollab()].claimUntilMs = agent == nil ? 0 : UInt64(max(0, now().timeIntervalSince1970 * 1000) + 7_200_000)
         bumpTodoRev(macId)
     }
 
@@ -245,6 +363,19 @@ extension MockBackend {
     public func setTodoSyncing(_ macIds: Set<String>) { syncingTodoMacs = macIds }
 
     public func isWatchingTodos(macId: String) -> Bool { todoWatchers.contains(macId) }
+
+    #if DEBUG
+    /// The next read of a single todo is held after it was asked: its answer is the todo as it stands now, delivered only
+    /// when `releaseTodoDetailRead` is called.
+    public func holdNextTodoDetailRead() { holdNextTodoDetail = true }
+
+    public var isHoldingTodoDetailRead: Bool { todoDetailRead != nil }
+
+    public func releaseTodoDetailRead() {
+        todoDetailRead?.resume()
+        todoDetailRead = nil
+    }
+    #endif
 
     /// A Mac comes or goes. One that comes back brings back the requests removed for now.
     public func setLink(_ link: MacLink, for macId: String) {

@@ -126,6 +126,10 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Applies a write. A refusal comes back as an acknowledgement (with the project's current list); only
     /// the lack of an answer throws, and then the same `operation` can be sent again safely.
     func todoApply(macId: String, operation: TodoOperation) async throws -> TodoAck
+    /// One todo by its id alone, with its thread: what a link in a message names (docs/specs/todo-collaboration.md 6.3).
+    /// A todo the Mac does not have is an answer (`found == false`). Throws `.macOffline`, `.timedOut`, and
+    /// `.rejected("unsupported")` for a Mac that does not announce `Caps.messageRefs`.
+    func todoDetail(macId: String, todoId: String) async throws -> TodoDetail
     /// Subscribes to (or leaves) the Mac's `todo.changed` nudges; the wish survives reconnects.
     func todoWatch(macId: String, on: Bool) async
 
@@ -160,6 +164,11 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
 public extension RemoteBackend {
     func prioritizeRequest(macId: String, requestId: String) async {}
+
+    /// A backend that does not serve single todos (the Macs it talks to predate the link to a todo).
+    func todoDetail(macId: String, todoId: String) async throws -> TodoDetail {
+        throw BackendError.rejected("unsupported")
+    }
 
     func downloadForExport(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await download(macId: macId, asset: asset, progress: progress)

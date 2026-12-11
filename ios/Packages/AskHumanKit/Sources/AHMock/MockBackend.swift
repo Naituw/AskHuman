@@ -47,6 +47,10 @@ public actor MockBackend: RemoteBackend {
         /// The demo, with both Macs taking the todos picked while answering (`caps.answerTodos`) and a queue of seven
         /// todos for the project of the Home MacBook Pro's requests. The other scenarios have Macs from before that.
         case todoPick
+        /// The demo with one request left, from Macs that open the todos a message links to (`caps.messageRefs`): its message
+        /// and question link to a todo that waits for the person, one an Agent finished, one an Agent works on and one the Mac
+        /// no longer has. The AskHuman project of the Home MacBook Pro holds todos Agents work on and talked about.
+        case todoCollab
         /// The demo, with both Macs on an AskHuman that has away mode (`caps.away`); nothing is away yet.
         case away
         /// `away` with the Home MacBook Pro already away: for 40 minutes, with a note, one session of its own muted and
@@ -206,6 +210,8 @@ public actor MockBackend: RemoteBackend {
     public var todoSyncProblem: String?
     /// The Macs that sync their todos through iCloud (`mode: icloud`); the others keep their own.
     var syncingTodoMacs: Set<String> = [MockData.homeMacId]
+    /// The claim, reminder mark and thread of todos, by todo id; laid over the lists the Macs send.
+    var todoCollab: [String: MockTodoCollab] = [:]
 
     // Session history (`MockBackend+SessionHistory.swift`).
     /// What the Macs hold of each Agent session, newest first, by agent key.
@@ -264,6 +270,9 @@ public actor MockBackend: RemoteBackend {
     #if DEBUG
     var holdProjectList = false
     var projectListRead: CheckedContinuation<Void, Never>?
+    /// The next read of a single todo answers with the todo as it was when asked, but only once released: a slow answer.
+    var holdNextTodoDetail = false
+    var todoDetailRead: CheckedContinuation<Void, Never>?
     public private(set) var sessionRetries: [String] = []
     #endif
     var beforeSendingSnapshot: (@Sendable (InboxItem) async -> Void)?
@@ -302,7 +311,7 @@ public actor MockBackend: RemoteBackend {
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
+             .todoPick, .todoCollab, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews, .find:
             let inbox: [InboxItem]
@@ -335,6 +344,7 @@ public actor MockBackend: RemoteBackend {
             case .previews: inbox = MockData.previewsOnly(now: date)
             case .find: inbox = MockData.findOnly(now: date)
             case .todoPick: inbox = MockData.todoPickInbox(now: date)
+            case .todoCollab: inbox = MockData.todoCollabInbox(now: date)
             default: inbox = MockData.inbox(now: date)
             }
             let traffic = scenario == .quota
@@ -352,7 +362,7 @@ public actor MockBackend: RemoteBackend {
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
                     notes: scenario.servesNotes, taskSkills: scenario != .outdated,
-                    inlineAssets: scenario == .inlineAssets || scenario == .demo
+                    inlineAssets: scenario == .inlineAssets || scenario == .demo, messageRefs: scenario == .todoCollab
                 ), inbox: inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,
@@ -445,6 +455,7 @@ public actor MockBackend: RemoteBackend {
         todoSyncedRows = sample.syncedRows
         todoLists = sample.lists
         if scenario == .bothSync { syncingTodoMacs = [MockData.homeMacId, MockData.officeMacId] }
+        if scenario == .todoCollab { todoCollab = MockData.todoCollabSample(now: date) }
         if scenario == .todoPick {
             // The queue of the project the Home MacBook Pro's requests come from, under the id the Mac makes of its key.
             let projectId = TodoProjectId.of(key: "proj-humaninloop")
