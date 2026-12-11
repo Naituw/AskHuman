@@ -454,6 +454,7 @@ pub(super) fn refresh_session_title(
         .filter(|(_, sid)| !sid.trim().is_empty())
     {
         let request_id = show.request_id.clone();
+        let project = show.project.clone();
         let tx = tx.clone();
         let state = state.clone();
         let entry = entry.clone();
@@ -462,11 +463,12 @@ pub(super) fn refresh_session_title(
                 return;
             }
             let config = state.config.lock().unwrap().codex_desktop.clone();
-            let title = crate::agents::title::resolve_popup_title(
+            let title = crate::agents::title_history::resolve_popup_title_recorded(
                 kind,
                 &session_id,
                 state.agents.cached_session_title(kind, &session_id),
                 &config,
+                Some(project.as_str()).filter(|project| !project.trim().is_empty()),
             );
             if let Some(title) = title.filter(|_| !terminal(&entry)) {
                 let _ = tx.send(ServerMsg::PopupSessionTitle { request_id, title });

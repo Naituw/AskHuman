@@ -423,10 +423,13 @@ pub fn delete_ids(ids: &[String]) -> io::Result<usize> {
     delete_ids_at(&paths::history_file(), ids)
 }
 
-/// Clear every valid history entry and return how many were removed.
+/// Clear every valid history entry and return how many were removed. The record of how session
+/// titles changed goes with them: it is part of the same history.
 pub fn clear_all() -> io::Result<usize> {
     let _guard = lock_strict()?;
-    clear_all_at(&paths::history_file())
+    let removed = clear_all_at(&paths::history_file())?;
+    crate::agents::title_history::clear_all()?;
+    Ok(removed)
 }
 
 // ===== Core logic (path-parameterized, lock-free; unit-testable) =====

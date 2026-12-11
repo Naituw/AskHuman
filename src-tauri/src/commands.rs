@@ -3506,6 +3506,71 @@ pub async fn resolve_history_session_titles(
     .unwrap_or_default()
 }
 
+/// The titles of one session, one per stretch of time, for a History request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryTitleTimelineResult {
+    token: String,
+    periods: Vec<crate::agents::title_history::TitlePeriod>,
+}
+
+/// Look up the title periods of the requested sessions. A session with no recorded title is left
+/// out, like one with no resolvable title is left out of the title batch.
+fn resolve_history_title_timelines_with(
+    requests: Vec<HistorySessionTitleRequest>,
+    lookup: impl FnOnce(&[(String, String)]) -> Vec<Vec<crate::agents::title_history::TitlePeriod>>,
+) -> Vec<HistoryTitleTimelineResult> {
+    let mut seen_tokens = HashSet::new();
+    let mut wanted: Vec<(String, (String, String))> = Vec::new();
+    for request in requests.into_iter().take(HISTORY_TITLE_BATCH_MAX) {
+        let token = request.token.trim();
+        let session_id = request.session_id.trim();
+        let Some(kind) = crate::agents::AgentKind::parse(&request.agent_kind) else {
+            continue;
+        };
+        if token.is_empty() || session_id.is_empty() || !seen_tokens.insert(token.to_string()) {
+            continue;
+        }
+        wanted.push((
+            token.to_string(),
+            (kind.as_str().to_string(), session_id.to_string()),
+        ));
+    }
+    let sessions: Vec<(String, String)> = wanted.iter().map(|(_, key)| key.clone()).collect();
+    wanted
+        .into_iter()
+        .zip(lookup(&sessions))
+        .filter(|(_, periods)| !periods.is_empty())
+        .map(|((token, _), periods)| HistoryTitleTimelineResult { token, periods })
+        .collect()
+}
+
+/// The titles a History window's sessions have had, in one batch. The title history is read from
+/// its file, which is parsed again only when it changed, so there is nothing to cache here.
+#[tauri::command]
+pub async fn resolve_history_title_timelines(
+    requests: Vec<HistorySessionTitleRequest>,
+) -> Vec<HistoryTitleTimelineResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_history_title_timelines_with(requests, crate::agents::title_history::periods_for)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Every title one session has had, oldest first, with how many requests it sent under each.
+#[tauri::command]
+pub async fn session_title_timeline(
+    agent_kind: String,
+    session_id: String,
+) -> Vec<crate::agents::title_history::TitlePeriod> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agents::title_history::timeline(&agent_kind, &session_id)
+    })
+    .await
+    .unwrap_or_default()
+}
+
 // ===== 设置页命令 =====
 
 /// Whether each channel secret is currently configured (keychain or plaintext fallback). Drives
@@ -7152,6 +7217,46 @@ mod tests {
             |_, _| Some("Explicit override".into()),
         );
         assert_eq!(after_stamp[0].title, "Explicit override");
+    }
+
+    #[test]
+    fn history_title_timelines_validate_deduplicate_and_skip_sessions_without_titles() {
+        use crate::agents::title_history::{TitlePeriod, TitleSource};
+        let period = |title: &str| TitlePeriod {
+            title: title.into(),
+            src: TitleSource::Agent,
+            from_ms: 1,
+            to_ms: None,
+            requests: None,
+        };
+        let mut asked = Vec::new();
+        let output = resolve_history_title_timelines_with(
+            vec![
+                title_request("a", "Codex", " s1 "),
+                title_request("a", "codex", "s1"), // duplicate token
+                title_request("none", "claude", "s2"),
+                title_request("bad", "unknown", "s3"),
+                title_request("empty", "cursor", "  "),
+            ],
+            |sessions| {
+                asked = sessions.to_vec();
+                vec![vec![period("One")], Vec::new()]
+            },
+        );
+        assert_eq!(
+            asked,
+            vec![
+                ("codex".to_string(), "s1".to_string()),
+                ("claude".to_string(), "s2".to_string())
+            ]
+        );
+        assert_eq!(
+            output,
+            vec![HistoryTitleTimelineResult {
+                token: "a".into(),
+                periods: vec![period("One")],
+            }]
+        );
     }
 
     #[test]
