@@ -87,7 +87,36 @@ function plainInboxText(raw: string): string {
   return lines.join(" ").replace(/\s+/g, " ").trim();
 }
 
+/** The longest title an inbox row carries (characters). The row shows two lines of it and its tooltip shows all of it. */
+export const INBOX_TITLE_MAX = 100;
+
+/**
+ * Cut `text` after `max` characters and mark the cut with an ellipsis, the way the daemon cuts a session title. It counts
+ * characters rather than UTF-16 units, so an emoji is never split.
+ */
+function clipInboxText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = 0;
+  let count = 0;
+  for (const char of text) {
+    if (count === max) return `${text.slice(0, end).trimEnd()}…`;
+    end += char.length;
+    count += 1;
+  }
+  return text;
+}
+
+/**
+ * The line an inbox row leads with, which is also its tooltip: what the request says, cut after `INBOX_TITLE_MAX`
+ * characters. The row clamps its own text to two lines, but a tooltip does not clamp anything, and the report of a
+ * whats-next or Stop card or a note can run to pages.
+ */
 export function inboxTitle(request: PopupInboxRequest): string {
+  return clipInboxText(inboxText(request), INBOX_TITLE_MAX);
+}
+
+/** What a request says, in full and as one plain line. */
+function inboxText(request: PopupInboxRequest): string {
   const interaction = request.interaction;
   if (interaction.type === "confirm") return plainInboxText(interaction.request.title);
   const req = interaction.request;
