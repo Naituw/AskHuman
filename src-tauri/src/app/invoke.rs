@@ -83,6 +83,7 @@ fn group_for(command: &str) -> Group {
                 | "session_title_timeline"
                 | "search_session_titles"
                 | "open_history_session"
+                | "clear_session_title_history"
         )
     {
         Group::History
@@ -100,6 +101,7 @@ fn group_for(command: &str) -> Group {
             command,
             "permission_rules_panel"
                 | "save_collaboration_style"
+                | "save_session_title_settings"
                 | "collaboration_style_defaults"
                 | "focus_agent_terminal"
         )
@@ -255,6 +257,7 @@ fn integration(invoke: Invoke<Wry>) -> bool {
         crate::commands::agent_task_terminal_status,
         crate::commands::agent_task_test_terminal,
         crate::commands::save_collaboration_style,
+        crate::commands::save_session_title_settings,
         crate::commands::collaboration_style_defaults,
         crate::commands::cursor_desktop_status,
         crate::commands::antigravity_desktop,
@@ -342,6 +345,7 @@ fn history(invoke: Invoke<Wry>) -> bool {
         crate::commands::resolve_history_title_timelines,
         crate::commands::session_title_timeline,
         crate::commands::search_session_titles,
+        crate::commands::clear_session_title_history,
         crate::commands::open_history_session,
     ];
     handler(invoke)
