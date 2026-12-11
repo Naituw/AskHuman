@@ -33,6 +33,10 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 ## Popup readiness
 - A popup becomes ready through a layout transaction, then the page's `ready`, then `PopupReady`; the daemon drops the popup surface when that takes longer than `GUI_CONNECT_TIMEOUT_SECS` (10 s). Nothing on that path may wait without a bound, or on system-wide input state (a button held in another app, or stuck). Giving way to the user's own drag is scoped to a press on that window, never waits for a hidden window, and always ends (`src-tauri/src/app/popup_gesture.rs`).
 
+## Rex terminal messages
+- A message reaches an Agent's Rex terminal only through `integrations/rex_terminal::deliver`: it presses Enter only after the program in the foreground is the Agent of the registry record (same pid), the Agent's own screen has been read as an idle input box, and the pasted text has been seen in the box exactly. It never retries Enter, and what it cannot confirm it does not type (`NotSent`) or takes back only when the box holds exactly its own text (`Left` otherwise). A draft is put aside with the Agent's own stash and brought back, or the message is refused; a draft is never overwritten.
+- Each Agent's screen is read by an adapter that is pinned by real captures (`rex_terminal/fixtures/<agent>-<version>/*.vt`, stored `-text -diff`). When an Agent changes its input box, capture again and update the fixture first; a screen the adapter cannot read means "not ready", never a guess. An Agent is enabled only after its screen and a real turn were verified on the real program.
+
 ## Common verification commands
 - Frontend & script lints/tests: `pnpm run typecheck && pnpm test`
 - Rust tests & clippy: `cargo test --manifest-path src-tauri/Cargo.toml` / `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`

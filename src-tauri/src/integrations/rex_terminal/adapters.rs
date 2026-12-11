@@ -1,0 +1,632 @@
+//! What each Agent's terminal UI looks like when it waits for a message.
+//!
+//! An adapter reads a [`Screen`] and either returns the input box it shows or says why the screen
+//! has none. The reading is positive: the layout has to be matched row by row, and anything the
+//! adapter does not recognise (a dialog, a menu, a survey, a layout of another version) is "not an
+//! input box". Nothing is ever typed on a guess.
+//!
+//! Each layout below was captured from the real program (see `fixtures/`), and a new version of an
+//! Agent is only trusted after its screens have been captured the same way.
+
+use super::block::ProcessInfo;
+use super::screen::{Cell, Row, Screen};
+use crate::agents::AgentKind;
+
+/// The most rows an input box is allowed to have before it stops looking like one.
+const MAX_INPUT_ROWS: usize = 24;
+
+/// Why a screen has no input box. For the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotReady(pub &'static str);
+
+/// The input box of an Agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prompt {
+    /// The screen rows of the input area, between its edges.
+    pub input: std::ops::Range<usize>,
+    /// What the box holds, row by row, without its markers and without placeholder hints.
+    pub text: String,
+    /// Whether the box shows all of its text. A box that scrolls shows the end of it only.
+    pub complete: bool,
+    /// The Agent says a draft is parked in its stash.
+    pub stashed: bool,
+}
+
+impl Prompt {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+/// What the screen shows of an Agent: its input box, and whether it is busy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub prompt: Prompt,
+    /// What on the screen says the Agent is not waiting for a message.
+    pub busy: Option<&'static str>,
+}
+
+/// What may be done about a draft that is already in the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drafts {
+    /// Nothing: a message is never typed next to somebody's draft.
+    Refuse,
+    /// The Agent has a stash of its own. The key parks the draft out of the box while the stash
+    /// is free, and brings it back when the box is empty. `restores` is whether the Agent also
+    /// brings it back by itself when the next message is sent.
+    Stash { key: &'static str, restores: bool },
+}
+
+pub(crate) trait Adapter: Sync {
+    /// Whether the foreground program of the terminal is this Agent.
+    fn owns(&self, process: &ProcessInfo) -> bool;
+    fn read(&self, screen: &Screen) -> Result<Reading, NotReady>;
+    fn drafts(&self) -> Drafts;
+    /// Whether a message that starts with `first` is more than a message to this Agent when it is
+    /// pasted into an empty box: a command, a shell line, a mention that opens a menu.
+    fn risky_start(&self, first: char) -> bool;
+}
+
+pub(crate) fn adapter_for(kind: AgentKind) -> Option<&'static dyn Adapter> {
+    match kind {
+        AgentKind::Antigravity => Some(&AGY),
+        AgentKind::Claude => Some(&CLAUDE),
+        AgentKind::Grok => Some(&GROK),
+        _ => None,
+    }
+}
+
+/// Whether `shown` is what an Agent shows for a long paste it folded: one bracketed token. The
+/// text itself is held by the Agent and sent with the message.
+pub(crate) fn is_folded_paste(shown: &str) -> bool {
+    let shown = shown.trim();
+    shown.starts_with("[Pasted")
+        && shown.ends_with(']')
+        && !shown.contains('\n')
+        && shown.matches('[').count() == 1
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The footer rows say the Agent is doing something other than waiting for a message.
+fn busy_footer(rows: &[String]) -> Option<&'static str> {
+    rows.iter()
+        .any(|row| {
+            let row = row.to_lowercase();
+            [
+                "esc to cancel",
+                "esc to interrupt",
+                "esc to stop",
+                "ctrl+c to interrupt",
+                "ctrl+c:cancel",
+                "again to exit",
+                "again to quit",
+                "to confirm",
+            ]
+            .iter()
+            .any(|marker| row.contains(marker))
+        })
+        .then_some("the footer says the Agent is busy or in a menu")
+}
+
+/// The text of the cells after the first `skip`, without what the Agent draws as hints (dim
+/// cells). A placeholder is drawn dim, and its first letter sits under the cursor, in reverse.
+fn typed(cells: &[Cell], skip: usize) -> String {
+    let cells = cells.get(skip..).unwrap_or_default();
+    let mut kept: Vec<&Cell> = Vec::new();
+    for (i, cell) in cells.iter().enumerate() {
+        if cell.style.dim {
+            continue;
+        }
+        let first_letter_of_a_hint = cell.style.reverse
+            && i == kept.len()
+            && cells.get(i + 1).is_some_and(|next| next.style.dim);
+        if first_letter_of_a_hint {
+            continue;
+        }
+        kept.push(cell);
+    }
+    kept.iter()
+        .map(|cell| cell.ch)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+fn footer_rows(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .filter(|row| !row.is_blank())
+        .map(Row::trimmed)
+        .collect()
+}
+
+fn cursor_in(screen: &Screen, input: &std::ops::Range<usize>) -> Result<(), NotReady> {
+    match screen.cursor {
+        Some(cursor) if input.contains(&cursor.row) => Ok(()),
+        Some(_) => Err(NotReady("the cursor is not in the input box")),
+        None => Err(NotReady("the screen has no cursor position")),
+    }
+}
+
+/// A box drawn between two horizontal rules, at the bottom of the screen with at most
+/// `footer_max` rows of footer under it. The first input row starts with `marker`, the text of
+/// every row after the first `prefix` cells, and every row after the first is indented by two
+/// blank cells.
+fn ruled_box(
+    screen: &Screen,
+    marker: &[char],
+    prefix: usize,
+    footer_max: usize,
+) -> Result<(Prompt, Vec<String>), NotReady> {
+    let rows = &screen.rows;
+    let bottom = rows
+        .iter()
+        .rposition(Row::is_rule)
+        .ok_or(NotReady("no input box"))?;
+    let footer = footer_rows(&rows[bottom + 1..]);
+    if footer.len() > footer_max {
+        return Err(NotReady("more rows under the input box than a footer"));
+    }
+    let top = (0..bottom)
+        .rev()
+        .find(|&i| rows[i].is_rule())
+        .ok_or(NotReady("the input box has no top edge"))?;
+    let input = top + 1..bottom;
+    if input.is_empty() || input.len() > MAX_INPUT_ROWS {
+        return Err(NotReady("the input box has an odd height"));
+    }
+    let first = &rows[input.start].cells;
+    let marked = first.len() >= marker.len()
+        && first
+            .iter()
+            .zip(marker)
+            .all(|(cell, expected)| cell.ch == *expected);
+    if !marked {
+        return Err(NotReady("the input row has no prompt marker"));
+    }
+    let mut lines = Vec::new();
+    for (n, i) in input.clone().enumerate() {
+        let cells = &rows[i].cells;
+        let indented = cells.len() >= 2 && cells[0].ch == ' ' && cells[1].ch == ' ';
+        if n > 0 && !rows[i].is_blank() && !indented {
+            return Err(NotReady("an input row is not indented like a continuation"));
+        }
+        lines.push(typed(cells, prefix));
+    }
+    cursor_in(screen, &input)?;
+    Ok((
+        Prompt {
+            input,
+            text: lines.join("\n"),
+            complete: true,
+            stashed: false,
+        },
+        footer,
+    ))
+}
+
+/// Antigravity CLI (`agy`). Its UI is drawn inline on the primary screen:
+///
+/// ```text
+/// ────────────────────────────────────────
+/// > message
+///   second row
+/// ────────────────────────────────────────
+/// ? for shortcuts                 model · effort
+/// ```
+struct Agy;
+static AGY: Agy = Agy;
+
+impl Adapter for Agy {
+    fn owns(&self, process: &ProcessInfo) -> bool {
+        [
+            &process.name,
+            &process.path,
+            &process.invoked_path,
+            &process.argv0,
+        ]
+        .iter()
+        .any(|name| basename(name) == "agy")
+    }
+
+    fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
+        // Exactly one footer row: a menu, a survey or a task list under the box adds rows, and
+        // each of them takes the keys that are typed.
+        let (prompt, footer) = ruled_box(screen, &['>'], 2, 1)?;
+        if footer.len() != 1 {
+            return Err(NotReady("no footer under the input box"));
+        }
+        Ok(Reading {
+            busy: busy_footer(&footer),
+            prompt,
+        })
+    }
+
+    fn drafts(&self) -> Drafts {
+        // `agy` has no way to put a draft aside: its only way to empty the box is a keystroke
+        // that has to be timed against its own double-Escape detection.
+        Drafts::Refuse
+    }
+
+    fn risky_start(&self, first: char) -> bool {
+        // A pasted `/` runs a command even after blanks; `@` opens the file menu.
+        matches!(first, '/' | '@')
+    }
+}
+
+/// Claude Code. A full-screen UI; the input row is `❯` and a no-break space:
+///
+/// ```text
+///                                       draft stashed
+/// ────────────────────────────────────────
+/// ❯ message
+/// ────────────────────────────────────────
+///   ⏸ manual mode on · ? for shortcuts
+/// ```
+struct Claude;
+static CLAUDE: Claude = Claude;
+
+impl Adapter for Claude {
+    fn owns(&self, process: &ProcessInfo) -> bool {
+        [&process.name, &process.invoked_path, &process.argv0]
+            .iter()
+            .any(|name| basename(name) == "claude")
+            || process.path.contains("/claude/versions/")
+    }
+
+    fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
+        // The no-break space is what tells the input row from a menu entry, which is `❯` and a
+        // plain space.
+        let (mut prompt, footer) = ruled_box(screen, &['❯', '\u{a0}'], 2, 2)?;
+        let top = prompt.input.start - 1;
+        let above: Vec<String> = screen.rows[top.saturating_sub(3)..top]
+            .iter()
+            .map(Row::trimmed)
+            .collect();
+        prompt.stashed = above.iter().any(|row| row.contains("draft stashed"));
+        let busy = busy_footer(&footer).or_else(|| busy_footer(&above));
+        Ok(Reading { prompt, busy })
+    }
+
+    fn drafts(&self) -> Drafts {
+        // Ctrl+S parks the draft and Ctrl+S on an empty box brings it back; the next message
+        // sent brings it back as well. A `draft stashed` note shows while the stash is taken.
+        Drafts::Stash {
+            key: "ctrl+s",
+            restores: true,
+        }
+    }
+
+    fn risky_start(&self, first: char) -> bool {
+        // `/` commands, `!` a shell line, `#` a memory note, `@` a mention menu, `&` a
+        // background task.
+        matches!(first, '/' | '!' | '#' | '@' | '&')
+    }
+}
+
+/// Grok Build. A full-screen UI with a rounded box:
+///
+/// ```text
+///   ╭────────────────────────────── Stashed ─╮
+///   │ ❯ message                            │
+///   │   second row                         │
+///   ╰───────────────── model · mode ──────╯
+///   Enter:send  │  Shift+Enter/Opt+Enter:newline
+/// ```
+struct Grok;
+static GROK: Grok = Grok;
+
+impl Grok {
+    fn edge(row: &Row, left: char, right: char) -> bool {
+        let text = row.trimmed();
+        let text = text.trim_start();
+        text.starts_with(left) && text.ends_with(right)
+    }
+}
+
+/// The two cells before the right side of a Grok box are where its scrollbar is drawn.
+fn is_scrollbar(cell: &Cell) -> bool {
+    ('\u{2580}'..='\u{259f}').contains(&cell.ch)
+}
+
+impl Adapter for Grok {
+    fn owns(&self, process: &ProcessInfo) -> bool {
+        [&process.invoked_path, &process.argv0]
+            .iter()
+            .any(|name| basename(name) == "grok")
+            || basename(&process.name).starts_with("grok")
+    }
+
+    fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
+        let rows = &screen.rows;
+        let bottom = rows
+            .iter()
+            .rposition(|row| Self::edge(row, '╰', '╯'))
+            .ok_or(NotReady("no input box"))?;
+        let footer = footer_rows(&rows[bottom + 1..]);
+        if footer.len() > 3 {
+            return Err(NotReady("more rows under the input box than a footer"));
+        }
+        let top = (0..bottom)
+            .rev()
+            .find(|&i| Self::edge(&rows[i], '╭', '╮'))
+            .ok_or(NotReady("the input box has no top edge"))?;
+        let input = top + 1..bottom;
+        if input.is_empty() || input.len() > MAX_INPUT_ROWS {
+            return Err(NotReady("the input box has an odd height"));
+        }
+        let mut lines = Vec::new();
+        let mut scrolls = false;
+        for (n, i) in input.clone().enumerate() {
+            let cells = &rows[i].cells;
+            let (Some(left), Some(right)) = (
+                cells.iter().position(|cell| cell.ch == '│'),
+                cells.iter().rposition(|cell| cell.ch == '│'),
+            ) else {
+                return Err(NotReady("an input row has no side"));
+            };
+            if left >= right {
+                return Err(NotReady("an input row has one side only"));
+            }
+            let mut inner = &cells[left + 1..right];
+            // The scrollbar is a block glyph in the last two cells; anything else there is text.
+            if inner.len() >= 2 {
+                let gutter = &inner[inner.len() - 2..];
+                if gutter
+                    .iter()
+                    .all(|cell| cell.ch == ' ' || is_scrollbar(cell))
+                {
+                    scrolls |= gutter.iter().any(is_scrollbar);
+                    inner = &inner[..inner.len() - 2];
+                }
+            }
+            // ` ❯ ` on the first row, three blanks on the others.
+            let marker_ok = if n == 0 {
+                inner.len() >= 2 && inner[0].ch == ' ' && inner[1].ch == '❯'
+            } else {
+                inner.iter().take(3).all(|cell| cell.ch == ' ')
+            };
+            if !marker_ok {
+                return Err(NotReady("an input row has no prompt marker"));
+            }
+            lines.push(typed(inner, 3));
+        }
+        cursor_in(screen, &input)?;
+        Ok(Reading {
+            prompt: Prompt {
+                input,
+                text: lines.join("\n"),
+                complete: !scrolls,
+                stashed: rows[top].text().contains("Stashed"),
+            },
+            busy: busy_footer(&footer),
+        })
+    }
+
+    fn drafts(&self) -> Drafts {
+        // Ctrl+S parks the draft while the stash is free and brings it back from an empty box.
+        // The box says `Stashed` while the stash is taken. Sending a message leaves it there.
+        Drafts::Stash {
+            key: "ctrl+s",
+            restores: false,
+        }
+    }
+
+    fn risky_start(&self, first: char) -> bool {
+        // A pasted `/` opens the command menu, and Enter would pick from it.
+        first == '/'
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    //! Screens captured from the real programs, 80 columns by 24 rows, with the cursor.
+    use super::super::screen::Screen;
+
+    pub const ROWS: usize = 24;
+
+    macro_rules! fixture {
+        ($dir:literal, $name:literal) => {
+            include_str!(concat!("fixtures/", $dir, "/", $name, ".vt"))
+        };
+    }
+
+    pub const AGY_IDLE_EMPTY: &str = fixture!("agy-1.5.28", "idle-empty");
+    pub const AGY_DRAFT_SINGLE: &str = fixture!("agy-1.5.28", "draft-single");
+    pub const AGY_DRAFT_MULTILINE: &str = fixture!("agy-1.5.28", "draft-multiline");
+    pub const AGY_DRAFT_FOLDED: &str = fixture!("agy-1.5.28", "draft-pasted-placeholder");
+    pub const AGY_DRAFT_WRAPPED: &str = fixture!("agy-1.5.28", "draft-wrapped");
+    pub const AGY_POPUP_SLASH: &str = fixture!("agy-1.5.28", "popup-slash");
+    pub const AGY_POPUP_AT: &str = fixture!("agy-1.5.28", "popup-at");
+    pub const AGY_WORKING: &str = fixture!("agy-1.5.28", "just-after-submit");
+    pub const AGY_AFTER_ERROR: &str = fixture!("agy-1.5.28", "after-error-turn");
+    pub const AGY_SURVEY: &str = fixture!("agy-1.5.28", "survey-feedback");
+    pub const CLAUDE_TRUST: &str = fixture!("claude-2.1.341", "trust-dialog");
+    pub const CLAUDE_IDLE_EMPTY: &str = fixture!("claude-2.1.341", "idle-empty");
+    pub const CLAUDE_DRAFT_SINGLE: &str = fixture!("claude-2.1.341", "draft-single");
+    pub const CLAUDE_STASHED_EMPTY: &str = fixture!("claude-2.1.341", "stashed-empty");
+    pub const CLAUDE_POPUP_SLASH: &str = fixture!("claude-2.1.341", "popup-slash");
+    pub const GROK_TRUST: &str = fixture!("grok-1.0.106", "trust-dialog");
+    pub const GROK_IDLE_EMPTY: &str = fixture!("grok-1.0.106", "idle-empty");
+    pub const GROK_DRAFT_SINGLE: &str = fixture!("grok-1.0.106", "draft-single");
+    pub const GROK_DRAFT_MULTILINE: &str = fixture!("grok-1.0.106", "draft-multiline");
+    pub const GROK_STASHED_EMPTY: &str = fixture!("grok-1.0.106", "stashed-empty");
+    pub const GROK_DRAFT_LONG: &str = fixture!("grok-1.0.106", "draft-long");
+
+    pub fn screen(vt: &str) -> Screen {
+        Screen::parse(vt, ROWS).expect("fixture parses")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::*;
+    use super::*;
+
+    /// The input box, when the Agent is waiting for a message.
+    fn prompt(adapter: &dyn Adapter, vt: &str) -> Result<Prompt, NotReady> {
+        let reading = adapter.read(&screen(vt))?;
+        match reading.busy {
+            Some(why) => Err(NotReady(why)),
+            None => Ok(reading.prompt),
+        }
+    }
+
+    fn reading(adapter: &dyn Adapter, vt: &str) -> Reading {
+        adapter.read(&screen(vt)).expect("a layout")
+    }
+
+    #[test]
+    fn agy_reads_its_idle_prompt_and_its_drafts() {
+        let empty = prompt(&AGY, AGY_IDLE_EMPTY).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.input, 8..9);
+        assert!(prompt(&AGY, AGY_AFTER_ERROR).unwrap().is_empty());
+
+        assert_eq!(prompt(&AGY, AGY_DRAFT_SINGLE).unwrap().text, "hello");
+        assert_eq!(
+            prompt(&AGY, AGY_DRAFT_MULTILINE).unwrap().text,
+            "line one\nline two\nline three"
+        );
+        let folded = prompt(&AGY, AGY_DRAFT_FOLDED).unwrap();
+        assert!(is_folded_paste(&folded.text), "{:?}", folded.text);
+        let wrapped = prompt(&AGY, AGY_DRAFT_WRAPPED).unwrap();
+        assert_eq!(wrapped.input.len(), 3);
+        assert!(wrapped.text.starts_with("word word"), "{:?}", wrapped.text);
+    }
+
+    #[test]
+    fn agy_is_not_a_prompt_while_a_menu_a_survey_or_a_turn_is_on_screen() {
+        for (name, vt) in [
+            ("slash menu", AGY_POPUP_SLASH),
+            ("file menu", AGY_POPUP_AT),
+            ("working", AGY_WORKING),
+            ("survey", AGY_SURVEY),
+        ] {
+            assert!(prompt(&AGY, vt).is_err(), "{name} read as a prompt");
+        }
+        // The working screen still has a box, so a draft in it can be seen.
+        let working = reading(&AGY, AGY_WORKING);
+        assert!(working.busy.is_some());
+        assert!(working.prompt.is_empty());
+    }
+
+    #[test]
+    fn claude_reads_its_idle_prompt_and_its_drafts() {
+        let empty = prompt(&CLAUDE, CLAUDE_IDLE_EMPTY).unwrap();
+        assert!(empty.is_empty(), "{:?}", empty.text);
+        assert!(!empty.stashed);
+        assert_eq!(prompt(&CLAUDE, CLAUDE_DRAFT_SINGLE).unwrap().text, "hello");
+        // A command being typed is a draft like any other.
+        assert_eq!(prompt(&CLAUDE, CLAUDE_POPUP_SLASH).unwrap().text, "/he");
+    }
+
+    #[test]
+    fn claude_shows_when_its_stash_is_taken_and_its_hint_is_not_a_draft() {
+        // The stash is taken, the box is empty, and its hint (dim, with its first letter under
+        // the cursor) is not text.
+        let stashed = prompt(&CLAUDE, CLAUDE_STASHED_EMPTY).unwrap();
+        assert!(stashed.stashed);
+        assert!(stashed.is_empty(), "{:?}", stashed.text);
+    }
+
+    #[test]
+    fn claude_is_not_a_prompt_in_a_dialog() {
+        assert!(prompt(&CLAUDE, CLAUDE_TRUST).is_err());
+    }
+
+    #[test]
+    fn grok_reads_its_idle_prompt_its_drafts_and_its_stash_label() {
+        let empty = prompt(&GROK, GROK_IDLE_EMPTY).unwrap();
+        assert!(empty.is_empty() && !empty.stashed && empty.complete);
+        let single = prompt(&GROK, GROK_DRAFT_SINGLE).unwrap();
+        assert_eq!(single.text, "hello");
+        assert!(!single.stashed);
+        let multi = prompt(&GROK, GROK_DRAFT_MULTILINE).unwrap();
+        assert_eq!(multi.text, "alpha\nbeta\ngamma");
+        let stashed = prompt(&GROK, GROK_STASHED_EMPTY).unwrap();
+        assert!(stashed.stashed && stashed.is_empty());
+        assert!(prompt(&GROK, GROK_TRUST).is_err());
+    }
+
+    #[test]
+    fn grok_does_not_take_its_scrollbar_for_text() {
+        let long = prompt(&GROK, GROK_DRAFT_LONG).unwrap();
+        assert!(!long.complete);
+        assert!(
+            !long.text.contains('█') && !long.text.contains('▂'),
+            "{:?}",
+            long.text
+        );
+        assert!(long.text.starts_with("abcdefghi abcdefghi"));
+    }
+
+    #[test]
+    fn each_adapter_rejects_the_screens_of_the_others() {
+        let adapters: [(&str, &dyn Adapter); 3] =
+            [("agy", &AGY), ("claude", &CLAUDE), ("grok", &GROK)];
+        let screens = [
+            ("agy", AGY_IDLE_EMPTY),
+            ("claude", CLAUDE_IDLE_EMPTY),
+            ("grok", GROK_IDLE_EMPTY),
+        ];
+        for (screen_of, vt) in screens {
+            for (adapter_name, adapter) in adapters {
+                if screen_of != adapter_name {
+                    assert!(
+                        prompt(adapter, vt).is_err(),
+                        "{adapter_name} read the {screen_of} screen"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn programs_are_told_apart_by_their_names() {
+        let process = |name: &str, path: &str, invoked: &str| ProcessInfo {
+            pid: 1,
+            name: name.into(),
+            path: path.into(),
+            invoked_path: invoked.into(),
+            argv0: invoked.into(),
+        };
+        assert!(AGY.owns(&process(
+            "agy",
+            "/Users/me/.local/bin/agy",
+            "/Users/me/.local/bin/agy"
+        )));
+        assert!(!AGY.owns(&process("zsh", "/bin/zsh", "/bin/zsh")));
+        assert!(CLAUDE.owns(&process(
+            "2.1.341",
+            "/Users/me/.local/share/claude/versions/2.1.341",
+            "/Users/me/.local/bin/claude"
+        )));
+        assert!(!CLAUDE.owns(&process("node", "/usr/bin/node", "/usr/bin/node")));
+        assert!(GROK.owns(&process(
+            "grok-macos-aarch64",
+            "/Users/me/.grok/downloads/grok-macos-aarch64",
+            "/Users/me/.grok/bin/grok"
+        )));
+        assert!(!GROK.owns(&process("agy", "/x/agy", "/x/agy")));
+    }
+
+    #[test]
+    fn folded_pastes_are_one_bracketed_token() {
+        assert!(is_folded_paste("[Pasted text #1 +30 lines]"));
+        assert!(is_folded_paste("[Pasted text #1 3000 chars]"));
+        assert!(is_folded_paste("[Pasted text #5]"));
+        assert!(!is_folded_paste("[Pasted text #1 +3 lines] and more [x]"));
+        assert!(!is_folded_paste("hello"));
+        assert!(!is_folded_paste("[Pasted text #1 +3 lines]\nsecond"));
+    }
+
+    #[test]
+    fn only_the_starts_that_do_something_are_risky() {
+        assert!(AGY.risky_start('/') && AGY.risky_start('@') && !AGY.risky_start('!'));
+        assert!(CLAUDE.risky_start('!') && CLAUDE.risky_start('#') && !CLAUDE.risky_start('a'));
+        assert!(GROK.risky_start('/') && !GROK.risky_start('!') && !GROK.risky_start('#'));
+    }
+}
