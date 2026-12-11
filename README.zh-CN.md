@@ -36,7 +36,7 @@ AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做
 
 ## 支持的 Agent
 
-Cursor · Claude Code · Codex · Grok · Pi · Antigravity
+Cursor · Claude Code · Codex · Grok · Pi · Antigravity · DeepSeek Harness
 
 ## 安装
 
@@ -55,7 +55,7 @@ AskHuman "能用了吗？" -o! "能用" -o "不能用"  # 试问一句
 - [设置](docs/wiki/settings.md) · [环境变量](docs/wiki/environment-variables.md)
 - iPhone App：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [下载](https://naituw.github.io/AskHuman/)
 - 聊天软件：[钉钉](docs/wiki/dingtalk-setup.md) · [飞书](docs/wiki/feishu-setup.md) · [Telegram](docs/wiki/telegram-setup.md) · [Slack](docs/wiki/slack-setup.md)
-- Agent：[Antigravity](docs/wiki/antigravity-setup.md)
+- Agent：[Antigravity](docs/wiki/antigravity-setup.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.md)
 
 ## 进阶
 

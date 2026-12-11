@@ -137,7 +137,7 @@ turns Max off by default when it creates a Cursor task ("Max mode" on the Agents
 **Settings → Remote control** gathers the ways to respond when you are away from the computer.
 
 - **Channels** — Multi-Device (iPhone and other Macs) and Feishu / Telegram / DingTalk / Slack each have a page, with their own switch at the top; several can be on at once. Setup steps are in each guide: [iOS](ios-setup.en.md), [Telegram](telegram-setup.en.md), [Feishu](feishu-setup.en.md), [DingTalk](dingtalk-setup.en.md), [Slack](slack-setup.en.md).
-- **Agent tasks** — "Allow creating Agent tasks from phone or IM" is one switch shared by the phone app and every IM channel; turning it on keeps the background service running and starting at login. The environment, permissions and safety, and the places where tasks may start are on that page; Cursor, Codex and Antigravity keep their own new-task options on their Agent pages.
+- **Agent tasks** — "Allow creating Agent tasks from phone or IM" is one switch shared by the phone app and every IM channel; turning it on keeps the background service running and starting at login. The environment, permissions and safety, and the places where tasks may start are on that page; Cursor, Codex, Antigravity and DeepSeek Harness keep their own new-task options on their Agent pages.
 - **IM delivery** (on the Remote control page) — "On-demand IM delivery" and "Auto-stop watches when the active channel switches".
 
 ## Codex MCP environment overrides

@@ -128,7 +128,7 @@ macOS 的「Agents → Cursor」页（「Cursor 专属」一栏）提供 **Curso
 **设置 → 远程控制** 汇集了「人不在电脑前也能响应」的入口。
 
 - **渠道**：多设备互联（iPhone 与其他 Mac）和飞书 / Telegram / 钉钉 / Slack 各有一页，页面顶部的开关单独控制，可以同时开启多个。接入步骤见各自的指南：[iOS](ios-setup.md)、[Telegram](telegram-setup.md)、[飞书](feishu-setup.md)、[钉钉](dingtalk-setup.md)、[Slack](slack-setup.md)。
-- **Agent 任务**：「允许从手机 / IM 创建 Agent 任务」是手机 App 和所有 IM 渠道共用的一个总开关，开启后后台服务会常驻并开机自启。新任务的运行环境、权限与安全、可启动任务的位置都在这一页；Cursor、Codex 和 Antigravity 各自的新建任务选项在它们自己的 Agent 页里。
+- **Agent 任务**：「允许从手机 / IM 创建 Agent 任务」是手机 App 和所有 IM 渠道共用的一个总开关，开启后后台服务会常驻并开机自启。新任务的运行环境、权限与安全、可启动任务的位置都在这一页；Cursor、Codex、Antigravity 和 DeepSeek Harness 各自的新建任务选项在它们自己的 Agent 页里。
 - **IM 分发**（在「远程控制」页）：「IM 渠道按需发送」和「切换渠道时自动结束关注」。
 
 ## Codex MCP 环境变量
