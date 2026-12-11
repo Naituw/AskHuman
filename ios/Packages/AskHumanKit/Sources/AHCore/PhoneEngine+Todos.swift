@@ -17,6 +17,7 @@ enum TodoReply: Sendable {
     case ack(TodoAck)
     case history(SessionHistory)
     case exchange(HistoryExchange)
+    case detail(TodoDetail)
 }
 
 extension PhoneEngine {
@@ -26,6 +27,7 @@ extension PhoneEngine {
     static func todoProjectsKey(_ macId: String) -> String { "p|" + macId }
     static func todoListKey(_ macId: String, _ projectId: String) -> String { "l|" + macId + "|" + projectId }
     static func todoAckKey(_ clientMsgId: String) -> String { "a|" + clientMsgId }
+    static func todoDetailKey(_ macId: String, _ todoId: String) -> String { "g|" + macId + "|" + todoId }
 
     // MARK: answers
 
@@ -39,6 +41,10 @@ extension PhoneEngine {
 
     func onTodoAck(_ macId: String, _ message: TodoAck) {
         deliverTodo(.ack(message), key: Self.todoAckKey(message.clientMsgId), from: macId)
+    }
+
+    func onTodoDetail(_ macId: String, _ message: TodoDetail) {
+        deliverTodo(.detail(message), key: Self.todoDetailKey(macId, message.todoId), from: macId)
     }
 
     /// An answer nobody waits for any more (the request timed out) is dropped.
@@ -68,6 +74,18 @@ extension PhoneEngine {
         )
         guard case .list(let list) = reply else { throw BackendError.invalid("reply") }
         return list
+    }
+
+    /// One todo by its id alone, with its thread: what a link in a message names (docs/specs/todo-collaboration.md 6.3).
+    /// A todo the Mac does not have is an answer (`found == false`), not an error. Only a Mac that announced
+    /// `Caps.messageRefs` can be asked; the others throw `.rejected("unsupported")`.
+    public func todoDetail(macId: String, todoId: String) async throws -> TodoDetail {
+        let reply = try await todoRequest(
+            TodoGet(todoId: todoId), macId: macId, key: Self.todoDetailKey(macId, todoId), timeout: Self.todoReadTimeout,
+            supported: { $0.messageRefs }
+        )
+        guard case .detail(let detail) = reply else { throw BackendError.invalid("reply") }
+        return detail
     }
 
     /// Sends a write and waits for the Mac's verdict. A refusal is an answer, not an error: it comes back as

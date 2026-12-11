@@ -25,7 +25,7 @@ public enum MockData {
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
         assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true,
-        inlineAssets: Bool = false
+        inlineAssets: Bool = false, messageRefs: Bool = false
     ) -> [MacState] {
         [
             MacState(
@@ -35,7 +35,7 @@ public enum MockData {
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets
+                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
@@ -45,7 +45,7 @@ public enum MockData {
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(officeMacId),
-                    historyPictures: historyPictureMacs.contains(officeMacId)
+                    historyPictures: historyPictureMacs.contains(officeMacId), messageRefs: messageRefs
                 ),
                 slot: SlotInfo(active: true, autoActivation: false),
                 pairedAt: now.addingTimeInterval(-86_400 * 3), lastSeenAt: now.addingTimeInterval(link == .online ? 0 : -3_600),
@@ -60,7 +60,7 @@ public enum MockData {
     private static let claude = AgentRef(kind: "claude", label: "Claude Code")
     private static let codex = AgentRef(kind: "codex", label: "Codex")
 
-    private static func hash(_ id: String) -> String { "h-" + id }
+    static func hash(_ id: String) -> String { "h-" + id }
 
     /// A multi-question request with a Markdown message, attached files and recommendations.
     public static func migrationAsk(now: Date = Date()) -> RequestView {

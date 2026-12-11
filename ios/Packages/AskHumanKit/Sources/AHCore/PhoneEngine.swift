@@ -761,6 +761,7 @@ public actor PhoneEngine: RemoteBackend {
             case TodoProjects.type: onTodoProjects(macId, try plain.body(as: TodoProjects.self))
             case ProjectTodos.type: onTodoList(macId, try plain.body(as: ProjectTodos.self))
             case TodoAck.type: onTodoAck(macId, try plain.body(as: TodoAck.self))
+            case TodoDetail.type: onTodoDetail(macId, try plain.body(as: TodoDetail.self))
             case TodoChanged.type: onTodoChanged(macId, try plain.body(as: TodoChanged.self))
             case TrafficSync.type: onTrafficSync(macId, try plain.body(as: TrafficSync.self))
             case SessionHistory.type: onSessionHistory(macId, try plain.body(as: SessionHistory.self))
