@@ -2229,6 +2229,31 @@ Per the user's configured workflow rules, using `{program_name} __bg` is the sta
     ))
 }
 
+/// The `preToolUse` answer for a Cursor `Shell` call that the foreground handback takes over: the
+/// `updated_input` object to print, or `None` when the call is left as the agent wrote it
+/// (`handback::hook`, spec `cursor-foreground-shell-handback.md` §5.1).
+pub fn pre_tool_use_handback(
+    state_dir: &Path,
+    exe: &Path,
+    session_id: &str,
+    cwd: Option<&str>,
+    command: &str,
+    timeout_ms: Option<f64>,
+) -> Option<serde_json::Value> {
+    handback::hook::answer(
+        &handback::hook::Call {
+            command,
+            timeout_ms,
+            cwd,
+        },
+        &handback::hook::Surroundings {
+            state_dir,
+            session_id,
+            exe,
+        },
+    )
+}
+
 // ===== B1+ Post-End Wakeup Guardrail =====
 
 /// Record that Cursor session `session_id` has ended its current turn (`Stop`), capturing

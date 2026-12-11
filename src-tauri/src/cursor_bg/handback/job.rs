@@ -34,11 +34,8 @@ pub(crate) struct Spec {
     pub started_at_ms: u64,
 }
 
-// The hook that creates job directories is not wired up yet; until it is, only the tests do.
-
 /// A freshly created job directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct NewJob {
     pub dir: PathBuf,
     pub job_id: String,
@@ -46,7 +43,6 @@ pub(crate) struct NewJob {
 
 /// Creates the directory of a new job: private (`0700`), with both logs present and empty (`0600`)
 /// and `spec.json` written.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn create_job(
     base_state_dir: &Path,
     session_id: &str,
@@ -75,7 +71,6 @@ pub(crate) fn read_spec(job_dir: &Path) -> Option<Spec> {
     super::super::read_json(&job_dir.join(SPEC_FILE))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn create_private_file(path: &Path) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

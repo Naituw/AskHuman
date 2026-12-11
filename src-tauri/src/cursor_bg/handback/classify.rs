@@ -95,9 +95,34 @@ const ZSH_CONTROL_WORDS: &[&str] = &[
 /// Precommand modifiers: the word after them (past any options) is the command that runs.
 const WRAPPERS: &[&str] = &["command", "builtin", "noglob", "nocorrect", "time"];
 
+/// Words that run the command that follows them (past options and `NAME=value` words), for
+/// finding an AskHuman call behind them. The same set the managed `askhuman-timeout` hook looks
+/// through, so the two never both claim a command.
+const ASKHUMAN_WRAPPERS: &[&str] = &[
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "time",
+    "nice",
+    "noglob",
+    "nocorrect",
+];
+
+/// Shells whose `-c` script is looked into for an AskHuman call.
+const SHELL_PROGRAMS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
+
+/// How deep nested `sh -c '...'` scripts are looked into.
+const MAX_SHELL_NESTING: usize = 3;
+
 /// Why a command is left alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Impurity {
+    /// The command runs AskHuman, which waits for a person on its own terms: a question can take
+    /// hours, and `__bg` jobs are already managed. Not the same kind of reason as the others, but
+    /// the outcome is the same.
+    RunsAskHuman,
     /// No statement at all (blank text or only comments).
     Empty,
     TooLarge,
@@ -122,6 +147,9 @@ pub(crate) enum Impurity {
 impl fmt::Display for Impurity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RunsAskHuman => {
+                f.write_str("the command runs AskHuman, which manages its own wait")
+            }
             Self::Empty => f.write_str("the command is empty"),
             Self::TooLarge => write!(f, "the command is larger than {MAX_COMMAND_BYTES} bytes"),
             Self::SyntaxError => f.write_str("the command does not parse cleanly as shell syntax"),
@@ -138,6 +166,25 @@ impl fmt::Display for Impurity {
             Self::UnsupportedCommandName(name) => {
                 write!(f, "the command name `{name}` is not a plain word")
             }
+        }
+    }
+}
+
+impl Impurity {
+    /// A fixed label for logs. Unlike [`fmt::Display`] it never carries a word of the command.
+    pub(crate) fn category(&self) -> &'static str {
+        match self {
+            Self::RunsAskHuman => "askhuman",
+            Self::Empty => "empty",
+            Self::TooLarge => "too_large",
+            Self::SyntaxError => "syntax_error",
+            Self::NothingToWrap => "nothing_to_wrap",
+            Self::Background => "background",
+            Self::ZshConstruct(_) => "zsh_construct",
+            Self::StatefulBuiltin(_) => "stateful_builtin",
+            Self::StatefulConstruct(_) => "stateful_construct",
+            Self::DynamicCommandName => "dynamic_command_name",
+            Self::UnsupportedCommandName(_) => "unsupported_command_name",
         }
     }
 }
@@ -184,6 +231,11 @@ fn classify_inner(command: &str) -> Result<Plan, Impurity> {
         return Err(Impurity::SyntaxError);
     }
     let tree = parse(command).ok_or(Impurity::SyntaxError)?;
+    // Before the syntax check: a command that asks for AskHuman is that, whatever else is wrong
+    // with it, and the caller treats it differently from the rest.
+    if runs_askhuman(tree.root_node(), command, 0) {
+        return Err(Impurity::RunsAskHuman);
+    }
     if tree.root_node().has_error() {
         return Err(Impurity::SyntaxError);
     }
@@ -351,7 +403,8 @@ enum CommandName {
     Plain(String),
     /// Built from an expansion or a glob, but with a literal `/` in it (`$HOME/bin/tool`,
     /// `"$(pwd)/run.sh"`): whatever it expands to is a path, never a builtin, function or alias.
-    Path,
+    /// Holds the word as written.
+    Path(String),
     /// Built from an expansion and with no literal `/`: what runs is not known statically.
     Dynamic,
 }
@@ -368,7 +421,7 @@ fn command_words(command: Node<'_>, src: &str) -> Option<Words> {
     let word = name_node.named_child(0)?;
     let name = match plain_word(word, src) {
         Some(plain) => CommandName::Plain(plain),
-        None if has_literal_slash(word, src) => CommandName::Path,
+        None if has_literal_slash(word, src) => CommandName::Path(text(word, src).to_string()),
         None => CommandName::Dynamic,
     };
     let mut cursor = command.walk();
@@ -444,7 +497,7 @@ fn plain_word(node: Node<'_>, src: &str) -> Option<String> {
 fn command_chain(words: &Words) -> Option<Vec<String>> {
     let first = match &words.name {
         CommandName::Plain(name) => name.clone(),
-        CommandName::Path => return Some(Vec::new()),
+        CommandName::Path(_) => return Some(Vec::new()),
         CommandName::Dynamic => return None,
     };
     let mut chain = vec![first];
@@ -476,6 +529,96 @@ fn is_guardable_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+}
+
+/// Whether `word` is a path or name that ends in the AskHuman program's name.
+fn is_askhuman_program(word: &str) -> bool {
+    let base = word
+        .rsplit('/')
+        .next()
+        .unwrap_or(word)
+        .trim_matches(['"', '\'']);
+    base.eq_ignore_ascii_case("askhuman") || base.eq_ignore_ascii_case("askhuman.exe")
+}
+
+/// `NAME=value`, as an environment assignment in front of a command.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// Whether the command that starts with `first` and `args` runs AskHuman: directly, behind a
+/// wrapper such as `env` or `nohup`, or in the `-c` script of a shell.
+fn word_runs_askhuman(first: &str, args: &[Option<String>], depth: usize) -> bool {
+    if is_askhuman_program(first) {
+        return true;
+    }
+    let program = first.rsplit('/').next().unwrap_or(first);
+    if ASKHUMAN_WRAPPERS.contains(&program) {
+        let mut at = 0;
+        while let Some(Some(arg)) = args.get(at) {
+            if arg == "--" {
+                at += 1;
+                break;
+            }
+            if (arg.len() > 1 && arg.starts_with('-')) || is_assignment(arg) {
+                at += 1;
+            } else {
+                break;
+            }
+        }
+        return match args.get(at) {
+            Some(Some(next)) => word_runs_askhuman(next, &args[at + 1..], depth),
+            _ => false,
+        };
+    }
+    if SHELL_PROGRAMS.contains(&program) && depth < MAX_SHELL_NESTING {
+        for (at, arg) in args.iter().enumerate() {
+            let Some(arg) = arg else { break };
+            if !arg.starts_with('-') {
+                break;
+            }
+            if arg[1..].contains('c') {
+                return match args.get(at + 1) {
+                    Some(Some(script)) => script_runs_askhuman(script, depth + 1),
+                    _ => false,
+                };
+            }
+        }
+    }
+    false
+}
+
+fn script_runs_askhuman(script: &str, depth: usize) -> bool {
+    parse(script).is_some_and(|tree| runs_askhuman(tree.root_node(), script, depth))
+}
+
+/// Whether any command in the tree runs AskHuman, at any depth (a subshell, a substitution and the
+/// script of an `sh -c` included).
+fn runs_askhuman(root: Node<'_>, src: &str, depth: usize) -> bool {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "command" {
+            if let Some(words) = command_words(node, src) {
+                let first = match &words.name {
+                    CommandName::Plain(name) | CommandName::Path(name) => Some(name.as_str()),
+                    CommandName::Dynamic => None,
+                };
+                if first.is_some_and(|first| word_runs_askhuman(first, &words.args, depth)) {
+                    return true;
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    false
 }
 
 /// Walks the tree and returns the command names the runtime guard has to check, or the first
@@ -1074,6 +1217,86 @@ mod tests {
         assert_eq!(
             impure("a &").to_string(),
             "the command starts a background job with `&`"
+        );
+    }
+
+    #[test]
+    fn a_command_that_runs_askhuman_is_recognized_wherever_it_hides() {
+        for command in [
+            "AskHuman ask 'a question'",
+            "askhuman --whats-next",
+            "/usr/local/bin/AskHuman -q hi",
+            "\"$HOME/bin/AskHuman\" ask",
+            "AskHuman.exe ask",
+            "AskHuman __bg wait bg-1",
+            "FOO=1 AskHuman ask",
+            "env FOO=1 AskHuman ask",
+            "env -i -- AskHuman ask",
+            "nohup AskHuman ask &",
+            "time AskHuman ask",
+            "command -p AskHuman ask",
+            "exec AskHuman ask",
+            "cd /x && AskHuman ask",
+            "(AskHuman ask)",
+            "echo $(AskHuman ask)",
+            "AskHuman ask | tee out",
+            "make && AskHuman --whats-next",
+            "bash -c 'AskHuman ask'",
+            "sh -lc \"AskHuman ask\"",
+            "bash -c \"bash -c 'AskHuman ask'\"",
+            // Even when something else is wrong with the text.
+            "AskHuman ask (",
+            "export A=1; AskHuman ask",
+        ] {
+            assert_eq!(impure(command), Impurity::RunsAskHuman, "{command}");
+        }
+    }
+
+    #[test]
+    fn mentioning_askhuman_without_running_it_is_no_reason() {
+        for command in [
+            "cargo test --bin AskHuman",
+            "grep -r AskHuman src",
+            "echo AskHuman",
+            "ls /Applications/AskHuman.app",
+            "cat ~/.askhuman/config.json",
+            "git commit -m 'AskHuman: fix'",
+            "bash -c 'echo AskHuman'",
+            "cargo build --manifest-path /x/AskHuman/Cargo.toml",
+            "env FOO=AskHuman printenv FOO",
+        ] {
+            pure(command);
+        }
+    }
+
+    #[test]
+    fn the_category_of_an_impurity_is_a_fixed_label_without_any_of_the_command() {
+        for (command, label) in [
+            ("AskHuman ask secret-question", "askhuman"),
+            ("   ", "empty"),
+            ("echo (", "syntax_error"),
+            ("cd /x &&", "syntax_error"),
+            ("a &", "background"),
+            ("repeat 3 echo hi", "zsh_construct"),
+            ("source secret-token-file", "stateful_builtin"),
+            ("export SECRET_TOKEN=abc", "stateful_construct"),
+            ("SECRET_TOKEN=abc", "stateful_construct"),
+            ("$SECRET_CMD arg", "dynamic_command_name"),
+            ("sec$ret arg", "dynamic_command_name"),
+        ] {
+            let category = impure(command).category();
+            assert_eq!(category, label, "{command:?}");
+            assert!(!category.contains("secret") && !category.contains("SECRET"));
+        }
+        assert_eq!(
+            Impurity::TooLarge.category(),
+            "too_large",
+            "a command over the size limit"
+        );
+        assert_eq!(Impurity::NothingToWrap.category(), "nothing_to_wrap");
+        assert_eq!(
+            Impurity::UnsupportedCommandName("we!rd".into()).category(),
+            "unsupported_command_name"
         );
     }
 }
