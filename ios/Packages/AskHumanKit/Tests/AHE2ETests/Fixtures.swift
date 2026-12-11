@@ -168,9 +168,9 @@ final class LocalBroker: E2EBroker, @unchecked Sendable {
 /// The instance MUST be an isolated sandbox (`--instance isolated --home`), not a `HOME` alone. On macOS the
 /// daemon is started through a launchd job whose label is global unless the instance has a home of its own (a
 /// Dev Instance gets its own label); a HOME-only sandbox therefore boots out the user's real daemon
-/// and any in-flight request with it. Every command line carries the selector: an environment variable
-/// (`ASKHUMAN_HOME`) never selects an instance. A process tree that is not started by this class (a real Agent
-/// whose hooks and MCP servers run on their own) inherits `targetEnvironment()` instead.
+/// and any in-flight request with it. Every command line carries the selector: the environment never selects an
+/// instance. A process tree that is not started by this class (a real Agent whose hooks and MCP servers run on
+/// their own) inherits `targetEnvironment()` instead.
 final class MacInstance: @unchecked Sendable {
     let home: URL
     let configDir: URL
@@ -188,7 +188,6 @@ final class MacInstance: @unchecked Sendable {
         selector = ["--instance", "isolated", "--home", configDir.path]
         env = [
             "HOME": home.path,
-            "ASKHUMAN_NO_KEYCHAIN": "1",
             "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
             "LANG": "en_US.UTF-8",
         ]
@@ -241,13 +240,17 @@ final class MacInstance: @unchecked Sendable {
 
     func status() async throws -> [String: Any] { try await json(["channel", "ios", "status", "--json"]) }
 
+    /// What the environment of every process of this instance contains: the pinned target names the sandbox's home.
+    /// (`ps eww` prints it, so a process the instance started can be told from anyone else's.)
+    var processMarker: String { "\"home\":\"\(configDir.path)\"" }
+
     /// What keeps a process tree this class does not start in this sandbox: a real Agent spawns its own hooks and MCP
     /// servers, which cannot carry the selector on a command line. The resolved target (one line, so it also fits a TOML
     /// string) is what the selector resolves to, and every `AskHuman` below the Agent inherits it.
     func targetEnvironment() async throws -> [String: String] {
         let target = try await json(["dev", "target"])
         let line = try JSONSerialization.data(withJSONObject: target, options: [.sortedKeys])
-        return ["ASKHUMAN_RESOLVED_TARGET_V1": String(decoding: line, as: UTF8.self), "ASKHUMAN_NO_KEYCHAIN": "1"]
+        return ["ASKHUMAN_RESOLVED_TARGET_V1": String(decoding: line, as: UTF8.self)]
     }
 
     func waitForBroker() async throws {
@@ -307,9 +310,9 @@ final class MacInstance: @unchecked Sendable {
             _ = try? await run("/bin/launchctl", ["bootout", "gui/\(getuid())", plist.path], env: [:], cwd: home, timeout: 20)
         }
         // Helper processes (the GUI host above all) can start late; sweep a few times. A process is
-        // ours only if it carries this instance's throwaway ASKHUMAN_HOME.
+        // ours only if its pinned target names this instance's throwaway home.
         for round in 0..<4 {
-            let pids = await processes(carrying: "ASKHUMAN_HOME=\(configDir.path)")
+            let pids = await processes(carrying: processMarker)
             if pids.isEmpty { return }
             for pid in pids { kill(pid, round < 2 ? SIGTERM : SIGKILL) }
             try? await Task.sleep(nanoseconds: 300_000_000)
