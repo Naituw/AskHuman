@@ -162,13 +162,26 @@ pub fn dispatch() {
                 }
             }
         }
-        if first == std::ffi::OsStr::new("__bg")
-            && early_args.next().as_deref() == Some(std::ffi::OsStr::new("__shim"))
-        {
-            // `__shim` receives all pre-resolved paths on argv and immediately spawns the user's
-            // command; skip `routing::prepare` so AskHuman never injects `TARGET_ENV` into `std::env`.
-            let shim_args: Vec<String> = std::env::args().skip(3).collect();
-            exit(crate::cursor_bg::run_shim(&shim_args));
+        if first == std::ffi::OsStr::new("__bg") {
+            let second = early_args.next();
+            match second.as_deref().and_then(std::ffi::OsStr::to_str) {
+                Some("__shim") => {
+                    // `__shim` receives all pre-resolved paths on argv and immediately spawns the
+                    // user's command; skip `routing::prepare` so AskHuman never injects
+                    // `TARGET_ENV` into `std::env`.
+                    let shim_args: Vec<String> = std::env::args().skip(3).collect();
+                    exit(crate::cursor_bg::run_shim(&shim_args));
+                }
+                Some("handback")
+                    if early_args.next().as_deref() == Some(std::ffi::OsStr::new("await")) =>
+                {
+                    // The waiter of a rewritten foreground command starts on every such call and
+                    // needs nothing but what its argv names, so it skips target resolution too.
+                    let await_args: Vec<String> = std::env::args().skip(4).collect();
+                    exit(crate::cursor_bg::run_handback_await(&await_args));
+                }
+                _ => {}
+            }
         }
     }
     let raw_argv = match crate::development::routing::prepare(std::env::args().collect()) {
