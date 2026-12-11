@@ -81,11 +81,11 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 
 ### 4.1 Shell 执行模型 ✅
 
-- 每次调用启动一个新的 `/bin/zsh -c`（login、非交互），`detached: true`（独立进程组，`pgid == pid`）。
+- 每次调用启动一个新的 `zsh -c <脚本>`（**非 login、非交互**：只读 `.zshenv`；用户的 `.zshrc` 里的内容靠快照回放，快照由 `zsh -ilc` 单独采集），`detached: true`（独立会话 / 进程组，`pgid == pid`）。
 - stdio 为 `[stdin, stdout(pipe), stderr(pipe), fd3, fd4, fd5]`：
-  - stdin：`pipeStdin` 为真时是一根管道（agent 可向运行中的命令写入），否则为 `ignore` 且命令末尾追加 ` < /dev/null`；本机各模式实际取值在真机实验里核对（R11）；
-  - fd3：状态快照（读端）；fd4：状态回写（写端）；fd5：命令文本。
-- 脚本前导（`ZshState.execute`）：从 fd5 读出命令后 `exec 5<&-` → `snap=$(command cat <&3)` → `unsetopt aliases; unalias -m '*'` → 定义 `dump_zsh_state` → `eval "$snap"`（还原环境 / 选项 / 函数 / 别名）→ 还原沙箱环境变量 → `export PWD` → `setopt aliases` → **`builtin eval "$1"`**（命令文本；`keepBackgroundJobs` 时追加 ` 3<&- 4>&-`，非 `pipeStdin` 时追加 ` < /dev/null`）→ `COMMAND_EXIT_CODE=$?; dump_zsh_state >&4; exit $COMMAND_EXIT_CODE`。
+  - stdin：`pipeStdin = shouldBackgroundOnTimeout && !closeStdin && smartModeApproval === undefined`（`LocalShellStreamExecutor.run`）。**普通前台调用（超时转后台、非智能审批模式）下 `pipeStdin` 为真 ⇒ stdin 是一根永不写入的开放管道**（读 stdin 的命令会一直阻塞到超时）；否则为 `ignore`，且命令末尾追加 ` < /dev/null`。✅（读自源码，R11 已定）；
+  - fd3：状态快照（读端）；fd4：状态回写（写端）；fd5：命令文本（以 NUL 结尾）。
+- 脚本前导（`ZshState.execute`，✅ 读自 `daemon.cjs`）：`IFS= builtin read -r -d '' __cursor_command <&5`（失败则 exit 126）→ `exec 5<&-` → `builtin set -- "$__cursor_command"`（**命令文本成为 `$1`**）→ `builtin unset __cursor_command` → `builtin export PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"` → `snap=$(command cat <&3)` → `unsetopt aliases; unalias -m '*'` → 定义 `dump_zsh_state` → `builtin eval "$snap"`（还原环境 / 选项 / 函数 / 别名）→ `{ unsetopt nounset; 还原沙箱环境变量; export PWD="$(builtin pwd)"; setopt aliases; builtin eval "$1"<后缀>; }`（**命令文本在主 shell 的大括号组里被 `eval`**；`<后缀>` = `keepBackgroundJobs` 时 ` 3<&- 4>&-`，非 `pipeStdin` 时 ` < /dev/null`）→ `COMMAND_EXIT_CODE=$?; dump_zsh_state >&4; builtin exit $COMMAND_EXIT_CODE`。
 - stdout / stderr 都是管道（非 tty），`TERM=dumb`、`NO_COLOR=1`。
 - **状态快照内容**（`dump_zsh_state`）：`$PWD`、**已导出**环境变量（`typeset -xp`，过滤 `*_proxy`、`CURSOR_SANDBOX`、`CURSOR_CONVERSATION_ID`、`CURSOR_REQUEST_ID` 等）、`setopt` 选项（排除 `errreturn / nounset / pipefail`）、**全部函数**（`typeset +f`）、别名（普通 / 全局 / 后缀）。**不含**未导出的 shell 变量 → 改写用的临时变量不会泄漏进下一条命令，但**函数会**（所以改写绝不定义函数）。
 - **别名 / 函数是真实存在的**：本机快照约 1100 个函数、234 个别名，如 `ls='ls -G'`、`grep='grep --color=auto --exclude-dir={.bzr,CVS,.git,.hg,.svn,.idea,.tox,.venv,venv}'`、`history=omz_history`、函数 `d` / `title` / `diff` / `default`。若命令跑在**子进程 `zsh -c`**（B1）里，这些全部丢失（`grep` 会去搜 `.git` / `.venv`）→ 必须在**原生 zsh 内 fork**（B2）。
@@ -142,18 +142,19 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 
 | 规则 | 说明 |
 |---|---|
-| 语法干净 | `tree.root_node().has_error()` 为假；含 zsh 专有语法（glob 限定符、`=(…)`、`foreach`、`repeat`、`&!`）会产生 `ERROR` ⇒ 不纯 |
-| 无状态变更内建 | 不含 `cd`（**开头的 `cd X &&` 例外，见下**）、`pushd` / `popd`、`export`、`unset`、`set` / `setopt` / `unsetopt`、`alias` / `unalias`、`source` / `.`、`eval`、`exec`、`trap`、`umask`、`ulimit`、`typeset` / `declare` / `local` / `readonly`、`read`、`let`、`getopts`、`shift`、`wait` / `fg` / `bg` / `jobs` / `disown`、`emulate`、`autoload`、`zmodload`、`hash`、`enable`、`builtin`（除 `builtin print` 之类显式无副作用者，首版一律不纯） |
+| 语法干净 | `tree.root_node().has_error()` 为假；含 zsh 专有语法（glob 限定符、`=(…)`、`foreach`、`repeat`、`&!`）会产生 `ERROR` ⇒ 不纯；含 NUL（Cursor 以 NUL 结尾传命令）⇒ 不纯；zsh 专有控制词（`repeat` / `foreach` / `end` / `coproc` / `select` / `always` / `function`）即使没产生 `ERROR` 也不纯（tree-sitter 看不见它们带的命令） |
+| 无状态变更内建 | 在**子 shell / 命令替换 / 进程替换之外**不含 `cd`（**开头的 `cd X &&` 例外，见下**）、`pushd` / `popd` / `dirs`、`export`、`unset`、`set` / `setopt` / `unsetopt`、`alias` / `unalias`、`source` / `.`、`eval`、`exec`、`trap`、`umask`、`ulimit` / `limit` / `unlimit`、`typeset` / `declare` / `local` / `readonly` / `integer` / `float`、`read` / `vared`、`let`、`getopts`、`shift`、`wait` / `fg` / `bg` / `jobs` / `disown` / `suspend`、`emulate`、`autoload` / `zmodload` / `zstyle` / `bindkey` / `compdef` / `hash` / `rehash` / `unhash` / `enable` / `disable` / `unfunction`、`return`、`fc` 等（完整清单见 `classify.rs`）。`command` / `builtin` / `noglob` / `nocorrect` / `time` 之后的词按真实命令判定。zsh 把管道的**最后一段**放在当前 shell 里执行，所以管道里的状态内建同样不纯 |
 | 无顶层赋值 | `x=1`、`x=1; cmd`、`export` 链 ⇒ 不纯；命令前缀赋值 `FOO=1 cmd`（作用域限于该命令）允许 |
-| 无函数定义、无 `&`、无 `coproc`、无 `exit` / `return` | `exit` 会绕过 EXIT trap 之外的路径；`&` / `nohup … &` 是来源②的事 |
-| 无位置参数 / 特殊参数 | `$0 $1…$9 $@ $* $# $-` 在子 shell 里语义不同 |
-| 命令名可静态确定 | `$cmd args`、`${…}` 作命令名 ⇒ 不纯（无法做运行时守卫） |
-| 开头 `cd X &&` | 仅当第一个语句是 `cd <一个词> && …`，且其后顶层只出现 `&&` 与管道（没有 `\|\|` / `;` / 换行 / `&`）时，把 `cd X && ` **留在原 shell**（cwd 持久化），只包装其后的部分；否则整条不纯 |
+| 无函数定义、无 `&`、无 `coproc` | `&` / `nohup … &` 是来源②的事。**`exit` 允许**：子 shell 里的 `exit N` 会触发 EXIT trap，状态码照常落盘（zsh 5.9 实测 ✅）；原生的 `exit` 会跳过状态回写，而纯命令本来就没有状态可回写 |
+| 命令名可静态确定 | `$cmd args`、`${…}` 作命令名 ⇒ 不纯（无法做运行时守卫）。**例外**：词里有**字面量** `/`（`$HOME/bin/tool`、`"$(pwd)/run.sh"`）⇒ 无论展开成什么都是路径，不可能是内建 / 函数 / 别名，放行 |
+| 开头 `cd X &&` | 仅当第一个语句是 `cd <一个词>`，其后是 `&&`（整条是左结合的 `&&` 链）、`;` 或换行时，把 `cd X && ` / `cd X; ` / `cd X⏎` **留在原 shell**（cwd 持久化），只包装其后的部分；`cd X && A \|\| B`、`cd X && A; B` 这类拆开会改变控制流的不拆，整条按「含 `cd`」判不纯 |
 
-**运行时守卫**（§5.3 的 `[[ … ]]`）补足静态判定看不到的用户环境：对命令中出现的每一个**不同命令名** `n`（只对匹配 `[A-Za-z0-9_.+-]+` 的裸命令名生成守卫；含 `/` 的路径形式命令不会命中函数 / 别名，跳过；含其他字符的命令名 ⇒ 不纯）——
+（位置参数 / 特殊参数**不**构成限制：子 shell 继承 `$1`（= 命令文本本身）、`$@`、`$?` 等。）
+
+**运行时守卫**（§5.3 的 `[[ … ]]`）补足静态判定看不到的用户环境：对**在 shell 本体里运行**的每一个**不同命令名** `n`（子 shell / 命令替换内的不用守卫，它们的效果本来就到不了父 shell；只对匹配 `[A-Za-z0-9_.+-]+` 的裸命令名生成守卫；含 `/` 的路径形式命令不会命中函数 / 别名，跳过；含其他字符的命令名 ⇒ 不纯）——
 
 - `n` 是 shell **函数**（`${functions[n]-}` 非空）⇒ 走原生分支（函数可能改 cwd / PATH，例如 `nvm`、`z`；子 shell 里的改动会丢）；
-- `n` 是**别名**且其展开以状态变更内建开头 ⇒ 走原生分支；普通别名（`ls`、`grep` 等）放行，因为别名在解析期已展开、行为一致。
+- `n` 是**别名**（`${aliases[n]-}` 非空）⇒ 走原生分支。别名展开可能以状态变更内建开头（`alias proj='cd ~/proj'`），在 `[[ ]]` 里用模式去判断「展开后是否状态变更」依赖 `KSH_GLOB` 等选项、很脆弱，所以取最保守的**严格守卫**：任何别名都不接管。代价是 `alias python=python3` 这类无害别名的命令也走原生分支（少一份保护，不会错）。
 
 `$functions` / `$aliases` 在普通 `zsh -fc` 里无需 `zmodload` 即可用（zsh 5.9 实测 ✅）。
 
@@ -162,7 +163,7 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 记：`A` = AskHuman 可执行文件**绝对路径**（单引号转义）；`D` = 作业目录（hook 创建，绝对路径，§5.5）；`T` = 声明的 `timeout`（ms）；`PREFIX` = 被拆出的开头 `cd X && `（若有）；`ORIGINAL` = 原命令（或拆掉 `PREFIX` 后的剩余部分）**逐字节不变**。
 
 ```zsh
-PREFIX if [[ -n ${ZSH_VERSION-} && -z ${CURSOR_SANDBOX-} && -x 'A' <函数/别名守卫> ]]; then ( __ah_d='D'; builtin exec 3>&- 4>&- </dev/null >"$__ah_d/stdout.log" 2>"$__ah_d/stderr.log" || exit 126; builtin trap 'builtin print -r -- $? >|"$__ah_d/exit"' EXIT; ORIGINAL
+PREFIX if [[ -n ${ZSH_VERSION-} && -z ${CURSOR_SANDBOX-} && -x 'A' <函数/别名守卫> ]]; then ( __ah_d='D'; builtin trap 'builtin print -r -- $? >|"$__ah_d/exit"' EXIT; builtin exec 3>&- 4>&- >>"$__ah_d/stdout.log" 2>>"$__ah_d/stderr.log" || builtin exit 126; ORIGINAL
 ) &
 'A' __bg handback await --dir 'D' --ms T --pid $!
 else
@@ -170,20 +171,24 @@ ORIGINAL
 fi
 ```
 
+（实现：`src-tauri/src/cursor_bg/handback/rewrite.rs`；`AskHuman __bg handback explain` 打印任意命令的判定与改写文本。）
+
 要点：
 
 1. **`ORIGINAL` 在第一行**：前缀（`if … then ( … ;`）全部写在同一行，不插入换行 ⇒ 运行时错误信息里的 `(eval):N:` 行号与原生一致（原生分支的那一份在后面，行号偏移，只影响回退路径）。
 2. **fork 在 Cursor 自己的 zsh 内**（`( … ) &`），别名 / 函数 / 环境 / 选项 / cwd 全部继承。
-3. **`exec` 只带重定向**：把作业的 stdin 设为 `/dev/null`，stdout / stderr 指向作业目录里的两个文件，**关闭 fd3 / fd4**（否则孤儿作业持有 Cursor 的状态回写管道，触发 5 s 关闭陷阱）。stdout 与 stderr 分文件，保持 Cursor 的 `stdout` / `stderr` 字段与原生同构。
-4. **退出码经 `EXIT` trap 写文件**：覆盖 `exit` 之外的所有终止路径（含被信号杀死的子进程 `128+n`）。纯命令里不允许 `trap` / `exit`，所以不会被覆盖。
-5. 等待器**在前台**运行：它的退出码就是整条命令的退出码（原生 epilogue 的 `COMMAND_EXIT_CODE=$?` 照常工作，状态回写 `dump_zsh_state` 照常执行）。
-6. 全部临时变量（`__ah_d`）**不导出**，不会进入状态快照；不定义函数。
-7. 守卫不成立（沙箱 / 非 zsh / AskHuman 不可执行 / 命中函数别名守卫）⇒ 走 `else`，**原命令原样在原 shell 里跑**。
-8. `updated_input.timeout = T + 15000`（§4.2）。
+3. **`exec` 只带重定向**：stdout / stderr 追加到作业目录里的两个文件（`>>`：hook 预先创建了文件，且用户快照里可能有 `noclobber`），**关闭 fd3 / fd4**（否则孤儿作业持有 Cursor 的状态回写管道，触发 5 s 关闭陷阱）。stdout 与 stderr 分文件，保持 Cursor 的 `stdout` / `stderr` 字段与原生同构。**不重定向 stdin**：zsh 5.9 的 `( … ) &` 在非交互 shell 里**不会**把 stdin 改成 `/dev/null`（实测 ✅），作业继承 `builtin eval "$1"` 当时的 stdin——`pipeStdin` 为真时是 Cursor 的开放管道、否则是 `/dev/null`——与原生逐字节一致（R11）。
+4. **失败要响**：zsh 里失败的 `exec` 重定向**不会**终止子 shell（实测 ✅，返回 1 后继续往下跑，输出会漏回 Cursor 的管道），所以 `|| builtin exit 126` 必须有；`trap` 先于 `exec` 安装，这样 126 也会落进 `exit` 文件，等待器照常报告（zsh 自己的 `no such file or directory: …` 诊断出现在原 stderr 上）。
+5. **退出码经 `EXIT` trap 写文件**：覆盖所有终止路径——最后一条命令的状态、`exit N`（实测 ✅）、被信号杀死的子进程 `128+n`。纯命令里不允许 `trap`，所以不会被覆盖。
+6. 等待器**在前台**运行：它的退出码就是整条命令的退出码（原生 epilogue 的 `COMMAND_EXIT_CODE=$?` 照常工作，状态回写 `dump_zsh_state` 照常执行）。
+7. 全部临时变量（`__ah_d`）**不导出**，不会进入状态快照；不定义函数；所有模板里的内建都带 `builtin` 前缀，不受用户别名 / 函数影响。
+8. 守卫不成立（沙箱 / 非 zsh / AskHuman 不可执行 / 命中函数别名守卫）⇒ 走 `else`，**原命令原样在原 shell 里跑**。
+9. `updated_input.timeout = T + 15000`（§4.2）。
+10. 渲染后的整段文本会再用 tree-sitter-bash 解析一遍，**有 `ERROR`（例如原命令以续行符结尾会把 `)` 吞掉）就放弃改写**；路径含控制字符也放弃。
 
-**Cursor 侧看到的 `command` = 上面整段文本**（权限判定、审批弹窗）。原命令的每个简单命令仍出现在 AST 里并参与判定（**不遮蔽权限检查**）。
+**Cursor 侧看到的 `command` = 上面整段文本**（权限判定、审批弹窗）。原命令的每个简单命令仍出现在 AST 里并参与判定（**不遮蔽权限检查**）。相对原命令，权限检查多看到 **`exec`、`trap`、`exit`、AskHuman 四个简单命令**（`builtin` 是 Cursor 认得的 wrapper；单测对拍 ✅）。
 
-**已验证（2026-12-11，zsh 5.9 / macOS 27.2.1 arm64，用假等待器）** ✅：模板通过 `zsh -n`；`builtin eval` 下 stdout / stderr 分流正确；退出码经 trap 文件传递正确（`false` → 1、`sh -c 'exit 7'` → 7、`sh -c 'kill -TERM $$'` → 143）；管道、`&&` / `||`、heredoc、行尾注释均正常；第 2 行的 `command not found` 报 `(eval):2:`、`$LINENO` 在第 1 行为 1，与原生一致。真实等待器的行为见 §10 的 L2。
+**已验证（2026-12-11，zsh 5.9 / macOS 27.2.1 arm64）** ✅：模板通过 `zsh -n`；`builtin eval` 下 stdout / stderr 分流正确；退出码经 trap 文件传递正确（`false` → 1、`sh -c 'exit 7'` → 7、`sh -c 'kill -TERM $$'` → 143、`exit 7` → 7、失败的 `exec` 重定向 → 126）；管道、`&&` / `||`、heredoc、行尾注释均正常；第 2 行的 `command not found` 报 `(eval):2:`、`$LINENO` 在第 1 行为 1，与原生一致；后台子 shell 在外层 `zsh -c` 退出后继续存活；`( … ) &` 不改 stdin。真实等待器的行为见 §10 的 L2。
 
 ### 5.4 等待器：`AskHuman __bg handback await --dir D --ms T --pid PID`
 
@@ -237,14 +242,14 @@ fi
 
 ## 6. 权限审批影响（已被接受的代价，D9）
 
-改写后的文本相对原命令多出：`exec`、`trap`、`AskHuman` 三个简单命令（`[[ … ]]`、赋值、`print` 在 trap 字符串里不计），以及指向变量路径的文件重定向（不安全重定向）和 `3>&- 4>&-` 关闭重定向。
+改写后的文本相对原命令多出：`exec`、`trap`、`exit`、`AskHuman` 四个简单命令（`builtin` 前缀会被剥掉；`[[ … ]]`、赋值、trap 字符串里的 `print` 不计），以及指向变量路径的文件重定向（不安全重定向）和 `3>&- 4>&-` 关闭重定向。
 
 | 模式 | 影响 |
 |---|---|
 | Run Everything | 无 |
 | 沙箱自动运行 | 预批准，不弹；运行时 `CURSOR_SANDBOX` 非空 ⇒ 走 `else` = 原生行为（**无保护但无风险**） |
 | Ask every time | 数量不变（本来每条都弹）；弹窗文本变长（原命令出现两次） |
-| Allowlist（非沙箱） | **被接管的调用（约 12%）每次都弹审批，且靠配规则消不掉**：变量路径重定向是「不安全重定向」，整条命令里没有任何命令算白名单命中。弹窗还会把 `exec`、`trap` 列为「未在白名单」并提供「加入白名单」——**用户一点就把「任意命令」放进了白名单**（`exec` 不在 wrapper 列表，`trap '…'` 的字符串内容不被解析），而放行后**仍然会弹**（因为重定向问题） |
+| Allowlist（非沙箱） | **被接管的调用（约 12%）每次都弹审批，且靠配规则消不掉**：变量路径重定向是「不安全重定向」，整条命令里没有任何命令算白名单命中。弹窗还会把 `exec`、`trap`、`exit` 列为「未在白名单」并提供「加入白名单」——**用户一点就把「任意命令」放进了白名单**（`exec` 不在 wrapper 列表，`trap '…'` 的字符串内容不被解析），而放行后**仍然会弹**（因为重定向问题） |
 
 结论（用户已决定接受）：该特性与「Allowlist 且不愿多审批」的使用方式**天然冲突**；设置说明里写明即可。若实际使用中代价不可接受，改用附录 A 的权限中性形态。
 
@@ -258,7 +263,7 @@ fi
 | stdout / stderr | 两条管道，到达即转发 | 两个文件 + 事件驱动转发 | 内容一致；跨流相对顺序为事件到达顺序（与原生同量级的不确定性） |
 | 退出码 | `$?` | EXIT trap → 文件 → 等待器退出码 | 一致（信号杀死 `128+n`） |
 | 错误行号 `(eval):N:` | 行 1 起 | `ORIGINAL` 仍在第 1 行 | 一致（回退分支偏移） |
-| stdin | `pipeStdin` 时是管道；否则 `/dev/null`（R11：本机实际取值待真机核对） | `/dev/null` | **可能的差异**：若原生是不被写入的开放管道，读 stdin 的命令原生会卡到超时，B2 立刻 EOF（更快失败；交还后的作业无法再接收 stdin） |
+| stdin | `pipeStdin` 时是管道（普通前台调用默认如此）；否则 `/dev/null` | 不重定向：作业继承 `eval` 当时的 stdin（zsh 的 `( … ) &` 不改 stdin） | 一致（读 stdin 的命令同样阻塞到 T，然后被交还；交还后没有任何写入方，与原生被收编后无人写入同） |
 | tty | 非 tty | 非 tty | 一致 |
 | `$$` | 主 zsh pid | 同（子 shell 内 `$$` 不变） | 一致 |
 | 进程树 | `zsh → 命令` | `zsh → ( 子 shell ) → 命令`，外加 AskHuman 等待器 | 差异（`pkill -f` 之类按命令行匹配时，原生同样会匹配到 zsh -c 的命令行） |
@@ -290,7 +295,7 @@ fi
 | R8 | 与第三方 hook 的 `updated_input` 抢占 | 🔶 | 先到先得，落选则等于未改写（安全） |
 | R9 | 审批变多 / 弹窗诱导放行 `exec`、`trap` | ✅ 已知，已接受（D9） | 设置说明写明；附录 A 为后手 |
 | R10 | 作业持有的子进程在 zsh 退出后继续运行时的归属（进程组、`clean_session` 杀组） | 🔶 | 集成测试覆盖 `killpg` 范围只含该次调用 |
-| R11 | 原生 stdin 到底是管道还是 `/dev/null`（`pipeStdin` 的实际取值），决定读 stdin 的命令行为差异 | ❓ | 真机实验核对；若原生为开放管道，纯命令判定里把 `read`/`cat` 无参、`-` 等「可能读 stdin」的形态排除或接受差异 |
+| R11 | 原生 stdin 是管道还是 `/dev/null` | ✅ 已解决 | 源码：`pipeStdin = shouldBackgroundOnTimeout && !closeStdin && smartModeApproval === undefined`；改写不重定向 stdin，作业继承 `eval` 当时的 stdin，与原生一致（`( … ) &` 不改 stdin，实测）。真机实验只需复核「作业持有 Cursor 的 stdin 管道读端不影响调用收尾」（Node 的 `close` 事件只等 stdout / stderr / fd3-5，不等 stdin）|
 | R12 | Cursor 的 `postToolUse` / 其他 hook 看到的 `command` 可能是**改写后**的文本；daemon 的活动展示只在 Pre 阶段取原命令，但 Post 阶段的 `observation` 若含命令文本会出现包装串 | ❓ | 真机核对 Post 输入；必要时在 `result.rs` 按签名（`__bg handback await --dir`）从 `spec.json` 还原原命令；L3 覆盖 |
 
 ## 10. 测试计划（必须全部落地后才能默认对用户开放）
@@ -320,7 +325,7 @@ fi
 设置说明含「审批可能变多」的中英文；`CursorDesktopSettings.test.ts` 更新；i18n 对齐检查；无新增配置键（保证旧配置兼容）。
 
 ### L6 · 真机实验（**运行前必须先向用户申请**，D6）
-在真实 Cursor 执行器里 fork 一个约 5 s 的 `sleep`，用最终改写形态，观察：未被收编 / 未被杀 / 未触发唤醒；各权限模式（Run Everything / Allowlist / Ask every time / 沙箱）下的审批行为与弹窗文本（R1、R3）；`parserCommandCount` 等日志（R2）；命令里 stdin 的实际形态（R11）；`postToolUse` hook 输入里 `command` 是原文还是改写文本（R12）。最坏情况多一次计费唤醒。
+在真实 Cursor 执行器里 fork 一个约 5 s 的 `sleep`，用最终改写形态，观察：未被收编 / 未被杀 / 未触发唤醒；各权限模式（Run Everything / Allowlist / Ask every time / 沙箱）下的审批行为与弹窗文本（R1、R3）；`parserCommandCount` 等日志（R2）；交还后孤儿作业继续持有 Cursor 的 stdin 管道读端是否影响调用收尾（R11）；`postToolUse` hook 输入里 `command` 是原文还是改写文本（R12）。最坏情况多一次计费唤醒。
 
 ### L7 · 性能
 对比原生 / 改写的 p50 / p90（琐碎命令与重命令）；100 MB 输出吞吐；等待器空闲 CPU ≈ 0。
