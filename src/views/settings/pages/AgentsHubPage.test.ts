@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import type { AgentId, AgentModeStatus, AppConfig } from "../../../lib/types";
 import { settings } from "../../setup/setup.testkit";
-import { AGENT_DEFINITIONS, modeStatus } from "../integration.testkit";
+import { AGENT_DEFINITIONS, modeStatus, sessionTitleContext } from "../integration.testkit";
 import AgentsHubPage from "./AgentsHubPage.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
@@ -52,6 +52,7 @@ function mountHub(options: Options = {}) {
     collaborationSummary: vi.fn((id: AgentId) => `style of ${id}`),
     saveAgentCollaborationStyle: vi.fn(),
     retryCollaborationStyle: vi.fn(),
+    ...sessionTitleContext(),
     prompt: ref(""),
     promptCopied: ref(false),
     promptVariant: ref<"cli" | "mcp">("cli"),

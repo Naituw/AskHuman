@@ -58,6 +58,9 @@ const {
   collabResults,
   saveAgentCollaborationStyle,
   retryCollaborationStyle,
+  sessionTitle,
+  sessionTitleBusy,
+  saveSessionTitle,
   addProfile,
   toggleProfile,
   removeProfile,
@@ -262,6 +265,20 @@ const piVersionMessage = computed(() =>
           :needs-update="status.ruleNeedsUpdate"
           :path="status.rulePath"
           :tip="instructionTip"
+        />
+
+        <!-- Whether this Agent's instructions tell it to name each conversation. The Agents page holds the
+             master switch; with it off the rule is in no Agent's instructions, whatever this row says. -->
+        <AgentCapabilityRow
+          :id="`session-title-${meta.id}`"
+          :title="t('settings.sessionTitle.agentTitle')"
+          :tip="t('settings.sessionTitle.agentTip')"
+          :desc="sessionTitle.enabled ? undefined : t('settings.sessionTitle.agentMasterOff')"
+          :enabled="sessionTitle.enabled && sessionTitle.perAgent[meta.id]"
+          :outdated="sessionTitle.enabled && sessionTitle.perAgent[meta.id] && status.ruleNeedsUpdate"
+          :busy="busy || sessionTitleBusy || !sessionTitle.enabled"
+          @toggle="(value: boolean) => saveSessionTitle((draft) => (draft.perAgent[meta.id] = value))"
+          @update="updateArtifact(meta.id, 'rule')"
         />
 
         <!-- Delegated (non-interactive) runs: a pure preference, off by default = silent. -->

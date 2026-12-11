@@ -6,7 +6,12 @@ import { nextTick, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import type { AgentId, AgentModeStatus, AppConfig } from "../../../lib/types";
-import { AGENT_DEFINITIONS as AGENTS, modeStatus } from "../integration.testkit";
+import {
+  AGENT_DEFINITIONS as AGENTS,
+  modeStatus,
+  sessionTitleContext,
+  sessionTitleSettings,
+} from "../integration.testkit";
 import { settings } from "../../setup/setup.testkit";
 import { revealSettingsTarget } from "../targetAction";
 import AgentPage from "./AgentPage.vue";
@@ -52,6 +57,7 @@ function settingsContext(id: AgentId, status: AgentModeStatus, piVersionProbing 
     collabDefaults: ref({ aligned: "aligned body", autonomous: "autonomous body" }),
     saveAgentCollaborationStyle: vi.fn(),
     retryCollaborationStyle: vi.fn(),
+    ...sessionTitleContext(),
     AGENTS: [agent],
     modes: ref({ [id]: status } as Record<AgentId, AgentModeStatus>),
     modeReadError: ref<Partial<Record<AgentId, boolean>>>({}),
@@ -693,6 +699,83 @@ describe("AgentPage", () => {
       expect(context.toggleAskQuestion).toHaveBeenCalledWith("claude", false);
       await row.get(".btn-update").trigger("click");
       expect(context.toggleAskQuestion).toHaveBeenLastCalledWith("claude", true);
+    });
+  });
+
+  describe("the session title rule", () => {
+    const rowOf = (wrapper: VueWrapper) => rowByLabel(wrapper, "settings.sessionTitle.agentTitle");
+    const checked = (row: ReturnType<typeof rowByLabel>) => (row.get("input").element as HTMLInputElement).checked;
+
+    it("is a row of an integrated Agent, on as everything is by default, and of no other", () => {
+      const integrated = mountAgent("claude", modeStatus());
+      expect(checked(rowOf(integrated.wrapper))).toBe(true);
+      expect(rowWithTips(rowOf(integrated.wrapper))).toContain(t("settings.sessionTitle.agentTip"));
+
+      const bare = mountAgent("claude", modeStatus({ mode: "none" }));
+      expect(shown(bare.wrapper, "#integration-claude")).toBe(true);
+      expect(bare.wrapper.findAll(".sx-row-label").map((label) => label.text())).not.toContain(
+        t("settings.sessionTitle.agentTitle"),
+      );
+    });
+
+    it("asks to save this Agent's switch alone", async () => {
+      const { wrapper, context } = mountAgent("codex", modeStatus({ mode: "mcp" }));
+      await rowOf(wrapper).get("input").setValue(false);
+      expect(context.saveSessionTitle).toHaveBeenCalledTimes(1);
+      const draft = sessionTitleSettings();
+      (context.saveSessionTitle.mock.calls[0][0] as (draft: ReturnType<typeof sessionTitleSettings>) => void)(draft);
+      expect(draft).toEqual(sessionTitleSettings({ perAgent: { ...sessionTitleSettings().perAgent, codex: false } }));
+    });
+
+    it("shows an Agent that was switched off as off", () => {
+      const { wrapper } = mountAgent("grok", modeStatus({ mode: "mcp" }), {
+        change: (context) => {
+          context.sessionTitle.value = sessionTitleSettings({
+            perAgent: { ...sessionTitleSettings().perAgent, grok: false },
+          });
+        },
+      });
+      expect(checked(rowOf(wrapper))).toBe(false);
+    });
+
+    it("is off and held, and says whose switch did it, while the Agents page has the master switch off", () => {
+      const { wrapper } = mountAgent("claude", modeStatus(), {
+        change: (context) => {
+          context.sessionTitle.value = sessionTitleSettings({ enabled: false });
+        },
+      });
+      const row = rowOf(wrapper);
+      expect(checked(row)).toBe(false);
+      expect(row.get("input").attributes("disabled")).toBeDefined();
+      expect(row.text()).toContain(t("settings.sessionTitle.agentMasterOff"));
+    });
+
+    it("holds its switch while a title setting is being saved", () => {
+      const { wrapper } = mountAgent("claude", modeStatus(), {
+        change: (context) => {
+          context.sessionTitleBusy.value = true;
+        },
+      });
+      expect(rowOf(wrapper).get("input").attributes("disabled")).toBeDefined();
+    });
+
+    it("offers the update that carries the rule when the instructions are out of date", async () => {
+      const { wrapper, context } = mountAgent("claude", modeStatus({ ruleNeedsUpdate: true }));
+      await rowOf(wrapper).get(".btn-update").trigger("click");
+      expect(context.updateArtifact).toHaveBeenCalledWith("claude", "rule");
+    });
+
+    it("offers no update for a rule that is off, as there is nothing to carry", () => {
+      const off = mountAgent("claude", modeStatus({ ruleNeedsUpdate: true }), {
+        change: (context) => {
+          context.sessionTitle.value = sessionTitleSettings({
+            perAgent: { ...sessionTitleSettings().perAgent, claude: false },
+          });
+        },
+      });
+      expect(rowOf(off.wrapper).find(".btn-update").exists()).toBe(false);
+      const current = mountAgent("claude", modeStatus());
+      expect(rowOf(current.wrapper).find(".btn-update").exists()).toBe(false);
     });
   });
 
