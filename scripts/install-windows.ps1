@@ -35,7 +35,7 @@ $UsesDefaultInstallDir = -not $ExplicitInstallDir -and -not $IsDevInstall
 $InstalledBin = Join-Path $InstallDir "AskHuman.exe"
 function Invoke-InstalledAskHuman {
   param([string[]]$Arguments)
-  $ContextKeys = @("ASKHUMAN_RESOLVED_TARGET_V1", "ASKHUMAN_DEV_TEST_PROFILE", "ASKHUMAN_DEV_VERIFICATION_ID", "ASKHUMAN_DEV_TEST_WINDOW", "ASKHUMAN_DEV_DRIVER_PID", "ASKHUMAN_HOME")
+  $ContextKeys = @("ASKHUMAN_RESOLVED_TARGET_V1", "ASKHUMAN_DEV_TEST_PROFILE", "ASKHUMAN_DEV_VERIFICATION_ID", "ASKHUMAN_DEV_TEST_WINDOW", "ASKHUMAN_DEV_DRIVER_PID")
   $SavedContext = @{}
   foreach ($Key in $ContextKeys) { $SavedContext[$Key] = [Environment]::GetEnvironmentVariable($Key, "Process"); [Environment]::SetEnvironmentVariable($Key, $null, "Process") }
   try { & $InstalledBin @Arguments }
@@ -57,8 +57,6 @@ if ($IsDevInstall) {
   New-Item -ItemType Directory -Force -Path $InstanceHome | Out-Null
   & node (Join-Path $ScriptDir "dev-build-record.mjs") assert-target $DevRoot $InstalledBin
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  $env:ASKHUMAN_HOME = $InstanceHome
-  $env:ASKHUMAN_NO_KEYCHAIN = "1"
   Write-Host "==> Dev Instance 检测到: $DevRoot"
   Write-Host "    安装目标: $InstallDir"
 }

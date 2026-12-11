@@ -64,7 +64,7 @@ async function connection(t, root, env) {
 
 test("development workers never inherit the daily client identity or provider keys", () => {
   const result = workerEnvironment({ HOME: "/home/example", PATH: "/bin", ASKHUMAN_MCP_AGENT_SESSION_ID: "daily", ASKHUMAN_DEV_TEST_PROFILE: "old", CODEX_THREAD_ID: "daily", CLAUDE_CODE_SESSION_ID: "daily", OPENAI_API_KEY: "fixture", XAI_API_KEY: "fixture" });
-  assert.deepEqual(result, { HOME: "/home/example", PATH: "/bin", ASKHUMAN_NO_KEYCHAIN: "1" });
+  assert.deepEqual(result, { HOME: "/home/example", PATH: "/bin" });
 });
 
 test("the formal account home is independent of the caller HOME", (t) => {
@@ -81,7 +81,8 @@ test("a verified fixture target survives worker identity cleanup", () => {
   const target = { version: 2, kind: "dev", home: "/fixture/dev", fixture: { version: 2, accountHome: "/fixture/user" } };
   const result = workerEnvironment({ HOME: "/caller", ASKHUMAN_RESOLVED_TARGET_V1: "old", OPENAI_API_KEY: "daily" }, target);
   assert.deepEqual(JSON.parse(result.ASKHUMAN_RESOLVED_TARGET_V1), target);
-  assert.equal(result.ASKHUMAN_HOME, target.home);
+  // The resolved target is the only ASKHUMAN_ variable a worker carries.
+  assert.deepEqual(Object.keys(result).filter((key) => key.startsWith("ASKHUMAN_")), ["ASKHUMAN_RESOLVED_TARGET_V1"]);
   assert.equal(result.HOME, "/caller");
   assert.equal(result.OPENAI_API_KEY, undefined);
 });
