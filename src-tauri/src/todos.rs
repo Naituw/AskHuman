@@ -11,6 +11,29 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Who did something to a todo: a person, or an Agent session. What a caller may do can depend on it
+/// (an Agent removes only the attachments an Agent added).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Actor {
+    Human,
+    #[serde(rename_all = "camelCase")]
+    Agent {
+        /// The Agent family, as `AgentKind::as_str` spells it (kept a string so a family this build
+        /// does not know still reads back).
+        agent_kind: String,
+        /// The conversation, when the host told us which one it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+}
+
+impl Actor {
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent { .. })
+    }
+}
+
 /// One pending todo entry. FIFO order is the `Vec` order in the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -338,7 +361,8 @@ pub fn add(project: &str, text: &str) -> Result<TodoEntry, AddError> {
     add_at(&todos_file(), &todos_lock(), project, text)
 }
 
-/// Append a GUI/CLI/MCP todo with files resolved relative to `cwd`.
+/// Append a todo from the desktop window, with files resolved relative to `cwd`. Agents go through
+/// `todo_command`, which records them as the ones who attached the files.
 pub fn add_with_attachments(
     project: &str,
     text: &str,
@@ -346,12 +370,13 @@ pub fn add_with_attachments(
     raw_paths: &[String],
     cwd: &Path,
 ) -> Result<TodoEntry, AddError> {
-    add_impl_with_attachments(
+    add_with_attachments_at(
         &todos_file(),
         &todos_lock(),
         project,
         text,
         agent_kind.map(|agent| agent.as_str()),
+        None,
         raw_paths,
         cwd,
     )
@@ -379,11 +404,13 @@ pub fn update_with_attachments(
         text,
         keep_attachment_ids,
         add_paths,
+        None,
         cwd,
     )
 }
 
-/// Add/remove attachments by stable ids (MCP). The existing text is preserved.
+/// Add/remove attachments by stable ids on behalf of a person (desktop window). The existing text is
+/// preserved.
 pub fn update_attachment_ids(
     project: &str,
     id: &str,
@@ -391,7 +418,32 @@ pub fn update_attachment_ids(
     remove_attachment_ids: &[String],
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
-    let current = list(project)
+    update_attachment_ids_at(
+        &todos_file(),
+        &todos_lock(),
+        project,
+        id,
+        add_paths,
+        remove_attachment_ids,
+        None,
+        cwd,
+    )
+}
+
+/// [`update_attachment_ids`] on the given store. `added_by` is recorded on every attachment this call
+/// stages (`None`: a person did it).
+#[allow(clippy::too_many_arguments)]
+pub fn update_attachment_ids_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+    add_paths: &[String],
+    remove_attachment_ids: &[String],
+    added_by: Option<&Actor>,
+    cwd: &Path,
+) -> Result<TodoEntry, UpdateError> {
+    let current = list_at(path, project)
         .into_iter()
         .find(|entry| entry.id == id)
         .ok_or(UpdateError::NotFound)?;
@@ -416,7 +468,9 @@ pub fn update_attachment_ids(
         .filter(|attachment| !remove.contains(attachment.id.as_str()))
         .map(|attachment| attachment.id.clone())
         .collect();
-    update_with_attachments(
+    update_with_attachments_at(
+        path,
+        lock,
         project,
         id,
         &current.text,
@@ -424,6 +478,7 @@ pub fn update_attachment_ids(
         &current.text,
         &keep_ids,
         add_paths,
+        added_by,
         cwd,
     )
 }
@@ -457,24 +512,6 @@ pub fn take(project: &str, ids: &[String]) -> Vec<TodoEntry> {
         .general
         .todo_history_limit as usize;
     take_at(&todos_file(), &todos_lock(), project, ids, limit)
-}
-
-/// Complete one todo for an Agent (CLI `todo done`, MCP `todo_complete`): the same dequeue into the
-/// execution history as the GUI checkbox, so the human can restore it from the history. Unlike
-/// [`take`], a failed disk commit is an error instead of a silent success, and the entry stays
-/// pending. `Ok(None)`: no such pending entry (already completed or removed elsewhere).
-pub fn complete_checked(project: &str, id: &str) -> Result<Option<TodoEntry>, MutationError> {
-    let limit = crate::config::AppConfig::load_without_secrets()
-        .general
-        .todo_history_limit as usize;
-    take_checked_at(
-        &todos_file(),
-        &todos_lock(),
-        project,
-        &[id.to_string()],
-        limit,
-    )
-    .map(|taken| taken.into_iter().next())
 }
 
 /// Execution history of a project, newest first (GUI history section).
@@ -711,16 +748,19 @@ fn add_impl(
     agent_kind: Option<&str>,
 ) -> Result<TodoEntry, AddError> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    add_impl_with_attachments(path, lock, project, text, agent_kind, &[], &cwd)
+    add_with_attachments_at(path, lock, project, text, agent_kind, None, &[], &cwd)
 }
 
+/// [`add_with_attachments`] on the given store. `added_by` is recorded on every attachment this call
+/// stages (`None`: a person did it).
 #[allow(clippy::too_many_arguments)]
-fn add_impl_with_attachments(
+pub fn add_with_attachments_at(
     path: &Path,
     lock: &Path,
     project: &str,
     text: &str,
     agent_kind: Option<&str>,
+    added_by: Option<&Actor>,
     raw_paths: &[String],
     cwd: &Path,
 ) -> Result<TodoEntry, AddError> {
@@ -728,6 +768,7 @@ fn add_impl_with_attachments(
     let id = uuid::Uuid::new_v4().to_string();
     let mut staged = crate::todo_attachments::stage_attachments(&id, raw_paths, &[], cwd)
         .map_err(|error| AddError::Attachment(error.to_string()))?;
+    staged.record_added_by(added_by);
     let _guard = lock_at(lock);
     let mut data = load_at(path);
     let entry = TodoEntry {
@@ -766,6 +807,7 @@ fn update_with_attachments_at(
     text: &str,
     keep_attachment_ids: &[String],
     add_paths: &[String],
+    added_by: Option<&Actor>,
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
     let text = text.trim().to_string();
@@ -809,6 +851,7 @@ fn update_with_attachments_at(
         .collect();
     let mut staged = crate::todo_attachments::stage_attachments(id, add_paths, &kept, cwd)
         .map_err(|error| UpdateError::Attachment(error.to_string()))?;
+    staged.record_added_by(added_by);
 
     let _guard = lock_at(lock);
     let mut data = load_at(path);
@@ -1142,6 +1185,7 @@ mod tests {
                 storage: crate::todo_attachments::TodoAttachmentStorage::Reference,
                 thumbnail_path: None,
                 source_modified_ms: None,
+                added_by: None,
             }],
         };
         assert_eq!(
@@ -1392,6 +1436,7 @@ mod tests {
                 storage: crate::todo_attachments::TodoAttachmentStorage::Reference,
                 thumbnail_path: None,
                 source_modified_ms: None,
+                added_by: None,
             });
         let mut data = load_at(&t.file());
         data.projects.get_mut("/p").unwrap()[0] = entry.clone();
@@ -1498,6 +1543,7 @@ mod tests {
             storage: crate::todo_attachments::TodoAttachmentStorage::Reference,
             thumbnail_path: None,
             source_modified_ms: None,
+            added_by: None,
         };
         let entry = TodoEntry {
             id: uuid::Uuid::new_v4().to_string(),

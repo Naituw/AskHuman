@@ -119,6 +119,7 @@ impl GrokBindingRegistry {
                 "askhuman__ask"
                     | "askhuman__whats_next"
                     | "askhuman__show_last"
+                    | "askhuman__todo"
                     | "askhuman__todo_add"
                     | "askhuman__todo_list"
                     | "askhuman__todo_update"
@@ -161,6 +162,7 @@ impl GrokBindingRegistry {
                 "askhuman__ask"
                     | "askhuman__whats_next"
                     | "askhuman__show_last"
+                    | "askhuman__todo"
                     | "askhuman__todo_add"
                     | "askhuman__todo_list"
                     | "askhuman__todo_update"
@@ -312,17 +314,21 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
             }
             crate::mcp::ask::show_last_arguments_value(&params)
         }
+        "todo" => crate::mcp::ask::todo_arguments_value(
+            &serde_json::from_value::<crate::mcp::todo::TodoParams>(arguments.clone()).ok()?,
+        ),
         "todo_add" => crate::mcp::ask::todo_arguments_value(
-            &serde_json::from_value::<crate::mcp::ask::TodoAddParams>(arguments.clone()).ok()?,
+            &serde_json::from_value::<crate::mcp::todo::TodoAddParams>(arguments.clone()).ok()?,
         ),
         "todo_list" => crate::mcp::ask::todo_arguments_value(
-            &serde_json::from_value::<crate::mcp::ask::TodoListParams>(arguments.clone()).ok()?,
+            &serde_json::from_value::<crate::mcp::todo::TodoListParams>(arguments.clone()).ok()?,
         ),
         "todo_update" => crate::mcp::ask::todo_arguments_value(
-            &serde_json::from_value::<crate::mcp::ask::TodoUpdateParams>(arguments.clone()).ok()?,
+            &serde_json::from_value::<crate::mcp::todo::TodoUpdateParams>(arguments.clone())
+                .ok()?,
         ),
         "todo_complete" => crate::mcp::ask::todo_arguments_value(
-            &serde_json::from_value::<crate::mcp::ask::TodoCompleteParams>(arguments.clone())
+            &serde_json::from_value::<crate::mcp::todo::TodoCompleteParams>(arguments.clone())
                 .ok()?,
         ),
         _ => return None,
@@ -452,6 +458,7 @@ fn is_supported_tool(name: &str) -> bool {
         "ask"
             | "whats_next"
             | "show_last"
+            | "todo"
             | "todo_add"
             | "todo_list"
             | "todo_update"

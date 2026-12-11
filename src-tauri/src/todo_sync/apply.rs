@@ -288,6 +288,7 @@ mod tests {
             storage: crate::todo_attachments::TodoAttachmentStorage::Managed,
             thumbnail_path: None,
             source_modified_ms: None,
+            added_by: None,
         }
     }
 

@@ -99,6 +99,7 @@ mod speech;
 mod telegram;
 mod textnorm;
 mod todo_attachments;
+mod todo_command;
 mod todo_sync;
 mod todos;
 mod uistate;
