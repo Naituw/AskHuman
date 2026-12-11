@@ -61,6 +61,10 @@ public struct Caps: Codable, Equatable, Sendable {
     /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
     /// (`docs/specs/remote-inline-assets.md`). Left out of the wire when false.
     @OmitFalse public var inlineAssets: Bool
+    /// The Mac keeps the links to todos (`askhuman://todo/<id>`) in the messages of a phone that said
+    /// `Hello.messageRefs`, resolves them into `refs` sidecars and answers `todo.get` (docs/specs/todo-collaboration.md
+    /// 6.3). Left out of the wire when false; a Mac without it writes each such link as plain text.
+    @OmitFalse public var messageRefs: Bool
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
@@ -68,10 +72,11 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false,
-        taskSkills: Bool = false, inlineAssets: Bool = false
+        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false
     ) {
         self.assetPreview = assetPreview
         self.inlineAssets = inlineAssets
+        self.messageRefs = messageRefs
         self.binary = binary
         self.leanAgents = leanAgents
         self.trafficUsage = trafficUsage
@@ -114,6 +119,7 @@ public struct Caps: Codable, Equatable, Sendable {
         binary = try c.decodeIfPresent(Bool.self, forKey: .binary) ?? false
         assetPreview = try c.decodeIfPresent(Bool.self, forKey: .assetPreview) ?? false
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
+        messageRefs = try c.decodeIfPresent(Bool.self, forKey: .messageRefs) ?? false
     }
 }
 
@@ -233,15 +239,20 @@ public struct Hello: WireMessage {
     @OmitFalse public var inlineSnapshot: Bool
     /// The phone renders `inlineAssets` sidecars on requests and history exchanges.
     @OmitFalse public var inlineAssets: Bool
+    /// The phone opens the links to todos in a message (`askhuman://todo/<id>`) and renders `refs` sidecars. The Mac
+    /// answers with `Caps.messageRefs`; without both the Mac writes each such link as plain text, as before.
+    @OmitFalse public var messageRefs: Bool
 
     public init(
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, lifecycleResults: Bool = false,
         trafficSync: Bool = false, trafficUsage: Bool = false, leanWatch: Bool = false, leanAgents: Bool = false,
-        compression: Bool = false, binary: Bool = false, inlineSnapshot: Bool = false, inlineAssets: Bool = false
+        compression: Bool = false, binary: Bool = false, inlineSnapshot: Bool = false, inlineAssets: Bool = false,
+        messageRefs: Bool = false
     ) {
         self.binary = binary
         self.inlineSnapshot = inlineSnapshot
         self.inlineAssets = inlineAssets
+        self.messageRefs = messageRefs
         self.nonce = nonce
         self.proto = proto
         self.appVer = appVer
@@ -614,6 +625,26 @@ public struct InlineAssetRef: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// A todo that a message links to (`askhuman://todo/<id>`), as it stands: what the chip standing for it shows
+/// (docs/specs/todo-collaboration.md D7, D8). A sidecar of the text, like `InlineAssetRef`, but keyed by the id the link
+/// carries.
+public struct RefView: Codable, Equatable, Hashable, Sendable {
+    /// What is referred to. `todo` is the only kind so far; a kind this app does not know is skipped.
+    public var kind: String
+    public var id: String
+    /// `pending`, `claimed`, `waiting`, `done` or `gone` (not on that Mac).
+    public var state: String
+    /// The project the todo sits under, as `todo.list.get` names it. Absent when `gone`.
+    public var project: String?
+
+    public init(kind: String = "todo", id: String, state: String, project: String? = nil) {
+        self.kind = kind
+        self.id = id
+        self.state = state
+        self.project = project
+    }
+}
+
 public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public var id: String
     /// Admission order on the originating Mac. Older Macs omit it.
@@ -643,11 +674,14 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public var confirm: ConfirmView?
     /// Local Markdown links and inline images resolved on the originating Mac.
     @OmitEmpty public var inlineAssets: [InlineAssetRef]
+    /// The todos the text links to, as they stood when the Mac made the request. Only a Mac that announced
+    /// `Caps.messageRefs` sends it, and only to a phone that said `Hello.messageRefs`.
+    @OmitEmpty public var refs: [RefView]
 
     public init(
         id: String, kind: String, createdAt: Int64, sequence: UInt64? = nil, agent: AgentRef, project: ProjectRef, sessionTitle: String? = nil,
         agentKey: String? = nil, sessionInfo: RequestSessionInfo? = nil, source: String, contentHash: String, truncated: Bool = false, escalated: Bool = false,
-        ask: AskView? = nil, confirm: ConfirmView? = nil, inlineAssets: [InlineAssetRef] = []
+        ask: AskView? = nil, confirm: ConfirmView? = nil, inlineAssets: [InlineAssetRef] = [], refs: [RefView] = []
     ) {
         self.id = id
         self.sequence = sequence
@@ -665,6 +699,7 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
         self.ask = ask
         self.confirm = confirm
         self.inlineAssets = inlineAssets
+        self.refs = refs
     }
 }
 
@@ -2120,10 +2155,20 @@ public struct TodoItem: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// Name of the Mac that created the todo, when it is not the one answering.
     public var by: String?
     public var attOn: TodoAttachmentHint?
+    /// The Agent family working on the todo (`Cursor`), while its claim has not run out (docs/specs/todo-collaboration.md
+    /// D3). Older Macs never send it.
+    public var claimedBy: String?
+    /// Marked as a reminder for the person: no Agent claims or completes it.
+    @OmitFalse public var reminderOnly: Bool
+    /// A question on its thread waits for the person's answer (D17).
+    @OmitFalse public var waiting: Bool
+    /// How many entries its thread has; the entries come with `todo.get`.
+    @OmitZero public var thread: UInt64
 
     public init(
         id: String, text: String, createdAtMs: UInt64 = 0, agent: String? = nil, auto: Bool = false, att: UInt64 = 0,
-        by: String? = nil, attOn: TodoAttachmentHint? = nil
+        by: String? = nil, attOn: TodoAttachmentHint? = nil, claimedBy: String? = nil, reminderOnly: Bool = false,
+        waiting: Bool = false, thread: UInt64 = 0
     ) {
         self.id = id
         self.text = text
@@ -2133,6 +2178,10 @@ public struct TodoItem: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.att = att
         self.by = by
         self.attOn = attOn
+        self.claimedBy = claimedBy
+        self.reminderOnly = reminderOnly
+        self.waiting = waiting
+        self.thread = thread
     }
 }
 
@@ -2145,10 +2194,14 @@ public struct TodoDoneItem: Codable, Equatable, Hashable, Sendable, Identifiable
     @OmitZero public var att: UInt64
     /// Name of the Mac that finished the todo, when it is not the one answering.
     public var doneOn: String?
+    /// The Agent family that finished the todo, when one did (docs/specs/todo-collaboration.md D6).
+    public var doneBy: String?
+    /// How many entries its thread had; the entries come with `todo.get`.
+    @OmitZero public var thread: UInt64
 
     public init(
         id: String, text: String, createdAtMs: UInt64 = 0, doneAtMs: UInt64 = 0, agent: String? = nil, att: UInt64 = 0,
-        doneOn: String? = nil
+        doneOn: String? = nil, doneBy: String? = nil, thread: UInt64 = 0
     ) {
         self.id = id
         self.text = text
@@ -2157,6 +2210,8 @@ public struct TodoDoneItem: Codable, Equatable, Hashable, Sendable, Identifiable
         self.agent = agent
         self.att = att
         self.doneOn = doneOn
+        self.doneBy = doneBy
+        self.thread = thread
     }
 }
 
@@ -2199,7 +2254,8 @@ public struct TodoOperation: WireMessage {
     public var clientMsgId: String
     /// Project id.
     public var id: String
-    /// `add`, `edit`, `complete`, `restore`, `remove` or `reorder` (`auto` is retired: current Macs refuse it).
+    /// `add`, `edit`, `complete`, `restore`, `remove`, `reorder`, `note` (write on the thread), `release` (take the claim
+    /// away from an Agent) or `remind` (turn "remind me only" on or off); `auto` is retired: current Macs refuse it.
     public var op: String
     public var todoId: String?
     public var text: String?
@@ -2207,10 +2263,12 @@ public struct TodoOperation: WireMessage {
     public var auto: Bool?
     /// The pending ids in their new order (`reorder`).
     public var order: [String]?
+    /// Whether "remind me only" is to be on (`remind`).
+    public var on: Bool?
 
     public init(
         clientMsgId: String, id: String, op: String, todoId: String? = nil, text: String? = nil, auto: Bool? = nil,
-        order: [String]? = nil
+        order: [String]? = nil, on: Bool? = nil
     ) {
         self.clientMsgId = clientMsgId
         self.id = id
@@ -2219,6 +2277,7 @@ public struct TodoOperation: WireMessage {
         self.text = text
         self.auto = auto
         self.order = order
+        self.on = on
     }
 }
 
@@ -2239,6 +2298,149 @@ public struct TodoAck: WireMessage {
         self.reason = reason
         self.todoId = todoId
         self.list = list
+    }
+}
+
+/// Asks for one todo by its id alone: what a link in a message names (docs/specs/todo-collaboration.md 6.3). The phone
+/// does not know which project it sits under.
+public struct TodoGet: WireMessage {
+    public static let type = "todo.get"
+    public var todoId: String
+
+    public init(todoId: String) { self.todoId = todoId }
+}
+
+/// A file written on a thread: the name and size only; the bytes stay on the Mac.
+public struct TodoThreadFile: Codable, Equatable, Hashable, Sendable {
+    public var name: String
+    public var size: UInt64
+
+    public init(name: String, size: UInt64) {
+        self.name = name
+        self.size = size
+    }
+}
+
+public struct TodoThreadOption: Codable, Equatable, Hashable, Sendable {
+    public var text: String
+    @OmitFalse public var recommended: Bool
+
+    public init(text: String, recommended: Bool = false) {
+        self.text = text
+        self.recommended = recommended
+    }
+}
+
+/// The answer to a question on a thread.
+public struct TodoThreadAnswer: Codable, Equatable, Hashable, Sendable {
+    public var atMs: UInt64
+    /// The person answered, on whichever surface. Otherwise `by` names the Agent family.
+    @OmitFalse public var human: Bool
+    public var by: String?
+    @OmitEmpty public var selected: [String]
+    public var text: String?
+
+    public init(atMs: UInt64, human: Bool = false, by: String? = nil, selected: [String] = [], text: String? = nil) {
+        self.atMs = atMs
+        self.human = human
+        self.by = by
+        self.selected = selected
+        self.text = text
+    }
+}
+
+/// One entry of a todo's thread (docs/specs/todo-collaboration.md D4-D6). Entries of a kind the Mac does not know are
+/// left out; an entry of a kind this app does not know is skipped.
+public struct TodoThreadEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var atMs: UInt64
+    /// The person wrote it. Otherwise `by` names the Agent family.
+    @OmitFalse public var human: Bool
+    public var by: String?
+    /// `note` or `question`.
+    public var kind: String
+    /// The note, or the question.
+    public var text: String
+    @OmitEmpty public var files: [TodoThreadFile]
+    @OmitEmpty public var options: [TodoThreadOption]
+    public var answer: TodoThreadAnswer?
+
+    public init(
+        id: String, atMs: UInt64, human: Bool = false, by: String? = nil, kind: String, text: String,
+        files: [TodoThreadFile] = [], options: [TodoThreadOption] = [], answer: TodoThreadAnswer? = nil
+    ) {
+        self.id = id
+        self.atMs = atMs
+        self.human = human
+        self.by = by
+        self.kind = kind
+        self.text = text
+        self.files = files
+        self.options = options
+        self.answer = answer
+    }
+}
+
+/// The project a todo sits under, as `todo.list.get` names it.
+public struct TodoDetailProject: Codable, Equatable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// One todo with its thread, in answer to `todo.get`. A todo that is not on the Mac (removed, or not synced there yet)
+/// comes back with `found: false`.
+public struct TodoDetail: WireMessage {
+    public static let type = "todo.detail"
+    public var todoId: String
+    public var found: Bool
+    public var rev: UInt64
+    /// `pending`, `claimed`, `waiting`, `done` or `gone`: the words of `RefView.state`.
+    public var state: String
+    public var project: TodoDetailProject?
+    public var text: String
+    public var createdAtMs: UInt64
+    public var agent: String?
+    /// Attachments the Mac holds for the todo (the phone only shows the count).
+    @OmitZero public var att: UInt64
+    public var claimedBy: String?
+    /// Until when the claim holds, in Unix milliseconds; 0 without a claim.
+    @OmitZero public var claimUntilMs: UInt64
+    @OmitFalse public var reminderOnly: Bool
+    /// When it was finished, in Unix milliseconds; 0 while it is pending.
+    @OmitZero public var doneAtMs: UInt64
+    public var doneBy: String?
+    /// Oldest first. When the thread is too long for one message the oldest entries are left out.
+    public var thread: [TodoThreadEntry]
+    /// How many entries the thread has in all.
+    public var threadTotal: UInt64
+
+    public init(
+        todoId: String, found: Bool = true, rev: UInt64 = 0, state: String, project: TodoDetailProject? = nil,
+        text: String, createdAtMs: UInt64 = 0, agent: String? = nil, att: UInt64 = 0, claimedBy: String? = nil,
+        claimUntilMs: UInt64 = 0, reminderOnly: Bool = false, doneAtMs: UInt64 = 0, doneBy: String? = nil,
+        thread: [TodoThreadEntry] = [], threadTotal: UInt64? = nil
+    ) {
+        self.todoId = todoId
+        self.found = found
+        self.rev = rev
+        self.state = state
+        self.project = project
+        self.text = text
+        self.createdAtMs = createdAtMs
+        self.agent = agent
+        self.att = att
+        self.claimedBy = claimedBy
+        self.claimUntilMs = claimUntilMs
+        self.reminderOnly = reminderOnly
+        self.doneAtMs = doneAtMs
+        self.doneBy = doneBy
+        self.thread = thread
+        self.threadTotal = threadTotal ?? UInt64(thread.count)
     }
 }
 
@@ -2276,10 +2478,13 @@ public struct SessionHistoryGet: WireMessage {
     @OmitFalse public var pictures: Bool
     /// The phone wants `SessionExchange.inlineAssets` resolved for each exchange.
     @OmitFalse public var inlineAssets: Bool
+    /// The phone opens the links to todos: the exchanges keep them and carry `SessionExchange.refs`. Only asked when the
+    /// Mac announced `Caps.messageRefs`.
+    @OmitFalse public var refs: Bool
 
     public init(
         reqId: String, agentKey: String, beforeMs: Int64, beforeId: String? = nil, limit: Int,
-        pictures: Bool = false, inlineAssets: Bool = false
+        pictures: Bool = false, inlineAssets: Bool = false, refs: Bool = false
     ) {
         self.reqId = reqId
         self.agentKey = agentKey
@@ -2288,6 +2493,7 @@ public struct SessionHistoryGet: WireMessage {
         self.limit = limit
         self.pictures = pictures
         self.inlineAssets = inlineAssets
+        self.refs = refs
     }
 }
 
@@ -2420,9 +2626,11 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     public var noteReply: SessionNoteReply?
     /// Local Markdown links and inline images resolved on the originating Mac.
     @OmitEmpty public var inlineAssets: [InlineAssetRef]
+    /// The todos the texts link to (`SessionHistoryGet.refs`), as they stand now.
+    @OmitEmpty public var refs: [RefView]
 
     private enum CodingKeys: String, CodingKey {
-        case id, at, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply, inlineAssets
+        case id, at, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply, inlineAssets, refs
         case isNote = "async"
     }
 
@@ -2431,7 +2639,7 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0,
         attachmentAnnotations: [SessionAttachmentAnnotation] = [],
         isNote: Bool = false, awayReport: Bool = false, noteReply: SessionNoteReply? = nil,
-        inlineAssets: [InlineAssetRef] = []
+        inlineAssets: [InlineAssetRef] = [], refs: [RefView] = []
     ) {
         self.id = id
         self.at = at
@@ -2447,6 +2655,7 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         self.awayReport = awayReport
         self.noteReply = noteReply
         self.inlineAssets = inlineAssets
+        self.refs = refs
     }
 }
 
@@ -2519,11 +2728,14 @@ public struct HistoryExchangeGet: WireMessage {
     public var id: String
     /// The phone wants `SessionExchange.inlineAssets` resolved for this exchange.
     @OmitFalse public var inlineAssets: Bool
+    /// The phone opens the links to todos: the exchange keeps them and carries `SessionExchange.refs`.
+    @OmitFalse public var refs: Bool
 
-    public init(reqId: String, id: String, inlineAssets: Bool = false) {
+    public init(reqId: String, id: String, inlineAssets: Bool = false, refs: Bool = false) {
         self.reqId = reqId
         self.id = id
         self.inlineAssets = inlineAssets
+        self.refs = refs
     }
 }
 
@@ -2672,7 +2884,7 @@ public enum MessageRegistry {
         TaskTodos.self, TaskSkillsGet.self, TaskSkills.self, TaskCreate.self, TaskStatus.self, SlotTake.self, SlotState.self,
         AwayState.self, AwaySet.self, AwaySessionSet.self,
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
-        TodoAck.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
+        TodoAck.self, TodoGet.self, TodoDetail.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
         HistoryExchangeGet.self, HistoryExchange.self, AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
         UploadAck.self, UploadCancel.self,
     ]

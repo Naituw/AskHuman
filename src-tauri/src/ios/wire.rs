@@ -50,6 +50,8 @@ pub const MAX_REQUEST_IMAGES: usize = 20;
 pub const MAX_INLINE_ASSETS: usize = 32;
 /// Longest session title a request carries (characters). The push copy is cut shorter.
 pub const SESSION_TITLE_MAX_CHARS: usize = 120;
+/// Most distinct todos one request or exchange resolves into `refs` (docs/specs/todo-collaboration.md 6.4).
+pub const MAX_MESSAGE_REFS: usize = 32;
 
 pub const PUBLISH_RATE_PER_SEC: f64 = 6.0;
 pub const PUBLISH_BURST: f64 = 10.0;
@@ -224,6 +226,8 @@ pub mod t {
     pub const TODO_PROJECTS: &str = "todo.projects";
     pub const TODO_LIST_GET: &str = "todo.list.get";
     pub const TODO_LIST: &str = "todo.list";
+    pub const TODO_GET: &str = "todo.get";
+    pub const TODO_DETAIL: &str = "todo.detail";
     pub const TODO_OP: &str = "todo.op";
     pub const TODO_ACK: &str = "todo.ack";
     pub const TODO_WATCH: &str = "todo.watch";
@@ -356,6 +360,11 @@ pub struct Caps {
     /// (`docs/specs/remote-inline-assets.md`). Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline_assets: bool,
+    /// The Mac keeps the links to todos (`askhuman://todo/<id>`) in the messages of a phone that said
+    /// `Hello::message_refs`, resolves them into `refs` sidecars and answers `todo.get`
+    /// (docs/specs/todo-collaboration.md 6.3). Older Macs do not send it. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub message_refs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,6 +490,10 @@ pub struct Hello {
     /// The peer renders `inlineAssets` sidecars on requests and history exchanges.
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline_assets: bool,
+    /// The phone opens the links to todos in a message (`askhuman://todo/<id>`) and renders `refs` sidecars. Without
+    /// it the Mac writes each such link as plain text (`📌 label (#id)`), as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub message_refs: bool,
 }
 msg!(Hello, t::HELLO);
 
@@ -768,6 +781,22 @@ pub struct InlineAssetRef {
     pub name: Option<String>,
 }
 
+/// A todo that a message refers to with a link (`askhuman://todo/<id>`), as it stands now: what the chip standing for
+/// it shows (docs/specs/todo-collaboration.md D7, D8). Sidecar of the text, like `InlineAssetRef`, but keyed by the
+/// id the link carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefView {
+    /// What is referred to. `todo` is the only kind so far; a phone skips a kind it does not know.
+    pub kind: String,
+    pub id: String,
+    /// `pending`, `claimed`, `waiting`, `done` or `gone` (not on this Mac).
+    pub state: String,
+    /// The project the todo sits under, as `todo.list.get` names it. Absent when `gone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestView {
@@ -812,6 +841,10 @@ pub struct RequestView {
     /// Local Markdown links and inline images resolved on the originating Mac.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_assets: Vec<InlineAssetRef>,
+    /// The todos that the text links to, as they stood when the request was made. Only for a phone that said
+    /// `Hello::message_refs`; the others get the links written out as plain text and no sidecar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<RefView>,
 }
 
 impl RequestView {
@@ -1670,6 +1703,19 @@ pub struct TodoItem {
     pub by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub att_on: Option<TodoAttHint>,
+    /// The Agent family working on the todo (`Cursor`), while its claim has not run out
+    /// (docs/specs/todo-collaboration.md D3). Additive: older phones ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
+    /// Marked as a reminder for the person: no Agent claims or completes it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reminder_only: bool,
+    /// A question on its thread waits for the person's answer (D17).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waiting: bool,
+    /// How many entries its thread has; the entries come with `todo.get`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thread: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1686,6 +1732,12 @@ pub struct TodoDone {
     /// Name of the Mac that finished the todo, when it is not the one answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_on: Option<String>,
+    /// The Agent family that finished the todo, when one did (docs/specs/todo-collaboration.md D6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_by: Option<String>,
+    /// How many entries its thread had; the entries come with `todo.get`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thread: u64,
 }
 
 /// The todos of one project. Sent in answer to `todo.list.get` and inside `todo.ack`.
@@ -1739,13 +1791,157 @@ impl TodoList {
     }
 }
 
+/// Asks for one todo by its id alone: what a link in a message names (docs/specs/todo-collaboration.md 6.3). The
+/// phone does not know which project it sits under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoGet {
+    pub todo_id: String,
+}
+msg!(TodoGet, t::TODO_GET);
+
+/// A file written on a thread: the name and size only; the bytes stay on the Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoThreadFile {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoThreadOption {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recommended: bool,
+}
+
+/// The answer to a question on a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoThreadAnswer {
+    pub at_ms: u64,
+    /// The person answered, on whichever surface. Otherwise `by` names the Agent family.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub human: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// One entry of a todo's thread (docs/specs/todo-collaboration.md D4-D6). Entries of a kind this Mac does not
+/// know are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoThreadEntry {
+    pub id: String,
+    pub at_ms: u64,
+    /// The person wrote it. Otherwise `by` names the Agent family.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub human: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// `note` or `question`; a phone skips a kind it does not know.
+    pub kind: String,
+    /// The note, or the question.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<TodoThreadFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<TodoThreadOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<TodoThreadAnswer>,
+}
+
+/// The project a todo sits under, as `todo.list.get` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoDetailProject {
+    pub id: String,
+    pub name: String,
+}
+
+/// One todo with its thread, in answer to `todo.get`. A todo that is not on this Mac (removed, or not synced here
+/// yet) comes back with `found: false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoDetail {
+    pub todo_id: String,
+    pub found: bool,
+    pub rev: u64,
+    /// `pending`, `claimed`, `waiting`, `done` or `gone`: the words of `RefView::state`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<TodoDetailProject>,
+    pub text: String,
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Attachments this Mac holds for the todo (the phone only shows the count).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub att: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
+    /// Until when the claim holds, in Unix milliseconds; 0 without a claim.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub claim_until_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reminder_only: bool,
+    /// When it was finished, in Unix milliseconds; 0 while it is pending.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub done_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_by: Option<String>,
+    /// Oldest first. When the thread is too long for one message the oldest entries are left out.
+    pub thread: Vec<TodoThreadEntry>,
+    /// How many entries the thread has in all.
+    pub thread_total: u64,
+}
+msg!(TodoDetail, t::TODO_DETAIL);
+
+impl TodoDetail {
+    /// The answer for an id that names no todo on this Mac.
+    pub fn missing(todo_id: &str, rev: u64) -> Self {
+        Self {
+            todo_id: todo_id.to_string(),
+            found: false,
+            rev,
+            state: "gone".to_string(),
+            project: None,
+            text: String::new(),
+            created_at_ms: 0,
+            agent: None,
+            att: 0,
+            claimed_by: None,
+            claim_until_ms: 0,
+            reminder_only: false,
+            done_at_ms: 0,
+            done_by: None,
+            thread: Vec::new(),
+            thread_total: 0,
+        }
+    }
+
+    /// Drops the oldest half of the thread to make the message fit. Returns `false` when nothing is left to drop.
+    pub fn shrink(&mut self) -> bool {
+        if self.thread.len() > 1 {
+            let drop = self.thread.len() / 2;
+            self.thread.drain(..drop);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoOp {
     pub client_msg_id: String,
     /// Project id.
     pub id: String,
-    /// `add`, `edit`, `complete`, `restore`, `remove` or `reorder` (`auto` is retired and refused).
+    /// `add`, `edit`, `complete`, `restore`, `remove`, `reorder`, `note` (write on the thread), `release` (take the
+    /// claim away from an Agent) or `remind` (turn "remind me only" on or off); `auto` is retired and refused.
     pub op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
@@ -1757,6 +1953,9 @@ pub struct TodoOp {
     /// The pending ids in their new order (`reorder`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Vec<String>>,
+    /// Whether "remind me only" is to be on (`remind`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
 }
 msg!(TodoOp, t::TODO_OP);
 
@@ -1814,6 +2013,9 @@ pub struct SessionHistoryGet {
     /// The phone wants `SessionExchange::inline_assets` resolved for each exchange.
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline_assets: bool,
+    /// The phone opens the links to todos: the exchanges keep them and carry `SessionExchange::refs`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refs: bool,
 }
 msg!(SessionHistoryGet, t::HISTORY_SESSION_GET);
 
@@ -1883,6 +2085,9 @@ pub struct SessionExchange {
     /// Local Markdown links and inline images resolved on the originating Mac.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_assets: Vec<InlineAssetRef>,
+    /// The todos that the texts link to (`SessionHistoryGet::refs`), as they stand now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<RefView>,
 }
 
 /// Path-free projection of an attachment or image annotation group for iOS session history replay.
@@ -2051,6 +2256,9 @@ pub struct HistoryExchangeGet {
     /// The phone wants `SessionExchange::inline_assets` resolved for this exchange.
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline_assets: bool,
+    /// The phone opens the links to todos: the exchange keeps them and carries `SessionExchange::refs`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refs: bool,
 }
 msg!(HistoryExchangeGet, t::HISTORY_EXCHANGE_GET);
 
@@ -2285,6 +2493,8 @@ registry!(
     TodoProjects,
     TodoListGet,
     TodoList,
+    TodoGet,
+    TodoDetail,
     TodoOp,
     TodoAck,
     TodoWatch,
@@ -2472,6 +2682,7 @@ mod tests {
             binary: false,
             inline_snapshot: false,
             inline_assets: false,
+            message_refs: false,
         };
         assert!(serde_json::to_value(hello(false))
             .unwrap()
@@ -2515,6 +2726,7 @@ mod tests {
             binary: false,
             inline_snapshot: false,
             inline_assets: false,
+            message_refs: false,
         };
         let plain = serde_json::to_value(hello(false, false)).unwrap();
         assert!(plain.get("leanAgents").is_none() && plain.get("compression").is_none());
@@ -2552,6 +2764,7 @@ mod tests {
             asset_preview: false,
             notes: false,
             inline_assets: false,
+            message_refs: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2667,6 +2880,7 @@ mod tests {
             asset_preview: false,
             notes: false,
             inline_assets: false,
+            message_refs: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2827,6 +3041,7 @@ mod tests {
             asset_preview: false,
             notes: false,
             inline_assets: false,
+            message_refs: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2891,6 +3106,7 @@ mod tests {
             away_report: false,
             note_reply: None,
             inline_assets: Vec::new(),
+            refs: Vec::new(),
         }
     }
 
@@ -2965,6 +3181,7 @@ mod tests {
             limit: 8,
             pictures: false,
             inline_assets: false,
+            refs: false,
         };
         assert_eq!(
             get.to_value(),
@@ -2992,6 +3209,7 @@ mod tests {
             away_report: false,
             note_reply: None,
             inline_assets: Vec::new(),
+            refs: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&bare).unwrap(),
@@ -3088,6 +3306,7 @@ mod tests {
             asset_preview: false,
             notes: false,
             inline_assets: false,
+            message_refs: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3112,6 +3331,7 @@ mod tests {
             limit: 8,
             pictures,
             inline_assets: false,
+            refs: false,
         };
         assert!(get(false).to_value().get("pictures").is_none());
         assert_eq!(get(true).to_value()["pictures"], true);
@@ -3239,6 +3459,7 @@ mod tests {
             asset_preview,
             notes: false,
             inline_assets: false,
+            message_refs: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3265,6 +3486,7 @@ mod tests {
             req_id: "x1".into(),
             id: "request".into(),
             inline_assets: false,
+            refs: false,
         };
         assert_eq!(
             get.to_value(),

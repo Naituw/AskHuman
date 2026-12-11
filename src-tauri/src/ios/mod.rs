@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod envelope;
 pub mod gateway;
 pub mod history_view;
+pub mod message_refs;
 pub mod multiplex;
 pub mod preview;
 pub mod push;

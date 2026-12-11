@@ -624,6 +624,7 @@ impl Inbox {
                 // The ⚡ flag is retired; the wire field stays for older peers.
                 auto: None,
                 order,
+                on: None,
             },
         })))?;
         let body = self

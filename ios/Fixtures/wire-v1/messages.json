@@ -406,7 +406,43 @@
       {"id": "req1", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "createdAt": 1792900000000, "preview": "Which approach?", "contentHash": "sha256-inline1", "size": 256}
     ], "inlineViews": [
       {"id": "req1", "kind": "ask", "createdAt": 1792900000000, "agent": {"kind": "claude", "label": "Claude Code"}, "project": {"key": "p1", "name": "HumanInLoop"}, "source": "cli", "contentHash": "sha256-inline1", "ask": {"isMarkdown": false, "message": {"text": "Which approach?", "files": []}, "questions": [{"text": "Pick one", "options": [{"text": "A", "recommended": true}]}], "selectOnly": false, "single": true}}
-    ]}}
+    ]}},
+
+    {"type": "hello", "name": "message-refs", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Wutian iPhone", "lifecycleResults": true, "trafficUsage": true, "leanWatch": true, "leanAgents": true, "compression": true, "binary": true, "inlineSnapshot": true, "messageRefs": true}},
+    {"type": "hello.ack", "name": "message-refs", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "leanAgents": true, "binary": true, "messageRefs": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "request.new", "name": "todo-refs", "body": {"rev": 17, "full": true, "request": {
+      "id": "req7", "kind": "ask", "createdAt": 1792900007000, "agent": {"kind": "claude", "label": "Claude Code"},
+      "project": {"key": "p1", "name": "HumanInLoop"}, "source": "mcp", "contentHash": "sha256-refs",
+      "refs": [
+        {"kind": "todo", "id": "t1", "state": "claimed", "project": "0123456789abcdef"},
+        {"kind": "todo", "id": "t9", "state": "gone"}
+      ],
+      "ask": {"isMarkdown": true, "message": {"text": "Is [Write the spec](askhuman://todo/t1) still wanted, or only [the old one](askhuman://todo/t9)?", "files": []}, "questions": [{"text": "Keep it?", "options": [{"text": "Yes", "recommended": true}, {"text": "No", "recommended": false}]}], "selectOnly": false, "single": true}
+    }}},
+    {"type": "history.session.get", "name": "with-refs", "body": {"reqId": "h7", "agentKey": "claude:s1", "beforeMs": 1792900006000, "limit": 8, "refs": true}},
+    {"type": "history.session", "name": "refs", "body": {"reqId": "h7", "agentKey": "claude:s1", "items": [
+      {"id": "req-11", "at": 1792801000000, "channel": "popup", "markdown": true, "message": "Picking up [Write the spec](askhuman://todo/t1)", "qs": [{"text": "Go on?", "selected": ["Yes"]}], "refs": [{"kind": "todo", "id": "t1", "state": "done", "project": "0123456789abcdef"}]}
+    ], "more": false}},
+    {"type": "history.exchange.get", "name": "with-refs", "body": {"reqId": "x2", "id": "req-11", "refs": true}},
+    {"type": "history.exchange", "name": "refs", "body": {"reqId": "x2", "id": "req-11", "item": {"id": "req-11", "at": 1792801000000, "channel": "popup", "markdown": true, "message": "Picking up [Write the spec](askhuman://todo/t1)", "qs": [{"text": "Go on?", "selected": ["Yes"]}], "refs": [{"kind": "todo", "id": "t1", "state": "done", "project": "0123456789abcdef"}]}}},
+
+    {"type": "todo.list", "name": "collab", "body": {"id": "0123456789abcdef", "found": true, "rev": 4101, "name": "app", "canAuto": false, "pending": [
+      {"id": "t1", "text": "Write the spec", "createdAtMs": 1792900000000, "agent": "claude", "claimedBy": "Cursor", "waiting": true, "thread": 3},
+      {"id": "t2", "text": "Call the bank", "createdAtMs": 1792900001000, "reminderOnly": true}
+    ], "pendingTotal": 2, "history": [
+      {"id": "d1", "text": "Done thing", "createdAtMs": 1792800000000, "doneAtMs": 1792800900000, "agent": "codex", "doneBy": "Codex", "thread": 1}
+    ], "historyTotal": 1}},
+    {"type": "todo.op", "name": "note", "body": {"clientMsgId": "c23", "id": "0123456789abcdef", "op": "note", "todoId": "t1", "text": "Remember the edge cases"}},
+    {"type": "todo.op", "name": "release", "body": {"clientMsgId": "c24", "id": "0123456789abcdef", "op": "release", "todoId": "t1"}},
+    {"type": "todo.op", "name": "remind", "body": {"clientMsgId": "c25", "id": "0123456789abcdef", "op": "remind", "todoId": "t2", "on": true}},
+    {"type": "todo.get", "body": {"todoId": "t1"}},
+    {"type": "todo.detail", "name": "pending", "body": {"todoId": "t1", "found": true, "rev": 4101, "state": "waiting", "project": {"id": "0123456789abcdef", "name": "app"}, "text": "Write the spec", "createdAtMs": 1792900000000, "agent": "claude", "att": 2, "claimedBy": "Cursor", "claimUntilMs": 1792907200000, "thread": [
+      {"id": "n1", "atMs": 1792900100000, "human": true, "kind": "note", "text": "Remember the edge cases", "files": [{"name": "notes.txt", "size": 120}]},
+      {"id": "q1", "atMs": 1792900200000, "by": "Cursor", "kind": "question", "text": "Which format?", "options": [{"text": "JSON", "recommended": true}, {"text": "YAML"}]},
+      {"id": "q2", "atMs": 1792900300000, "by": "Cursor", "kind": "question", "text": "Anything else?", "answer": {"atMs": 1792900400000, "human": true, "selected": ["No"], "text": "keep it short"}}
+    ], "threadTotal": 3}},
+    {"type": "todo.detail", "name": "done", "body": {"todoId": "d1", "found": true, "rev": 4101, "state": "done", "project": {"id": "0123456789abcdef", "name": "app"}, "text": "Done thing", "createdAtMs": 1792800000000, "agent": "codex", "doneAtMs": 1792800900000, "doneBy": "Codex", "thread": [], "threadTotal": 0}},
+    {"type": "todo.detail", "name": "missing", "body": {"todoId": "t9", "found": false, "rev": 4101, "state": "gone", "text": "", "createdAtMs": 0, "thread": [], "threadTotal": 0}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
   "trafficUsageSamples": [

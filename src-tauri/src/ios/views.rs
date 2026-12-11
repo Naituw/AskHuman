@@ -14,7 +14,7 @@ use super::preview;
 use super::wire::{
     AgentRef, AskView, AssetRef, ConfirmChoiceView, ConfirmDetailView, ConfirmFieldView,
     ConfirmInputView, ConfirmView, InlineAssetRef, InlineAssetStatus, MessageView, OptionView,
-    ProjectRef, QuestionView, RequestView, HISTORY_THUMB_MAX_BYTES, MAX_ASSET_BYTES,
+    ProjectRef, QuestionView, RefView, RequestView, HISTORY_THUMB_MAX_BYTES, MAX_ASSET_BYTES,
     MAX_INLINE_ASSETS, MAX_REQUEST_IMAGES, SESSION_TITLE_MAX_CHARS, THUMB_MAX_BYTES,
 };
 
@@ -367,13 +367,30 @@ fn build_inline_assets(
     out
 }
 
-/// The phone view of a question. Blocking (reads and decodes attachments): call it from a
+/// The phone view of a question. Blocking (reads and decodes attachments and the todo store): call it from a
 /// blocking context.
 pub fn ask_view(
     request: &AskRequest,
     origin: &ConversationOrigin,
     created_at_ms: i64,
     sequence: u64,
+) -> BuiltView {
+    ask_view_with(
+        request,
+        origin,
+        created_at_ms,
+        sequence,
+        &super::message_refs::resolve,
+    )
+}
+
+/// [`ask_view`] with the way the todos that a text links to are looked up given by `refs`.
+pub fn ask_view_with(
+    request: &AskRequest,
+    origin: &ConversationOrigin,
+    created_at_ms: i64,
+    sequence: u64,
+    refs: &dyn Fn(&[&str]) -> Vec<RefView>,
 ) -> BuiltView {
     let mut assets = Vec::new();
     let mut files = Vec::new();
@@ -387,26 +404,37 @@ pub fn ask_view(
         files.push(reference);
         assets.extend(source);
     }
-    let inline_assets = if request.is_markdown {
-        let mut texts: Vec<&str> = Vec::with_capacity(1 + request.questions.len());
-        texts.push(request.message.text.as_str());
-        for q in &request.questions {
-            texts.push(q.message.as_str());
-        }
+    let mut texts: Vec<&str> = Vec::with_capacity(1 + request.questions.len());
+    texts.push(request.message.text.as_str());
+    for q in &request.questions {
+        texts.push(q.message.as_str());
+    }
+    let (inline_assets, todo_refs) = if request.is_markdown {
         let base_dir = looks_like_workspace_path(origin.project_key())
             .then(|| std::path::Path::new(origin.project_key()));
         let existing: Vec<(&FileAttachment, &AssetRef)> =
             request.message.files.iter().zip(files.iter()).collect();
-        build_inline_assets(&texts, base_dir, &existing, &mut assets, &mut thumbs_left)
+        (
+            build_inline_assets(&texts, base_dir, &existing, &mut assets, &mut thumbs_left),
+            refs(&texts),
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
+    };
+    // A Markdown text keeps its links to todos: the phone draws them as chips (`refs` says how each todo stands)
+    // or, when it cannot, the gateway writes them out for it. A plain text has no way to show a link.
+    let shown = |text: &str| -> String {
+        if request.is_markdown {
+            text.to_string()
+        } else {
+            crate::todo_refs::flatten(text).into_owned()
+        }
     };
     let questions = request
         .questions
         .iter()
         .map(|question| QuestionView {
-            // The phone cannot open a reference to a todo yet: it reads it out as text.
-            text: crate::todo_refs::flatten(&question.message).into_owned(),
+            text: shown(&question.message),
             options: question
                 .predefined_options
                 .iter()
@@ -437,7 +465,7 @@ pub fn ask_view(
             quick_reply: None,
             is_markdown: request.is_markdown,
             message: MessageView {
-                text: crate::todo_refs::flatten(&request.message.text).into_owned(),
+                text: shown(&request.message.text),
                 files,
             },
             questions,
@@ -453,6 +481,7 @@ pub fn ask_view(
         }),
         confirm: None,
         inline_assets,
+        refs: todo_refs,
     };
     BuiltView { view, assets }
 }
@@ -585,6 +614,7 @@ pub fn confirm_view_with_assets(
             expires_at: request.expires_at_ms as i64,
         }),
         inline_assets,
+        refs: Vec::new(),
     };
     BuiltView { view, assets }
 }
@@ -650,17 +680,59 @@ mod tests {
         assert_eq!(ask.questions[0].text, "What should we do next?");
     }
 
+    const LINK: &str = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
+
+    fn pending_ref() -> RefView {
+        RefView {
+            kind: "todo".into(),
+            id: "a1b2c3d4-0000-4000-8000-000000000001".into(),
+            state: "pending".into(),
+            project: Some("p1".into()),
+        }
+    }
+
     #[test]
-    fn ask_view_writes_out_references_to_todos_for_a_phone_that_cannot_open_them() {
-        let link = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
+    fn a_markdown_text_keeps_its_links_to_todos_and_says_how_each_stands() {
         let request = AskRequest::new(
-            MessagePrompt::new(format!("About {link}"), Vec::new()),
-            vec![Question::new(format!("Start {link}?"), vec![])],
+            MessagePrompt::new(format!("About {LINK}"), Vec::new()),
+            vec![Question::new(format!("Start {LINK}?"), vec![])],
             true,
         );
-        let ask = ask_view(&request, &origin(), 1, 1).view.ask.unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let built = ask_view_with(&request, &origin(), 1, 1, &|texts| {
+            asked.borrow_mut().push(
+                texts
+                    .iter()
+                    .map(|text| text.to_string())
+                    .collect::<Vec<_>>(),
+            );
+            vec![pending_ref()]
+        });
+        let ask = built.view.ask.unwrap();
+        assert_eq!(ask.message.text, format!("About {LINK}"));
+        assert_eq!(ask.questions[0].text, format!("Start {LINK}?"));
+        assert_eq!(built.view.refs, [pending_ref()]);
+        assert_eq!(
+            asked.into_inner(),
+            [[format!("About {LINK}"), format!("Start {LINK}?")]],
+            "the message and every question are looked at, once"
+        );
+    }
+
+    #[test]
+    fn a_plain_text_has_no_way_to_show_a_link_so_it_is_written_out() {
+        let request = AskRequest::new(
+            MessagePrompt::new(format!("About {LINK}"), Vec::new()),
+            vec![Question::new(format!("Start {LINK}?"), vec![])],
+            false,
+        );
+        let built = ask_view_with(&request, &origin(), 1, 1, &|_| {
+            panic!("a plain text asks about no todo")
+        });
+        let ask = built.view.ask.unwrap();
         assert_eq!(ask.message.text, "About 📌 Fix login (#a1b2c3d4)");
         assert_eq!(ask.questions[0].text, "Start 📌 Fix login (#a1b2c3d4)?");
+        assert!(built.view.refs.is_empty());
     }
 
     /// The phone offers notes on the message only for a question the Mac marked as annotatable;

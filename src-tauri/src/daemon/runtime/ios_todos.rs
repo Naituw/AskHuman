@@ -243,6 +243,7 @@ fn list_of(env: &TodoEnv, key: &str, id: &str) -> wire::TodoList {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let history_all = file.history.get(key).map(Vec::as_slice).unwrap_or_default();
+    let now_ms = todos::now_ms();
     let pending = pending_all
         .iter()
         .take(TODO_MAX_PENDING)
@@ -265,6 +266,10 @@ fn list_of(env: &TodoEnv, key: &str, id: &str) -> wire::TodoList {
                     n: u64::from(hint.count),
                     dev: hint.device.clone(),
                 }),
+            claimed_by: claimed_by(entry, now_ms),
+            reminder_only: entry.reminder_only,
+            waiting: entry.waiting().is_some(),
+            thread: known_items(&entry.thread),
         })
         .collect();
     // The file keeps the history oldest first; the phone gets the newest first.
@@ -284,6 +289,8 @@ fn list_of(env: &TodoEnv, key: &str, id: &str) -> wire::TodoList {
                 .get(&entry.id)
                 .filter(|origin| !origin.this_mac && !origin.device.is_empty())
                 .map(|origin| origin.device.clone()),
+            done_by: agent_of(entry.done_by.as_ref()),
+            thread: known_items(&entry.thread),
         })
         .collect();
     wire::TodoList {
@@ -298,6 +305,131 @@ fn list_of(env: &TodoEnv, key: &str, id: &str) -> wire::TodoList {
         history,
         history_total: history_all.len() as u64,
     }
+}
+
+/// The Agent family behind `actor`, `None` for a person or no one.
+fn agent_of(actor: Option<&todos::Actor>) -> Option<String> {
+    match actor {
+        Some(todos::Actor::Agent { agent_kind, .. }) => Some(agent_kind.clone()),
+        _ => None,
+    }
+}
+
+/// The Agent family that holds the todo while its claim has not run out. A reminder for the person shows no
+/// claim, as in the window.
+fn claimed_by(entry: &todos::TodoEntry, now_ms: u64) -> Option<String> {
+    if entry.reminder_only {
+        return None;
+    }
+    agent_of(entry.live_claim(now_ms).map(|claim| &claim.by))
+}
+
+/// How many entries of a thread a phone can show: the kinds this build does not know are left out.
+fn known_items(thread: &[todos::ThreadItem]) -> u64 {
+    thread
+        .iter()
+        .filter(|item| !matches!(item.body, todos::ThreadBody::Unknown(_)))
+        .count() as u64
+}
+
+fn entry_of(item: &todos::ThreadItem) -> Option<wire::TodoThreadEntry> {
+    let (human, by) = match &item.by {
+        todos::Actor::Human => (true, None),
+        todos::Actor::Agent { agent_kind, .. } => (false, Some(agent_kind.clone())),
+    };
+    let base = wire::TodoThreadEntry {
+        id: item.id.clone(),
+        at_ms: item.at_ms,
+        human,
+        by,
+        kind: String::new(),
+        text: String::new(),
+        files: Vec::new(),
+        options: Vec::new(),
+        answer: None,
+    };
+    match &item.body {
+        todos::ThreadBody::Note(note) => Some(wire::TodoThreadEntry {
+            kind: "note".to_string(),
+            text: note.text.clone(),
+            files: note
+                .files
+                .iter()
+                .map(|file| wire::TodoThreadFile {
+                    name: file.name.clone(),
+                    size: file.size,
+                })
+                .collect(),
+            ..base
+        }),
+        todos::ThreadBody::Question(asked) => Some(wire::TodoThreadEntry {
+            kind: "question".to_string(),
+            text: asked.question.clone(),
+            options: asked
+                .options
+                .iter()
+                .map(|option| wire::TodoThreadOption {
+                    text: option.text.clone(),
+                    recommended: option.recommended,
+                })
+                .collect(),
+            answer: asked.answer.as_ref().map(|answer| wire::TodoThreadAnswer {
+                at_ms: answer.at_ms,
+                human: matches!(answer.by, todos::Actor::Human),
+                by: agent_of(Some(&answer.by)),
+                selected: answer.selected.clone(),
+                text: answer.text.clone(),
+            }),
+            ..base
+        }),
+        todos::ThreadBody::Unknown(_) => None,
+    }
+}
+
+/// One todo by its id alone, with its thread: what a link in a message opens (docs/specs/todo-collaboration.md
+/// 6.3). A todo that is not on this Mac comes back as `found: false`.
+fn detail_of(env: &TodoEnv, todo_id: &str) -> wire::TodoDetail {
+    let file = env.file();
+    let rev = rev_of(&env.path);
+    let Some(found) = file.locate(todo_id) else {
+        return wire::TodoDetail::missing(todo_id, rev);
+    };
+    let now_ms = todos::now_ms();
+    let state = crate::ios::message_refs::state_word(found.state(now_ms)).to_string();
+    let project = wire::TodoDetailProject {
+        id: project_id(found.project()),
+        name: project_name(found.project()),
+    };
+    let mut detail = wire::TodoDetail::missing(todo_id, rev);
+    detail.found = true;
+    detail.state = state;
+    detail.project = Some(project);
+    match &found {
+        todos::Located::Pending { entry, .. } => {
+            detail.text = entry.text.clone();
+            detail.created_at_ms = entry.created_at_ms;
+            detail.agent = entry.agent_kind.clone();
+            detail.att = entry.attachments.len() as u64;
+            detail.claimed_by = claimed_by(entry, now_ms);
+            detail.claim_until_ms = entry
+                .live_claim(now_ms)
+                .filter(|_| !entry.reminder_only)
+                .map_or(0, |claim| claim.lease_until_ms);
+            detail.reminder_only = entry.reminder_only;
+            detail.thread = entry.thread.iter().filter_map(entry_of).collect();
+        }
+        todos::Located::Done { entry, .. } => {
+            detail.text = entry.text.clone();
+            detail.created_at_ms = entry.created_at_ms;
+            detail.agent = entry.agent_kind.clone();
+            detail.att = entry.attachments.len() as u64;
+            detail.done_at_ms = entry.done_at_ms;
+            detail.done_by = agent_of(entry.done_by.as_ref());
+            detail.thread = entry.thread.iter().filter_map(entry_of).collect();
+        }
+    }
+    detail.thread_total = detail.thread.len() as u64;
+    detail
 }
 
 fn list_by_id(env: &TodoEnv, world: &World, id: &str) -> wire::TodoList {
@@ -361,6 +493,54 @@ fn apply_op(env: &TodoEnv, world: &World, op: &wire::TodoOp) -> TodoApplied {
             todos::reorder_at(path, lock, &key, order);
             Ok(())
         }
+        "note" => {
+            // The phone attaches no files, so the working directory is never read.
+            let written = todos::write_note_at(
+                path,
+                lock,
+                &key,
+                todo_id,
+                &todos::Actor::Human,
+                text,
+                &[],
+                Path::new(""),
+                todos::now_ms(),
+            );
+            match written {
+                Ok(_) => Ok(()),
+                Err(todos::ThreadError::NotFound) => Err(("notFound", "notFound")),
+                Err(todos::ThreadError::Empty) => Err(("rejected", "empty")),
+                Err(todos::ThreadError::TooLong { .. }) => Err(("rejected", "tooLong")),
+                Err(todos::ThreadError::Full { .. }) => Err(("rejected", "threadFull")),
+                Err(todos::ThreadError::Persist) => Err(("failed", "persist")),
+                Err(_) => Err(("rejected", "invalid")),
+            }
+        }
+        "release" => {
+            // A person may always let go of an Agent's claim; nothing to let go of is fine too.
+            match todos::release_at(
+                path,
+                lock,
+                &key,
+                todo_id,
+                &todos::Actor::Human,
+                todos::now_ms(),
+            ) {
+                Ok(_) => Ok(()),
+                Err(todos::ReleaseError::NotFound) => Err(("notFound", "notFound")),
+                Err(todos::ReleaseError::HeldByOther(_)) => Err(("rejected", "held")),
+                Err(todos::ReleaseError::Persist) => Err(("failed", "persist")),
+            }
+        }
+        "remind" => {
+            let on = op.on.unwrap_or(false);
+            match todos::set_reminder_only_at(path, lock, &key, todo_id, on) {
+                // `false` means it already was as asked, which is fine.
+                Ok(_) => Ok(()),
+                Err(todos::ReminderError::NotFound) => Err(("notFound", "notFound")),
+                Err(todos::ReminderError::Persist) => Err(("failed", "persist")),
+            }
+        }
         _ => Err(("rejected", "unsupported")),
     };
     // Also after a refusal: the phone catches up with where things stand.
@@ -412,6 +592,16 @@ pub(super) async fn list(state: &Arc<ServerState>, id: &str) -> wire::TodoList {
             );
             list_by_id(&env, &world, &id)
         },
+        fallback,
+    )
+    .await
+}
+
+pub(super) async fn detail(todo_id: &str) -> wire::TodoDetail {
+    let todo_id = todo_id.to_string();
+    let fallback = wire::TodoDetail::missing(&todo_id, 0);
+    blocking(
+        move || detail_of(&TodoEnv::production(), &todo_id),
         fallback,
     )
     .await
@@ -618,6 +808,7 @@ mod tests {
             text: None,
             auto: None,
             order: None,
+            on: None,
         }
     }
 
@@ -1311,6 +1502,359 @@ mod tests {
             (result.status, result.reason.as_deref()),
             ("rejected", Some("unsupported"))
         );
+    }
+
+    // ------------------------------------------------------------ collaboration
+
+    fn agent(kind: &str) -> todos::Actor {
+        todos::Actor::Agent {
+            agent_kind: kind.into(),
+            session_id: Some("s1".into()),
+        }
+    }
+
+    impl Setup {
+        fn claim(&self, key: &str, id: &str, kind: &str) {
+            todos::claim_at(
+                &self.env.path,
+                &self.env.lock,
+                key,
+                id,
+                &agent(kind),
+                todos::now_ms(),
+                3_600_000,
+            )
+            .unwrap();
+        }
+
+        fn ask(&self, key: &str, id: &str, kind: &str, question: &str) {
+            todos::ask_at(
+                &self.env.path,
+                &self.env.lock,
+                key,
+                id,
+                &agent(kind),
+                question,
+                &[todos::AskedOption::new("JSON", true)],
+                todos::now_ms(),
+            )
+            .unwrap();
+        }
+
+        fn note(&self, key: &str, id: &str, text: &str) {
+            todos::write_note_at(
+                &self.env.path,
+                &self.env.lock,
+                key,
+                id,
+                &todos::Actor::Human,
+                text,
+                &[],
+                Path::new(""),
+                todos::now_ms(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_list_tells_who_is_on_a_todo_what_waits_for_the_person_and_how_much_was_written() {
+        let s = setup(FakeSync::default());
+        let plain = s.add("/w/app", "plain");
+        let claimed = s.add("/w/app", "claimed");
+        let reminder = s.add("/w/app", "reminder");
+        let waiting = s.add("/w/app", "waiting");
+        s.claim("/w/app", &claimed, "cursor");
+        s.note("/w/app", &claimed, "go ahead");
+        todos::set_reminder_only_at(&s.env.path, &s.env.lock, "/w/app", &reminder, true).unwrap();
+        s.ask("/w/app", &waiting, "claude", "Which format?");
+
+        let list = s.list("/w/app");
+        let by_id = |id: &str| list.pending.iter().find(|item| item.id == id).unwrap();
+        let item = by_id(&plain);
+        assert_eq!(
+            (
+                item.claimed_by.as_deref(),
+                item.reminder_only,
+                item.waiting,
+                item.thread
+            ),
+            (None, false, false, 0)
+        );
+        let item = by_id(&claimed);
+        assert_eq!(item.claimed_by.as_deref(), Some("cursor"));
+        assert_eq!(item.thread, 1);
+        assert!(by_id(&reminder).reminder_only);
+        let item = by_id(&waiting);
+        assert!(item.waiting);
+        assert_eq!(item.thread, 1);
+    }
+
+    #[test]
+    fn a_reminder_for_the_person_shows_no_claim_even_when_one_is_still_on_its_record() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "mine");
+        s.claim("/w/app", &id, "cursor");
+        // Mark it as a reminder behind the claim's back, as a synced device could.
+        let mut stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&s.env.path).unwrap()).unwrap();
+        stored["projects"]["/w/app"][0]["reminderOnly"] = true.into();
+        std::fs::write(&s.env.path, serde_json::to_vec(&stored).unwrap()).unwrap();
+
+        let item = &s.list("/w/app").pending[0];
+        assert_eq!(item.claimed_by, None);
+        assert!(item.reminder_only);
+        let detail = detail_of(&s.env, &id);
+        assert_eq!((detail.claimed_by, detail.claim_until_ms), (None, 0));
+        assert_eq!(detail.state, "pending");
+    }
+
+    #[test]
+    fn a_finished_todo_says_which_agent_finished_it_and_keeps_its_thread() {
+        let s = setup(FakeSync::default());
+        let by_agent = s.add("/w/app", "by agent");
+        let by_person = s.add("/w/app", "by person");
+        s.note("/w/app", &by_agent, "context");
+        let ids = [by_agent.clone()];
+        todos::take_as_at(
+            &s.env.path,
+            &s.env.lock,
+            "/w/app",
+            &ids,
+            100,
+            &todos::Completion::by_agent(agent("cursor")),
+        );
+        let ids = [by_person.clone()];
+        todos::take_as_at(
+            &s.env.path,
+            &s.env.lock,
+            "/w/app",
+            &ids,
+            100,
+            &todos::Completion::checked(),
+        );
+        let list = s.list("/w/app");
+        let done = |id: &str| list.history.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(done(&by_agent).done_by.as_deref(), Some("cursor"));
+        assert_eq!(done(&by_agent).thread, 1);
+        assert_eq!(done(&by_person).done_by, None);
+    }
+
+    #[test]
+    fn a_todo_is_read_by_its_id_alone_with_its_thread_oldest_first() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "Write the spec");
+        s.claim("/w/app", &id, "cursor");
+        s.note("/w/app", &id, "remember the edge cases");
+        s.ask("/w/app", &id, "cursor", "Which format?");
+
+        let detail = detail_of(&s.env, &id);
+        assert!(detail.found);
+        assert_eq!(detail.todo_id, id);
+        assert_eq!(detail.text, "Write the spec");
+        assert_eq!(detail.state, "waiting", "a question waits for the person");
+        let project = detail.project.as_ref().unwrap();
+        assert_eq!(project.id, project_id("/w/app"));
+        assert_eq!(project.name, "app");
+        assert_eq!(detail.claimed_by.as_deref(), Some("cursor"));
+        assert!(detail.claim_until_ms > todos::now_ms());
+        assert_eq!(detail.thread_total, 2);
+        let kinds: Vec<_> = detail.thread.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["note", "question"]);
+        assert!(detail.thread[0].human);
+        assert_eq!(detail.thread[0].text, "remember the edge cases");
+        assert_eq!(detail.thread[1].by.as_deref(), Some("cursor"));
+        assert!(!detail.thread[1].human);
+        assert_eq!(detail.thread[1].options[0].text, "JSON");
+        assert!(detail.thread[1].options[0].recommended);
+        assert!(detail.thread[1].answer.is_none());
+        assert_eq!(detail.rev, rev_of(&s.env.path));
+    }
+
+    #[test]
+    fn a_finished_todo_and_a_missing_one_are_read_by_id_too() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "ship it");
+        s.note("/w/app", &id, "done soon");
+        let ids = [id.clone()];
+        todos::take_as_at(
+            &s.env.path,
+            &s.env.lock,
+            "/w/app",
+            &ids,
+            100,
+            &todos::Completion::by_agent(agent("codex")),
+        );
+        let done = detail_of(&s.env, &id);
+        assert!(done.found);
+        assert_eq!(done.state, "done");
+        assert_eq!(done.done_by.as_deref(), Some("codex"));
+        assert!(done.done_at_ms > 0);
+        assert_eq!(done.thread.len(), 1);
+        assert_eq!(done.claimed_by, None);
+
+        let gone = detail_of(&s.env, "no-such-todo");
+        assert!(!gone.found);
+        assert_eq!(gone.state, "gone");
+        assert!(gone.project.is_none() && gone.thread.is_empty());
+    }
+
+    #[test]
+    fn a_question_answered_by_the_person_shows_who_answered() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "x");
+        s.ask("/w/app", &id, "claude", "Which format?");
+        let item_id = todos::read_checked_at(&s.env.path).unwrap().projects["/w/app"][0].thread[0]
+            .id
+            .clone();
+        todos::answer_at(
+            &s.env.path,
+            &s.env.lock,
+            "/w/app",
+            &id,
+            &item_id,
+            &todos::Actor::Human,
+            &todos::Reply {
+                selected: vec!["JSON".into()],
+                text: Some("and keep it small".into()),
+            },
+            todos::now_ms(),
+        )
+        .unwrap();
+        let detail = detail_of(&s.env, &id);
+        let answer = detail.thread[0].answer.as_ref().unwrap();
+        assert!(answer.human);
+        assert_eq!(answer.selected, ["JSON"]);
+        assert_eq!(answer.text.as_deref(), Some("and keep it small"));
+        assert_eq!(detail.state, "pending", "nothing waits any more");
+    }
+
+    #[test]
+    fn the_phone_writes_a_note_as_the_person() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "x");
+        let result = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id.clone()),
+                text: Some("from my phone".into()),
+                ..op("note")
+            },
+        );
+        assert_eq!(result.status, "ok");
+        let detail = detail_of(&s.env, &id);
+        assert_eq!(detail.thread.len(), 1);
+        assert!(detail.thread[0].human);
+        assert_eq!(detail.thread[0].text, "from my phone");
+        assert_eq!(result.list.unwrap().pending[0].thread, 1);
+    }
+
+    #[test]
+    fn a_note_on_a_todo_that_is_not_there_or_is_blank_is_refused() {
+        let s = setup(FakeSync::default());
+        s.add("/w/app", "x");
+        let gone = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some("ghost".into()),
+                text: Some("hi".into()),
+                ..op("note")
+            },
+        );
+        assert_eq!(
+            (gone.status, gone.reason.as_deref()),
+            ("notFound", Some("notFound"))
+        );
+        let id = todos::list_at(&s.env.path, "/w/app")[0].id.clone();
+        let blank = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id),
+                text: Some("  ".into()),
+                ..op("note")
+            },
+        );
+        assert_eq!(
+            (blank.status, blank.reason.as_deref()),
+            ("rejected", Some("empty"))
+        );
+    }
+
+    #[test]
+    fn the_phone_takes_a_claim_away_from_an_agent_and_turns_the_reminder_on_and_off() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "x");
+        s.claim("/w/app", &id, "cursor");
+        assert!(s.list("/w/app").pending[0].claimed_by.is_some());
+
+        let released = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id.clone()),
+                ..op("release")
+            },
+        );
+        assert_eq!(released.status, "ok");
+        assert_eq!(released.list.as_ref().unwrap().pending[0].claimed_by, None);
+        // Nothing to let go of is not an error.
+        let again = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id.clone()),
+                ..op("release")
+            },
+        );
+        assert_eq!(again.status, "ok");
+
+        let on = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id.clone()),
+                on: Some(true),
+                ..op("remind")
+            },
+        );
+        assert!(on.list.as_ref().unwrap().pending[0].reminder_only);
+        let off = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id.clone()),
+                on: Some(false),
+                ..op("remind")
+            },
+        );
+        assert_eq!(off.status, "ok");
+        assert!(!off.list.unwrap().pending[0].reminder_only);
+
+        let ghost = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some("ghost".into()),
+                ..op("release")
+            },
+        );
+        assert_eq!(
+            (ghost.status, ghost.reason.as_deref()),
+            ("notFound", Some("notFound"))
+        );
+    }
+
+    #[test]
+    fn marking_a_todo_as_a_reminder_drops_the_claim_on_it() {
+        let s = setup(FakeSync::default());
+        let id = s.add("/w/app", "x");
+        s.claim("/w/app", &id, "cursor");
+        let result = s.apply(
+            "/w/app",
+            wire::TodoOp {
+                todo_id: Some(id),
+                on: Some(true),
+                ..op("remind")
+            },
+        );
+        let item = &result.list.unwrap().pending[0];
+        assert!(item.reminder_only);
+        assert_eq!(item.claimed_by, None);
     }
 
     // ------------------------------------------------------------ signature
