@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话标题历史 · UI 示意</title>
+<style>
+:root {
+  --bg: #f2f2f5; --panel: #ffffff; --panel2: #f7f7fa; --text: #1d1d1f; --text2: #5f5f66; --text3: #9a9aa2;
+  --border: #dedee4; --accent: #0a74e6; --accent-soft: #e3f0ff; --ok: #1f9d63; --warn: #d9822b; --hl: #fff1a8;
+  --chip: #ececf1; --shadow: 0 10px 30px rgba(0,0,0,.14), 0 2px 6px rgba(0,0,0,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171a; --panel: #26262b; --panel2: #1f1f23; --text: #f2f2f5; --text2: #b3b3bb; --text3: #7c7c85;
+    --border: #3a3a41; --accent: #4aa3ff; --accent-soft: #1d3652; --ok: #4cc38a; --warn: #f0a050; --hl: #5a4a00;
+    --chip: #34343b; --shadow: 0 10px 30px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.4);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 28px 24px 60px; background: var(--bg); color: var(--text);
+  font: 13px/1.55 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+h1 { font-size: 20px; margin: 0 0 6px; }
+h2 { font-size: 16px; margin: 40px 0 4px; padding-top: 18px; border-top: 1px solid var(--border); }
+h3 { font-size: 13px; margin: 0 0 8px; color: var(--text2); font-weight: 600; }
+p.note { color: var(--text2); margin: 4px 0 14px; max-width: 920px; }
+.wrap { max-width: 1180px; margin: 0 auto; }
+.grid { display: grid; gap: 22px; }
+.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.col { min-width: 0; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: 1px; }
+.tag.rec { background: var(--accent-soft); color: var(--accent); }
+.tag.alt { background: var(--chip); color: var(--text2); }
+.cap { color: var(--text2); font-size: 12px; margin: 8px 0 0; }
+
+/* macOS window */
+.win { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); overflow: visible; position: relative; }
+.titlebar { height: 30px; position: relative; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid transparent; }
+.lights { position: absolute; left: 12px; top: 9px; display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.strip { display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--text2); padding: 0 76px; max-width: 100%; }
+.strip .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.chev { white-space: nowrap; display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; padding: 1px 6px 1px 5px; border-radius: 6px; background: var(--chip); color: var(--text2); font-size: 11px; line-height: 16px; }
+.chev.open { background: var(--accent-soft); color: var(--accent); }
+.strip.whole { cursor: pointer; background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: 0 10px; }
+.navbar { display: flex; align-items: center; gap: 8px; padding: 8px 14px 10px; }
+.brand-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.chipx { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; background: var(--chip); font-size: 12px; }
+.badge { width: 14px; height: 14px; border-radius: 4px; background: linear-gradient(135deg, #7c5cff, #28b6f6); display: inline-block; }
+.body { padding: 4px 16px 16px; color: var(--text2); }
+.body .q { height: 9px; border-radius: 4px; background: var(--chip); margin: 8px 0; }
+
+/* dropdown / popover */
+.pop { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 8px; }
+.pop.drop { position: absolute; left: 50%; transform: translateX(-50%); top: 34px; width: 410px; z-index: 5; }
+.pop .hd { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 6px; font-size: 11px; color: var(--text3); letter-spacing: .2px; }
+.tl { list-style: none; margin: 0; padding: 0; }
+.tl li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 6px 8px; border-radius: 7px; position: relative; }
+.tl li:hover { background: var(--panel2); }
+.tl li.now { background: var(--accent-soft); }
+.tl .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; border: 1.5px solid var(--text3); }
+.tl li.now .dot { background: var(--accent); border-color: var(--accent); }
+.tl .ti { font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
+.tl .me { font-size: 11px; color: var(--text3); margin-top: 1px; }
+.tl .acts { display: flex; gap: 2px; opacity: .0; }
+.tl li:hover .acts, .tl li.show .acts { opacity: 1; }
+.ico { width: 22px; height: 22px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; color: var(--text2); font-size: 12px; }
+.ico:hover { background: var(--chip); }
+.src { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 4px; background: var(--chip); color: var(--text2); margin-left: 4px; }
+.src.you { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.foot { display: block; margin: 6px 4px 2px; padding: 6px 8px; border-top: 1px solid var(--border); color: var(--accent); font-size: 12px; }
+.hovercard { width: 340px; padding: 14px; font-size: 12px; }
+.hovercard h4 { margin: 0 0 10px; font-size: 13px; display: flex; gap: 9px; align-items: center; }
+.row { display: flex; gap: 10px; margin-top: 6px; color: var(--text2); }
+.row b { font-weight: 500; color: var(--text3); width: 56px; flex: none; }
+.row code { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--text2); }
+.sec { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+
+/* History window */
+.hwin .searchbar { display: flex; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); align-items: center; }
+.search { flex: 1; display: flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; color: var(--text); }
+.search mark { background: var(--hl); color: inherit; border-radius: 3px; }
+.scope { background: var(--chip); border-radius: 8px; padding: 5px 10px; font-size: 12px; color: var(--text2); white-space: nowrap; }
+.hlist { padding: 8px 10px 12px; }
+.entry { padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border); margin-top: 8px; background: var(--panel); }
+.entry .l1 { display: flex; gap: 8px; align-items: center; font-size: 12.5px; }
+.entry .l1 .ts { margin-left: auto; color: var(--text3); font-size: 11px; white-space: nowrap; }
+.entry .l2 { margin-top: 4px; font-size: 11.5px; color: var(--text2); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; background: var(--chip); font-size: 11px; color: var(--text2); line-height: 18px; }
+.pill.old { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); font-weight: 600; }
+.pill.hit { background: var(--hl); color: var(--text); }
+.banner { margin: 8px 2px 0; padding: 7px 10px; border-radius: 8px; background: var(--panel2); color: var(--text2); font-size: 12px; border: 1px dashed var(--border); }
+.sesscard { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel2); margin-top: 8px; }
+.sesscard .nm { font-size: 13px; font-weight: 600; }
+.sesscard .sub { color: var(--text2); font-size: 11.5px; margin-top: 3px; }
+.sesscard .btns { display: flex; gap: 8px; margin-top: 8px; }
+.btn { border: 1px solid var(--border); background: var(--panel); border-radius: 7px; padding: 2px 9px; font-size: 11.5px; color: var(--text); }
+code.cmd { font-family: ui-monospace, Menlo, monospace; background: var(--chip); border-radius: 5px; padding: 0 5px; font-size: 11px; }
+
+/* Console */
+.dt-head { padding: 12px 14px; border-bottom: 1px solid var(--border); position: relative; }
+.dt-title-row { display: flex; align-items: center; gap: 8px; }
+.dt-title { font-size: 14px; font-weight: 600; }
+.kind { padding: 0 7px; border-radius: 5px; background: var(--chip); font-size: 11px; color: var(--text2); }
+.sp { flex: 1; }
+.dt-meta { margin-top: 5px; color: var(--text2); font-size: 12px; display: flex; gap: 8px; align-items: center; }
+.hbtn { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 6px; background: var(--chip); color: var(--text2); font-size: 11.5px; }
+.pop.anch { position: absolute; left: 14px; top: 42px; width: 400px; z-index: 5; }
+
+/* phone */
+.phone { width: 300px; margin: 0 auto; border-radius: 34px; border: 8px solid #111; background: var(--panel); box-shadow: var(--shadow); overflow: hidden; }
+.phone .sheet { padding: 14px 14px 18px; min-height: 420px; }
+.phone .grab { width: 38px; height: 4px; border-radius: 2px; background: var(--border); margin: 0 auto 10px; }
+.phone .kv { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.phone .kv span:first-child { color: var(--text2); }
+.phone .tl li { padding: 6px 2px; }
+
+/* settings */
+.set { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.srow { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 14px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--border); }
+.srow:first-child { border-top: 0; }
+.srow .st { font-size: 13px; font-weight: 500; }
+.srow .sd { font-size: 12px; color: var(--text2); margin-top: 1px; }
+.srow.sub { padding-left: 34px; background: var(--panel2); }
+.sw { width: 34px; height: 20px; border-radius: 999px; background: var(--ok); position: relative; display: inline-block; }
+.sw::after { content: ""; position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.sw.off { background: var(--border); } .sw.off::after { right: auto; left: 2px; }
+.lvl { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 999px; margin-right: 8px; background: var(--chip); color: var(--text2); }
+.lvl.l2 { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.lvl.l1 { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.agenthead { padding: 9px 16px; background: var(--panel2); border-top: 1px solid var(--border); font-weight: 600; font-size: 12px; color: var(--text2); display: flex; gap: 8px; align-items: center; }
+
+.i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2.5px; flex: none; }
+.i.sm { width: 12px; height: 12px; }
+.chev { gap: 4px; }
+.tl li::before { content: ""; position: absolute; left: 11.5px; top: 17px; bottom: -7px; width: 1px; background: var(--border); }
+.tl li:last-child::before { display: none; }
+.tl .dot { position: relative; z-index: 1; background: var(--panel); }
+.tl li.now .dot { background: var(--accent); }
+.foot { display: flex; align-items: center; gap: 4px; }
+.search .i { color: var(--text3); }
+.hbtn { gap: 5px; }
+.ico .i { width: 14px; height: 14px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-history" viewBox="0 0 16 16"><path d="M2.4 8A5.6 5.6 0 1 0 4 4.05"/><path d="M2.2 2.4v2.5h2.5"/><path d="M8 5.1V8l1.9 1.2"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="i-chevr" viewBox="0 0 16 16"><path d="m6.5 4.5 3.5 3.5-3.5 3.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.6" y="5.6" width="8" height="8" rx="1.8"/><path d="M10.4 5.6V4.1a1.8 1.8 0 0 0-1.8-1.8H4A1.8 1.8 0 0 0 2.2 4.1v4.6A1.8 1.8 0 0 0 4 10.5h1.6"/></symbol>
+  <symbol id="i-jump" viewBox="0 0 16 16"><path d="M9.2 2.6h4.2v4.2"/><path d="M13.4 2.6 7.6 8.4"/><path d="M12 9.6v2.6a1.3 1.3 0 0 1-1.3 1.3H3.8a1.3 1.3 0 0 1-1.3-1.3V5.3A1.3 1.3 0 0 1 3.8 4h2.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.4"/><path d="m10.3 10.3 3.2 3.2"/></symbol>
+  <symbol id="i-fork" viewBox="0 0 16 16"><path d="M4 3v3.2C4 8 5.5 9 7.2 9H9.5M8 4l3 3-3 3M4 6.5V13"/></symbol>
+  <symbol id="i-term" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4 6l2.5 2L4 10M8 10.2h3.5"/></symbol>
+  <symbol id="i-todo" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M4.6 6 6 7.4 8.2 5M9.8 6.6h1.8M4.8 10.4h6.8"/></symbol>
+</svg>
+<div class="wrap">
+
+<h1>会话标题历史 · UI 示意</h1>
+<p class="note">静态示意，<b>不是最终视觉</b>，只用来对齐「放在哪、怎么交互、搜索怎么命中」。数据取自你本机 <code>history.jsonl</code> 里 <b>Antigravity · my-skills · 7ddd0667</b> 这个会话的真实标题（4 天 14 个标题 / 33 个请求）。标记 <span class="tag rec">推荐</span> 的是我倾向的方案。</p>
+
+<!-- ============ 1. 弹窗 ============ -->
+<h2>① 弹窗：标题历史怎么打开（对应问题 Q10）</h2>
+<p class="note">现状：macOS 标题条里的标题是<b>纯展示</b>（鼠标事件穿透到可拖动的标题栏，完整标题放在 Agent 徽章的悬浮卡片里）；Windows / Linux 把标题写进原生窗口标题。所以 Windows / Linux 只能走「徽章悬浮卡片」这一条路。</p>
+
+<div class="grid g3" style="grid-template-columns: 1.5fr 1fr 1fr;">
+  <!-- A -->
+  <div class="col">
+    <h3>方案 A <span class="tag rec">推荐</span> 标题旁加一个小的「历史图标 14 ⌄」按钮，只有它可点</h3>
+    <div class="win" style="height: 490px;">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="strip">
+          <svg viewBox="0 0 12 12"><path d="M2 3.5h8M2 6h8M2 8.5h5"/></svg>
+          <span class="t">检查并恢复 AskHuman 配对与设置</span>
+          <span class="chev open"><svg class="i sm"><use href="#i-history"/></svg>14<svg class="i sm"><use href="#i-chev"/></svg></span>
+        </div>
+      </div>
+      <div class="pop drop">
+        <div class="hd"><span>本会话的标题历史 · 14 个 · 12-08 → 12-10</span><span>↑ 最新</span></div>
+        <ul class="tl">
+          <li class="now"><span class="dot"></span><div><div class="ti">检查并恢复 AskHuman 配对与设置</div><div class="me">现在 · 12-10 09:04 <span class="src">Agent</span> · 1 个请求</div></div><span class="acts"></span></li>
+          <li class="show"><span class="dot"></span><div><div class="ti">对比 Elpass、1Password 与 Bitwarden</div><div class="me">12-09 14:19 <span class="src">Agent</span> · 3 个请求</div></div><span class="acts"><span class="ico" title="复制标题"><svg class="i "><use href="#i-copy"/></svg></span><span class="ico" title="在 History 中查看该时段的请求"><svg class="i "><use href="#i-jump"/></svg></span></span></li>
+          <li><span class="dot"></span><div><div class="ti">调研 Elpass 是否支持 CLI 与 Agent 登录打通</div><div class="me">12-09 01:09 <span class="src">Agent</span> · 1 个请求</div></div><span class="acts"></span></li>
+          <li><span class="dot"></span><div><div class="ti">安装集成 agent-browser 并调研浏览器登录与 Apple Passwords</div><div class="me">12-09 01:07 <span class="src">Agent</span> · 1 个请求</div></div><span class="acts"></span></li>
+          <li><span class="dot"></span><div><div class="ti">调研与排查本机浏览器自动化工具</div><div class="me">12-09 00:57 <span class="src you">你改的</span> · 1 个请求</div></div><span class="acts"></span></li>
+          <li><span class="dot"></span><div><div class="ti">安装 AXe v2.2.0、集成同步并整理 duoctl</div><div class="me">12-09 00:40 <span class="src">Agent</span> · 2 个请求</div></div><span class="acts"></span></li>
+        </ul>
+        <span class="foot">查看全部 14 个标题 · 在 History 中打开此会话<svg class="i sm"><use href="#i-chevr"/></svg></span>
+      </div>
+      <div class="navbar" style="margin-top: 4px;"><span class="brand-dot"></span><b>AskHuman</b><span class="chipx"><span class="badge"></span>Antigravity</span></div>
+      <div class="body"><div class="q" style="width:70%"></div><div class="q" style="width:92%"></div><div class="q" style="width:55%"></div></div>
+    </div>
+    <p class="cap">只有按钮区域不可拖动，标题条其余部分仍可拖窗口。行内悬浮出现：复制标题、「在 History 中查看该时段的请求」。</p>
+  </div>
+
+  <!-- B -->
+  <div class="col">
+    <h3>方案 B <span class="tag alt">备选</span> 整个标题可点击</h3>
+    <div class="win" style="height: 150px;">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="strip whole">
+          <svg viewBox="0 0 12 12"><path d="M2 3.5h8M2 6h8M2 8.5h5"/></svg>
+          <span class="t">检查并恢复 AskHuman 配对与设置</span><svg class="i sm"><use href="#i-chev"/></svg>
+        </div>
+      </div>
+      <div class="navbar"><span class="brand-dot"></span><b>AskHuman</b><span class="chipx"><span class="badge"></span>Antigravity</span></div>
+      <div class="body"><div class="q" style="width:70%"></div><div class="q" style="width:92%"></div></div>
+    </div>
+    <p class="cap">发现性最好（整条标题都是按钮），但标题条中间一大段不再能拖动窗口；popup 是浮窗，用户常抓标题条移动它。下拉内容与 A 相同。</p>
+  </div>
+
+  <!-- C -->
+  <div class="col">
+    <h3>方案 C <span class="tag alt">备选</span> 标题条保持纯展示，只放进悬浮卡片</h3>
+    <div class="win" style="height: 150px;">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="strip">
+          <svg viewBox="0 0 12 12"><path d="M2 3.5h8M2 6h8M2 8.5h5"/></svg>
+          <span class="t">检查并恢复 AskHuman 配对与设置</span>
+        </div>
+      </div>
+      <div class="navbar"><span class="brand-dot"></span><b>AskHuman</b><span class="chipx"><span class="badge"></span>Antigravity</span></div>
+      <div class="body"><div class="q" style="width:70%"></div><div class="q" style="width:92%"></div></div>
+    </div>
+    <p class="cap">改动最小、与现有「display only」一致；代价是要先 hover 徽章才能看到历史，发现性最低。</p>
+  </div>
+</div>
+
+<div class="grid g2" style="margin-top: 22px;">
+  <div class="col">
+    <h3>所有方案共有：Agent 徽章悬浮卡片里多一节「标题历史」（Windows / Linux 唯一入口）</h3>
+    <div class="pop hovercard">
+      <h4><span class="badge" style="width:20px;height:20px;border-radius:6px"></span>检查并恢复 AskHuman 配对与设置</h4>
+      <div class="row"><b>会话 ID</b><code>7ddd0667-ca3b-4251-ae19-ef1f3caf929d</code><span class="ico"><svg class="i "><use href="#i-copy"/></svg></span></div>
+      <div class="row"><b>模型</b><span>（模型 / 上下文等现有信息照旧，略）</span></div>
+      <div class="sec">
+        <div class="hd" style="padding:0 0 4px"><span>标题历史 · 14 个</span></div>
+        <ul class="tl">
+          <li class="now"><span class="dot"></span><div><div class="ti">检查并恢复 AskHuman 配对与设置</div><div class="me">现在</div></div><span></span></li>
+          <li><span class="dot"></span><div><div class="ti">对比 Elpass、1Password 与 Bitwarden</div><div class="me">12-09 14:19</div></div><span></span></li>
+          <li><span class="dot"></span><div><div class="ti">调研 Elpass 是否支持 CLI 与 Agent 登录打通</div><div class="me">12-09 01:09</div></div><span></span></li>
+        </ul>
+        <span class="foot" style="margin-top:2px">全部 14 个 · 在 History 中打开<svg class="i sm"><use href="#i-chevr"/></svg></span>
+      </div>
+    </div>
+  </div>
+  <div class="col">
+    <h3>下拉 / 卡片里每一行的信息</h3>
+    <ul style="margin:0; padding-left: 18px; color: var(--text2)">
+      <li><b>标题</b>（当前标题高亮）；</li>
+      <li><b>开始时间</b> 与 <b>来源</b>：Agent（显式设置）/ 你改的（手动改名）/ 自动（宿主生成）；</li>
+      <li><b>该标题时段内的请求数</b>（来自 History；没有请求的时段不显示）；</li>
+      <li>悬浮操作：<b>复制标题</b>；<b>在 History 中查看该时段的请求</b>（打开 History 并把范围定位到「该会话 + 该时间段」）；</li>
+      <li>行数多时只列最近 6 条，底部「查看全部」进入 History 的该会话。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ============ 2. History 搜索 ============ -->
+<h2>② History 窗口：搜索怎么命中历史标题（对应问题 Q11）</h2>
+<p class="note">场景：你搜 <b>hopper</b>。那件事发生在这个会话的第 3 个标题「落地 mcpx 托管 Hopper 与原生 CLI Skill」期间（12-08 23:51–23:54，2 个请求）；而这个会话现在的标题已经是「检查并恢复 AskHuman 配对与设置」，一共 33 个请求。</p>
+
+<div class="grid g3">
+  <div class="col">
+    <h3>方案 A <span class="tag rec">推荐</span> 精确到「标题生效的那段时间」</h3>
+    <div class="win hwin">
+      <div class="searchbar"><div class="search"><svg class="i "><use href="#i-search"/></svg><mark>hopper</mark></div><div class="scope">全部项目 · 全部会话</div></div>
+      <div class="hlist">
+        <div class="entry"><div class="l1"><b>落地完成报告：mcpx 托管 Hopper + matte / open-computer-use 原生…</b><span class="ts">12-08 23:51</span></div>
+          <div class="l2"><span class="pill">Antigravity · my-skills · 7ddd0667</span><span class="pill old">曾用名</span><span class="pill hit">落地 mcpx 托管 Hopper 与原生 CLI Skill</span><span>（当时的标题）</span></div></div>
+        <div class="entry"><div class="l1"><b>已完成提交推送与孤儿清理 + 你的 3 个问题解答</b><span class="ts">12-08 23:54</span></div>
+          <div class="l2"><span class="pill">Antigravity · my-skills · 7ddd0667</span><span class="pill old">曾用名</span><span class="pill hit">落地 mcpx 托管 Hopper 与原生 CLI Skill</span></div></div>
+        <div class="banner">该会话另有 31 个请求属于其他标题时段（当前标题：检查并恢复 AskHuman 配对与设置） · <span style="color:var(--accent)">查看整个会话</span></div>
+      </div>
+    </div>
+    <p class="cap">只显示那件事发生时段的请求；一眼看到「当时叫什么 / 现在叫什么」。没有请求记录的会话（比如只改过标题、从没问过 AskHuman）会在底部以「会话」行出现。</p>
+  </div>
+
+  <div class="col">
+    <h3>方案 B <span class="tag alt">备选</span> 命中任一历史标题 → 整个会话的请求全部出现</h3>
+    <div class="win hwin">
+      <div class="searchbar"><div class="search"><svg class="i "><use href="#i-search"/></svg><mark>hopper</mark></div><div class="scope">全部项目 · 全部会话</div></div>
+      <div class="hlist">
+        <div class="banner" style="margin-top:0">按会话命中：Antigravity · 7ddd0667 · <b>33 个请求</b></div>
+        <div class="entry"><div class="l1"><b>调研 MCP 管理与热切换工具…</b><span class="ts">12-08 19:41</span></div><div class="l2"><span class="pill old">曾用名</span><span class="pill hit">落地 mcpx 托管 Hopper…</span></div></div>
+        <div class="entry"><div class="l1"><b>对比 Elpass、1Password 与 Bitwarden…</b><span class="ts">12-09 14:19</span></div><div class="l2"><span class="pill old">曾用名</span><span class="pill hit">落地 mcpx 托管 Hopper…</span></div></div>
+        <div class="entry"><div class="l1"><b>… 另外 31 个请求</b></div></div>
+      </div>
+    </div>
+    <p class="cap">实现最简单（和现在「搜当前标题 → 整个会话命中」一致），但一个 14 个标题的会话会整个涌出来，反而找不到那件事。</p>
+  </div>
+
+  <div class="col">
+    <h3>方案 C <span class="tag alt">备选</span> 在 A 之上，顶部再加「会话」卡片</h3>
+    <div class="win hwin">
+      <div class="searchbar"><div class="search"><svg class="i "><use href="#i-search"/></svg><mark>hopper</mark></div><div class="scope">全部项目 · 全部会话</div></div>
+      <div class="hlist">
+        <div class="sesscard"><div class="nm">Antigravity · my-skills · 7ddd0667</div>
+          <div class="sub">现在叫「检查并恢复 AskHuman 配对与设置」 · 14 个标题 · 最近活动 12-10 09:04</div>
+          <div class="sub">命中曾用名：<span class="pill hit">落地 mcpx 托管 Hopper 与原生 CLI Skill</span> 12-08 23:51</div>
+          <div class="btns"><span class="btn">查看该时段请求 (2)</span><span class="btn">复制恢复命令</span></div></div>
+        <div class="entry"><div class="l1"><b>落地完成报告：mcpx 托管 Hopper…</b><span class="ts">12-08 23:51</span></div><div class="l2"><span class="pill old">曾用名</span></div></div>
+        <div class="entry"><div class="l1"><b>已完成提交推送与孤儿清理…</b><span class="ts">12-08 23:54</span></div><div class="l2"><span class="pill old">曾用名</span></div></div>
+      </div>
+    </div>
+    <p class="cap">多一层「会话」视角：可以直接复制恢复命令（如 <code class="cmd">grok -r &lt;id&gt;</code> / <code class="cmd">claude --resume &lt;id&gt;</code>）；改动更大，UI 更重。</p>
+  </div>
+</div>
+
+<!-- ============ 3. Console / iOS ============ -->
+<h2>③ Agents Console 与 iOS（P1 一并交付，同一个时间线组件）</h2>
+<div class="grid g2">
+  <div class="col">
+    <h3>Agents Console · 会话详情头部：标题旁一个「历史图标 + 14」按钮，点开同一个时间线</h3>
+    <div class="win" style="height: 330px;">
+      <div class="dt-head">
+        <div class="dt-title-row"><span class="badge" style="width:18px;height:18px;border-radius:5px"></span><span class="kind">Antigravity</span><span class="dt-title">检查并恢复 AskHuman 配对与设置</span><span class="hbtn" style="background:var(--accent-soft);color:var(--accent)"><svg class="i sm"><use href="#i-history"/></svg>14<svg class="i sm"><use href="#i-chev"/></svg></span><span class="sp"></span><span class="ico"><svg class="i "><use href="#i-fork"/></svg></span><span class="ico"><svg class="i "><use href="#i-term"/></svg></span><span class="ico"><svg class="i "><use href="#i-todo"/></svg></span></div>
+        <div class="dt-meta"><span style="color:var(--ok)">● 空闲</span><span>· 2 天前</span></div>
+        <div class="pop anch">
+          <div class="hd"><span>本会话的标题历史 · 14 个</span></div>
+          <ul class="tl">
+            <li class="now"><span class="dot"></span><div><div class="ti">检查并恢复 AskHuman 配对与设置</div><div class="me">现在 · 12-10 09:04 <span class="src">Agent</span></div></div><span></span></li>
+            <li><span class="dot"></span><div><div class="ti">对比 Elpass、1Password 与 Bitwarden</div><div class="me">12-09 14:19 <span class="src">Agent</span></div></div><span></span></li>
+            <li><span class="dot"></span><div><div class="ti">调研 Elpass 是否支持 CLI 与 Agent 登录打通</div><div class="me">12-09 01:09 <span class="src">Agent</span></div></div><span></span></li>
+          </ul>
+          <span class="foot">查看全部 14 个标题<svg class="i sm"><use href="#i-chevr"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <p class="cap">Console 侧栏会话行保持现状（只显示当前标题，不加搜索）。</p>
+  </div>
+  <div class="col">
+    <h3>iOS · 会话详情里多一节「标题历史」，History 搜索同样命中曾用名</h3>
+    <div class="phone"><div class="sheet">
+      <div class="grab"></div>
+      <div style="font-weight:600; font-size:15px; margin-bottom:6px">检查并恢复 AskHuman 配对与设置</div>
+      <div class="kv"><span>Agent</span><span>Antigravity</span></div>
+      <div class="kv"><span>项目</span><span>my-skills</span></div>
+      <div class="kv"><span>会话 ID</span><span style="font-family:ui-monospace,Menlo,monospace">7ddd0667…</span></div>
+      <div style="margin:12px 0 2px; font-size:11px; color:var(--text3)">标题历史 · 14 个</div>
+      <ul class="tl">
+        <li class="now"><span class="dot"></span><div><div class="ti">检查并恢复 AskHuman 配对与设置</div><div class="me">现在</div></div><span></span></li>
+        <li><span class="dot"></span><div><div class="ti">对比 Elpass、1Password 与 Bitwarden</div><div class="me">12-09 14:19</div></div><span></span></li>
+        <li><span class="dot"></span><div><div class="ti">调研 Elpass 是否支持 CLI 与 Agent 登录打通</div><div class="me">12-09 01:09</div></div><span></span></li>
+        <li><span class="dot"></span><div><div class="ti" style="color:var(--accent)">全部 14 个<svg class="i sm"><use href="#i-chevr"/></svg></div></div><span></span></li>
+      </ul>
+    </div></div>
+    <p class="cap">iOS 需要线协议里加一个可选字段（旧版 App 忽略即可）和一次 TestFlight 发版，所以我会把它放在 P1 的最后一刀。</p>
+  </div>
+</div>
+
+<!-- ============ 4. 设置 ============ -->
+<h2>④ 设置：「允许 Agent 更新会话标题」（对应问题 Q7 / Q8）</h2>
+<p class="note">沿用 Settings → Agents 里已有的「能力行」样式（有状态胶囊、过期时出现「更新」、开关）。每个 Agent 一行，另有总开关和两个同步范围开关。下面的「能力等级」是<b>示意</b>，实际以 spike 验证结果为准。</p>
+<div class="grid g2">
+  <div class="col">
+    <div class="set">
+      <div class="srow"><div><div class="st">允许 Agent 更新会话标题</div><div class="sd">开启后，AskHuman 协议会让 Agent 在开始新任务时给会话起标题；关闭后协议里不再有这一节，<code class="cmd">AskHuman agents title</code> 也不再生效。</div></div><span class="sw"></span></div>
+      <div class="srow sub"><div><div class="st">同步到终端标题</div><div class="sd">Rex / tmux / Zellij / 普通终端（OSC 2）</div></div><span class="sw"></span></div>
+      <div class="srow sub"><div><div class="st">同步到 Agent 原生界面</div><div class="sd">让 Agent 自己的会话列表 / 侧栏也显示同一个标题</div></div><span class="sw"></span></div>
+      <div class="srow"><div><div class="st">记录会话标题历史</div><div class="sd">本机保存，可在 History 里按曾用名搜索；清空历史时一并清除。</div></div><span class="sw"></span></div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="set">
+      <div class="agenthead"><span class="badge"></span>Cursor</div>
+      <div class="srow"><div><div class="st">允许 Agent 更新会话标题</div><div class="sd"><span class="lvl l2">原生：实时</span>已写入协议</div></div><span class="sw"></span></div>
+      <div class="agenthead"><span class="badge"></span>Claude Code</div>
+      <div class="srow"><div><div class="st">允许 Agent 更新会话标题</div><div class="sd"><span class="lvl l1">原生：下一条消息后生效</span>已写入协议</div></div><span class="sw"></span></div>
+      <div class="agenthead"><span class="badge"></span>Grok</div>
+      <div class="srow"><div><div class="st">允许 Agent 更新会话标题</div><div class="sd"><span class="lvl">原生：不支持（仍同步 AskHuman 与终端标题）</span>已写入协议</div></div><span class="sw"></span></div>
+      <div class="agenthead"><span class="badge"></span>Pi</div>
+      <div class="srow"><div><div class="st">允许 Agent 更新会话标题</div><div class="sd"><span class="lvl">需「更新」协议后生效</span></div></div><span class="sw off"></span></div>
+    </div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>
