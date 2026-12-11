@@ -886,7 +886,7 @@ public actor MockBackend: RemoteBackend {
                 macId: macId, macName: name, requestId: id,
                 summary: RequestSummary(
                     id: id, kind: view.kind, project: view.project, agent: view.agent, sessionTitle: sessionTitle,
-                    createdAt: view.createdAt, preview: MockData.preview(of: view), contentHash: view.contentHash, size: 1_024
+                    createdAt: view.createdAt, preview: view.previewLine, contentHash: view.contentHash, size: 1_024
                 ),
                 view: view, receivedAt: date, unread: true, state: .pending
             ),

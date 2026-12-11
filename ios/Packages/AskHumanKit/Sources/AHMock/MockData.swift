@@ -668,24 +668,11 @@ public enum MockData {
                 macId: macId, macName: macName, requestId: view.id,
                 summary: RequestSummary(
                     id: view.id, kind: view.kind, project: view.project, agent: view.agent, sessionTitle: view.sessionTitle,
-                    createdAt: view.createdAt, preview: preview(of: view), contentHash: view.contentHash, size: 2_048
+                    createdAt: view.createdAt, preview: view.previewLine, contentHash: view.contentHash, size: 2_048
                 ),
                 view: view, receivedAt: now.addingTimeInterval(offset), unread: unread, state: .pending
             )
         }
-    }
-
-    static func preview(of view: RequestView) -> String {
-        // Like the Mac's `preview_of`: a request with no message has its first question for a preview.
-        let source: String
-        if let ask = view.ask {
-            let message = ask.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            source = message.isEmpty ? (ask.questions.first?.text ?? "") : message
-        } else {
-            source = view.confirm?.detail.summary ?? ""
-        }
-        let line = source.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
-        return String(line.prefix(120))
     }
 
     // MARK: history

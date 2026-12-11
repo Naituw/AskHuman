@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AskRequest, PopupInboxRequest } from "../../lib/types";
-import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, INBOX_TITLE_MAX, isAwayReport, nextInboxRequest } from "./inboxQueue";
+import { PREVIEW_LINE_MAX } from "../../lib/previewLine";
+import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, isAwayReport, nextInboxRequest } from "./inboxQueue";
 import { groupPages } from "./requestPageProjection";
 import { awayReport, note, permission, question, PROJECT } from "./pageProjection.testkit";
 function request(id: string, project: string, sequence: number): PopupInboxRequest {
@@ -87,8 +88,8 @@ describe("request inbox navigation", () => {
     it("cuts the report of a whats-next card after the limit and marks the cut", () => {
       const title = inboxTitle(whatsNext());
       // A cut that lands on a space does not leave the space in front of the ellipsis, so the title can be one shorter.
-      expect(length(title)).toBeGreaterThanOrEqual(INBOX_TITLE_MAX);
-      expect(length(title)).toBeLessThanOrEqual(INBOX_TITLE_MAX + 1);
+      expect(length(title)).toBeGreaterThanOrEqual(PREVIEW_LINE_MAX);
+      expect(length(title)).toBeLessThanOrEqual(PREVIEW_LINE_MAX + 1);
       expect(title.startsWith("Done step 0 finished and checked step 1 finished")).toBe(true);
       expect(title.endsWith("…")).toBe(true);
       expect(title).not.toMatch(/\s…$/);
@@ -99,7 +100,7 @@ describe("request inbox navigation", () => {
       stop.kind = "stop";
       const titles = [saying(report, asNote), stop, saying("context", ask => { ask.questions[0].message = report; })].map(inboxTitle);
       for (const title of titles) {
-        expect(length(title)).toBeLessThanOrEqual(INBOX_TITLE_MAX + 1);
+        expect(length(title)).toBeLessThanOrEqual(PREVIEW_LINE_MAX + 1);
         expect(title.endsWith("…")).toBe(true);
       }
       // What the card says is what leads the title, whichever kind of card it is.
@@ -107,7 +108,7 @@ describe("request inbox navigation", () => {
     });
 
     it("does not leave a space in front of the ellipsis", () => {
-      const head = "a".repeat(INBOX_TITLE_MAX - 1);
+      const head = "a".repeat(PREVIEW_LINE_MAX - 1);
       expect(inboxTitle(saying(`${head} ${"b".repeat(10)}`, asNote))).toBe(`${head}…`);
     });
 
@@ -115,20 +116,20 @@ describe("request inbox navigation", () => {
       const card = permission("perm", 9);
       if (card.interaction.type !== "confirm") throw new Error("Expected a confirm interaction");
       card.interaction.request.title = "x".repeat(500);
-      expect(length(inboxTitle(card))).toBe(INBOX_TITLE_MAX + 1);
+      expect(length(inboxTitle(card))).toBe(PREVIEW_LINE_MAX + 1);
       const file = saying("", ask => { asNote(ask); ask.message.files = [{ name: `${"n".repeat(300)}.md`, path: "/tmp/n.md", size: 1, isImage: false }]; });
-      expect(length(inboxTitle(file))).toBe(INBOX_TITLE_MAX + 1);
+      expect(length(inboxTitle(file))).toBe(PREVIEW_LINE_MAX + 1);
     });
 
     it("leaves a title that fits as it is, down to the last character", () => {
-      const exact = "a".repeat(INBOX_TITLE_MAX);
+      const exact = "a".repeat(PREVIEW_LINE_MAX);
       expect(inboxTitle(saying(exact, asNote))).toBe(exact);
       expect(inboxTitle(saying(`${exact}b`, asNote))).toBe(`${exact}…`);
     });
 
     it("counts characters rather than UTF-16 units, so an emoji is never left in half", () => {
-      const fits = "😀".repeat(INBOX_TITLE_MAX);
-      expect(fits.length).toBe(INBOX_TITLE_MAX * 2);
+      const fits = "😀".repeat(PREVIEW_LINE_MAX);
+      expect(fits.length).toBe(PREVIEW_LINE_MAX * 2);
       expect(inboxTitle(saying(fits, asNote))).toBe(fits);
       const title = inboxTitle(saying(`${fits}😀`, asNote));
       expect(title).toBe(`${fits}…`);

@@ -7,7 +7,7 @@ import type { PopupInboxRequest } from "../../lib/types";
 import { createCascade, styleBlock } from "./cssCascade.testkit";
 import InboxSidebar from "./InboxSidebar.vue";
 import sidebarSource from "./InboxSidebar.vue?raw";
-import { INBOX_TITLE_MAX } from "./inboxQueue";
+import { PREVIEW_LINE_MAX } from "../../lib/previewLine";
 import { groupPages } from "./requestPageProjection";
 
 // A session's notes as one row of the list (docs/specs/agent-note-groups.md H3), through the real Sidebar.
@@ -140,7 +140,7 @@ describe("a session's notes as one row of the Sidebar", () => {
       const card: PopupInboxRequest = { ...base, interaction: { type: "ask", request: { ...base.interaction.request, whatsNext: true, message: { text, files: [] } } } };
       const row = sidebar({ requests: [card] }).get('[data-inbox-row="wn"]');
       const tooltip = row.attributes("title")!;
-      expect(Array.from(tooltip).length).toBeLessThanOrEqual(INBOX_TITLE_MAX + 1);
+      expect(Array.from(tooltip).length).toBeLessThanOrEqual(PREVIEW_LINE_MAX + 1);
       expect(tooltip.endsWith("…")).toBe(true);
       expect(tooltip.startsWith("Step 0 is done and checked Step 1 is done")).toBe(true);
       expect(row.get("strong").text()).toBe(tooltip);

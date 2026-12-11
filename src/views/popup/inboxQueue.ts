@@ -1,3 +1,4 @@
+import { clipPreview, flattenMarkdown, PREVIEW_LINE_MAX } from "../../lib/previewLine";
 import type { PopupInboxRequest } from "../../lib/types";
 
 /** The fields the queue ordering reads; `inboxCollapse` runs the same ordering over its own request records. */
@@ -53,81 +54,29 @@ export function nextInboxRequest(ordered: Queued[], active: string, removed: Set
   const survivors = cycle.filter(r => !removed.has(r.requestId));
   return (survivors.find(r => r.project === project) ?? survivors[0])?.requestId ?? null;
 }
-/** Convert a Markdown snippet into a compact single-line summary for sidebar rows and tooltips. */
-function plainInboxText(raw: string): string {
-  const lines = raw
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map(line => line.trim())
-    // Drop fenced-code delimiters, standalone thematic breaks, and Markdown table divider rows.
-    .filter(
-      line =>
-        line.length > 0
-        && !/^```/.test(line)
-        && !/^(?:[-*_]\s*){3,}$/.test(line)
-        && !/^\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?$/.test(line),
-    )
-    .map(line =>
-      line
-        .replace(/^(?:>\s*)+/, "")
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "")
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/~~([^~]+)~~/g, "$1")
-        .replace(/\*\*([^*]+)\*\*/g, "$1")
-        .replace(/(^|[^\w])__([^_]+)__(?=[^\w]|$)/g, "$1$2")
-        .replace(/\*([^*]+)\*/g, "$1")
-        .replace(/(^|[^\w])_([^_]+)_(?=[^\w]|$)/g, "$1$2")
-        .replace(/[`*]/g, "")
-        .trim(),
-    )
-    .filter(Boolean);
-  return lines.join(" ").replace(/\s+/g, " ").trim();
-}
-
-/** The longest title an inbox row carries (characters). The row shows two lines of it and its tooltip shows all of it. */
-export const INBOX_TITLE_MAX = 100;
-
 /**
- * Cut `text` after `max` characters and mark the cut with an ellipsis, the way the daemon cuts a session title. It counts
- * characters rather than UTF-16 units, so an emoji is never split.
- */
-function clipInboxText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let end = 0;
-  let count = 0;
-  for (const char of text) {
-    if (count === max) return `${text.slice(0, end).trimEnd()}…`;
-    end += char.length;
-    count += 1;
-  }
-  return text;
-}
-
-/**
- * The line an inbox row leads with, which is also its tooltip: what the request says, cut after `INBOX_TITLE_MAX`
- * characters. The row clamps its own text to two lines, but a tooltip does not clamp anything, and the report of a
- * whats-next or Stop card or a note can run to pages.
+ * The line an inbox row leads with, which is also its tooltip: what the request says as one plain line, cut after
+ * `PREVIEW_LINE_MAX` characters (`lib/previewLine.ts`). The row clamps its own text to two lines, but a tooltip does
+ * not clamp anything, and the report of a whats-next or Stop card or a note can run to pages.
  */
 export function inboxTitle(request: PopupInboxRequest): string {
-  return clipInboxText(inboxText(request), INBOX_TITLE_MAX);
+  return clipPreview(inboxText(request));
 }
 
-/** What a request says, in full and as one plain line. */
+/** What a request says, as one plain line that is not cut yet. */
 function inboxText(request: PopupInboxRequest): string {
   const interaction = request.interaction;
-  if (interaction.type === "confirm") return plainInboxText(interaction.request.title);
+  if (interaction.type === "confirm") return flattenMarkdown(interaction.request.title, PREVIEW_LINE_MAX);
   const req = interaction.request;
+  const flat = (text: string) => flattenMarkdown(text, PREVIEW_LINE_MAX);
   // What's next and Stop cards carry fixed boilerplate questions ("What should we do next?", etc.);
   // lead with the completion report or last response in `message.text` instead.
   const preferMessage = req.whatsNext === true || req.async === true || request.kind === "stop";
   const firstFile = req.message.files[0]?.name ?? "";
   if (preferMessage) {
-    return plainInboxText(req.message.text) || firstFile || plainInboxText(req.questions[0]?.message ?? "");
+    return flat(req.message.text) || firstFile || flat(req.questions[0]?.message ?? "");
   }
-  return plainInboxText(req.questions[0]?.message ?? "") || plainInboxText(req.message.text) || firstFile;
+  return flat(req.questions[0]?.message ?? "") || flat(req.message.text) || firstFile;
 }
 export function inboxKind(request: PopupInboxRequest) {
   if (request.interaction.type === "ask" && request.interaction.request.async) return "note";

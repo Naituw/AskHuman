@@ -565,7 +565,7 @@ final class TestMac: @unchecked Sendable {
         let items = inbox.map { view in
             RequestSummary(
                 id: view.id, kind: view.kind, project: view.project, agent: view.agent, sessionTitle: view.sessionTitle,
-                createdAt: view.createdAt, preview: PhoneEngine.preview(of: view), contentHash: view.contentHash, size: 100
+                createdAt: view.createdAt, preview: view.previewLine, contentHash: view.contentHash, size: 100
             )
         }
         let current = rev
