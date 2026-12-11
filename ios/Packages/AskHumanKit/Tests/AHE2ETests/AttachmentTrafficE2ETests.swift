@@ -162,7 +162,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
         for line in list.stdout.split(whereSeparator: \.isNewline) where line.contains(environment.askHumanBinary) {
             guard let pid = line.split(separator: " ").first.flatMap({ Int32($0) }) else { continue }
             let detail = try await AHE2ETests.run("/bin/ps", ["eww", "-p", "\(pid)"], env: [:], cwd: mac.home, timeout: 20)
-            guard detail.stdout.contains("ASKHUMAN_HOME=\(mac.configDir.path)") else { continue }
+            guard detail.stdout.contains(mac.processMarker) else { continue }
             let time = try await AHE2ETests.run("/bin/ps", ["-o", "time=", "-p", "\(pid)"], env: [:], cwd: mac.home, timeout: 20)
             total += Self.seconds(inCPUTime: time.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
         }
