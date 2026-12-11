@@ -61,8 +61,10 @@ pub fn id_of_reference(raw: &str) -> Option<&str> {
     (only.range == (0..raw.len())).then(|| &raw[only.id.clone()])
 }
 
-/// A todo's text as the label of a reference: one short line, with the characters that would end a
-/// Markdown link label made harmless.
+/// A todo's text as the label of a reference: one short line, with every character that could change how
+/// the link parses made harmless. A bracket would end the label early, a backslash could escape the
+/// bracket that closes it, and a lone backtick could pair with one further on in the message and swallow
+/// the target.
 pub fn label_for(text: &str) -> String {
     let mut label = String::new();
     let mut chars = 0;
@@ -84,6 +86,8 @@ pub fn label_for(text: &str) -> String {
         label.push(match c {
             '[' => '(',
             ']' => ')',
+            '\\' => '/',
+            '`' => '\'',
             other => other,
         });
         chars += 1;
@@ -364,6 +368,24 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, ID);
         assert_eq!(found[0].label, "Fix the (login) page");
+    }
+
+    #[test]
+    fn a_label_made_from_awkward_text_still_reads_back_as_one_reference() {
+        for text in [
+            "ends with a backslash \\",
+            "\\",
+            "a \\] b",
+            "cut inside `a code span` and `another",
+            "`",
+            "``",
+        ] {
+            let message = format!("see {} and `code` after", link(text, ID));
+            let found = find(&message);
+            assert_eq!(found.len(), 1, "{text:?} in {message:?}");
+            assert_eq!(found[0].id, ID, "{text:?}");
+            assert!(!label_for(text).contains(['\\', '`', '[', ']']), "{text:?}");
+        }
     }
 
     #[test]
