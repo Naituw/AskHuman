@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "description": "The register of message elements: what a message can show besides plain Markdown, and what every surface does with it. docs/message-elements.md explains it; scripts/message-elements.node-test.mjs checks it against the repository.",
+  "families": {
+    "embed": "A block inside the text, written as a fenced code block with a directive.",
+    "reference": "A Markdown link or image that names something outside the message.",
+    "attachment": "A file that travels beside the text, not inside it."
+  },
+  "surfaces": ["desktop", "phone", "im"],
+  "elements": [
+    {
+      "name": "html-preview",
+      "family": "embed",
+      "syntax": "A fenced code block whose info string starts with html or htm. The word preview renders it at once; without it the reader taps to preview.",
+      "desktop": {
+        "status": "shipped",
+        "behavior": "Sandboxed iframe in the message (allow-scripts only, no same-origin, offline CSP); the page can be annotated."
+      },
+      "phone": {
+        "status": "shipped",
+        "behavior": "Sandboxed web view with the same automatic or manual rule; annotations need the html_annotations capability."
+      },
+      "im": {
+        "status": "shipped",
+        "behavior": "Sent as an ordinary code block holding the HTML source."
+      },
+      "text": "The block is code: search and copy see its source; annotations address it by blockIndex.",
+      "sidecar": "none",
+      "capability": "html_annotations (annotations only; showing the block needs none)",
+      "legacy": "A code block with the source.",
+      "security": "The iframe sandbox is never loosened; the annotation editor is drawn by the host outside the sandbox.",
+      "specs": ["docs/specs/html-annotations.md"],
+      "fixtures": [],
+      "implementations": [
+        "src/lib/markdown.ts",
+        "src/components/MarkdownContent.vue",
+        "src/components/HtmlSandboxFrame.vue",
+        "ios/AskHuman/Resources/WebMarkdown/render.js"
+      ]
+    },
+    {
+      "name": "mermaid",
+      "family": "embed",
+      "syntax": "A fenced code block whose info string is mermaid.",
+      "desktop": {
+        "status": "shipped",
+        "behavior": "Rendered as a diagram after the page has loaded; the source stays available."
+      },
+      "phone": {
+        "status": "shipped",
+        "behavior": "Rendered by the bundled mermaid script in the web view."
+      },
+      "im": {
+        "status": "shipped",
+        "behavior": "Sent as an ordinary code block holding the diagram source."
+      },
+      "text": "The block is code: search and copy see its source.",
+      "sidecar": "none",
+      "capability": "none",
+      "legacy": "A code block with the source.",
+      "security": "The diagram is drawn from text only; nothing is fetched.",
+      "specs": [],
+      "fixtures": [],
+      "implementations": [
+        "src/lib/markdown.ts",
+        "ios/AskHuman/Resources/WebMarkdown/render.js"
+      ]
+    },
+    {
+      "name": "file-link",
+      "family": "reference",
+      "syntax": "A Markdown link or image whose target is a local path: absolute, a file:// URL, or relative to the project; a line range may follow (#L10-L20 or :10-20).",
+      "desktop": {
+        "status": "shipped",
+        "behavior": "Opens the file in the attachment preview panel at the line range; images show inline."
+      },
+      "phone": {
+        "status": "shipped",
+        "behavior": "Link with a file icon that opens the native previewer; images show inline. The file comes through the sidecar."
+      },
+      "im": {
+        "status": "shipped",
+        "behavior": "The link text stays in the message; the path is not opened."
+      },
+      "text": "The label is the visible text for search, copy and annotation.",
+      "sidecar": "inline_assets, keyed by ref_key, at most 32 targets per request",
+      "capability": "inline_assets",
+      "legacy": "An inert link whose label is readable.",
+      "security": "Only paths the message names are registered; a relative path may not climb out of the project; a file:// URL with a remote host is ignored; larger than 10 MiB is reported as too large and not sent.",
+      "specs": ["docs/specs/remote-inline-assets.md"],
+      "fixtures": ["ios/Fixtures/wire-v1/inline_ref_keys.json"],
+      "implementations": [
+        "src-tauri/src/inline_links.rs",
+        "src/lib/inlineRef.ts",
+        "ios/Packages/AskHumanKit/Sources/AHProtocol/InlineRef.swift",
+        "ios/AskHuman/Resources/WebMarkdown/render.js"
+      ]
+    },
+    {
+      "name": "todo-ref",
+      "family": "reference",
+      "syntax": "[label](askhuman://todo/<id>). The tool hands out the whole link as the todo's ref; an Agent pastes it as it is.",
+      "desktop": {
+        "status": "planned",
+        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. A click opens the todo, with its thread, in the panel beside the message."
+      },
+      "phone": {
+        "status": "shipped",
+        "behavior": "Written out as text for now (the label and a short id). A chip that opens a native todo page comes with the message_refs capability."
+      },
+      "im": {
+        "status": "shipped",
+        "behavior": "Written out as text, label and short id, before the message is sent. An askhuman: link never reaches an IM channel."
+      },
+      "text": "The label is the visible text; the state decoration is drawn beside it and is never part of the text, so search, copy and annotation are unaffected.",
+      "sidecar": "none today (the Mac resolves the id itself); the refs sidecar comes with the phone chip",
+      "capability": "message_refs (planned, for the phone)",
+      "legacy": "Plain text with the label readable.",
+      "security": "Opens a read-only view; never handed to the system to open. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
+      "specs": [],
+      "fixtures": ["ios/Fixtures/wire-v1/todo_refs.json"],
+      "implementations": [
+        "src-tauri/src/todo_refs.rs",
+        "src-tauri/src/channels/conversation.rs",
+        "src-tauri/src/ios/views.rs",
+        "src-tauri/src/ios/history_view.rs"
+      ]
+    },
+    {
+      "name": "attachment",
+      "family": "attachment",
+      "syntax": "A file given with -f (or files in the tool call); it travels beside the message text.",
+      "desktop": {
+        "status": "shipped",
+        "behavior": "Chips under the message; a click opens the preview panel (rendered, or complete source when too large to render)."
+      },
+      "phone": {
+        "status": "shipped",
+        "behavior": "Asset references fetched on demand and shown in the native previewer."
+      },
+      "im": {
+        "status": "shipped",
+        "behavior": "Sent as files by the channels that can carry them."
+      },
+      "text": "Not part of the text.",
+      "sidecar": "AssetRef list on the message",
+      "capability": "none",
+      "legacy": "Not applicable: attachments are part of the base protocol.",
+      "security": "A file can be delivered only if it can be viewed (one shared size table); the wire carries asset ids, never local paths.",
+      "specs": ["docs/specs/attachment-annotations.md"],
+      "fixtures": ["ios/Fixtures/preview-limits/cases.json"],
+      "implementations": [
+        "src-tauri/src/attachment_preview/limits.rs",
+        "ios/Packages/AskHumanKit/Sources/AHProtocol/PreviewLimits.swift"
+      ]
+    }
+  ]
+}

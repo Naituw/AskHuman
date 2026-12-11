@@ -405,7 +405,8 @@ pub fn ask_view(
         .questions
         .iter()
         .map(|question| QuestionView {
-            text: question.message.clone(),
+            // The phone cannot open a reference to a todo yet: it reads it out as text.
+            text: crate::todo_refs::flatten(&question.message).into_owned(),
             options: question
                 .predefined_options
                 .iter()
@@ -436,7 +437,7 @@ pub fn ask_view(
             quick_reply: None,
             is_markdown: request.is_markdown,
             message: MessageView {
-                text: request.message.text.clone(),
+                text: crate::todo_refs::flatten(&request.message.text).into_owned(),
                 files,
             },
             questions,
@@ -647,6 +648,19 @@ mod tests {
         request.whats_next = true;
         let ask = ask_view(&request, &origin(), 1, 1).view.ask.unwrap();
         assert_eq!(ask.questions[0].text, "What should we do next?");
+    }
+
+    #[test]
+    fn ask_view_writes_out_references_to_todos_for_a_phone_that_cannot_open_them() {
+        let link = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
+        let request = AskRequest::new(
+            MessagePrompt::new(format!("About {link}"), Vec::new()),
+            vec![Question::new(format!("Start {link}?"), vec![])],
+            true,
+        );
+        let ask = ask_view(&request, &origin(), 1, 1).view.ask.unwrap();
+        assert_eq!(ask.message.text, "About 📌 Fix login (#a1b2c3d4)");
+        assert_eq!(ask.questions[0].text, "Start 📌 Fix login (#a1b2c3d4)?");
     }
 
     /// The phone offers notes on the message only for a question the Mac marked as annotatable;

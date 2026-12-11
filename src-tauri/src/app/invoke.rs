@@ -363,6 +363,8 @@ fn todo(invoke: Invoke<Wry>) -> bool {
         crate::commands::todos_note,
         crate::commands::todos_answer,
         crate::commands::todos_thread_remove,
+        crate::commands::todos_ref_states,
+        crate::commands::todos_get_ref,
         crate::commands::todos_clear,
         crate::commands::todos_reorder,
         crate::commands::todos_history,

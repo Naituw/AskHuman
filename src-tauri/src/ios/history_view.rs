@@ -99,14 +99,23 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
         at: entry.timestamp_ms,
         channel: entry.channel.clone(),
         markdown: entry.is_markdown,
-        message: clip(&entry.message.text, HISTORY_MESSAGE_MAX_CHARS),
+        // The phone cannot open a reference to a todo yet: it reads it out as text.
+        message: clip(
+            &crate::todo_refs::flatten(&entry.message.text),
+            HISTORY_MESSAGE_MAX_CHARS,
+        ),
         attachments: entry.message.files.len() as u64,
         pictures: Vec::new(),
         qs: entry
             .questions
             .iter()
             .enumerate()
-            .map(|(index, question)| question_of(&question.message, entry.answers.get(index)))
+            .map(|(index, question)| {
+                question_of(
+                    &crate::todo_refs::flatten(&question.message),
+                    entry.answers.get(index),
+                )
+            })
             .collect(),
         notes: entry.annotations.len() as u64,
         attachment_annotations: project_attachment_annotations(entry),
@@ -793,6 +802,17 @@ mod tests {
         for leaked in ["/Users", "/tmp", "log.txt", "shot.png", "a passage", "why?"] {
             assert!(!json.contains(leaked), "{leaked} is on the wire");
         }
+    }
+
+    #[test]
+    fn references_to_todos_are_written_out_for_the_phone() {
+        let link = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
+        let mut recorded = entry();
+        recorded.message.text = format!("About {link}");
+        recorded.questions[0].message = format!("Start {link}?");
+        let exchange = exchange_of(&recorded);
+        assert_eq!(exchange.message, "About 📌 Fix login (#a1b2c3d4)");
+        assert_eq!(exchange.qs[0].text, "Start 📌 Fix login (#a1b2c3d4)?");
     }
 
     #[test]

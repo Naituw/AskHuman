@@ -1057,6 +1057,8 @@ pub struct DoneTodoEntryView {
     done_by: Option<String>,
     /// How it left the queue; absent in history recorded before this was kept.
     done_how: Option<crate::todos::DoneHow>,
+    /// What was written on it before it was done, oldest first.
+    thread: Vec<TodoThreadItemView>,
 }
 
 impl From<crate::todos::DoneTodoEntry> for DoneTodoEntryView {
@@ -1078,8 +1080,90 @@ impl From<crate::todos::DoneTodoEntry> for DoneTodoEntryView {
                 .iter()
                 .map(TodoAttachmentView::from)
                 .collect(),
+            thread: entry
+                .thread
+                .iter()
+                .filter_map(TodoThreadItemView::from_item)
+                .collect(),
         }
     }
+}
+
+/// How a todo that a message refers to looks now (the chip standing for it), and where it sits.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoRefStateView {
+    id: String,
+    state: crate::todos::RefState,
+    /// The project directory it sits under on this Mac; empty when it is not here.
+    project: String,
+}
+
+/// References one message may ask about at once; a message holds far fewer.
+const MAX_REF_STATES: usize = 200;
+
+/// The state of each todo a message refers to, found by id alone. An id that names nothing here (a
+/// todo that was deleted, or one that has not synced to this Mac) comes back as `gone`.
+#[tauri::command]
+pub async fn todos_ref_states(ids: Vec<String>) -> Vec<TodoRefStateView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = crate::todos::snapshot();
+        let now_ms = crate::todos::now_ms();
+        let mut seen = std::collections::HashSet::new();
+        ids.into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .take(MAX_REF_STATES)
+            .map(|id| match file.locate(&id) {
+                Some(found) => TodoRefStateView {
+                    state: found.state(now_ms),
+                    project: found.project().to_string(),
+                    id,
+                },
+                None => TodoRefStateView {
+                    id,
+                    state: crate::todos::RefState::Gone,
+                    project: String::new(),
+                },
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The todo a reference opens: pending (the thread panel works on it) or finished (read only).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoRefView {
+    project: String,
+    pending: Option<TodoEntryView>,
+    done: Option<DoneTodoEntryView>,
+    /// Characters one note, question or answer on the thread may hold: the panel limits its boxes to it.
+    thread_text_max: usize,
+}
+
+/// The todo a reference names, found by id alone; `None` when it is not on this Mac.
+#[tauri::command]
+pub async fn todos_get_ref(id: String) -> Option<TodoRefView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::locate(&id).map(|found| match found {
+            crate::todos::Located::Pending { project, entry } => TodoRefView {
+                project,
+                pending: Some(TodoEntryView::from(entry)),
+                done: None,
+                thread_text_max: crate::todos::MAX_TEXT_CHARS,
+            },
+            crate::todos::Located::Done { project, entry } => TodoRefView {
+                project,
+                pending: None,
+                done: Some(DoneTodoEntryView::from(entry)),
+                thread_text_max: crate::todos::MAX_TEXT_CHARS,
+            },
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]

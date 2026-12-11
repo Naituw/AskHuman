@@ -35,7 +35,8 @@ files only when they asked for it; never use todos for your own work plan. Use `
 explicitly asks to attach or remove files; you can remove only attachments an agent added. `claim` a todo before \
 you work on it and `done` it once you finished the work; never claim or complete a reminder meant for the human \
 (one marked `status: reminder for the human` is refused) or a todo another agent holds. A todo waiting for the \
-human's answer cannot be claimed; read its thread with `get`. A completed todo moves to the execution history, \
+human's answer cannot be claimed; read its thread with `get`. Mention a todo to the human by pasting its `ref` \
+link (`[label](askhuman://todo/<id>)`); such a link from the human is a todo to `get`. A completed todo moves to the execution history, \
 where the human can restore it. Uses the trusted native session's project when available, otherwise the MCP \
 server's cwd (git root).";
 
@@ -554,6 +555,7 @@ mod tests {
             "only attachments an agent added",
             "never claim or complete a reminder meant for the human",
             "or a todo another agent holds",
+            "askhuman://todo/<id>",
         ] {
             assert!(TODO_DESCRIPTION.contains(rule), "{rule}");
         }

@@ -416,6 +416,97 @@ pub(crate) fn snapshot() -> TodoFile {
     load_at(&todos_file())
 }
 
+/// A todo found by its id alone. A reference in a message names a todo, not the project directory it
+/// sits under on this Mac (after a sync the same todo may sit under several).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    Pending {
+        project: String,
+        entry: TodoEntry,
+    },
+    Done {
+        project: String,
+        entry: DoneTodoEntry,
+    },
+}
+
+/// How a referenced todo looks right now: what the chip standing for it in a message shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RefState {
+    /// In the queue, nobody on it.
+    Pending,
+    /// An Agent holds it.
+    Claimed,
+    /// A question on it waits for the person's answer.
+    Waiting,
+    /// Finished: in the execution history.
+    Done,
+    /// Not on this Mac: removed, or not synced here yet.
+    Gone,
+}
+
+impl Located {
+    pub fn project(&self) -> &str {
+        match self {
+            Located::Pending { project, .. } | Located::Done { project, .. } => project,
+        }
+    }
+
+    pub fn state(&self, now_ms: u64) -> RefState {
+        match self {
+            Located::Done { .. } => RefState::Done,
+            Located::Pending { entry, .. } if entry.waiting().is_some() => RefState::Waiting,
+            // A reminder meant for the person shows as plain pending even when an Agent's claim
+            // is still on its record: the claim is not displayed there either.
+            Located::Pending { entry, .. }
+                if !entry.reminder_only && entry.live_claim(now_ms).is_some() =>
+            {
+                RefState::Claimed
+            }
+            Located::Pending { .. } => RefState::Pending,
+        }
+    }
+}
+
+impl TodoFile {
+    /// The todo with this id. A pending one wins over a finished one, and several projects holding it
+    /// are taken in name order so the answer does not change between reads.
+    pub(crate) fn locate(&self, id: &str) -> Option<Located> {
+        let mut projects: Vec<&String> = self.projects.keys().collect();
+        projects.sort();
+        for project in projects {
+            if let Some(entry) = self.projects[project].iter().find(|entry| entry.id == id) {
+                return Some(Located::Pending {
+                    project: project.clone(),
+                    entry: entry.clone(),
+                });
+            }
+        }
+        let mut histories: Vec<&String> = self.history.keys().collect();
+        histories.sort();
+        for project in histories {
+            // Newest completion first: a restored and finished-again todo has more than one record.
+            if let Some(entry) = self.history[project]
+                .iter()
+                .rev()
+                .find(|entry| entry.id == id)
+            {
+                return Some(Located::Done {
+                    project: project.clone(),
+                    entry: entry.clone(),
+                });
+            }
+        }
+        None
+    }
+}
+
+/// The todo a reference names, wherever it sits on this Mac.
+pub fn locate(id: &str) -> Option<Located> {
+    snapshot().locate(id)
+}
+
 pub fn cleanup_attachment_orphans() {
     let data = load_at(&todos_file());
     let mut referenced = std::collections::HashSet::new();
@@ -2371,6 +2462,79 @@ mod tests {
             take_checked_by_person_at(&t.file(), &t.lock(), "/p", &a.id, 20).unwrap(),
             None
         );
+    }
+
+    fn bare(id: &str) -> TodoEntry {
+        TodoEntry {
+            id: id.into(),
+            text: format!("todo {id}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_todo_is_found_by_id_alone_and_says_how_it_stands() {
+        let mut waiting = bare("waiting");
+        waiting.thread.push(ThreadItem {
+            id: "q1".into(),
+            at_ms: 5,
+            by: agent("s1"),
+            body: ThreadBody::Question(Asked {
+                question: "ok?".into(),
+                options: vec![],
+                answer: None,
+            }),
+            remote: false,
+        });
+        let mut claimed = bare("claimed");
+        claimed.claim = Some(Claim {
+            by: agent("s1"),
+            at_ms: T,
+            lease_until_ms: T + DEFAULT_LEASE_MS,
+        });
+        let mut lapsed = bare("lapsed");
+        lapsed.claim = Some(Claim {
+            by: agent("s1"),
+            at_ms: T - 10,
+            lease_until_ms: T - 5,
+        });
+        let mut reminder = claimed.clone();
+        reminder.id = "reminder".into();
+        reminder.reminder_only = true;
+        let done = |id: &str| DoneTodoEntry {
+            id: id.into(),
+            ..Default::default()
+        };
+        let file = TodoFile {
+            projects: HashMap::from([
+                (
+                    "/b".to_string(),
+                    vec![bare("plain"), waiting, claimed, lapsed, reminder],
+                ),
+                ("/a".to_string(), vec![bare("dup")]),
+            ]),
+            history: HashMap::from([
+                ("/c".to_string(), vec![done("finished")]),
+                ("/d".to_string(), vec![done("dup")]),
+            ]),
+        };
+
+        let state = |id: &str| file.locate(id).map(|found| found.state(T));
+        assert_eq!(state("plain"), Some(RefState::Pending));
+        assert_eq!(state("waiting"), Some(RefState::Waiting));
+        assert_eq!(state("claimed"), Some(RefState::Claimed));
+        // A lapsed claim is not there, and a reminder for the person shows no claim.
+        assert_eq!(state("lapsed"), Some(RefState::Pending));
+        assert_eq!(state("reminder"), Some(RefState::Pending));
+        assert_eq!(state("finished"), Some(RefState::Done));
+        assert_eq!(state("nope"), None);
+
+        // A pending todo wins over a finished one of the same id, and the project is the one found.
+        let dup = file.locate("dup").unwrap();
+        assert_eq!(dup.state(T), RefState::Pending);
+        assert_eq!(dup.project(), "/a");
+        assert_eq!(file.locate("finished").unwrap().project(), "/c");
+        assert_eq!(TodoFile::default().locate("plain"), None);
     }
 
     #[test]

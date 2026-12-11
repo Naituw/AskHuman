@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "description": "References to a todo inside message text: [label](askhuman://todo/<id>). Rust (todo_refs.rs) and TypeScript (todoRefs.ts) check these cases today; the phone's Swift and WebMarkdown implementations check them when they learn the element (docs/specs/todo-collaboration.md section 6).",
+  "hrefs": [
+    { "href": "askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001", "id": "a1b2c3d4-0000-4000-8000-000000000001", "why": "a reference" },
+    { "href": "  askhuman://todo/abc  ", "id": "abc", "why": "surrounding whitespace is ignored" },
+    { "href": "ASKHUMAN://TODO/Abc_1-2", "id": "Abc_1-2", "why": "the scheme and host are matched without regard to case; the id keeps its case and may hold letters, digits, hyphen and underscore" },
+    { "href": "askhuman://todo/", "id": null, "why": "no id" },
+    { "href": "askhuman://todo/a/b", "id": null, "why": "a path is not an id" },
+    { "href": "askhuman://todo/a b", "id": null, "why": "whitespace inside an id" },
+    { "href": "askhuman://todo/a?x=1", "id": null, "why": "a query is not part of an id" },
+    { "href": "askhuman://todo/a#frag", "id": null, "why": "a fragment is not part of an id" },
+    { "href": "askhuman://todo/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id": null, "why": "an id is at most 64 characters" },
+    { "href": "askhuman://other/abc", "id": null, "why": "another host" },
+    { "href": "askhuman:todo/abc", "id": null, "why": "not the slashes form" },
+    { "href": "https://example.com/todo/abc", "id": null, "why": "another scheme" },
+    { "href": "", "id": null, "why": "empty" }
+  ],
+  "labels": [
+    { "text": "Fix the login page", "label": "Fix the login page" },
+    { "text": "  spaced   out  ", "label": "spaced out" },
+    { "text": "a [b] c", "label": "a (b) c" },
+    { "text": "line one\nline two", "label": "line one line two" },
+    { "text": "", "label": "todo" },
+    { "text": "   \n  ", "label": "todo" },
+    { "text": "123456789012345678901234567890", "label": "123456789012345678901234567890" },
+    { "text": "1234567890123456789012345678901", "label": "123456789012345678901234567890…" },
+    { "text": "123456789012345678901234567890 more", "label": "123456789012345678901234567890…" },
+    { "text": "修复登录页面的问题", "label": "修复登录页面的问题" }
+  ],
+  "flatten": [
+    {
+      "text": "see [Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001) now",
+      "plain": "see 📌 Fix login (#a1b2c3d4) now",
+      "why": "the label stays, the short id is added"
+    },
+    {
+      "text": "[a](askhuman://todo/abcdef0123456789) and [b](askhuman://todo/ffffffff-1111)",
+      "plain": "📌 a (#abcdef01) and 📌 b (#ffffffff)",
+      "why": "every reference is written out"
+    },
+    {
+      "text": "[](askhuman://todo/abc12345xyz)",
+      "plain": "📌 todo (#abc12345)",
+      "why": "an empty label becomes the word todo"
+    },
+    {
+      "text": "[a \\] b](askhuman://todo/abc)",
+      "plain": "📌 a ] b (#abc)",
+      "why": "escapes in the label are taken out"
+    },
+    {
+      "text": "[docs](https://example.com) stay as they are",
+      "plain": "[docs](https://example.com) stay as they are",
+      "why": "other links are not touched"
+    },
+    {
+      "text": "`[x](askhuman://todo/abc)` in code",
+      "plain": "`[x](askhuman://todo/abc)` in code",
+      "why": "inline code is not a reference"
+    },
+    {
+      "text": "```\n[x](askhuman://todo/abc)\n```\n[y](askhuman://todo/abc)",
+      "plain": "```\n[x](askhuman://todo/abc)\n```\n📌 y (#abc)",
+      "why": "a fenced block is not a reference, the text after it is"
+    },
+    {
+      "text": "![x](askhuman://todo/abc)",
+      "plain": "![x](askhuman://todo/abc)",
+      "why": "an image is not a reference"
+    },
+    {
+      "text": "[x](askhuman://todo/a b)",
+      "plain": "[x](askhuman://todo/a b)",
+      "why": "a target that is not a reference stays as it is"
+    },
+    {
+      "text": "[line\nbreak](askhuman://todo/abc)",
+      "plain": "[line\nbreak](askhuman://todo/abc)",
+      "why": "a label does not span lines"
+    }
+  ]
+}
