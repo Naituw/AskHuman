@@ -99,7 +99,7 @@
     {
       "name": "todo-ref",
       "family": "reference",
-      "syntax": "[label](askhuman://todo/<id>). The tool hands out the whole link as the todo's ref; an Agent pastes it as it is.",
+      "syntax": "[label](askhuman://todo/<id>). The tool hands out the whole link as the todo's ref; an Agent pastes it as it is. In a reply box the person types @ and picks a todo, which writes the same link (a pointer only: no text, no files, no state change).",
       "desktop": {
         "status": "shipped",
         "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. A click opens the todo, its attachments and its thread in the panel beside the message, where the person can write on the thread; a finished todo is shown read only. A popup that another Mac asked for shows a plain link."
@@ -126,6 +126,9 @@
         "src/lib/markdown.ts",
         "src/components/MarkdownContent.vue",
         "src/views/popup/TodoRefPanel.vue",
+        "src/views/popup/todoMention.ts",
+        "src/views/popup/useTodoMention.ts",
+        "src/views/popup/TodoMentionMenu.vue",
         "src-tauri/src/channels/conversation.rs",
         "src-tauri/src/ios/views.rs",
         "src-tauri/src/ios/history_view.rs"

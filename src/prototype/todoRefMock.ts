@@ -114,6 +114,8 @@ export function todoRefCommands(lang: Language): Handlers {
   const touched = () => void emit("todos-updated");
 
   return {
+    // The project's queue: what the reply box offers when an `@` is typed.
+    todos_list: () => [...pending.values()].map(withWaiting),
     todos_ref_states: (args) => {
       const { ids } = args as { ids: string[] };
       return ids.map((id): TodoRefStateEntry => ({
