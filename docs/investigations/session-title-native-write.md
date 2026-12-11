@@ -3,7 +3,7 @@
 > 调查日期：2026-12-11
 > 对应规格：[`docs/specs/session-title-sync.md`](../specs/session-title-sync.md) §5.2 / §5.3
 > 实现：`src-tauri/src/agents/native_title.rs`（等级表与适配器）、`daemon/runtime/mod.rs`（`handle_set_session_title` 触发）
-> 调查方式：只读代码与本机文件、对隔离环境（临时 `CODEX_HOME`、临时 Claude 配置目录、假的 Molten socket）的协议级实测。**没有创建任何 Cursor 任务或会话，没有触碰真实会话数据。**
+> 调查方式：只读代码与本机文件、对隔离环境（临时 `CODEX_HOME`、临时 Claude 配置目录、假的 Molten socket、隔离的 AskHuman 实例 + 假 `HOME` + 回环 mock 模型下的真实 `dsh web`）的协议级实测。**没有创建任何 Cursor 任务或会话，没有触碰真实会话数据。**
 
 ## 0. 结论一览
 
@@ -15,6 +15,7 @@
 | Codex（Desktop / CLI） | 独立 `codex app-server` 的 `thread/name/set` | **L1 稍后** | 协议级实测：写入后 `thread/read` 即得新名；已持有该线程的另一个 server **不收推送** | 实测：写入 `threads.name` 与 `session_index.jsonl` | 官方协议；对未持久化线程返回错误而不是创建 | 见 §2 | 隔离环境实测（Codex 自带运行时） |
 | Claude Code | `UserPromptSubmit` / `SessionStart` hook 输出 `hookSpecificOutput.sessionTitle` | **L1 稍后**（下一条消息，或下次启动 / 恢复） | 实测：效果等同 `/rename`，转录文件追加 `custom-title` 与 `agent-name` | 落在转录文件里，与 `/rename` 的落盘形式相同（未单独实测 resume） | 官方 hook 协议；不写 Claude 的私有文件 | 见 §3 | 隔离配置目录实测（真实二进制，未调用模型） |
 | Antigravity | LS `UpdateConversation`（由命令进程自己调用） | **L2 实时** | 既有，P2 搬迁时沿用 | 既有 | 只连回环地址 | 既有 | 已长期使用 |
+| DeepSeek Harness（`dsh`，预览版） | 宿主的 `sessionController.rename`（AskHuman 插件在宿主里，守护进程经宿主长连接下发） | **L2 实时**（需要有已连接的宿主） | 真机实测：`dsh web` 侧栏不刷新页面就换成新标题 | 真机实测：重启 `dsh web` 后会话列表仍是该标题 | 宿主的公开服务（dsh 文档里供界面远程调用的 `rename`），不碰 dsh 的私有文件 | 真机实测：在 dsh 里手动改名后 AskHuman 跟随、守护进程不回写，之后的显式标题再次生效 | 真实 `@deepseek-ai/dsh@0.2.2-rc.5` + 隔离实例 + mock 模型，CLI 与 MCP 两种模式，见 §8 |
 | Grok CLI | 无已验证的通道 | **L0** | — | — | — | — | 发现候选，见 §4 |
 | Pi | 无法在本机验证 | **L0** | — | — | — | — | 本机未装 Pi，见 §5 |
 | Cursor 旧版 / cursor-agent | 标题在私有 `state.vscdb` / `store.db` | **L0** | — | — | 无安全通道 | — | 放弃 |
@@ -93,3 +94,21 @@ Antigravity 的 LS `UpdateConversation` 从 dotfiles 的 `agent-title` 搬进 As
 | `Failed` | 日志一行；不重试，也不影响命令与其他层 |
 
 `--clear` 清除显式标题时撤回 outbox 中等待的标题，避免清除之后又冒出来。
+
+## 8. DeepSeek Harness（`dsh`）
+
+**通道。** dsh 的会话标题是会话事件日志里的 `session/title` 事件，由宿主的 `ctx.sessionTitle` 折叠；对外的公开接口是 session controller 的 `rename({sessionId, title})`（dsh 文档 `docs/subsystems/session.md` 里的 `@Remote('rename')`，供界面远程调用；它等价于 `ctx.sessionTitle.rename`：追加一条来源为 `user` 的事件）。AskHuman 的 dsh 插件运行在宿主进程里，守护进程经宿主长连接（`Command::Title`）把「会话 + 标题」交给它，由它调用 `rename`；路由与「发消息」同一套：先问上报该会话的宿主（`registry::pid_of`），`sessionNotFound` 换下一个持有者，`NotSent` 换下一个，`Unknown`（命令可能已执行）即停、记为失败。没有已连接的宿主、或宿主缺 `rename`（能力探测，不看版本）→ `Skipped`。
+
+**文档依据。** dsh 的 `docs/subsystems/session-title.md`：`rename` 是「显式用户重命名」，会**钉住**标题——进行中的自动生成被取代，之后的用户消息不再调度自动生成（只有显式 `refresh` 才解除）。所以不会出现「我们写完、dsh 的自动标题又盖掉」。
+
+**实测（真实 `@deepseek-ai/dsh@0.2.2-rc.5` 的 `dsh web`；隔离 AskHuman 实例 + 假 `HOME` + 回环 mock 模型；没有真实账号 / 模型 / 外网，没有创建任何 Cursor 任务）。**
+
+- 宿主检入：守护进程日志 `dsh host online … title=true`。
+- **可见（L2 实时）**：让模型在 dsh 的 bash 工具里执行 `AskHuman agents title -v '…'`（CLI 模式），或调用 `mcp__askhuman__set_session_title`（MCP 模式）；宿主的会话列表（`sessionController.list` 的 `title` 投影）与 AskHuman 的 agent 监视器都显示新标题，守护进程日志 `session title: … written into the Agent`。用浏览器打开该 `dsh web`，保持页面打开、**不刷新**，再命名一次，侧栏条目立即从 `Ship the final build` 换成 `Live push check`。
+- **持久**：停掉 `dsh web` 再启动，会话列表仍是最后一次写入的标题；新宿主进程以 `title=true` 检入。
+- **不自扰**：转录里 dsh 自己的 `ai-title`（先是首条消息的截断，再是模型生成的标题）在前，我们的 `custom-title` 在后。用同一个宿主服务在 dsh 里手动改名：转录追加 `custom-title`，AskHuman 在下一次读取时显示你的名字，守护进程**没有回写**；之后再命名一次，又正常写入。依据是 `session_titles::manual_title_supersedes` 对 dsh 的归类——与 Claude 同一类（`custom-title` 是手动改名，`ai-title` 是自动标题），而我们写入成功后基线已推进到该标题，所以我们自己的写入不会被当成手动改名。
+- **安全**：只调用宿主的公开服务，不碰 dsh 的私有文件；关闭「在 Agent 自身界面里显示标题」后守护进程不再下发，不留待办状态（已写入的标题当然保留，与 Cursor / Codex 一样）。
+
+**没有实测、只有单测 / Node 夹具覆盖：** 没有宿主连接（`Skipped`）、宿主缺 `rename`（`Skipped`，`missing` 里写明 `title: …`）、「自动标题与显式标题同时在途」的竞态（依据是上面的文档）。
+
+**已知限制。** 终端层在 `dsh web` 这类多会话宿主里只显示最近命名的那个会话的标题（沿用终端层，不改动）；`rename` 钉住标题后 dsh 不再自己改名，这与「Agent 命名了就以 Agent 为准」一致；证据截图留在本机 `/private/tmp/dsh-lab/title/evidence/`，未入库。完整的联调记录见 `docs/specs/deepseek-harness-integration.md` §11.3。
