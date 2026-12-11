@@ -1222,6 +1222,10 @@ fn is_write(n: &str) -> bool {
             | "apply_patch"
             | "create_file"
             | "write_file"
+            // Cursor host-native (Molten) sessions name their edit tools in CamelCase.
+            | "strreplace"
+            | "applypatch"
+            | "editnotebook"
     )
 }
 
@@ -1262,6 +1266,8 @@ fn arg_filename(args: Option<&Value>) -> Option<String> {
         "notebook_path",
         // Cursor IDE（vscdb 源）edit_file_v2 的参数键。
         "relativeWorkspacePath",
+        // Cursor host-native EditNotebook names its file `target_notebook`.
+        "target_notebook",
     ] {
         if let Some(s) = o.get(k).and_then(|v| v.as_str()) {
             let seg = s.trim_end_matches('/').rsplit('/').next().unwrap_or(s);
@@ -1462,6 +1468,37 @@ mod tests {
         // A line cut in half (the file is being appended to) is skipped, not fatal.
         raw.push(r#"{"step_index": 6, "source": "MODEL", "type": "PLANNER_RESP"#.to_string());
         assert!(analyze(AgentKind::Antigravity, &raw).is_some());
+    }
+
+    #[test]
+    fn the_edit_tools_of_cursor_host_native_sessions_are_writes_with_their_file_name() {
+        let edit = classify_tool(
+            "StrReplace",
+            Some(&serde_json::json!({
+                "path": "/repo/src/lib.rs", "old_string": "a", "new_string": "b"
+            })),
+        );
+        assert_eq!(edit.label, ToolLabel::Write);
+        assert_eq!(edit.object.as_deref(), Some("lib.rs"));
+        let notebook = classify_tool(
+            "EditNotebook",
+            Some(
+                &serde_json::json!({ "target_notebook": "/repo/nb/analysis.ipynb", "cell_idx": 0 }),
+            ),
+        );
+        assert_eq!(notebook.label, ToolLabel::Write);
+        assert_eq!(notebook.object.as_deref(), Some("analysis.ipynb"));
+        assert_eq!(classify_tool("ApplyPatch", None).label, ToolLabel::Write);
+        // Deleting a file is not an edit, and a search stays what it was.
+        let delete = classify_tool(
+            "Delete",
+            Some(&serde_json::json!({ "path": "/repo/old.rs" })),
+        );
+        assert_eq!(delete.label, ToolLabel::Other("Delete".to_string()));
+        assert_eq!(
+            classify_tool("Grep", Some(&serde_json::json!({ "pattern": "needle" }))).label,
+            ToolLabel::Other("Grep".to_string())
+        );
     }
 
     #[test]
