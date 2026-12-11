@@ -384,7 +384,8 @@ impl EscalationInput {
 pub struct AskParams {
     /// Shared context/description shown above all questions, rendered as Markdown
     /// (GitHub-flavored: headings, lists, code blocks, tables, links, etc.). When no
-    /// `questions` are given, this text itself becomes the single question.
+    /// `questions` are given, this text itself becomes the single question. With
+    /// `whats_next` it is your completion report; with `no_reply` it is the note.
     #[serde(default)]
     pub message: Option<String>,
     /// One or more questions to ask the human.
@@ -397,13 +398,33 @@ pub struct AskParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub escalate: Option<EscalationInput>,
+    /// End-of-task handoff. Explicit background-check exceptions in the applicable interaction
+    /// protocol do not require this handoff. Use it only after the current task is fully complete,
+    /// to request a separate next task; use normal questions for anything within the current task.
+    /// The human replies with the next task (start it immediately), or approves ending — only then
+    /// may you end it. The question is fixed, so this cannot be combined with `questions` or `no_reply`.
+    #[serde(default, rename = "whats_next")]
+    pub whats_next: Option<WhatsNextSpec>,
     /// Send `message` (and `files`) as a note while you keep working: returns immediately, no reply
     /// expected.
-    #[serde(default, rename = "async")]
-    pub r#async: Option<bool>,
+    // The agent-facing name of the note flag. The wire and stored field is still `async`
+    // (`TaskRequest.async`, history entries, the iOS wire), and old sessions still send `async`.
+    #[serde(default, rename = "no_reply", alias = "async")]
+    pub no_reply: Option<bool>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
     #[schemars(skip)]
     session_token: Option<String>,
+}
+
+// The `whats_next` parameter of `ask`: the one special question (fixed text, exclusive). Its only
+// field is the options, which work like the options of any question.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(inline)]
+pub struct WhatsNextSpec {
+    /// Optional predefined options the human may pick from; here they are your suggested next
+    /// tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the ending choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<AskOption>>,
 }
 
 // Input for `todo_add` (project-scoped queue; same store as CLI `todo add`).
@@ -413,7 +434,7 @@ pub struct TodoAddParams {
     /// Concise task text to append to the current project's todo queue.
     /// Prefer a single executable sentence, ideally under 100 characters.
     pub text: String,
-    /// When true, mark the todo for auto-run on the next `whats_next` (⚡).
+    /// When true, mark the todo for auto-run at the next end-of-task handoff (⚡).
     #[serde(default)]
     pub auto: Option<bool>,
     /// Optional local file paths to attach. Paths may be absolute or relative to the MCP
@@ -462,7 +483,10 @@ pub struct TodoCompleteParams {
     session_token: Option<String>,
 }
 
-// Input for `whats_next` (spec todo-whats-next D2).
+// Input of the legacy `whats_next` tool (spec todo-whats-next D2). The handoff is now the
+// `whats_next` parameter of `ask` (docs/specs/ask-call-shapes.md D9); the tool is no longer listed
+// but stays callable (D13), so a session that already knows it keeps working. These field docs are
+// not shown to anyone any more.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WhatsNextParams {
@@ -530,7 +554,7 @@ pub struct AskServer {
     /// registered, so AskHuman looks exactly like an integration that is not installed. Decided
     /// once at process start; Codex fixes a server's tool catalog after the connection is made.
     hidden: bool,
-    /// Whether the `ask` tool offers `async` (Agent notes, docs/specs/agent-notes.md D24). Decided
+    /// Whether the `ask` tool offers `no_reply` (Agent notes, docs/specs/agent-notes.md D24). Decided
     /// once at process start for the same reason as `hidden`.
     notes: bool,
     mcp_instance_id: String,
@@ -571,18 +595,29 @@ fn this_process_is_delegated_exec() -> bool {
     )
 }
 
-/// The sentence of the `ask` description that offers `async`; it is the last one.
-const ASK_ASYNC_SENTENCE: &str = " Set `async: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.";
+/// The sentence of the `ask` description that offers `no_reply`; it is the last one.
+const ASK_NO_REPLY_SENTENCE: &str = " Set `no_reply: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.";
+/// The clause of the `message` description that names `no_reply`. Without notes the sentence ends
+/// after `whats_next`.
+const MESSAGE_NO_REPLY_CLAUSE: &str = "; with `no_reply` it is the note.";
+/// The words of the `whats_next` description that name `no_reply`; without notes they are dropped.
+const WHATS_NEXT_NO_REPLY_WORDS: &str = " or `no_reply`";
 
-/// Whether this MCP process offers `async` on `ask`. Unit tests run wherever the developer runs
+/// Tools that are still callable but no longer listed: the handoff is a parameter of `ask` now
+/// (docs/specs/ask-call-shapes.md D13).
+const UNLISTED_TOOLS: &[&str] = &["whats_next"];
+
+/// Whether this MCP process offers `no_reply` on `ask`. Unit tests run wherever the developer runs
 /// them, so the real config must never decide what their server offers.
 fn this_process_offers_notes() -> bool {
     cfg!(test) || crate::config::AppConfig::agent_notes_enabled()
 }
 
-/// What `ask` checks before it starts the CLI child. With notes off `async` is not part of this
+/// What `ask` checks before it starts the CLI child. With notes off `no_reply` is not part of this
 /// tool, so it is not judged as a note: the call is checked like one that never mentioned it, and
-/// the CLI child then refuses `--async` as the unknown option it is (docs/specs/agent-notes.md D24).
+/// the CLI child then refuses `--no-reply` as the unknown option it is
+/// (docs/specs/agent-notes.md D24). `questions`, `whats_next` and `no_reply` each stand for a
+/// different kind of call, so at most one of them is set (docs/specs/ask-call-shapes.md D16).
 fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
     let has_questions = params
         .questions
@@ -594,7 +629,8 @@ fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
         .as_ref()
         .map(|m| !m.trim().is_empty())
         .unwrap_or(false);
-    if notes && params.r#async == Some(true) {
+    let handoff = params.whats_next.is_some();
+    if notes && params.no_reply == Some(true) {
         // A note is not a question. The CLI rejects the same combinations, but saying so here shows the
         // Agent the reason instead of a bare exit code from the child process.
         let has_files = params
@@ -607,43 +643,75 @@ fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
             .as_ref()
             .and_then(EscalationInput::argument_value)
             .is_some();
-        if has_questions || has_escalation {
+        if has_questions || handoff || has_escalation {
             return Err(McpError::invalid_params(
-                "`async` sends a note that needs no answer, so it cannot be combined with `questions` or `escalate`",
+                "`no_reply` sends a note that needs no answer, so it cannot be combined with `questions`, `whats_next` or `escalate`",
                 None,
             ));
         }
         if !has_message && !has_files {
             return Err(McpError::invalid_params(
-                "`async` requires `message` or `files`",
+                "`no_reply` requires `message` or `files`",
+                None,
+            ));
+        }
+    } else if handoff {
+        if has_questions {
+            return Err(McpError::invalid_params(
+                if notes {
+                    "`whats_next` is the end-of-task handoff with a fixed question, so it cannot be combined with `questions` or `no_reply`"
+                } else {
+                    "`whats_next` is the end-of-task handoff with a fixed question, so it cannot be combined with `questions`"
+                },
                 None,
             ));
         }
     } else if !has_questions && !has_message {
         return Err(McpError::invalid_params(
-            "ask requires `message` or at least one entry in `questions`",
+            "ask requires `message`, at least one entry in `questions`, or `whats_next`",
             None,
         ));
     }
     Ok(())
 }
 
-/// Takes `async` out of the `ask` tool: the property and the closing sentence of the description.
-/// What is left is the tool as it was before notes existed (docs/specs/agent-notes.md D24).
-fn withdraw_async(router: &mut ToolRouter<AskServer>) {
+/// Takes `no_reply` out of the `ask` tool: the property, the closing sentence of the description
+/// and the two clauses that name it. What is left is the tool as it was before notes existed
+/// (docs/specs/agent-notes.md D24).
+fn withdraw_no_reply(router: &mut ToolRouter<AskServer>) {
     let Some(route) = router.map.get_mut("ask") else {
         return;
     };
     if let Some(description) = route.attr.description.as_deref() {
-        if let Some(rest) = description.strip_suffix(ASK_ASYNC_SENTENCE) {
+        if let Some(rest) = description.strip_suffix(ASK_NO_REPLY_SENTENCE) {
             route.attr.description = Some(rest.to_string().into());
         }
     }
     let mut schema = (*route.attr.input_schema).clone();
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.remove("async");
+        properties.remove("no_reply");
+        rewrite_property_description(properties, "message", MESSAGE_NO_REPLY_CLAUSE, ".");
+        rewrite_property_description(properties, "whats_next", WHATS_NEXT_NO_REPLY_WORDS, "");
     }
     route.attr.input_schema = std::sync::Arc::new(schema);
+}
+
+/// Replaces `from` with `to` in the description of one schema property, if it has that text.
+fn rewrite_property_description(
+    properties: &mut serde_json::Map<String, Value>,
+    property: &str,
+    from: &str,
+    to: &str,
+) {
+    let Some(description) = properties
+        .get_mut(property)
+        .and_then(|schema| schema.get_mut("description"))
+    else {
+        return;
+    };
+    if let Some(text) = description.as_str() {
+        *description = Value::String(text.replace(from, to));
+    }
 }
 
 #[tool_router(router = tool_router)]
@@ -662,7 +730,7 @@ impl AskServer {
             Self::tool_router()
         };
         if !notes {
-            withdraw_async(&mut tool_router);
+            withdraw_no_reply(&mut tool_router);
         }
         Self {
             tool_router,
@@ -681,6 +749,15 @@ impl AskServer {
                 .unwrap_or_default(),
             executable: crate::executable::launch_path().map_err(|error| error.to_string()),
         }
+    }
+
+    /// The tools `tools/list` offers: all the routed ones except [`UNLISTED_TOOLS`].
+    fn listed_tools(&self) -> Vec<rmcp::model::Tool> {
+        self.tool_router
+            .list_all()
+            .into_iter()
+            .filter(|tool| !UNLISTED_TOOLS.contains(&tool.name.as_ref()))
+            .collect()
     }
 
     pub async fn register_instance(&self) {
@@ -710,8 +787,9 @@ The reply is plain text in labeled blocks: `[selected_options]`, `[user_input]`,
 of files the human attached), `[user_annotations]` (the human's notes on passages of your message: \
 a quoted passage `> …` followed by the note), and `[status]` (present on cancel or for a replayed \
 earlier answer — follow its instructions). Answers to multiple questions come back grouped under `# Q1`, `# Q2`, \
-… separated by `---`. Images the human attaches are also returned as image content. Set `async: true` \
-to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.",
+… separated by `---`. Images the human attaches are also returned as image content. Set `whats_next` \
+instead of `questions` for the end-of-task handoff (see that field). Set `no_reply: true` to send \
+`message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.",
         // Truthful hints that also let Codex-style clients skip per-call approval
         // (their default treats missing destructive/open_world hints as true):
         // asking the operator destroys nothing and reaches no external world.
@@ -729,23 +807,67 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
             return Ok(blocked);
         }
         check_ask_params(&params, self.notes)?;
+        self.run_cli_call(
+            "ask",
+            params.session_token.as_deref(),
+            ask_arguments_value(&params),
+            build_argv(&params),
+            &context,
+            cancel,
+        )
+        .await
+    }
 
-        let public_arguments = ask_arguments_value(&params);
-        let binding = self
-            .resolve_binding(
-                &context.meta,
-                params.session_token.as_deref(),
-                "ask",
-                &public_arguments,
-            )
-            .await;
-        if let Some(blocked) = delegated_child_guard(binding.as_ref(), "ask") {
+    /// The end-of-task handoff as its own tool, from before it became the `whats_next` parameter of
+    /// `ask`. It is not listed any more ([`UNLISTED_TOOLS`]) but stays callable, with exactly the
+    /// behavior of `ask` plus `whats_next`, for sessions that already know it
+    /// (docs/specs/ask-call-shapes.md D13).
+    #[tool(
+        name = "whats_next",
+        description = "Legacy form of `ask` with the `whats_next` parameter.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn whats_next(
+        &self,
+        Parameters(params): Parameters<WhatsNextParams>,
+        context: RequestContext<RoleServer>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, McpError> {
+        if let Some(blocked) = codex_thread_guard(&context.meta, "whats_next") {
             return Ok(blocked);
         }
-        if let Some(suppressed) = cursor_post_end_wakeup_guard(binding.as_ref(), "ask") {
+        self.run_cli_call(
+            "whats_next",
+            params.session_token.as_deref(),
+            whats_next_arguments_value(&params),
+            build_whats_next_argv(&params),
+            &context,
+            cancel,
+        )
+        .await
+    }
+
+    /// Runs one call of `ask` (or of the legacy `whats_next` tool) through the CLI: resolve the
+    /// binding, let the guards that answer for the call have their say, run the child and turn its
+    /// output into the tool result. The two tools only differ in the argv they build.
+    async fn run_cli_call(
+        &self,
+        tool: &str,
+        session_token: Option<&str>,
+        public_arguments: Value,
+        argv: Vec<String>,
+        context: &RequestContext<RoleServer>,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, McpError> {
+        let binding = self
+            .resolve_binding(&context.meta, session_token, tool, &public_arguments)
+            .await;
+        if let Some(blocked) = delegated_child_guard(binding.as_ref(), tool) {
+            return Ok(blocked);
+        }
+        if let Some(suppressed) = cursor_post_end_wakeup_guard(binding.as_ref(), tool) {
             return Ok(suppressed);
         }
-        let argv = build_argv(&params);
         let command = self.child_command(&argv, binding.as_ref())?;
         let call_cancel = cancel.child_token();
         let turn_abort_monitor = start_codex_turn_abort_monitor(&context.meta, call_cancel.clone());
@@ -767,9 +889,10 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
             }
         };
 
-        // 文本结果区块（answer / cancel 均如此，取消为 `[status]` 区块）原样透传；空输出或非零
-        // 退出码意味着系统级错误（如连不上 daemon），以 is_error 回报并透传 stderr，
-        // 不让模型误以为人类作答。
+        // Text result blocks (answer and cancel alike; a cancel is a `[status]` block) pass
+        // through unchanged. Empty output or a non-zero exit code means a system-level error
+        // (for example the daemon is unreachable): report it as is_error and pass stderr through,
+        // so the model does not mistake it for the human's answer.
         let stdout = String::from_utf8_lossy(&output.stdout);
         let text = stdout.trim();
         if !output.status.success() || text.is_empty() {
@@ -783,80 +906,6 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
             return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
         }
 
-        Ok(text_result_with_images(text))
-    }
-
-    /// End-of-task handoff for requesting a separate next task.
-    #[tool(
-        name = "whats_next",
-        description = "End-of-task handoff: ask the human for a separate next task, with your suggestions as `options`. Explicit background-check exceptions in the applicable interaction protocol do not require this handoff. Otherwise, you MUST call \
-this only after the current task is fully complete and before ending; use `ask` for any question, \
-decision, or next step within the current task. Optionally pass `message` with a completion report \
-and `files` with report documents. The human replies with the next task (start it immediately), or \
-approves ending the turn — only then may you end it. A reply holding only `[user_annotations]` or \
-`[files]` (the human's notes or attachments) does not approve ending: handle them, then call this \
-again. Images the human attaches are also returned as image content. \
-Cursor has one user-enabled exception: an automatic status receipt beginning with \
-`[cursor_away_report_saved]` from ask or whats_next authorizes ending immediately without another handoff.",
-        annotations(destructive_hint = false, open_world_hint = false)
-    )]
-    async fn whats_next(
-        &self,
-        Parameters(params): Parameters<WhatsNextParams>,
-        context: RequestContext<RoleServer>,
-        cancel: CancellationToken,
-    ) -> Result<CallToolResult, McpError> {
-        if let Some(blocked) = codex_thread_guard(&context.meta, "whats_next") {
-            return Ok(blocked);
-        }
-        let public_arguments = whats_next_arguments_value(&params);
-        let binding = self
-            .resolve_binding(
-                &context.meta,
-                params.session_token.as_deref(),
-                "whats_next",
-                &public_arguments,
-            )
-            .await;
-        if let Some(blocked) = delegated_child_guard(binding.as_ref(), "whats_next") {
-            return Ok(blocked);
-        }
-        if let Some(suppressed) = cursor_post_end_wakeup_guard(binding.as_ref(), "whats_next") {
-            return Ok(suppressed);
-        }
-        let argv = build_whats_next_argv(&params);
-        let command = self.child_command(&argv, binding.as_ref())?;
-        let call_cancel = cancel.child_token();
-        let turn_abort_monitor = start_codex_turn_abort_monitor(&context.meta, call_cancel.clone());
-        let output_result = capture_output(command, call_cancel).await;
-        drop(turn_abort_monitor);
-        let output = match output_result {
-            Ok(o) => o,
-            Err(CaptureError::Cancelled) => {
-                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                    "AskHuman request was cancelled by the MCP client (not by the human).",
-                )]));
-            }
-            Err(CaptureError::Io(e)) => {
-                return Err(McpError::internal_error(
-                    format!("failed to spawn AskHuman: {e}"),
-                    None,
-                ));
-            }
-        };
-        // 结果就是一段纯文本（spec D3）：任务内容 / 固定结束句 / `[status]` 取消引导。
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let text = stdout.trim();
-        if !output.status.success() || text.is_empty() {
-            let code = output.status.code().unwrap_or(3);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() {
-                format!("AskHuman produced no result (exit code {code})")
-            } else {
-                format!("AskHuman failed (exit code {code}): {}", stderr.trim())
-            };
-            return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
-        }
         Ok(text_result_with_images(text))
     }
 
@@ -1471,9 +1520,15 @@ pub(crate) fn ask_arguments_value(params: &AskParams) -> Value {
     {
         object.insert("escalate".into(), value);
     }
+    if let Some(value) = &params.whats_next {
+        object.insert(
+            "whats_next".into(),
+            serde_json::to_value(value).expect("WhatsNextSpec is serializable"),
+        );
+    }
     // Only a true flag is public: `false` and an omitted flag are the same call.
-    if params.r#async == Some(true) {
-        object.insert("async".into(), Value::Bool(true));
+    if params.no_reply == Some(true) {
+        object.insert("no_reply".into(), Value::Bool(true));
     }
     Value::Object(object)
 }
@@ -1599,6 +1654,26 @@ impl ServerHandler for AskServer {
         std::borrow::Cow::Borrowed(ProtocolVersion::known_up_to(&ProtocolVersion::V_2025_11_25))
     }
 
+    // What `#[tool_handler]` would generate, except that the tools in [`UNLISTED_TOOLS`] are left
+    // out: they stay callable (`call_tool` still routes to them) but are not offered.
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, McpError> {
+        let supports_cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        Ok(rmcp::model::ListToolsResult {
+            result_type: Some(rmcp::model::ResultType::COMPLETE),
+            tools: self.listed_tools(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(rmcp::model::CacheScope::Public),
+        })
+    }
+
     fn get_info(&self) -> ServerConfig {
         // No experimental capabilities on purpose: Codex's own tool-catalog cache (in-process, one
         // entry per server identity) is left on. A delegated `codex exec` is a fresh process, so
@@ -1610,10 +1685,10 @@ impl ServerHandler for AskServer {
             info = info.with_instructions(
             "AskHuman bridges the agent and a human operator. Call the `ask` tool whenever you \
 need the human to decide, clarify, review, or approve something; it blocks until they reply. \
-Call the `whats_next` tool after completing the current task and before ending your turn to ask \
-the human what to do next. Call `show_last` after context summarization when exact prior AskHuman \
-details may be missing. Call the `todo_add` tool when the human asks to record a deferred project \
-todo.",
+Call the `ask` tool with the `whats_next` parameter after completing the current task and before \
+ending your turn to ask the human what to do next. Call `show_last` after context summarization \
+when exact prior AskHuman details may be missing. Call the `todo_add` tool when the human asks to \
+record a deferred project todo.",
             );
         }
         // `from_build_env()` 的名字/版本来自 rmcp crate 自身，改成本应用的品牌名与版本。
@@ -1639,20 +1714,23 @@ fn build_argv(params: &AskParams) -> Vec<String> {
         }
     }
 
-    if params.r#async == Some(true) {
-        argv.push("--async".to_string());
+    // Passed on even with notes off, so the CLI refuses it as the unknown option it is then
+    // (docs/specs/agent-notes.md D24). The CLI also still takes the old name, `--async`.
+    if params.no_reply == Some(true) {
+        argv.push("--no-reply".to_string());
+    }
+
+    // The handoff's own options are the leading `-o`s of the command line, before any `-q`.
+    if let Some(handoff) = params.whats_next.as_ref() {
+        argv.push("--whats-next".to_string());
+        push_options(&mut argv, handoff.options.as_deref());
     }
 
     if let Some(questions) = params.questions.as_ref() {
         for q in questions {
             argv.push("-q".to_string());
             argv.push(q.question.clone());
-            if let Some(options) = q.options.as_ref() {
-                for opt in options {
-                    argv.push(if opt.recommended { "-o!" } else { "-o" }.to_string());
-                    argv.push(opt.text.clone());
-                }
-            }
+            push_options(&mut argv, q.options.as_deref());
         }
     }
 
@@ -1670,6 +1748,14 @@ fn build_argv(params: &AskParams) -> Vec<String> {
     argv
 }
 
+/// Appends one `-o` (`-o!` for the recommended ones) per option.
+fn push_options(argv: &mut Vec<String>, options: Option<&[AskOption]>) {
+    for option in options.unwrap_or_default() {
+        argv.push(if option.recommended { "-o!" } else { "-o" }.to_string());
+        argv.push(option.text.clone());
+    }
+}
+
 /// 把 [`WhatsNextParams`] 翻译成 `AskHuman --whats-next` 的 argv（纯函数，便于单测）。
 /// 输出保持文本模式（结果本身就是一段纯文本，spec D3），不追加 `--output json`。
 fn build_whats_next_argv(params: &WhatsNextParams) -> Vec<String> {
@@ -1680,12 +1766,7 @@ fn build_whats_next_argv(params: &WhatsNextParams) -> Vec<String> {
         }
     }
     argv.push("--whats-next".to_string());
-    if let Some(options) = params.options.as_ref() {
-        for option in options {
-            argv.push(if option.recommended { "-o!" } else { "-o" }.to_string());
-            argv.push(option.text.clone());
-        }
-    }
+    push_options(&mut argv, params.options.as_deref());
     if let Some(files) = params.files.as_ref() {
         for f in files {
             argv.push("-f".to_string());
@@ -2095,8 +2176,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn async_note_rejects_questions_escalation_and_an_empty_note_before_spawning(
-    ) -> anyhow::Result<()> {
+    async fn invalid_call_shapes_are_rejected_before_spawning() -> anyhow::Result<()> {
         let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
         let server_task = tokio::spawn(async move {
             AskServer::new()
@@ -2127,20 +2207,36 @@ mod tests {
         .await;
 
         // Each of these fails in the handler's validation, so no AskHuman child process is started.
+        // A call is one of: questions, the `whats_next` handoff, a `no_reply` note (D16).
         for (offset, (arguments, reason)) in [
+            (
+                json!({ "no_reply": true, "message": "FYI", "questions": [{ "question": "Q?" }] }),
+                "cannot be combined",
+            ),
+            (
+                json!({ "no_reply": true, "message": "FYI", "whats_next": {} }),
+                "cannot be combined",
+            ),
+            (
+                json!({ "no_reply": true, "message": "FYI", "escalate": "why" }),
+                "cannot be combined",
+            ),
+            (json!({ "no_reply": true }), "requires `message` or `files`"),
+            (
+                json!({ "no_reply": true, "message": "  ", "files": [] }),
+                "requires `message` or `files`",
+            ),
+            // The old name of the flag is the same note.
             (
                 json!({ "async": true, "message": "FYI", "questions": [{ "question": "Q?" }] }),
                 "cannot be combined",
             ),
-            (
-                json!({ "async": true, "message": "FYI", "escalate": "why" }),
-                "cannot be combined",
-            ),
             (json!({ "async": true }), "requires `message` or `files`"),
             (
-                json!({ "async": true, "message": "  ", "files": [] }),
-                "requires `message` or `files`",
+                json!({ "whats_next": {}, "questions": [{ "question": "Q?" }] }),
+                "cannot be combined with `questions` or `no_reply`",
             ),
+            (json!({ "message": "  " }), "or `whats_next`"),
         ]
         .into_iter()
         .enumerate()
@@ -2246,7 +2342,6 @@ mod tests {
             .collect();
         for expected in [
             "ask",
-            "whats_next",
             "show_last",
             "todo_add",
             "todo_list",
@@ -2258,10 +2353,13 @@ mod tests {
                 "{expected} missing from {names:?}"
             );
         }
+        // The handoff is a parameter of `ask` now; the old tool is not offered any more
+        // (docs/specs/ask-call-shapes.md D13) but is still routed (see the call tests below).
+        assert!(!names.contains(&"whats_next"), "{names:?}");
         assert!(initialized
             .pointer("/result/instructions")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("`ask`")));
+            .is_some_and(|text| text.contains("`ask` tool with the `whats_next` parameter")));
         assert_eq!(
             initialized.pointer("/result/capabilities/experimental"),
             None,
@@ -2373,7 +2471,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn same_mcp_connection_uses_replaced_cli_for_ask_and_whats_next() -> anyhow::Result<()> {
+    async fn same_mcp_connection_uses_replaced_cli_for_ask_and_the_unlisted_whats_next_tool(
+    ) -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir()?;
@@ -2415,14 +2514,19 @@ mod tests {
             )?;
             std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
             std::fs::rename(&staged, &executable)?;
-            for tool in ["ask", "whats_next"] {
+            // `whats_next` is not listed any more, yet a session that knows it can still call it.
+            for (tool, arguments) in [
+                ("ask", json!({ "message": "test" })),
+                ("ask", json!({ "message": "test", "whats_next": {} })),
+                ("whats_next", json!({ "message": "test" })),
+            ] {
                 send_json(
                     &mut write,
                     json!({
                         "jsonrpc": "2.0", "id": id, "method": "tools/call",
                         "params": {
                             "_meta": { "threadId": thread_id },
-                            "name": tool, "arguments": { "message": "test" }
+                            "name": tool, "arguments": arguments
                         }
                     }),
                 )
@@ -2556,10 +2660,10 @@ mod tests {
     }
 
     #[test]
-    fn argv_async_note_is_the_message_with_the_flag_and_its_files() {
+    fn argv_note_is_the_message_with_the_flag_and_its_files() {
         let note = params(json!({
             "message": "The cache key was stale; fixing it next.",
-            "async": true,
+            "no_reply": true,
             "files": ["/tmp/a.png"]
         }));
         let argv = build_argv(&note);
@@ -2567,7 +2671,7 @@ mod tests {
             argv,
             vec![
                 "The cache key was stale; fixing it next.",
-                "--async",
+                "--no-reply",
                 "-f",
                 "/tmp/a.png"
             ]
@@ -2582,21 +2686,36 @@ mod tests {
         );
 
         // Files alone are a note too, and `false` is the same call as an omitted flag.
-        let files_only = params(json!({ "async": true, "files": ["/tmp/a.png"] }));
-        assert_eq!(build_argv(&files_only), vec!["--async", "-f", "/tmp/a.png"]);
-        let ordinary = params(json!({ "message": "Continue?", "async": false }));
+        let files_only = params(json!({ "no_reply": true, "files": ["/tmp/a.png"] }));
+        assert_eq!(
+            build_argv(&files_only),
+            vec!["--no-reply", "-f", "/tmp/a.png"]
+        );
+        let ordinary = params(json!({ "message": "Continue?", "no_reply": false }));
         assert_eq!(build_argv(&ordinary), vec!["Continue?"]);
     }
 
     #[test]
-    fn async_is_public_in_the_hook_fingerprint_only_when_true() {
-        let note = params(json!({ "message": "FYI", "async": true }));
+    fn the_old_async_name_is_the_same_note() {
+        // docs/specs/ask-call-shapes.md D13: sessions that learned `async` keep working, and what
+        // reaches the CLI is the new name.
+        let old = params(json!({ "message": "FYI", "async": true, "files": ["/tmp/a.png"] }));
+        let new = params(json!({ "message": "FYI", "no_reply": true, "files": ["/tmp/a.png"] }));
+        assert_eq!(build_argv(&old), build_argv(&new));
+        assert_eq!(ask_arguments_value(&old), ask_arguments_value(&new));
+        assert_eq!(old.no_reply, Some(true));
+    }
+
+    #[test]
+    fn no_reply_is_public_in_the_hook_fingerprint_only_when_true() {
+        let note = params(json!({ "message": "FYI", "no_reply": true }));
         assert_eq!(
             ask_arguments_value(&note),
-            json!({ "message": "FYI", "async": true })
+            json!({ "message": "FYI", "no_reply": true })
         );
         for ordinary in [
             json!({ "message": "FYI" }),
+            json!({ "message": "FYI", "no_reply": false }),
             json!({ "message": "FYI", "async": false }),
         ] {
             assert_eq!(
@@ -2604,20 +2723,101 @@ mod tests {
                 json!({ "message": "FYI" })
             );
         }
-        // A hook that sees the raw tool input hashes the same shape the MCP handler does.
-        let raw = json!({ "message": "FYI", "async": true });
+        // A hook that sees the raw tool input hashes the same shape the MCP handler does, whichever
+        // name of the flag the session used.
+        for raw in [
+            json!({ "message": "FYI", "no_reply": true }),
+            json!({ "message": "FYI", "async": true }),
+        ] {
+            assert_eq!(
+                crate::context_binding::canonical_tool_arguments_sha256("ask", &raw),
+                Some(crate::context_binding::canonical_arguments_sha256(
+                    &ask_arguments_value(&note)
+                ))
+            );
+            assert_ne!(
+                crate::context_binding::canonical_tool_arguments_sha256("ask", &raw),
+                crate::context_binding::canonical_tool_arguments_sha256(
+                    "ask",
+                    &json!({ "message": "FYI" })
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn argv_handoff_is_the_report_with_the_flag_options_and_files() {
+        let handoff = params(json!({
+            "message": "All tests pass.",
+            "whats_next": { "options": [
+                { "text": "Write docs" },
+                { "text": "Add tests", "recommended": true }
+            ] },
+            "files": ["/tmp/report.md"]
+        }));
+        let argv = build_argv(&handoff);
         assert_eq!(
-            crate::context_binding::canonical_tool_arguments_sha256("ask", &raw),
-            Some(crate::context_binding::canonical_arguments_sha256(
-                &ask_arguments_value(&note)
-            ))
+            argv,
+            vec![
+                "All tests pass.",
+                "--whats-next",
+                "-o",
+                "Write docs",
+                "-o!",
+                "Add tests",
+                "-f",
+                "/tmp/report.md",
+            ]
         );
-        assert_ne!(
-            crate::context_binding::canonical_tool_arguments_sha256("ask", &raw),
-            crate::context_binding::canonical_tool_arguments_sha256(
-                "ask",
-                &json!({ "message": "FYI" })
-            )
+        // The CLI reads the same argv back as the handoff, with the options as its suggestions.
+        let parsed = crate::cli::args::parse_ask(&argv, crate::i18n::Lang::En, None, true).unwrap();
+        assert!(parsed.whats_next);
+        assert!(parsed.questions.is_empty());
+        assert_eq!(parsed.message_text, "All tests pass.");
+        assert_eq!(parsed.message_files, vec!["/tmp/report.md"]);
+        assert_eq!(
+            parsed
+                .whats_next_options
+                .iter()
+                .map(|option| (option.text.as_str(), option.recommended))
+                .collect::<Vec<_>>(),
+            vec![("Write docs", false), ("Add tests", true)]
+        );
+
+        // Nothing but the handoff: no report, no suggestions.
+        assert_eq!(
+            build_argv(&params(json!({ "whats_next": {} }))),
+            vec!["--whats-next"]
+        );
+        // It is the same call as the legacy tool makes.
+        let legacy: WhatsNextParams = serde_json::from_value(json!({
+            "message": "All tests pass.",
+            "options": [{ "text": "Write docs" }, { "text": "Add tests", "recommended": true }],
+            "files": ["/tmp/report.md"]
+        }))
+        .unwrap();
+        assert_eq!(build_argv(&handoff), build_whats_next_argv(&legacy));
+    }
+
+    #[test]
+    fn the_handoff_is_public_in_the_hook_fingerprint_with_its_options() {
+        let bare = params(json!({ "whats_next": {} }));
+        assert_eq!(ask_arguments_value(&bare), json!({ "whats_next": {} }));
+        let with_options = params(json!({
+            "message": "done",
+            "whats_next": { "options": [{ "text": "Next" }] }
+        }));
+        assert_eq!(
+            ask_arguments_value(&with_options),
+            json!({
+                "message": "done",
+                "whats_next": { "options": [{ "text": "Next", "recommended": false }] }
+            })
+        );
+        // `null` is an omitted parameter.
+        assert_eq!(
+            ask_arguments_value(&params(json!({ "message": "Q", "whats_next": null }))),
+            json!({ "message": "Q" })
         );
     }
 
@@ -2668,9 +2868,23 @@ mod tests {
     }
 
     #[test]
-    fn whats_next_tool_is_registered() {
+    fn whats_next_tool_is_routed_but_not_listed() {
+        // docs/specs/ask-call-shapes.md D13: the old tool keeps working for sessions that know it,
+        // but `tools/list` no longer offers it.
         let server = AskServer::new();
         assert!(server.tool_router.get("whats_next").is_some());
+        let listed: Vec<String> = server
+            .listed_tools()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        assert!(
+            !listed.iter().any(|name| name == "whats_next"),
+            "{listed:?}"
+        );
+        for name in ["ask", "show_last", "todo_add", "todo_list"] {
+            assert!(listed.iter().any(|listed| listed == name), "{name}");
+        }
     }
 
     #[test]
@@ -2980,33 +3194,109 @@ mod tests {
         assert!(description.contains("never complete a reminder meant for the human"));
     }
 
-    #[test]
-    fn whats_next_schema_exposes_inline_suggested_options() {
-        let server = AskServer::new();
-        let tool = server.tool_router.get("whats_next").unwrap();
-        let description = tool.description.as_deref().unwrap();
-        assert!(description.contains("End-of-task handoff"));
-        assert!(description.contains("a separate next task, with your suggestions as `options`."));
-        assert!(description.contains("use `ask` for any question"));
-        let schema = Value::Object((*tool.input_schema).clone());
-        let options_description = schema
-            .pointer("/properties/options/description")
+    /// The description text of one property of `ask`, whitespace collapsed (doc comments keep
+    /// their line breaks).
+    fn ask_property_text(schema: &Value, pointer: &str) -> String {
+        schema
+            .pointer(pointer)
             .and_then(Value::as_str)
-            .unwrap();
-        assert!(options_description.contains("NEVER include an end, stop, or no-more-work option"));
-        assert!(options_description.contains("AskHuman adds the ending choice"));
+            .unwrap_or_else(|| panic!("no {pointer} in {schema}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn ask_schema_offers_the_handoff_as_an_object_parameter_with_its_own_options() {
+        // docs/specs/ask-call-shapes.md D16: `whats_next` is an object next to `questions`, with the
+        // handoff's own `options` inside; there is no top-level `options` to mean two things.
+        let server = AskServer::with_features(false, true);
+        let tool = server.tool_router.get("ask").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert!(schema.pointer("/properties/options").is_none());
+        assert!(
+            !contains_ref(&schema),
+            "ask input schema must not expose $ref"
+        );
+        let property = schema.pointer("/properties/whats_next").unwrap();
+        assert!(
+            property["type"].to_string().contains("object"),
+            "{property}"
+        );
+        assert!(schema
+            .get("required")
+            .is_none_or(|required| !required.to_string().contains("whats_next")));
         assert_eq!(
-            schema.pointer("/properties/options/items/type"),
-            Some(&json!("object"))
+            ask_property_text(&schema, "/properties/whats_next/description"),
+            "End-of-task handoff. Explicit background-check exceptions in the applicable interaction \
+protocol do not require this handoff. Use it only after the current task is fully complete, to \
+request a separate next task; use normal questions for anything within the current task. The human \
+replies with the next task (start it immediately), or approves ending — only then may you end it. \
+The question is fixed, so this cannot be combined with `questions` or `no_reply`."
+        );
+
+        // The options are the options of any question: same item shape, same first sentence.
+        let options = "/properties/whats_next/properties/options";
+        assert_eq!(
+            ask_property_text(&schema, &format!("{options}/description")),
+            "Optional predefined options the human may pick from; here they are your suggested next \
+tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the ending choice."
         );
         assert_eq!(
-            schema.pointer("/properties/options/items/properties/text/type"),
+            schema.pointer(&format!("{options}/items")),
+            schema.pointer("/properties/questions/items/properties/options/items"),
+        );
+        assert_eq!(
+            schema.pointer(&format!("{options}/items/properties/text/type")),
             Some(&json!("string"))
         );
         assert_eq!(
-            schema.pointer("/properties/options/items/properties/recommended/type"),
+            schema.pointer(&format!("{options}/items/properties/recommended/type")),
             Some(&json!("boolean"))
         );
+
+        // The tool description points at the field instead of repeating it.
+        let description = tool.description.clone().unwrap_or_default();
+        assert!(description.contains(
+            "Set `whats_next` instead of `questions` for the end-of-task handoff (see that field)."
+        ));
+    }
+
+    #[test]
+    fn the_handoff_is_described_with_the_same_facts_as_the_cli_help() {
+        // docs/specs/ask-call-shapes.md D18: two sentences only the MCP text had are gone from it, and
+        // the CLI help does not have them either. If the replies are what trips an agent, the replies
+        // change, not these texts.
+        let server = AskServer::with_features(false, true);
+        let tool = server.tool_router.get("ask").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        let field = ask_property_text(&schema, "/properties/whats_next/description");
+        let description = tool.description.clone().unwrap_or_default().to_string();
+        for text in [&field, &description] {
+            assert!(!text.contains("does not approve ending"), "{text}");
+            assert!(!text.contains("cursor_away_report_saved"), "{text}");
+        }
+        let options = ask_property_text(
+            &schema,
+            "/properties/whats_next/properties/options/description",
+        );
+        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for shared in [
+            "Explicit background-check exceptions in the applicable interaction protocol do not require this handoff",
+            "only after the current task is fully complete",
+            "(start it immediately)",
+            "only then may you end it",
+        ] {
+            assert!(field.contains(shared), "MCP: {shared}");
+            assert!(help.contains(shared), "CLI: {shared}");
+        }
+        assert!(options.contains("NEVER include an end, stop, or no-more-work option"));
+        assert!(help.contains("never add an end/stop option because ending is built in"));
+        assert!(field.contains("cannot be combined with `questions`"));
+        assert!(help.contains("Takes no -q (the question is fixed)"));
     }
 
     #[test]
@@ -3120,44 +3410,50 @@ mod tests {
     }
 
     #[test]
-    fn ask_offers_async_as_a_non_blocking_note() {
-        // docs/specs/agent-notes.md §4.4: the property is named `async`; the tool description says a note
-        // needs no answer and returns immediately, and the property description says what it is for.
+    fn ask_offers_no_reply_as_a_non_blocking_note() {
+        // docs/specs/agent-notes.md §4.4 with the name of docs/specs/ask-call-shapes.md D5: the property
+        // is `no_reply`; the tool description says a note needs no answer and returns immediately, and
+        // the property description says what it is for. The old name is understood but not offered.
         let server = AskServer::new();
         let tool = server.tool_router.get("ask").unwrap();
         let schema = Value::Object((*tool.input_schema).clone());
         assert!(schema
-            .pointer("/properties/async/type")
+            .pointer("/properties/no_reply/type")
             .unwrap()
             .to_string()
             .contains("boolean"));
-        // Doc comments keep their line breaks, so compare with the whitespace collapsed.
-        let property = schema
-            .pointer("/properties/async/description")
-            .and_then(Value::as_str)
-            .unwrap()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        assert!(schema.pointer("/properties/async").is_none());
+        assert!(!schema.to_string().contains("async"), "{schema}");
         assert_eq!(
-            property,
+            ask_property_text(&schema, "/properties/no_reply/description"),
             "Send `message` (and `files`) as a note while you keep working: returns immediately, no reply expected."
         );
         assert!(schema
             .get("required")
-            .is_none_or(|required| !required.to_string().contains("async")));
+            .is_none_or(|required| !required.to_string().contains("no_reply")));
+        assert_eq!(
+            ask_property_text(&schema, "/properties/message/description"),
+            "Shared context/description shown above all questions, rendered as Markdown (GitHub-flavored: \
+headings, lists, code blocks, tables, links, etc.). When no `questions` are given, this text itself \
+becomes the single question. With `whats_next` it is your completion report; with `no_reply` it is the note."
+        );
 
         let description = tool.description.clone().unwrap_or_default();
         assert!(description.contains(
-            "Set `async: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately."
+            "Set `no_reply: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately."
         ));
-        // The sentence the switch withdraws is the last one, exactly as `ASK_ASYNC_SENTENCE` has it.
-        assert!(description.ends_with(ASK_ASYNC_SENTENCE), "{description}");
+        assert!(!description.contains("async"), "{description}");
+        // The sentence the switch withdraws is the last one, exactly as `ASK_NO_REPLY_SENTENCE` has it.
+        assert!(
+            description.ends_with(ASK_NO_REPLY_SENTENCE),
+            "{description}"
+        );
     }
 
     #[test]
     fn with_notes_off_ask_is_the_tool_from_before_notes_existed() {
-        // docs/specs/agent-notes.md D24: no `async` property, no closing sentence, nothing else moved.
+        // docs/specs/agent-notes.md D24: no `no_reply` property and nothing that names it; the rest of the
+        // tool is as it is with notes on.
         let on = AskServer::with_features(false, true);
         let off = AskServer::with_features(false, false);
         assert!(!off.notes && on.notes);
@@ -3168,22 +3464,39 @@ mod tests {
         let off_description = off_tool.description.clone().unwrap_or_default();
         assert_eq!(
             off_description,
-            on_description.strip_suffix(ASK_ASYNC_SENTENCE).unwrap()
+            on_description.strip_suffix(ASK_NO_REPLY_SENTENCE).unwrap()
         );
+        assert!(!off_description.contains("no_reply"), "{off_description}");
         assert!(!off_description.contains("async"), "{off_description}");
-        assert!(off_description.ends_with("returned as image content."));
+        assert!(off_description.ends_with("for the end-of-task handoff (see that field)."));
 
         let on_schema = Value::Object((*on_tool.input_schema).clone());
         let off_schema = Value::Object((*off_tool.input_schema).clone());
-        assert!(on_schema.pointer("/properties/async").is_some());
-        assert!(off_schema.pointer("/properties/async").is_none());
-        // Every other property is what it was, so the only difference is the one the switch owns.
-        let mut without_async = on_schema.clone();
-        without_async["properties"]
+        assert!(on_schema.pointer("/properties/no_reply").is_some());
+        assert!(off_schema.pointer("/properties/no_reply").is_none());
+        // The two descriptions that named the flag end where they did before it was added.
+        assert_eq!(
+            ask_property_text(&off_schema, "/properties/message/description"),
+            "Shared context/description shown above all questions, rendered as Markdown (GitHub-flavored: \
+headings, lists, code blocks, tables, links, etc.). When no `questions` are given, this text itself \
+becomes the single question. With `whats_next` it is your completion report."
+        );
+        assert!(
+            ask_property_text(&off_schema, "/properties/whats_next/description")
+                .ends_with("so this cannot be combined with `questions`.")
+        );
+        // Every other property is what it was, so the only differences are the ones the switch owns.
+        let mut expected = on_schema.clone();
+        expected["properties"]
             .as_object_mut()
             .unwrap()
-            .remove("async");
-        assert_eq!(off_schema, without_async);
+            .remove("no_reply");
+        for property in ["message", "whats_next"] {
+            expected["properties"][property]["description"] =
+                off_schema["properties"][property]["description"].clone();
+        }
+        assert_eq!(off_schema, expected);
+        assert!(!off_schema.to_string().contains("no_reply"), "{off_schema}");
         assert!(!off_schema.to_string().contains("async"), "{off_schema}");
 
         // The other tools are untouched, including the hidden catalog of a delegated run.
@@ -3208,41 +3521,55 @@ mod tests {
     }
 
     #[test]
-    fn with_notes_off_async_is_not_checked_as_a_note() {
-        // A call that names `async` is not turned into a note's own error ("cannot be combined with
-        // `questions`" and the like): it is judged like a call that never mentioned it, and the CLI
-        // child then refuses the flag as an unknown option.
-        let with_questions = params(json!({ "async": true, "questions": [{ "question": "Q?" }] }));
-        let with_message = params(json!({ "async": true, "message": "FYI" }));
-        let files_only = params(json!({ "async": true, "files": ["/tmp/a.png"] }));
-        assert!(check_ask_params(&with_questions, false).is_ok());
-        assert!(check_ask_params(&with_message, false).is_ok());
-        // Nothing to ask without `async`: the ordinary rule, not the note's.
-        let error = check_ask_params(&files_only, false).unwrap_err();
-        assert!(
-            error.message.contains("ask requires `message`"),
-            "{error:?}"
-        );
+    fn with_notes_off_no_reply_is_not_checked_as_a_note() {
+        // A call that names `no_reply` (or its old name) is not turned into a note's own error
+        // ("cannot be combined with `questions`" and the like): it is judged like a call that never
+        // mentioned it, and the CLI child then refuses the flag as an unknown option.
+        for flag in ["no_reply", "async"] {
+            let with_questions = params(json!({ flag: true, "questions": [{ "question": "Q?" }] }));
+            let with_message = params(json!({ flag: true, "message": "FYI" }));
+            let files_only = params(json!({ flag: true, "files": ["/tmp/a.png"] }));
+            assert!(check_ask_params(&with_questions, false).is_ok());
+            assert!(check_ask_params(&with_message, false).is_ok());
+            // Nothing to ask without the flag: the ordinary rule, not the note's.
+            let error = check_ask_params(&files_only, false).unwrap_err();
+            assert!(
+                error.message.contains("ask requires `message`"),
+                "{error:?}"
+            );
 
-        // With notes on the same calls are judged as notes.
-        let error = check_ask_params(&with_questions, true).unwrap_err();
-        assert!(error.message.contains("cannot be combined"), "{error:?}");
-        assert!(check_ask_params(&with_message, true).is_ok());
-        assert!(check_ask_params(&files_only, true).is_ok());
+            // With notes on the same calls are judged as notes.
+            let error = check_ask_params(&with_questions, true).unwrap_err();
+            assert!(error.message.contains("cannot be combined"), "{error:?}");
+            assert!(check_ask_params(&with_message, true).is_ok());
+            assert!(check_ask_params(&files_only, true).is_ok());
+        }
     }
 
     #[test]
-    fn whats_next_description_says_notes_alone_do_not_approve_ending() {
-        let server = AskServer::new();
-        let description = server
-            .tool_router
-            .get("whats_next")
-            .unwrap()
-            .description
-            .clone()
-            .unwrap_or_default();
-        assert!(description.contains(crate::cli::output::MARKER_USER_ANNOTATIONS));
-        assert!(description.contains("does not approve ending"));
+    fn the_handoff_is_exclusive_and_its_error_names_no_reply_only_while_notes_are_on() {
+        let with_questions =
+            params(json!({ "whats_next": {}, "questions": [{ "question": "Q?" }] }));
+        let on = check_ask_params(&with_questions, true).unwrap_err();
+        assert!(on.message.contains("`questions` or `no_reply`"), "{on:?}");
+        let off = check_ask_params(&with_questions, false).unwrap_err();
+        assert!(off.message.contains("combined with `questions`"), "{off:?}");
+        assert!(!off.message.contains("no_reply"), "{off:?}");
+
+        // Alone, with a report, with suggestions, with files: all fine; so is nothing else needed.
+        for ok in [
+            json!({ "whats_next": {} }),
+            json!({ "message": "done", "whats_next": {} }),
+            json!({ "whats_next": { "options": [{ "text": "Next" }] } }),
+            json!({ "message": "done", "whats_next": {}, "files": ["/tmp/r.md"] }),
+        ] {
+            for notes in [true, false] {
+                assert!(check_ask_params(&params(ok.clone()), notes).is_ok(), "{ok}");
+            }
+        }
+        // Without any of the three shapes there is nothing to send.
+        let nothing = check_ask_params(&params(json!({})), true).unwrap_err();
+        assert!(nothing.message.contains("or `whats_next`"), "{nothing:?}");
     }
 
     #[test]
@@ -3315,7 +3642,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn whats_next_inlines_attached_images_like_ask() -> anyhow::Result<()> {
+    async fn the_handoff_inlines_attached_images_like_ask() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir()?;
@@ -3363,44 +3690,51 @@ mod tests {
         )
         .await;
 
-        send_json(
-            &mut write,
-            json!({
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {
-                    "name": "whats_next",
-                    "arguments": { "message": "done" }
-                }
-            }),
-        )
-        .await;
-        let response = read_response(&mut reader, 2).await;
-        assert_ne!(response.pointer("/result/isError"), Some(&json!(true)));
-        let content = response
-            .pointer("/result/content")
-            .and_then(Value::as_array)
-            .expect("content array");
-        assert_eq!(
-            content.len(),
-            2,
-            "expected text + one inlined image: {response}"
-        );
-        assert_eq!(
-            content[0].get("text"),
-            Some(&json!(format!(
-                "[files]\n{}\n{}",
-                image_path.display(),
-                note_path.display()
-            )))
-        );
-        assert_eq!(content[1].get("type"), Some(&json!("image")));
-        assert_eq!(content[1].get("mimeType"), Some(&json!("image/png")));
-        assert_eq!(
-            content[1].get("data"),
-            Some(&json!(
-                base64::engine::general_purpose::STANDARD.encode(image_bytes)
-            ))
-        );
+        // The handoff as a parameter of `ask`, and as the old tool that is no longer listed.
+        for (id, (tool, arguments)) in [
+            ("ask", json!({ "message": "done", "whats_next": {} })),
+            ("whats_next", json!({ "message": "done" })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = id as i64 + 2;
+            send_json(
+                &mut write,
+                json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": tool, "arguments": arguments }
+                }),
+            )
+            .await;
+            let response = read_response(&mut reader, id).await;
+            assert_ne!(response.pointer("/result/isError"), Some(&json!(true)));
+            let content = response
+                .pointer("/result/content")
+                .and_then(Value::as_array)
+                .expect("content array");
+            assert_eq!(
+                content.len(),
+                2,
+                "{tool}: expected text + one inlined image: {response}"
+            );
+            assert_eq!(
+                content[0].get("text"),
+                Some(&json!(format!(
+                    "[files]\n{}\n{}",
+                    image_path.display(),
+                    note_path.display()
+                )))
+            );
+            assert_eq!(content[1].get("type"), Some(&json!("image")));
+            assert_eq!(content[1].get("mimeType"), Some(&json!("image/png")));
+            assert_eq!(
+                content[1].get("data"),
+                Some(&json!(
+                    base64::engine::general_purpose::STANDARD.encode(image_bytes)
+                ))
+            );
+        }
 
         drop(write);
         drop(reader);

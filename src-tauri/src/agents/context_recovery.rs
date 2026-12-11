@@ -433,7 +433,17 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         return false;
     };
     let allowed: &[&str] = match tool_name {
-        "ask" => &["message", "questions", "files", "escalate", "async"],
+        // `async` is the old name of `no_reply`; sessions that learned it still send it.
+        "ask" => &[
+            "message",
+            "questions",
+            "files",
+            "escalate",
+            "whats_next",
+            "no_reply",
+            "async",
+        ],
+        // The tool the handoff used to be, still callable (docs/specs/ask-call-shapes.md D13).
         "whats_next" => &["message", "options", "files", "escalate"],
         "show_last" => &["count"],
         "todo_add" => &["text", "auto", "files"],
@@ -451,14 +461,24 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
     {
         return false;
     }
+    if ["no_reply", "async"].into_iter().any(|flag| {
+        object
+            .get(flag)
+            .is_some_and(|value| !value.is_boolean() && !value.is_null())
+    }) {
+        return false;
+    }
     if object
-        .get("async")
-        .is_some_and(|value| !value.is_boolean() && !value.is_null())
+        .get("whats_next")
+        .is_some_and(|value| !value.is_object() && !value.is_null())
     {
         return false;
     }
     match tool_name {
         "ask" => {
+            let note = ["no_reply", "async"]
+                .into_iter()
+                .any(|flag| object.get(flag).and_then(Value::as_bool) == Some(true));
             object
                 .get("message")
                 .and_then(Value::as_str)
@@ -467,7 +487,8 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
                     .get("questions")
                     .and_then(Value::as_array)
                     .is_some_and(|questions| !questions.is_empty())
-                || (object.get("async").and_then(Value::as_bool) == Some(true)
+                || object.get("whats_next").is_some_and(Value::is_object)
+                || (note
                     && object
                         .get("files")
                         .and_then(Value::as_array)
@@ -1364,22 +1385,47 @@ mod codex_flow_tests {
     }
 
     #[test]
-    fn input_shape_matches_accepts_async_ask_notes_and_rejects_invalid_async_types() {
-        assert!(input_shape_matches(
-            "ask",
-            &serde_json::json!({"message": "background status note", "async": true}),
-        ));
-        assert!(input_shape_matches(
-            "ask",
-            &serde_json::json!({"files": ["/tmp/report.html"], "async": true}),
-        ));
-        assert!(!input_shape_matches(
-            "ask",
-            &serde_json::json!({"files": ["/tmp/report.html"], "async": false}),
-        ));
-        assert!(!input_shape_matches(
-            "ask",
-            &serde_json::json!({"message": "hi", "async": "yes"}),
-        ));
+    fn input_shape_matches_accepts_ask_notes_and_rejects_invalid_flag_types() {
+        // `async` is the old name of `no_reply` (docs/specs/ask-call-shapes.md D13): both are notes.
+        for flag in ["no_reply", "async"] {
+            assert!(input_shape_matches(
+                "ask",
+                &serde_json::json!({"message": "background status note", flag: true}),
+            ));
+            assert!(input_shape_matches(
+                "ask",
+                &serde_json::json!({"files": ["/tmp/report.html"], flag: true}),
+            ));
+            assert!(!input_shape_matches(
+                "ask",
+                &serde_json::json!({"files": ["/tmp/report.html"], flag: false}),
+            ));
+            assert!(!input_shape_matches(
+                "ask",
+                &serde_json::json!({"message": "hi", flag: "yes"}),
+            ));
+        }
+    }
+
+    #[test]
+    fn input_shape_matches_accepts_the_whats_next_handoff_of_ask() {
+        // The bare handoff, with a report, with suggestions, with an explicit null.
+        for input in [
+            serde_json::json!({"whats_next": {}}),
+            serde_json::json!({"message": "done", "whats_next": {}}),
+            serde_json::json!({"whats_next": {"options": [{"text": "Next", "recommended": true}]}}),
+            serde_json::json!({"message": "done", "whats_next": {}, "files": ["/tmp/r.md"]}),
+        ] {
+            assert!(input_shape_matches("ask", &input), "{input}");
+        }
+        // Not an object, or nothing to ask: not an AskHuman call shape.
+        for input in [
+            serde_json::json!({"whats_next": true}),
+            serde_json::json!({"whats_next": "next"}),
+            serde_json::json!({"whats_next": null}),
+            serde_json::json!({}),
+        ] {
+            assert!(!input_shape_matches("ask", &input), "{input}");
+        }
     }
 }

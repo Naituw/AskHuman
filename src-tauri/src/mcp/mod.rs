@@ -1,11 +1,15 @@
-//! `AskHuman mcp`：以 STDIO 运行 MCP server，暴露 `ask`、`whats_next`、`show_last` 与 `todo_add`。
+//! `AskHuman mcp`: runs an MCP server over STDIO that exposes `ask`, `show_last` and `todo_*`.
 //!
-//! `ask` / `whats_next` 为「薄壳」：每次工具调用都 spawn 一个现有的 `AskHuman …` 子进程（`ask` 带
-//! `--output json`，`whats_next` 走文本模式），
-//! 复用全部既有 ask 流程（弹窗 / IM / 抢答 / 历史 / 落盘 / 排空与自动重连），再把人类回复中的
-//! 图片读回转成 MCP `ImageContent` 一并返回。`todo_add` 在 MCP 进程内直写 `todos.json`。
-//! 全平台同一套；daemon 换新 / 重启后下一次 ask/whats_next 调用自动重连
-//! （每次调用都是新起子进程、重新连接 daemon，因此 MCP server 进程可长期存活、跨 daemon 重启）。
+//! `ask` is a thin shell: every tool call spawns an existing `AskHuman …` child process (text
+//! mode), reusing the whole ask flow (popup / IM / first answer wins / history / persistence /
+//! draining and automatic reconnect), then reads the images the human attached back into MCP
+//! `ImageContent` and returns them as well. `todo_add` writes `todos.json` directly inside the MCP
+//! process. The end-of-task handoff is the `whats_next` parameter of `ask`
+//! (docs/specs/ask-call-shapes.md); the old standalone `whats_next` tool is no longer listed but
+//! can still be called. One implementation for every platform; after the daemon is replaced or
+//! restarted the next ask call reconnects automatically (every call starts a new child process and
+//! connects to the daemon afresh, so the MCP server process can live long and survive daemon
+//! restarts).
 
 pub(crate) mod ask;
 mod transport;
@@ -15,7 +19,8 @@ use rmcp::{
     ServiceExt,
 };
 
-// （`whats_next` 见 spec todo-whats-next D2：完成任务后必调，结果为下一个任务或「准许结束」。）
+// (For the handoff see spec todo-whats-next D2: it is called once the task is done, and its result
+// is either the next task or approval to end.)
 
 /// 进入 STDIO MCP server 事件循环（不返回）。
 pub fn run() -> ! {

@@ -106,6 +106,7 @@ mod tests {
         for rest in [
             &["hello?"][..],
             &["--whats-next"],
+            &["--no-reply", "note"],
             &["--async", "note"],
             &["todo", "add", "x"],
             &["mcp"],

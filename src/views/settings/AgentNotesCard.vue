@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // "Agent notes" row (Labs page): the switch for notes an Agent sends without waiting for an
-// answer (`AskHuman --async`). Off by default; with it off AskHuman behaves as it did before notes
+// answer (`AskHuman --no-reply`). Off by default; with it off AskHuman behaves as it did before notes
 // existed, so the Agents are not told about the option (docs/specs/agent-notes.md D24).
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";

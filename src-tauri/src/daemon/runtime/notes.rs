@@ -98,7 +98,7 @@ async fn write_receipt(writer: &mut Writer, request_id: String) -> std::io::Resu
     ipc::write_msg(
         writer,
         &ServerMsg::Final {
-            stdout: crate::prompts::async_message_receipt(),
+            stdout: crate::prompts::no_reply_message_receipt(),
             exit_code: 0,
         },
     )
@@ -440,7 +440,7 @@ mod tests {
     }
 
     const RECEIPT: &str = concat!(
-        "[async_message_delivered]\n",
+        "[no_reply_message_delivered]\n",
         "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
         "If the user replies, it reaches you as a [USER INTERJECTION] before your next tool call,\n",
         "or together with the answer to your next AskHuman question.",

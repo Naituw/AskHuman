@@ -37,7 +37,7 @@ const api = http.createServer(async (request, response) => {
     const id = ++messageId; result = { message_id: id, chat: { id: 1 }, text: body.text };
     messages.push(body.text ?? "");
     if (body.reply_markup?.inline_keyboard?.flat().some(button => button.callback_data === "submit")) {
-      const card = { id, text: body.text }; cards.push(card);
+      const card = { id, text: body.text, markup: body.reply_markup }; cards.push(card);
       if (autoAnswer) answer(card);
     }
   }
@@ -150,8 +150,10 @@ try {
   await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "away-smoke", version: "1" } });
   mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const list = await rpc("tools/list", {});
-  for (const name of ["ask", "whats_next"]) {
-    const schema = list.tools.find(tool => tool.name === name).inputSchema.properties.escalate;
+  // The handoff is a parameter of `ask`; the old `whats_next` tool is no longer offered.
+  assert.ok(!list.tools.some(tool => tool.name === "whats_next"));
+  {
+    const schema = list.tools.find(tool => tool.name === "ask").inputSchema.properties.escalate;
     assert.ok(JSON.stringify(schema).includes('"string"')); assert.ok(!JSON.stringify(schema).includes('"boolean"'));
     assert.equal(schema.description, "Why this request must reach the user now. Use only as instructed by an AskHuman away reply.");
   }
@@ -160,20 +162,28 @@ try {
     const result = await call("ask", { message: "MCP Q", escalate });
     assert.ok(!result.isError); assert.match(textOf(result), /did not include a reason/);
   }
-  const next = await call("whats_next", { message: "MCP DONE" });
+  // The handoff is a parameter of `ask`.
+  const next = await call("ask", { message: "MCP DONE", whats_next: {} });
   assert.match(textOf(next), /do not package it as a separate next task/); assert.equal(cards.length, 3);
   await call("ask", { message: "MCP FALLBACK", questions: [{ question: "Q", options: [{ text: "ack" }] }], escalate: true });
   assert.equal(cards.length, 4); assert.match(history().at(-1).message.text, /System fallback/);
+  // A session that still knows the old tool can call it (it is no longer listed).
   const done = await call("whats_next", { message: "MCP DONE", escalate: reason });
   assert.ok(!done.isError); assert.equal(cards.length, 5);
   assert.ok(history().at(-1).message.text.endsWith("MCP DONE"));
   assert.match(history().at(-1).message.text, /Agent-provided escalation reason/);
-  console.log("PASS fresh MCP schema, legacy inputs, shared guidance, fallback and whats_next reason");
+  // The suggested next tasks of the handoff reach the card, and the new form carries an escalation reason too.
+  const offered = await call("ask", { message: "MCP DONE OPTIONS", whats_next: { options: [{ text: "Smoke task A", recommended: true }, { text: "Smoke task B" }] }, escalate: reason });
+  assert.ok(!offered.isError); assert.equal(cards.length, 6);
+  // Two suggestions plus the built-in end item: one toggle button each.
+  assert.match(cards.at(-1).text, /Smoke task A[\s\S]*Smoke task B/);
+  assert.equal(cards.at(-1).markup.inline_keyboard[0].length, 3);
+  console.log("PASS fresh MCP schema, legacy inputs and tool, shared guidance, fallback and whats_next reason");
 
   await away({ op: "end" });
   ok(await run(["NORMAL REPORT", "-q", "Q", "-o", "ack", "--escalate", "Away ended while sending"]));
   assert.match(history().at(-1).message.text, /Away ended while sending/);
-  assert.equal(cards.length, 6);
+  assert.equal(cards.length, 7);
   console.log("PASS reason preservation after away mode ends");
   console.log(`PASS away escalation smoke; private evidence: ${temp}`);
 } finally {
