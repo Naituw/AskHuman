@@ -27,6 +27,7 @@ pub mod external_host;
 pub mod failure;
 pub mod interject;
 pub mod model_catalog;
+pub mod native_title;
 pub mod observation;
 pub mod registry;
 pub mod report;

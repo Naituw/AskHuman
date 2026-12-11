@@ -233,6 +233,12 @@ pub fn session_titles_file() -> PathBuf {
     state_dir().join("session-titles.json")
 }
 
+/// Titles waiting for an Agent to take them up itself (Claude Code applies one when the next
+/// prompt is submitted), one small file per session.
+pub fn native_title_outbox_dir() -> PathBuf {
+    state_dir().join("native-title-outbox")
+}
+
 /// Per-session title history: one JSON event per change of a session's effective title, so a
 /// session can be found by any name it ever had (`docs/specs/session-title-sync.md` §6).
 pub fn session_title_history_file() -> PathBuf {

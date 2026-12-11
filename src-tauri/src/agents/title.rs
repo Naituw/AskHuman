@@ -205,6 +205,7 @@ pub(crate) fn effective_explicit_or_manual_tiered(
     let manual = manual_native_title(kind, session_id, codex_config);
     if let Some(superseded) = super::session_titles::manual_title_supersedes(
         kind,
+        &entry.title,
         entry.baseline_native_title.as_deref(),
         manual.as_deref(),
     ) {
@@ -1064,7 +1065,8 @@ fn name_tail(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn claude_manual_title(path: &Path) -> Option<String> {
+/// The latest name the person gave a Claude conversation (`/rename`), read from its transcript.
+pub(crate) fn claude_manual_title(path: &Path) -> Option<String> {
     let values = name_tail(path);
     values.iter().rev().find_map(|value| {
         (value.get("type").and_then(Value::as_str) == Some("custom-title"))

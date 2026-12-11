@@ -1,0 +1,673 @@
+//! Writing an explicit session title into the Agent's own interface: the "native" layer of the
+//! title pipeline (`docs/specs/session-title-sync.md` §5.2).
+//!
+//! Every host has its own channel and its own latency. [`level`] is the conclusion of the
+//! per-host investigation (`docs/investigations/session-title-native-write.md`), and a host
+//! without a verified channel is never called:
+//!
+//! | host | channel | shows the title |
+//! |---|---|---|
+//! | Cursor Desktop (agent host) | `SetSessionTitle` on the host's socket | at once |
+//! | Codex | `thread/name/set` on an independent app-server | when the App next reads the thread |
+//! | Claude Code | `sessionTitle` in the answer of the next `UserPromptSubmit` / `SessionStart` hook | from the next message or start |
+//! | Antigravity | language-server call the command makes itself (`title_sync`) | at once |
+//! | Grok, Pi | none verified | never |
+//!
+//! The daemon calls [`Writer::write`] after the explicit title is stored, off the reply path, and
+//! marks the title as written (`session_titles::mark_native_synced`) when the host took it.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::AgentKind;
+
+/// When the Agent's own interface shows a title written to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    /// At once, in the session as it is open.
+    Live,
+    /// When the Agent next takes the title up: a list that is read again, or the next message.
+    Later,
+    /// The Agent offers no channel; AskHuman's windows and the terminal still follow.
+    None,
+}
+
+/// How soon each Agent shows a title that was written to it.
+pub fn level(kind: AgentKind) -> Level {
+    match kind {
+        AgentKind::Cursor | AgentKind::Antigravity => Level::Live,
+        AgentKind::Codex | AgentKind::Claude => Level::Later,
+        AgentKind::Grok | AgentKind::Pi => Level::None,
+    }
+}
+
+/// Whether the daemon writes the title for this Agent. Antigravity's is written by the command
+/// itself, because its language server is reached with a token only the Agent's process has.
+pub fn daemon_writes(kind: AgentKind) -> bool {
+    level(kind) != Level::None && kind != AgentKind::Antigravity
+}
+
+/// One title to write into one session.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub kind: AgentKind,
+    pub session_id: String,
+    pub title: String,
+    /// The name the person gave the session in the Agent when the title was set. A title that
+    /// waits for the Agent is dropped when the person has renamed the session since.
+    pub baseline: Option<String>,
+    pub codex: crate::codex_desktop::Config,
+}
+
+/// How a write ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The Agent took the title.
+    Written,
+    /// The title waits for the Agent to take it up itself.
+    Queued,
+    /// There was nothing to write into (the app is closed, the session is not the Agent's own).
+    Skipped(String),
+    Failed(String),
+}
+
+/// The native layer as the daemon sees it, so that a test can stand in for the Agents.
+#[async_trait::async_trait]
+pub trait Writer: Send + Sync {
+    async fn write(&self, request: Request) -> Outcome;
+    /// Withdraw a title that still waits for the Agent (the explicit title was cleared).
+    fn withdraw(&self, kind: AgentKind, session_id: &str);
+}
+
+/// The real Agents.
+pub struct SystemWriter;
+
+/// How long Codex's runtime gets to start, take the name and exit.
+const CODEX_BUDGET: Duration = Duration::from_secs(12);
+
+#[async_trait::async_trait]
+impl Writer for SystemWriter {
+    async fn write(&self, request: Request) -> Outcome {
+        match request.kind {
+            AgentKind::Cursor => cursor(&request).await,
+            AgentKind::Codex => codex(request).await,
+            AgentKind::Claude => claude(request).await,
+            AgentKind::Antigravity => Outcome::Skipped("the command writes it itself".into()),
+            AgentKind::Grok | AgentKind::Pi => {
+                Outcome::Skipped("the Agent has no channel for it".into())
+            }
+        }
+    }
+
+    fn withdraw(&self, kind: AgentKind, session_id: &str) {
+        discard_in(&crate::paths::native_title_outbox_dir(), kind, session_id);
+    }
+}
+
+/// A writer for tests: remembers what it was asked and answers with a chosen outcome (by default
+/// the Agent has nothing to write into).
+#[cfg(test)]
+pub(crate) struct Recording {
+    pub requests: std::sync::Mutex<Vec<Request>>,
+    pub withdrawn: std::sync::Mutex<Vec<(AgentKind, String)>>,
+    pub outcome: std::sync::Mutex<Outcome>,
+}
+
+#[cfg(test)]
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            requests: Default::default(),
+            withdrawn: Default::default(),
+            outcome: std::sync::Mutex::new(Outcome::Skipped("a test".into())),
+        }
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl Writer for Recording {
+    async fn write(&self, request: Request) -> Outcome {
+        self.requests.lock().unwrap().push(request);
+        self.outcome.lock().unwrap().clone()
+    }
+
+    fn withdraw(&self, kind: AgentKind, session_id: &str) {
+        self.withdrawn
+            .lock()
+            .unwrap()
+            .push((kind, session_id.to_string()));
+    }
+}
+
+async fn cursor(request: &Request) -> Outcome {
+    use crate::cursor_desktop::molten_rpc::{set_session_title, SessionTitleWrite};
+    match set_session_title(&request.session_id, &request.title).await {
+        Ok(SessionTitleWrite::Written) => Outcome::Written,
+        Ok(SessionTitleWrite::NotHosted) => {
+            Outcome::Skipped("no running Cursor agent host owns this session".into())
+        }
+        Err(reason) => Outcome::Failed(reason),
+    }
+}
+
+async fn codex(request: Request) -> Outcome {
+    use crate::codex_desktop::actions::{rename_thread, RenameFailure, ThreadRename};
+    // Codex thread IDs are UUIDs; anything else is not a thread it could have saved.
+    if uuid::Uuid::parse_str(&request.session_id).is_err() {
+        return Outcome::Skipped("not a Codex thread id".into());
+    }
+    let Request {
+        session_id,
+        title,
+        codex,
+        ..
+    } = request;
+    let rename = tokio::task::spawn_blocking(move || rename_thread(&codex, &session_id, &title));
+    match tokio::time::timeout(CODEX_BUDGET, rename).await {
+        Ok(Ok(Ok(ThreadRename::Renamed))) => Outcome::Written,
+        Ok(Ok(Ok(ThreadRename::UnknownThread))) => {
+            Outcome::Skipped("Codex has no saved thread with this id".into())
+        }
+        Ok(Ok(Err(RenameFailure::Unavailable(reason)))) => Outcome::Skipped(reason),
+        Ok(Ok(Err(RenameFailure::Failed(reason)))) => Outcome::Failed(reason),
+        Ok(Err(joined)) => Outcome::Failed(joined.to_string()),
+        Err(_) => Outcome::Failed("Codex's runtime did not answer in time".into()),
+    }
+}
+
+async fn claude(request: Request) -> Outcome {
+    let queued = tokio::task::spawn_blocking(move || {
+        // The title leaves in the answer of Claude's `UserPromptSubmit` hook: without the
+        // lifecycle hooks nothing would ever take it from the outbox.
+        if !crate::integrations::agent_lifecycle::tracking_installed(AgentKind::Claude) {
+            return Outcome::Skipped("Claude Code's lifecycle hooks are not installed".into());
+        }
+        match queue_in(
+            &crate::paths::native_title_outbox_dir(),
+            AgentKind::Claude,
+            &request.session_id,
+            &request.title,
+            request.baseline.as_deref(),
+            now_ms(),
+        ) {
+            Ok(()) => Outcome::Queued,
+            Err(reason) => Outcome::Failed(reason.to_string()),
+        }
+    })
+    .await;
+    queued.unwrap_or_else(|joined| Outcome::Failed(joined.to_string()))
+}
+
+// ── The outbox: titles that wait for an Agent to take them ──
+
+/// A queued title older than this is not worth applying any more.
+const OUTBOX_TTL_MS: u64 = 24 * 3600 * 1000;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Queued {
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<String>,
+    queued_at_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The file that holds a session's queued title; `None` for an id that is not safe as a file name.
+fn outbox_file(dir: &Path, kind: AgentKind, session_id: &str) -> Option<PathBuf> {
+    let id = session_id.trim();
+    let safe = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && id != "."
+        && id != "..";
+    safe.then(|| dir.join(format!("{}-{id}.json", kind.as_str())))
+}
+
+/// Queue a title for a session, replacing one that still waits.
+fn queue_in(
+    dir: &Path,
+    kind: AgentKind,
+    session_id: &str,
+    title: &str,
+    baseline: Option<&str>,
+    now: u64,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(file) = outbox_file(dir, kind, session_id) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the session id cannot name a file",
+        ));
+    };
+    std::fs::create_dir_all(dir)?;
+    let entry = Queued {
+        title: title.to_string(),
+        baseline: baseline.map(str::to_string),
+        queued_at_ms: now,
+    };
+    let json = serde_json::to_vec(&entry)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let tmp = file.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&tmp)
+        .and_then(|mut handle| handle.write_all(&json))
+        .and_then(|()| std::fs::rename(&tmp, &file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Take the queued title of a session, if one waits and is still fresh. The entry is claimed by
+/// renaming it first, so a title queued while this one is read is kept for the next time.
+fn take_in(dir: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<Queued> {
+    let file = outbox_file(dir, kind, session_id)?;
+    let claimed = file.with_extension(format!("claimed-{}", std::process::id()));
+    std::fs::rename(&file, &claimed).ok()?;
+    let text = std::fs::read_to_string(&claimed);
+    let _ = std::fs::remove_file(&claimed);
+    let entry: Queued = serde_json::from_str(&text.ok()?).ok()?;
+    (now.saturating_sub(entry.queued_at_ms) <= OUTBOX_TTL_MS).then_some(entry)
+}
+
+fn discard_in(dir: &Path, kind: AgentKind, session_id: &str) {
+    if let Some(file) = outbox_file(dir, kind, session_id) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The Claude Code hook events whose answer can name the conversation. Claude Code applies
+/// `sessionTitle` from these two only (investigated: `PreToolUse`, `PostToolUse` and `Stop` ignore
+/// it), so a title written in the middle of a turn waits for the next prompt or the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaudeHook {
+    SessionStart,
+    UserPromptSubmit,
+}
+
+impl ClaudeHook {
+    fn event_name(self) -> &'static str {
+        match self {
+            Self::SessionStart => "SessionStart",
+            Self::UserPromptSubmit => "UserPromptSubmit",
+        }
+    }
+
+    /// The hook that answers for a lifecycle event, if it is one that takes a title.
+    pub fn answering(kind: AgentKind, event: super::LifecycleEvent) -> Option<Self> {
+        use super::LifecycleEvent;
+        match (kind, event) {
+            (AgentKind::Claude, LifecycleEvent::SessionStart) => Some(Self::SessionStart),
+            (AgentKind::Claude, LifecycleEvent::TurnStart) => Some(Self::UserPromptSubmit),
+            _ => None,
+        }
+    }
+}
+
+/// What a Claude Code hook prints to name the conversation, when a title waits for it:
+/// `hookSpecificOutput.sessionTitle`, which Claude Code applies like `/rename`. `None` when
+/// nothing waits, when the conversation already carries that name, or when the person renamed it
+/// after the title was queued (their name wins).
+pub fn claude_hook_answer(
+    hook: ClaudeHook,
+    session_id: &str,
+    transcript: Option<&Path>,
+) -> Option<String> {
+    let dir = crate::paths::native_title_outbox_dir();
+    // A title queued while the switches were on is not applied once they are off.
+    let cfg = crate::config::AppConfig::load_without_secrets().session_title;
+    if !cfg.enabled || !cfg.sync_native {
+        discard_in(&dir, AgentKind::Claude, session_id);
+        return None;
+    }
+    claude_hook_answer_in(&dir, hook, session_id, transcript, now_ms())
+}
+
+fn claude_hook_answer_in(
+    dir: &Path,
+    hook: ClaudeHook,
+    session_id: &str,
+    transcript: Option<&Path>,
+    now: u64,
+) -> Option<String> {
+    use super::session_titles::normalize_native;
+    let queued = take_in(dir, AgentKind::Claude, session_id, now)?;
+    let wanted = normalize_native(&queued.title)?;
+    if let Some(transcript) = transcript {
+        let current = super::title::claude_manual_title(transcript)
+            .as_deref()
+            .and_then(normalize_native);
+        if current.as_deref() == Some(wanted.as_str()) {
+            return None;
+        }
+        let baseline = queued.baseline.as_deref().and_then(normalize_native);
+        if current != baseline {
+            return None;
+        }
+    }
+    Some(
+        json!({"hookSpecificOutput": {
+            "hookEventName": hook.event_name(),
+            "sessionTitle": queued.title,
+        }})
+        .to_string(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION: &str = "16424503-5d90-4967-83c5-d2dcf6bd3d06";
+
+    fn transcript(dir: &Path, lines: &[&str]) -> PathBuf {
+        let path = dir.join("transcript.jsonl");
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
+    #[test]
+    fn the_level_table_says_when_each_agent_shows_a_title() {
+        assert_eq!(level(AgentKind::Cursor), Level::Live);
+        assert_eq!(level(AgentKind::Antigravity), Level::Live);
+        assert_eq!(level(AgentKind::Codex), Level::Later);
+        assert_eq!(level(AgentKind::Claude), Level::Later);
+        assert_eq!(level(AgentKind::Grok), Level::None);
+        assert_eq!(level(AgentKind::Pi), Level::None);
+        // The daemon writes for every Agent that has a channel, except the one only the Agent's
+        // own process can reach.
+        let writes: Vec<_> = [
+            AgentKind::Cursor,
+            AgentKind::Codex,
+            AgentKind::Claude,
+            AgentKind::Grok,
+            AgentKind::Pi,
+            AgentKind::Antigravity,
+        ]
+        .into_iter()
+        .filter(|kind| daemon_writes(*kind))
+        .collect();
+        assert_eq!(
+            writes,
+            [AgentKind::Cursor, AgentKind::Codex, AgentKind::Claude]
+        );
+    }
+
+    #[test]
+    fn a_queued_title_is_taken_once_and_newer_ones_replace_older_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "First", None, now).unwrap();
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Second",
+            Some("Old"),
+            now + 1,
+        )
+        .unwrap();
+        let taken = take_in(dir.path(), AgentKind::Claude, SESSION, now + 2).unwrap();
+        assert_eq!(taken.title, "Second");
+        assert_eq!(taken.baseline.as_deref(), Some("Old"));
+        assert!(take_in(dir.path(), AgentKind::Claude, SESSION, now + 3).is_none());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn a_title_that_waited_too_long_or_belongs_elsewhere_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "Stale", None, now).unwrap();
+        assert!(take_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            now + OUTBOX_TTL_MS + 1
+        )
+        .is_none());
+
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "Mine", None, now).unwrap();
+        assert!(take_in(dir.path(), AgentKind::Claude, "another-session", now).is_none());
+        assert!(take_in(dir.path(), AgentKind::Codex, SESSION, now).is_none());
+        discard_in(dir.path(), AgentKind::Claude, SESSION);
+        assert!(take_in(dir.path(), AgentKind::Claude, SESSION, now).is_none());
+    }
+
+    #[test]
+    fn a_session_id_that_cannot_be_a_file_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["", "..", "a/b", "a\\b", "x y", &"a".repeat(200)] {
+            assert!(
+                queue_in(dir.path(), AgentKind::Claude, id, "T", None, 1).is_err(),
+                "{id:?}"
+            );
+            assert!(take_in(dir.path(), AgentKind::Claude, id, 1).is_none());
+        }
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn the_hook_answer_names_the_conversation_the_way_claude_code_expects() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Fix the build",
+            None,
+            now,
+        )
+        .unwrap();
+        let answer = claude_hook_answer_in(
+            dir.path(),
+            ClaudeHook::UserPromptSubmit,
+            SESSION,
+            None,
+            now + 1,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            value,
+            json!({"hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "sessionTitle": "Fix the build"
+            }})
+        );
+        // One title is answered once.
+        assert!(claude_hook_answer_in(
+            dir.path(),
+            ClaudeHook::UserPromptSubmit,
+            SESSION,
+            None,
+            now + 2
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn only_claude_codes_prompt_and_start_hooks_answer_with_a_title() {
+        use super::super::LifecycleEvent;
+        assert_eq!(
+            ClaudeHook::answering(AgentKind::Claude, LifecycleEvent::TurnStart),
+            Some(ClaudeHook::UserPromptSubmit)
+        );
+        assert_eq!(
+            ClaudeHook::answering(AgentKind::Claude, LifecycleEvent::SessionStart),
+            Some(ClaudeHook::SessionStart)
+        );
+        // Tool calls, the end of a turn and the end of a session ignore the field.
+        for event in [
+            LifecycleEvent::Activity,
+            LifecycleEvent::TurnEnd,
+            LifecycleEvent::SessionEnd,
+        ] {
+            assert_eq!(ClaudeHook::answering(AgentKind::Claude, event), None);
+        }
+        // Another Agent's hook prints nothing that Claude Code could read as a title.
+        for kind in [AgentKind::Cursor, AgentKind::Codex, AgentKind::Grok] {
+            assert_eq!(ClaudeHook::answering(kind, LifecycleEvent::TurnStart), None);
+        }
+    }
+
+    #[test]
+    fn a_session_start_is_answered_in_its_own_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Fix the build",
+            None,
+            now,
+        )
+        .unwrap();
+        let answer =
+            claude_hook_answer_in(dir.path(), ClaudeHook::SessionStart, SESSION, None, now + 1)
+                .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        assert_eq!(value["hookSpecificOutput"]["sessionTitle"], "Fix the build");
+    }
+
+    #[test]
+    fn the_hook_answer_gives_way_to_a_rename_the_person_made_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        let rename = r#"{"type":"custom-title","customTitle":"My own name","sessionId":"s"}"#;
+
+        // The person renamed the conversation after the title was queued: theirs stays.
+        let path = transcript(dir.path(), &[rename]);
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Fix the build",
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(claude_hook_answer_in(
+            dir.path(),
+            ClaudeHook::UserPromptSubmit,
+            SESSION,
+            Some(&path),
+            now + 1
+        )
+        .is_none());
+
+        // The name they gave before the title was queued is the baseline, and is replaced.
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Fix the build",
+            Some("My own name"),
+            now,
+        )
+        .unwrap();
+        assert!(claude_hook_answer_in(
+            dir.path(),
+            ClaudeHook::UserPromptSubmit,
+            SESSION,
+            Some(&path),
+            now + 1
+        )
+        .is_some());
+
+        // A conversation that already carries the title is not told again.
+        let named = transcript(
+            dir.path(),
+            &[r#"{"type":"custom-title","customTitle":"Fix the build","sessionId":"s"}"#],
+        );
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Fix the build",
+            Some("Older name"),
+            now,
+        )
+        .unwrap();
+        assert!(claude_hook_answer_in(
+            dir.path(),
+            ClaudeHook::UserPromptSubmit,
+            SESSION,
+            Some(&named),
+            now + 1
+        )
+        .is_none());
+
+        // No name at all on either side is the ordinary first naming.
+        let unnamed = transcript(
+            dir.path(),
+            &[r#"{"type":"user","message":{"content":"hi"}}"#],
+        );
+        queue_in(
+            dir.path(),
+            AgentKind::Claude,
+            SESSION,
+            "Fix the build",
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(claude_hook_answer_in(
+            dir.path(),
+            ClaudeHook::UserPromptSubmit,
+            SESSION,
+            Some(&unnamed),
+            now + 1
+        )
+        .is_some());
+    }
+
+    #[tokio::test]
+    async fn the_system_writer_leaves_the_agents_without_a_channel_alone() {
+        let request = |kind| Request {
+            kind,
+            session_id: SESSION.into(),
+            title: "Anything".into(),
+            baseline: None,
+            codex: crate::codex_desktop::Config::default(),
+        };
+        for kind in [AgentKind::Grok, AgentKind::Pi, AgentKind::Antigravity] {
+            assert!(
+                matches!(SystemWriter.write(request(kind)).await, Outcome::Skipped(_)),
+                "{kind:?}"
+            );
+        }
+        // A Codex id that is no UUID never starts a runtime.
+        let mut codex = request(AgentKind::Codex);
+        codex.session_id = "not-a-thread".into();
+        assert!(matches!(
+            SystemWriter.write(codex).await,
+            Outcome::Skipped(_)
+        ));
+    }
+}

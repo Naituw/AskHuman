@@ -6,6 +6,28 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 pub(super) type Navigation = (String, String, Option<PathBuf>);
 
+pub(crate) use runtime::ThreadRename;
+
+/// Why a Codex thread could not be named.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RenameFailure {
+    /// There is no Codex Desktop app (or its runtime or data) to name the thread with.
+    Unavailable(String),
+    /// The runtime was there and the call did not go through.
+    Failed(String),
+}
+
+/// Name an existing Codex thread with the Desktop app's own runtime. Blocking: it starts an
+/// app-server process and waits for it.
+pub(crate) fn rename_thread(
+    config: &super::Config,
+    thread_id: &str,
+    name: &str,
+) -> Result<ThreadRename, RenameFailure> {
+    let installation = runtime::detect(config).map_err(RenameFailure::Unavailable)?;
+    runtime::rename_thread(&installation, thread_id, name).map_err(RenameFailure::Failed)
+}
+
 /// A phone must retain its message identity whenever native submission may have happened.
 /// A missing receipt is safe only because submission always persists `unknown` first.
 pub(crate) fn outcome_unknown(id: &str) -> bool {
