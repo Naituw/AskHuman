@@ -215,8 +215,8 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 
 ### 6.6 读取接口
 
-- Rust：`title_history::{timeline(kind,sid), periods(kind,sid), find(query), current_stamp()}`；
-- Tauri：`session_title_timeline(kind, sessionId)`（弹窗 / Console）、`resolve_history_title_timelines(tokens, force)`（History，缓存与失效策略同 `resolve_history_session_titles`：512 条、命中 5 分钟 / 未命中 30 秒、标题库 stamp 变化即清）；
+- Rust：`title_history::{timeline(kind,sid), periods(kind,sid), periods_for(sessions), find(query, limit)}`；
+- Tauri：`session_title_timeline(agentKind, sessionId)`（弹窗 / Console）、`resolve_history_title_timelines(requests)`（History，请求形状同 `resolve_history_session_titles`，一批最多同样的条数，没有记录的会话不出现在结果里）。不再另设结果缓存：标题历史文件按 mtime / 长度 / inode 戳缓存解析结果，文件没变就不重新解析，也就没有失效策略可言；
 - CLI：直接读文件；
 - iOS：`history.session` 响应增加可选 `titleHistory`（§7.5）。
 
@@ -332,5 +332,5 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 
 - History「时段」chip 与深链的具体参数形态；
 - `agents find` 的排序与分页、`--since`；
-- Pi / Grok 的恢复命令语法在验证后再加入；
+- Pi / Cursor / Antigravity 的恢复命令语法在验证后再加入（Grok 与 Claude 一样用 `--resume <id>`，与 `integrations/agent_launch.rs` 一致）；
 - Console 是否将来需要会话搜索（当前不做）。

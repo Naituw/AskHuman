@@ -20,7 +20,9 @@ use serde_json::Value;
 
 use super::detect::pid_alive;
 use super::result::{Observation, TurnResult};
-use super::title::{clean_title, resolve_list_title};
+use super::title::clean_title;
+#[cfg(test)]
+use super::title::resolve_list_title;
 use super::{AgentKind, LifecycleEvent};
 use crate::paths;
 
@@ -1599,8 +1601,16 @@ impl AgentRegistry {
                 }
             }
         }
-        for (kind, session_id, _) in &applied {
+        for (kind, session_id, new_title) in &applied {
             let _ = super::session_titles::clear(*kind, session_id);
+            // The user renamed the session in the Agent, over a title it was given from here.
+            super::title_history::observe(
+                *kind,
+                session_id,
+                new_title,
+                super::title_history::TitleSource::Manual,
+                self.cwd_of(*kind, session_id).as_deref(),
+            );
         }
         applied
     }
@@ -1653,8 +1663,28 @@ impl AgentRegistry {
                     .unwrap()
                     .clone()
             });
-            resolve_list_title(kind, session_id, cached, config)
+            // The read runs outside the registry lock, so the project can be looked up in it here.
+            let project = self.cwd_of(kind, session_id);
+            super::title_history::resolve_list_title_recorded(
+                kind,
+                session_id,
+                cached,
+                config,
+                project.as_deref(),
+            )
         });
+    }
+
+    /// The working directory a tracked session was last seen in.
+    pub fn cwd_of(&self, kind: AgentKind, session_id: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|record| record.kind == kind && record.session_id == session_id)
+            .and_then(|record| record.cwd.clone())
+            .filter(|cwd| !cwd.trim().is_empty())
     }
 
     /// [`Self::refresh_titles`] with the clock and the reader injected. `read` gets the title the
@@ -1895,6 +1925,7 @@ impl AgentRegistry {
         cwd: &str,
     ) -> Option<String> {
         let mut superseded = None;
+        let mut plain_title = false;
         if let Some(r) = self
             .inner
             .lock()
@@ -1916,12 +1947,31 @@ impl AgentRegistry {
                 }
             } else {
                 r.title = Some(title.into());
+                plain_title = true;
             }
             r.cwd = Some(cwd.into());
             r.terminal = Some("codex-app".into());
         }
-        if superseded.is_some() {
+        let project = Some(cwd).filter(|cwd| !cwd.trim().is_empty());
+        if let Some(new_manual) = &superseded {
             let _ = super::session_titles::clear(AgentKind::Codex, id);
+            super::title_history::observe(
+                AgentKind::Codex,
+                id,
+                new_manual,
+                super::title_history::TitleSource::Manual,
+                project,
+            );
+        } else if plain_title {
+            // The name the App shows: the user's own, Codex's, or the first request it files as
+            // the thread title until the session is named.
+            super::title_history::observe_saved(AgentKind::Codex, id, title, project, || {
+                crate::codex_desktop::shared()
+                    .config
+                    .lock()
+                    .unwrap()
+                    .clone()
+            });
         }
         superseded
     }
@@ -4227,6 +4277,70 @@ mod tests {
                 None
             );
         });
+    }
+
+    #[test]
+    fn a_rename_by_hand_over_an_explicit_title_is_filed_in_the_title_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history");
+        let r = reg();
+        // Before the history is watching: the App's own first name is not what is under test.
+        r.update_desktop("codex-h", "Auto Desktop", "/repo", true);
+        super::super::session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Codex,
+                "codex-h",
+                "Agent Task",
+                None,
+            );
+            assert!(r.set_explicit_title(AgentKind::Codex, "codex-h", Some("Agent Task"), None));
+            super::super::title_history::with_test_store(&history, true, || {
+                // A rename in the Codex App takes the title over from the Agent's.
+                assert_eq!(
+                    r.annotate_desktop_manual(
+                        "codex-h",
+                        "Auto Desktop",
+                        Some("Renamed in the app"),
+                        "/repo"
+                    ),
+                    Some("Renamed in the app".into())
+                );
+                // The Agent titles the session again; a second rename is noticed on a refresh.
+                super::super::session_titles::set_with_baseline(
+                    AgentKind::Codex,
+                    "codex-h",
+                    "Agent Task 2",
+                    Some("Renamed in the app"),
+                );
+                assert!(r.set_explicit_title(
+                    AgentKind::Codex,
+                    "codex-h",
+                    Some("Agent Task 2"),
+                    Some("Renamed in the app"),
+                ));
+                assert_eq!(
+                    r.reconcile_explicit_titles_with(None, |_, _| Some("Renamed again".into()))
+                        .len(),
+                    1
+                );
+            });
+        });
+        let filed: Vec<_> =
+            super::super::title_history::recorded_events(&history, "codex", "codex-h")
+                .into_iter()
+                .map(|event| (event.title, event.src, event.p))
+                .collect();
+        let by_hand = |title: &str| {
+            (
+                title.to_string(),
+                super::super::title_history::TitleSource::Manual,
+                Some("/repo".to_string()),
+            )
+        };
+        assert_eq!(
+            filed,
+            vec![by_hand("Renamed in the app"), by_hand("Renamed again")]
+        );
     }
 
     #[test]
