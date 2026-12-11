@@ -2269,6 +2269,11 @@ mod tests {
 
     #[test]
     fn working_on_a_todo_keeps_its_owners_claim_and_nobody_elses() {
+        // Attaching a file copies it under the account's state directory: pin a sandbox so the real
+        // account never sees it.
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
         let (dir, store, caller) = scratch();
         let id = one_todo(&store, &caller);
         let at = |ms: u64| Store::at(&store.path, &store.lock, 50).at_time(ms);

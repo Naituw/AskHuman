@@ -784,7 +784,13 @@ impl RequestRegistry {
         // One of the setup wizard's own test questions (`docs/plans/onboarding.md` §4.1).
         let probe = crate::onboarding::probe::parse_probe_id(task.native_request_id.as_deref());
         let is_note = super::server_impl::notes::is_note(task.native_request_id.as_deref());
-        let held = is_note || crate::agents::failure::is_card_id(task.native_request_id.as_deref());
+        // A question an Agent left on a todo is a card the daemon holds for the person too: no caller
+        // waits for it.
+        let todo_question =
+            super::server_impl::todo_questions::parse(task.native_request_id.as_deref());
+        let held = is_note
+            || todo_question.is_some()
+            || crate::agents::failure::is_card_id(task.native_request_id.as_deref());
         let quiet_feedback =
             crate::agents::failure::is_feedback_id(task.native_request_id.as_deref());
 
@@ -813,6 +819,7 @@ impl RequestRegistry {
             && task.native_request_id.is_none();
         request.annotatable = annotatable_ask && !request.select_only;
         request.setup_probe = probe.is_some();
+        request.todo_question = todo_question;
         request.quick_replies = quick_replies_for(
             &request,
             &crate::config::AppConfig::load_without_secrets().general,

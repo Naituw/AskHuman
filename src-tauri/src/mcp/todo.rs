@@ -300,6 +300,12 @@ impl AskServer {
             .map_err(|error| {
                 McpError::internal_error(format!("{tool} task failed: {error}"), None)
             })?;
+        // The daemon is what puts a question left on a todo in front of the person (a card), so one has
+        // to be running. Best effort: the question is on the thread whatever happens, and the next
+        // daemon shows it.
+        if matches!(outcome, Ok(TodoOutcome::Asked { .. })) {
+            let _ = crate::client::ensure_running().await;
+        }
         finish(outcome, &actor)
     }
 }

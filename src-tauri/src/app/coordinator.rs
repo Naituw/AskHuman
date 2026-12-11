@@ -482,6 +482,20 @@ impl Coordinator {
         if !self.terminal.try_set(()) {
             return false;
         }
+        // A question an Agent left on a todo has no caller waiting: whichever surface the answer came
+        // from, it goes onto the todo's thread. A restored decision comes by here again, and an answer
+        // that was written already (or a question that went away meanwhile) is nothing to report.
+        if let Some(Err(error)) = crate::todos::apply_card_answer(&request, &result) {
+            use crate::todos::ThreadError;
+            if !matches!(
+                error,
+                ThreadError::AlreadyAnswered | ThreadError::NotFound | ThreadError::ItemNotFound
+            ) {
+                eprintln!(
+                    "askhuman: cannot put the answer of a todo question on its thread: {error}"
+                );
+            }
+        }
         if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
             *self.winner_device.lock().unwrap() = receipt.and_then(|r| r.winner_device.clone());
             self.mac_winner.store(true, Ordering::SeqCst);
@@ -721,9 +735,7 @@ impl Coordinator {
         if let Some(trace) = self.trace.lock().unwrap().as_ref() {
             trace.lock().unwrap().push("history".to_string());
         }
-        if !self.record_history_enabled
-            || (request.r#async && result.action == ChannelAction::Cancel)
-        {
+        if !self.record_history_enabled || !history_wanted(request, result) {
             return;
         }
         // Load only non-secret config to avoid Keychain access on every recorded reply.
@@ -798,6 +810,13 @@ impl Coordinator {
     }
 }
 
+/// Whether a terminal result goes to reply history. A cancelled note and a cancelled todo question
+/// leave nothing: no reply was given, and the question stays open on its todo.
+fn history_wanted(request: &AskRequest, result: &ChannelResult) -> bool {
+    let nothing_asked = request.r#async || request.todo_question.is_some();
+    !(nothing_asked && result.action == ChannelAction::Cancel)
+}
+
 /// 渠道 id → 赢家端展示名（按界面语言）。
 pub(crate) fn display_name(id: &str, lang: Lang) -> String {
     match id {
@@ -816,6 +835,31 @@ mod tests {
     use super::*;
     use crate::channels::ConversationOrigin;
     use crate::models::{MessagePrompt, Question, QuestionAnswer};
+
+    #[test]
+    fn a_cancelled_note_or_todo_question_leaves_no_history() {
+        let ordinary = AskRequest::new(MessagePrompt::default(), vec![], false);
+        let mut note = ordinary.clone();
+        note.r#async = true;
+        let mut card = ordinary.clone();
+        card.todo_question = Some(crate::models::TodoQuestionRef {
+            todo_id: "todo-1".into(),
+            item_id: "item-1".into(),
+        });
+        let cancel = ChannelResult::cancel("popup");
+        let mut sent = cancel.clone();
+        sent.action = ChannelAction::Send;
+
+        assert!(
+            history_wanted(&ordinary, &cancel),
+            "a cancelled question is an entry too"
+        );
+        assert!(!history_wanted(&note, &cancel));
+        assert!(!history_wanted(&card, &cancel));
+        for request in [&ordinary, &note, &card] {
+            assert!(history_wanted(request, &sent));
+        }
+    }
 
     struct InterruptChannel {
         id: &'static str,

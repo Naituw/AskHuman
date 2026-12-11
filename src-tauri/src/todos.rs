@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 mod thread;
 pub use thread::{
-    answer, ask_at, remove_item, write_note, write_note_at, AskedOption, Reply, ThreadBody,
-    ThreadError, ThreadItem, Waiting, MAX_TEXT_CHARS,
+    answer, apply_card_answer, ask_at, open_questions_at, remove_item, write_note, write_note_at,
+    AskedOption, OpenQuestion, Reply, ThreadBody, ThreadError, ThreadItem, Waiting, MAX_TEXT_CHARS,
 };
 #[cfg(test)]
 pub use thread::{answer_at, Note};
