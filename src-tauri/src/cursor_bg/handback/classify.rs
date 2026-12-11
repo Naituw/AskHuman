@@ -179,6 +179,10 @@ fn classify_inner(command: &str) -> Result<Plan, Impurity> {
     if command.len() > MAX_COMMAND_BYTES {
         return Err(Impurity::TooLarge);
     }
+    // Cursor hands the command to zsh NUL-terminated, so a NUL would cut it short there.
+    if command.contains('\0') {
+        return Err(Impurity::SyntaxError);
+    }
     let tree = parse(command).ok_or(Impurity::SyntaxError)?;
     if tree.root_node().has_error() {
         return Err(Impurity::SyntaxError);
@@ -864,6 +868,7 @@ mod tests {
         assert_eq!(impure("a &&"), Impurity::SyntaxError);
         assert_eq!(impure("cd /x &&"), Impurity::SyntaxError);
         assert_eq!(impure("echo ${"), Impurity::SyntaxError);
+        assert_eq!(impure("echo a\0b"), Impurity::SyntaxError);
         assert_eq!(
             impure(&"x".repeat(MAX_COMMAND_BYTES + 1)),
             Impurity::TooLarge
