@@ -44,6 +44,11 @@ export interface AskRequest {
   annotatable?: boolean;
   /** One of the setup wizard's own test questions (docs/specs/onboarding.md D11): the popup shows no setup pointer on it; absent = false. */
   setupProbe?: boolean;
+  /**
+   * A question an Agent left on a todo's thread (docs/specs/todo-collaboration.md §5.3): its answer goes onto that
+   * thread and no caller waits for it. Absent = an ordinary question.
+   */
+  todoQuestion?: { todoId: string; itemId: string };
 }
 
 /** Why a question came through away mode: the Agent asked for it, it asked repeatedly, or the user asked it to ask. */

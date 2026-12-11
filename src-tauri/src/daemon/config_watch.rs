@@ -34,18 +34,22 @@ pub(crate) fn is_config_change(event: &notify::Event) -> bool {
 
 /// 启动监听，返回「去抖后的变更脉冲」接收端。
 pub fn spawn() -> UnboundedReceiver<()> {
+    spawn_file(crate::paths::config_dir(), "config.json")
+}
+
+/// [`spawn`] for any one file of a directory: a pulse each time `name` in `dir` really changed.
+pub fn spawn_file(dir: std::path::PathBuf, name: &'static str) -> UnboundedReceiver<()> {
     let (raw_tx, mut raw_rx) = unbounded_channel::<()>();
 
     // The notify watcher runs on a dedicated thread; its callback lets only real writes to
-    // config.json through (reads are not changes).
+    // the file through (reads are not changes).
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
-        let dir = crate::paths::config_dir();
         let _ = std::fs::create_dir_all(&dir);
         let mut watcher =
             match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res {
-                    if is_config_change(&ev) {
+                    if is_file_change(&ev, name) {
                         let _ = raw_tx.send(());
                     }
                 }

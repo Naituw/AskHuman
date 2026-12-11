@@ -62,6 +62,7 @@ mod select;
 mod subs;
 mod task_launch;
 mod todo;
+pub(super) mod todo_questions;
 mod watch;
 
 use away_ops::*;
@@ -428,6 +429,9 @@ struct ServerState {
     /// iOS channel gateway (`docs/plans/ios-channel.md` §4.3), present while the channel is enabled
     /// and configured. See `ios.rs`.
     ios: conn_slot::ConnSlot<IosSlot>,
+    /// Whether `todos.json` changed since the questions Agents left on todos were last looked at
+    /// (`todo_questions`).
+    todo_questions: todo_questions::Changes,
 }
 
 /// 一条控制台焦点订阅（`tx` 即该 agents 订阅者的发送端；同一订阅者重设焦点就地更新）。
@@ -506,6 +510,7 @@ fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
         last_waiting: Default::default(),
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
         ios: Default::default(),
+        todo_questions: Default::default(),
     })
 }
 
@@ -1241,6 +1246,7 @@ async fn serve(
         last_waiting: Mutex::new(Vec::new()),
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
         ios: Default::default(),
+        todo_questions: Default::default(),
     });
     // Waiting for the inherited children starts before anything else can need the answer (the
     // restore below asks whether a kept popup host is still there).
@@ -1271,6 +1277,9 @@ async fn serve(
                 }
                 if let Err(error) = notes::maintain(&state).await {
                     log(&format!("cannot present retained notes: {error}"));
+                }
+                if let Err(error) = todo_questions::maintain(&state).await {
+                    log(&format!("cannot present todo questions: {error}"));
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -1404,6 +1413,18 @@ async fn serve(
         background_tasks.push(tokio::spawn(async move {
             while rx.recv().await.is_some() {
                 on_config_changed(&state).await;
+            }
+        }));
+    }
+
+    // Questions Agents leave on todos: whoever changes todos.json (a CLI or MCP process, the todos
+    // window, the iCloud sync), the maintenance loop looks at its questions again afterwards.
+    {
+        let state = state.clone();
+        let mut rx = config_watch::spawn_file(crate::paths::state_dir(), "todos.json");
+        background_tasks.push(tokio::spawn(async move {
+            while rx.recv().await.is_some() {
+                state.todo_questions.mark();
             }
         }));
     }
@@ -3348,11 +3369,13 @@ async fn handle_submit_confirm_recoverable(
 /// Whether a submission registers its Agent as working (the "send on demand" bookkeeping). The
 /// daemon's own failure cards never do: a card is a request the daemon holds for a session that has
 /// just failed, and reading it as the Agent working again would take that session out of idle, which
-/// is the moment the card withdraws itself. Owned notes have already released their Agent.
+/// is the moment the card withdraws itself. Owned notes have already released their Agent, and a thread
+/// question was left by an Agent that went on with its work: showing it says nothing about that Agent.
 fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&str>) -> bool {
     auto && !from_mcp
         && !crate::agents::failure::is_card_id(native_request_id)
         && !notes::is_note(native_request_id)
+        && !todo_questions::is_card(native_request_id)
 }
 
 /// An Antigravity process's environment only names a conversation. The name becomes the caller's
@@ -3599,7 +3622,8 @@ async fn handle_submit_recoverable(
     let cwd = Some(task.project.clone()).filter(|s| !s.trim().is_empty());
     let changed = match (kind_env, sid_env.clone(), task.agent_pid) {
         _ if crate::agents::failure::is_card_id(task.native_request_id.as_deref())
-            || notes::is_note(task.native_request_id.as_deref()) =>
+            || notes::is_note(task.native_request_id.as_deref())
+            || todo_questions::is_card(task.native_request_id.as_deref()) =>
         {
             false
         }

@@ -539,6 +539,9 @@ fn ask_later(project: &str, args: &[String], lang: Lang) -> ! {
     let TodoOutcome::Asked { index, .. } = run(project, &request, lang) else {
         cli_error(lang, "unexpected result of todo ask-later");
     };
+    // The daemon is what puts the question in front of the person (a card), so one has to be running.
+    // Best effort: the question is on the thread whatever happens, and the next daemon shows it.
+    let _ = super::cfgio::block_on(crate::client::ensure_running());
     print_line(
         &i18n::tr(lang, "todo.asked")
             .replace("{n}", &index.to_string())

@@ -17,6 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::{load_at, lock_at, store_at, Actor, DoneTodoEntry, Refusal, TodoEntry, TodoFile};
+use crate::models::{AskRequest, ChannelAction, ChannelResult, QuestionAnswer};
 
 /// Items one todo's thread holds. A thread this long is a conversation that belongs in an Agent's own
 /// notes or in an attached file, not on a todo.
@@ -560,7 +561,197 @@ pub fn remove_item_at(
     Ok(item)
 }
 
+// ===== Questions that wait for the person =====
+
+/// A question nobody has answered, on a todo that is still in the queue, with what is needed to put it
+/// in front of the person (docs/specs/todo-collaboration.md D16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenQuestion {
+    pub project: String,
+    pub todo_id: String,
+    pub todo_text: String,
+    /// The question's item on the todo's thread.
+    pub item_id: String,
+    pub asked_at_ms: u64,
+    pub asked_by: Actor,
+    pub question: String,
+    pub options: Vec<AskedOption>,
+}
+
+/// Every question nobody has answered on a queued todo, oldest first. A todo that has left the queue
+/// takes its questions with it: nobody is waiting on them any more.
+pub fn open_questions_at(path: &Path) -> Vec<OpenQuestion> {
+    let data = load_at(path);
+    let mut open = Vec::new();
+    for (project, entries) in &data.projects {
+        for entry in entries {
+            for item in &entry.thread {
+                let ThreadBody::Question(asked) = &item.body else {
+                    continue;
+                };
+                if asked.answer.is_some() {
+                    continue;
+                }
+                open.push(OpenQuestion {
+                    project: project.clone(),
+                    todo_id: entry.id.clone(),
+                    todo_text: entry.text.clone(),
+                    item_id: item.id.clone(),
+                    asked_at_ms: item.at_ms,
+                    asked_by: item.by.clone(),
+                    question: asked.question.clone(),
+                    options: asked.options.clone(),
+                });
+            }
+        }
+    }
+    open.sort_by(|a, b| (a.asked_at_ms, &a.item_id).cmp(&(b.asked_at_ms, &b.item_id)));
+    open
+}
+
+/// The project whose queue or history holds a todo (a todo's id is unique across projects).
+fn project_of(data: &TodoFile, todo_id: &str) -> Option<String> {
+    data.projects
+        .iter()
+        .find(|(_, entries)| entries.iter().any(|entry| entry.id == todo_id))
+        .map(|(project, _)| project.clone())
+        .or_else(|| {
+            data.history
+                .iter()
+                .find(|(_, entries)| entries.iter().any(|entry| entry.id == todo_id))
+                .map(|(project, _)| project.clone())
+        })
+}
+
+/// The words of an answer that came as attachments alone, and of the note that carries them. An answer
+/// is data that every reader sees as it was written, so it says this in no language.
+const ATTACHMENTS_ONLY: &str = "📎";
+
+/// Records the answer a card collected, when the card was a thread question's: whoever answers it, on
+/// whichever surface, the answer is the person's and goes onto the thread (no caller waits for it).
+/// `None` when the card is no thread question's, or nobody answered it (a cancelled card leaves the
+/// question open).
+///
+/// A card cannot tell the person that their answer was refused, and the card is gone once they sent it,
+/// so nothing they sent is dropped: words beyond the limit are cut where the limit is, and pasted
+/// images and attached files go onto the todo in a note of the person's after the answer.
+pub fn apply_card_answer_at(
+    path: &Path,
+    lock: &Path,
+    request: &AskRequest,
+    result: &ChannelResult,
+    now_ms: u64,
+) -> Option<Result<Answered, ThreadError>> {
+    let card = request.todo_question.as_ref()?;
+    if result.action != ChannelAction::Send {
+        return None;
+    }
+    let Some(project) = project_of(&load_at(path), &card.todo_id) else {
+        return Some(Err(ThreadError::NotFound));
+    };
+    let given = result.answers.first();
+    let has_attachments =
+        given.is_some_and(|answer| !answer.images.is_empty() || !answer.files.is_empty());
+    let mut reply = Reply {
+        selected: given
+            .map(|answer| answer.selected_options.clone())
+            .unwrap_or_default(),
+        text: given.and_then(|answer| answer.user_input.clone()),
+    };
+    if let Some(text) = reply.text.as_mut() {
+        if text.chars().count() > MAX_TEXT_CHARS {
+            *text = text
+                .chars()
+                .take(MAX_TEXT_CHARS - 1)
+                .chain(std::iter::once('…'))
+                .collect();
+        }
+    }
+    let said_nothing = reply.selected.is_empty()
+        && reply
+            .text
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty());
+    if said_nothing && has_attachments {
+        reply.text = Some(ATTACHMENTS_ONLY.to_string());
+    }
+    let answered = answer_at(
+        path,
+        lock,
+        &project,
+        &card.todo_id,
+        &card.item_id,
+        &Actor::Human,
+        &reply,
+        now_ms,
+    );
+    if answered.is_ok() {
+        if let Some(given) = given.filter(|_| has_attachments) {
+            if let Err(error) = keep_attachments(path, lock, &project, &card.todo_id, given, now_ms)
+            {
+                eprintln!(
+                    "askhuman: cannot attach what came with a todo question's answer: {error}"
+                );
+            }
+        }
+    }
+    Some(answered)
+}
+
+/// Puts the pasted images and attached files that came with a card's answer on the todo, in a note of
+/// the person's.
+fn keep_attachments(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    todo_id: &str,
+    given: &QuestionAnswer,
+    now_ms: u64,
+) -> Result<(), ThreadError> {
+    let mut files = given.files.clone();
+    let staging = format!("todo-answer-{}", uuid::Uuid::new_v4());
+    if !given.images.is_empty() {
+        files.extend(
+            crate::cli::image_writer::save(
+                &given.images,
+                &staging,
+                0,
+                crate::i18n::Lang::current(),
+            )
+            .map_err(|error| ThreadError::Attachment(error.to_string()))?,
+        );
+    }
+    // The images staged above stay in the temp directory the daemon's temp collection clears: a file
+    // too big to be copied is only referenced by the todo, and must still be there to be read.
+    write_note_at(
+        path,
+        lock,
+        project,
+        todo_id,
+        &Actor::Human,
+        ATTACHMENTS_ONLY,
+        &files,
+        Path::new("/"),
+        now_ms,
+    )
+    .map(drop)
+}
+
 // ===== On the account's queue =====
+
+/// A card's answer onto the account's thread (see [`apply_card_answer_at`]).
+pub fn apply_card_answer(
+    request: &AskRequest,
+    result: &ChannelResult,
+) -> Option<Result<Answered, ThreadError>> {
+    apply_card_answer_at(
+        &super::todos_file(),
+        &super::todos_lock(),
+        request,
+        result,
+        super::now_ms(),
+    )
+}
 
 /// A person writes on a todo (the desktop window).
 pub fn write_note(
@@ -1179,6 +1370,11 @@ mod tests {
 
     #[test]
     fn a_note_can_attach_files_to_the_todo() {
+        // Attaching a file copies it under the account's state directory: pin a sandbox so the real
+        // account never sees it.
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
         let fixture = Fixture::new();
         let id = fixture.todo("ship it");
         let dir = tempfile::tempdir().unwrap();
@@ -1224,5 +1420,337 @@ mod tests {
         )
         .is_err());
         assert!(fixture.entry(&other).attachments.is_empty());
+    }
+
+    // ----- Cards of questions -----
+
+    use crate::models::{MessagePrompt, TodoQuestionRef};
+
+    /// The card of a question, as the daemon builds it.
+    fn card(todo: &str, item: &str) -> AskRequest {
+        let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
+        request.todo_question = Some(TodoQuestionRef {
+            todo_id: todo.into(),
+            item_id: item.into(),
+        });
+        request
+    }
+
+    fn sent(answer: QuestionAnswer) -> ChannelResult {
+        ChannelResult {
+            action: ChannelAction::Send,
+            answers: vec![answer],
+            source_channel_id: "popup".into(),
+            annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
+            interjections: Vec::new(),
+        }
+    }
+
+    fn picked(option: &str, text: Option<&str>) -> QuestionAnswer {
+        QuestionAnswer {
+            selected_options: vec![option.into()],
+            user_input: text.map(str::to_string),
+            ..QuestionAnswer::default()
+        }
+    }
+
+    #[test]
+    fn open_questions_are_the_unanswered_ones_of_queued_todos_oldest_first() {
+        let fixture = Fixture::new();
+        let first = fixture.todo("first");
+        let second = fixture.todo("second");
+        let cursor = agent("cursor", "s1");
+        let later = ask_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            &second,
+            &cursor,
+            "Later?",
+            &[],
+            T + 50,
+        )
+        .unwrap();
+        let earlier = fixture.ask(&first, &cursor, "Earlier?").unwrap();
+        let answered = fixture.ask(&first, &cursor, "Answered?").unwrap();
+        fixture
+            .note(&first, &cursor, "a note is no question")
+            .unwrap();
+        fixture
+            .answer(&first, &answered.item.id, &pick("Yes"))
+            .unwrap();
+
+        let open = open_questions_at(&fixture.path);
+        let ids: Vec<_> = open.iter().map(|q| q.item_id.as_str()).collect();
+        assert_eq!(ids, [earlier.item.id.as_str(), later.item.id.as_str()]);
+        assert_eq!(open[0].todo_id, first);
+        assert_eq!(open[0].todo_text, "first");
+        assert_eq!(open[0].project, PROJECT);
+        assert_eq!(open[0].asked_by, cursor);
+        assert_eq!(open[0].question, "Earlier?");
+        assert_eq!(open[0].options[0], AskedOption::new("Yes", true));
+        assert!(open[1].options.is_empty());
+
+        // A todo that left the queue takes its questions along, and brings them back when restored.
+        take_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            std::slice::from_ref(&first),
+            10,
+        );
+        let open = open_questions_at(&fixture.path);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].item_id, later.item.id);
+        assert!(restore_at(&fixture.path, &fixture.lock, PROJECT, &first));
+        assert_eq!(open_questions_at(&fixture.path).len(), 2);
+    }
+
+    #[test]
+    fn what_a_card_collected_goes_onto_the_thread_as_the_persons_answer() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+        let request = card(&id, &asked.item.id);
+
+        let result = sent(picked("Yes", Some("after lunch")));
+        let answered = apply_card_answer_at(&fixture.path, &fixture.lock, &request, &result, T + 9)
+            .expect("a card of a question")
+            .unwrap();
+        assert!(answered.pending);
+        let answer = fixture.entry(&id).thread[0]
+            .asked()
+            .unwrap()
+            .answer
+            .clone()
+            .unwrap();
+        assert_eq!(answer.by, Actor::Human);
+        assert_eq!(answer.at_ms, T + 9);
+        assert_eq!(answer.selected, vec!["Yes".to_string()]);
+        assert_eq!(answer.text.as_deref(), Some("after lunch"));
+        assert!(fixture.entry(&id).waiting().is_none());
+
+        // The first answer stands, whichever surface gave the second.
+        let again = sent(picked("No", None));
+        assert_eq!(
+            apply_card_answer_at(&fixture.path, &fixture.lock, &request, &again, T + 10)
+                .unwrap()
+                .unwrap_err(),
+            ThreadError::AlreadyAnswered
+        );
+    }
+
+    #[test]
+    fn a_card_that_was_put_aside_or_is_no_questions_leaves_the_thread_alone() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+
+        let mut cancelled = sent(picked("Yes", None));
+        cancelled.action = ChannelAction::Cancel;
+        assert!(apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &card(&id, &asked.item.id),
+            &cancelled,
+            T
+        )
+        .is_none());
+        let ordinary = AskRequest::new(MessagePrompt::default(), vec![], false);
+        assert!(apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &ordinary,
+            &sent(picked("Yes", None)),
+            T
+        )
+        .is_none());
+        assert!(fixture.entry(&id).waiting().is_some());
+    }
+
+    #[test]
+    fn a_card_whose_question_went_away_is_told_apart() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+        let result = sent(picked("Yes", None));
+        let apply = |todo: &str, item: &str| {
+            apply_card_answer_at(&fixture.path, &fixture.lock, &card(todo, item), &result, T)
+                .unwrap()
+                .unwrap_err()
+        };
+
+        assert_eq!(apply("no-such-todo", &asked.item.id), ThreadError::NotFound);
+        assert_eq!(apply(&id, "no-such-item"), ThreadError::ItemNotFound);
+        remove_item_at(&fixture.path, &fixture.lock, PROJECT, &id, &asked.item.id).unwrap();
+        assert_eq!(apply(&id, &asked.item.id), ThreadError::ItemNotFound);
+    }
+
+    #[test]
+    fn a_card_answered_after_its_todo_was_finished_still_lands_on_the_thread() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+        take_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            std::slice::from_ref(&id),
+            10,
+        );
+
+        let answered = apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &card(&id, &asked.item.id),
+            &sent(picked("Yes", None)),
+            T,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!answered.pending);
+        assert!(history_at(&fixture.path, PROJECT)[0].thread[0]
+            .asked()
+            .unwrap()
+            .answer
+            .is_some());
+    }
+
+    #[test]
+    fn a_card_answer_longer_than_the_limit_is_cut_rather_than_refused() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+        let long = "x".repeat(MAX_TEXT_CHARS + 500);
+
+        apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &card(&id, &asked.item.id),
+            &sent(picked("Yes", Some(&long))),
+            T,
+        )
+        .unwrap()
+        .unwrap();
+        let text = fixture.entry(&id).thread[0]
+            .asked()
+            .unwrap()
+            .answer
+            .clone()
+            .unwrap()
+            .text
+            .unwrap();
+        assert_eq!(text.chars().count(), MAX_TEXT_CHARS);
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn pasted_images_and_files_sent_with_a_card_answer_stay_on_the_todo() {
+        // Attaching copies files under the account's state directory: pin a sandbox so the real
+        // account never sees them.
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Which design?")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("design.md");
+        std::fs::write(&file, "# design").unwrap();
+        let mut answer = picked("Yes", Some("see the files"));
+        answer.files = vec![file.to_string_lossy().into_owned()];
+        answer.images = vec![crate::models::ImageAttachment {
+            data: "data:image/png;base64,aGVsbG8=".into(),
+            media_type: "image/png".into(),
+            filename: Some("shot.png".into()),
+        }];
+
+        apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &card(&id, &asked.item.id),
+            &sent(answer),
+            T + 5,
+        )
+        .unwrap()
+        .unwrap();
+
+        let entry = fixture.entry(&id);
+        let names: Vec<_> = entry.attachments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["design.md", "shot.png"]);
+        assert!(entry
+            .attachments
+            .iter()
+            .all(|attachment| attachment.added_by.is_none()));
+        assert_eq!(entry.thread.len(), 2);
+        assert!(entry.thread[0].asked().unwrap().answer.is_some());
+        let ThreadBody::Note(note) = &entry.thread[1].body else {
+            panic!("a note after the answer");
+        };
+        assert_eq!(entry.thread[1].by, Actor::Human);
+        assert_eq!(note.text, ATTACHMENTS_ONLY);
+        assert_eq!(note.files.len(), 2);
+    }
+
+    #[test]
+    fn an_answer_that_is_attachments_alone_is_an_answer() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Which design?")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("design.md");
+        std::fs::write(&file, "# design").unwrap();
+        let answer = QuestionAnswer {
+            files: vec![file.to_string_lossy().into_owned()],
+            ..QuestionAnswer::default()
+        };
+
+        apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &card(&id, &asked.item.id),
+            &sent(answer),
+            T,
+        )
+        .unwrap()
+        .unwrap();
+        let entry = fixture.entry(&id);
+        let given = entry.thread[0].asked().unwrap().answer.clone().unwrap();
+        assert!(given.selected.is_empty());
+        assert_eq!(given.text.as_deref(), Some(ATTACHMENTS_ONLY));
+        assert_eq!(entry.attachments.len(), 1);
+
+        // Nothing at all is no answer, and the question stays open.
+        let other = fixture
+            .ask(&id, &agent("cursor", "s1"), "Anything else?")
+            .unwrap();
+        let empty = apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            &card(&id, &other.item.id),
+            &sent(QuestionAnswer::default()),
+            T,
+        )
+        .unwrap();
+        assert_eq!(empty.unwrap_err(), ThreadError::NothingChosen);
+        assert!(fixture.entry(&id).waiting().is_some());
     }
 }

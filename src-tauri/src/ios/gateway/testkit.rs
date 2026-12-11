@@ -972,6 +972,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         quick_replies: Vec::new(),
         annotatable: false,
         setup_probe: false,
+        todo_question: None,
     };
     let view = RequestView {
         popup_kind: None,

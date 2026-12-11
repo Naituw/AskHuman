@@ -149,6 +149,20 @@ pub struct AskRequest {
     /// reads it as an ordinary question.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub setup_probe: bool,
+    /// The question is one an Agent left on a todo's thread, put in front of the person as a card
+    /// nobody waits on (`docs/specs/todo-collaboration.md` §5.3): its answer goes onto that thread
+    /// instead of to a caller. Only the daemon sets it, from the card's identity; sent only when
+    /// set, so a peer that predates the field shows an ordinary question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_question: Option<TodoQuestionRef>,
+}
+
+/// The thread question a card stands for: the todo it was left on and its item on that thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoQuestionRef {
+    pub todo_id: String,
+    pub item_id: String,
 }
 
 fn default_quick_reply() -> bool {
@@ -192,6 +206,7 @@ impl AskRequest {
             quick_replies: Vec::new(),
             annotatable: false,
             setup_probe: false,
+            todo_question: None,
         }
     }
 
@@ -1447,5 +1462,26 @@ mod tests {
         );
         let back: Question = serde_json::from_str(&truncated_json).unwrap();
         assert_eq!(back.omitted_todos, 5);
+    }
+
+    #[test]
+    fn a_thread_question_card_says_so_and_an_ordinary_question_does_not() {
+        let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
+        let plain = serde_json::to_value(&request).unwrap();
+        assert!(plain.get("todoQuestion").is_none(), "{plain}");
+
+        request.todo_question = Some(TodoQuestionRef {
+            todo_id: "todo-1".into(),
+            item_id: "item-1".into(),
+        });
+        let card = serde_json::to_value(&request).unwrap();
+        assert_eq!(card["todoQuestion"]["todoId"], "todo-1");
+        assert_eq!(card["todoQuestion"]["itemId"], "item-1");
+        let back: AskRequest = serde_json::from_value(card).unwrap();
+        assert_eq!(back.todo_question, request.todo_question);
+
+        // A request from a peer that predates the field is an ordinary question.
+        let old: AskRequest = serde_json::from_value(plain).unwrap();
+        assert!(old.todo_question.is_none());
     }
 }
