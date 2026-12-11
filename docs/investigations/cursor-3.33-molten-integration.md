@@ -85,6 +85,10 @@ const re = {
    - **已确认修正规则（共享守护进程中立跳过）**：
      1. `walk_agent_pid` / `walk_any_agent` 遇到 `grok-agents` / `cursor-agents` / `molten-glass` / `agent-host-daemon` 统一比照 Codex `is_shared_app_server` 视为**跨品牌多会话共享守护进程，直接跳过（返回 `None`）**，绝不从共享守护 PID 猜测品牌或绑定单会话 PID；
      2. 真 Grok 与 Cursor 分别依靠各自高优先级环境变量（`GROK_HOOK_EVENT` / `GROK_SESSION_ID` / `GROK_WORKSPACE_ROOT` vs `CURSOR_AGENT` / `CURSOR_VERSION` / `CURSOR_CONVERSATION_ID` / `CURSOR_PROJECT_DIR`）、Grok CLI 入口 `argv0_base == "grok"`（及 `grok-1.*`）以及各自 Hook 的 `context_binding` 隐藏 token 精确区分，零串味。
+   - **补充（2026-12-11，Cursor 3.34.8 + Grok 2.0.15 实测）**：`cursor-agent`、`agent`、`grok` 现在是同一个 TUI 程序 `~/.grok/downloads/agent-host-<版本>-<平台>` 的软链。界面标题是 `Grok Build`，`--version` 为 `grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]`，与旧的 `grok 1.0.106 [stable]` 同一个 commit，屏幕版式一致。以 `cursor-agent` 启动的 TUI 在 AskHuman 里登记为 `grok`：Grok 的生命周期 hook 先到，`~/.cursor/hooks.json` 里的 Cursor hook（Grok 也会读它）被 `should_skip` 丢弃。
+     - 仅凭 argv0 `cursor-agent` / `agent` 分不出它和 Node 版 Cursor CLI。旧匹配（可执行名或 argv0 含 `grok`）认不出这个进程，会话 pid 为空：无法探活（1 小时 TTL 后被登记为已结束，而 Grok 自己的 `~/.grok/active_sessions.json` 仍记着它存活），也无法定位到 Rex 终端发消息。
+     - 现按可执行文件名 `agent-host-<版本>-…` 识别（`detect::is_unified_grok_file`），Rex 的 `Grok::owns` 共用同一判据；共享守护进程 `agent-host-daemon` 的名字后面没有版本号，不会被误认。屏幕样本在 `src-tauri/src/integrations/rex_terminal/fixtures/grok-2.0.15/`。
+     - 未覆盖：Linux 的 `ps comm` 是链接名而不是文件名；`2.0.15` 上还没有跑过一次真实回合（Rex 发消息的整条链路只验证了到屏幕读取为止）。
 7. **守护进程目录模式补全与其他只读调用点**
    - `daemon.cjs:3093` 的 `AGENT_PROJECTS_DIR_PATTERN` 除 `.grok/agent-host-daemon`、`.cursor-agents`、`.molten-glass` 外，还支持带后缀变体（`-*`）及可选 `backends/<backend>/projects/` 子层，路径扫描与 `session_paths::validate_path` 需一并兼容。
    - `src-tauri/src/daemon/runtime/failure_confirmation.rs`（line 761）、`src-tauri/src/agents/cursor_max/recheck.rs`（line 111）对 `cursor_vscdb::session_metadata` 的判断需评估 Molten 会话是否存在等价数据。

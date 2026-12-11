@@ -10,6 +10,7 @@
 
 use super::block::ProcessInfo;
 use super::screen::{Cell, Row, Screen};
+use crate::agents::detect::is_unified_grok_file;
 use crate::agents::AgentKind;
 
 /// The most rows an input box is allowed to have before it stops looking like one.
@@ -337,6 +338,10 @@ impl Adapter for Grok {
             .iter()
             .any(|name| basename(name) == "grok")
             || basename(&process.name).starts_with("grok")
+            // The unified build, started as `cursor-agent`, `agent` or by its own file name.
+            || [&process.name, &process.path]
+                .iter()
+                .any(|file| is_unified_grok_file(file))
     }
 
     fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
@@ -454,6 +459,15 @@ pub(crate) mod fixtures {
     pub const GROK_DRAFT_MULTILINE: &str = fixture!("grok-1.0.106", "draft-multiline");
     pub const GROK_STASHED_EMPTY: &str = fixture!("grok-1.0.106", "stashed-empty");
     pub const GROK_DRAFT_LONG: &str = fixture!("grok-1.0.106", "draft-long");
+    pub const GROK_UNIFIED_TRUST: &str = fixture!("grok-2.0.15", "trust-dialog");
+    pub const GROK_UNIFIED_IDLE_EMPTY: &str = fixture!("grok-2.0.15", "idle-empty");
+    pub const GROK_UNIFIED_IDLE_IN_SESSION: &str = fixture!("grok-2.0.15", "idle-empty-session");
+    pub const GROK_UNIFIED_DRAFT_SINGLE: &str = fixture!("grok-2.0.15", "draft-single");
+    pub const GROK_UNIFIED_DRAFT_MULTILINE: &str = fixture!("grok-2.0.15", "draft-multiline");
+    pub const GROK_UNIFIED_STASHED_EMPTY: &str = fixture!("grok-2.0.15", "stashed-empty");
+    pub const GROK_UNIFIED_DRAFT_LONG: &str = fixture!("grok-2.0.15", "draft-long");
+    pub const GROK_UNIFIED_POPUP_SLASH: &str = fixture!("grok-2.0.15", "popup-slash");
+    pub const GROK_UNIFIED_QUIT_CONFIRM: &str = fixture!("grok-2.0.15", "quit-confirm");
 
     pub fn screen(vt: &str) -> Screen {
         Screen::parse(vt, ROWS).expect("fixture parses")
@@ -564,6 +578,48 @@ mod tests {
     }
 
     #[test]
+    fn the_unified_grok_build_reads_like_the_stable_one() {
+        for vt in [GROK_UNIFIED_IDLE_EMPTY, GROK_UNIFIED_IDLE_IN_SESSION] {
+            let empty = prompt(&GROK, vt).unwrap();
+            assert!(empty.is_empty() && !empty.stashed && empty.complete);
+        }
+        let single = prompt(&GROK, GROK_UNIFIED_DRAFT_SINGLE).unwrap();
+        assert_eq!(single.text, "hello");
+        assert!(!single.stashed);
+        let multi = prompt(&GROK, GROK_UNIFIED_DRAFT_MULTILINE).unwrap();
+        assert_eq!(multi.text, "alpha\nbeta\ngamma");
+        let stashed = prompt(&GROK, GROK_UNIFIED_STASHED_EMPTY).unwrap();
+        assert!(stashed.stashed && stashed.is_empty());
+        assert!(prompt(&GROK, GROK_UNIFIED_TRUST).is_err());
+    }
+
+    #[test]
+    fn the_unified_grok_build_does_not_take_its_scrollbar_for_text() {
+        let long = prompt(&GROK, GROK_UNIFIED_DRAFT_LONG).unwrap();
+        assert!(!long.complete);
+        assert!(
+            !long.text.contains('█') && !long.text.contains('▁'),
+            "{:?}",
+            long.text
+        );
+        assert!(long.text.starts_with("abcdefghi abcdefghi"));
+    }
+
+    #[test]
+    fn the_unified_grok_build_is_not_waiting_while_it_asks_to_press_again_to_quit() {
+        let quitting = reading(&GROK, GROK_UNIFIED_QUIT_CONFIRM);
+        assert!(quitting.busy.is_some());
+    }
+
+    #[test]
+    fn a_slash_in_the_unified_grok_box_is_a_draft_and_not_an_empty_box() {
+        // The command menu is drawn above the box. What is typed is what the box holds.
+        let popup = prompt(&GROK, GROK_UNIFIED_POPUP_SLASH).unwrap();
+        assert_eq!(popup.text, "/");
+        assert!(!popup.is_empty());
+    }
+
+    #[test]
     fn each_adapter_rejects_the_screens_of_the_others() {
         let adapters: [(&str, &dyn Adapter); 3] =
             [("agy", &AGY), ("claude", &CLAUDE), ("grok", &GROK)];
@@ -571,6 +627,7 @@ mod tests {
             ("agy", AGY_IDLE_EMPTY),
             ("claude", CLAUDE_IDLE_EMPTY),
             ("grok", GROK_IDLE_EMPTY),
+            ("grok", GROK_UNIFIED_IDLE_EMPTY),
         ];
         for (screen_of, vt) in screens {
             for (adapter_name, adapter) in adapters {
@@ -611,6 +668,37 @@ mod tests {
             "/Users/me/.grok/bin/grok"
         )));
         assert!(!GROK.owns(&process("agy", "/x/agy", "/x/agy")));
+    }
+
+    #[test]
+    fn the_unified_grok_build_is_owned_under_every_name_it_is_linked_as() {
+        let file = "/Users/me/.grok/downloads/agent-host-2.0.15-macos-aarch64";
+        let started_as = |invoked: &str, argv0: &str| ProcessInfo {
+            pid: 1,
+            name: "agent-host-2.0.15-macos-aarch64".into(),
+            path: file.into(),
+            invoked_path: invoked.into(),
+            argv0: argv0.into(),
+        };
+        for (invoked, argv0) in [
+            ("/Users/me/.local/bin/cursor-agent", "cursor-agent"),
+            ("/Users/me/.local/bin/agent", "agent"),
+            ("/Users/me/.grok/bin/grok", "grok"),
+            // `AskHuman cursor` runs the file itself and names it `cursor-agent`.
+            (file, "cursor-agent"),
+        ] {
+            assert!(GROK.owns(&started_as(invoked, argv0)), "{invoked} {argv0}");
+        }
+
+        // The Node-based Cursor CLI goes by the same names and has another layout.
+        let node_cli = ProcessInfo {
+            pid: 1,
+            name: "node".into(),
+            path: "/Users/me/.local/share/cursor-agent/versions/2026.01.01/node".into(),
+            invoked_path: "/Users/me/.local/bin/cursor-agent".into(),
+            argv0: "cursor-agent".into(),
+        };
+        assert!(!GROK.owns(&node_cli));
     }
 
     #[test]

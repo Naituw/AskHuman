@@ -166,6 +166,9 @@ pub(crate) fn env_snapshot() -> HashMap<String, String> {
 ///
 /// - Claude / Codex：可执行名(comm) 子串含 `claude` / `codex`，或 argv0 basename 等于之。
 /// - Cursor：cursor-agent 的可执行名是 `agent`（argv0 basename == `agent`），或命令行特异含 `cursor-agent`。
+/// - Grok: the unified build is the file `agent-host-<version>-<platform>`, which `grok`, and since
+///   Cursor 3.33 also `cursor-agent` and `agent`, link to. Its file name names it whichever link
+///   started it, where argv0 alone cannot tell it from the Node-based Cursor CLI.
 fn matches_agent(entry: &ProcEntry, kind: AgentKind) -> bool {
     let comm = basename(&entry.comm).to_ascii_lowercase();
     let command = entry.command.to_ascii_lowercase();
@@ -183,7 +186,11 @@ fn matches_agent(entry: &ProcEntry, kind: AgentKind) -> bool {
                 || command.contains("cursor-agent")
         }
         // Grok 可执行名为 `grok`（软链）或 `grok-macos-*`（真身），故按子串 `grok` 匹配。
-        AgentKind::Grok => comm.contains("grok") || argv0_base.contains("grok"),
+        AgentKind::Grok => {
+            comm.contains("grok")
+                || argv0_base.contains("grok")
+                || is_unified_grok_file(&entry.comm)
+        }
         AgentKind::Antigravity => comm == "agy" || argv0_base == "agy" || argv0_base == "agy.exe",
         // Keep Pi matching exact: the two-letter name appears in ordinary arguments frequently.
         AgentKind::Pi => {
@@ -360,6 +367,17 @@ fn basename(p: &str) -> String {
         .unwrap_or(p)
         .trim_matches('"');
     name.strip_suffix(".exe").unwrap_or(name).to_string()
+}
+
+/// Whether `path_or_name` is the file of the unified Grok program, `agent-host-<version>-<platform>`
+/// (Grok 2.0 and Cursor 3.33+). `grok`, `cursor-agent` and `agent` are links to it, so the file
+/// names the program whichever of them started it. The version after the prefix is what tells it
+/// from the shared `agent-host-daemon`, which is another program.
+pub fn is_unified_grok_file(path_or_name: &str) -> bool {
+    basename(path_or_name)
+        .to_ascii_lowercase()
+        .strip_prefix("agent-host-")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// 从 `start_pid` 向上回溯进程树，返回第一个命中指定家族、且非自身的祖先 pid。
@@ -2391,5 +2409,73 @@ mod antigravity_detection_tests {
             nearest_in_chain(&host_chain, &|_| None).map(|inv| (inv.kind, inv.pid)),
             Some((AgentKind::Grok, 411))
         );
+    }
+
+    #[test]
+    fn the_unified_grok_program_is_found_under_every_name_it_is_linked_as() {
+        let hook = ProcEntry {
+            pid: 500,
+            ppid: 411,
+            comm: "/Users/u/.local/bin/AskHuman".into(),
+            command: "/Users/u/.local/bin/AskHuman __agent-hook grok session-start".into(),
+        };
+        let file = "/Users/u/.grok/downloads/agent-host-2.0.15-macos-aarch64";
+        for argv0 in [
+            "cursor-agent",
+            "agent",
+            "grok",
+            "/Users/u/.local/bin/cursor-agent",
+        ] {
+            let tui = ProcEntry {
+                pid: 411,
+                ppid: 1,
+                comm: file.into(),
+                command: format!("{argv0} --resume s1"),
+            };
+            let chain = vec![hook.clone(), tui];
+            assert_eq!(
+                walk_agent_pid_in_chain(AgentKind::Grok, &chain),
+                Some(411),
+                "{argv0}"
+            );
+            assert_eq!(
+                walk_any_agent_in_chain(&chain),
+                Some((AgentKind::Grok, 411)),
+                "{argv0}"
+            );
+        }
+
+        // The Node-based Cursor CLI goes by the same name but is another program.
+        let node_cli = ProcEntry {
+            pid: 412,
+            ppid: 1,
+            comm: "/Users/u/.local/share/cursor-agent/versions/2026.01.01/node".into(),
+            command: "/Users/u/.local/bin/cursor-agent chat".into(),
+        };
+        let chain = vec![hook, node_cli];
+        assert_eq!(walk_agent_pid_in_chain(AgentKind::Grok, &chain), None);
+        assert_eq!(
+            walk_any_agent_in_chain(&chain),
+            Some((AgentKind::Cursor, 412))
+        );
+    }
+
+    #[test]
+    fn only_a_versioned_agent_host_file_is_the_unified_grok_program() {
+        assert!(is_unified_grok_file(
+            "/Users/u/.grok/downloads/agent-host-2.0.15-macos-aarch64"
+        ));
+        assert!(is_unified_grok_file("agent-host-2.0.15-macos-aarch64"));
+        assert!(is_unified_grok_file(
+            r"C:\Users\u\.grok\downloads\agent-host-2.0.15-windows-x86_64.exe"
+        ));
+        for other in [
+            "agent-host-daemon",
+            "/Users/u/.local/bin/agent-host",
+            "grok-macos-aarch64",
+            "node",
+        ] {
+            assert!(!is_unified_grok_file(other), "{other}");
+        }
     }
 }
