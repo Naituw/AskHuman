@@ -124,7 +124,7 @@ describe("the @ in the reply box of the popup", () => {
   }
   const link = (id: string, label: string) => `[${label}](askhuman://todo/${id})`;
 
-  it("lists the project's todos under the box when an @ is typed, and narrows them as the word grows", async () => {
+  it("lists the project's todos when an @ is typed in the box, and narrows them as the word grows", async () => {
     const wrapper = await mountRequest();
     const box = boxes(wrapper)[0].element;
     expect(menu()).toBeNull();
@@ -242,6 +242,27 @@ describe("the @ in the reply box of the popup", () => {
     const empty = await mountRequest();
     await type(boxes(empty)[0].element, "@");
     expect(menu()).toBeNull();
+  });
+
+  it("leaves what an input method is composing alone, and looks again when the method commits it", async () => {
+    const wrapper = await mountRequest();
+    const box = boxes(wrapper)[0].element;
+    box.focus();
+    box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    // The `@` comes out of the method as part of text still being composed: nothing is offered yet.
+    box.value = "@";
+    box.setSelectionRange(1, 1);
+    box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true, data: "@" }));
+    await flushPromises();
+    expect(menu()).toBeNull();
+    // The keys of the method are its own, even once a menu is up.
+    box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "@" }));
+    await flushPromises();
+    expect(rowTexts()).toEqual(["Add a draft migration test", "Update the release notes"]);
+    box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const enter = press(box, { key: "Enter", isComposing: true });
+    expect(enter.defaultPrevented).toBe(false);
+    expect(box.value).toBe("@");
   });
 
   it("closes when the field loses the focus, and a click on a row picks it without taking the focus", async () => {
