@@ -105,6 +105,7 @@ import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
 import { memberFindPrefix, noteMemberOf, type PageMemberLink, type SendIntent, type SubmitResult } from "./pageMemberLink";
 import { noteCardTime, noteExcerpt } from "./noteCardText";
 import { todoPanelOwnsKey } from "./todoPanelKeys";
+import { useTodoMention } from "./useTodoMention";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
@@ -697,6 +698,8 @@ export function usePopupCore(scope?: PopupScope) {
 
   function onComposerCompositionEnd(i: number) {
     if (composingQ === i) composingQ = null;
+    // The text the input method committed may complete an `@word`.
+    mention.refreshTodoMention(i, true);
     if (pendingDockTarget !== undefined) {
       pendingDockTarget = undefined;
       scheduleScrollWork();
@@ -1851,12 +1854,25 @@ export function usePopupCore(scope?: PopupScope) {
       activateComposer(i);
     }
     autoGrow(i, inputMayShrinkTextarea(event));
+    // What is typed may be an `@word`; the text of an input method still being composed is not looked at until it ends.
+    if (!(event as InputEvent).isComposing && composingQ !== i) mention.refreshTodoMention(i, true);
+  }
+  // A caret that moved with the text unchanged (an arrow, Home, End, a click) never opens the list of todos an `@`
+  // offers; it only keeps it on its word or lets it go.
+  function onComposerKeyup(i: number, event: KeyboardEvent) {
+    speech.onUserCaretMaybeMoved();
+    if (!event.isComposing && composingQ !== i) mention.refreshTodoMention(i, false);
+  }
+  function onComposerClick(i: number) {
+    activateComposer(i);
+    if (composingQ !== i) mention.refreshTodoMention(i, false);
   }
   function onComposerMouseDown(i: number) {
     activateComposer(i);
     speech.onTextareaMouseDown();
   }
   function onTextareaBlur(i: number) {
+    mention.closeTodoMention(i);
     rememberComposerSelection(i);
     if (focusedQ.value === i) focusedQ.value = null;
     nextTick(() => {
@@ -2679,6 +2695,21 @@ export function usePopupCore(scope?: PopupScope) {
     },
   });
 
+  // ===== The todos an `@` offers while a reply is typed (docs/specs/todo-collaboration.md D9) =====
+  const mention = useTodoMention({
+    todos,
+    available: () =>
+      acceptsInput() &&
+      !isConfirm.value &&
+      !noteReplyDisabled.value &&
+      !wakeAsked.value &&
+      !showCancelConfirm.value &&
+      !showConfirmCloseWarning.value &&
+      !annotationModalOpen.value &&
+      !quickReply.quickReplyOpen.value,
+    field: (q) => inputRefs.value[q] ?? null,
+  });
+
   // ===== Notes on passages of the Agent's text (docs/specs/message-annotations.md) =====
   // What can carry notes: the Message; or, with no Message text and a single question, that question's text, which is
   // then the body of the request (D6). Files attached to the Message are not words a note can refer to, so they do not
@@ -2990,6 +3021,8 @@ export function usePopupCore(scope?: PopupScope) {
     }
     // Keys typed into the box of a todo's thread beside the message are that box's: its Enter sends the note, not the answer.
     if (todoPanelOwnsKey(e)) return;
+    // While the todos an `@` offers are listed, ↑ ↓ Enter Tab and Esc choose among them and nothing else.
+    if (mention.handleTodoMentionKeydown(e)) return;
     // The todo list's keys (⌘T = add a todo; Enter / Esc typed into the add row) go before find and every business
     // shortcut — an Enter meant for the add row must never send an answer or approve a permission card.
     // The quick-reply menu (⌘K) is modal and goes before it: while it is open ⌘T must not reach past it.
@@ -3259,6 +3292,7 @@ export function usePopupCore(scope?: PopupScope) {
     liveTodosExpanded.value = false;
     todoActions.resetTodoActions();
     quickReply.resetQuickReply();
+    mention.resetTodoMention();
     annotations.resetAnnotations();
     attachmentAnnotations.reset();
     draftLoad.dismissDraftNotice();
@@ -3870,6 +3904,8 @@ export function usePopupCore(scope?: PopupScope) {
     onTextareaFocus,
     onTextareaBlur,
     onComposerInput,
+    onComposerKeyup,
+    onComposerClick,
     onComposerMouseDown,
     activateComposer,
     onComposerCompositionStart,
@@ -4025,6 +4061,8 @@ export function usePopupCore(scope?: PopupScope) {
     // Quick-reply menu, the directive armed from it, and the escalation banner
     armedDirective,
     ...quickReply,
+    // The todos an `@` offers in the reply field
+    ...mention,
     // Notes on passages of the Agent's text (the selection button, editor, footer chip and list)
     ...annotations,
     // The line that says this card came up with an abandoned ask's unsent content (spec popup-draft-on-cancel D7)

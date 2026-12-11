@@ -1,6 +1,6 @@
 // The live state of the todos that messages on show refer to (element `todo-ref` of docs/message-elements.json).
 // Every message that holds a reference asks to watch its todos; one shared look-up serves them all and is
-// repeated when `todos-updated` says the todo files changed. No timer: the event is the only trigger.
+// repeated when `todos-updated` says the todo files changed. No polling: the event is the only trigger.
 import { shallowRef } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { todosRefStates } from "./ipc";

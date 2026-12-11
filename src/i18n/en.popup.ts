@@ -259,6 +259,12 @@ export default {
       done: "Done {when}",
       doneBy: "{when} · {who}",
     },
+    // The todos an @ offers in a reply (docs/specs/todo-collaboration.md D9).
+    todoMention: {
+      title: "Mention a todo",
+      hint: "Sends only a link",
+      more: "{n} more · keep typing to narrow down",
+    },
     preview: { openBrowser: "Open in browser", openOriginal: "Open original file", browserFailed: "Unable to open the rendered preview in your default browser. Retry or open the original file.", multipleImages: "Contains {n} images. Open the original file to inspect all images.", system: "System preview", title: "Attachment preview", open: "Open", close: "Close preview", resize: "Resize preview area",
       raw: "View source", rendered: "View preview", back: "Back", more: "More actions", fit: "Fit", zoomIn: "Zoom in", zoomOut: "Zoom out",
       reveal: { mac: "Show in Finder", windows: "Show in File Explorer", linux: "Show in file manager" },

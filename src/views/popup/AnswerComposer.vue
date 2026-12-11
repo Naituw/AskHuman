@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import ComposerAttachments from "../../components/ComposerAttachments.vue";
 import { usePopupContext } from "./context";
+import TodoMentionMenu from "./TodoMentionMenu.vue";
 
 const props = defineProps<{
   qIndex: number;
@@ -25,14 +26,23 @@ const {
   setComposerHomeRef,
   composerAnchorStyle,
   setThumbsRef,
-  activateComposer,
   onTextareaFocus,
   onTextareaBlur,
   onComposerInput,
+  onComposerKeyup,
+  onComposerClick,
   onComposerMouseDown,
   onComposerCompositionStart,
   onComposerCompositionEnd,
-  onUserCaretMaybeMoved,
+  todoMentionListId,
+  todoMentionOpen,
+  todoMentionQ,
+  todoMentionItems,
+  todoMentionHidden,
+  todoMentionIndex,
+  todoMentionField,
+  setTodoMentionIndex,
+  chooseTodoMention,
   speechSupported,
   listening,
   speechReady,
@@ -64,6 +74,8 @@ const ownsSpeech = computed(
 const hasText = computed(
   () => (inputByQ.value[props.qIndex] ?? "").trim().length > 0
 );
+// The todos an `@` in this field offers are listed (docs/specs/todo-collaboration.md D9).
+const mentionShown = computed(() => todoMentionOpen.value && todoMentionQ.value === props.qIndex);
 
 function handleSpeech() {
   toggleSpeech(props.qIndex);
@@ -100,14 +112,17 @@ function handlePickFiles() {
             :rows="collapsible ? 1 : undefined"
             :placeholder="t(isNote ? 'popup.note.placeholder' : 'popup.inputPlaceholder')"
             :disabled="noteReplyDisabled"
+            :aria-autocomplete="mentionShown ? 'list' : undefined"
+            :aria-controls="mentionShown ? todoMentionListId : undefined"
+            :aria-activedescendant="mentionShown ? `${todoMentionListId}-${todoMentionIndex}` : undefined"
             @input="onComposerInput(qIndex, $event)"
             @focus="onTextareaFocus(qIndex)"
             @blur="onTextareaBlur(qIndex)"
             @compositionstart="onComposerCompositionStart(qIndex)"
             @compositionend="onComposerCompositionEnd(qIndex)"
-            @keyup="onUserCaretMaybeMoved"
+            @keyup="onComposerKeyup(qIndex, $event)"
             @mousedown="onComposerMouseDown(qIndex)"
-            @click="activateComposer(qIndex)"
+            @click="onComposerClick(qIndex)"
           ></textarea>
           <div v-if="isExpanded" class="composer-actions">
             <!-- A note group page puts "Done" here, before the field's own buttons. -->
@@ -179,6 +194,16 @@ function handlePickFiles() {
           @remove-image="removeImage(qIndex, $event)"
           @remove-file="removeReplyFile(qIndex, $event)"
           @image-container-ref="setThumbsRef($event, qIndex)"
+        />
+        <TodoMentionMenu
+          v-if="mentionShown"
+          :list-id="todoMentionListId"
+          :items="todoMentionItems"
+          :index="todoMentionIndex"
+          :hidden="todoMentionHidden"
+          :field="todoMentionField"
+          @hover="setTodoMentionIndex"
+          @choose="chooseTodoMention(todoMentionItems[$event])"
         />
       </div>
     </Teleport>
