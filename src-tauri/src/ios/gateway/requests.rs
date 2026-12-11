@@ -27,6 +27,7 @@ use crate::models::{
     AskRequest, ChannelAction, ChannelResult, ImageAttachment, QuestionAnswer, ReplyMode,
     TodoSelection,
 };
+use crate::preview_line::preview_line;
 use base64::Engine;
 
 /// How long a request may stay undeliverable (broker down, no push) before the surface is
@@ -291,35 +292,31 @@ fn push_session(view: &RequestView) -> Option<String> {
         .map(|title| truncate_chars(title, PUSH_SESSION_MAX_CHARS))
 }
 
-/// First non-empty line, shortened for notifications and list rows.
+/// What a notification and a list row on the phone say about a request: what it says (its message, else its
+/// first question that says anything, for a confirmation its summary, else its title) as one plain line, cut
+/// after `PUSH_PREVIEW_MAX_CHARS` characters. It is not the first line: see `preview_line`. The phone makes the
+/// same preview of a request it holds in full (`RequestView.previewLine`), so both must follow the same rule.
 pub(crate) fn preview_of(view: &RequestView) -> String {
-    let source = match (&view.ask, &view.confirm) {
-        (Some(ask), _) => {
-            let from_message = ask.message.text.trim();
-            if !from_message.is_empty() {
-                from_message.to_string()
-            } else {
-                ask.questions
-                    .first()
-                    .map(|q| q.text.clone())
-                    .unwrap_or_default()
-            }
-        }
-        (None, Some(confirm)) => {
-            if confirm.detail.summary.trim().is_empty() {
-                confirm.title.clone()
-            } else {
-                confirm.detail.summary.clone()
-            }
-        }
-        _ => String::new(),
+    let line = |source: &str| preview_line(source, PUSH_PREVIEW_MAX_CHARS);
+    let first_with_words = |sources: Vec<&str>| {
+        sources
+            .into_iter()
+            .map(line)
+            .find(|preview| !preview.is_empty())
+            .unwrap_or_default()
     };
-    let line = source
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    truncate_chars(line, PUSH_PREVIEW_MAX_CHARS)
+    match (&view.ask, &view.confirm) {
+        (Some(ask), _) => {
+            let mut sources = vec![ask.message.text.as_str()];
+            sources.extend(ask.questions.iter().map(|q| q.text.as_str()));
+            first_with_words(sources)
+        }
+        (None, Some(confirm)) => first_with_words(vec![
+            confirm.detail.summary.as_str(),
+            confirm.title.as_str(),
+        ]),
+        _ => String::new(),
+    }
 }
 
 fn short_hash(bytes: &[u8]) -> String {

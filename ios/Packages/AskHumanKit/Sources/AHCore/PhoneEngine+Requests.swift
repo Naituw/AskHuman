@@ -364,22 +364,8 @@ extension PhoneEngine {
     func summarize(_ view: RequestView, size: UInt64 = 0) -> RequestSummary {
         RequestSummary(
             id: view.id, kind: view.kind, project: view.project, agent: view.agent, sessionTitle: view.sessionTitle,
-            createdAt: view.createdAt, preview: Self.preview(of: view), contentHash: view.contentHash, size: size
+            createdAt: view.createdAt, preview: view.previewLine, contentHash: view.contentHash, size: size
         )
-    }
-
-    static func preview(of view: RequestView) -> String {
-        let source: String
-        if let ask = view.ask {
-            let message = ask.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            source = message.isEmpty ? (ask.questions.first?.text ?? "") : message
-        } else if let confirm = view.confirm {
-            source = confirm.detail.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? confirm.title : confirm.detail.summary
-        } else {
-            source = ""
-        }
-        let line = source.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
-        return line.count > Wire.pushPreviewMaxChars ? String(line.prefix(Wire.pushPreviewMaxChars)) + "…" : line
     }
 
     // MARK: finishing

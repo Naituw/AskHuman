@@ -1,0 +1,210 @@
+{
+  "_comment": "Shared contract for the one-line preview of a Markdown text (docs/architecture-invariants.md). Rust (src-tauri/src/preview_line.rs), TypeScript (src/lib/previewLine.ts) and Swift (AHMarkdown/PreviewLine.swift) must all produce `expected` for every case. The text is flattened to one plain line, cut after `max` characters (Unicode code points) and the cut is marked with an ellipsis. `maxChars` is the limit every list row uses.",
+  "maxChars": 100,
+  "cases": [
+    {
+      "name": "one plain line is unchanged",
+      "text": "Retry reads with a longer timeout",
+      "max": 100,
+      "expected": "Retry reads with a longer timeout"
+    },
+    {
+      "name": "a short heading is followed by the words under it",
+      "text": "## 结论\n1. 标注过（已在 dev）：\n   在 WeiboMain 的 dev 分支新增了入口",
+      "max": 100,
+      "expected": "结论 1. 标注过（已在 dev）： 在 WeiboMain 的 dev 分支新增了入口"
+    },
+    {
+      "name": "a heading of any level loses its marks",
+      "text": "# One\n## Two\n###### Six",
+      "max": 100,
+      "expected": "One Two Six"
+    },
+    {
+      "name": "seven marks are not a heading",
+      "text": "####### Seven",
+      "max": 100,
+      "expected": "####### Seven"
+    },
+    {
+      "name": "a mark without a space after it is not a heading",
+      "text": "#hashtag and -5 degrees",
+      "max": 100,
+      "expected": "#hashtag and -5 degrees"
+    },
+    {
+      "name": "bullets and task items lose their marker",
+      "text": "- one\n* two\n+ three\n- [x] four\n- [ ] five",
+      "max": 100,
+      "expected": "one two three four five"
+    },
+    {
+      "name": "the number of an ordered item stays",
+      "text": "1. first\n2. second",
+      "max": 100,
+      "expected": "1. first 2. second"
+    },
+    {
+      "name": "a quote loses its marker, nested too",
+      "text": "> quoted\n>> deeper\n> > again",
+      "max": 100,
+      "expected": "quoted deeper again"
+    },
+    {
+      "name": "emphasis, strike and code lose their marks",
+      "text": "**bold** and *italic* and ~~gone~~ and `code` and __strong__ and _soft_",
+      "max": 100,
+      "expected": "bold and italic and gone and code and strong and soft"
+    },
+    {
+      "name": "an underscore inside a word stays",
+      "text": "set feature_flag and snake_case_name to _on_",
+      "max": 100,
+      "expected": "set feature_flag and snake_case_name to on"
+    },
+    {
+      "name": "neighbouring underscore emphases are all taken off",
+      "text": "_a_ _b_ __c__ __d__",
+      "max": 100,
+      "expected": "a b c d"
+    },
+    {
+      "name": "punctuation is a word edge for an underscore",
+      "text": "(_a_), __b__.",
+      "max": 100,
+      "expected": "(a), b."
+    },
+    {
+      "name": "a letter outside ASCII is a word edge for an underscore",
+      "text": "中文_强调_中文",
+      "max": 100,
+      "expected": "中文强调中文"
+    },
+    {
+      "name": "links and images keep their words",
+      "text": "See [the guide](https://example.com/a_b) and ![a shot](/tmp/a.png) and ![](x.png).",
+      "max": 100,
+      "expected": "See the guide and a shot and ."
+    },
+    {
+      "name": "a code fence goes and its code stays",
+      "text": "Run:\n```sh\nnpm test\n```\nDone",
+      "max": 100,
+      "expected": "Run: npm test Done"
+    },
+    {
+      "name": "a thematic break goes",
+      "text": "Top\n---\n***\n___\n- - -\nBottom",
+      "max": 100,
+      "expected": "Top Bottom"
+    },
+    {
+      "name": "a table keeps its cells and loses its divider",
+      "text": "| Col A | Col B |\n| --- | :---: |\n| 1 | 2 |",
+      "max": 100,
+      "expected": "| Col A | Col B | | 1 | 2 |"
+    },
+    {
+      "name": "a table without outer pipes loses its divider too",
+      "text": "a | b\n--- | ---\n1 | 2",
+      "max": 100,
+      "expected": "a | b 1 | 2"
+    },
+    {
+      "name": "a star item can hold emphasis",
+      "text": "* item with *emphasis*",
+      "max": 100,
+      "expected": "item with emphasis"
+    },
+    {
+      "name": "a marker that is not at the start of a line is text",
+      "text": "<b>bold</b> 5 > 3",
+      "max": 100,
+      "expected": "<b>bold</b> 5 > 3"
+    },
+    {
+      "name": "blank lines and every kind of line ending are skipped",
+      "text": "first\r\n\r\nsecond\rthird\n\n\nfourth",
+      "max": 100,
+      "expected": "first second third fourth"
+    },
+    {
+      "name": "runs of white space become one space",
+      "text": "a   b\t\tc  d　e",
+      "max": 100,
+      "expected": "a b c d e"
+    },
+    {
+      "name": "a text without words is empty",
+      "text": "---\n```\n\n   \n***",
+      "max": 100,
+      "expected": ""
+    },
+    {
+      "name": "an empty text is empty",
+      "text": "",
+      "max": 100,
+      "expected": ""
+    },
+    {
+      "name": "a long first line is cut inside it",
+      "text": "abcdefghijklmnopqrstuvwxyz",
+      "max": 20,
+      "expected": "abcdefghijklmnopqrst…"
+    },
+    {
+      "name": "the cut goes on across lines",
+      "text": "## Summary\nOne two three four five six seven",
+      "max": 20,
+      "expected": "Summary One two thre…"
+    },
+    {
+      "name": "a space at the cut goes with it",
+      "text": "abcdefghi jklmn",
+      "max": 10,
+      "expected": "abcdefghi…"
+    },
+    {
+      "name": "many short lines are cut across",
+      "text": "w\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw\nw",
+      "max": 10,
+      "expected": "w w w w w…"
+    },
+    {
+      "name": "a text of exactly the limit is not cut",
+      "text": "abcde",
+      "max": 5,
+      "expected": "abcde"
+    },
+    {
+      "name": "a text one over the limit is cut",
+      "text": "abcdef",
+      "max": 5,
+      "expected": "abcde…"
+    },
+    {
+      "name": "a character outside the BMP counts once",
+      "text": "😀😀😀😀",
+      "max": 3,
+      "expected": "😀😀😀…"
+    },
+    {
+      "name": "a text of exactly the limit in such characters is not cut",
+      "text": "😀😀😀",
+      "max": 3,
+      "expected": "😀😀😀"
+    },
+    {
+      "name": "a Chinese character counts once",
+      "text": "你好，世界！再见",
+      "max": 5,
+      "expected": "你好，世界…"
+    },
+    {
+      "name": "the default limit is a hundred characters",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "max": 100,
+      "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+    }
+  ]
+}

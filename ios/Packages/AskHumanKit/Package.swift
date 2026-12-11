@@ -43,7 +43,7 @@ let package = Package(
         .testTarget(name: "AHMarkdownTests", dependencies: ["AHMarkdown"]),
         .testTarget(name: "AHStoreTests", dependencies: ["AHStore"]),
         .testTarget(name: "AHTransportTests", dependencies: ["AHTransport", "AHProtocol"]),
-        .testTarget(name: "AHCoreTests", dependencies: ["AHCore", "AHProtocol", "AHStore", "AHTransport"]),
+        .testTarget(name: "AHCoreTests", dependencies: ["AHCore", "AHMarkdown", "AHProtocol", "AHStore", "AHTransport"]),
         // The observable layer the screens use (composers, app store), driven by the mock backend.
         .testTarget(name: "AHAppTests", dependencies: ["AHCore", "AHMock", "AHProtocol", "AHStore"]),
         // Runs the real engine against a real Mac daemon over a local broker; skipped unless AH_E2E_BIN is set.

@@ -492,8 +492,9 @@ pub struct DetectRequest {
     pub lang: String,
 }
 
-/// 一条在途请求的菜单栏摘要（D→宿主，托盘「待答」子菜单用）：`id` 定位请求（点击回 `FocusRequest`），
-/// `preview` 为该请求 Message 首个非空行（空则第一题题干）的截断预览。
+/// One in-flight request as the menu bar lists it (daemon to host, for the tray's pending submenu): `id` locates
+/// the request (a click sends `FocusRequest` back), and `preview` is its preview line
+/// (`daemon::request::preview_of`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingRequestInfo {
     pub id: String,

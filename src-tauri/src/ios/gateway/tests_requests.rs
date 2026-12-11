@@ -859,6 +859,51 @@ async fn hello_lists_pending_requests_and_request_get_returns_the_full_content()
     assert_eq!(error.code, "not_found");
 }
 
+/// A report that opens with a title of two words is previewed by what it says, not by that title.
+#[test]
+fn the_preview_of_a_request_reads_past_a_short_first_line() {
+    let (_, mut view) = sample_ask("p1");
+    view.ask.as_mut().unwrap().message.text =
+        "## 结论\n1. 标注过（已在 dev）：\n   在 WeiboMain 的 dev 分支新增了入口".into();
+    assert_eq!(
+        requests::preview_of(&view),
+        "结论 1. 标注过（已在 dev）： 在 WeiboMain 的 dev 分支新增了入口"
+    );
+}
+
+#[test]
+fn the_preview_of_a_long_report_is_cut_after_the_limit() {
+    let (_, mut view) = sample_ask("p2");
+    view.ask.as_mut().unwrap().message.text = "0123456789\n".repeat(30);
+    let preview = requests::preview_of(&view);
+    assert_eq!(preview.chars().count(), wire::PUSH_PREVIEW_MAX_CHARS + 1);
+    assert!(preview.starts_with("0123456789 0123456789 "), "{preview}");
+    assert!(preview.ends_with('…'), "{preview}");
+}
+
+#[test]
+fn a_message_without_words_is_previewed_by_the_first_question_that_has_some() {
+    let (_, mut view) = sample_ask("p3");
+    let ask = view.ask.as_mut().unwrap();
+    ask.message.text = "---\n```\n```".into();
+    ask.questions[0].text = "  ".into();
+    ask.questions[1].text = "**Which** one?".into();
+    assert_eq!(requests::preview_of(&view), "Which one?");
+
+    view.ask.as_mut().unwrap().questions.clear();
+    assert_eq!(requests::preview_of(&view), "");
+}
+
+#[test]
+fn a_confirmation_is_previewed_by_its_summary_and_else_by_its_title() {
+    let mut view = sample_confirm("p4", 0);
+    view.confirm.as_mut().unwrap().detail.summary = "## Run\n`git status` in `/tmp/proj`".into();
+    assert_eq!(requests::preview_of(&view), "Run git status in /tmp/proj");
+
+    view.confirm.as_mut().unwrap().detail.summary = "  ".into();
+    assert_eq!(requests::preview_of(&view), "Permission request");
+}
+
 #[tokio::test(start_paused = true)]
 async fn large_requests_arrive_as_a_summary_first_and_huge_ones_are_truncated() {
     let fx = Fixture::new().await;

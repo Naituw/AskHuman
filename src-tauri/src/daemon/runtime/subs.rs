@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// What the tray lists for a request held on another Mac: the preview that Mac made of it, else the title of its
+/// session, cut as short as the preview of a request on this Mac, so one submenu does not mix two widths. A Mac that
+/// predates the preview rule sends its first line with the Markdown marks still on, and the rule takes them off.
+fn remote_tray_preview(preview: &str, session_title: Option<&str>) -> String {
+    let source = if preview.trim().is_empty() {
+        session_title.unwrap_or("")
+    } else {
+        preview
+    };
+    crate::preview_line::preview_line(source, crate::daemon::request::TRAY_PREVIEW_MAX_CHARS)
+}
+
 /// 是否有状态窗口在订阅。
 pub(super) fn has_agent_subs(state: &Arc<ServerState>) -> bool {
     state
@@ -211,17 +223,10 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
         }
         remote_held += 1;
         let mirror = entry.mirror.lock().unwrap();
-        let preview = if !mirror.summary.preview.trim().is_empty() {
-            mirror.summary.preview.trim().to_string()
-        } else {
-            mirror
-                .summary
-                .session_title
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        };
+        let preview = remote_tray_preview(
+            &mirror.summary.preview,
+            mirror.summary.session_title.as_deref(),
+        );
         pending_requests.push(ipc::PendingRequestInfo {
             id: entry.request.ui_key.clone(),
             preview,
@@ -459,4 +464,38 @@ pub(super) async fn handle_interject_hold(
         }
     }
     state.active.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remote_tray_preview;
+    use crate::daemon::request::TRAY_PREVIEW_MAX_CHARS;
+
+    #[test]
+    fn a_request_on_another_mac_is_listed_as_short_as_one_on_this_mac() {
+        let long = "abcdefghij ".repeat(10);
+        let preview = remote_tray_preview(&long, None);
+        assert_eq!(preview.chars().count(), TRAY_PREVIEW_MAX_CHARS + 1);
+        assert!(preview.starts_with("abcdefghij abcdefghij "), "{preview}");
+        assert!(preview.ends_with('…'), "{preview}");
+        assert_eq!(remote_tray_preview("Deploy now?", None), "Deploy now?");
+    }
+
+    /// A Mac that predates the preview rule sends the first line of the message as it was written.
+    #[test]
+    fn a_preview_from_an_older_mac_loses_its_marks() {
+        assert_eq!(
+            remote_tray_preview("## **Done** with [the docs](http://x/y)", None),
+            "Done with the docs"
+        );
+    }
+
+    #[test]
+    fn a_request_without_a_preview_is_listed_by_the_title_of_its_session() {
+        assert_eq!(
+            remote_tray_preview("  ", Some("Fix the login bug")),
+            "Fix the login bug"
+        );
+        assert_eq!(remote_tray_preview("", None), "");
+    }
 }

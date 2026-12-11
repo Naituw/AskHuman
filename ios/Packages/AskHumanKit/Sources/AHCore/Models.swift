@@ -205,16 +205,31 @@ public extension AgentNote {
     var noteMessageTitle: LocalizedStringResource { awayReport ? "Away report · no reply needed" : "Note · no reply needed" }
 }
 
+extension RequestView {
+    /// What an inbox row and a notification say about the request, worded as the Mac words it (`preview_of` in
+    /// `src-tauri/src/ios/gateway/requests.rs`): an ask has its message, else the first question that says anything,
+    /// and a confirmation its summary, else its title. Each is flattened to one plain line and cut (`PreviewLine`).
+    public var previewLine: String {
+        let sources: [String]
+        if let ask {
+            sources = [ask.message.text] + ask.questions.map(\.text)
+        } else if let confirm {
+            sources = [confirm.detail.summary, confirm.title]
+        } else {
+            sources = []
+        }
+        return sources.lazy.map { PreviewLine.make($0) }.first { !$0.isEmpty } ?? ""
+    }
+}
+
 extension HistoryEntry {
+    /// What a history row says about the entry: the start of its message, flattened to one line (`PreviewLine`).
+    /// A confirmation has its title, and a note with no words has its first file or the Agent that left it.
     public var headline: String {
         guard let ask = request.ask else { return request.confirm?.title ?? "" }
-        let message = ask.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ask.isNote {
-            let firstLine = String(message.prefix { !$0.isNewline })
-            let headline = ask.isMarkdown ? MarkdownParser.plainText(firstLine) : firstLine
-            return headline.isEmpty ? (ask.message.files.first?.name ?? request.agent.label) : headline
-        }
-        return MarkdownParser.plainText(message.isEmpty ? (ask.questions.first?.text ?? "") : message)
+        guard ask.isNote else { return request.previewLine }
+        let words = PreviewLine.make(ask.message.text)
+        return words.isEmpty ? (ask.message.files.first?.name ?? request.agent.label) : words
     }
 }
 

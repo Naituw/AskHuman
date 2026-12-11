@@ -47,6 +47,7 @@ import AttachmentFilter from "./history/AttachmentFilter.vue";
 import { useAttachmentFilter } from "./history/useAttachmentFilter";
 import { createScopeIntent } from "./history/scopeMenuIntent";
 import { attachmentCountOf } from "../lib/historyAttachments";
+import { previewLine } from "../lib/previewLine";
 // The panel and its divider are styled by the popup stylesheet (the same panel as in the popup).
 import "./popup/popup.css";
 
@@ -506,17 +507,19 @@ function attachmentBadgeTitle(entry: HistoryEntry): string {
   return attach.badgeTitle(attach.factsOf(entry));
 }
 
+/**
+ * What a row says about the entry: its message flattened to one line and cut short (`lib/previewLine.ts`), else its
+ * first question, else the name of the file an attachment-only note carries. It is not the first line: a report that
+ * opens with a heading of two or four characters would say nothing.
+ */
 function summaryOf(entry: HistoryEntry): string {
-  const message = entry.message.text.trim();
-  if (message) return firstLine(message);
-  const question = entry.questions.find((item) => item.message.trim());
-  if (question) return firstLine(question.message);
+  const fromMessage = previewLine(entry.message.text);
+  if (fromMessage) return fromMessage;
+  for (const question of entry.questions) {
+    const fromQuestion = previewLine(question.message);
+    if (fromQuestion) return fromQuestion;
+  }
   return entry.async ? entry.message.files[0]?.name ?? "" : "";
-}
-
-function firstLine(value: string): string {
-  const line = value.split("\n").find((item) => item.trim()) ?? "";
-  return line.replace(/^#+\s*/, "").trim();
 }
 
 function relativeTime(ms: number): string {

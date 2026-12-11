@@ -11,6 +11,7 @@ use crate::channels::popup::GuiHelperPopupChannel;
 use crate::i18n::Lang;
 use crate::ipc::{ConfirmTask, PendingRequestInfo, ServerMsg, ShowPayload, TaskRequest};
 use crate::models::{AskRequest, ConfirmDeliveryState, ConfirmRequest, InteractionRequest};
+use crate::preview_line::preview_line;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1326,9 +1327,9 @@ impl RequestRegistry {
                                 (
                                     entry.agent_session_id.clone(),
                                     entry.request_id.clone(),
-                                    truncate_chars(
+                                    preview_line(
                                         &entry.request.detail.summary,
-                                        PREVIEW_MAX_CHARS,
+                                        TRAY_PREVIEW_MAX_CHARS,
                                     ),
                                 ),
                             )
@@ -1373,9 +1374,9 @@ impl RequestRegistry {
                         entry.seq,
                         PendingRequestInfo {
                             id: entry.request_id.clone(),
-                            preview: truncate_chars(
+                            preview: preview_line(
                                 &entry.request.detail.summary,
-                                PREVIEW_MAX_CHARS,
+                                TRAY_PREVIEW_MAX_CHARS,
                             ),
                             escalated: false,
                             agent_kind: None,
@@ -1461,36 +1462,19 @@ impl RequestRegistry {
 /// 看门狗等待时长：GUI Helper 在此时长内未连上即判定弹窗拉起失败。
 pub const GUI_CONNECT_TIMEOUT_SECS: u64 = 10;
 
-/// 托盘「待答」子菜单预览：取 Message 首个非空行，空则取第一题题干，截断到 24 个字符（超出加 …）。
-const PREVIEW_MAX_CHARS: usize = 24;
+/// The longest preview the menu bar's pending submenu and the Agents console's "waiting for an answer" banner
+/// carry. A native menu is as wide as its widest item, so it is cut shorter than the `MAX_CHARS` of a list row.
+pub const TRAY_PREVIEW_MAX_CHARS: usize = 40;
 
+/// The preview of a request, in the tray's pending submenu and on the Agents console's "waiting for an answer"
+/// banner: its message, else its first question that says anything, as one plain line cut after
+/// `TRAY_PREVIEW_MAX_CHARS` characters. It is not the first line: see `preview_line`.
 pub fn preview_of(req: &AskRequest) -> String {
-    let source = first_nonempty_line(&req.message.text)
-        .or_else(|| {
-            req.questions
-                .first()
-                .and_then(|q| first_nonempty_line(&q.message))
-        })
-        .unwrap_or_default();
-    truncate_chars(&source, PREVIEW_MAX_CHARS)
-}
-
-fn first_nonempty_line(s: &str) -> Option<String> {
-    s.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(|l| l.to_string())
-}
-
-/// 按 Unicode 字符（而非字节）截断，超出追加省略号。
-fn truncate_chars(s: &str, max: usize) -> String {
-    let mut chars = s.chars();
-    let head: String = chars.by_ref().take(max).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
+    std::iter::once(req.message.text.as_str())
+        .chain(req.questions.iter().map(|q| q.message.as_str()))
+        .map(|source| preview_line(source, TRAY_PREVIEW_MAX_CHARS))
+        .find(|preview| !preview.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1682,6 +1666,44 @@ mod tests {
 
     fn plain_ask() -> AskRequest {
         AskRequest::new(Default::default(), Vec::new(), true)
+    }
+
+    fn ask_saying(message: &str, questions: &[&str]) -> AskRequest {
+        let mut ask = plain_ask();
+        ask.message.text = message.into();
+        ask.questions = questions
+            .iter()
+            .map(|question| crate::models::Question::new((*question).into(), Vec::new()))
+            .collect();
+        ask
+    }
+
+    /// A report that opens with a title of two words is previewed by what it says, not by that title.
+    #[test]
+    fn the_preview_of_a_request_reads_past_a_short_first_line() {
+        let report = ask_saying(
+            "## 结论\n1. 标注过（已在 dev）：\n   在 WeiboMain 的 dev 分支新增了入口",
+            &["Anything else?"],
+        );
+        assert_eq!(
+            preview_of(&report),
+            "结论 1. 标注过（已在 dev）： 在 WeiboMain 的 dev 分支新…"
+        );
+    }
+
+    #[test]
+    fn the_preview_of_a_long_report_is_cut_after_the_limit_of_the_menu() {
+        let preview = preview_of(&ask_saying(&"0123456789\n".repeat(30), &[]));
+        assert_eq!(preview.chars().count(), TRAY_PREVIEW_MAX_CHARS + 1);
+        assert!(preview.starts_with("0123456789 0123456789 "), "{preview}");
+        assert!(preview.ends_with('…'), "{preview}");
+    }
+
+    #[test]
+    fn a_message_without_words_is_previewed_by_the_first_question_that_has_some() {
+        let ask = ask_saying("---\n```\n```", &["", "  ", "**Which** one?", "Another?"]);
+        assert_eq!(preview_of(&ask), "Which one?");
+        assert_eq!(preview_of(&ask_saying("", &[])), "");
     }
 
     #[test]
@@ -2352,6 +2374,31 @@ mod tests {
         assert!(registry.in_flight_agent_requests().is_empty());
         assert!(!registry.waiting_for_session("s-ask"));
         assert!(!registry.waiting_for_session("session-1"));
+    }
+
+    /// The tray's pending submenu and the Agents console say a request in the same words: what it says, flattened.
+    #[test]
+    fn the_tray_and_the_agents_console_preview_a_request_by_what_it_says() {
+        let registry = RequestRegistry::new();
+        let mut ask = ask_task(Some("s-ask"), "continue?");
+        ask.message.text = "## Summary\nAll **done**".into();
+        let (_ask_entry, _rx1) = registry.create(ask, None);
+        let mut confirm = confirm_task();
+        confirm.spec.detail.summary = "## Run\n`git status` in `/tmp`".into();
+        let (_confirm_entry, _rx2) = registry.create_confirm(confirm, None).unwrap();
+
+        let tray: Vec<String> = registry
+            .pending_infos()
+            .into_iter()
+            .map(|info| info.preview)
+            .collect();
+        assert_eq!(tray, ["Summary All done", "Run git status in /tmp"]);
+        let console: Vec<String> = registry
+            .in_flight_agent_requests()
+            .into_iter()
+            .map(|(_, _, preview)| preview)
+            .collect();
+        assert_eq!(console, ["Summary All done", "Run git status in /tmp"]);
     }
 
     /// `in_flight_projects` (docs/specs/todo-quick-add.md D14): the project key of every request

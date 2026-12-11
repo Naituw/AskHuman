@@ -79,7 +79,6 @@ public enum Wire {
     public static let dedupWindowSecs = 12 * 60
     /// Maximum age of an APNs push preview before it is rejected as stale (matches relay expiration).
     public static let pushMaxAgeMs: Int64 = 60 * 60 * 1000
-    public static let pushPreviewMaxChars = 120
 
     // MARK: topics
 

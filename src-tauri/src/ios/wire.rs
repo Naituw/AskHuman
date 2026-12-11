@@ -79,7 +79,10 @@ pub const DEDUP_WINDOW_COUNT: usize = 8192;
 pub const DEDUP_WINDOW_SECS: i64 = 12 * 60;
 pub const JOURNAL_MAX_ENTRIES: usize = 5000;
 pub const JOURNAL_MAX_AGE_DAYS: i64 = 30;
-pub const PUSH_PREVIEW_MAX_CHARS: usize = 120;
+/// The longest preview a request carries, in a notification and in the inbox of the phone: the one every list row
+/// uses (`preview_line`). The phone words its own previews with `PreviewLine.maxChars` in Swift; both are pinned
+/// by `ios/Fixtures/preview-line/cases.json`.
+pub const PUSH_PREVIEW_MAX_CHARS: usize = crate::preview_line::MAX_CHARS;
 /// The session title in a push is cut shorter than in the app: a notification title is one line.
 pub const PUSH_SESSION_MAX_CHARS: usize = 60;
 /// Session history (docs/specs/ios-session-history.md §5.3): the page a phone asks for by default, the most
