@@ -20,6 +20,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+mod handback;
+
 const META_FILE: &str = "meta.json";
 const EXIT_FILE: &str = "exit.json";
 const OUTPUT_FILE: &str = "output.log";
@@ -123,6 +125,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         "__shim" => cmd_shim(rest),
+        "handback" => handback::run(rest),
         "start" => cmd_start(&crate::paths::state_dir(), rest),
         "status" => cmd_status(&crate::paths::state_dir(), rest),
         "list" | "ls" => cmd_list(&crate::paths::state_dir(), rest),
