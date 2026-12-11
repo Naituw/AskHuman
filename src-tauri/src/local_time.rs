@@ -48,6 +48,18 @@ impl LocalDateTime {
         }
     }
 
+    fn minute_stamp(self, now: Self) -> String {
+        let stamp = format!(
+            "{:02}-{:02} {:02}:{:02}",
+            self.month, self.day, self.hour, self.minute
+        );
+        if self.year == now.year {
+            stamp
+        } else {
+            format!("{:04}-{stamp}", self.year)
+        }
+    }
+
     fn absolute(self) -> String {
         let sign = if self.offset_seconds >= 0 { '+' } else { '-' };
         let offset = self.offset_seconds.unsigned_abs();
@@ -78,6 +90,12 @@ pub fn compact(epoch_seconds: u64, now_seconds: u64) -> Option<String> {
     Some(value.compact(now))
 }
 
+/// Local `MM-DD HH:MM` for a moment in the past, with the year in front when it is not the
+/// current year.
+pub fn minute_stamp(epoch_seconds: i64, now_seconds: i64) -> Option<String> {
+    Some(at(epoch_seconds)?.minute_stamp(at(now_seconds)?))
+}
+
 /// Local absolute timestamp with a numeric UTC offset.
 pub fn absolute(epoch_seconds: i64) -> Option<String> {
     Some(at(epoch_seconds)?.absolute())
@@ -106,9 +124,19 @@ mod tests {
     }
 
     #[test]
+    fn minute_stamp_shows_the_year_only_when_it_is_not_the_current_one() {
+        let december = LocalDateTime::from_fixed_offset(1_702_050_660, 8 * 3600).unwrap();
+        let same_year = LocalDateTime::from_fixed_offset(1_702_100_000, 8 * 3600).unwrap();
+        let next_year = LocalDateTime::from_fixed_offset(1_705_000_000, 8 * 3600).unwrap();
+        assert_eq!(december.minute_stamp(same_year), "12-08 23:51");
+        assert_eq!(december.minute_stamp(next_year), "2023-12-08 23:51");
+    }
+
+    #[test]
     fn invalid_epoch_fails_closed() {
         assert!(at(i64::MAX).is_none());
         assert!(compact(u64::MAX, 0).is_none());
+        assert!(minute_stamp(i64::MAX, 0).is_none());
     }
 
     #[test]
