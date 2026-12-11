@@ -1021,6 +1021,35 @@ fn process_chain_macos(start_pid: u32, max_hops: usize, basename_comm: bool) -> 
     chain
 }
 
+/// `proc_bsdshortinfo` of `<sys/proc_info.h>`; the `libc` crate does not declare it. Only the
+/// parent and the name are read, but the kernel fills the whole struct, so all of it is declared.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[allow(dead_code)]
+struct ProcBsdShortInfo {
+    pbsi_pid: u32,
+    pbsi_ppid: u32,
+    pbsi_pgid: u32,
+    pbsi_status: u32,
+    pbsi_comm: [libc::c_char; 16],
+    pbsi_flags: u32,
+    pbsi_uid: u32,
+    pbsi_gid: u32,
+    pbsi_ruid: u32,
+    pbsi_rgid: u32,
+    pbsi_svuid: u32,
+    pbsi_svgid: u32,
+    pbsi_rfu: u32,
+}
+
+/// `PROC_PIDT_SHORTBSDINFO` of `<sys/proc_info.h>`.
+#[cfg(target_os = "macos")]
+const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
+
+/// Parent pid and name of `pid`. The full `PROC_PIDTBSDINFO` is refused (EPERM) for processes of
+/// another user, and every interactive shell sits below one: `login` is owned by root and stands
+/// between the shell and the terminal app that started it. The short variant answers for those
+/// too, so the walk up the ancestry does not stop at `login` and lose the terminal behind it.
 #[cfg(target_os = "macos")]
 fn macos_pid_bsdinfo(pid: u32) -> Option<(u32, String)> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
@@ -1034,17 +1063,32 @@ fn macos_pid_bsdinfo(pid: u32) -> Option<(u32, String)> {
             size,
         )
     };
+    if read == size {
+        let info = unsafe { info.assume_init() };
+        let name = c_buf_to_string(&info.pbi_name);
+        let comm = if name.is_empty() {
+            c_buf_to_string(&info.pbi_comm)
+        } else {
+            name
+        };
+        return Some((info.pbi_ppid, comm));
+    }
+    let mut short = std::mem::MaybeUninit::<ProcBsdShortInfo>::uninit();
+    let size = std::mem::size_of::<ProcBsdShortInfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            PROC_PIDT_SHORTBSDINFO,
+            0,
+            short.as_mut_ptr().cast(),
+            size,
+        )
+    };
     if read != size {
         return None;
     }
-    let info = unsafe { info.assume_init() };
-    let name = c_buf_to_string(&info.pbi_name);
-    let comm = if name.is_empty() {
-        c_buf_to_string(&info.pbi_comm)
-    } else {
-        name
-    };
-    Some((info.pbi_ppid, comm))
+    let short = unsafe { short.assume_init() };
+    Some((short.pbsi_ppid, c_buf_to_string(&short.pbsi_comm)))
 }
 
 #[cfg(target_os = "macos")]
@@ -2002,6 +2046,45 @@ mod tests {
             command: "/Applications/Firefox.app/Contents/MacOS/firefox --regex foo".into(),
         };
         assert_eq!(terminal_of_entry(&unrelated), None);
+    }
+
+    /// Every interactive shell is a child of `login`, which is owned by root. Reading the parent of
+    /// a process of another user must work, or the walk from an Agent up to its terminal app stops
+    /// at `login` and an Agent in a plain shell is taken for one that runs nowhere known.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn parents_of_other_users_processes_are_readable() {
+        let listing = std::process::Command::new("ps")
+            .args(["-axo", "pid=,ppid=,user="])
+            .output()
+            .expect("ps runs");
+        let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+        let mut checked = 0;
+        for line in listing.lines() {
+            let mut fields = line.split_whitespace();
+            let (Some(pid), Some(ppid), Some(user)) = (
+                fields.next().and_then(|v| v.parse::<u32>().ok()),
+                fields.next().and_then(|v| v.parse::<u32>().ok()),
+                fields.next(),
+            ) else {
+                continue;
+            };
+            if user != "root" || pid <= 1 {
+                continue;
+            }
+            match macos_pid_bsdinfo(pid) {
+                Some((parent, _)) => {
+                    assert_eq!(parent, ppid, "wrong parent for root process {pid}");
+                    checked += 1;
+                }
+                // It may have exited between the listing and the lookup.
+                None => assert!(!pid_alive(pid), "no parent for live root process {pid}"),
+            }
+            if checked >= 25 {
+                break;
+            }
+        }
+        assert!(checked > 0, "no root-owned process could be inspected");
     }
 
     #[test]
