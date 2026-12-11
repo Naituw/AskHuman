@@ -1,5 +1,20 @@
 // Split from zh.ts so popup windows only parse popup-facing messages on startup.
 export default {
+  // 会话用过的标题（docs/specs/session-title-sync.md §7）：标题条按钮、Agent 卡片与 Console。
+  titleHistory: {
+    heading: "标题历史 · {n} 个",
+    button: "标题历史（{n} 个）",
+    now: "现在",
+    source: { agent: "Agent", manual: "你改的", auto: "自动" },
+    requests: "{n} 个请求",
+    showAll: "查看全部 {n} 个标题",
+    showLess: "收起",
+    openSession: "在 History 中打开此会话",
+    copy: "复制标题",
+    copied: "已复制",
+    openPeriod: "在 History 中查看该时段的请求",
+    openFailed: "无法打开 History。",
+  },
   sourceInfo: {
     "agentDetails": "Agent 会话信息",
     "projectDetails": "项目信息",
