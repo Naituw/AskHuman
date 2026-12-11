@@ -282,12 +282,18 @@ impl Directive {
 
     /// The guidance appended to the answer (spec N3): the away text of the question's kind, or the
     /// mute text.
-    pub fn guidance(&self, whats_next: bool, lang: Lang) -> String {
+    pub fn guidance(
+        &self,
+        whats_next: bool,
+        todo_offer: Option<crate::todos::Offer>,
+        lang: Lang,
+    ) -> String {
         match self.kind {
-            DirectiveKind::Away => guidance(
+            DirectiveKind::Away => guidance_with_offer(
                 AutoKind::Away,
                 whats_next,
                 clean_note(self.note.as_deref()).as_deref(),
+                todo_offer,
                 lang,
             ),
             DirectiveKind::Mute => guidance(AutoKind::Mute, whats_next, None, lang),
@@ -341,6 +347,9 @@ pub struct AskFacts<'a> {
     pub escalate: bool,
     pub escalation_reason: Option<&'a str>,
     pub lang: Lang,
+    /// What the project's todo queue offers an Agent at a task boundary; read only for a whats-next
+    /// question, the only kind whose away reply says it.
+    pub todo_offer: Option<crate::todos::Offer>,
 }
 
 /// The effective setting of one session as shown by the surfaces.
@@ -524,6 +533,40 @@ pub fn decorate_escalation(task: &mut TaskRequest, escalation: Option<Escalation
 
 /// The text an Agent receives instead of an answer (spec §4.1).
 pub fn guidance(kind: AutoKind, whats_next: bool, note: Option<&str>, lang: Lang) -> String {
+    guidance_with_offer(kind, whats_next, note, None, lang)
+}
+
+/// The one line about the project's todos (docs/specs/todo-collaboration.md D19): how many an Agent
+/// may claim and how many of those the person has written back on, with the commands. Counts only; a
+/// todo's own words never go into a reply. `None` when there is nothing to claim.
+pub fn todo_hint(offer: Option<crate::todos::Offer>, lang: Lang) -> Option<String> {
+    let offer = offer.filter(|offer| offer.claimable > 0)?;
+    let reply = if offer.with_reply > 0 {
+        crate::i18n::tr(lang, "away.todos.reply").replace("{m}", &offer.with_reply.to_string())
+    } else {
+        String::new()
+    };
+    let key = if offer.claimable == 1 {
+        "away.todos.one"
+    } else {
+        "away.todos.many"
+    };
+    Some(
+        crate::i18n::tr(lang, key)
+            .replace("{n}", &offer.claimable.to_string())
+            .replace("{reply}", &reply),
+    )
+}
+
+/// [`guidance`], and at a task boundary (a whats-next question) the line about the project's todos
+/// before the user's own note, which stays last.
+pub fn guidance_with_offer(
+    kind: AutoKind,
+    whats_next: bool,
+    note: Option<&str>,
+    todo_offer: Option<crate::todos::Offer>,
+    lang: Lang,
+) -> String {
     let key = match (kind, whats_next) {
         (AutoKind::Away, false) => "away.reply.ask",
         (AutoKind::Away, true) => "away.reply.whatsNext",
@@ -531,6 +574,12 @@ pub fn guidance(kind: AutoKind, whats_next: bool, note: Option<&str>, lang: Lang
     };
     let mut out = crate::i18n::tr(lang, key).to_string();
     if kind == AutoKind::Away {
+        if whats_next {
+            if let Some(hint) = todo_hint(todo_offer, lang) {
+                out.push('\n');
+                out.push_str(&hint);
+            }
+        }
         if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
             out.push('\n');
             out.push_str(&crate::i18n::tr(lang, "away.note").replace("{note}", note));
@@ -645,10 +694,11 @@ impl Inner {
                         }
                     }
                 }
-                let mut text = guidance(
+                let mut text = guidance_with_offer(
                     AutoKind::Away,
                     facts.whats_next,
                     note.as_deref(),
+                    facts.todo_offer,
                     facts.lang,
                 );
                 if facts.escalate || facts.escalation_reason.is_some() {
@@ -856,6 +906,9 @@ impl AwayEngine {
                 escalate: task.escalate,
                 escalation_reason: task.escalation_reason.as_deref(),
                 lang: Lang::resolve(&task.lang),
+                todo_offer: task
+                    .whats_next
+                    .then(|| crate::todos::offer(&task.project, now_ms)),
             },
             now_ms,
         )
@@ -1039,6 +1092,7 @@ mod tests {
             escalate: false,
             escalation_reason: None,
             lang: Lang::En,
+            todo_offer: None,
         }
     }
 
@@ -1091,6 +1145,92 @@ mod tests {
         };
         assert!(reply.text.contains("next task"));
         assert!(reply.text.contains("--escalate"));
+    }
+
+    fn offer(claimable: usize, with_reply: usize) -> Option<crate::todos::Offer> {
+        Some(crate::todos::Offer {
+            claimable,
+            with_reply,
+        })
+    }
+
+    #[test]
+    fn a_task_boundary_reply_says_how_many_todos_can_be_claimed() {
+        let e = AwayEngine::in_memory();
+        e.apply(
+            &AwayOp::Start {
+                note: Some("keep it reversible".to_string()),
+            },
+            10,
+        );
+        let mut f = facts(Some("sid:a"));
+        f.whats_next = true;
+        f.todo_offer = offer(3, 1);
+        let Verdict::Reply(reply) = e.judge(&f, 20) else {
+            panic!("expected an automatic reply");
+        };
+        assert!(
+            reply.text.contains(
+                "This project has 3 todos you can claim (1 with a new reply from the user): \
+                 list them with `todo list` and take one with `todo claim`"
+            ),
+            "{}",
+            reply.text
+        );
+        // The user's own note stays the last word.
+        assert!(
+            reply.text.find("`todo claim`").unwrap()
+                < reply.text.find("keep it reversible").unwrap()
+        );
+        assert!(reply.text.trim_end().ends_with("keep it reversible"));
+    }
+
+    #[test]
+    fn the_todo_line_is_one_sentence_in_each_language_and_number() {
+        let line = |claimable, with_reply, lang| todo_hint(offer(claimable, with_reply), lang);
+        assert_eq!(
+            line(1, 0, Lang::En).unwrap(),
+            "This project has 1 todo you can claim: list it with `todo list` and take it with \
+             `todo claim` (MCP: the `todo` tool, actions `list` and `claim`). Whether to take it \
+             is your call."
+        );
+        assert_eq!(
+            line(2, 0, Lang::Zh).unwrap(),
+            "本项目有 2 条可认领的待办：用 `todo list` 查看、`todo claim` 认领（MCP：`todo` 工具的 \
+             `list`、`claim` 动作）。做不做、做哪条由你决定。"
+        );
+        assert!(line(2, 2, Lang::Zh)
+            .unwrap()
+            .contains("（其中 2 条有用户的新答复）"));
+        // Nothing to claim, nothing to say; and a todo's words never appear.
+        assert_eq!(line(0, 0, Lang::En), None);
+        assert_eq!(todo_hint(None, Lang::En), None);
+    }
+
+    #[test]
+    fn only_a_task_boundary_reply_carries_the_todo_line() {
+        let e = engine();
+        start(&e, 10);
+        // A question in the middle of a task: the Agent is busy with the current one.
+        let mut ask = facts(Some("sid:a"));
+        ask.todo_offer = offer(3, 0);
+        let Verdict::Reply(reply) = e.judge(&ask, 20) else {
+            panic!("expected an automatic reply");
+        };
+        assert!(!reply.text.contains("`todo list`"), "{}", reply.text);
+        // A whats-next question with nothing to claim.
+        let mut next = facts(Some("sid:a"));
+        next.whats_next = true;
+        next.todo_offer = offer(0, 0);
+        let Verdict::Reply(reply) = e.judge(&next, 30) else {
+            panic!("expected an automatic reply");
+        };
+        assert!(!reply.text.contains("`todo list`"), "{}", reply.text);
+        // Muted: no guidance about work at all.
+        assert_eq!(
+            guidance_with_offer(AutoKind::Mute, true, None, offer(3, 0), Lang::En),
+            guidance(AutoKind::Mute, true, None, Lang::En)
+        );
     }
 
     #[test]
@@ -1646,6 +1786,10 @@ mod tests {
 
     #[test]
     fn judge_task_reads_escalate_whats_next_and_language_from_the_task() {
+        // A whats-next question reads the project's todo queue: keep that to a sandbox.
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
         let e = engine();
         start(&e, 1);
         let mut task = sample_task();
@@ -1660,6 +1804,48 @@ mod tests {
             e.judge_task(&task, 3),
             Verdict::Escalated(EscalationReason::Asked)
         );
+    }
+
+    #[test]
+    fn judge_task_reads_the_projects_queue_at_a_task_boundary_only() {
+        // The queue lives under the account's state directory: pin a sandbox so the real account is
+        // neither read nor written.
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        crate::todos::add("/work/app", "zebra migration").unwrap();
+        crate::todos::add("/work/app", "walrus cleanup").unwrap();
+        crate::todos::add("/work/other", "otter errand").unwrap();
+
+        let e = engine();
+        start(&e, 1);
+        let mut task = sample_task();
+        task.project = "/work/app".to_string();
+        task.whats_next = true;
+        let Verdict::Reply(next) = e.judge_task(&task, 2) else {
+            panic!("expected an automatic reply");
+        };
+        assert!(
+            next.text.contains("This project has 2 todos you can claim"),
+            "{}",
+            next.text
+        );
+        // Counts only: no todo's own words reach the reply.
+        assert!(!next.text.contains("zebra") && !next.text.contains("walrus"));
+
+        task.whats_next = false;
+        let Verdict::Reply(ask) = e.judge_task(&task, 3) else {
+            panic!("expected an automatic reply");
+        };
+        assert!(!ask.text.contains("`todo list`"), "{}", ask.text);
+
+        // Another project's queue is none of this one's business.
+        task.whats_next = true;
+        task.project = "/work/empty".to_string();
+        let Verdict::Reply(empty) = e.judge_task(&task, 4) else {
+            panic!("expected an automatic reply");
+        };
+        assert!(!empty.text.contains("`todo list`"), "{}", empty.text);
     }
 
     fn sample_task() -> TaskRequest {

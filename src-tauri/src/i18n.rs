@@ -153,6 +153,23 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "The user has turned AskHuman off for this session. This is the user's explicit instruction and it overrides the interaction protocol.\nDo not call AskHuman again (including --whats-next). Finish the task on your own; when you need the user's input or you are done, say so in your normal reply and end the turn.",
             "用户已在本会话关闭 AskHuman。这是用户本人的明确指示，优先于交互协议。\n请不要再调用 AskHuman（包括 --whats-next），自行完成任务；需要用户输入或已完成时，直接在正常回复中说明并结束本轮。",
         ),
+        // The one line about the project's todos that an away reply carries at a task boundary
+        // (docs/specs/todo-collaboration.md D19): counts and commands only, never a todo's words.
+        "away.todos.one" => pick(
+            lang,
+            "This project has {n} todo you can claim{reply}: list it with `todo list` and take it with `todo claim` (MCP: the `todo` tool, actions `list` and `claim`). Whether to take it is your call.",
+            "本项目有 {n} 条可认领的待办{reply}：用 `todo list` 查看、`todo claim` 认领（MCP：`todo` 工具的 `list`、`claim` 动作）。做不做由你决定。",
+        ),
+        "away.todos.many" => pick(
+            lang,
+            "This project has {n} todos you can claim{reply}: list them with `todo list` and take one with `todo claim` (MCP: the `todo` tool, actions `list` and `claim`). Whether to take any, and which, is your call.",
+            "本项目有 {n} 条可认领的待办{reply}：用 `todo list` 查看、`todo claim` 认领（MCP：`todo` 工具的 `list`、`claim` 动作）。做不做、做哪条由你决定。",
+        ),
+        "away.todos.reply" => pick(
+            lang,
+            " ({m} with a new reply from the user)",
+            "（其中 {m} 条有用户的新答复）",
+        ),
         "away.note" => pick(
             lang,
             "Standing note from the user (valid for as long as they are away): {note}",

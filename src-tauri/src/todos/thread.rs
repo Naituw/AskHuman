@@ -199,6 +199,46 @@ pub struct Waiting {
 }
 
 impl TodoEntry {
+    /// Whether the person has written on the thread since an Agent last did: an answer to a question
+    /// or a note of their own that comes after the last thing an Agent put there. A thread no Agent
+    /// wrote on has nobody to reply to. Derived like [`TodoEntry::waiting`]; nothing is stored, and
+    /// the next thing an Agent writes ends it.
+    pub fn has_new_reply(&self) -> bool {
+        fn bump(slot: &mut Option<u64>, at_ms: u64) {
+            *slot = Some(slot.map_or(at_ms, |seen| seen.max(at_ms)));
+        }
+        let mut last_agent: Option<u64> = None;
+        let mut last_person: Option<u64> = None;
+        for item in &self.thread {
+            let by_agent = item.by.is_agent();
+            match &item.body {
+                ThreadBody::Note(_) => bump(
+                    if by_agent {
+                        &mut last_agent
+                    } else {
+                        &mut last_person
+                    },
+                    item.at_ms,
+                ),
+                ThreadBody::Question(asked) => {
+                    bump(
+                        if by_agent {
+                            &mut last_agent
+                        } else {
+                            &mut last_person
+                        },
+                        item.at_ms,
+                    );
+                    if let Some(answer) = asked.answer.as_ref().filter(|a| !a.by.is_agent()) {
+                        bump(&mut last_person, answer.at_ms);
+                    }
+                }
+                ThreadBody::Unknown(_) => {}
+            }
+        }
+        matches!((last_agent, last_person), (Some(agent), Some(person)) if person > agent)
+    }
+
     /// The oldest question nobody has answered.
     pub fn waiting_question(&self) -> Option<&ThreadItem> {
         self.thread.iter().find(|item| item.is_open_question())
