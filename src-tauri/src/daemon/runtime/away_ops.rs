@@ -244,7 +244,10 @@ pub(super) fn finish_with_directive(
         apply_away_op(state, &op);
     }
     let lang = Lang::resolve(&entry.show.lang);
-    let text = directive.guidance(request.whats_next, lang);
+    let todo_offer = request
+        .whats_next
+        .then(|| crate::todos::offer(&entry.show.project, now_ms()));
+    let text = directive.guidance(request.whats_next, todo_offer, lang);
     log(&format!(
         "request {} answered with a {:?} directive",
         entry.request_id, directive.kind
@@ -621,9 +624,9 @@ mod tests {
             scope: Scope::Global,
             note: Some("no prod".to_string()),
         };
-        let ask = away_dir.guidance(false, Lang::En);
+        let ask = away_dir.guidance(false, None, Lang::En);
         assert!(ask.contains("--escalate") && ask.contains("no prod"));
-        let next = away_dir.guidance(true, Lang::En);
+        let next = away_dir.guidance(true, None, Lang::En);
         assert!(next.contains("cannot give the next task right now"));
         assert!(next.contains("MCP: escalate: \"reason\"") && next.contains("no prod"));
         let mute = Directive {
@@ -631,6 +634,39 @@ mod tests {
             scope: Scope::Session,
             note: None,
         };
-        assert!(mute.guidance(false, Lang::Zh).contains("关闭 AskHuman"));
+        assert!(mute
+            .guidance(false, None, Lang::Zh)
+            .contains("关闭 AskHuman"));
+    }
+
+    #[test]
+    fn a_directive_answered_at_a_task_boundary_names_the_claimable_todos_before_the_note() {
+        let away_dir = Directive {
+            kind: DirectiveKind::Away,
+            scope: Scope::Global,
+            note: Some("no prod".to_string()),
+        };
+        let offer = Some(crate::todos::Offer {
+            claimable: 2,
+            with_reply: 0,
+        });
+        let next = away_dir.guidance(true, offer, Lang::En);
+        assert!(
+            next.contains("This project has 2 todos you can claim"),
+            "{next}"
+        );
+        assert!(next.find("`todo claim`").unwrap() < next.find("no prod").unwrap());
+        // A question in the middle of a task says nothing about the queue.
+        let ask = away_dir.guidance(false, offer, Lang::En);
+        assert!(!ask.contains("`todo claim`"), "{ask}");
+        // Muting is not about work.
+        let mute = Directive {
+            kind: DirectiveKind::Mute,
+            scope: Scope::Session,
+            note: None,
+        };
+        assert!(!mute
+            .guidance(true, offer, Lang::En)
+            .contains("`todo claim`"));
     }
 }
