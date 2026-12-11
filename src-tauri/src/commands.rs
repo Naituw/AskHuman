@@ -6551,9 +6551,12 @@ mod tests {
                 ])
                 .env(CHILD, "1")
                 .env("HOME", &root_path)
-                .env("ASKHUMAN_HOME", root_path.join("state"))
-                // An inherited target would pin the child's paths to the real account.
-                .env_remove(crate::development::routing::TARGET_ENV)
+                // The child's own sandbox replaces any inherited target, which would pin its
+                // paths to the real account.
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&root_path.join("state")),
+                )
                 .output()
                 .unwrap();
             assert!(
@@ -6762,9 +6765,12 @@ mod tests {
                 ])
                 .env(CHILD, "1")
                 .env("HOME", &root_path)
-                .env("ASKHUMAN_HOME", state)
-                // An inherited target would pin the child's paths to the real account.
-                .env_remove(crate::development::routing::TARGET_ENV)
+                // The child's own sandbox replaces any inherited target, which would pin its
+                // paths to the real account.
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&state),
+                )
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&result.stderr);

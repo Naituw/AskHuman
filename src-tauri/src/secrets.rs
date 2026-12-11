@@ -46,21 +46,16 @@ pub fn ios_mesh_ticket_account(id: &str) -> String {
 #[derive(Debug, Clone, Copy)]
 pub struct Unavailable;
 
-/// Test/CI escape hatch: when `ASKHUMAN_NO_KEYCHAIN` is set (non-empty, != "0"), behave as if the
-/// secret store were unreachable — reads report `Unavailable`, writes/deletes no-op as `Unavailable`.
-/// Callers then fall back to plaintext config (see `config.rs`) without ever touching the real OS
-/// keychain (which is NOT isolated by `$HOME`). This keeps isolated runs — e.g. the perf harness
-/// under a throwaway `$HOME` — from reading or clobbering the user's real channel secrets.
-///
-/// Also forced on for Dev Instance mode (`ASKHUMAN_HOME` set): instance configs must never read
-/// or migrate into the user's main keychain (see `docs/specs/dev-instance-parallel.md`).
+/// Whether the pinned target keeps the secret store out of reach: reads report `Unavailable`,
+/// writes/deletes no-op as `Unavailable`. Callers then fall back to plaintext config (see
+/// `config.rs`) without ever touching the real OS keychain (which is NOT isolated by `$HOME`).
+/// This keeps every instance other than the everyday one (a Dev Instance, an isolated sandbox, a
+/// System fixture) from reading, migrating into or clobbering the user's real channel secrets
+/// (see `docs/specs/dev-instance-parallel.md`).
 fn disabled() -> bool {
-    if crate::dev_instance::is_dev_instance() || crate::development::routing::is_fixture() {
-        return true;
-    }
-    std::env::var("ASKHUMAN_NO_KEYCHAIN")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
+    crate::dev_instance::is_dev_instance()
+        || crate::development::routing::is_fixture()
+        || crate::development::routing::keychain_withheld()
 }
 
 fn entry(account: &str) -> Result<Entry, Unavailable> {

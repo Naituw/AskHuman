@@ -12,65 +12,13 @@ pub const FIXTURE_FLAG: &str = "--internal-system-fixture-v2";
 pub const FIXTURE_ACK: &str = "ASKHUMAN_SYSTEM_FIXTURE_V2_ACTIVE";
 static FIXTURE: OnceLock<Fixture> = OnceLock::new();
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CallerEnvSnapshot {
-    had_inherited_target: bool,
-    askhuman_home: Option<std::ffi::OsString>,
-    askhuman_no_keychain: Option<std::ffi::OsString>,
-}
-
-static CALLER_ENV: OnceLock<CallerEnvSnapshot> = OnceLock::new();
-
-fn capture_caller_env() {
-    let _ = CALLER_ENV.get_or_init(|| CallerEnvSnapshot {
-        had_inherited_target: std::env::var_os(TARGET_ENV).is_some(),
-        askhuman_home: std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV),
-        askhuman_no_keychain: std::env::var_os("ASKHUMAN_NO_KEYCHAIN"),
-    });
-}
-
-fn scrub_external_command_env_with(
-    command: &mut Command,
-    snapshot: Option<&CallerEnvSnapshot>,
-    current_target_kind: Option<TargetKind>,
-) {
-    command.env_remove(TARGET_ENV);
-    crate::executable::clear_launch_context(command);
-    super::clear_client_context(command);
-    if let Some(snapshot) = snapshot {
-        if !snapshot.had_inherited_target {
-            match &snapshot.askhuman_home {
-                Some(value) => {
-                    command.env(crate::dev_instance::ASKHUMAN_HOME_ENV, value);
-                }
-                None => {
-                    command.env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV);
-                }
-            }
-            match &snapshot.askhuman_no_keychain {
-                Some(value) => {
-                    command.env("ASKHUMAN_NO_KEYCHAIN", value);
-                }
-                None => {
-                    command.env_remove("ASKHUMAN_NO_KEYCHAIN");
-                }
-            }
-        } else if current_target_kind == Some(TargetKind::Dev) {
-            // `routing::reexec` / `routing::configure` injected Dev `ASKHUMAN_HOME` and
-            // `ASKHUMAN_NO_KEYCHAIN=1` alongside `TARGET_ENV`; clear them too so external shells
-            // and test suites do not inherit an unintended `ASKHUMAN_HOME`.
-            command.env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV);
-            command.env_remove("ASKHUMAN_NO_KEYCHAIN");
-        }
-    }
-}
-
 /// Strip internal AskHuman bootstrap/routing environment mutations before spawning an external
 /// user command or terminal so child processes inherit the caller's clean environment rather than
 /// a pinned `ASKHUMAN_RESOLVED_TARGET_V1`.
 pub(crate) fn scrub_external_command_env(command: &mut Command) {
-    let current_kind = inherited().ok().flatten().map(|target| target.kind);
-    scrub_external_command_env_with(command, CALLER_ENV.get(), current_kind);
+    command.env_remove(TARGET_ENV);
+    crate::executable::clear_launch_context(command);
+    super::clear_client_context(command);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +37,15 @@ pub fn fixture() -> Result<Option<Fixture>, String> {
 
 pub fn is_fixture() -> bool {
     fixture().ok().flatten().is_some()
+}
+
+/// Whether the pinned target says the keychain stays untouched. Every sandbox target does by
+/// construction; a System target does only when it was resolved that way (a fixture).
+pub fn keychain_withheld() -> bool {
+    inherited()
+        .ok()
+        .flatten()
+        .is_some_and(|target| target.no_keychain)
 }
 
 pub fn legacy_system() -> bool {
@@ -413,117 +370,6 @@ pub fn dev_target(root: &Path) -> Result<Target, String> {
     })
 }
 
-/// `ASKHUMAN_HOME` never selects an instance; the command line does. The variable only counts when
-/// it names the very sandbox the command line selected. Anything else is a leftover (an `export`
-/// in a persistent shell, or the old way of naming a sandbox), and what happens to it depends on
-/// the command (`judge_home`).
-fn ignored_home<'a>(target: &Target, external: Option<&'a Path>) -> Option<&'a Path> {
-    external
-        .filter(|home| target.kind == TargetKind::System || !state::same_path(home, &target.home))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum HomeVerdict {
-    /// No variable, or it names the very sandbox the command line selected.
-    Agrees,
-    /// A leftover next to a command that only talks to the human: the command runs on the selected
-    /// instance and the caller is told once.
-    Ignored(String),
-    /// A leftover next to a command that changes an instance, with no instance named on the command
-    /// line: the command does not run.
-    Refused(String),
-}
-
-/// Refusing an Agent's ordinary question hands it a routing decision it cannot make. Measured on
-/// real Agents: Codex stops and asks the human in most runs however the refusal is worded, and some
-/// Agents go looking for the sandbox themselves and deliver the question to it. So a command that
-/// only talks to the human is routed by the command line and the leftover is ignored.
-///
-/// A command that changes an instance is different: the old way of naming a sandbox was this very
-/// variable, and `ASKHUMAN_HOME=<sandbox> AskHuman config set ...` must not turn into a change of the
-/// everyday instance. Those commands stop unless the command line names the instance (`named`).
-fn judge_home(
-    target: &Target,
-    external: Option<&Path>,
-    argv: &[String],
-    named: bool,
-) -> HomeVerdict {
-    let Some(home) = ignored_home(target, external) else {
-        return HomeVerdict::Agrees;
-    };
-    if !named && crate::dev_instance::administers_instance(argv) {
-        HomeVerdict::Refused(home_conflict(target, home))
-    } else {
-        HomeVerdict::Ignored(ignored_home_notice(target, home))
-    }
-}
-
-fn settle_home(
-    target: &Target,
-    external: Option<&Path>,
-    argv: &[String],
-    named: bool,
-) -> Result<(), String> {
-    match judge_home(target, external, argv, named) {
-        HomeVerdict::Agrees => Ok(()),
-        HomeVerdict::Ignored(notice) => {
-            eprintln!("{notice}");
-            Ok(())
-        }
-        HomeVerdict::Refused(message) => Err(message),
-    }
-}
-
-fn selected_instance(target: &Target) -> &'static str {
-    match target.kind {
-        TargetKind::System => "the System (everyday) instance",
-        TargetKind::Dev => "the Dev instance",
-        TargetKind::Isolated => "the isolated instance",
-    }
-}
-
-fn ignored_home_notice(target: &Target, external: &Path) -> String {
-    format!(
-        concat!(
-            "AskHuman: ignoring ASKHUMAN_HOME={external}: it never selects an instance. ",
-            "This command uses {selected} at {home}. To work in a sandbox, select it on the ",
-            "command line: `AskHuman --instance isolated --home <dir> ...`.",
-        ),
-        external = external.display(),
-        selected = selected_instance(target),
-        home = target.home.display(),
-    )
-}
-
-fn home_conflict(target: &Target, external: &Path) -> String {
-    format!(
-        concat!(
-            "the command was not run. ASKHUMAN_HOME={external} is set, but it never selects an ",
-            "instance, and this command changes an instance while the command line names none ",
-            "(it would use {selected} at {home}).",
-            "\nUnless the human asked you to work in the sandbox at {external}, the variable is a ",
-            "leftover from an earlier session. Name the instance you mean on the command line:",
-            "\n  the everyday instance:  `AskHuman --instance system ...`",
-            "\n  that sandbox:           `AskHuman --instance isolated --home {external} ...`",
-            "\nor remove the leftover: `unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN`.",
-        ),
-        external = external.display(),
-        selected = selected_instance(target),
-        home = target.home.display(),
-    )
-}
-
-/// Whether the caller asked for the keychain to stay untouched (a test and CI hatch). The old way of
-/// naming a sandbox set this variable together with `ASKHUMAN_HOME`, so when that one is ignored this
-/// one is a leftover too: kept, it would start a System daemon, which is handed every `ASKHUMAN_*`
-/// variable, without the keychain.
-fn withhold_keychain(requested: Option<&std::ffi::OsStr>, ignoring_home: bool) -> bool {
-    !ignoring_home
-        && requested
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| !value.is_empty() && value != "0")
-}
-
 /// Resolve links for the part of `path` that exists, and refuse an unresolved `..` in the rest, so
 /// that a directory that does not exist yet cannot alias existing data.
 fn resolve_for_comparison(path: &Path) -> Result<PathBuf, String> {
@@ -664,17 +510,6 @@ fn apply(target: &Target) -> Result<(), String> {
         TARGET_ENV,
         serde_json::to_string(target).map_err(|e| e.to_string())?,
     );
-    if target.kind == TargetKind::System {
-        std::env::remove_var(crate::dev_instance::ASKHUMAN_HOME_ENV);
-        if target.no_keychain {
-            std::env::set_var("ASKHUMAN_NO_KEYCHAIN", "1");
-        } else {
-            std::env::remove_var("ASKHUMAN_NO_KEYCHAIN");
-        }
-    } else {
-        std::env::set_var(crate::dev_instance::ASKHUMAN_HOME_ENV, &target.home);
-        std::env::set_var("ASKHUMAN_NO_KEYCHAIN", "1");
-    }
     Ok(())
 }
 
@@ -688,18 +523,8 @@ pub fn configure(command: &mut Command, target: &Target) -> Result<(), String> {
         serde_json::to_string(target).map_err(|e| e.to_string())?,
     );
     if target.kind == TargetKind::System {
-        command.env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV);
         command.env_remove(super::verification::VERIFICATION_ENV);
         command.env_remove(super::session::PROFILE_ENV);
-        if target.no_keychain {
-            command.env("ASKHUMAN_NO_KEYCHAIN", "1");
-        } else {
-            command.env_remove("ASKHUMAN_NO_KEYCHAIN");
-        }
-    } else {
-        command
-            .env(crate::dev_instance::ASKHUMAN_HOME_ENV, &target.home)
-            .env("ASKHUMAN_NO_KEYCHAIN", "1");
     }
     Ok(())
 }
@@ -774,21 +599,6 @@ pub fn diagnostic() -> Result<Target, String> {
     Ok(target)
 }
 
-/// The `ASKHUMAN_HOME` the caller's environment carries. It is only ever compared with the target
-/// the command line selected (`judge_home`); it never selects one.
-fn external_home(cwd: &Path) -> Option<PathBuf> {
-    std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .map(|path| {
-            if path.is_absolute() {
-                path
-            } else {
-                cwd.join(path)
-            }
-        })
-}
-
 fn reexec(target: &Target, argv: &[String]) -> Result<(), String> {
     check_capability(&target.binary)?;
     let mut command = Command::new(&target.binary);
@@ -841,7 +651,6 @@ fn capabilities(binary: &Path) -> Result<serde_json::Value, String> {
     let mut child = Command::new(binary)
         .arg("--development-capabilities")
         .env_remove(TARGET_ENV)
-        .env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -871,7 +680,6 @@ fn capabilities(binary: &Path) -> Result<serde_json::Value, String> {
 }
 
 pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
-    capture_caller_env();
     // The known capability flag makes older binaries exit before loading any configuration.
     let explicit_fixture = if argv
         .get(1)
@@ -931,7 +739,6 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
     }
     let current = crate::executable::launch_path().map_err(|e| e.to_string())?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let home = external_home(&cwd);
     if parsed.selection.is_none() {
         if let Some(target) = previous {
             validate_helper_directory(&parsed.argv, &target)?;
@@ -961,7 +768,6 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                 }
                 return reexec(&target, &parsed.argv).map(|_| parsed.argv);
             }
-            settle_home(&target, home.as_deref(), &parsed.argv, true)?;
             apply(&target)?;
             configure_role_home(&parsed.argv)?;
             if protected_entry {
@@ -986,16 +792,13 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                         fixture: None,
                     })?
                 };
-                settle_home(&target, home.as_deref(), &parsed.argv, true)?;
                 apply(&target)?;
                 if protected_entry {
                     acknowledge_fixture(&target)?;
                 }
                 return Ok(parsed.argv);
             }
-            if home.is_none() {
-                crate::paths::system_account_home()?;
-            }
+            crate::paths::system_account_home()?;
             return Ok(parsed.argv);
         }
     }
@@ -1014,10 +817,7 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
             home: crate::paths::system_account_home()?.join(".askhuman"),
             worktree: None,
             reason: "explicit system entry".into(),
-            no_keychain: withhold_keychain(
-                std::env::var_os("ASKHUMAN_NO_KEYCHAIN").as_deref(),
-                home.is_some(),
-            ),
+            no_keychain: false,
             fixture: None,
         }
     } else if parsed.selection == Some(Selection::Isolated) {
@@ -1055,7 +855,6 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                     fixture: None,
                 })?;
                 validate_helper_directory(&parsed.argv, &target)?;
-                settle_home(&target, home.as_deref(), &parsed.argv, false)?;
                 if !state::same_path(&target.binary, &current) {
                     if protected_entry {
                         acknowledge_fixture(&target)?;
@@ -1078,10 +877,7 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
             home: crate::paths::system_account_home()?.join(".askhuman"),
             worktree: None,
             reason: "everyday system entry".into(),
-            no_keychain: withhold_keychain(
-                std::env::var_os("ASKHUMAN_NO_KEYCHAIN").as_deref(),
-                home.is_some(),
-            ),
+            no_keychain: false,
             fixture: None,
         }
     };
@@ -1092,12 +888,6 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
             return Err("explicit target conflicts with the inherited resolved target".into());
         }
     }
-    settle_home(
-        &target,
-        home.as_deref(),
-        &parsed.argv,
-        parsed.selection.is_some(),
-    )?;
     if !state::same_path(&target.binary, &current) {
         if protected_entry {
             acknowledge_fixture(&target)?;
@@ -1250,140 +1040,6 @@ mod tests {
         }
     }
 
-    fn system_target() -> Target {
-        Target {
-            version: 1,
-            kind: TargetKind::System,
-            binary: PathBuf::from("/bin/AskHuman"),
-            home: PathBuf::from("/home/user/.askhuman"),
-            worktree: None,
-            reason: String::new(),
-            no_keychain: false,
-            fixture: None,
-        }
-    }
-
-    fn command(rest: &[&str]) -> Vec<String> {
-        std::iter::once("AskHuman")
-            .chain(rest.iter().copied())
-            .map(String::from)
-            .collect()
-    }
-
-    #[test]
-    fn a_leftover_home_never_selects_an_instance() {
-        let system = system_target();
-        let stale = Path::new("/tmp/sandbox");
-        assert_eq!(ignored_home(&system, Some(stale)), Some(stale));
-        assert_eq!(ignored_home(&system, None), None);
-        let notice = ignored_home_notice(&system, stale);
-        assert!(
-            notice.contains("ignoring ASKHUMAN_HOME=/tmp/sandbox"),
-            "{notice}"
-        );
-        assert!(notice.contains("never selects an instance"), "{notice}");
-        assert!(
-            notice.contains("the System (everyday) instance at /home/user/.askhuman"),
-            "{notice}"
-        );
-        assert!(
-            notice.contains("--instance isolated --home <dir>"),
-            "{notice}"
-        );
-        // The notice never points an Agent at the leftover directory as a place to work in.
-        assert!(!notice.contains("--home /tmp/sandbox"), "{notice}");
-        // A sandbox counts the variable only when it names that same directory.
-        let sandbox = Target {
-            kind: TargetKind::Isolated,
-            home: stale.to_path_buf(),
-            ..system
-        };
-        assert_eq!(ignored_home(&sandbox, Some(stale)), None);
-        let other = Path::new("/tmp/other");
-        assert_eq!(ignored_home(&sandbox, Some(other)), Some(other));
-        assert_eq!(ignored_home(&sandbox, None), None);
-    }
-
-    #[test]
-    fn a_leftover_home_only_stops_commands_that_change_an_instance() {
-        let system = system_target();
-        let stale = Path::new("/tmp/sandbox");
-        // Talking to the human: the command runs on the selected instance and the caller is told.
-        for rest in [
-            &["hello?"][..],
-            &["-q", "ok?", "-o", "yes"],
-            &["--whats-next"],
-            &["todo", "add", "x"],
-            &["mcp"],
-            &["__agent-hook", "codex", "stop"],
-        ] {
-            match judge_home(&system, Some(stale), &command(rest), false) {
-                HomeVerdict::Ignored(notice) => assert!(
-                    notice.contains("ignoring ASKHUMAN_HOME=/tmp/sandbox"),
-                    "{notice}"
-                ),
-                other => panic!("{rest:?}: {other:?}"),
-            }
-        }
-        // Changing an instance while the command line names none: the command does not run.
-        let config = command(&["config", "set", "a", "b"]);
-        let HomeVerdict::Refused(message) = judge_home(&system, Some(stale), &config, false) else {
-            panic!("a config change next to a leftover must stop");
-        };
-        assert!(message.starts_with("the command was not run."), "{message}");
-        assert!(
-            message.contains("ASKHUMAN_HOME=/tmp/sandbox is set"),
-            "{message}"
-        );
-        assert!(
-            message.contains("the System (everyday) instance at /home/user/.askhuman"),
-            "{message}"
-        );
-        assert!(
-            message.contains("`AskHuman --instance system ...`"),
-            "{message}"
-        );
-        assert!(
-            message.contains("`AskHuman --instance isolated --home /tmp/sandbox ...`"),
-            "{message}"
-        );
-        assert!(
-            message.contains("unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN"),
-            "{message}"
-        );
-        // A command line that names the instance settles it, whatever the variable says.
-        assert!(matches!(
-            judge_home(&system, Some(stale), &config, true),
-            HomeVerdict::Ignored(_)
-        ));
-        // Nothing to say without the variable, or when it names the sandbox that was selected.
-        assert_eq!(
-            judge_home(&system, None, &config, false),
-            HomeVerdict::Agrees
-        );
-        let sandbox = Target {
-            kind: TargetKind::Isolated,
-            home: stale.to_path_buf(),
-            ..system
-        };
-        assert_eq!(
-            judge_home(&sandbox, Some(stale), &config, false),
-            HomeVerdict::Agrees
-        );
-    }
-
-    #[test]
-    fn a_leftover_home_takes_the_keychain_switch_with_it() {
-        use std::ffi::OsStr;
-        // Alone, the switch is the test and CI hatch it always was.
-        assert!(withhold_keychain(Some(OsStr::new("1")), false));
-        assert!(!withhold_keychain(Some(OsStr::new("0")), false));
-        assert!(!withhold_keychain(Some(OsStr::new("")), false));
-        assert!(!withhold_keychain(None, false));
-        // Next to an ignored home it is part of the same leftover.
-        assert!(!withhold_keychain(Some(OsStr::new("1")), true));
-    }
-
     #[test]
     fn containment_compares_whole_path_components() {
         assert!(is_within(Path::new("/a/b"), Path::new("/a/b")));
@@ -1481,31 +1137,13 @@ mod tests {
         assert!(decode_target(&target.to_string()).is_err());
     }
 
-    #[test]
-    fn explicit_system_ignores_an_external_home_even_if_it_names_system_data() {
-        let target = Target {
-            version: 1,
-            kind: TargetKind::System,
-            binary: PathBuf::from("/bin/AskHuman"),
-            home: PathBuf::from("/home/user/.askhuman"),
-            worktree: None,
-            reason: String::new(),
-            no_keychain: false,
-            fixture: None,
-        };
-        assert_eq!(
-            ignored_home(&target, Some(&target.home)),
-            Some(target.home.as_path())
-        );
-        assert_eq!(ignored_home(&target, None), None);
-    }
-
     /// A test that re-executes the test binary under a throwaway home marks the child with an
     /// `ASKHUMAN_*CHILD*` variable. An inherited target (if leaked from an older launcher or shell)
-    /// would pin such a child's paths to the real account, so each spawn must drop it. This
-    /// happened: a reset-the-home test emptied the real home of the developer who ran the suite.
+    /// would pin such a child's paths to the real account, so each spawn must set the target it
+    /// means (`testkit::isolated_target_json`) or drop the inherited one. This happened: a
+    /// reset-the-home test emptied the real home of the developer who ran the suite.
     #[test]
-    fn test_children_under_a_throwaway_home_drop_the_inherited_target() {
+    fn test_children_under_a_throwaway_home_pin_their_own_target() {
         fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
@@ -1540,88 +1178,47 @@ mod tests {
         }
         assert!(
             offenders.is_empty(),
-            "these child spawns must `.env_remove(TARGET_ENV)`: {offenders:#?}"
+            "these child spawns must pin their own target or `.env_remove(TARGET_ENV)`: {offenders:#?}"
         );
     }
 
+    /// An external command (a `__bg` job, a terminal) must never inherit what AskHuman's own
+    /// bootstrap pinned: the resolved target and the launch and client markers.
     #[test]
-    fn scrub_external_command_env_restores_caller_env_and_strips_internal_markers() {
+    fn scrub_external_command_env_strips_internal_markers() {
         use std::collections::HashMap;
-        use std::ffi::OsString;
 
-        let inspect = |cmd: &Command| -> HashMap<String, Option<String>> {
-            cmd.get_envs()
-                .map(|(k, v)| {
-                    (
-                        k.to_string_lossy().into_owned(),
-                        v.map(|val| val.to_string_lossy().into_owned()),
-                    )
-                })
-                .collect()
-        };
+        let mut command = Command::new("echo");
+        scrub_external_command_env(&mut command);
+        let envs: HashMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for name in [
+            TARGET_ENV,
+            crate::executable::INTERNAL_LAUNCH_ENTRY_ENV,
+            super::super::session::PROFILE_ENV,
+        ] {
+            assert_eq!(envs.get(name), Some(&None), "{name}");
+        }
+    }
 
-        // 1. Everyday System caller: no inherited target, no ASKHUMAN_HOME, no ASKHUMAN_NO_KEYCHAIN.
-        let mut system_cmd = Command::new("echo");
-        scrub_external_command_env_with(
-            &mut system_cmd,
-            Some(&CallerEnvSnapshot {
-                had_inherited_target: false,
-                askhuman_home: None,
-                askhuman_no_keychain: None,
-            }),
-            Some(TargetKind::System),
-        );
-        let envs = inspect(&system_cmd);
-        assert_eq!(envs.get(TARGET_ENV), Some(&None));
-        assert_eq!(
-            envs.get(crate::executable::INTERNAL_LAUNCH_ENTRY_ENV),
-            Some(&None)
-        );
-        assert_eq!(envs.get(super::super::session::PROFILE_ENV), Some(&None));
-        assert_eq!(
-            envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
-            Some(&None)
-        );
-        assert_eq!(envs.get("ASKHUMAN_NO_KEYCHAIN"), Some(&None));
-
-        // 2. Explicit ASKHUMAN_HOME caller: preserve ASKHUMAN_HOME while undoing routing's
-        // TARGET_ENV and ASKHUMAN_NO_KEYCHAIN=1 mutations.
-        let mut isolated_cmd = Command::new("echo");
-        scrub_external_command_env_with(
-            &mut isolated_cmd,
-            Some(&CallerEnvSnapshot {
-                had_inherited_target: false,
-                askhuman_home: Some(OsString::from("/tmp/caller-isolated-home")),
-                askhuman_no_keychain: None,
-            }),
-            Some(TargetKind::Isolated),
-        );
-        let envs = inspect(&isolated_cmd);
-        assert_eq!(envs.get(TARGET_ENV), Some(&None));
-        assert_eq!(
-            envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
-            Some(&Some("/tmp/caller-isolated-home".to_string()))
-        );
-        assert_eq!(envs.get("ASKHUMAN_NO_KEYCHAIN"), Some(&None));
-
-        // 3. Dev re-exec caller: `routing::configure` injected TARGET_ENV, Dev ASKHUMAN_HOME, and
-        // ASKHUMAN_NO_KEYCHAIN=1; all three must be scrubbed for external commands.
-        let mut dev_cmd = Command::new("echo");
-        scrub_external_command_env_with(
-            &mut dev_cmd,
-            Some(&CallerEnvSnapshot {
-                had_inherited_target: true,
-                askhuman_home: Some(OsString::from("/tmp/worktree/.askhuman-dev/home")),
-                askhuman_no_keychain: Some(OsString::from("1")),
-            }),
-            Some(TargetKind::Dev),
-        );
-        let envs = inspect(&dev_cmd);
-        assert_eq!(envs.get(TARGET_ENV), Some(&None));
-        assert_eq!(
-            envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
-            Some(&None)
-        );
-        assert_eq!(envs.get("ASKHUMAN_NO_KEYCHAIN"), Some(&None));
+    /// The resolved target is the only thing that tells a child which instance it belongs to.
+    #[test]
+    fn configure_names_the_instance_through_the_target_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let target = super::super::testkit::isolated_target(home.path());
+        let mut command = Command::new("echo");
+        configure(&mut command, &target).unwrap();
+        let names: Vec<String> = command
+            .get_envs()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![TARGET_ENV.to_string()]);
     }
 }

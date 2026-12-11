@@ -325,11 +325,6 @@ pub fn configure_active(id: &str) -> Result<(), String> {
         routing::TARGET_ENV.into(),
         serde_json::to_string(&resolved).map_err(|e| e.to_string())?,
     );
-    env.insert(
-        crate::dev_instance::ASKHUMAN_HOME_ENV.into(),
-        resolved.home.to_string_lossy().to_string(),
-    );
-    env.insert("ASKHUMAN_NO_KEYCHAIN".into(), "1".into());
     if profile.kind == AgentKind::Codex {
         agent_mode::set_with_env(target, mode, &env).map_err(|e| e.to_string())?;
     } else {

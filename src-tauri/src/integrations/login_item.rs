@@ -9,11 +9,15 @@
 //!
 //! 全部 best-effort：写文件 + 尽力 load/unload；失败不阻塞模式切换（图标仍可由 daemon 兜底拉起）。
 //!
-//! Dev Instance（隔离实例）上下文**绝不**读写用户级全局登录项：LaunchAgents / autostart 的 label
-//! 全用户唯一，实例写入会把生产的开机自启劫持到 worktree 二进制（launchd 用无 `ASKHUMAN_HOME`
-//! 的环境重启它 → 以生产 home 运行外来构建，生产托盘/窗口被旧代码接管；卸载路径则会误删生产
-//! 登录项）。用户实证 2026-07-25：并行 worktree 实例反复劫持导致控制台无限 Loading。每个读写
-//! 入口都先过 `is_dev_instance_context`（与 Agent hook 自动迁移共用，定义见 `dev_instance`）。
+//! A Dev Instance (isolated instance) context must **never** read or write the user-level global
+//! login items: the LaunchAgents / autostart labels are unique per user, so an instance write would
+//! hijack the production autostart to a worktree binary (launchd restarts it without the
+//! instance's pinned target, so the foreign build runs against the production home, the production
+//! tray and windows are taken over by old code, and the uninstall path would delete the production
+//! login item). Observed on 2026-07-25: parallel worktree instances hijacked it repeatedly and the
+//! console sat in endless Loading. Every read/write entry first goes through
+//! `is_dev_instance_context` (shared with the Agent hook auto-migration; defined in
+//! `dev_instance`).
 
 use crate::dev_instance::is_dev_instance_context;
 #[cfg(unix)]
@@ -680,7 +684,6 @@ mod tests {
                 .env(PROBE, "1")
                 .env("HOME", temporary.path())
                 .env_remove(crate::development::routing::TARGET_ENV)
-                .env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV)
                 .env_remove(crate::development::session::PROFILE_ENV)
                 .output()
                 .unwrap();

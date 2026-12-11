@@ -148,6 +148,9 @@ fn is_settings_place(arg: &str) -> bool {
 
 /// 入口分发：在创建任何窗口前按 argv 分流。
 pub fn dispatch() {
+    // First of all, before any early branch below: a retired instance variable in the environment
+    // must stop the command before anything resolves a data directory.
+    crate::development::retired_env::refuse_or_continue();
     let mut early_args = std::env::args_os().skip(1);
     if let Some(first) = early_args.next() {
         if first == std::ffi::OsStr::new("cursor") {
