@@ -14,7 +14,7 @@ use std::path::Path;
 pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 /// Max normalized events retained (drop oldest).
 pub const MAX_EVENTS: usize = 2000;
-const MAX_TEXT_CHARS: usize = 8_000;
+pub(super) const MAX_TEXT_CHARS: usize = 8_000;
 /// Tool results: short summary only — full dumps bloat IM export.
 const MAX_TOOL_RESULT_CHARS: usize = 400;
 const MAX_ARG_CHARS: usize = 200;
@@ -188,6 +188,13 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
 }
 
 pub fn load_events(kind: AgentKind, session_id: &str) -> Result<TranscriptDoc, String> {
+    // Cursor host-native (Molten) sessions: their own session store is the only live source, the
+    // jsonl is written when a turn settles. Sessions without such a store fall through.
+    if kind == AgentKind::Cursor {
+        if let Ok(doc) = super::cursor_molten::load_events(session_id) {
+            return Ok(doc);
+        }
+    }
     // Cursor IDE 形态：全局 state.vscdb 实时源优先（jsonl 长回合内冻结）；
     // 未命中（CLI 会话 / 库缺失）回退 jsonl。
     if kind == AgentKind::Cursor {
@@ -219,6 +226,15 @@ pub struct LastUserPrompt {
 const LAST_USER_PROMPT_SCAN_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn last_timestamped_user_prompt(kind: AgentKind, session_id: &str) -> Option<LastUserPrompt> {
+    // Cursor host-native (Molten) sessions: the prompt sits in the live session store, which keeps
+    // it long before (or without) any jsonl.
+    if kind == AgentKind::Cursor {
+        if let Some(events) = super::cursor_molten::recent_user_events(session_id) {
+            if let Some(found) = last_user_prompt_from_events(&events) {
+                return Some(found);
+            }
+        }
+    }
     // Cursor IDE: vscdb is already the live source with per-bubble times.
     if kind == AgentKind::Cursor {
         if let Ok(doc) = super::cursor_vscdb::load_events(session_id) {
@@ -405,6 +421,10 @@ fn civil_to_unix_secs(
 /// Cursor IDE 形态取 vscdb 的 `lastUpdatedAt`（全局库文件 mtime 恒变，不能当键）。
 pub fn transcript_mtime(kind: AgentKind, session_id: &str) -> Option<std::time::SystemTime> {
     if kind == AgentKind::Cursor {
+        // A Molten session's own store changes with that session only, like its replay source.
+        if let Some(t) = super::cursor_molten::last_updated(session_id) {
+            return Some(t);
+        }
         if let Some(t) = super::cursor_vscdb::last_updated(session_id) {
             return Some(t);
         }
@@ -2121,7 +2141,7 @@ fn parse_args_value(v: Option<&Value>) -> Option<Value> {
     Some(v.clone())
 }
 
-fn trunc(s: &str, max: usize) -> String {
+pub(super) fn trunc(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
