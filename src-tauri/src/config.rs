@@ -626,8 +626,8 @@ pub struct ExperimentalConfig {
     /// 多问题弹窗是否「纵向同时显示所有问题」（默认开 = 按顺序纵向平铺全部问题；关 = 旧版「一次一题 + 上/下一步」）。
     /// 只有新配置和缺该字段的旧配置走默认；已落盘的显式值（含 `false`）保持不变。
     pub vertical_questions: bool,
-    /// Agent notes (`--async`, docs/specs/agent-notes.md D24): default off. Off means AskHuman
-    /// behaves as before notes existed: Agents are not told about `--async`, the parser refuses it,
+    /// Agent notes (`--no-reply`, docs/specs/agent-notes.md D24): default off. Off means AskHuman
+    /// behaves as before notes existed: Agents are not told about `--no-reply`, the parser refuses it,
     /// Cursor away reports keep their old card and queued messages wait for the next tool call.
     /// Independent of `enabled`, which only shows the Experimental tab.
     pub agent_notes: bool,

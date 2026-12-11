@@ -28,6 +28,13 @@ pub fn session_key(task: &TaskRequest) -> Option<String> {
     if task.r#async {
         return None;
     }
+    conversation_key(task)
+}
+
+/// The key of the Agent conversation a task belongs to, notes included. A note never takes part in
+/// coalescing or replay itself ([`session_key`] is `None` for it), but it does belong to the
+/// conversation whose replayable answer it supersedes.
+pub fn conversation_key(task: &TaskRequest) -> Option<String> {
     super::away::session_key_of(task)
 }
 
@@ -168,8 +175,7 @@ impl ReplayCache {
         let entry = self.entries.get(session_key)?;
         let ago = now.saturating_duration_since(entry.finished_at);
         if ago > REPLAY_WINDOW {
-            self.entries.remove(session_key);
-            self.order.retain(|key| key != session_key);
+            self.invalidate(session_key);
             return None;
         }
         if entry.fingerprint != fingerprint {
@@ -182,6 +188,13 @@ impl ReplayCache {
         };
         self.touch(session_key);
         Some(hit)
+    }
+
+    /// Forgets the session's entry. Once the Agent has sent a note after the answer was handed out,
+    /// it has moved on: the same question again is a new question and must reach the human.
+    pub fn invalidate(&mut self, session_key: &str) {
+        self.entries.remove(session_key);
+        self.order.retain(|key| key != session_key);
     }
 
     fn touch(&mut self, session_key: &str) {
@@ -337,6 +350,21 @@ mod tests {
         b.agent_session_id = None;
         b.mcp_instance_id = Some("x".into());
         assert_ne!(session_key(&a), session_key(&b));
+    }
+
+    #[test]
+    fn a_note_belongs_to_its_conversation_without_taking_part_in_dedup() {
+        let ask = task();
+        let mut note = ask.clone();
+        note.r#async = true;
+        assert!(session_key(&note).is_none());
+        assert_eq!(conversation_key(&note), session_key(&ask));
+        assert_eq!(conversation_key(&ask), session_key(&ask));
+
+        let mut anonymous = note.clone();
+        anonymous.agent_session_id = None;
+        anonymous.mcp_instance_id = None;
+        assert!(conversation_key(&anonymous).is_none());
     }
 
     #[test]
@@ -562,6 +590,29 @@ mod tests {
         assert!(cache.get_fresh("sid:a", "fp", expired).is_none());
         // 过期项已被清理。
         assert!(cache.get_fresh("sid:a", "fp", now).is_none());
+    }
+
+    #[test]
+    fn invalidating_a_session_drops_only_its_entry() {
+        let now = Instant::now();
+        let mut cache = ReplayCache::new();
+        cache.put("sid:a", entry("fp", "a", now));
+        cache.put("sid:b", entry("fp", "b", now));
+
+        cache.invalidate("sid:a");
+        assert!(cache.get_fresh("sid:a", "fp", now).is_none());
+        assert_eq!(
+            cache.get_fresh("sid:b", "fp", now).unwrap().outcome.stdout,
+            "b"
+        );
+
+        // Unknown sessions are a no-op, and a later answer is cached again.
+        cache.invalidate("sid:unknown");
+        cache.put("sid:a", entry("fp", "again", now));
+        assert_eq!(
+            cache.get_fresh("sid:a", "fp", now).unwrap().outcome.stdout,
+            "again"
+        );
     }
 
     #[test]
