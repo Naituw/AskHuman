@@ -13,9 +13,10 @@ use std::sync::{Mutex, OnceLock};
 use crate::agents::title_history::TitlePeriod;
 use crate::history::{HistoryEntry, SendsPage};
 use crate::ios::history_view::{
-    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, populate_inline_assets,
-    title_changes, PictureProbe,
+    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, keep_refs,
+    populate_inline_assets, title_changes, PictureProbe,
 };
+use crate::ios::message_refs;
 use crate::ios::views::{history_thumbnail, mime_for, split_agent_key, AssetSource};
 use crate::ios::wire::{self, SESSION_HISTORY_PAGE_MAX};
 
@@ -40,6 +41,7 @@ pub(super) async fn session_history(get: &wire::SessionHistoryGet) -> wire::Sess
             crate::history::sends_for_session_before,
             crate::agents::title_history::periods,
             &DiskPictures,
+            &message_refs::resolve,
         )
     })
     .await
@@ -57,6 +59,7 @@ pub(super) async fn history_exchange(get: &wire::HistoryExchangeGet) -> wire::Hi
             history_enabled(),
             crate::history::entry_by_id,
             &DiskPictures,
+            &message_refs::resolve,
         )
     })
     .await
@@ -84,13 +87,15 @@ pub(super) async fn history_picture(asset_id: &str) -> Option<AssetSource> {
 /// `read` fetches the exchanges older than a cursor: `(agent kind, session id, before_ms, before_id,
 /// limit)`, and `titles` the titles a session has had: `(agent kind, session id)`. The daemon passes the
 /// history file's readers; the tests pass scripts. The pictures are only looked at when the phone asked for
-/// them. A cursor below every exchange (the phone passes 1 ms) gets no exchanges, and still the titles.
+/// them, and the todos the texts link to only when it opens such links (`refs` looks them up). A cursor below every
+/// exchange (the phone passes 1 ms) gets no exchanges, and still the titles.
 fn page_with(
     get: &wire::SessionHistoryGet,
     enabled: bool,
     read: impl FnOnce(&str, &str, i64, Option<&str>, usize) -> SendsPage,
     titles: impl FnOnce(&str, &str) -> Vec<TitlePeriod>,
     probe: &dyn PictureProbe,
+    refs: &dyn Fn(&[&str]) -> Vec<wire::RefView>,
 ) -> wire::SessionHistory {
     let mut page = wire::SessionHistory::empty(&get.req_id, &get.agent_key);
     let Some((kind, session_id)) = split_agent_key(&get.agent_key) else {
@@ -122,6 +127,9 @@ fn page_with(
             if get.inline_assets {
                 populate_inline_assets(entry, &mut exchange, probe);
             }
+            if get.refs {
+                keep_refs(entry, &mut exchange, refs);
+            }
             exchange
         })
         .collect();
@@ -135,6 +143,7 @@ fn exchange_with(
     enabled: bool,
     find: impl FnOnce(&str) -> Option<HistoryEntry>,
     probe: &dyn PictureProbe,
+    refs: &dyn Fn(&[&str]) -> Vec<wire::RefView>,
 ) -> wire::HistoryExchange {
     let mut answer = wire::HistoryExchange::empty(&get.req_id, &get.id);
     if enabled {
@@ -142,6 +151,9 @@ fn exchange_with(
             let mut exchange = exchange_with_pictures(&entry, probe);
             if get.inline_assets {
                 populate_inline_assets(&entry, &mut exchange, probe);
+            }
+            if get.refs {
+                keep_refs(&entry, &mut exchange, refs);
             }
             exchange
         });
@@ -261,6 +273,7 @@ mod tests {
             limit,
             pictures: false,
             inline_assets: false,
+            refs: false,
         }
     }
 
@@ -372,6 +385,7 @@ mod tests {
             },
             |_, _| Vec::new(),
             probe,
+            &|_| Vec::new(),
         );
         (page, calls.into_inner())
     }
@@ -405,6 +419,7 @@ mod tests {
                 periods
             },
             &Disk::default(),
+            &|_| Vec::new(),
         );
         (page, asked.into_inner())
     }
@@ -446,6 +461,79 @@ mod tests {
         assert!(page.more);
         assert_eq!(page.items[0].message, "hello");
         assert_eq!(page.items[0].qs[0].text, "ok?");
+    }
+
+    const LINKED: &str = "a1b2c3d4-0000-4000-8000-000000000001";
+
+    fn linked_entry(id: &str) -> HistoryEntry {
+        let mut recorded = entry(id, 400);
+        recorded.is_markdown = true;
+        recorded.message.text = format!("About {}", crate::todo_refs::link("Fix login", LINKED));
+        recorded
+    }
+
+    fn done_ref() -> wire::RefView {
+        wire::RefView {
+            kind: "todo".into(),
+            id: LINKED.into(),
+            state: "done".into(),
+            project: Some("p1".into()),
+        }
+    }
+
+    #[test]
+    fn links_to_todos_are_kept_and_resolved_only_for_a_phone_that_opens_them() {
+        for opens in [false, true] {
+            let mut ask = get("codex:s:1", 8);
+            ask.refs = opens;
+            let looked_up = RefCell::new(0);
+            let page = page_with(
+                &ask,
+                true,
+                |_, _, _, _, _| SendsPage {
+                    entries: vec![linked_entry("a")],
+                    more: false,
+                },
+                |_, _| Vec::new(),
+                &Disk::default(),
+                &|_| {
+                    *looked_up.borrow_mut() += 1;
+                    vec![done_ref()]
+                },
+            );
+            let exchange = &page.items[0];
+            if opens {
+                assert!(exchange.message.contains("askhuman://todo/"), "{opens}");
+                assert_eq!(exchange.refs, [done_ref()]);
+                assert_eq!(*looked_up.borrow(), 1);
+            } else {
+                assert_eq!(exchange.message, "About 📌 Fix login (#a1b2c3d4)");
+                assert!(exchange.refs.is_empty());
+                assert_eq!(*looked_up.borrow(), 0, "nothing is looked up for it");
+            }
+        }
+    }
+
+    #[test]
+    fn one_exchange_asked_for_by_id_keeps_its_links_for_a_phone_that_opens_them() {
+        let disk = Disk::default();
+        let mut ask = exchange_get("req-7");
+        ask.refs = true;
+        let answer = exchange_with(&ask, true, |id| Some(linked_entry(id)), &disk, &|_| {
+            vec![done_ref()]
+        });
+        let item = answer.item.expect("the record");
+        assert!(item.message.contains("askhuman://todo/"));
+        assert_eq!(item.refs, [done_ref()]);
+
+        ask.refs = false;
+        let plain = exchange_with(&ask, true, |id| Some(linked_entry(id)), &disk, &|_| {
+            panic!("not asked")
+        });
+        assert_eq!(
+            plain.item.unwrap().message,
+            "About 📌 Fix login (#a1b2c3d4)"
+        );
     }
 
     #[test]
@@ -590,6 +678,7 @@ mod tests {
             req_id: "x9".into(),
             id: id.into(),
             inline_assets: false,
+            refs: false,
         }
     }
 
@@ -609,6 +698,7 @@ mod tests {
                 Some(entry_with_files(id))
             },
             &disk,
+            &|_| Vec::new(),
         );
         assert_eq!(asked.into_inner(), ["req-7"]);
         assert_eq!(
@@ -624,7 +714,9 @@ mod tests {
     #[test]
     fn an_exchange_the_mac_does_not_have_or_may_not_show_has_no_item() {
         let disk = Disk::default();
-        let none = exchange_with(&exchange_get("gone"), true, |_| None, &disk);
+        let none = exchange_with(&exchange_get("gone"), true, |_| None, &disk, &|_| {
+            Vec::new()
+        });
         assert!(none.item.is_none());
         assert_eq!((none.req_id.as_str(), none.id.as_str()), ("x9", "gone"));
 
@@ -637,6 +729,7 @@ mod tests {
                 Some(entry_with_files(id))
             },
             &disk,
+            &|_| Vec::new(),
         );
         assert!(off.item.is_none());
         assert!(!asked.into_inner(), "a switched-off history is not read");

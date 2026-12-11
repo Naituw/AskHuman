@@ -280,7 +280,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
-    let cut: String = text.chars().take(max).collect();
+    // Never inside a link to a todo: a half link would show as raw Markdown.
+    let cut = crate::todo_refs::prefix(text, max);
     format!("{cut}…")
 }
 
@@ -382,6 +383,7 @@ fn fit_view(mut view: RequestView) -> (RequestView, Vec<u8>) {
         if let Some(confirm) = view.confirm.as_mut() {
             halve(&mut confirm.detail.body_md);
         }
+        crate::ios::message_refs::prune_request_refs(&mut view);
     }
     let json = serde_json::to_vec(&view).expect("view serializes");
     (view, json)
@@ -399,6 +401,7 @@ fn light_view(view: &RequestView) -> RequestView {
     if let Some(confirm) = light.confirm.as_mut() {
         confirm.detail.body_md = truncate_chars(&confirm.detail.body_md, 1_000);
     }
+    crate::ios::message_refs::prune_request_refs(&mut light);
     light
 }
 
@@ -714,10 +717,7 @@ impl Actor {
     /// Builds an `inbox.snapshot` carrying up to `SNAPSHOT_INLINE_MAX_COUNT` newest small full
     /// request views within the per-view and total JSON payload budgets so phones advertising
     /// `Hello::inline_snapshot` can render immediately without a `request.get` round trip.
-    pub(crate) fn inbox_snapshot_with_inline(
-        &self,
-        include_inline_assets: bool,
-    ) -> wire::InboxSnapshot {
+    pub(crate) fn inbox_snapshot_with_inline(&self, phone_id: &str) -> wire::InboxSnapshot {
         let mut snapshot = self.inbox_snapshot();
         let Ok(base_bytes) = serde_json::to_vec(&snapshot) else {
             return snapshot;
@@ -738,10 +738,10 @@ impl Actor {
             if snapshot.inline_views.len() >= wire::SNAPSHOT_INLINE_MAX_COUNT {
                 break;
             }
-            let mut view = self.with_note_reply_mode(self.requests.pending[idx].view.clone());
-            if !include_inline_assets {
-                view.inline_assets.clear();
-            }
+            let view = self.view_for(
+                phone_id,
+                self.with_note_reply_mode(self.requests.pending[idx].view.clone()),
+            );
             let Ok(view_bytes) = serde_json::to_vec(&view) else {
                 continue;
             };
@@ -771,6 +771,19 @@ impl Actor {
                 && rt.hello_at.is_some()
                 && (rt.foreground || rt.mac_receiver.as_ref().is_some_and(|m| m.synced))
         })
+    }
+
+    /// A view as `phone_id` gets it: a phone that did not say it renders `inlineAssets` gets none, and one that did
+    /// not say it opens the links to todos gets them written out as plain words, without the `refs` sidecar.
+    pub(super) fn view_for(&self, phone_id: &str, mut view: RequestView) -> RequestView {
+        let rt = self.rt.get(phone_id);
+        if !rt.is_some_and(|rt| rt.inline_assets) {
+            view.inline_assets.clear();
+        }
+        if !rt.is_some_and(|rt| rt.message_refs) {
+            crate::ios::message_refs::flatten_request(&mut view);
+        }
+        view
     }
 
     /// Mode is live presentation metadata and never enters the stored content hash.
@@ -808,6 +821,8 @@ impl Actor {
 
         let mut view = req.view;
         let mut original = self.with_note_reply_mode(view.clone());
+        // A receiving Mac shows the links to todos as plain words (it does not say `Hello::message_refs`).
+        crate::ios::message_refs::flatten_request(&mut original);
         if let (Some(ask), Some(display)) = (&req.ask, &mut original.ask) {
             display.quick_reply = Some(ask.quick_reply);
         }
@@ -848,19 +863,16 @@ impl Actor {
         for phone_id in &targets {
             let mut delivery = recovered.remove(phone_id).unwrap_or_default();
             if self.is_live(phone_id) && self.connected {
-                let mut request = if inline {
+                let request = if inline {
                     pending.view.clone()
                 } else {
                     light_view(&pending.view)
                 };
-                if !self.rt.get(phone_id).is_some_and(|rt| rt.inline_assets) {
-                    request.inline_assets.clear();
-                }
                 let sent = self.send(
                     phone_id,
                     &wire::RequestNew {
                         rev,
-                        request: self.with_note_reply_mode(request),
+                        request: self.view_for(phone_id, self.with_note_reply_mode(request)),
                         full: inline,
                     },
                 );
@@ -1133,10 +1145,7 @@ impl Actor {
 
     pub(super) fn on_request_get(&mut self, phone_id: &str, request_id: &str) {
         if let Some(pending) = self.requests.find(request_id) {
-            let mut request = self.with_note_reply_mode(pending.view.clone());
-            if !self.rt.get(phone_id).is_some_and(|rt| rt.inline_assets) {
-                request.inline_assets.clear();
-            }
+            let request = self.view_for(phone_id, self.with_note_reply_mode(pending.view.clone()));
             self.send(phone_id, &wire::RequestFull { request });
             return;
         }

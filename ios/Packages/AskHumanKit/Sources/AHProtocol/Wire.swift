@@ -25,6 +25,8 @@ public enum Wire {
     public static let maxAssetChunksPerGet = 8
     public static let maxRequestImages = 20
     public static let maxInlineAssets = 32
+    /// The most todos one message may link to (docs/specs/todo-collaboration.md 6.3); mirrors `MAX_MESSAGE_REFS`.
+    public static let maxMessageRefs = 32
 
     /// Todo limits (docs/specs/ios-todos.md §5); mirror `TODO_MAX_*` in `ios/wire.rs`.
     public static let todoMaxPending = 300

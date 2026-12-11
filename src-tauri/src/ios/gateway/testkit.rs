@@ -75,6 +75,9 @@ pub struct TestHost {
     /// `todo_apply` does (`None` = succeeds with the scripted list of the project).
     pub todo_projects_reply: Mutex<wire::TodoProjects>,
     pub todo_lists: Mutex<HashMap<String, wire::TodoList>>,
+    /// What `todo_detail` answers by todo id, and every id it was asked for.
+    pub todo_details: Mutex<HashMap<String, wire::TodoDetail>>,
+    pub todo_detail_calls: Mutex<Vec<String>>,
     pub todo_apply_result: Mutex<Option<TodoApplied>>,
     /// Every write that reached the host.
     pub todo_ops: Mutex<Vec<wire::TodoOp>>,
@@ -237,6 +240,8 @@ impl TestHost {
             task_skills_calls: Mutex::new(Vec::new()),
             todo_projects_reply: Mutex::new(wire::TodoProjects::empty()),
             todo_lists: Mutex::new(HashMap::new()),
+            todo_details: Mutex::new(HashMap::new()),
+            todo_detail_calls: Mutex::new(Vec::new()),
             todo_apply_result: Mutex::new(None),
             todo_ops: Mutex::new(Vec::new()),
             todo_store_rev: AtomicU64::new(1),
@@ -485,6 +490,7 @@ impl Host for TestHost {
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
             notes: true,
             inline_assets: true,
+            message_refs: true,
         }
     }
 
@@ -644,6 +650,19 @@ impl Host for TestHost {
             .get(project_id)
             .cloned()
             .unwrap_or_else(|| wire::TodoList::missing(project_id, self.todo_rev()))
+    }
+
+    async fn todo_detail(&self, todo_id: &str) -> wire::TodoDetail {
+        self.todo_detail_calls
+            .lock()
+            .unwrap()
+            .push(todo_id.to_string());
+        self.todo_details
+            .lock()
+            .unwrap()
+            .get(todo_id)
+            .cloned()
+            .unwrap_or_else(|| wire::TodoDetail::missing(todo_id, self.todo_rev()))
     }
 
     async fn todo_apply(&self, op: &wire::TodoOp) -> TodoApplied {
@@ -1031,6 +1050,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         }),
         confirm: None,
         inline_assets: Vec::new(),
+        refs: Vec::new(),
     };
     (Arc::new(ask), view)
 }
@@ -1089,6 +1109,7 @@ pub fn sample_confirm(id: &str, expires_at: i64) -> RequestView {
             expires_at,
         }),
         inline_assets: Vec::new(),
+        refs: Vec::new(),
     }
 }
 
@@ -1270,6 +1291,10 @@ pub struct TestPhone {
     pub lean_agents: bool,
     /// Whether its `hello` says that it opens compressed envelopes.
     pub compression: bool,
+    /// Whether its `hello` says that it opens the links to todos in a message and renders `refs`.
+    pub message_refs: bool,
+    /// Whether its `hello` says that it takes full views inline in `inbox.snapshot`.
+    pub inline_snapshot: bool,
     /// Whether its `hello` says that it opens binary envelopes and blob frames. Once the Mac's `hello.ack` declares
     /// the same, the phone sends in binary too (`upload.chunk` as a blob frame), like the app does.
     pub binary: bool,
@@ -1337,6 +1362,8 @@ impl TestPhone {
             lean_watch: false,
             lean_agents: false,
             compression: false,
+            message_refs: false,
+            inline_snapshot: false,
             binary: false,
             mac_binary: false,
             blobs_sent: 0,
@@ -1661,8 +1688,9 @@ impl TestPhone {
             lean_agents: self.lean_agents,
             compression: self.compression,
             binary: self.binary,
-            inline_snapshot: false,
+            inline_snapshot: self.inline_snapshot,
             inline_assets: true,
+            message_refs: self.message_refs,
         })
         .await;
         let ack: wire::HelloAck = self.recv_body(t::HELLO_ACK).await;

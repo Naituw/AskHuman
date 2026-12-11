@@ -43,6 +43,8 @@ mod tests_preview;
 #[cfg(test)]
 mod tests_reduction;
 #[cfg(test)]
+mod tests_refs;
+#[cfg(test)]
 mod tests_requests;
 #[cfg(test)]
 mod tests_tasks;
@@ -296,6 +298,10 @@ pub trait Host: Send + Sync + 'static {
     /// The todos of one project, by the id [`Host::todo_projects`] gave it.
     async fn todo_list(&self, project_id: &str) -> wire::TodoList {
         wire::TodoList::missing(project_id, 0)
+    }
+    /// One todo by its id alone, with its thread: what a link in a message opens.
+    async fn todo_detail(&self, todo_id: &str) -> wire::TodoDetail {
+        wire::TodoDetail::missing(todo_id, 0)
     }
     /// Applies a validated todo write (text trimmed, shapes checked) and says what became of it.
     async fn todo_apply(&self, _op: &wire::TodoOp) -> TodoApplied {
@@ -859,6 +865,10 @@ pub(crate) struct PhoneRt {
     pub inline_snapshot: bool,
     /// The phone/peer said in its last `hello` that it renders `inlineAssets` sidecars.
     pub inline_assets: bool,
+    /// The phone said in its last `hello` that it opens the links to todos in a message and renders `refs`
+    /// (`wire::Hello::message_refs`), and this Mac agreed (`Caps::message_refs`). Without it the links are written
+    /// out as plain words.
+    pub message_refs: bool,
     pub device_name: String,
     pub dedup: Dedup,
     /// Revision of this phone's `agents` stream (the stream differs per phone: `followed`).
@@ -1833,6 +1843,10 @@ impl Actor {
                 let get = body!(wire::TodoListGet);
                 self.on_todo_list_get(phone_id, &get.id);
             }
+            t::TODO_GET => {
+                let get = body!(wire::TodoGet);
+                self.on_todo_get(phone_id, &get.todo_id);
+            }
             t::TODO_OP => {
                 let op = body!(wire::TodoOp);
                 self.on_todo_op(phone_id, op).await;
@@ -2057,6 +2071,7 @@ impl Actor {
             rt.binary = hello.binary && caps.binary;
             rt.inline_snapshot = hello.inline_snapshot;
             rt.inline_assets = hello.inline_assets && caps.inline_assets;
+            rt.message_refs = hello.message_refs && caps.message_refs;
             rt.device_name = sanitize_name(&hello.device_name);
             // A hello starts a session: the phone dropped what it held and what it had open. It asks for its live
             // views again after the snapshot it is sent now, and the snapshots below become the baseline that
@@ -2141,9 +2156,8 @@ impl Actor {
                     return;
                 }
                 let inline = self.rt.get(phone_id).is_some_and(|rt| rt.inline_snapshot);
-                let inline_assets = self.rt.get(phone_id).is_some_and(|rt| rt.inline_assets);
                 let message = if inline {
-                    self.inbox_snapshot_with_inline(inline_assets)
+                    self.inbox_snapshot_with_inline(phone_id)
                 } else {
                     summary_snapshot
                 };

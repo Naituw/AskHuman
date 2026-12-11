@@ -33,6 +33,10 @@ fn item(id: &str, text: &str) -> wire::TodoItem {
         att: 0,
         by: None,
         att_on: None,
+        claimed_by: None,
+        reminder_only: false,
+        waiting: false,
+        thread: 0,
     }
 }
 
@@ -45,6 +49,8 @@ fn done(id: &str, text: &str) -> wire::TodoDone {
         agent: None,
         att: 0,
         done_on: None,
+        done_by: None,
+        thread: 0,
     }
 }
 
@@ -71,6 +77,7 @@ fn op(id: &str, project: &str, kind: &str) -> wire::TodoOp {
         text: None,
         auto: None,
         order: None,
+        on: None,
     }
 }
 
@@ -293,6 +300,41 @@ async fn malformed_writes_are_refused_before_the_host_sees_them() {
             op("c10", "p1", "reorder"),
             "invalid",
         ),
+        (
+            "note without id",
+            wire::TodoOp {
+                text: Some("hi".into()),
+                ..op("c11", "p1", "note")
+            },
+            "invalid",
+        ),
+        (
+            "blank note",
+            wire::TodoOp {
+                text: Some(" \n ".into()),
+                ..with_id("note")
+            },
+            "empty",
+        ),
+        (
+            "note too long",
+            wire::TodoOp {
+                text: Some("n".repeat(TODO_TEXT_MAX_CHARS + 1)),
+                ..with_id("note")
+            },
+            "tooLong",
+        ),
+        (
+            "note with a nul",
+            wire::TodoOp {
+                text: Some("a\0b".into()),
+                ..with_id("note")
+            },
+            "invalid",
+        ),
+        ("release without id", op("c12", "p1", "release"), "invalid"),
+        ("remind without id", op("c13", "p1", "remind"), "invalid"),
+        ("remind without a flag", with_id("remind"), "invalid"),
     ];
     for (name, mut op, reason) in cases {
         let id = format!("case-{name}");
@@ -339,6 +381,20 @@ async fn every_operation_reaches_the_host_with_its_arguments() {
             order: Some(vec!["t2".into(), "t1".into()]),
             ..op("e5", "p1", "reorder")
         },
+        wire::TodoOp {
+            todo_id: Some("t1".into()),
+            text: Some("  take your time \n".into()),
+            ..op("e6", "p1", "note")
+        },
+        wire::TodoOp {
+            todo_id: Some("t1".into()),
+            ..op("e7", "p1", "release")
+        },
+        wire::TodoOp {
+            todo_id: Some("t1".into()),
+            on: Some(true),
+            ..op("e8", "p1", "remind")
+        },
     ];
     for message in &sent {
         phone.send(message).await;
@@ -350,6 +406,141 @@ async fn every_operation_reaches_the_host_with_its_arguments() {
     assert_eq!(
         seen[4].order.as_deref(),
         Some(&["t2".to_string(), "t1".to_string()][..])
+    );
+    assert_eq!(
+        seen[5].text.as_deref(),
+        Some("take your time"),
+        "a note is trimmed"
+    );
+    assert_eq!(seen[7].on, Some(true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_the_reminder_on_and_off_are_different_writes() {
+    let (fx, mut phone) = live().await;
+    let on = wire::TodoOp {
+        todo_id: Some("t1".into()),
+        on: Some(true),
+        ..op("r1", "p1", "remind")
+    };
+    phone.send(&on).await;
+    assert_eq!(ack(&mut phone).await.status, "ok");
+    let off = wire::TodoOp {
+        on: Some(false),
+        ..on.clone()
+    };
+    phone.send(&off).await;
+    let reply = ack(&mut phone).await;
+    assert_eq!(reply.status, "rejected");
+    assert_eq!(
+        reply.reason.as_deref(),
+        Some("conflict"),
+        "the same id with the other flag is not a repeat"
+    );
+    assert_eq!(fx.host.todo_ops.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_todo_is_read_by_its_id_with_its_thread_and_an_unknown_id_is_not_found() {
+    let (fx, mut phone) = live().await;
+    let mut detail = wire::TodoDetail::missing("t1", 5);
+    detail.found = true;
+    detail.state = "waiting".into();
+    detail.project = Some(wire::TodoDetailProject {
+        id: "p1".into(),
+        name: "app".into(),
+    });
+    detail.text = "Write the spec".into();
+    detail.thread = vec![wire::TodoThreadEntry {
+        id: "i1".into(),
+        at_ms: 1,
+        human: false,
+        by: Some("cursor".into()),
+        kind: "question".into(),
+        text: "Which format?".into(),
+        files: Vec::new(),
+        options: vec![wire::TodoThreadOption {
+            text: "JSON".into(),
+            recommended: true,
+        }],
+        answer: None,
+    }];
+    detail.thread_total = 1;
+    fx.host
+        .todo_details
+        .lock()
+        .unwrap()
+        .insert("t1".into(), detail.clone());
+
+    phone
+        .send(&wire::TodoGet {
+            todo_id: "t1".into(),
+        })
+        .await;
+    let got: wire::TodoDetail = phone.recv_body(t::TODO_DETAIL).await;
+    assert_eq!(got, detail);
+
+    phone
+        .send(&wire::TodoGet {
+            todo_id: "nope".into(),
+        })
+        .await;
+    let missing: wire::TodoDetail = phone.recv_body(t::TODO_DETAIL).await;
+    assert!(!missing.found);
+    assert_eq!(missing.todo_id, "nope");
+    assert_eq!(missing.state, "gone");
+    assert_eq!(*fx.host.todo_detail_calls.lock().unwrap(), ["t1", "nope"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_todo_too_big_for_one_message_loses_its_oldest_thread_entries_first() {
+    let (fx, mut phone) = live().await;
+    // A question and its answer, 4,000 characters each at three bytes a character: fifty of them are more than one
+    // message holds.
+    let entry = |n: usize| wire::TodoThreadEntry {
+        id: format!("i{n}"),
+        at_ms: n as u64,
+        human: false,
+        by: Some("cursor".into()),
+        kind: "question".into(),
+        text: "语".repeat(4_000),
+        files: Vec::new(),
+        options: Vec::new(),
+        answer: Some(wire::TodoThreadAnswer {
+            at_ms: n as u64 + 1,
+            human: true,
+            by: None,
+            selected: Vec::new(),
+            text: Some("语".repeat(4_000)),
+        }),
+    };
+    let mut detail = wire::TodoDetail::missing("big", 1);
+    detail.found = true;
+    detail.state = "pending".into();
+    detail.thread = (0..50).map(entry).collect();
+    detail.thread_total = 50;
+    fx.host
+        .todo_details
+        .lock()
+        .unwrap()
+        .insert("big".into(), detail);
+
+    phone
+        .send(&wire::TodoGet {
+            todo_id: "big".into(),
+        })
+        .await;
+    let got: wire::TodoDetail = phone.recv_body(t::TODO_DETAIL).await;
+    assert!(got.found);
+    assert!(
+        !got.thread.is_empty() && got.thread.len() < 50,
+        "some entries were dropped, not all"
+    );
+    assert_eq!(got.thread_total, 50, "the phone can say how many it lacks");
+    assert_eq!(
+        got.thread.last().map(|entry| entry.id.as_str()),
+        Some("i49"),
+        "the newest stay"
     );
 }
 

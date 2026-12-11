@@ -18,8 +18,8 @@ use super::crypto;
 use super::preview;
 use super::views::{clean_session_title, mime_for};
 use super::wire::{
-    AssetRef, InlineAssetRef, InlineAssetStatus, SessionAttachmentAnnotation, SessionExchange,
-    SessionNoteReply, SessionQuestion, SessionTextAnnotation, SessionTitleChange,
+    AssetRef, InlineAssetRef, InlineAssetStatus, RefView, SessionAttachmentAnnotation,
+    SessionExchange, SessionNoteReply, SessionQuestion, SessionTextAnnotation, SessionTitleChange,
     HISTORY_INPUT_MAX_CHARS, HISTORY_MESSAGE_MAX_CHARS, HISTORY_OPTION_MAX_CHARS,
     HISTORY_PICTURES_MAX, HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES, MAX_INLINE_ASSETS,
     SESSION_TITLE_HISTORY_MAX,
@@ -99,7 +99,7 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
         at: entry.timestamp_ms,
         channel: entry.channel.clone(),
         markdown: entry.is_markdown,
-        // The phone cannot open a reference to a todo yet: it reads it out as text.
+        // Links to todos are written out as plain words here; `keep_refs` puts them back for a phone that opens them.
         message: clip(
             &crate::todo_refs::flatten(&entry.message.text),
             HISTORY_MESSAGE_MAX_CHARS,
@@ -128,7 +128,44 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
             notes: reply.annotations.len() as u64,
         }),
         inline_assets: Vec::new(),
+        refs: Vec::new(),
     }
+}
+
+/// `text` cut to at most `max` characters like [`clip`], but never inside a link to a todo.
+fn clip_whole(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut cut = crate::todo_refs::prefix(text, max.saturating_sub(1)).to_string();
+    cut.push('…');
+    cut
+}
+
+/// For a phone that opens the links to todos (`SessionHistoryGet::refs`): puts the links back into the texts of
+/// an exchange that [`exchange_of`] wrote them out of, and says in `exchange.refs` how each linked todo stands
+/// (`resolve` looks them up). A text is cut as before, but never inside a link. A plain-text record has no way to
+/// show a link, so it stays written out.
+pub fn keep_refs(
+    entry: &HistoryEntry,
+    exchange: &mut SessionExchange,
+    resolve: impl FnOnce(&[&str]) -> Vec<RefView>,
+) {
+    let linked = std::iter::once(entry.message.text.as_str())
+        .chain(entry.questions.iter().map(|q| q.message.as_str()))
+        .any(crate::todo_refs::may_contain);
+    if !entry.is_markdown || !linked {
+        return;
+    }
+    exchange.message = clip_whole(&entry.message.text, HISTORY_MESSAGE_MAX_CHARS);
+    for (shown, question) in exchange.qs.iter_mut().zip(&entry.questions) {
+        shown.text = clip_whole(&question.message, HISTORY_QUESTION_MAX_CHARS);
+    }
+    let texts: Vec<&str> = std::iter::once(exchange.message.as_str())
+        .chain(exchange.qs.iter().map(|q| q.text.as_str()))
+        .collect();
+    let refs = resolve(&texts);
+    exchange.refs = refs;
 }
 
 // ---------------------------------------------------------------- pictures
@@ -813,6 +850,93 @@ mod tests {
         let exchange = exchange_of(&recorded);
         assert_eq!(exchange.message, "About 📌 Fix login (#a1b2c3d4)");
         assert_eq!(exchange.qs[0].text, "Start 📌 Fix login (#a1b2c3d4)?");
+    }
+
+    const LINK_ID: &str = "a1b2c3d4-0000-4000-8000-000000000001";
+
+    fn pending_ref() -> RefView {
+        RefView {
+            kind: "todo".into(),
+            id: LINK_ID.into(),
+            state: "pending".into(),
+            project: None,
+        }
+    }
+
+    #[test]
+    fn a_phone_that_opens_links_gets_them_back_with_the_state_of_each_todo() {
+        let link = crate::todo_refs::link("Fix login", LINK_ID);
+        let mut recorded = entry();
+        recorded.message.text = format!("About {link}");
+        recorded.questions[0].message = format!("Start {link}?");
+        let mut exchange = exchange_of(&recorded);
+        assert!(exchange.refs.is_empty());
+        let asked = std::cell::RefCell::new(Vec::new());
+        keep_refs(&recorded, &mut exchange, |texts| {
+            asked
+                .borrow_mut()
+                .extend(texts.iter().map(|text| text.to_string()));
+            vec![pending_ref()]
+        });
+        assert_eq!(exchange.message, format!("About {link}"));
+        assert_eq!(exchange.qs[0].text, format!("Start {link}?"));
+        assert_eq!(exchange.refs, [pending_ref()]);
+        assert_eq!(
+            asked.into_inner(),
+            [
+                format!("About {link}"),
+                format!("Start {link}?"),
+                "Anything else?".to_string()
+            ],
+            "the texts as they are sent"
+        );
+    }
+
+    #[test]
+    fn a_record_without_a_link_is_left_as_it_was_and_asks_about_no_todo() {
+        let recorded = entry();
+        let mut exchange = exchange_of(&recorded);
+        let before = exchange.clone();
+        keep_refs(&recorded, &mut exchange, |_| {
+            panic!("there is no todo to ask about")
+        });
+        assert_eq!(exchange, before);
+    }
+
+    #[test]
+    fn a_plain_text_record_stays_written_out_whatever_the_phone_opens() {
+        let link = crate::todo_refs::link("Fix login", LINK_ID);
+        let mut recorded = entry();
+        recorded.is_markdown = false;
+        recorded.message.text = format!("About {link}");
+        let mut exchange = exchange_of(&recorded);
+        keep_refs(&recorded, &mut exchange, |_| {
+            panic!("a plain text shows no chip")
+        });
+        assert_eq!(exchange.message, "About 📌 Fix login (#a1b2c3d4)");
+        assert!(exchange.refs.is_empty());
+    }
+
+    #[test]
+    fn a_long_text_with_links_is_cut_to_the_limit_but_never_inside_a_link() {
+        let link = crate::todo_refs::link("Fix login", LINK_ID);
+        let mut recorded = entry();
+        // The link starts a few characters before the cut, so the cut would land inside it.
+        let head = HISTORY_MESSAGE_MAX_CHARS - 1 - 10;
+        recorded.message.text = format!("{}{link}{}", "m".repeat(head), "z".repeat(500));
+        let mut exchange = exchange_of(&recorded);
+        let kept = std::cell::RefCell::new(Vec::new());
+        keep_refs(&recorded, &mut exchange, |texts| {
+            kept.borrow_mut()
+                .extend(texts.iter().map(|t| t.to_string()));
+            Vec::new()
+        });
+        assert_eq!(exchange.message, format!("{}…", "m".repeat(head)));
+        assert!(exchange.message.chars().count() <= HISTORY_MESSAGE_MAX_CHARS);
+        assert!(
+            !kept.into_inner()[0].contains("askhuman://"),
+            "the link that did not fit is left out whole"
+        );
     }
 
     #[test]

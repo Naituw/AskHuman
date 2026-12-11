@@ -172,6 +172,40 @@ pub fn flatten(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The distinct todos the `texts` refer to, in the order they first appear.
+pub fn ids_in<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for text in texts {
+        if !may_contain(text) {
+            continue;
+        }
+        for reference in find(text) {
+            if !ids.contains(&reference.id) {
+                ids.push(reference.id);
+            }
+        }
+    }
+    ids
+}
+
+/// The start of `text` that is at most `max_chars` characters long and does not end inside a reference: a
+/// reference the cut would split is left out whole, so a cut text never shows half a link.
+pub fn prefix(text: &str, max_chars: usize) -> &str {
+    let mut end = text
+        .char_indices()
+        .nth(max_chars)
+        .map_or(text.len(), |(at, _)| at);
+    if end < text.len() && may_contain(text) {
+        if let Some(split) = find(text)
+            .into_iter()
+            .find(|reference| reference.range.start < end && end < reference.range.end)
+        {
+            end = split.range.start;
+        }
+    }
+    &text[..end]
+}
+
 fn unescape(label: &str) -> String {
     let mut out = String::with_capacity(label.len());
     let mut chars = label.chars().peekable();
@@ -355,6 +389,42 @@ mod tests {
             let text = case["text"].as_str().unwrap();
             assert_eq!(label_for(text), case["label"].as_str().unwrap(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_ids_a_text_refers_to_come_once_each_in_order_of_appearance() {
+        let other = "b2c3d4e5-0000-4000-8000-000000000002";
+        let first = link("one", ID);
+        let second = link("two", other);
+        let texts = [
+            format!("{second} then {first}"),
+            format!("{first} again, `[x](askhuman://todo/in-code)`"),
+            "no reference here".to_string(),
+        ];
+        assert_eq!(
+            ids_in(texts.iter().map(String::as_str)),
+            [other.to_string(), ID.to_string()]
+        );
+        assert!(ids_in(["plain", ""]).is_empty());
+    }
+
+    #[test]
+    fn a_cut_never_lands_inside_a_reference() {
+        let reference = link("Fix it", ID);
+        let text = format!("ab {reference} cd");
+        let start = 3;
+        let end = start + reference.chars().count();
+        // Before the link, inside it at every position, right after it, and past the end.
+        assert_eq!(prefix(&text, 2), "ab");
+        assert_eq!(prefix(&text, 3), "ab ");
+        for inside in start + 1..end {
+            assert_eq!(prefix(&text, inside), "ab ", "cut at {inside}");
+        }
+        assert_eq!(prefix(&text, end), format!("ab {reference}"));
+        assert_eq!(prefix(&text, 1_000), text);
+        // Wide characters count once, and a text without a link is cut like any other.
+        assert_eq!(prefix("语言语言", 3), "语言语");
+        assert_eq!(prefix("", 5), "");
     }
 
     #[test]

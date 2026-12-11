@@ -458,6 +458,10 @@ impl Host for DaemonHost {
         }
     }
 
+    async fn todo_detail(&self, todo_id: &str) -> wire::TodoDetail {
+        ios_todos::detail(todo_id).await
+    }
+
     async fn todo_apply(&self, op: &wire::TodoOp) -> TodoApplied {
         match self.state.upgrade() {
             Some(state) => ios_todos::apply(&state, op).await,
@@ -608,6 +612,7 @@ pub(super) fn desktop_caps() -> Caps {
         asset_preview: true,
         notes: true,
         inline_assets: true,
+        message_refs: true,
     }
 }
 

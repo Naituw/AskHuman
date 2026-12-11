@@ -36,6 +36,7 @@ fn identity(op: &wire::TodoOp) -> Value {
         "text": op.text,
         "auto": op.auto,
         "order": op.order,
+        "on": op.on,
     })
 }
 
@@ -60,8 +61,23 @@ fn normalize(op: &wire::TodoOp) -> Result<wire::TodoOp, &'static str> {
             }
             op.text = Some(text);
         }
-        "complete" | "restore" | "remove" if !has_id => return Err("invalid"),
-        "complete" | "restore" | "remove" => {}
+        "complete" | "restore" | "remove" | "release" if !has_id => return Err("invalid"),
+        "complete" | "restore" | "remove" | "release" => {}
+        "note" => {
+            let text = op.text.as_deref().unwrap_or("").trim().to_string();
+            if !has_id || text.contains('\0') {
+                return Err("invalid");
+            }
+            if text.is_empty() {
+                return Err("empty");
+            }
+            if text.chars().count() > TODO_TEXT_MAX_CHARS {
+                return Err("tooLong");
+            }
+            op.text = Some(text);
+        }
+        "remind" if !has_id || op.on.is_none() => return Err("invalid"),
+        "remind" => {}
         "reorder" => match &op.order {
             Some(order) if order.len() <= TODO_MAX_PENDING => {}
             _ => return Err("invalid"),
@@ -104,6 +120,28 @@ impl Actor {
                 actor.send_todo_list(&phone, list);
             },
         );
+    }
+
+    pub(super) fn on_todo_get(&mut self, phone_id: &str, todo_id: &str) {
+        let host = self.host.clone();
+        let phone = phone_id.to_string();
+        let todo_id = todo_id.to_string();
+        self.spawn_then(
+            async move { host.todo_detail(&todo_id).await },
+            move |actor, detail| {
+                actor.send_todo_detail(&phone, detail);
+            },
+        );
+    }
+
+    /// Sends one todo, dropping the oldest of its thread until it fits under the broker's limit (the total stays,
+    /// so the phone can say how many it does not show).
+    fn send_todo_detail(&mut self, phone_id: &str, mut detail: wire::TodoDetail) {
+        while !self.send(phone_id, &detail) {
+            if !detail.shrink() {
+                return;
+            }
+        }
     }
 
     /// Sends a list, dropping what does not fit under the broker's limit (the totals stay, so the
