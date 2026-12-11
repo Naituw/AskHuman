@@ -935,7 +935,7 @@ export default {
         "重命名 Agent 所在的 Rex 窗口、tmux 窗口或 Zellij 标签页；其他终端则设置标签页标题。",
       nativeTitle: "在 Agent 自身界面里显示标题",
       nativeTip:
-        "在 Agent 提供接收方式时，把标题写进它自己的会话列表（Cursor、Codex、Claude Code、Antigravity）；Grok 和 Pi 只在 AskHuman 里显示。各 Agent 何时显示，见它自己的「会话标题规则」一行。",
+        "在 Agent 提供接收方式时，把标题写进它自己的会话列表（Cursor、Codex、Claude Code、Antigravity、DeepSeek Harness）；Grok 和 Pi 只在 AskHuman 里显示。各 Agent 何时显示，见它自己的「会话标题规则」一行。",
       historyTitle: "记录会话标题历史",
       historyTip:
         "记住会话用过的每个标题，方便你回头查找长会话里做过的事。仅保存在本机。",
@@ -954,6 +954,8 @@ export default {
       agentMasterOff: "已在 Agents 页对所有 Agent 关闭。",
       native: {
         live: "标题会立即写进该 Agent 自己的会话列表。",
+        liveDsh:
+          "DeepSeek Harness 通过已连接的宿主接收标题并立即显示；没有已连接的宿主时，标题只在 AskHuman 和终端里显示。",
         later: "该 Agent 下次读取标题时，会在它自己的界面里显示。",
         laterCodex: "Codex 在下次读取该线程时才会显示这个标题（例如重开会话后）。需要本机装有 Codex 桌面版。",
         laterClaude:
@@ -1930,13 +1932,14 @@ export default {
     },
     hosts: {
       title: "已连接的 DeepSeek Harness（{n}）",
-      hint: "每一项都是一个正在运行、AskHuman 插件已连上的 dsh web、桌面 App 或 dsh headless。AskHuman 会请它把你的消息送进会话、创建任务、列出模型和项目；某个宿主做不到的事会写在它下面，只会关闭那一项功能。",
+      hint: "每一项都是一个正在运行、AskHuman 插件已连上的 dsh web、桌面 App 或 dsh headless。AskHuman 会请它把你的消息送进会话、创建任务、列出模型和项目、给会话命名；某个宿主做不到的事会写在它下面，只会关闭那一项功能。",
       none: "当前没有已连接的宿主。打开 dsh web 或桌面 App 即可，插件会在它启动时自动连上。",
       process: "进程 {pid}",
       version: "版本 {version}",
       send: "可发送消息",
       create: "可创建任务",
       catalog: "可列出模型",
+      sessionTitle: "可写会话标题",
       missing: "不可用：{what}",
     },
   },

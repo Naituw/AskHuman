@@ -944,7 +944,7 @@ export default {
         "Renames the Rex window, tmux window or Zellij tab the Agent runs in; in any other terminal it sets the tab title.",
       nativeTitle: "Show the title in the Agent's own interface",
       nativeTip:
-        "Writes the title into the Agent's own conversation list where the Agent has a way to take it (Cursor, Codex, Claude Code, Antigravity). Grok and Pi show it in AskHuman only. Each Agent's \"Session title rule\" row says when it shows.",
+        "Writes the title into the Agent's own conversation list where the Agent has a way to take it (Cursor, Codex, Claude Code, Antigravity, DeepSeek Harness). Grok and Pi show it in AskHuman only. Each Agent's \"Session title rule\" row says when it shows.",
       historyTitle: "Keep the title history",
       historyTip:
         "Remembers every title a session has had, so you can find what you did in a long session. It is kept on this Mac only.",
@@ -963,6 +963,8 @@ export default {
       agentMasterOff: "Turned off for every Agent on the Agents page.",
       native: {
         live: "The title is written into this Agent's own conversation list at once.",
+        liveDsh:
+          "DeepSeek Harness takes the title through its connected host and shows it at once; while no host is connected, it shows in AskHuman and the terminal only.",
         later: "This Agent shows the title in its own interface when it next reads it.",
         laterCodex:
           "Codex shows the title when it next reads the thread (for example after reopening the conversation). It needs the Codex desktop app on this Mac.",
@@ -1956,13 +1958,14 @@ export default {
     },
     hosts: {
       title: "Connected DeepSeek Harness ({n})",
-      hint: "Each one is a running dsh web, Desktop App or dsh headless whose AskHuman plugin is connected. AskHuman asks a host to send your messages into a session, to create a task and to list its models and projects; what a host cannot do is named under it, and only that one thing is switched off.",
+      hint: "Each one is a running dsh web, Desktop App or dsh headless whose AskHuman plugin is connected. AskHuman asks a host to send your messages into a session, to create a task, to list its models and projects and to name a session; what a host cannot do is named under it, and only that one thing is switched off.",
       none: "None is connected. Open dsh web or the Desktop App; the plugin connects when it starts.",
       process: "Process {pid}",
       version: "version {version}",
       send: "Sends messages",
       create: "Creates tasks",
       catalog: "Lists models",
+      sessionTitle: "Writes session titles",
       missing: "Not available: {what}",
     },
   },

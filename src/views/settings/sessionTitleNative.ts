@@ -4,7 +4,14 @@
 import type { AgentId, NativeTitleLevel } from "../../lib/types";
 
 /** The key under `settings.sessionTitle.native` of the line to show, or null when there is nothing to say. */
-export type NativeTitleNote = "live" | "later" | "laterCodex" | "laterClaude" | "claudeNeedsTracking" | "none";
+export type NativeTitleNote =
+  | "live"
+  | "liveDsh"
+  | "later"
+  | "laterCodex"
+  | "laterClaude"
+  | "claudeNeedsTracking"
+  | "none";
 
 export function nativeTitleNote(
   agent: AgentId,
@@ -18,7 +25,8 @@ export function nativeTitleNote(
 ): NativeTitleNote | null {
   // With the switch off the Agent's interface is left alone, and the switch above says so.
   if (!options.syncNative) return null;
-  if (level === "live") return "live";
+  // DeepSeek Harness takes the title through a connected host, so it names that condition.
+  if (level === "live") return agent === "dsh" ? "liveDsh" : "live";
   if (level === "none") return "none";
   if (agent === "claude") return options.tracking ? "laterClaude" : "claudeNeedsTracking";
   if (agent === "codex") return "laterCodex";

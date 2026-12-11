@@ -168,6 +168,7 @@ onBeforeUnmount(() => {
         <SPill :tone="host.send ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.send") }}</SPill>
         <SPill :tone="host.create ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.create") }}</SPill>
         <SPill :tone="host.catalog ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.catalog") }}</SPill>
+        <SPill :tone="host.title ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.sessionTitle") }}</SPill>
       </template>
       <template #desc>
         <span class="sx-line sx-path" :title="host.home ?? ''">{{ hostLine(host) }}</span>

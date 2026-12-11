@@ -1055,6 +1055,7 @@ export interface DshHost {
   send: boolean;
   create: boolean;
   catalog: boolean;
+  title: boolean;
   missing: string[];
   connectedAt: number;
 }
