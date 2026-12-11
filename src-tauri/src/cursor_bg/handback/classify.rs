@@ -1,0 +1,933 @@
+//! Static classification of a foreground `Shell` command: can it run in a forked subshell?
+//!
+//! The handback rewrite (spec: `docs/specs/cursor-foreground-shell-handback.md` §5.2) moves the
+//! original command into a `( ... ) &` subshell of Cursor's own zsh. That is only equivalent to
+//! running it in the shell itself when the command has no effect on the shell besides its output
+//! and exit status: anything a subshell does to its own state is lost when it exits, whereas Cursor
+//! carries the shell's working directory, exported variables, options, functions and aliases over
+//! to the next command.
+//!
+//! The classification is deliberately conservative. It parses the text with tree-sitter-bash (the
+//! grammar Cursor's own permission check uses) and answers "pure" only when every construct is
+//! known to be harmless; syntax errors, zsh-only syntax and anything unusual make the command
+//! "impure", and an impure command is simply left alone.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use tree_sitter::{Node, Parser, Tree};
+
+/// Longest command text that is rewritten. The rewrite carries the text twice (once for the
+/// forked branch, once for the fallback branch) and Cursor's own parser gives up at 256 KB.
+pub(crate) const MAX_COMMAND_BYTES: usize = 64 * 1024;
+
+/// Builtins and keywords whose effect stays in the shell that runs them. Inside a subshell, command
+/// substitution or process substitution they are harmless (the effect never reached the parent
+/// shell in the first place), so they only count outside of those.
+const STATEFUL_BUILTINS: &[&str] = &[
+    "cd",
+    "chdir",
+    "pushd",
+    "popd",
+    "dirs",
+    "export",
+    "unset",
+    "set",
+    "setopt",
+    "unsetopt",
+    "alias",
+    "unalias",
+    "source",
+    ".",
+    "eval",
+    "exec",
+    "trap",
+    "umask",
+    "ulimit",
+    "limit",
+    "unlimit",
+    "typeset",
+    "declare",
+    "local",
+    "readonly",
+    "integer",
+    "float",
+    "private",
+    "read",
+    "vared",
+    "let",
+    "getopts",
+    "shift",
+    "wait",
+    "fg",
+    "bg",
+    "jobs",
+    "disown",
+    "suspend",
+    "emulate",
+    "autoload",
+    "zmodload",
+    "zstyle",
+    "bindkey",
+    "compdef",
+    "compinit",
+    "hash",
+    "rehash",
+    "unhash",
+    "enable",
+    "disable",
+    "unfunction",
+    "return",
+    "logout",
+    "bye",
+    "fc",
+    "zcompile",
+    "sched",
+    "ttyctl",
+    "zle",
+];
+
+/// zsh-only control words that take a command as an argument. tree-sitter-bash cannot see the
+/// command they run, so a stateful builtin behind one would go unnoticed.
+const ZSH_CONTROL_WORDS: &[&str] = &[
+    "repeat", "foreach", "end", "coproc", "select", "always", "function",
+];
+
+/// Precommand modifiers: the word after them (past any options) is the command that runs.
+const WRAPPERS: &[&str] = &["command", "builtin", "noglob", "nocorrect", "time"];
+
+/// Why a command is left alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Impurity {
+    /// No statement at all (blank text or only comments).
+    Empty,
+    TooLarge,
+    /// tree-sitter-bash reports an error: unfamiliar or zsh-only syntax, or an incomplete command.
+    SyntaxError,
+    /// A leading `cd` leaves nothing behind it to run.
+    NothingToWrap,
+    /// A job-control `&`.
+    Background,
+    /// A zsh-only control word such as `repeat` or `foreach`.
+    ZshConstruct(String),
+    /// A builtin that changes the state of the shell that runs it.
+    StatefulBuiltin(String),
+    /// A function definition, `declare`/`export`, `unset` or a bare assignment.
+    StatefulConstruct(&'static str),
+    /// The command word is built from an expansion, so what runs is not known statically.
+    DynamicCommandName,
+    /// A command word with characters that cannot be guarded against shell functions.
+    UnsupportedCommandName(String),
+}
+
+impl fmt::Display for Impurity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("the command is empty"),
+            Self::TooLarge => write!(f, "the command is larger than {MAX_COMMAND_BYTES} bytes"),
+            Self::SyntaxError => f.write_str("the command does not parse cleanly as shell syntax"),
+            Self::NothingToWrap => f.write_str("nothing follows the leading `cd`"),
+            Self::Background => f.write_str("the command starts a background job with `&`"),
+            Self::ZshConstruct(word) => write!(f, "`{word}` is a zsh-only control word"),
+            Self::StatefulBuiltin(name) => {
+                write!(f, "`{name}` changes the state of the shell that runs it")
+            }
+            Self::StatefulConstruct(what) => {
+                write!(f, "{what} changes the state of the shell that runs it")
+            }
+            Self::DynamicCommandName => f.write_str("a command name comes from an expansion"),
+            Self::UnsupportedCommandName(name) => {
+                write!(f, "the command name `{name}` is not a plain word")
+            }
+        }
+    }
+}
+
+/// A command that may run in a forked subshell, split where the subshell starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Plan {
+    /// Text that stays in the shell, ahead of the forked part: a leading `cd X && ` (or
+    /// `cd X; ` / `cd X` plus a newline), so the directory change still reaches the next command.
+    /// Empty when the whole command is forked.
+    pub prefix: String,
+    /// The forked part: the original text after `prefix`, byte for byte.
+    pub body: String,
+    /// The distinct bare command names that run in the shell itself (not inside a subshell or a
+    /// substitution). A shell function of such a name might change the shell's state, which the
+    /// runtime guard checks.
+    pub command_names: Vec<String>,
+}
+
+/// The outcome of [`classify`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Pure(Plan),
+    Impure(Impurity),
+}
+
+/// Classifies `command`. Never panics, whatever the text.
+pub(crate) fn classify(command: &str) -> Verdict {
+    match classify_inner(command) {
+        Ok(plan) => Verdict::Pure(plan),
+        Err(why) => Verdict::Impure(why),
+    }
+}
+
+fn classify_inner(command: &str) -> Result<Plan, Impurity> {
+    if command.trim().is_empty() {
+        return Err(Impurity::Empty);
+    }
+    if command.len() > MAX_COMMAND_BYTES {
+        return Err(Impurity::TooLarge);
+    }
+    let tree = parse(command).ok_or(Impurity::SyntaxError)?;
+    if tree.root_node().has_error() {
+        return Err(Impurity::SyntaxError);
+    }
+    let split = leading_cd_split(tree.root_node(), command)?;
+    if split == 0 {
+        let command_names = scan(tree.root_node(), command)?;
+        return Ok(Plan {
+            prefix: String::new(),
+            body: command.to_string(),
+            command_names,
+        });
+    }
+    let (prefix, body) = command.split_at(split);
+    // The forked part is judged on its own: its text is what the subshell will run.
+    let body_tree = parse(body).ok_or(Impurity::SyntaxError)?;
+    if body_tree.root_node().has_error() {
+        return Err(Impurity::SyntaxError);
+    }
+    let command_names = scan(body_tree.root_node(), body)?;
+    Ok(Plan {
+        prefix: prefix.to_string(),
+        body: body.to_string(),
+        command_names,
+    })
+}
+
+/// Parses `src` with the bash grammar.
+pub(crate) fn parse(src: &str) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_bash::LANGUAGE.into())
+        .ok()?;
+    parser.parse(src, None)
+}
+
+fn statements<'t>(root: Node<'t>) -> Vec<Node<'t>> {
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter(|node| node.kind() != "comment")
+        .collect()
+}
+
+/// Byte offset where the forked part starts: after a leading `cd X &&`, `cd X;` or `cd X` plus a
+/// newline; 0 when the command does not start with such a `cd`.
+///
+/// The leading `cd` stays in the shell (Cursor carries the working directory to the next command),
+/// and everything after it is forked. Both forms are equivalent to the original: `cd X && A && B`
+/// is `cd X && (A && B)`, and after `cd X;` the rest runs whatever `cd` returned. Anything that
+/// would make the split change the control flow (`cd X && A || B`, `cd X && A; B`) is not split;
+/// the whole command is then judged as is, and its `cd` makes it impure.
+fn leading_cd_split(root: Node<'_>, src: &str) -> Result<usize, Impurity> {
+    let statements = statements(root);
+    let Some(first) = statements.first().copied() else {
+        return Err(Impurity::Empty);
+    };
+    if is_plain_cd(first, src) {
+        let Some(second) = statements.get(1) else {
+            return Err(Impurity::NothingToWrap);
+        };
+        if is_plain_statement_separator(&src[first.end_byte()..second.start_byte()]) {
+            return Ok(second.start_byte());
+        }
+        return Ok(0);
+    }
+    if statements.len() == 1 && first.kind() == "list" {
+        return Ok(and_chain_split(first, src).unwrap_or(0));
+    }
+    Ok(0)
+}
+
+/// For `cd X && A && B ...` (a left-nested chain whose every operator is `&&` and whose leftmost
+/// operand is a plain `cd`), the start of `A`.
+fn and_chain_split(list: Node<'_>, src: &str) -> Option<usize> {
+    let mut node = list;
+    loop {
+        let mut cursor = node.walk();
+        let parts: Vec<Node<'_>> = node
+            .children(&mut cursor)
+            .filter(|part| part.kind() != "comment")
+            .collect();
+        let [left, operator, right] = parts.as_slice() else {
+            return None;
+        };
+        if operator.kind() != "&&" {
+            return None;
+        }
+        if left.kind() == "list" {
+            node = *left;
+            continue;
+        }
+        return is_plain_cd(*left, src).then(|| right.start_byte());
+    }
+}
+
+/// Whether the text between two statements is only a `;` or newlines (comments and blanks aside).
+fn is_plain_statement_separator(gap: &str) -> bool {
+    let without_comments: String = gap
+        .lines()
+        .map(|line| line.split_once('#').map_or(line, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n");
+    matches!(without_comments.trim(), "" | ";")
+}
+
+fn is_plain_cd(node: Node<'_>, src: &str) -> bool {
+    node.kind() == "command"
+        && command_words(node, src)
+            .is_some_and(|words| matches!(&words.name, CommandName::Plain(name) if name == "cd"))
+}
+
+/// What the command word of a `command` node is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CommandName {
+    /// A literal word made only of plain characters.
+    Plain(String),
+    /// Built from an expansion or a glob, but with a literal `/` in it (`$HOME/bin/tool`,
+    /// `"$(pwd)/run.sh"`): whatever it expands to is a path, never a builtin, function or alias.
+    Path,
+    /// Built from an expansion and with no literal `/`: what runs is not known statically.
+    Dynamic,
+}
+
+/// The command word and the literal arguments of a `command` node.
+struct Words {
+    name: CommandName,
+    /// `None` for an argument that is not a plain literal (an expansion, a glob, ...).
+    args: Vec<Option<String>>,
+}
+
+fn command_words(command: Node<'_>, src: &str) -> Option<Words> {
+    let name_node = command.child_by_field_name("name")?;
+    let word = name_node.named_child(0)?;
+    let name = match plain_word(word, src) {
+        Some(plain) => CommandName::Plain(plain),
+        None if has_literal_slash(word, src) => CommandName::Path,
+        None => CommandName::Dynamic,
+    };
+    let mut cursor = command.walk();
+    let args = command
+        .children_by_field_name("argument", &mut cursor)
+        .map(|arg| literal(arg, src))
+        .collect();
+    Some(Words { name, args })
+}
+
+/// Whether a command word contains a `/` that is literal text, not produced by an expansion.
+fn has_literal_slash(node: Node<'_>, src: &str) -> bool {
+    match node.kind() {
+        "word" | "string_content" | "raw_string" => text(node, src).contains('/'),
+        "string" | "concatenation" => {
+            let mut cursor = node.walk();
+            let found = node
+                .named_children(&mut cursor)
+                .any(|child| has_literal_slash(child, src));
+            found
+        }
+        _ => false,
+    }
+}
+
+fn text<'s>(node: Node<'_>, src: &'s str) -> &'s str {
+    &src[node.start_byte()..node.end_byte()]
+}
+
+/// The text of a node that is a literal with no expansion in it.
+fn literal(node: Node<'_>, src: &str) -> Option<String> {
+    match node.kind() {
+        "word" | "number" => Some(text(node, src).to_string()),
+        "raw_string" => {
+            let raw = text(node, src);
+            raw.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+                .map(str::to_string)
+        }
+        "string" => {
+            let mut cursor = node.walk();
+            let plain = node
+                .named_children(&mut cursor)
+                .all(|child| child.kind() == "string_content");
+            let raw = text(node, src);
+            plain
+                .then(|| {
+                    raw.strip_prefix('"')
+                        .and_then(|inner| inner.strip_suffix('"'))
+                })
+                .flatten()
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+/// A literal made only of characters that cannot be a glob, an expansion or an escape.
+fn plain_word(node: Node<'_>, src: &str) -> Option<String> {
+    let word = literal(node, src)?;
+    let plain = !word.is_empty()
+        && word.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '.' | '/' | '+' | '-' | ':' | '@' | '%' | '~' | ',')
+        });
+    plain.then_some(word)
+}
+
+/// The command words a command runs through its precommand modifiers, outermost first
+/// (`time command cargo test` runs `time`, `command` and `cargo`). A path-like command word ends
+/// the chain without an entry: it cannot be a builtin or a function. `None` when the command word,
+/// or the word after a modifier, is not known statically.
+fn command_chain(words: &Words) -> Option<Vec<String>> {
+    let first = match &words.name {
+        CommandName::Plain(name) => name.clone(),
+        CommandName::Path => return Some(Vec::new()),
+        CommandName::Dynamic => return None,
+    };
+    let mut chain = vec![first];
+    let mut args: &[Option<String>] = &words.args;
+    while WRAPPERS.contains(&chain[chain.len() - 1].as_str()) {
+        let mut skip = 0;
+        while let Some(Some(arg)) = args.get(skip) {
+            if arg.len() > 1 && arg.starts_with('-') {
+                skip += 1;
+            } else {
+                break;
+            }
+        }
+        match args.get(skip) {
+            None => break,
+            Some(None) => return None,
+            Some(Some(next)) => {
+                chain.push(next.clone());
+                args = &args[skip + 1..];
+            }
+        }
+    }
+    Some(chain)
+}
+
+/// Whether a bare command word can be looked up as `${functions[name]}` by the runtime guard.
+fn is_guardable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+}
+
+/// Walks the tree and returns the command names the runtime guard has to check, or the first
+/// reason the text is not pure.
+fn scan(root: Node<'_>, src: &str) -> Result<Vec<String>, Impurity> {
+    let mut names = BTreeSet::new();
+    // The flag says whether the node is inside a subshell, a command substitution or a process
+    // substitution: what runs there never reaches the parent shell, forked or not.
+    let mut stack: Vec<(Node<'_>, bool)> = vec![(root, false)];
+    while let Some((node, isolated)) = stack.pop() {
+        if !node.is_named() {
+            if node.kind() == "&"
+                && node
+                    .parent()
+                    .is_none_or(|parent| parent.kind() != "binary_expression")
+            {
+                return Err(Impurity::Background);
+            }
+            continue;
+        }
+        let kind = node.kind();
+        match kind {
+            "function_definition" => {
+                return Err(Impurity::StatefulConstruct("a function definition"));
+            }
+            "declaration_command" if !isolated => {
+                return Err(Impurity::StatefulConstruct(
+                    "`export`/`declare`/`typeset`/`local`",
+                ));
+            }
+            "unset_command" if !isolated => {
+                return Err(Impurity::StatefulConstruct("`unset`"));
+            }
+            "variable_assignments" if !isolated => {
+                return Err(Impurity::StatefulConstruct("an assignment"));
+            }
+            "variable_assignment" if !isolated => {
+                // `FOO=1 cmd` scopes the assignment to the command; a bare assignment does not.
+                if node
+                    .parent()
+                    .is_none_or(|parent| parent.kind() != "command")
+                {
+                    return Err(Impurity::StatefulConstruct("an assignment"));
+                }
+            }
+            "command" => match command_words(node, src).and_then(|words| command_chain(&words)) {
+                Some(chain) => {
+                    for name in chain {
+                        if ZSH_CONTROL_WORDS.contains(&name.as_str()) {
+                            return Err(Impurity::ZshConstruct(name));
+                        }
+                        if isolated {
+                            continue;
+                        }
+                        if STATEFUL_BUILTINS.contains(&name.as_str()) {
+                            return Err(Impurity::StatefulBuiltin(name));
+                        }
+                        if is_guardable_name(&name) {
+                            names.insert(name);
+                        } else if !name.contains('/') && name != ":" {
+                            return Err(Impurity::UnsupportedCommandName(name));
+                        }
+                    }
+                }
+                None if !isolated => return Err(Impurity::DynamicCommandName),
+                None => {}
+            },
+            _ => {}
+        }
+        let child_isolated = isolated
+            || matches!(
+                kind,
+                "subshell" | "command_substitution" | "process_substitution"
+            );
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push((child, child_isolated));
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pure(command: &str) -> Plan {
+        match classify(command) {
+            Verdict::Pure(plan) => plan,
+            Verdict::Impure(why) => panic!("expected a pure command, got `{why}` for {command:?}"),
+        }
+    }
+
+    fn impure(command: &str) -> Impurity {
+        match classify(command) {
+            Verdict::Impure(why) => why,
+            Verdict::Pure(plan) => {
+                panic!("expected an impure command, got {plan:?} for {command:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_command_is_forked_whole() {
+        let plan = pure("cargo test");
+        assert_eq!(plan.prefix, "");
+        assert_eq!(plan.body, "cargo test");
+        assert_eq!(plan.command_names, ["cargo"]);
+    }
+
+    #[test]
+    fn pipelines_lists_and_redirects_are_pure() {
+        for command in [
+            "cargo test 2>&1 | tail -n 50",
+            "make -j8 && make test",
+            "a || b && c",
+            "echo start; sleep 100; echo done",
+            "npm run build 2>&1 | tee build.log",
+            "sleep 100",
+            "exit 3",
+            "[[ -f Cargo.toml ]] && cargo build",
+            "if [ -f x ]; then cat x; else echo no; fi",
+            "for f in *.txt; do wc -l \"$f\"; done",
+            "until curl -sf localhost:8080; do sleep 1; done",
+            "while ! pgrep -x server; do sleep 1; done; echo up",
+            "python3 - <<'PY'\nprint(1)\nPY",
+            "cat <<EOF\nhello $(date)\nEOF",
+            "FOO=1 BAR=2 cargo test",
+            "env FOO=1 cargo test",
+            "! false",
+            "{ echo a; echo b; } | sort",
+            "case $x in a) echo a;; *) echo other;; esac",
+            "echo $(( 1 + 2 ))",
+            "echo hi # a trailing comment",
+            "./scripts/run.sh --flag",
+            "/usr/bin/env python3 -V",
+            "~/bin/tool --run",
+            "diff <(sort a) <(sort b)",
+        ] {
+            pure(command);
+        }
+    }
+
+    #[test]
+    fn the_command_names_are_the_distinct_bare_words_that_run_in_the_shell() {
+        assert_eq!(
+            pure("cargo test 2>&1 | grep -E 'ok|FAILED' | tail -n 5; echo done").command_names,
+            ["cargo", "echo", "grep", "tail"]
+        );
+        // Paths cannot be shell functions; subshells and substitutions never reach the parent.
+        assert_eq!(
+            pure("./run.sh && (cd sub && make) && echo $(date)").command_names,
+            ["echo"]
+        );
+        assert_eq!(
+            pure("time command cargo build").command_names,
+            ["cargo", "command", "time"]
+        );
+        assert_eq!(pure("noglob ls *.rs").command_names, ["ls", "noglob"]);
+        assert_eq!(pure("git-lfs ls-files").command_names, ["git-lfs"]);
+        assert_eq!(pure("a.b+c-d_e arg").command_names, ["a.b+c-d_e"]);
+        // `:` is a builtin that does nothing, so no function guard is needed for it.
+        assert_eq!(pure(": && true").command_names, ["true"]);
+    }
+
+    #[test]
+    fn a_leading_cd_stays_in_the_shell() {
+        let plan = pure("cd /tmp && cargo test");
+        assert_eq!(plan.prefix, "cd /tmp && ");
+        assert_eq!(plan.body, "cargo test");
+
+        let plan = pure("cd \"$(git rev-parse --show-toplevel)\" && make -j8 && make test");
+        assert_eq!(plan.prefix, "cd \"$(git rev-parse --show-toplevel)\" && ");
+        assert_eq!(plan.body, "make -j8 && make test");
+        assert_eq!(plan.command_names, ["make"]);
+
+        let plan = pure("cd /x; cargo test; echo done");
+        assert_eq!(plan.prefix, "cd /x; ");
+        assert_eq!(plan.body, "cargo test; echo done");
+
+        let plan = pure("cd /x\ncargo test\necho done");
+        assert_eq!(plan.prefix, "cd /x\n");
+        assert_eq!(plan.body, "cargo test\necho done");
+
+        let plan = pure("cd -- /x # go there\n\ncargo test");
+        assert_eq!(plan.prefix, "cd -- /x # go there\n\n");
+        assert_eq!(plan.body, "cargo test");
+
+        let plan = pure("cd /x && a | b");
+        assert_eq!(plan.prefix, "cd /x && ");
+        assert_eq!(plan.body, "a | b");
+
+        let plan = pure("cd /x && (a || b)");
+        assert_eq!(plan.body, "(a || b)");
+    }
+
+    #[test]
+    fn prefix_and_body_always_rebuild_the_original_text() {
+        for command in [
+            "cd /tmp && cargo test",
+            "cd /x; a; b",
+            "cd /x\n\n  a",
+            "cargo test",
+            "cd /x && a && b && c",
+        ] {
+            let plan = pure(command);
+            assert_eq!(format!("{}{}", plan.prefix, plan.body), command);
+        }
+    }
+
+    #[test]
+    fn a_cd_that_cannot_be_split_off_without_changing_the_control_flow_is_impure() {
+        // `||` and a later `;` make the right operand's fate depend on the `cd`.
+        for command in [
+            "cd /x && a || b",
+            "cd /x || a",
+            "cd /x && a; b",
+            "cd /x && a && b || c",
+            "cd /x & a",
+            "a && cd /x && b",
+            "cd /x && cd /y && make",
+        ] {
+            assert!(
+                matches!(
+                    impure(command),
+                    Impurity::StatefulBuiltin(_) | Impurity::Background
+                ),
+                "{command}"
+            );
+        }
+        assert_eq!(impure("cd /tmp"), Impurity::NothingToWrap);
+        assert_eq!(impure("cd /tmp;"), Impurity::NothingToWrap);
+    }
+
+    #[test]
+    fn state_changing_builtins_are_impure() {
+        for (command, builtin) in [
+            ("source .venv/bin/activate && pytest", "source"),
+            (". env.sh && run", "."),
+            ("pushd sub && make", "pushd"),
+            ("popd", "popd"),
+            ("set -e; cargo test", "set"),
+            ("setopt nullglob; ls *.x", "setopt"),
+            ("unsetopt x; ls", "unsetopt"),
+            ("alias ll='ls -l'; ll", "alias"),
+            ("unalias ll", "unalias"),
+            ("eval \"$cmd\"", "eval"),
+            ("exec cargo test", "exec"),
+            ("trap 'rm x' EXIT; sleep 1", "trap"),
+            ("umask 077; touch x", "umask"),
+            ("ulimit -n 4096; run", "ulimit"),
+            ("read line; echo $line", "read"),
+            ("let x=1", "let"),
+            (
+                "while read line; do echo \"$line\"; done < input.txt",
+                "read",
+            ),
+            ("wait", "wait"),
+            ("jobs", "jobs"),
+            ("disown", "disown"),
+            ("autoload -U x", "autoload"),
+            ("echo hi | read x", "read"),
+            ("command cd /tmp", "cd"),
+            ("builtin cd /tmp", "cd"),
+            ("time cd /tmp", "cd"),
+            ("noglob source x", "source"),
+            ("if true; then cd /tmp; fi", "cd"),
+            ("true && { cd /tmp; ls; }", "cd"),
+            ("return 3", "return"),
+        ] {
+            assert_eq!(
+                impure(command),
+                Impurity::StatefulBuiltin(builtin.to_string()),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn state_changing_builtins_inside_a_subshell_or_substitution_are_harmless() {
+        for command in [
+            "(cd sub && make)",
+            "(export A=1; run)",
+            "echo $(cd /tmp && pwd)",
+            "echo \"$(export A=1; echo $A)\"",
+            "diff <(cd a && ls) <(cd b && ls)",
+            "(exec cargo test)",
+            "(trap 'x' EXIT; run)",
+            "(set -e; a; b)",
+            "(f() { :; }; f)",
+        ] {
+            if command.contains("f()") {
+                // Function definitions are refused everywhere.
+                assert_eq!(
+                    impure(command),
+                    Impurity::StatefulConstruct("a function definition")
+                );
+            } else {
+                pure(command);
+            }
+        }
+    }
+
+    #[test]
+    fn declarations_assignments_and_functions_are_impure() {
+        for command in [
+            "export A=1 && cargo test",
+            "declare -x A=1; cargo test",
+            "typeset -g A=1",
+            "local x=1",
+            "readonly X=1",
+            "unset PATH",
+            "A=1; cargo test",
+            "A=1 B=2",
+            "x=$(date); echo $x",
+            "f() { cargo test; }; f",
+            "function f { :; }; f",
+            "! A=1",
+        ] {
+            assert!(
+                matches!(impure(command), Impurity::StatefulConstruct(_)),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn background_jobs_are_impure() {
+        for command in [
+            "cargo test &",
+            "a & b",
+            "nohup server &",
+            "(a &)",
+            "sleep 1 & wait",
+        ] {
+            assert!(
+                matches!(
+                    impure(command),
+                    Impurity::Background | Impurity::StatefulBuiltin(_)
+                ),
+                "{command}"
+            );
+        }
+        assert_eq!(impure("cargo test &"), Impurity::Background);
+        // An ampersand that is not a job-control operator is fine.
+        for command in [
+            "a && b",
+            "a 2>&1",
+            "a &> out.log",
+            "echo $((1 & 3))",
+            "echo 'a & b'",
+            "echo \"a & b\"",
+            "echo a\\&b",
+        ] {
+            pure(command);
+        }
+    }
+
+    #[test]
+    fn zsh_only_control_words_are_impure() {
+        for command in [
+            "repeat 3 cd /tmp",
+            "foreach x (a b); cd $x; end",
+            "coproc cat",
+            "always",
+        ] {
+            assert!(
+                matches!(
+                    impure(command),
+                    Impurity::ZshConstruct(_) | Impurity::SyntaxError
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_name_built_from_an_expansion_is_impure() {
+        for command in [
+            "$cmd args",
+            "\"$cmd\" args",
+            "${tool} run",
+            "$(which x) run",
+            "`which x` run",
+            "x$y z",
+            "time $cmd",
+        ] {
+            assert!(
+                matches!(
+                    impure(command),
+                    Impurity::DynamicCommandName | Impurity::SyntaxError
+                ),
+                "{command}"
+            );
+        }
+        // Expansions in the arguments are fine.
+        pure("echo $HOME \"$PWD\" $(date)");
+        // A dynamic name inside a substitution is isolated.
+        pure("echo $($cmd args)");
+    }
+
+    #[test]
+    fn a_command_name_with_a_literal_slash_is_a_path_whatever_it_expands_to() {
+        for command in [
+            "$HOME/bin/tool run",
+            "\"$HOME/bin/tool\" run",
+            "\"$(git rev-parse --show-toplevel)/scripts/test.sh\"",
+            "${ROOT}/run.sh --all",
+            "$PWD/gradlew build",
+            "x$y/z",
+        ] {
+            let plan = pure(command);
+            assert_eq!(plan.command_names, Vec::<String>::new(), "{command}");
+        }
+        // The slash must be literal text: one inside an expansion says nothing about the result.
+        for command in [
+            "${tool/a/b} run",
+            "${x:-/usr/bin/y} run",
+            "$(echo /bin/ls) run",
+        ] {
+            assert_eq!(impure(command), Impurity::DynamicCommandName, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_name_that_is_not_a_plain_word_is_impure() {
+        // These either fail to parse as a plain word or are assignments; none may be pure.
+        for command in ["l*", "\\ls", "'a b' arg", "{a,b}", "a=b=c"] {
+            assert!(!matches!(classify(command), Verdict::Pure(_)), "{command}");
+        }
+    }
+
+    #[test]
+    fn broken_or_blank_text_is_impure() {
+        assert_eq!(impure(""), Impurity::Empty);
+        assert_eq!(impure("   \n\t "), Impurity::Empty);
+        assert_eq!(impure("# only a comment"), Impurity::Empty);
+        assert_eq!(impure("echo \"unterminated"), Impurity::SyntaxError);
+        assert_eq!(impure("if then"), Impurity::SyntaxError);
+        assert_eq!(impure("a &&"), Impurity::SyntaxError);
+        assert_eq!(impure("cd /x &&"), Impurity::SyntaxError);
+        assert_eq!(impure("echo ${"), Impurity::SyntaxError);
+        assert_eq!(
+            impure(&"x".repeat(MAX_COMMAND_BYTES + 1)),
+            Impurity::TooLarge
+        );
+        pure(&format!("echo {}", "x".repeat(MAX_COMMAND_BYTES - 10)));
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_panic() {
+        // A deterministic spread of hostile inputs: truncated constructs, odd characters, deep
+        // nesting and non-ASCII text.
+        let mut inputs: Vec<String> = vec![
+            "(((((((((((((((((((((((((((((((a)))))))))))))))))))))))))))))))".into(),
+            "\u{0}\u{1}\u{7f}".into(),
+            "echo \u{e9}\u{4e2d}\u{6587}\u{1f600}".into(),
+            "cd \u{4e2d}\u{6587} && echo ok".into(),
+            "<<".into(),
+            "<<EOF".into(),
+            "$((".into(),
+            "$(".into(),
+            "`".into(),
+            "{".into(),
+            "}".into(),
+            ";".into(),
+            "&&".into(),
+            "|".into(),
+            "\\".into(),
+            "'".into(),
+        ];
+        for depth in 0..40 {
+            inputs.push(format!("{}echo x{}", "(".repeat(depth), ")".repeat(depth)));
+            inputs.push(format!("{}a{}", "$(".repeat(depth), ")".repeat(depth)));
+        }
+        for input in inputs {
+            let _ = classify(&input);
+        }
+    }
+
+    #[test]
+    fn the_verdict_does_not_depend_on_surrounding_whitespace_and_comments() {
+        let plain = pure("cargo test");
+        for command in [
+            "  cargo test  ",
+            "\ncargo test\n",
+            "# note\ncargo test",
+            "cargo test # note",
+        ] {
+            assert_eq!(
+                pure(command).command_names,
+                plain.command_names,
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn impurity_has_a_readable_reason() {
+        assert_eq!(
+            impure("source x").to_string(),
+            "`source` changes the state of the shell that runs it"
+        );
+        assert_eq!(
+            impure("a &").to_string(),
+            "the command starts a background job with `&`"
+        );
+    }
+}
