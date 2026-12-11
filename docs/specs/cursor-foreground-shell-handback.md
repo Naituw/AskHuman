@@ -1,7 +1,7 @@
 # Cursor 前台 Shell 超时「透明交还」（B2）规格
 
-> 状态：**实现中**（静态判定、改写生成器、差分夹具、等待器与 `__bg` 兼容、hook 接入与设置说明已落地并通过测试；真机实验待用户批准后进行，见 §11）· 日期：2026-12-11 · 分支：`feat/cursor-shell-handback`（独立 Dev Worktree `../HumanInLoop-handback`）· 关联项目待办 #5
-> 适用：Cursor Desktop 3.33.x（`agent-host-daemon`）· macOS · zsh。其他平台 / 其他 Shell 不改写（特性自动关闭）。
+> 状态：**实现完成，真机 A/B 实验已通过**（静态判定、改写生成器、差分夹具、等待器与 `__bg` 兼容、hook 接入与设置说明已落地并通过测试；2026-12-11 在 Cursor Desktop 3.34.8 上做了「改写 vs 原生」对照实验，见 §10 L6：改写组在 T 准点以退出码 0 返回、不进入 Cursor 后台登记表、作业跑完、**没有唤醒回合**；对照组被收编并多出 1 个唤醒回合。尚未实测：非 Run Everything 的权限模式与沙箱，见 §9）· 日期：2026-12-11 · 分支：`feat/cursor-shell-handback`（独立 Dev Worktree `../HumanInLoop-handback`）· 关联项目待办 #5
+> 适用：Cursor Desktop 3.33.x–3.34.x（源码核对于 3.33.23 的 `agent-host-daemon`，真机实验于 3.34.8）· macOS · zsh。其他平台 / 其他 Shell 不改写（特性自动关闭）。
 > 标记：✅ 已验证（源码 / 本机实测）· 🔶 推断（有源码依据但未端到端验证）· ❓ 未验证（实现阶段由测试或真机实验覆盖）
 
 ## 0. 一句话
@@ -78,6 +78,8 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 ## 4. Cursor 原生实现事实
 
 > 来源：`/Applications/Cursor.app/.../agent-host-daemon/dist/bin/daemon.cjs`（3.33.23，约 24 MB 单文件）。字符偏移随版本变化，**以函数名检索**。
+>
+> **3.34.8 复核（真机，2026-12-11）**：会话宿主进程是 `~/.grok/runtime/<hash>/host-dist/bin/xai-grok-agent-host.cjs`（`--grok-host-server`，数据目录 `~/.grok/agent-host-daemon`），与 `daemon.cjs` 同一代码谱系（同名的 hook 加载 / 工作区信任 / Shell 执行器 / 后台唤醒）；本节事实在它上面全部复现，见 §10 L6。该宿主交给 hook 的载荷里 `cursor_version` / `model` 是 `"headless"`、`transcript_path` 是 `null`、`tool_input.cwd` 是空串、`tool_input.timeout` 就是模型声明的 `block_until_ms`；hook 进程的环境里未见 `CURSOR_CONVERSATION_ID`，会话 ID 取自载荷的 `session_id`（与 `conversation_id` 相同）。
 
 ### 4.1 Shell 执行模型 ✅
 
@@ -307,9 +309,9 @@ fi
 
 | # | 项 | 状态 | 处理 |
 |---|---|---|---|
-| R1 | Cursor 弹窗实际显示的是否为改写后的文本 | 🔶 | 真机实验核对 |
-| R2 | Cursor 内置 tree-sitter-bash 版本对改写文本的解析结果（是否出现 `ERROR`、解析出的命令集合） | ❓ | 用同版本 grammar 做对拍单测；真机核对 `parserCommandCount` 日志 |
-| R3 | 沙箱内 AskHuman 能否执行、状态目录是否可写 | ❓ | 运行时 `CURSOR_SANDBOX` 守卫已规避；真机实验核对「预批准」与回退分支 |
+| R1 | Cursor 弹窗实际显示的是否为改写后的文本 | 🔶 未实测 | 真机实验用的是 Run Everything 账号，没有审批弹窗；Allowlist / Ask every time 需要另换账号核对（D9：只在设置说明里写明审批会变多）。间接证据：`updated_input` 在真机上确实落地（实验 A 的改写生效），而权限判定在它之后（§4.3） |
+| R2 | Cursor 内置 tree-sitter-bash 版本对改写文本的解析结果（是否出现 `ERROR`、解析出的命令集合） | ❓ 未核对 | 用同版本 grammar 做对拍单测（L1）；真机实验没有采集 `parserCommandCount` 日志 |
+| R3 | 沙箱内 AskHuman 能否执行、状态目录是否可写 | ❓ 未实测 | 运行时 `CURSOR_SANDBOX` 守卫已规避（改写文本的 `else` 分支原样执行原命令，L2 夹具覆盖）；真机实验的 Run Everything 账号 `CURSOR_SANDBOX` 为空、走的是改写分支，沙箱下的「预批准」与回退分支没有在真机上看过 |
 | R4 | `zshexit` / `TRAPEXIT` 等用户 rc 钩子在子 shell 退出时的行为（可能覆盖或重复我们的 EXIT trap） | ❓ | 差分测试加入带 `zshexit` 的快照 |
 | R5 | 用户函数 / 别名守卫的覆盖面（运行时动态定义的函数、`autoload` 桩函数） | 🔶 | `autoload` 桩函数也是 `$functions` 条目，会被守卫命中（保守走原生） |
 | R6 | 极端洪泛输出占满磁盘 | ❓ | 回合结束清理；`__bg status` 对超大日志告警；必要时加上限（首版不做，列入后续） |
@@ -317,10 +319,13 @@ fi
 | R8 | 与第三方 hook 的 `updated_input` 抢占 | 🔶 | 先到先得，落选则等于未改写（安全） |
 | R9 | 审批变多 / 弹窗诱导放行 `exec`、`trap` | ✅ 已知，已接受（D9） | 设置说明写明；附录 A 为后手 |
 | R10 | 作业持有的子进程在 zsh 退出后继续运行时的归属（进程组、`clean_session` 杀组） | 🔶 | 集成测试覆盖 `killpg` 范围只含该次调用 |
-| R11 | 原生 stdin 是管道还是 `/dev/null` | ✅ 已解决 | 源码：`pipeStdin = shouldBackgroundOnTimeout && !closeStdin && smartModeApproval === undefined`；改写不重定向 stdin，作业继承 `eval` 当时的 stdin，与原生一致（`( … ) &` 不改 stdin，实测）。真机实验只需复核「作业持有 Cursor 的 stdin 管道读端不影响调用收尾」（Node 的 `close` 事件只等 stdout / stderr / fd3-5，不等 stdin）|
-| R12 | Cursor 的 `postToolUse` / 其他 hook 看到的 `command` 可能是**改写后**的文本；daemon 的活动展示只在 Pre 阶段取原命令，但 Post 阶段的 `observation` 若含命令文本会出现包装串 | ❓ | 真机核对 Post 输入；必要时在 `result.rs` 按签名（`__bg handback await --dir`）从 `spec.json` 还原原命令；L3 覆盖 |
+| R11 | 原生 stdin 是管道还是 `/dev/null` | ✅ 已解决（源码 + 真机） | 源码：`pipeStdin = shouldBackgroundOnTimeout && !closeStdin && smartModeApproval === undefined`；改写不重定向 stdin，作业继承 `eval` 当时的 stdin，与原生一致（`( … ) &` 不改 stdin，实测）。真机（实验 A）：交还后作业继续持有 Cursor 的 stdin 管道读端，调用仍在 T 准点收尾、会话照常往下走（Node 的 `close` 事件只等 stdout / stderr / fd3-5，不等 stdin）|
+| R12 | Cursor 的 `postToolUse` / 其他 hook 看到的 `command` 可能是**改写后**的文本 | ✅ 已解决（真机） | 真机：Post 的 `tool_input.command` 是**改写后**的文本；`tool_output` 是 `{"output": …, "exitCode": 0}` 的 JSON 字符串（`output` 里含交还提示），另有 `duration`（毫秒，实验里 35377）。AskHuman 对 Post 只做「清除当前工具」（`registry.rs`），不读 `command`，所以**不需要**还原原命令；Pre 阶段的活动展示看到的仍是原文 |
 | R13 | 等待器启动失败（二进制在 hook 与执行之间被替换 / 损坏）时，作业已经 fork 并继续跑，调用却以失败码结束，agent 可能重试 ⇒ 命令执行两次 | 🔶 已知 | 改写只在 hook 刚成功运行同一个二进制之后发出；`-x` 守卫挡住「不可执行」；安装脚本是原子替换。不为这种情形增加模板复杂度 |
 | R14 | 命令结束后残留的、握着日志文件的子进程不会被 Cursor 的 5 s 关闭陷阱杀掉（见 §7） | 🔶 已知 | 纯命令不含顶层 `&`；残留来自被调用脚本自身的后台化。回合结束时若它们在 `__bg` 登记过的作业组里会被 `clean_session` 带走，否则与原生里 `nohup … &` 的存活语义相同 |
+| R15 | 宿主只在工作区被信任时才加载**项目级** hook（标记文件 `<数据目录>/projects/<slug>/.workspace-trusted`，slug = 工作区绝对路径里的非字母数字换成 `-`、折叠并去掉首尾；或宿主参数 `--trusted-workspaces`；数据目录是 `$CURSOR_DATA_DIR` 或 `~/.cursor`，Grok 托管的宿主是 `~/.grok/agent-host-daemon`） | ✅ 已知 | 产品用的是**用户级** hook（`~/.cursor/hooks.json`），不受影响；只影响怎么做真机实验（实验里在两个数据目录下都放了标记文件，结束后删除） |
+| R16 | 载荷里的 `tool_input.cwd` 是空串 ⇒ 作业登记（`meta.json`）里的 `cwd` 为空 | ✅ 已知，无影响 | 开头的 `cd X &&` 留在 Cursor 的 shell 里，工作目录由 Cursor 的状态回写维护；`__bg status` 只是没有 cwd 可显示 |
+| R17 | agent 在交还后用提示里的 `AskHuman __bg wait / status / stop <job>` 跟进时，会话 ID 取自 agent 自己 shell 的 `CURSOR_CONVERSATION_ID`，必须等于 hook 载荷里的 `session_id`（作业目录的会话段） | 🔶 未直接实测 | 与既有 B1+ 的 `__bg start` 依赖同一约定（Cursor 每次给 shell 注入该变量，§4.1）；实验里按约定禁止 agent 运行 AskHuman，所以没有现场验证 |
 
 ## 10. 测试计划（必须全部落地后才能默认对用户开放）
 
@@ -352,8 +357,26 @@ fi
 ### L5 · 配置与界面
 设置说明含「审批可能变多」的中英文；`CursorDesktopSettings.test.ts` 更新；i18n 对齐检查；无新增配置键（保证旧配置兼容）。
 
-### L6 · 真机实验（**运行前必须先向用户申请**，D6）
-在真实 Cursor 执行器里 fork 一个约 5 s 的 `sleep`，用最终改写形态，观察：未被收编 / 未被杀 / 未触发唤醒；各权限模式（Run Everything / Allowlist / Ask every time / 沙箱）下的审批行为与弹窗文本（R1、R3）；`parserCommandCount` 等日志（R2）；交还后孤儿作业继续持有 Cursor 的 stdin 管道读端是否影响调用收尾（R11）；`postToolUse` hook 输入里 `command` 是原文还是改写文本（R12）。最坏情况多一次计费唤醒。
+### L6 · 真机实验（D6，**运行前必须先向用户申请**；2026-12-11 已完成 A/B 对照）
+**计划**：在真实 Cursor 执行器里用最终改写形态，观察：未被收编 / 未被杀 / 未触发唤醒；各权限模式（Run Everything / Allowlist / Ask every time / 沙箱）下的审批行为与弹窗文本（R1、R3）；`parserCommandCount` 等日志（R2）；交还后孤儿作业继续持有 Cursor 的 stdin 管道读端是否影响调用收尾（R11）；`postToolUse` hook 输入里 `command` 是原文还是改写文本（R12）。最坏情况多一次计费唤醒。
+
+**实际做法**（用户 2026-12-11 逐项批准：1 次 dry-run + 2 个计费任务，模型 `grok-4.7`）：不用 SDK / CLI，直接用 AskHuman 自带的 `__cursor-desktop`（Molten RPC）在另一台 Mac（Cursor Desktop 3.34.8，Run Everything，有配额的账号）的 Desktop 里各建一个任务，两个任务的提示词完全相同：(1) `cd <工作区> && sh -c 'echo d6-start; sleep 50; echo d6-end'`，`block_until_ms: 35000`；(2) `date`，`block_until_ms: 10000`；(3) 原样回显步骤 1 的工具返回；最后一行写 `[user_confirmed_end_turn]`（免去停止确认卡，仅限这两个任务）。区别只有一处：**实验组 A** 的工作区有项目级 hook（`preToolUse` → 本分支 debug 二进制的 `__agent-hook cursor activity`，隔离实例；项目级 hook 需要工作区信任，见 R15），**对照组 B** 没有。结果数据取自宿主的会话库（`sessions/<id>/session.sqlite` 里的 prompt 历史）、hook 载荷日志、进程采样和 Cursor 的 `terminals/` 目录。
+
+| | 实验组 A（改写） | 对照组 B（原生） |
+|---|---|---|
+| 第 1 步在 T = 35 s 时 | hook 把 `timeout` 35000 → 50000（T + 15 s），命令按 §5.3 改写；调用在约 35.2 s 以 `Exit code: 0` 返回，输出 `d6-start` + 交还提示（`The command is still running after 35s. It was NOT moved to Cursor's background registry; it continues as AskHuman job bg-…`），Cursor 记 `Command completed in 35171 ms` | `The command did not complete in 35000ms and was sent to the background. Shell ID: 861208 …` |
+| Cursor 后台登记表 | **没有条目**（200 s 的采样窗口内，会话的 `terminals/` 目录下始终没有出现文件） | 约 +38 s 出现 `terminals/861208.txt`，最终 `succeeded`、`running_for_ms: 50316`、退出码 0 |
+| 作业 | 调用返回后继续跑完：`sleep 50` 按时结束，`exit` 文件 `0`，`stdout.log` = `d6-start` + `d6-end`，`stderr.log` 空；没有被 5 s 关闭陷阱 / 进程组清理波及；等待器进程在 T 退出 | 由 Cursor 登记表管理，+50 s 成功退出 |
+| 会话里的回合 | **只有 1 个用户回合**（会话库共 6 条：提示词 → Shell → 结果 → `date` → 结果 → 最终回复）。作业在回合结束后才退出，之后 ≥ 140 s 的观察窗口内没有任何新回合（`meta.json` 的 `updatedAtMs` 不再变化） | 命令退出后多出 **1 个唤醒回合**：用户侧出现 `<system_notification> The following task has finished … status: success` + `Briefly inform the user about the task result …`，模型再回复一次（会话库共 8 条）= **一次计费的唤醒** |
+| 其他 | 第 2 步 `date`（声明 10 s ≤ 30 s）**没有被改写**（hook 输出为空）；hook 调用耗时：第一次约 1 s（时间戳精度 1 s，其中含拉起隔离守护进程），之后 < 1 s | — |
+
+**观察到的与设计一致的细节**：
+- hook 侧：项目级 hook 加载并生效；`updated_input` 只改了 `command` 与 `timeout`；载荷形状与 §4 开头的 3.34.8 复核一致。
+- Post hook：`tool_input.command` 是改写后的文本，`tool_output` 为 JSON 字符串、`duration` 35377 ms（R12）。
+- 交还登记：`meta.json`（`pid` / `pgid` / 启动时刻指纹）、`handback.json`（`handed_back_at_ms` 与 T 吻合，`waiter_pid`）、`exit`（`0`）、`stdout.log` 完整。作业的 `pgid` 就是 Cursor 那个 zsh 的进程组（作业没有自己建组）。
+- 模型侧：第 1 步工具结果对模型就是一次正常结束的调用（`Exit code: 0`，没有任何「已转入后台」的字样），模型在最终回复里据实说明「尚未结束，也没有被转入 Cursor 的后台注册表，而是作为仍在运行的 AskHuman job 交还」。
+
+**未覆盖（按 D6 / D9 的约定）**：非 Run Everything 的权限模式（弹窗文本、审批次数，R1）、沙箱（R3）、`parserCommandCount` 日志（R2）、agent 交还后用 `__bg wait` 跟进（R17）；这些需要另一个账号配置或另一次计费任务，均待用户批准后再做。
 
 ### L7 · 性能
 对比原生 / 改写的 p50 / p90（琐碎命令与重命令）；30 MB 输出吞吐；等待器空闲 CPU ≈ 0。（差分夹具里已有 7 次中位耗时与 30 MB 输出的对比，见 §8；正式构建的二进制在安装后再测一次。）
@@ -368,8 +391,9 @@ fi
 6. `feat(cursor): add the __bg handback waiter`（等待器 + 登记 + `__bg` 兼容，L2 交还专项 / L4）。
 7. `feat(cursor): rewrite long foreground shell commands in preToolUse`（L1 / L3，含设置说明）。
 8. `docs(cursor): record the handback invariants and measurements`（`docs/architecture-invariants.md` 与本文档的落地更新）。
+9. `docs(cursor): record the handback real-executor experiment`（本文档 §10 L6 / §9 的真机实验结果，调查文档加一句指向）。
 
-提交信息遵循 Conventional Commits，非用户可见变更带 `Release-Note: skip`，并按功能拆分，不做一个大提交。（面向用户的 release note 等真机实验通过、特性可以对用户宣布时再补。）
+提交信息遵循 Conventional Commits，非用户可见变更带 `Release-Note: skip`，并按功能拆分，不做一个大提交。（面向用户的 release note 等特性可以对用户宣布时再补；Run Everything 下的真机实验已通过，非 Run Everything 与沙箱未实测。）
 
 ## 附录 A · 备选「权限中性」形态（B2-N，未采用，D10）
 
