@@ -279,10 +279,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Cannot save note reply: {error}",
             "无法保存留言回复：{error}",
         ),
+        // The key keeps the field's internal name (`async`); the option is `--no-reply`
+        // (docs/specs/ask-call-shapes.md D12).
         "cli.asyncConflict" => pick(
             lang,
-            "--async cannot be combined with {opt}",
-            "--async 不能与 {opt} 同时使用",
+            "--no-reply cannot be combined with {opt}",
+            "--no-reply 不能与 {opt} 同时使用",
         ),
 
         // —— whats-next 固定提问（spec todo-whats-next D2）——

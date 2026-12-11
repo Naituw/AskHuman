@@ -90,6 +90,8 @@ const ASK_LEADING_FLAGS: &[&str] = &[
     "--single",
     "--output",
     "--whats-next",
+    "--no-reply",
+    // The old name of `--no-reply`; still understood, no longer shown anywhere.
     "--async",
     "--escalate",
 ];
@@ -100,11 +102,14 @@ fn notes_on() -> bool {
     crate::config::AppConfig::agent_notes_enabled()
 }
 
-/// Whether `flag` starts an ask when it comes first. `--async` only exists while notes are on, so
-/// with the switch off it is rejected like any other unknown option (the config is read only when
-/// that flag actually shows up).
+/// The flags that send a note (`--async` is the old name of `--no-reply`).
+const NOTE_FLAGS: &[&str] = &["--no-reply", "--async"];
+
+/// Whether `flag` starts an ask when it comes first. The note flags only exist while notes are on,
+/// so with the switch off they are rejected like any other unknown option (the config is read only
+/// when one of them actually shows up).
 fn is_ask_leading_flag(flag: &str) -> bool {
-    ASK_LEADING_FLAGS.contains(&flag) && (flag != "--async" || notes_on())
+    ASK_LEADING_FLAGS.contains(&flag) && (!NOTE_FLAGS.contains(&flag) || notes_on())
 }
 
 /// The pages of the settings window and the sub-pages that some of them have: `place` or
@@ -539,7 +544,7 @@ pub fn dispatch() {
         "update" => {
             exit(update_cmd::dispatch(&argv[2..]));
         }
-        // MCP server 角色：以 STDIO 暴露 ask / whats_next / todo_add，供 Codex / Claude Code / Cursor 等 MCP 客户端调用。
+        // MCP server role: exposes ask (with its whats_next handoff parameter) / show_last / todo_* over STDIO for MCP clients such as Codex / Claude Code / Cursor.
         // 每次工具调用都 spawn 一个 `AskHuman --output json …` 子进程复用既有 ask 流程（见 mcp 模块）。
         // 极端歧义（问题正好是 "mcp"）可用 `AskHuman -q mcp` 规避。
         "mcp" => {
@@ -1261,8 +1266,8 @@ fn parse_ask_with_stdin(args: &[String], lang: Lang) -> Result<args::AskArgs, St
     } else {
         None
     };
-    // The switch only matters to a command line that carries `--async`; the others never read it.
-    let notes = !args.iter().any(|a| a == "--async") || notes_on();
+    // The switch only matters to a command line that carries a note flag; the others never read it.
+    let notes = !args.iter().any(|a| NOTE_FLAGS.contains(&a.as_str())) || notes_on();
     args::parse_ask(args, lang, stdin_message, notes)
 }
 

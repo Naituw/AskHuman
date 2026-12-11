@@ -1510,29 +1510,35 @@ pub(super) fn detect_askhuman(
                 kind = parsed_kind;
             }
         }
-        // MCP `ask` 形态：message + questions[]。
+        // MCP `ask` shape: message + questions[]; with a `whats_next` object it is the handoff (see below).
         if name_l == "ask" {
             is_ah = true;
             if let Some(m) = a.get("message").and_then(|v| v.as_str()) {
                 message = m.to_string();
             }
-            if let Some(qs) = a.get("questions").and_then(|v| v.as_array()) {
-                for q in qs {
-                    if let Some(qt) = q
-                        .get("question")
-                        .and_then(|x| x.as_str())
-                        .or_else(|| q.get("message").and_then(|x| x.as_str()))
-                    {
-                        questions.push(qt.to_string());
+            if a.get("whats_next").is_some_and(Value::is_object) {
+                // The handoff is a call of `ask` (docs/specs/ask-call-shapes.md D9) whose fixed
+                // question AskHuman localizes at runtime, so it is absent from rollout arguments.
+                // Same as the CLI parser and the legacy tool: keep the report, one implicit Q&A.
+                kind = AskHumanKind::WhatsNext;
+            } else {
+                if let Some(qs) = a.get("questions").and_then(|v| v.as_array()) {
+                    for q in qs {
+                        if let Some(qt) = q
+                            .get("question")
+                            .and_then(|x| x.as_str())
+                            .or_else(|| q.get("message").and_then(|x| x.as_str()))
+                        {
+                            questions.push(qt.to_string());
+                        }
                     }
                 }
-            }
-            if message.is_empty() && questions.is_empty() {
-                message = summarize_args(name, args);
+                if message.is_empty() && questions.is_empty() {
+                    message = summarize_args(name, args);
+                }
             }
         } else if name_l == "whats_next" {
-            // AskHuman localizes the fixed whats_next question at runtime, so it is absent from
-            // rollout arguments. Match the CLI parser: keep the report and use one implicit Q&A.
+            // The legacy tool of the handoff; same reading as above.
             is_ah = true;
             kind = AskHumanKind::WhatsNext;
             if let Some(m) = a.get("message").and_then(Value::as_str) {
@@ -2597,6 +2603,39 @@ mod tests {
             None
         )
         .is_none());
+    }
+
+    /// The handoff as the `whats_next` parameter of `ask` reads like the legacy tool: a whatsNext
+    /// card with the report and one implicit question, not a card per suggested option.
+    #[test]
+    fn mcp_ask_with_whats_next_is_a_whats_next_card() {
+        let args = serde_json::json!({
+            "message": "All tests passed.",
+            "whats_next": { "options": [{ "text": "Ship it", "recommended": true }] }
+        });
+        let block = detect_askhuman("ask", Some(&args), Some("[selected_options]\nShip it"))
+            .expect("an AskHuman card");
+        assert_eq!(block.kind, AskHumanKind::WhatsNext);
+        assert_eq!(block.message, "All tests passed.");
+        assert_eq!(block.questions.len(), 1);
+        assert_eq!(block.questions[0].text, "");
+        assert_eq!(block.questions[0].answer.as_deref(), Some("Ship it"));
+
+        // A bare handoff has no report at all.
+        let bare = detect_askhuman("ask", Some(&serde_json::json!({ "whats_next": {} })), None)
+            .expect("an AskHuman card");
+        assert_eq!(bare.kind, AskHumanKind::WhatsNext);
+        assert!(bare.message.is_empty());
+
+        // An ordinary ask is still an ask card with its own questions.
+        let ordinary = detect_askhuman(
+            "ask",
+            Some(&serde_json::json!({ "questions": [{ "question": "Continue?" }] })),
+            None,
+        )
+        .expect("an AskHuman card");
+        assert_eq!(ordinary.kind, AskHumanKind::Ask);
+        assert_eq!(ordinary.questions[0].text, "Continue?");
     }
 
     /// 旧版结构化 JSON 很容易顺手兼容：按 question_index 回填，不影响当前纯文本主路径。
