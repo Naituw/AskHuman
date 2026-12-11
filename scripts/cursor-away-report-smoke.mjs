@@ -148,14 +148,16 @@ try {
   await markRead(cards.at(-1));
   console.log("PASS notes off keeps the Unread report card with its Read choice");
 
-  // An Agent cannot send a note while the switch is off: `--async` is an unknown option like any other,
-  // and nothing is stored.
-  const refused = await run(["PRIVATE NOTE", "--async"]);
-  assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /unknown option: --async/);
-  assert.doesNotMatch(refused.stdout + refused.stderr, /async_message_delivered/);
-  assert.equal(records("note").length, 0);
-  console.log("PASS notes off refuse --async as an unknown option");
+  // An Agent cannot send a note while the switch is off: `--no-reply` (and its old name `--async`) is an
+  // unknown option like any other, and nothing is stored.
+  for (const flag of ["--no-reply", "--async"]) {
+    const refused = await run(["PRIVATE NOTE", flag]);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, new RegExp(`unknown option: ${flag}`));
+    assert.doesNotMatch(refused.stdout + refused.stderr, /message_delivered/);
+    assert.equal(records("note").length, 0);
+  }
+  console.log("PASS notes off refuse --no-reply and --async as unknown options");
 
   config.experimental = { agentNotes: true }; saveConfig(); await sleep(2500);
   const beforeReport = messages.length;
@@ -230,18 +232,19 @@ try {
   await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "private-report-smoke", version: "1" } });
   mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   autoAnswer = false;
-  for (const name of ["ask", "whats_next"]) {
+  // The handoff is a parameter of `ask`; the old `whats_next` tool is no longer listed but still answers.
+  for (const [label, name, extra] of [["ask", "ask", {}], ["ask with whats_next", "ask", { whats_next: {} }], ["legacy whats_next", "whats_next", {}]]) {
     const token = randomUUID(), directory = path.join(data, "state/session-tokens");
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(directory, `${token}.json`), JSON.stringify({ agent_kind: "cursor", session_id: "private-mcp", tool_name: name, expires_at_ms: Date.now() + 30000 }), { mode: 0o600 });
     const before = cards.length;
-    const result = await rpc("tools/call", { name, arguments: { message: `MCP ${name} report`, escalate: "complete", __askhuman_session_token_v1: token } });
+    const result = await rpc("tools/call", { name, arguments: { message: `MCP ${label} report`, escalate: "complete", ...extra, __askhuman_session_token_v1: token } });
     assert.ok(!result.isError, JSON.stringify(result));
     receipt(result.content.filter(item => item.type === "text").map(item => item.text).join("\n"));
-    await until(() => cards.length === before + 1, `MCP ${name} card`);
+    await until(() => cards.length === before + 1, `MCP ${label} card`);
     await markRead(cards.at(-1));
   }
-  console.log("PASS trusted MCP ask and whats_next return end receipts before acknowledgement");
+  console.log("PASS trusted MCP ask (with and without whats_next) and the legacy whats_next tool return end receipts before acknowledgement");
   await away({ op: "end" });
   autoAnswer = true;
   assert.doesNotMatch(ok(await run(["NORMAL", "-o", "ack", "--escalate", "done"])), /cursor_away_report_saved/);
@@ -251,8 +254,8 @@ try {
   // With the switch on an Agent's own note is stored, shown with one Received button, and gone once received.
   autoAnswer = false;
   const beforeNote = cards.length, messagesBeforeNote = messages.length;
-  const delivered = ok(await run(["PRIVATE NOTE", "--async"]));
-  assert.match(delivered, /^\[async_message_delivered\]/);
+  const delivered = ok(await run(["PRIVATE NOTE", "--no-reply"]));
+  assert.match(delivered, /^\[no_reply_message_delivered\]/);
   await until(() => cards.length === beforeNote + 1, "note card");
   assert.equal(unread("note").length, 1);
   const noteChoices = cards.at(-1).keyboard.flat();
@@ -264,6 +267,15 @@ try {
   assert.match(messages.slice(messagesBeforeNote).join("\n"), /PRIVATE NOTE/);
   answer(cards.at(-1));
   await until(() => unread("note").length === 0, "note acknowledgement");
+
+  // The old name of the flag (docs/specs/ask-call-shapes.md D13) sends the same note and gets the same receipt.
+  const beforeLegacy = cards.length;
+  assert.match(ok(await run(["PRIVATE LEGACY NOTE", "--async"])), /^\[no_reply_message_delivered\]/);
+  await until(() => cards.length === beforeLegacy + 1, "legacy note card");
+  assert.equal(unread("note").length, 1);
+  answer(cards.at(-1));
+  await until(() => unread("note").length === 0, "legacy note acknowledgement");
+  console.log("PASS the old --async flag still sends the same note");
   console.log(`PASS notes on store an Agent's note, show Received and clear it; private evidence ${root}`);
 } finally {
   for (const process of children) process.kill("SIGTERM");

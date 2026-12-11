@@ -1383,9 +1383,12 @@ mod tests {
 
         // Direct AskHuman `ask` / `whats_next` MCP and lone literal CLI handoff calls pass through
         // `preToolUse` so the MCP/CLI wakeup guard can deliver a clean success receipt instead of
-        // an error-shaped hook denial.
+        // an error-shaped hook denial. `whats_next` is the old tool of the handoff, `async` the old
+        // name of `no_reply`; both are still sent by sessions that learned them.
         for direct_handoff in [
             json!({"hook_event_name": "preToolUse", "tool_name": "MCP:whats_next", "tool_input": {"message": "done"}}),
+            json!({"hook_event_name": "preToolUse", "tool_name": "MCP:ask", "tool_input": {"message": "done", "whats_next": {}}}),
+            json!({"hook_event_name": "preToolUse", "tool_name": "MCP:ask", "tool_input": {"message": "note", "no_reply": true}}),
             json!({"hook_event_name": "preToolUse", "tool_name": "MCP:ask", "tool_input": {"message": "note", "async": true}}),
             json!({"hook_event_name": "preToolUse", "tool_name": "Shell", "tool_input": {"command": "AskHuman --whats-next 'done'", "timeout": 86400000}}),
         ] {

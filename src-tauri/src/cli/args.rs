@@ -33,8 +33,9 @@ pub struct AskArgs {
     pub single: bool,
     /// 结果输出格式（全局）。
     pub output_format: crate::models::OutputFormat,
-    /// `--async`: the message is a note the Agent does not wait on
-    /// (`docs/specs/agent-notes.md`); it has no question of its own.
+    /// `--no-reply` (the old name `--async` still works): the message is a note the Agent does
+    /// not wait on (`docs/specs/agent-notes.md`); it has no question of its own. The field and
+    /// everything stored or sent keep the name `async` (docs/specs/ask-call-shapes.md D12).
     pub is_async: bool,
     /// whats-next request (spec todo-whats-next D2): Message is an optional completion report;
     /// the question is fixed, while `-o`/`-o!` supply optional suggested tasks before todos.
@@ -61,8 +62,9 @@ pub struct AskArgs {
 /// `stdin_message`：`Some` 表示命令行含 `--stdin`（值为已读好的 stdin 内容）；
 /// `None` 表示未给 `--stdin`。
 ///
-/// `notes`：留言开关（`experimental.agentNotes`，docs/specs/agent-notes.md D24）。关闭时
-/// `--async` 不存在——和任何未知选项一样报错，与留言出现之前的行为一致。
+/// `notes`: the notes switch (`experimental.agentNotes`, docs/specs/agent-notes.md D24). When it
+/// is off, `--no-reply` (and its old name `--async`, D13) does not exist: it is rejected like any
+/// unknown option, exactly as before notes were introduced.
 ///
 /// 失败时返回按 `lang` 本地化的错误描述。
 pub fn parse_ask(
@@ -172,7 +174,8 @@ pub fn parse_ask(
                 whats_next = true;
                 i += 1;
             }
-            "--async" if notes => {
+            // `--async` is the old name of `--no-reply`: still understood, no longer shown anywhere.
+            "--no-reply" | "--async" if notes => {
                 is_async = true;
                 i += 1;
             }
@@ -301,16 +304,16 @@ mod tests {
     }
 
     #[test]
-    fn async_retains_its_content_as_the_message() {
+    fn a_note_retains_its_content_as_the_message() {
         let positional = parse_ask(
-            &v(&["--async", "note", "-f", "proof.md"]),
+            &v(&["--no-reply", "note", "-f", "proof.md"]),
             Lang::En,
             None,
             true,
         )
         .unwrap();
         let piped = parse_ask(
-            &v(&["--stdin", "-f", "proof.md", "--async"]),
+            &v(&["--stdin", "-f", "proof.md", "--no-reply"]),
             Lang::En,
             Some("note".into()),
             true,
@@ -321,24 +324,55 @@ mod tests {
         assert_eq!(positional.message_text, "note");
         assert_eq!(positional.message_files, ["proof.md"]);
         assert!(positional.questions.is_empty());
-        assert!(parse_ask(&v(&["--async", "-f", "proof.md"]), Lang::En, None, true).is_ok());
-        assert!(parse_ask(&v(&["--async"]), Lang::En, None, true).is_err());
+        assert!(parse_ask(&v(&["--no-reply", "-f", "proof.md"]), Lang::En, None, true).is_ok());
+        assert!(parse_ask(&v(&["--no-reply"]), Lang::En, None, true).is_err());
     }
 
     #[test]
-    fn async_does_not_exist_while_notes_are_off() {
+    fn the_old_name_async_still_sends_the_same_note() {
+        // docs/specs/ask-call-shapes.md D13: an Agent that learned `--async` keeps working.
+        for args in [
+            ["--async", "note", "-f", "proof.md"],
+            ["note", "-f", "proof.md", "--async"],
+        ] {
+            let old = parse_ask(&v(&args), Lang::En, None, true).unwrap();
+            let new = parse_ask(
+                &v(&["--no-reply", "note", "-f", "proof.md"]),
+                Lang::En,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(old, new);
+            assert!(old.is_async);
+        }
+        // The conflicts it reports are the ones of `--no-reply`, in the new name.
+        let error =
+            parse_ask(&v(&["--async", "note", "-q", "Q?"]), Lang::En, None, true).unwrap_err();
+        assert_eq!(
+            error,
+            crate::i18n::tr(Lang::En, "cli.asyncConflict").replace("{opt}", "-q")
+        );
+        assert!(error.contains("--no-reply"), "{error}");
+        assert!(!error.contains("--async"), "{error}");
+    }
+
+    #[test]
+    fn no_reply_does_not_exist_while_notes_are_off() {
         // Docs/specs/agent-notes.md D24: with the switch off the parser answers exactly as it does
-        // for any option it does not know, so an Agent that still remembers --async learns nothing new.
+        // for any option it does not know, so an Agent that still remembers the flag learns nothing new.
         for lang in [Lang::En, Lang::Zh] {
-            for args in [
-                v(&["--async", "note"]),
-                v(&["note", "--async"]),
-                v(&["--async", "-f", "proof.md"]),
-            ] {
-                assert_eq!(
-                    parse_ask(&args, lang, None, false).unwrap_err(),
-                    crate::i18n::tr(lang, "cli.unknownOptionColon").replace("{opt}", "--async"),
-                );
+            for flag in ["--no-reply", "--async"] {
+                for args in [
+                    v(&[flag, "note"]),
+                    v(&["note", flag]),
+                    v(&[flag, "-f", "proof.md"]),
+                ] {
+                    assert_eq!(
+                        parse_ask(&args, lang, None, false).unwrap_err(),
+                        crate::i18n::tr(lang, "cli.unknownOptionColon").replace("{opt}", flag),
+                    );
+                }
             }
         }
         // Everything else parses as before.
@@ -348,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn async_conflicts_cover_question_shaping_and_escalation_in_both_languages() {
+    fn no_reply_conflicts_cover_question_shaping_and_escalation_in_both_languages() {
         let conflicts: &[(&[&str], &str)] = &[
             (&["-q", "Question"], "-q"),
             (&["--option!", "Choice"], "-o"),
@@ -362,7 +396,7 @@ mod tests {
         ];
         for lang in [Lang::En, Lang::Zh] {
             for &(flags, option) in conflicts {
-                let mut args = v(&["--async", "note"]);
+                let mut args = v(&["--no-reply", "note"]);
                 args.extend(v(flags));
                 assert_eq!(
                     parse_ask(&args, lang, None, true).unwrap_err(),

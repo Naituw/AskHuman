@@ -68,8 +68,8 @@ pub(super) async fn intercept(
         return Ok(Some(AutoReply {
             kind: AutoKind::Away,
             text: match lang {
-                Lang::Zh => "项目里还有 ⚡ 自动待办。请调用 AskHuman --whats-next（MCP whats_next）领取并执行，现有队列用尽后再自查并带理由升级汇报。".into(),
-                Lang::En => "Automatic project todos remain. Call AskHuman --whats-next (MCP whats_next) to receive and execute them. Once the queue is exhausted, reassess and escalate with a reason to report.".into(),
+                Lang::Zh => "项目里还有 ⚡ 自动待办。请调用 AskHuman --whats-next（MCP：ask 带 whats_next 参数）领取并执行，现有队列用尽后再自查并带理由升级汇报。".into(),
+                Lang::En => "Automatic project todos remain. Call AskHuman --whats-next (MCP: ask with the whats_next parameter) to receive and execute them. Once the queue is exhausted, reassess and escalate with a reason to report.".into(),
             },
         }));
     }

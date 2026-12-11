@@ -665,6 +665,52 @@ mod tests {
     }
 
     #[test]
+    fn the_handoff_and_the_note_flag_of_ask_share_the_fingerprint_of_the_handler() {
+        let fingerprint = |raw: &Value| canonical_tool_arguments_sha256("ask", raw);
+        // `async` is the old name of `no_reply`: both are the same call, and not an ordinary ask.
+        let note = serde_json::json!({"message": "FYI", "no_reply": true});
+        assert_eq!(
+            fingerprint(&serde_json::json!({"message": "FYI", "async": true})),
+            fingerprint(&note)
+        );
+        assert_ne!(
+            fingerprint(&note),
+            fingerprint(&serde_json::json!({"message": "FYI"}))
+        );
+        assert_eq!(
+            fingerprint(&serde_json::json!({"message": "FYI", "no_reply": false})),
+            fingerprint(&serde_json::json!({"message": "FYI"}))
+        );
+
+        // The handoff's options normalize like the options of a question, and the handoff is not
+        // the same call as the report on its own.
+        let raw = serde_json::json!({
+            "message": "done",
+            "whats_next": {"options": [{"text": "Next"}]}
+        });
+        let handler_shape = serde_json::json!({
+            "message": "done",
+            "whats_next": {"options": [{"text": "Next", "recommended": false}]}
+        });
+        assert_eq!(fingerprint(&raw), fingerprint(&handler_shape));
+        assert_ne!(
+            fingerprint(&raw),
+            fingerprint(&serde_json::json!({"message": "done"}))
+        );
+        assert_ne!(
+            fingerprint(&serde_json::json!({"message": "done", "whats_next": {}})),
+            fingerprint(&serde_json::json!({"message": "done"}))
+        );
+        let params: crate::mcp::ask::AskParams = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(
+            fingerprint(&raw),
+            Some(canonical_arguments_sha256(
+                &crate::mcp::ask::ask_arguments_value(&params)
+            ))
+        );
+    }
+
+    #[test]
     fn grok_claim_requires_one_candidate_in_exact_instance_partition() {
         let registry = GrokBindingRegistry::default();
         let now = crate::history::now_ms();

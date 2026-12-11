@@ -28,13 +28,13 @@ fn program_name_from(arg0: Option<&str>) -> String {
         .unwrap_or_else(|| "AskHuman".to_string())
 }
 
-/// How the `--async` line of `--help` starts, in both languages: with notes off the line is left out.
-const ASYNC_OPTION_LINE: &str = "  --async ";
+/// How the `--no-reply` line of `--help` starts, in both languages: with notes off the line is left out.
+const NO_REPLY_OPTION_LINE: &str = "  --no-reply ";
 
 /// `--help`：完整功能，按「提问 / 管理 / 帮助」三块组织（spec §4.1）。
 ///
 /// `notes` is the Agent-notes switch (`experimental.agentNotes`, docs/specs/agent-notes.md D24):
-/// while it is off nothing here mentions `--async`, which is what the text said before notes existed.
+/// while it is off nothing here mentions `--no-reply`, which is what the text said before notes existed.
 pub fn help_text(lang: Lang, notes: bool) -> String {
     let prog = program_name();
     match lang {
@@ -54,7 +54,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  --select-only           Choice only: forbid free text/attachments (each question must have options)".to_string(),
             "  --output <text|json>    Output format (default: text)".to_string(),
             "  --whats-next            Ask \"what should we do next?\" with optional suggested tasks and project todos (see --agent-help)".to_string(),
-            "  --async                 Send a message the user does not need to answer; returns at once (see --agent-help)".to_string(),
+            "  --no-reply              Send a message the user does not need to answer; returns at once (see --agent-help)".to_string(),
             "  --escalate <reason>      Escalate with a reason; use only as instructed by an away reply".to_string(),
             String::new(),
             "Management:".to_string(),
@@ -68,7 +68,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  popup reload [--force]  Reload the active Popup Host with a newer binary while preserving unsent drafts".to_string(),
             "  update prepare          Windows: drain background processes before a manual update".to_string(),
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
-            "  mcp                     Run as an MCP server over STDIO, exposing ask, whats_next, show_last, todo_add, todo_list, todo_update, and todo_complete".to_string(),
+            "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, todo_add, todo_list, todo_update, and todo_complete".to_string(),
             "  todo <sub>              Project todos: add [--auto] [-f path] <text> / list / done <n> / attach / detach / rm / clear".to_string(),
             "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
@@ -85,7 +85,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  --version, -v           Show version".to_string(),
         ]
         .into_iter()
-        .filter(|line| notes || !line.starts_with(ASYNC_OPTION_LINE))
+        .filter(|line| notes || !line.starts_with(NO_REPLY_OPTION_LINE))
         .collect::<Vec<_>>()
         .join("\n"),
         Lang::Zh => [
@@ -104,7 +104,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  --select-only           严格选择：禁用自由文本/附件（每题必须有选项）".to_string(),
             "  --output <text|json>    输出格式（默认 text）".to_string(),
             "  --whats-next            提问「接下来做什么？」，可附建议任务，本项目待办也作为选项（见 --agent-help）".to_string(),
-            "  --async                 发送无需回答的留言，立即返回（见 --agent-help）".to_string(),
+            "  --no-reply              发送无需回答的留言，立即返回（见 --agent-help）".to_string(),
             "  --escalate <理由>        带理由升级提问；仅按离开自动回复的指引使用".to_string(),
             String::new(),
             "管理:".to_string(),
@@ -117,7 +117,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  daemon <子命令>          管理后台 daemon：status/stop/restart/start/logs（stop/restart 默认等在途请求完结；--force 立即终止）".to_string(),
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
-            "  mcp                     以 MCP server（STDIO）运行，暴露 ask、whats_next、show_last、todo_add、todo_list、todo_update 与 todo_complete".to_string(),
+            "  mcp                     以 MCP server（STDIO）运行，暴露 ask、show_last、todo_add、todo_list、todo_update 与 todo_complete".to_string(),
             "  todo <子命令>            项目待办：add [--auto] [-f 路径] <文本> / list / done <编号> / attach / detach / rm / clear".to_string(),
             "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
@@ -134,7 +134,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  --version, -v           显示版本信息".to_string(),
         ]
         .into_iter()
-        .filter(|line| notes || !line.starts_with(ASYNC_OPTION_LINE))
+        .filter(|line| notes || !line.starts_with(NO_REPLY_OPTION_LINE))
         .collect::<Vec<_>>()
         .join("\n"),
     }
@@ -220,7 +220,7 @@ fn exit_code_lines(lang: Lang) -> Vec<String> {
 /// 面向 AI 的精简用法：调用方式、参数、文本结果区块与示例。
 /// 结果标记取自 `output::MARKER_*`，确保「文档」与「实际输出」一致。
 ///
-/// `notes` is the Agent-notes switch (docs/specs/agent-notes.md D24): the `--async` section is
+/// `notes` is the Agent-notes switch (docs/specs/agent-notes.md D24): the `--no-reply` section is
 /// only written while it is on, so with it off this is the text from before notes existed.
 pub fn agent_help_text(lang: Lang, notes: bool) -> String {
     let prog = program_name();
@@ -290,21 +290,21 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                     .to_string(),
             );
             out.push(
-                "  then may you end it. -o/-o! are concrete next-task suggestions only; never add"
+                "  then may you end it. -o/-o! work as above and give your suggested next"
                     .to_string(),
             );
             out.push(
-                "  an end/stop option because ending is built in. Omit them when there are no"
+                "  tasks; never add an end/stop option because ending is built in. Takes no"
                     .to_string(),
             );
-            out.push("  suggestions. Takes no -q (the question is fixed).".to_string());
+            out.push("  -q (the question is fixed).".to_string());
             out.push(String::new());
             if notes {
                 // docs/specs/agent-notes.md §4.4: says what the flag is for; the parser rejects the options
                 // that cannot go with it, so they are not listed here.
-                out.push("Non-blocking message (--async):".to_string());
+                out.push("Non-blocking message (--no-reply):".to_string());
                 out.push(format!(
-                    "  {prog} --async \"<message>\" [-f \"<file>\" ...] [--stdin]"
+                    "  {prog} --no-reply \"<message>\" [-f \"<file>\" ...] [--stdin]"
                 ));
                 out.push(
                     "  Tell the user something while you keep working: a finding, an interim result, an answer to an"
@@ -388,15 +388,15 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                     .to_string(),
             );
             out.push(
-                "  结束——仅此时才可结束。-o/-o! 只放具体的下一任务建议；不要添加结束/停止"
+                "  结束——仅此时才可结束。-o/-o! 用法同上，给出你建议的下一任务；不要添加"
                     .to_string(),
             );
-            out.push("  选项，因为结束项已内置。无建议时省略。不接受 -q（问题固定）。".to_string());
+            out.push("  结束/停止选项，因为结束项已内置。不接受 -q（问题固定）。".to_string());
             out.push(String::new());
             if notes {
-                out.push("非阻塞留言（--async）:".to_string());
+                out.push("非阻塞留言（--no-reply）:".to_string());
                 out.push(format!(
-                    "  {prog} --async \"<消息>\" [-f \"<文件>\" ...] [--stdin]"
+                    "  {prog} --no-reply \"<消息>\" [-f \"<文件>\" ...] [--stdin]"
                 ));
                 out.push(
                     "  在继续工作的同时告诉用户一件事：发现、阶段性结果、对先前问题的回答。立即返回，不期待回复。"
@@ -672,21 +672,25 @@ mod tests {
         let en = agent_help_text(Lang::En, true);
         assert!(en.contains("End-of-task handoff (--whats-next)"));
         assert!(en.contains("only after the current task is fully complete"));
-        assert!(en.contains("never add\n  an end/stop option because ending is built in"));
+        assert!(en.contains("-o/-o! work as above and give your suggested next\n  tasks; never add an end/stop option because ending is built in"));
+        assert!(!en.contains("Omit them when there are no"));
 
         let zh = agent_help_text(Lang::Zh, true);
         assert!(zh.contains("任务完成后的交接（--whats-next）"));
         assert!(zh.contains("仅在当前任务完全完成后运行"));
-        assert!(zh.contains("不要添加结束/停止\n  选项，因为结束项已内置"));
+        assert!(zh.contains(
+            "-o/-o! 用法同上，给出你建议的下一任务；不要添加\n  结束/停止选项，因为结束项已内置"
+        ));
+        assert!(!zh.contains("无建议时省略"));
     }
 
     #[test]
-    fn agent_help_says_what_async_messages_are_for() {
+    fn agent_help_says_what_no_reply_messages_are_for() {
         // docs/specs/agent-notes.md §4.4: the section says what the flag is for and what it does. It lists
-        // no prohibitions and no option limits: the parser rejects the options that cannot go with --async.
+        // no prohibitions and no option limits: the parser rejects the options that cannot go with --no-reply.
         let en = agent_help_text(Lang::En, true);
-        assert!(en.contains("Non-blocking message (--async):"));
-        assert!(en.contains("--async \"<message>\" [-f \"<file>\" ...] [--stdin]"));
+        assert!(en.contains("Non-blocking message (--no-reply):"));
+        assert!(en.contains("--no-reply \"<message>\" [-f \"<file>\" ...] [--stdin]"));
         assert!(en.contains("Tell the user something while you keep working"));
         assert!(en.contains("Returns immediately; no reply is expected."));
         assert!(!en.contains("Not for asking questions"));
@@ -695,14 +699,14 @@ mod tests {
             .find("End-of-task handoff (--whats-next):")
             .expect("handoff section");
         let note = en
-            .find("Non-blocking message (--async):")
+            .find("Non-blocking message (--no-reply):")
             .expect("note section");
         let away = en.find("Away mode:").expect("away section");
         assert!(handoff < note && note < away, "{en}");
 
         let zh = agent_help_text(Lang::Zh, true);
-        assert!(zh.contains("非阻塞留言（--async）:"));
-        assert!(zh.contains("--async \"<消息>\" [-f \"<文件>\" ...] [--stdin]"));
+        assert!(zh.contains("非阻塞留言（--no-reply）:"));
+        assert!(zh.contains("--no-reply \"<消息>\" [-f \"<文件>\" ...] [--stdin]"));
         assert!(zh.contains("在继续工作的同时告诉用户一件事"));
         assert!(zh.contains("立即返回，不期待回复"));
         assert!(!zh.contains("不要用于提问"));
@@ -710,26 +714,26 @@ mod tests {
         let handoff = zh
             .find("任务完成后的交接（--whats-next）:")
             .expect("handoff section");
-        let note = zh.find("非阻塞留言（--async）:").expect("note section");
+        let note = zh.find("非阻塞留言（--no-reply）:").expect("note section");
         let away = zh.find("离开模式:").expect("away section");
         assert!(handoff < note && note < away, "{zh}");
 
         for lang in [Lang::En, Lang::Zh] {
             assert!(
-                help_text(lang, true).contains("  --async "),
+                help_text(lang, true).contains("  --no-reply "),
                 "--help lists the flag"
             );
         }
     }
 
-    /// What the on-text adds for `--async`, taken out again: the option's `--help` line and the whole
+    /// What the on-text adds for `--no-reply`, taken out again: the option's `--help` line and the whole
     /// `--agent-help` section with the blank line that closes it.
-    fn without_async(text: &str) -> String {
+    fn without_no_reply(text: &str) -> String {
         let mut kept = Vec::new();
         let mut in_section = false;
         for line in text.lines() {
-            if line.starts_with("Non-blocking message (--async):")
-                || line.starts_with("非阻塞留言（--async）:")
+            if line.starts_with("Non-blocking message (--no-reply):")
+                || line.starts_with("非阻塞留言（--no-reply）:")
             {
                 in_section = true;
                 continue;
@@ -738,7 +742,7 @@ mod tests {
                 in_section = !line.is_empty();
                 continue;
             }
-            if !line.starts_with(ASYNC_OPTION_LINE) {
+            if !line.starts_with(NO_REPLY_OPTION_LINE) {
                 kept.push(line);
             }
         }
@@ -746,20 +750,23 @@ mod tests {
     }
 
     #[test]
-    fn with_notes_off_the_help_texts_say_nothing_about_async() {
+    fn with_notes_off_the_help_texts_say_nothing_about_no_reply() {
         // docs/specs/agent-notes.md D24: off is the text from before notes existed, so an Agent reads no
         // trace of the option, and switching it on only adds the option's own lines.
         for lang in [Lang::En, Lang::Zh] {
             let agent = (agent_help_text(lang, true), agent_help_text(lang, false));
             let help = (help_text(lang, true), help_text(lang, false));
             for off in [&agent.1, &help.1] {
+                assert!(!off.contains("--no-reply"), "{off}");
                 assert!(!off.contains("--async"), "{off}");
                 assert!(!off.contains("Non-blocking message"), "{off}");
                 assert!(!off.contains("非阻塞留言"), "{off}");
             }
-            assert!(agent.0.contains("--async") && help.0.contains("--async"));
-            assert_eq!(without_async(&agent.0), agent.1);
-            assert_eq!(without_async(&help.0), help.1);
+            assert!(agent.0.contains("--no-reply") && help.0.contains("--no-reply"));
+            // The old name is still understood but is not shown anywhere (docs/specs/ask-call-shapes.md D13).
+            assert!(!agent.0.contains("--async") && !help.0.contains("--async"));
+            assert_eq!(without_no_reply(&agent.0), agent.1);
+            assert_eq!(without_no_reply(&help.0), help.1);
         }
     }
 

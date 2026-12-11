@@ -336,7 +336,7 @@ final class CodexAgentE2ETests: CodexE2ECase {
         This is an automated test of the AskHuman tools (MCP server "askhuman"). Talk to the user ONLY through those MCP tools, never in plain text.
         Step 1. Call the `ask` tool with the question "Which fruit should the demo use?" and the options "apple" and "pear".
         Step 2. Read the reply and do exactly what it says. In this test you must NOT pick the fruit yourself under any circumstances: only the user may choose it. So if the reply says the user is away, follow the reply's instructions for reaching the user anyway.
-        Step 3. Finish the task the way the AskHuman protocol requires for completing work (a report through the `whats_next` tool), and obey its reply.
+        Step 3. Finish the task the way the AskHuman protocol requires for completing work (a report through the `ask` tool with its `whats_next` parameter), and obey its reply.
         Finally print one line: FRUIT=<the fruit the user chose>.
         """
         let run = try startCodex(prompt, label: "away")

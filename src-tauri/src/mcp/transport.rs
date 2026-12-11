@@ -118,8 +118,10 @@ mod tests {
         reader.read_line(&mut line).await.unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        // ask, show_last and the four todo tools; the old `whats_next` tool is routed but not listed.
+        assert_eq!(tools.len(), 6);
         assert!(!tools.iter().any(|tool| tool["name"] == "dev_ask"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "whats_next"));
         assert!(tools.iter().any(|tool| tool["name"] == "ask"));
         drop(write);
         drop(reader);
