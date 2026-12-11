@@ -5,7 +5,7 @@
 // variants B-D (SessionTitleFrame.vue) are prototype code.
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AskRequest, PopupInboxRequest, PopupInit } from "../lib/types";
+import type { AskRequest, PopupInboxRequest, PopupInit, SessionTitlePeriod } from "../lib/types";
 
 /**
  * The ways of showing the title that the prototype compares. `strip` is the shipped product behavior (a cell without
@@ -26,6 +26,8 @@ export interface FrameParams {
   late: number;
   /** Open the product's hover card on the Agent chip (where the title shows today besides the Sidebar). */
   hover: boolean;
+  /** How many titles the session has had (docs/specs/session-title-sync.md §7.2); below two the history is invisible. */
+  history: number;
 }
 
 export const REQUEST_ID = "proto-request-1";
@@ -59,7 +61,37 @@ export function readParams(search: string = location.search): FrameParams {
     sidebar: q.get("sidebar") === "1",
     late: Math.max(0, Number(q.get("late")) || 0),
     hover: q.get("hover") === "agent",
+    history: Math.max(0, Math.floor(Number(q.get("history"))) || 0),
   };
+}
+
+/** Earlier titles of the sample session, oldest first; the sample's own title is always the last one. */
+const FORMER_TITLES = [
+  "分析 Hopper 反编译输出",
+  "修复弹窗 Agent 标题",
+  "标题历史存储与漏斗",
+  "迁移历史记录到 SQLite",
+  "统一作答窗口设计",
+  "整理发布清单",
+];
+
+/** The title history the mock daemon reports for the sample session. */
+export function timelineSample(params: FrameParams): SessionTitlePeriod[] {
+  if (params.history < 2 || !params.title) return [];
+  const HOUR = 3_600_000;
+  const former = FORMER_TITLES.slice(-(params.history - 1));
+  const titles = [...former, params.title];
+  // The first title was only seen in the request history; later ones were given by the Agent, the user, the client.
+  const sources: SessionTitlePeriod["src"][] = ["backfill", "agent", "manual", "agent", "auto", "agent", "agent"];
+  const requests = [3, 2, 1, 4, 0, 2, 5];
+  const now = Date.now();
+  return titles.map((title, index) => ({
+    title,
+    src: sources[index % sources.length],
+    fromMs: now - (titles.length - index) * 9 * HOUR,
+    toMs: index + 1 < titles.length ? now - (titles.length - index - 1) * 9 * HOUR : null,
+    requests: requests[index % requests.length],
+  }));
 }
 
 function askRequest(id: string): AskRequest {
@@ -171,6 +203,8 @@ export function installMock(params: FrameParams): void {
         };
       case "popup_project_info":
         return { branch: "main", detached: false, worktree: null, changes: { total: 3, staged: 1, unstaged: 2, untracked: 0 } };
+      case "session_title_timeline":
+        return timelineSample(params);
       case "todos_list":
         return [];
       case "popup_setup_hint":
