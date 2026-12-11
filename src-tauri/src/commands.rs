@@ -861,6 +861,131 @@ pub struct TodoClaimView {
     lease_until_ms: u64,
 }
 
+/// Who wrote on a thread, as the window labels it. A conversation id stays on this Mac.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TodoActorView {
+    Human,
+    #[serde(rename_all = "camelCase")]
+    Agent {
+        agent_kind: String,
+    },
+}
+
+impl From<&crate::todos::Actor> for TodoActorView {
+    fn from(actor: &crate::todos::Actor) -> Self {
+        match actor {
+            crate::todos::Actor::Human => Self::Human,
+            crate::todos::Actor::Agent { agent_kind, .. } => Self::Agent {
+                agent_kind: agent_kind.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoNoteFileView {
+    /// The attachment's id on the todo (`attachments` has the file itself).
+    id: String,
+    name: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoOptionView {
+    text: String,
+    recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoAnswerView {
+    at_ms: u64,
+    by: TodoActorView,
+    selected: Vec<String>,
+    text: Option<String>,
+}
+
+/// One entry of a todo's thread (docs/specs/todo-collaboration.md D4-D6). Items of a kind this build
+/// does not know are left out: they stay in the file untouched and show up on the build that knows them.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TodoThreadItemView {
+    #[serde(rename_all = "camelCase")]
+    Note {
+        id: String,
+        at_ms: u64,
+        by: TodoActorView,
+        text: String,
+        files: Vec<TodoNoteFileView>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Question {
+        id: String,
+        at_ms: u64,
+        by: TodoActorView,
+        question: String,
+        options: Vec<TodoOptionView>,
+        answer: Option<TodoAnswerView>,
+    },
+}
+
+impl TodoThreadItemView {
+    fn from_item(item: &crate::todos::ThreadItem) -> Option<Self> {
+        match &item.body {
+            crate::todos::ThreadBody::Note(note) => Some(Self::Note {
+                id: item.id.clone(),
+                at_ms: item.at_ms,
+                by: TodoActorView::from(&item.by),
+                text: note.text.clone(),
+                files: note
+                    .files
+                    .iter()
+                    .map(|file| TodoNoteFileView {
+                        id: file.id.clone(),
+                        name: file.name.clone(),
+                        size: file.size,
+                    })
+                    .collect(),
+            }),
+            crate::todos::ThreadBody::Question(asked) => Some(Self::Question {
+                id: item.id.clone(),
+                at_ms: item.at_ms,
+                by: TodoActorView::from(&item.by),
+                question: asked.question.clone(),
+                options: asked
+                    .options
+                    .iter()
+                    .map(|option| TodoOptionView {
+                        text: option.text.clone(),
+                        recommended: option.recommended,
+                    })
+                    .collect(),
+                answer: asked.answer.as_ref().map(|answer| TodoAnswerView {
+                    at_ms: answer.at_ms,
+                    by: TodoActorView::from(&answer.by),
+                    selected: answer.selected.clone(),
+                    text: answer.text.clone(),
+                }),
+            }),
+            crate::todos::ThreadBody::Unknown(_) => None,
+        }
+    }
+}
+
+/// What a todo waits for the person to answer (the oldest question without an answer).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoWaitingView {
+    item_id: String,
+    asked_at_ms: u64,
+    question: String,
+    /// Questions still open, this one included.
+    open: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoEntryView {
@@ -873,6 +998,10 @@ pub struct TodoEntryView {
     claim: Option<TodoClaimView>,
     /// Marked as a reminder for the person: no Agent claims or completes it.
     reminder_only: bool,
+    /// What Agents and the person wrote on the todo, oldest first.
+    thread: Vec<TodoThreadItemView>,
+    /// Set while a question on the thread waits for the person's answer.
+    waiting: Option<TodoWaitingView>,
 }
 
 impl From<crate::todos::TodoEntry> for TodoEntryView {
@@ -886,6 +1015,17 @@ impl From<crate::todos::TodoEntry> for TodoEntryView {
                 }),
                 crate::todos::Actor::Human => None,
             });
+        let thread = entry
+            .thread
+            .iter()
+            .filter_map(TodoThreadItemView::from_item)
+            .collect();
+        let waiting = entry.waiting().map(|waiting| TodoWaitingView {
+            item_id: waiting.item_id,
+            asked_at_ms: waiting.asked_at_ms,
+            question: waiting.question,
+            open: waiting.open,
+        });
         Self {
             id: entry.id,
             text: entry.text,
@@ -898,6 +1038,8 @@ impl From<crate::todos::TodoEntry> for TodoEntryView {
                 .collect(),
             claim,
             reminder_only: entry.reminder_only,
+            thread,
+            waiting,
         }
     }
 }
@@ -1208,6 +1350,70 @@ pub async fn todos_set_reminder_only(
     .map_err(|error| error.to_string())?
 }
 
+/// A person writes on a todo's thread, with files attached to the todo (the window's composer).
+/// Returns the todo as it is afterwards.
+#[tauri::command]
+pub async fn todos_note(
+    project: String,
+    id: String,
+    text: String,
+    add_paths: Vec<String>,
+) -> Result<TodoEntryView, String> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::write_note(&project, &id, &text, &add_paths, &cwd)
+            .map(|appended| TodoEntryView::from(appended.entry))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("todo note task failed: {error}"))?
+}
+
+/// A person answers a question on a todo's thread: the options they picked and/or their own words.
+/// Whoever answers first wins (the popup, the phone and IM answer the same questions).
+#[tauri::command]
+pub async fn todos_answer(
+    project: String,
+    id: String,
+    item_id: String,
+    selected: Vec<String>,
+    text: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::answer(
+            &project,
+            &id,
+            &item_id,
+            &crate::todos::Reply { selected, text },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("todo answer task failed: {error}"))?
+}
+
+/// A person takes an item off a thread: a question that no longer matters, or a note that should not
+/// be there. An open question leaves with it, so the todo stops waiting.
+#[tauri::command]
+pub async fn todos_thread_remove(
+    project: String,
+    id: String,
+    item_id: String,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::todos::remove_item(&project, &id, &item_id) {
+            Ok(_) => Ok(true),
+            Err(crate::todos::ThreadError::NotFound | crate::todos::ThreadError::ItemNotFound) => {
+                Ok(false)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    })
+    .await
+    .map_err(|error| format!("todo thread task failed: {error}"))?
+}
+
 /// GUI checkbox complete: dequeue into execution history (same path as whats-next `take`), recorded
 /// as ticked off by a person. Returns whether the entry existed and was moved.
 #[tauri::command]
@@ -1282,6 +1488,8 @@ pub struct TodosInit {
     perf: bool,
     /// The user's home directory, so the project header can abbreviate paths to `~/...`.
     home: String,
+    /// Characters one note, question or answer on a thread can hold.
+    thread_text_max: usize,
 }
 
 #[tauri::command]
@@ -1303,6 +1511,7 @@ pub async fn todos_init() -> TodosInit {
             new_task_supported: crate::integrations::agent_launch::terminal_available(),
             perf: !crate::perf::effective_id().is_empty(),
             home: crate::paths::home().to_string_lossy().to_string(),
+            thread_text_max: crate::todos::MAX_TEXT_CHARS,
         }
     })
     .await
@@ -1313,6 +1522,7 @@ pub async fn todos_init() -> TodosInit {
         new_task_supported: false,
         perf: false,
         home: String::new(),
+        thread_text_max: crate::todos::MAX_TEXT_CHARS,
     })
 }
 
@@ -6694,6 +6904,138 @@ mod tests {
                 (linked.as_str(), "withTodos", 0, 1),
             ]
         );
+    }
+
+    #[test]
+    fn todo_entry_view_carries_the_thread_and_what_it_waits_for() {
+        use crate::todos::{Actor, AskedOption};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("todos.json");
+        let lock = dir.path().join("todos.lock");
+        let id = crate::todos::add_at(&path, &lock, "/w/app", "ship it")
+            .unwrap()
+            .id;
+        let agent = Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: Some("conversation-secret".into()),
+        };
+        crate::todos::write_note_at(
+            &path,
+            &lock,
+            "/w/app",
+            &id,
+            &agent,
+            "reading the sidebar",
+            &[],
+            dir.path(),
+            1_000,
+        )
+        .unwrap();
+        crate::todos::ask_at(
+            &path,
+            &lock,
+            "/w/app",
+            &id,
+            &agent,
+            "Rename it?",
+            &[AskedOption::new("Yes", true), AskedOption::new("No", false)],
+            2_000,
+        )
+        .unwrap();
+
+        let entry = crate::todos::list_at(&path, "/w/app").pop().unwrap();
+        let view = serde_json::to_value(TodoEntryView::from(entry)).unwrap();
+        assert_eq!(view["thread"][0]["kind"], "note");
+        assert_eq!(view["thread"][0]["text"], "reading the sidebar");
+        assert_eq!(
+            view["thread"][0]["by"],
+            serde_json::json!({ "kind": "agent", "agentKind": "cursor" })
+        );
+        assert_eq!(view["thread"][1]["kind"], "question");
+        assert_eq!(
+            view["thread"][1]["options"][0],
+            serde_json::json!({ "text": "Yes", "recommended": true })
+        );
+        assert!(view["thread"][1]["answer"].is_null());
+        assert_eq!(view["waiting"]["question"], "Rename it?");
+        assert_eq!(view["waiting"]["open"], 1);
+        assert_eq!(view["waiting"]["askedAtMs"], 2_000);
+        // The conversation an Agent writes from stays on this Mac, window included.
+        assert!(!view.to_string().contains("conversation-secret"));
+    }
+
+    #[test]
+    fn todo_entry_view_stops_waiting_once_the_question_is_answered() {
+        use crate::todos::{Actor, AskedOption, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("todos.json");
+        let lock = dir.path().join("todos.lock");
+        let id = crate::todos::add_at(&path, &lock, "/w/app", "ship it")
+            .unwrap()
+            .id;
+        let agent = Actor::Agent {
+            agent_kind: "claude".into(),
+            session_id: None,
+        };
+        let asked = crate::todos::ask_at(
+            &path,
+            &lock,
+            "/w/app",
+            &id,
+            &agent,
+            "Which one?",
+            &[AskedOption::new("A", false), AskedOption::new("B", false)],
+            1_000,
+        )
+        .unwrap();
+        crate::todos::answer_at(
+            &path,
+            &lock,
+            "/w/app",
+            &id,
+            &asked.item.id,
+            &Actor::Human,
+            &Reply {
+                selected: vec!["B".into()],
+                text: Some("the second".into()),
+            },
+            2_000,
+        )
+        .unwrap();
+
+        let entry = crate::todos::list_at(&path, "/w/app").pop().unwrap();
+        let view = serde_json::to_value(TodoEntryView::from(entry)).unwrap();
+        assert!(view["waiting"].is_null());
+        assert_eq!(
+            view["thread"][0]["answer"],
+            serde_json::json!({
+                "atMs": 2_000,
+                "by": { "kind": "human" },
+                "selected": ["B"],
+                "text": "the second"
+            })
+        );
+    }
+
+    #[test]
+    fn todo_entry_view_leaves_out_thread_items_it_does_not_know() {
+        let entry: crate::todos::TodoEntry = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "text": "x",
+            "createdAtMs": 1,
+            "thread": [
+                { "id": "a", "atMs": 1, "by": { "kind": "human" },
+                  "body": { "kind": "note", "text": "hi" } },
+                { "id": "b", "atMs": 2, "by": { "kind": "human" },
+                  "body": { "kind": "poll", "votes": 3 } }
+            ]
+        }))
+        .unwrap();
+        let view = serde_json::to_value(TodoEntryView::from(entry)).unwrap();
+        let thread = view["thread"].as_array().unwrap();
+        assert_eq!(thread.len(), 1);
+        assert_eq!(thread[0]["id"], "a");
+        assert!(view["waiting"].is_null());
     }
 
     #[cfg(unix)]

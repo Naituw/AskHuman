@@ -47,6 +47,9 @@ const ipc = vi.hoisted(() => ({
     { key: "/project", name: "project", count: 0, history: 0, section: "recent" },
   ]),
   todosReleaseClaim: vi.fn(async (_project?: string, _id?: string) => true),
+  todosNote: vi.fn(async (..._args: unknown[]) => ({ id: "t1" })),
+  todosAnswer: vi.fn(async (..._args: unknown[]) => {}),
+  todosThreadRemove: vi.fn(async (..._args: unknown[]) => true),
   todosSetReminderOnly: vi.fn(
     async (_project?: string, _id?: string, _reminderOnly?: boolean) => true
   ),
@@ -1020,6 +1023,236 @@ describe("TodosView claims and reminders", () => {
     expect(rows[1].text()).toContain("已派发执行");
     expect(rows[2].text()).not.toContain("完成");
     expect(rows[2].text()).not.toContain("已派发执行");
+    wrapper.unmount();
+  });
+});
+
+describe("TodosView threads", () => {
+  const agent = { kind: "agent", agentKind: "cursor" } as const;
+
+  const note = (id: string, text: string) => ({
+    kind: "note",
+    id,
+    atMs: 1_000,
+    by: agent,
+    text,
+    files: [],
+  });
+
+  const question = (id: string, text: string) => ({
+    kind: "question",
+    id,
+    atMs: 2_000,
+    by: agent,
+    question: text,
+    options: [
+      { text: "Yes", recommended: true },
+      { text: "No", recommended: false },
+    ],
+    answer: null,
+  });
+
+  /** A todo whose thread ends in a question nobody answered. */
+  const waiting = (id: string, text: string, questionText: string) => ({
+    id,
+    text,
+    createdAtMs: 1,
+    thread: [note(`${id}-n`, "looking into it"), question(`${id}-q`, questionText)],
+    waiting: { itemId: `${id}-q`, askedAtMs: 2_000, question: questionText, open: 1 },
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tauriEvents.listeners.clear();
+    i18n.global.locale.value = "zh";
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  async function openWith(entries: unknown[]) {
+    const project = [
+      { key: "/project", name: "project", count: entries.length, history: 0, section: "withTodos" },
+    ];
+    ipc.todosProjects.mockResolvedValue(project);
+    ipc.todosProjectsEnriched.mockResolvedValue(project);
+    ipc.todosList.mockResolvedValue(entries);
+    ipc.todosHistory.mockResolvedValue([]);
+    const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
+    await flushPromises();
+    return wrapper;
+  }
+
+  const queueRows = (wrapper: Awaited<ReturnType<typeof openWith>>) =>
+    wrapper.findAll(".td-row:not(.td-hist-row)");
+
+  it("marks a todo that waits for the person and opens its thread from the row", async () => {
+    const wrapper = await openWith([
+      waiting("t1", "pick a name", "Rename it?"),
+      { id: "t2", text: "free", createdAtMs: 1 },
+    ]);
+    const rows = queueRows(wrapper);
+    expect(rows[0].get(".td-waiting-line").text()).toContain("等你回复");
+    expect(rows[0].get(".td-waiting-line").text()).toContain("Rename it?");
+    expect(rows[1].find(".td-waiting-line").exists()).toBe(false);
+    expect(wrapper.get(".td-waiting-jump").text()).toBe("1 条等你回复");
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+
+    await rows[0].get(".td-waiting-line").trigger("click");
+    const panel = wrapper.get(".td-detail");
+    expect(panel.get(".td-detail-todo").text()).toBe("pick a name");
+    expect(panel.findAll(".td-item")).toHaveLength(2);
+    expect(rows[0].get(".td-thread-chip").attributes("aria-pressed")).toBe("true");
+
+    await panel.get(".td-detail-close").trigger("click");
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("counts a thread on the row and opens or closes it with the chip", async () => {
+    const wrapper = await openWith([
+      {
+        id: "t1",
+        text: "with notes",
+        createdAtMs: 1,
+        thread: [note("a", "one"), note("b", "two")],
+      },
+      { id: "t2", text: "without", createdAtMs: 1 },
+    ]);
+    const rows = queueRows(wrapper);
+    expect(rows[0].get(".td-thread-count").text()).toBe("2");
+    expect(rows[1].find(".td-thread-count").exists()).toBe(false);
+    expect(wrapper.find(".td-waiting-jump").exists()).toBe(false);
+
+    await rows[0].get(".td-thread-chip").trigger("click");
+    expect(wrapper.findAll(".td-item").map((node) => node.attributes("data-item-id"))).toEqual(["a", "b"]);
+    // Another todo's chip switches the panel over to that todo.
+    await rows[1].get(".td-thread-chip").trigger("click");
+    expect(wrapper.get(".td-detail-todo").text()).toBe("without");
+    expect(wrapper.find(".td-thread-empty").exists()).toBe(true);
+    await rows[1].get(".td-thread-chip").trigger("click");
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("jumps from one waiting todo to the next, wrapping around", async () => {
+    const wrapper = await openWith([
+      waiting("t1", "first", "Q1?"),
+      { id: "t2", text: "plain", createdAtMs: 1 },
+      waiting("t3", "third", "Q3?"),
+    ]);
+    const jump = wrapper.get(".td-waiting-jump");
+    expect(jump.text()).toBe("2 条等你回复");
+    await jump.trigger("click");
+    expect(wrapper.get(".td-detail-todo").text()).toBe("first");
+    await jump.trigger("click");
+    expect(wrapper.get(".td-detail-todo").text()).toBe("third");
+    await jump.trigger("click");
+    expect(wrapper.get(".td-detail-todo").text()).toBe("first");
+    wrapper.unmount();
+  });
+
+  it("writes a note from the panel with the backend's size limit, then reloads", async () => {
+    ipc.todosInit.mockResolvedValueOnce({
+      theme: "system",
+      lang: "zh",
+      popupSubmitKey: "cmdEnter",
+      newTaskSupported: false,
+      threadTextMax: 123,
+    });
+    const wrapper = await openWith([{ id: "t1", text: "talk", createdAtMs: 1 }]);
+    await queueRows(wrapper)[0].get(".td-thread-chip").trigger("click");
+    const box = wrapper.get(".td-composer-input");
+    expect(box.attributes("maxlength")).toBe("123");
+    await box.setValue("hi there");
+    const lists = ipc.todosList.mock.calls.length;
+    await wrapper.get(".td-composer-send").trigger("click");
+    await flushPromises();
+    expect(ipc.todosNote).toHaveBeenCalledWith("/project", "t1", "hi there", []);
+    expect(ipc.todosList.mock.calls.length).toBeGreaterThan(lists);
+    wrapper.unmount();
+  });
+
+  it("answers a question from the panel", async () => {
+    const wrapper = await openWith([waiting("t1", "pick a name", "Rename it?")]);
+    await queueRows(wrapper)[0].get(".td-waiting-line").trigger("click");
+    await wrapper.get(".td-option-pick").trigger("click");
+    await wrapper.get(".td-answer-send").trigger("click");
+    await flushPromises();
+    expect(ipc.todosAnswer).toHaveBeenCalledWith("/project", "t1", "t1-q", ["Yes"], null);
+    wrapper.unmount();
+  });
+
+  it("closes the panel when its todo leaves the queue", async () => {
+    const wrapper = await openWith([waiting("t1", "pick a name", "Rename it?")]);
+    await queueRows(wrapper)[0].get(".td-waiting-line").trigger("click");
+    expect(wrapper.find(".td-detail").exists()).toBe(true);
+    ipc.todosList.mockResolvedValue([]);
+    tauriEvents.listeners.get("todos-updated")?.({ payload: null });
+    await flushPromises();
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps the panel open while the thread changes underneath it", async () => {
+    const wrapper = await openWith([waiting("t1", "pick a name", "Rename it?")]);
+    await queueRows(wrapper)[0].get(".td-waiting-line").trigger("click");
+    expect(wrapper.findAll(".td-item")).toHaveLength(2);
+    // An Agent adds a note: the panel shows it without being reopened.
+    ipc.todosList.mockResolvedValue([
+      {
+        ...waiting("t1", "pick a name", "Rename it?"),
+        thread: [note("t1-n", "looking into it"), note("t1-m", "one more thing"), question("t1-q", "Rename it?")],
+      },
+    ]);
+    tauriEvents.listeners.get("todos-updated")?.({ payload: null });
+    await flushPromises();
+    expect(wrapper.findAll(".td-item")).toHaveLength(3);
+    wrapper.unmount();
+  });
+
+  it("closes the panel when another project is opened", async () => {
+    const wrapper = await openWith([waiting("t1", "pick a name", "Rename it?")]);
+    const both = [
+      { key: "/project", name: "project", count: 1, history: 0, section: "withTodos" },
+      { key: "/other", name: "other", count: 0, history: 0, section: "recent" },
+    ];
+    ipc.todosProjects.mockResolvedValue(both);
+    ipc.todosProjectsEnriched.mockResolvedValue(both);
+    await queueRows(wrapper)[0].get(".td-waiting-line").trigger("click");
+    expect(wrapper.find(".td-detail").exists()).toBe(true);
+    ipc.todosList.mockResolvedValue([]);
+    tauriEvents.listeners.get("todos-goto-project")?.({ payload: "/other" });
+    await flushPromises();
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("offers the waiting mark in All and opens the thread in its project", async () => {
+    const entries = [waiting("t1", "pick a name", "Rename it?"), { id: "t2", text: "free", createdAtMs: 1 }];
+    const wrapper = await openWith(entries);
+    ipc.todosAllPending.mockResolvedValue([{ key: "/project", entries }]);
+    await wrapper.get(`[data-key="${ALL_KEY}"]`).trigger("click");
+    await flushPromises();
+    const tags = wrapper.findAll(".td-all-row .td-waiting-tag");
+    expect(tags).toHaveLength(1);
+    await tags[0].trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".td-all").exists()).toBe(false);
+    expect(wrapper.get(".td-detail-todo").text()).toBe("pick a name");
+    wrapper.unmount();
+  });
+
+  it("leaves an image paste inside the panel to the panel", async () => {
+    const wrapper = await openWith([{ id: "t1", text: "talk", createdAtMs: 1 }]);
+    await queueRows(wrapper)[0].get(".td-thread-chip").trigger("click");
+    const image = new File(["x"], "x.png", { type: "image/png" });
+    const items = [{ kind: "file", type: "image/png", getAsFile: () => image }] as unknown as DataTransferItemList;
+    wrapper.get(".td-composer-input").element.dispatchEvent(pasteEvent(items));
+    await flushPromises();
+    expect(ipc.todosAttachPastedImages).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });
