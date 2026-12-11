@@ -16,13 +16,15 @@ use sha2::{Digest, Sha256};
 
 use super::crypto;
 use super::preview;
-use super::views::mime_for;
+use super::views::{clean_session_title, mime_for};
 use super::wire::{
     AssetRef, InlineAssetRef, InlineAssetStatus, SessionAttachmentAnnotation, SessionExchange,
-    SessionNoteReply, SessionQuestion, SessionTextAnnotation, HISTORY_INPUT_MAX_CHARS,
-    HISTORY_MESSAGE_MAX_CHARS, HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX,
-    HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES, MAX_INLINE_ASSETS,
+    SessionNoteReply, SessionQuestion, SessionTextAnnotation, SessionTitleChange,
+    HISTORY_INPUT_MAX_CHARS, HISTORY_MESSAGE_MAX_CHARS, HISTORY_OPTION_MAX_CHARS,
+    HISTORY_PICTURES_MAX, HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES, MAX_INLINE_ASSETS,
+    SESSION_TITLE_HISTORY_MAX,
 };
+use crate::agents::title_history::{TitlePeriod, TitleSource};
 use crate::history::{HistoryAnswer, HistoryEntry};
 
 /// Cuts `text` to at most `max` characters; a cut text ends in `…` (which counts toward `max`).
@@ -33,6 +35,34 @@ fn clip(text: &str, max: usize) -> String {
     let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
     cut.push('…');
     cut
+}
+
+/// The titles of a session as the phone gets them (docs/specs/session-title-sync.md §7.5): oldest first, the
+/// latest [`SESSION_TITLE_HISTORY_MAX`] of them, each worded like the title of a request ([`clean_session_title`]:
+/// one line, cut at `SESSION_TITLE_MAX_CHARS`). A session that has had fewer than two titles has no history to
+/// show, so it gets none.
+pub fn title_changes(periods: &[TitlePeriod]) -> Vec<SessionTitleChange> {
+    if periods.len() < 2 {
+        return Vec::new();
+    }
+    let skipped = periods.len().saturating_sub(SESSION_TITLE_HISTORY_MAX);
+    periods
+        .iter()
+        .skip(skipped)
+        .filter_map(|period| {
+            Some(SessionTitleChange {
+                t: period.from_ms,
+                title: clean_session_title(&period.title)?,
+                src: match period.src {
+                    TitleSource::Agent => "agent",
+                    TitleSource::Manual => "manual",
+                    TitleSource::Auto => "auto",
+                    TitleSource::Backfill => "backfill",
+                }
+                .to_string(),
+            })
+        })
+        .collect()
 }
 
 fn question_of(text: &str, answer: Option<&HistoryAnswer>) -> SessionQuestion {
@@ -600,6 +630,7 @@ pub fn find_picture<'a>(
 mod tests {
     use super::*;
     use crate::annotations::UserAnnotation;
+    use crate::ios::wire::SESSION_TITLE_MAX_CHARS;
     use crate::models::{ChannelAction, FileAttachment, MessagePrompt, OptionItem, Question};
 
     fn entry() -> HistoryEntry {
@@ -1216,5 +1247,81 @@ mod tests {
         {
             assert!(found(&picture.asset_id).is_some(), "{}", picture.name);
         }
+    }
+
+    // ------------------------------------------------------------ title history
+
+    fn period(title: &str, src: TitleSource, from_ms: i64) -> TitlePeriod {
+        TitlePeriod {
+            title: title.into(),
+            src,
+            from_ms,
+            to_ms: None,
+            requests: Some(3),
+        }
+    }
+
+    #[test]
+    fn the_titles_of_a_session_go_to_the_phone_oldest_first_with_who_gave_each() {
+        let changes = title_changes(&[
+            period("First look", TitleSource::Backfill, 1_000),
+            period("Fix the crash", TitleSource::Agent, 2_000),
+            period("My own name", TitleSource::Manual, 3_000),
+            period("Auto name", TitleSource::Auto, 4_000),
+        ]);
+        let seen: Vec<_> = changes
+            .iter()
+            .map(|change| (change.t, change.title.as_str(), change.src.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1_000, "First look", "backfill"),
+                (2_000, "Fix the crash", "agent"),
+                (3_000, "My own name", "manual"),
+                (4_000, "Auto name", "auto"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_with_fewer_than_two_titles_has_no_history_for_the_phone() {
+        assert!(title_changes(&[]).is_empty());
+        assert!(title_changes(&[period("Only", TitleSource::Agent, 1)]).is_empty());
+    }
+
+    #[test]
+    fn the_phone_gets_the_latest_titles_and_each_is_cut_to_the_limit() {
+        let periods: Vec<_> = (0..SESSION_TITLE_HISTORY_MAX + 7)
+            .map(|index| period(&format!("title {index}"), TitleSource::Agent, index as i64))
+            .collect();
+        let changes = title_changes(&periods);
+        assert_eq!(changes.len(), SESSION_TITLE_HISTORY_MAX);
+        assert_eq!(changes[0].title, "title 7", "the oldest seven are dropped");
+        assert_eq!(
+            changes[SESSION_TITLE_HISTORY_MAX - 1].title,
+            format!("title {}", SESSION_TITLE_HISTORY_MAX + 6)
+        );
+
+        // A title is worded like the title of a request: one line, cut with an ellipsis after the limit.
+        let long = "标".repeat(SESSION_TITLE_MAX_CHARS + 30);
+        let cut = title_changes(&[
+            period("short\n  title", TitleSource::Agent, 1),
+            period(&long, TitleSource::Agent, 2),
+        ]);
+        assert_eq!(cut[0].title, "short title");
+        assert_eq!(cut[1].title.chars().count(), SESSION_TITLE_MAX_CHARS + 1);
+        assert!(cut[1].title.ends_with('…'));
+    }
+
+    #[test]
+    fn a_title_with_nothing_in_it_is_left_out() {
+        let changes = title_changes(&[
+            period("First", TitleSource::Agent, 1),
+            period("  \n ", TitleSource::Auto, 2),
+            period("Third", TitleSource::Agent, 3),
+        ]);
+        let titles: Vec<_> = changes.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["First", "Third"]);
     }
 }
