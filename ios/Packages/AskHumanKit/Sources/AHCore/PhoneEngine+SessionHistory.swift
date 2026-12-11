@@ -11,8 +11,22 @@ extension PhoneEngine {
     static func historyExchangeKey(_ macId: String, _ reqId: String) -> String { "x|" + macId + "|" + reqId }
 
     func onSessionHistory(_ macId: String, _ page: SessionHistory) {
+        rememberTitles(of: page, macId: macId)
         deliverTodo(.history(page), key: Self.sessionHistoryKey(macId, page.reqId), from: macId)
     }
+
+    /// Keeps the titles a page tells of its session (docs/specs/session-title-sync.md §7.5), so the History search can
+    /// find a request by a name its session once had. Only a list with a history in it is kept: a Mac that says
+    /// nothing (an older one, or a session with a single title) leaves what the phone was told before in place.
+    private func rememberTitles(of page: SessionHistory, macId: String) {
+        let changes = SessionTitleChange.clean(page.titleHistory)
+        guard changes.count >= 2, !page.agentKey.isEmpty else { return }
+        guard store.saveTitleTimeline(changes, macId: macId, agentKey: page.agentKey) else { return }
+        historyRevision += 1
+        publish()
+    }
+
+    public func titleTimelines() async -> [String: [SessionTitleChange]] { store.titleTimelines() }
 
     func onHistoryExchange(_ macId: String, _ answer: HistoryExchange) {
         deliverTodo(.exchange(answer), key: Self.historyExchangeKey(macId, answer.reqId), from: macId)

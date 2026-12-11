@@ -81,6 +81,34 @@ extension MockData {
         return all
     }
 
+    /// The titles the long session has had (docs/specs/session-title-sync.md §7.5), oldest first; the last is the one its
+    /// requests carry.
+    public static func longSessionTitles(now: Date = Date()) -> [SessionTitleChange] {
+        func hoursAgo(_ hours: Int64) -> Int64 { ms(now) - hours * 3_600_000 }
+        return [
+            SessionTitleChange(t: hoursAgo(52), title: "Look into the pairing timeouts", src: "backfill"),
+            SessionTitleChange(t: hoursAgo(30), title: "Fix the pairing timeout", src: "agent"),
+            SessionTitleChange(t: hoursAgo(9), title: "Cache migration notes", src: "manual"),
+            SessionTitleChange(t: hoursAgo(1), title: "Plan the cache migration", src: "agent"),
+        ]
+    }
+
+    /// A request of the long session answered while it was called "Fix the pairing timeout". The copy the phone holds
+    /// carries the name the session has now, so only the session's title history knows the words of that earlier name.
+    public static func longSessionHistoryEntry(now: Date = Date()) -> HistoryEntry {
+        let asked = now.addingTimeInterval(-26 * 3_600)
+        var request = sessionHistoryAsk(
+            id: "req-history-titled", key: longSessionKey, title: "Plan the cache migration",
+            message: "Shall I raise the limit to 30 seconds?", now: now
+        )
+        request.createdAt = ms(asked)
+        return HistoryEntry(
+            id: CachedRequest.key(homeMacId, request.id), macId: homeMacId, macName: "Home MacBook Pro", request: request,
+            outcome: .answered, answers: [AnswerItem(q: 0, sel: [0])],
+            receivedAt: asked, finishedAt: asked.addingTimeInterval(60)
+        )
+    }
+
     static func sessionNotesInbox(now: Date) -> [InboxItem] {
         let request = sessionHistoryAsk(id: "req-history-notes", key: notesSessionKey, title: "Review the pairing changes", now: now)
         return items([(homeMacId, "Home MacBook Pro", request, true, -30)], now: now)
