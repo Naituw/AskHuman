@@ -19,6 +19,7 @@ pub mod context_recovery;
 pub mod control;
 pub mod cursor_log;
 pub mod cursor_max;
+pub mod cursor_molten;
 pub mod cursor_vscdb;
 pub mod delegated;
 pub mod detect;

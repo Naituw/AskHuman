@@ -228,7 +228,7 @@ pub fn find_session_sqlite_in(
         .find(|p| p.is_file())
 }
 
-fn open_session_sqlite_ro(path: &Path) -> Option<rusqlite::Connection> {
+pub(crate) fn open_session_sqlite_ro(path: &Path) -> Option<rusqlite::Connection> {
     use rusqlite::{Connection, OpenFlags};
     let conn = Connection::open_with_flags(
         path,

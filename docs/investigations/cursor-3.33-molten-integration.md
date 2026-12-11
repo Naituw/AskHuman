@@ -46,7 +46,7 @@ const re = {
 | --- | --- | --- |
 | 会话元数据 & 官方标题 | `state.vscdb` `cursorDiskKV["composerData:<sid>"]` / `~/.cursor/chats/*/<sid>/meta.json` | `<daemon-root>/sessions/<sid>/meta.json`（含 `title`, `workspacePaths`, `createdAtMs`, `updatedAtMs`, `origin`, `latestRootBlobIdHex`）<br>以及 `~/Library/Application Support/Cursor/molten/molten-search-index.sqlite`（`sessions` 表） |
 | 会话实时状态 & Blobs | `state.vscdb` `bubbleId:<sid>:<bid>` | `<daemon-root>/sessions/<sid>/session.sqlite`（`ItemTable`: `agentHost:listingProjection` / `agentHost:sessionManifest`；`cursorDiskKV`: `agentHost:prompt:*` / `agentKv:blob:*`） |
-| 对话流水 JSONL | `~/.cursor/projects/<slug>/agent-transcripts/<sid>/<sid>.jsonl` | `<daemon-root>/projects/<slug>/agent-transcripts/<sid>/<sid>.jsonl`<br>（`main.js` 证实：`transcriptWriter.writeFromState` 在每个 checkpoint 增量落盘，`writeTurnEnded` 在回合结束、`stop` hook 之前刷盘） |
+| 对话流水 JSONL | `~/.cursor/projects/<slug>/agent-transcripts/<sid>/<sid>.jsonl` | `<daemon-root>/projects/<slug>/agent-transcripts/<sid>/<sid>.jsonl`<br>（根会话的该文件**只在回合结算（`turnEnded`：回合结束 / `/goal` 结束 / @-mention）时由 `engine.cjs` 整体写出**，守护进程自己只 `mkdir` 目录；逐 checkpoint 增量落盘的只有子代理的 writer。因此长回合内它不存在或停在上一回合——AskHuman 协议下回合基本不结算，运行中的会话没有可读的 jsonl，实时内容见上一行的 `session.sqlite`） |
 | 会话→项目目录索引 | `workspaceStorage/*/state.vscdb` | `<daemon-root>/data.sqlite` `ItemTable["agentHostDaemon:execConfig:<sid>"]`（含 `workspacePaths` 与精确 `projectDir`） |
 | 最近工作区 | `state.vscdb` `ItemTable["glass.localAgentProjects.v1"]` | `~/Library/Application Support/Cursor/molten/sidebar-state.json`（`workspaces[].{path, lastUsedAtMs}`） |
 | 回合失败日志 | `Cursor/logs/<launch>/window*/exthost/anysphere.cursor-always-local/Cursor Structured Logs*.log`<br>格式：`{"message":"agent.turn.outcome","metadata":{...}}` | `~/Library/Application Support/Cursor/molten/logs/molten.log`<br>格式：`<iso-ts> [engine] info [composer] agent.turn.outcome {"outcome":...,"conversation_id":...,"request_id":...}`（扁平 JSON，无 `message`/`metadata` 外壳） |
@@ -70,7 +70,8 @@ const re = {
      2. 若 `input["transcript_path"]` 缺失或为 `null`（命中 Cursor 3.33.23 上游 bug），按 `session_id` 回退到 `title::transcript_path(AgentKind::Cursor, &session_id)`；
      3. 若 jsonl 仍不可用，可最后只读回退 `molten-search-index.sqlite`（`sessions` + `messages` + `bodies` 末条）。
 3. **活动帧 & 完整会话回放**（`src-tauri/src/agents/activity.rs`、`src-tauri/src/agents/transcript_full.rs`）
-   - `transcript_path` 适配后，因 Molten 的 `transcriptWriter` 在每个 checkpoint 增量落盘，活动帧和完整会话回放自动从 `cursor_vscdb` 未命中回退到 `<daemon-root>/projects/.../<sid>.jsonl` 即可恢复工作。
+   - `transcript_path` 适配只能恢复**已结算回合**的内容：根会话的 jsonl 只在回合结算时写出（见 §2.1 表），而 AskHuman 协议下的会话回合基本不结算，所以仅靠回退 jsonl 时 Agents 窗口（Mac / iOS）与 IM 卡片都显示不出运行中会话的最近内容。
+   - 实际修复（2026-12-11）：新增 `src-tauri/src/agents/cursor_molten.rs`，直接读 `<daemon-root>/sessions/<sid>/session.sqlite`（`cursorDiskKV` 的 `agentHost:prompt:<12 位序号>` → `agentKv:blob:<sha256>` 里的 AI SDK 消息 JSON：`user` / `assistant` / `tool` 三种角色，`text` / `reasoning` / `tool-call` / `tool-result` 四种 part），产出与 jsonl、`state.vscdb` 读取器相同的事件模型。数据源优先级为 Molten → `state.vscdb` → jsonl，接入活动帧（`activity::resolve_activity`）、完整回放（`transcript_full::load_events`）、最近用户提示（`last_timestamped_user_prompt`）和回放缓存键（`transcript_mtime`）四处，Mac / iOS / IM 共用同一份读取。
    - 需额外核实 Molten jsonl 中工具调用 / thinking / user 消息的格式与既有 Cursor jsonl 解析器是否完全一致。
 4. **失败日志监听**（`src-tauri/src/agents/cursor_log.rs`）
    - 11:03 之后的 `Cursor/logs/20261208T110314/window2/exthost/` 中已不存在 `anysphere.cursor-always-local`。

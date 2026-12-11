@@ -109,6 +109,11 @@ pub enum ToolLabel {
 /// 反馈记录 2026-07-25）；未命中（CLI 会话 / 库缺失 / schema 变化）回退 jsonl。
 pub fn resolve_activity(kind: AgentKind, session_id: &str, turn_ended: bool) -> Option<Activity> {
     if kind == AgentKind::Cursor {
+        // Host-native (Molten) sessions come first: their session store is the only live source
+        // (no state.vscdb rows, and the jsonl is written only when a turn settles).
+        if let Some(a) = super::cursor_molten::resolve_activity(session_id, turn_ended) {
+            return Some(a);
+        }
         if let Some(a) = super::cursor_vscdb::resolve_activity(session_id, turn_ended) {
             return Some(a);
         }
