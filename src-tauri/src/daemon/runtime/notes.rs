@@ -67,6 +67,11 @@ pub(super) fn intercept(
     runtime
         .store
         .owned(&key, &Task::Ask(Box::new(card)), Some(sequence))?;
+    // A note proves the Agent kept working after it got its last answer. An identical question after
+    // it is a new one, not a retry of an interrupted call, so the answer must not be replayed.
+    if let Some(conversation) = ask_dedup::conversation_key(task) {
+        state.replay.lock().unwrap().invalidate(&conversation);
+    }
     // The caller's submission holds the lock that presentation needs until it receives the receipt.
     let state = state.clone();
     tokio::spawn(async move {
@@ -965,6 +970,70 @@ mod tests {
         let sequence = saved.request.show.unwrap().sequence;
         assert_eq!(owned.sequence, Some(sequence));
         assert!(sequence < question.seq);
+    }
+
+    fn replayable(fingerprint: &str) -> ask_dedup::ReplayEntry {
+        ask_dedup::ReplayEntry {
+            fingerprint: fingerprint.into(),
+            outcome: crate::app::RenderOutcome {
+                stdout: "answer".into(),
+                stderr: None,
+                exit_code: 0,
+            },
+            request_id: "answered".into(),
+            finished_at: Instant::now(),
+        }
+    }
+
+    fn replays(state: &Arc<ServerState>, key: &str, fingerprint: &str) -> bool {
+        let mut replay = state.replay.lock().unwrap();
+        replay.get_fresh(key, fingerprint, Instant::now()).is_some()
+    }
+
+    #[tokio::test]
+    async fn a_note_retires_the_replayable_answer_of_its_conversation_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        state
+            .recovery
+            .as_ref()
+            .unwrap()
+            .restore(&state)
+            .await
+            .unwrap();
+        let ask = question();
+        let key = ask_dedup::session_key(&ask).unwrap();
+        let fingerprint = ask_dedup::fingerprint(&ask);
+        {
+            let mut replay = state.replay.lock().unwrap();
+            replay.put(&key, replayable(&fingerprint));
+            replay.put("sid:other", replayable(&fingerprint));
+        }
+        // Without a note in between the same ask is a retry of an interrupted call.
+        assert!(replays(&state, &key, &fingerprint));
+
+        receipt(intercept(&state, &task(), None)).await;
+
+        assert!(!replays(&state, &key, &fingerprint));
+        assert!(replays(&state, "sid:other", &fingerprint));
+    }
+
+    #[tokio::test]
+    async fn a_note_that_was_not_kept_leaves_the_replayable_answer() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let ask = question();
+        let key = ask_dedup::session_key(&ask).unwrap();
+        let fingerprint = ask_dedup::fingerprint(&ask);
+        state
+            .replay
+            .lock()
+            .unwrap()
+            .put(&key, replayable(&fingerprint));
+
+        assert!(intercept(&state, &task(), None).is_err());
+
+        assert!(replays(&state, &key, &fingerprint));
     }
 
     #[tokio::test]
