@@ -99,18 +99,15 @@ pub fn run(args: &[String]) {
         None
     };
 
-    // Cursor preToolUse guard: block post-end wakeups and native/unawaited background shells
-    // when background-completion follow-up suppression is enabled.
-    let cursor_guard_deny = if intended == AgentKind::Cursor
-        && event == super::LifecycleEvent::Activity
-        && stdin.as_ref().and_then(detect_phase) == Some(ToolPhase::Pre)
-        && !stdin
-            .as_ref()
-            .is_some_and(|v| super::result::is_subagent_event(intended, v))
-        && crate::config::AppConfig::load_without_secrets()
-            .cursor_desktop
-            .suppress_background_completion_follow_up
-    {
+    let cursor_pre_tool_protection =
+        cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
+            crate::config::AppConfig::load_without_secrets()
+                .cursor_desktop
+                .suppress_background_completion_follow_up
+        });
+
+    // Cursor preToolUse guard: block post-end wakeups and native/unawaited background shells.
+    let cursor_guard_deny = if cursor_pre_tool_protection {
         let program_name = crate::cli::help::program_name();
         cursor_pre_tool_guard_denial(
             &session_id,
@@ -147,6 +144,8 @@ pub fn run(args: &[String]) {
         event
     };
 
+    // What the handback needs once `msg` has taken the session and the directory.
+    let handback_context = cursor_pre_tool_protection.then(|| (session_id.clone(), cwd.clone()));
     let msg = ClientMsg::AgentEvent {
         agent: intended.as_str().to_string(),
         event: event.as_str().to_string(),
@@ -171,20 +170,84 @@ pub fn run(args: &[String]) {
         clear_title: false,
         session_candidate: None,
     };
+    // A denial (the guard's, then the human's interjection) always wins. Only a call nothing
+    // denies may be taken over by the handback, and that is worked out last so that no job
+    // directory is made for a call that will not run.
+    let handback = || {
+        let (session_id, cwd) = handback_context?;
+        cursor_handback_answer(&session_id, cwd.as_deref(), stdin.as_ref())
+    };
     if let Some(deny_val) = cursor_guard_deny {
         crate::client::report_agent_event(msg);
         println!("{deny_val}");
-        return;
-    }
-    if interject_poll {
-        if let crate::client::InterjectPollOutcome::Deny(entries) =
-            crate::client::report_agent_event_with_poll(msg)
-        {
-            print_deny_json(intended, &entries);
+    } else if interject_poll {
+        match crate::client::report_agent_event_with_poll(msg) {
+            crate::client::InterjectPollOutcome::Deny(entries) => {
+                print_deny_json(intended, &entries)
+            }
+            crate::client::InterjectPollOutcome::Allow => {
+                if let Some(answer) = handback() {
+                    println!("{answer}");
+                }
+            }
         }
     } else {
         crate::client::report_agent_event(msg);
+        if let Some(answer) = handback() {
+            println!("{answer}");
+        }
     }
+}
+
+/// Whether the Cursor `preToolUse` protections (the guard and the long-command handback) apply to
+/// this hook event: a tool call of the session itself, with background-completion follow-up
+/// suppression on. `follow_up_suppressed` reads the config, so it is asked last and only when the
+/// rest matches.
+fn cursor_pre_tool_protection_applies(
+    intended: AgentKind,
+    event: super::LifecycleEvent,
+    stdin: Option<&Value>,
+    follow_up_suppressed: impl FnOnce() -> bool,
+) -> bool {
+    intended == AgentKind::Cursor
+        && event == super::LifecycleEvent::Activity
+        && stdin.and_then(detect_phase) == Some(ToolPhase::Pre)
+        && !stdin.is_some_and(|v| super::result::is_subagent_event(intended, v))
+        && follow_up_suppressed()
+}
+
+/// The `updated_input` answer for a Cursor `Shell` call that the foreground handback takes over
+/// (`docs/specs/cursor-foreground-shell-handback.md`), or `None` to leave the call as it is.
+fn cursor_handback_answer(
+    session_id: &str,
+    cwd: Option<&str>,
+    stdin: Option<&Value>,
+) -> Option<Value> {
+    let exe = crate::executable::launch_path().ok()?;
+    cursor_handback_answer_in(&crate::paths::state_dir(), &exe, session_id, cwd, stdin)
+}
+
+fn cursor_handback_answer_in(
+    state_dir: &std::path::Path,
+    exe: &std::path::Path,
+    session_id: &str,
+    cwd: Option<&str>,
+    stdin: Option<&Value>,
+) -> Option<Value> {
+    let v = stdin?;
+    let truncated = v
+        .get("toolInputTruncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if tool_name(v).as_deref() != Some("Shell") || truncated {
+        return None;
+    }
+    let input = tool_input(v)?;
+    let command = input.get("command").and_then(Value::as_str)?;
+    let timeout_ms = input.get("timeout").and_then(Value::as_f64);
+    // The directory the call asked for, else the session's.
+    let cwd = input.get("cwd").and_then(Value::as_str).or(cwd);
+    crate::cursor_bg::pre_tool_use_handback(state_dir, exe, session_id, cwd, command, timeout_ms)
 }
 
 /// Whether this hook event asks the daemon for the human's queued interjection: a `PreToolUse`
@@ -1390,5 +1453,145 @@ mod tests {
             "a human turn on a rebuilt transcript must not be denied"
         );
         assert!(!crate::cursor_bg::is_session_ended_in(state_dir, sid));
+    }
+
+    #[test]
+    fn the_cursor_pre_tool_protections_need_the_switch_and_a_tool_call_of_the_session() {
+        use super::super::LifecycleEvent::{Activity, TurnEnd};
+        let pre = json!({"hook_event_name": "preToolUse", "tool_name": "Shell"});
+        let post = json!({"hook_event_name": "postToolUse", "tool_name": "Shell"});
+        let applies = |agent, event, stdin: Option<&Value>, switch| {
+            cursor_pre_tool_protection_applies(agent, event, stdin, || switch)
+        };
+
+        assert!(applies(AgentKind::Cursor, Activity, Some(&pre), true));
+        // The switch is off.
+        assert!(!applies(AgentKind::Cursor, Activity, Some(&pre), false));
+        // Not a call about to run.
+        assert!(!applies(AgentKind::Cursor, Activity, Some(&post), true));
+        assert!(!applies(AgentKind::Cursor, Activity, None, true));
+        assert!(!applies(AgentKind::Cursor, TurnEnd, Some(&pre), true));
+        // Not Cursor.
+        assert!(!applies(AgentKind::Claude, Activity, Some(&pre), true));
+
+        // The config is read only for a call that could use the answer.
+        let read = std::cell::Cell::new(false);
+        let reads = |agent, event, stdin: Option<&Value>| {
+            read.set(false);
+            cursor_pre_tool_protection_applies(agent, event, stdin, || {
+                read.set(true);
+                true
+            });
+            read.get()
+        };
+        assert!(reads(AgentKind::Cursor, Activity, Some(&pre)));
+        assert!(!reads(AgentKind::Cursor, Activity, Some(&post)));
+        assert!(!reads(AgentKind::Claude, Activity, Some(&pre)));
+        assert!(!reads(AgentKind::Cursor, TurnEnd, Some(&pre)));
+    }
+
+    fn handback_call(tool: &str, command: &str, timeout_ms: Option<u64>) -> Value {
+        let mut input = json!({"command": command});
+        if let Some(ms) = timeout_ms {
+            input["timeout"] = json!(ms);
+        }
+        json!({"hook_event_name": "preToolUse", "tool_name": tool, "tool_input": input})
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_long_pure_shell_call_is_answered_with_the_rewritten_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::path::Path::new("/Applications/AskHuman.app/Contents/MacOS/AskHuman");
+        let answer = |call: &Value| {
+            cursor_handback_answer_in(dir.path(), exe, "sess-1", Some("/work"), Some(call))
+        };
+
+        let call = handback_call("Shell", "cargo test 2>&1 | tail -n 5", Some(45_000));
+        let value = answer(&call).expect("a rewrite");
+        assert_eq!(value["updated_input"]["timeout"], 60_000);
+        let rewritten = value["updated_input"]["command"].as_str().unwrap();
+        assert!(
+            rewritten.contains("cargo test 2>&1 | tail -n 5"),
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("__bg handback await"), "{rewritten}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_job_remembers_the_directory_the_call_asked_for_else_the_sessions() {
+        fn recorded_cwd(root: &std::path::Path) -> String {
+            let mut pending = vec![root.to_path_buf()];
+            while let Some(dir) = pending.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        pending.push(path);
+                    } else if path.file_name().is_some_and(|name| name == "spec.json") {
+                        let spec: Value =
+                            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                        return spec["cwd"].as_str().unwrap().to_string();
+                    }
+                }
+            }
+            panic!("no job spec under {}", root.display());
+        }
+
+        let exe = std::path::Path::new("/Applications/AskHuman.app/Contents/MacOS/AskHuman");
+        for (asked, expected) in [(Some("/asked"), "/asked"), (None, "/session")] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut call = handback_call("Shell", "cargo test", Some(45_000));
+            if let Some(asked) = asked {
+                call["tool_input"]["cwd"] = json!(asked);
+            }
+            cursor_handback_answer_in(dir.path(), exe, "sess-1", Some("/session"), Some(&call))
+                .expect("a rewrite");
+            assert_eq!(recorded_cwd(dir.path()), expected);
+        }
+    }
+
+    #[test]
+    fn every_other_call_is_left_as_the_agent_wrote_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::path::Path::new("/Applications/AskHuman.app/Contents/MacOS/AskHuman");
+        let answer = |call: Option<&Value>| {
+            cursor_handback_answer_in(dir.path(), exe, "sess-1", Some("/work"), call)
+        };
+
+        assert!(answer(None).is_none());
+        // Not a shell call.
+        for tool in ["Read", "Write", "Task", "Grep"] {
+            let call = handback_call(tool, "cargo test", Some(45_000));
+            assert!(answer(Some(&call)).is_none(), "{tool}");
+        }
+        // No declared wait (a native background shell), or one that is not longer than the default.
+        for timeout in [None, Some(0), Some(10_000), Some(30_000)] {
+            let call = handback_call("Shell", "cargo test", timeout);
+            assert!(answer(Some(&call)).is_none(), "{timeout:?}");
+        }
+        // Commands that must run exactly as written.
+        for command in [
+            "export CI=1; cargo test",
+            "cargo test &",
+            "AskHuman ask question",
+        ] {
+            let call = handback_call("Shell", command, Some(45_000));
+            assert!(answer(Some(&call)).is_none(), "{command}");
+        }
+        // The hook was given a cut-off command.
+        let mut truncated = handback_call("Shell", "cargo test", Some(45_000));
+        truncated["toolInputTruncated"] = json!(true);
+        assert!(answer(Some(&truncated)).is_none());
+        // Input that is not an object with a command.
+        for call in [
+            json!({"tool_name": "Shell"}),
+            json!({"tool_name": "Shell", "tool_input": {"timeout": 45_000}}),
+            json!({"tool_name": "Shell", "tool_input": {"command": 7, "timeout": 45_000}}),
+        ] {
+            assert!(answer(Some(&call)).is_none(), "{call}");
+        }
+        // A call that is left alone makes no job directory.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

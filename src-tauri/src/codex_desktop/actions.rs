@@ -799,6 +799,10 @@ mod tests {
         assert_eq!(receipt["queuedSubmissionId"], "queued-item");
         assert!(bridge.last_nav_thread.lock().unwrap().is_none());
 
+        // Closing the file is not enough: a process another test is spawning holds a copy of the
+        // descriptor until it execs, and a `flock` stays held while any copy is open. An explicit
+        // unlock releases it for every copy.
+        lock.unlock().unwrap();
         drop(lock);
         assert!(!runtime::thread_writer_locked(dir.path(), thread_id));
         let retry = Action::load(path, input).unwrap();
