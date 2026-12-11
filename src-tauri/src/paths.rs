@@ -22,10 +22,10 @@ pub fn integration_home() -> PathBuf {
             .parent()
             .expect("System home has an account parent")
             .to_path_buf(),
-        None if !crate::dev_instance::is_dev_instance() => {
+        None => {
             system_account_home().expect("System account home must be resolved during bootstrap")
         }
-        _ => home(),
+        Some(_) => home(),
     }
 }
 
@@ -34,23 +34,12 @@ pub fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Data directory pinned by routing; standalone helpers use explicit isolation or the account root.
+/// Data directory pinned by routing; a process without a pinned target uses the account root.
 pub fn config_dir() -> PathBuf {
     if let Some(target) = crate::development::routing::inherited()
         .expect("the process target must be validated before accessing configuration")
     {
         return target.home;
-    }
-    if let Ok(raw) = std::env::var(crate::dev_instance::ASKHUMAN_HOME_ENV) {
-        if !raw.is_empty() {
-            let p = PathBuf::from(raw);
-            if p.is_absolute() {
-                return p;
-            }
-            return std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(p);
-        }
     }
     system_account_home()
         .expect("System account home must be resolved during bootstrap")
@@ -186,7 +175,7 @@ pub fn agents_file() -> PathBuf {
 }
 
 /// iOS channel state `~/.askhuman/ios` (pairings, idempotency journal, staged uploads).
-/// Dev Instances get their own through `ASKHUMAN_HOME`.
+/// Every other instance gets its own through its pinned target's home.
 pub fn ios_dir() -> PathBuf {
     config_dir().join("ios")
 }
@@ -767,32 +756,31 @@ pub fn antigravity_extra_plugin_ledger_in(config_dir: &Path, profile_id: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    // env mutations must not run concurrently with other tests that touch ASKHUMAN_HOME.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::development::testkit;
 
     #[test]
-    fn config_dir_respects_askhuman_home() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let prev = std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV);
-        let custom = std::env::temp_dir().join("askhuman-home-test-xyz");
-        std::env::set_var(crate::dev_instance::ASKHUMAN_HOME_ENV, &custom);
-        assert_eq!(config_dir(), custom);
-        match prev {
-            Some(v) => std::env::set_var(crate::dev_instance::ASKHUMAN_HOME_ENV, v),
-            None => std::env::remove_var(crate::dev_instance::ASKHUMAN_HOME_ENV),
-        }
+    fn config_dir_follows_the_pinned_target() {
+        let _lock = testkit::process_env_lock();
+        let custom = tempfile::tempdir().unwrap();
+        let _pinned = testkit::pin_isolated_target(custom.path());
+        assert_eq!(config_dir(), custom.path());
     }
 
     #[test]
-    fn dev_presets_dir_not_under_askhuman_home() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let prev = std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV);
-        std::env::set_var(
-            crate::dev_instance::ASKHUMAN_HOME_ENV,
-            std::env::temp_dir().join("instance-home-only"),
+    fn config_dir_without_a_pinned_target_is_the_account_root() {
+        let _lock = testkit::process_env_lock();
+        let _unpinned = testkit::unpin_target();
+        assert_eq!(
+            config_dir(),
+            system_account_home().unwrap().join(".askhuman")
         );
+    }
+
+    #[test]
+    fn dev_presets_dir_not_under_an_instance_home() {
+        let _lock = testkit::process_env_lock();
+        let instance = tempfile::tempdir().unwrap();
+        let _pinned = testkit::pin_isolated_target(instance.path());
         assert_eq!(
             dev_presets_dir(),
             system_account_home()
@@ -801,10 +789,6 @@ mod tests {
                 .join("dev-presets")
         );
         assert_ne!(dev_presets_dir(), config_dir().join("dev-presets"));
-        match prev {
-            Some(v) => std::env::set_var(crate::dev_instance::ASKHUMAN_HOME_ENV, v),
-            None => std::env::remove_var(crate::dev_instance::ASKHUMAN_HOME_ENV),
-        }
     }
 
     #[test]

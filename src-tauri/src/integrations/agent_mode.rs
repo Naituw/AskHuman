@@ -1196,7 +1196,7 @@ mod antigravity_transition_tests {
         }
     }
 
-    /// Runs `body` in a child process whose `HOME` and `ASKHUMAN_HOME` point into a fresh
+    /// Runs `body` in a child process whose `HOME` and pinned isolated target point into a fresh
     /// directory: the plugin and the earlier artifacts live at fixed global locations.
     fn in_isolated_home(test: &str, body: impl FnOnce()) {
         const CHILD: &str = "ASKHUMAN_TEST_ANTIGRAVITY_ISOLATED_CHILD";
@@ -1219,9 +1219,12 @@ mod antigravity_transition_tests {
             ])
             .env(CHILD, "1")
             .env("HOME", &home)
-            .env("ASKHUMAN_HOME", &state)
-            // An inherited target would pin the child's paths to the real account.
-            .env_remove(crate::development::routing::TARGET_ENV)
+            // The child's own sandbox replaces any inherited target, which would pin its paths to
+            // the real account.
+            .env(
+                crate::development::routing::TARGET_ENV,
+                crate::development::testkit::isolated_target_json(&state),
+            )
             .output()
             .unwrap();
         // A filter that matches nothing also exits successfully; insist that the one test ran.
