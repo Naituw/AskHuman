@@ -79,6 +79,8 @@ fn group_for(command: &str) -> Group {
                 | "delete_history_entries"
                 | "clear_all_history"
                 | "resolve_history_session_titles"
+                | "resolve_history_title_timelines"
+                | "session_title_timeline"
         )
     {
         Group::History
@@ -335,6 +337,8 @@ fn history(invoke: Invoke<Wry>) -> bool {
         crate::commands::delete_history_entries,
         crate::commands::clear_all_history,
         crate::commands::resolve_history_session_titles,
+        crate::commands::resolve_history_title_timelines,
+        crate::commands::session_title_timeline,
     ];
     handler(invoke)
 }
