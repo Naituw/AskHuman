@@ -130,9 +130,8 @@ const projectName = computed(() => {
   return project.split(/[\\/]/).filter(Boolean).pop() ?? project;
 });
 
-function openInTodos(): void {
-  const project = detail.value?.project;
-  if (project) void openTodos(project).catch((err) => console.warn("open todos failed", err));
+function openInTodos(project: string, id: string): void {
+  void openTodos(project, id).catch((err) => console.warn("open todos failed", err));
 }
 </script>
 
@@ -160,7 +159,7 @@ function openInTodos(): void {
       @changed="load"
     >
       <template #actions>
-        <button type="button" class="todo-ref-open" @click.stop="openInTodos">
+        <button type="button" class="todo-ref-open" @click.stop="openInTodos(detail.project, entry.id)">
           {{ t("popup.todoRef.openInTodos") }}
         </button>
       </template>

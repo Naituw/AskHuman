@@ -165,7 +165,8 @@ export function todoRefCommands(lang: Language): Handlers {
       return true;
     },
     open_todos: (args) => {
-      Object.assign(window, { openedTodos: (args as { dir: string | null }).dir });
+      const { dir, todo } = args as { dir: string | null; todo?: string };
+      Object.assign(window, { openedTodos: dir, openedTodoId: todo });
       return null;
     },
     todo_attachment_thumbnail: () => null,

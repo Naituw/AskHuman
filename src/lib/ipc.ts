@@ -909,8 +909,8 @@ export const todoSyncRemoveProject = (project: string) =>
   invoke<number>("todo_sync_remove_project", { project });
 
 /** 打开（或聚焦）项目待办窗口（经统一宿主路由，全局单窗）；`dir` 为预选项目定位目录。 */
-export const openTodos = (dir: string | null) =>
-  invoke<void>("open_todos", { dir });
+export const openTodos = (dir: string | null, todo?: string) =>
+  invoke<void>("open_todos", todo === undefined ? { dir } : { dir, todo });
 
 // ===== 「新建 Agent 任务」窗口（spec gui-agent-task-launch）=====
 
