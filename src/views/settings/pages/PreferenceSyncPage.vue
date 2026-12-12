@@ -717,12 +717,18 @@ function isText(r: PreferenceRow) {
 }
 .approval {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 6px;
   color: var(--text-primary);
   font-size: 12px;
+  line-height: 18px;
 }
 .approval input {
+  /* Center the box on the first line even when the confirmation wraps. */
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 2px 0;
   accent-color: var(--accent);
 }
 .value,
