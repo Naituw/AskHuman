@@ -5,8 +5,6 @@
 //! is the interface Rex documents for scripts. The state it hands back is only ever evidence: the
 //! protocol decides what to do with it.
 
-use serde_json::{json, Value};
-
 /// Why a call to a block did not give an answer. The text is for the log, never for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IoError(pub String);
@@ -94,6 +92,7 @@ pub(crate) use live::RexBlock;
 #[cfg(target_os = "macos")]
 mod live {
     use super::*;
+    use serde_json::{json, Value};
     use std::path::PathBuf;
     use std::time::Duration;
 
