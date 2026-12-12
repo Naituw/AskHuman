@@ -1197,7 +1197,7 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 **没法验证 / 没做**
 
 - 两台真 Mac 之间的推送延迟（计划 E1）仍没测；这次是同一台 Mac 上的两个副本，没收到推送，靠轮询追上。CloudKit Production 里 `TodoItem` 记录类型在写这一节时还没部署，随后已部署（见本节末尾的「CloudKit Production 部署」）。
-- iOS 详情页的自动刷新与滚动：没在真机或模拟器里看过。
+- iOS 详情页的自动刷新与滚动：模拟器里验证过（见本节末尾的「iOS 模拟器验证」），真机没看过。
 - 输入法组字时的 `@`（中文输入法）：只有单测，真输入法没试。
 - 真弹窗自己的「关闭」之后问题是否仍开着（13.4）：这一轮只点了面板的 Esc，没有点弹窗的关闭。
 - 其它宿主的认领释放：只有静态审计，没起真实的 Claude / Codex / Pi / DeepSeek Harness / Antigravity。
@@ -1212,6 +1212,8 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 **线程大小上限（O8）**：我第一次只丢了四个数字，你说没法决策（没讲它们有多大、对同步有多大影响）；补上之后你选了**保持不变**。体积：一条备注 / 问题 / 回答 4000 字符（英文约 4 KB，中文约 12 KB）；一个问题 12 个选项、每个 200 字符（最大的一个中文问题约 20 KB）；一个线程 50 条（全是写满的中文备注，理论最大约 0.6 MB）。同步影响几乎没有：每个线程项是 iCloud 里独立的一条记录、写入后不再改，给长线程再加一条只上传这一条；单条记录的硬上限是 1 MiB，我们最大的一条约 20 KB；手机取一条待办时线程装不下约半 MB 的单条消息，会丢掉最旧的、并标出没显示的条数（`ios/gateway/todos.rs` 的 `send_todo_detail`）；上限只管新写入，不删已有内容。这些体积是按存储格式算的上界，没有拿真 iCloud 实测「50 条全写满」的极端情形。上限的作用是防失控（Agent 在循环里写备注会在第 50 条被拒绝）；唯一现实的碰头情形是一个长任务每回合写一条进度备注、约 50 回合后被拒，真出现时可以只放宽条数。
 
 **CloudKit Production 部署（你要我推进，已完成）**：我之前把这一步当成「要你自己在 Dashboard 里点」，没有主动推进，你指出之后补做。2026-12-12，在 CloudKit Console（容器 `iCloud.com.naituw.humaninloop.todosync`，团队 `DMJXDB9H6Q`）里用你已登录的 Safari 把 Development 部署到 Production；用命令行走不通，因为 `cktool` 没有部署到 Production 的子命令，且要先在网页里生成管理令牌。点「Deploy」之前先核对了变更清单与 Diff：**只有新增记录类型 `TodoItem`**，结构与 `Todo` 完全相同（`payload` 加密字节；`_creator` 可写、`_icloud` 可创建、`_world` 可读），没有索引变化，`Device`、`Todo`、`Users` 都没变；清单里「Security Roles (3)」的 Modify 只是给 `_world` / `_icloud` / `_creator` 带上 `TodoItem` 的授权。部署前 Production 是 2026-10-27 的版本，Development 是 2026-12-12 10:27 的版本；部署后控制台提示「The schema is deployed to Production」，Production 的 Record Types 里有 `Device`、`Todo`、`TodoItem`、`Users`。这一步单向、不可撤回（只增不减）。**没做的**：没有在生产环境跑 e2e（`scripts/todo-sync-e2e-twomac.py` 会写真实的 iCloud 数据，要生产签名的 helper 和两台 Mac，要你另外同意），所以只确认了 Schema，没有在 Production 里实测过线程项的保存与同步。
+
+**iOS 模拟器验证（你要我起一个 Astra 6.3 的 Codex Worker 去测，已完成）**：模拟器 iPhone 17 Pro / iOS 26.2，Xcode 27.2，对着 App 自带的模拟后端；测试进程通过 Darwin 通知遥控 App 里的模拟 Mac，钩子只在 Debug 模拟器构建里编译。测试在 `ios/AskHumanUITests/AskHumanTodoDetailRefreshUITests.swift`，4 个用例约 75 秒，全部通过，没有改产品代码：① 从待办页打开的详情页，Agent 写一条留言后约 1.5 秒自动出现新留言，新内容到达之前页面与之前逐字节相同（没有闪成空白或转圈）；② 从消息里的待办 chip 打开（待办页不可见）同样自动出现；③ 关闭详情页后 Mac 上取消认领，列表状态更新，3 秒内没有对已关闭页面的重新读取；④ 自己发的留言滚到输入框上方可见，往上翻旧留言时来了新留言，视口位置不动（锚点行 y 前后都是 551.67），往下滑能看到新留言。负向对照：临时回退 `ac70e4a7` 的订阅修复后，② 失败（3 秒内手机没有重新读取详情）、① 仍通过（待办页可见时本来就在订阅），之后已恢复。**没验证的**：真机、两台真 Mac 之间的推送延迟、真 iCloud；滚动是模拟器里的手势，不是真手指。
 
 **这一轮里我自己的疏漏与更正**：我在 B① 的验证里为了模拟 Pi 的身份，在自己的 Shell 里 export 了 `PI_SESSION_ID=pi-b1-verify` 和 `AGENT_ENV`，没有清掉。AskHuman 识别 Agent 时 Pi 的标记排在最前，所以我这一整轮的提问都被登记成了一个叫 `pi-b1-verify` 的 Pi 会话（弹窗来源显示「Pi Agent」，你发现的）；它没有进程，闲置满 1 小时会被清扫自动移除。我还一度把全套测试里的一条失败（`child_environment_removes_stale_native_sessions_and_sets_only_binding`，它对整段 `env` 输出做子串断言，被 `AGENT_ENV` 的值误判）错说成宿主塞的变量；其实是我自己的残留，变量清掉之后全套 4974 通过 / 0 失败，测试本身没问题，「改成按变量名匹配」的打算已撤回。
 
