@@ -93,6 +93,48 @@ fn idle_timeout() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Whether the daemon has been idle for `timeout` and should end itself (spec D18).
+///
+/// It is idle with no request in flight, no card of its own waiting for the person, no
+/// status-window subscription and no Agent working. An idle Agent does not keep it up, and the
+/// drain for a version update is handled apart by `begin_drain`. A `/watch` subscription keeps it
+/// up as well, because its card has to refresh in place; the subscription ends with the Agent, so
+/// the wait is bounded.
+fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
+    // A card the daemon holds for the person (a todo's question, a note, a report, an Agent's
+    // failure) has no caller waiting, so `active_count` leaves it out: a replacement daemon takes
+    // it over from its saved record. Nothing takes over when the daemon ends itself, and the card
+    // would be gone from every screen until some command started the daemon again. Waiting for the
+    // person is activity, and the idle wait starts once the last such card has gone.
+    if state.registry.held_count() > 0 {
+        if let Ok(mut last_active) = state.last_active.lock() {
+            *last_active = Instant::now();
+        }
+        return false;
+    }
+    state.active.load(Ordering::SeqCst) == 0
+        && replacement_drain_ready(state)
+        && state.agents.working_count() == 0
+        && !has_agent_subs(state)
+        && !state
+            .watch
+            .subs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| !s.rewatchable)
+        // A phone watching an Agent live is the same kind of subscription.
+        && ios_gateway(state).is_none_or(|gateway| {
+            gateway.live_watch_count() == 0 && !gateway.has_active_peers_or_pending_pairing()
+        })
+        && state
+            .last_active
+            .lock()
+            .map(|t| t.elapsed())
+            .unwrap_or_default()
+            >= timeout
+}
+
 /// 「工作中」兜底超时秒数。默认 `WORKING_BACKSTOP_SECS`（30min），
 /// 可用 `ASKHUMAN_WORKING_BACKSTOP_SECS` 覆盖（便于实测自愈，无需真等 30 分钟）。
 fn working_backstop_secs() -> u64 {
@@ -1399,33 +1441,10 @@ async fn serve(
                 {
                     continue;
                 }
-                // 空闲退出守卫（spec D18）：仅当无在途请求、无状态窗口订阅、**且**无「工作中」
-                // agent 时才计空闲。空闲 agent 不保活；版本更新 drain 由 begin_drain 独立处理、不受此影响。
-                // 另：有活跃 /watch 订阅时不退（卡片要持续就地刷新；订阅随 agent 结束而消亡，有界）。
-                if state.active.load(Ordering::SeqCst) == 0
-                    && replacement_drain_ready(&state)
-                    && state.agents.working_count() == 0
-                    && !has_agent_subs(&state)
-                    && !state
-                        .watch
-                        .subs
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|s| !s.rewatchable)
-                    // A phone watching an Agent live is the same kind of subscription.
-                    && ios_gateway(&state).is_none_or(|gateway| gateway.live_watch_count() == 0 && !gateway.has_active_peers_or_pending_pairing())
-                {
-                    let idle = state
-                        .last_active
-                        .lock()
-                        .map(|t| t.elapsed())
-                        .unwrap_or_default();
-                    if idle >= timeout {
-                        log("idle timeout reached; shutting down");
-                        state.shutdown.notify_one();
-                        break;
-                    }
+                if idle_exit_due(&state, timeout) {
+                    log("idle timeout reached; shutting down");
+                    state.shutdown.notify_one();
+                    break;
                 }
             }
         }));
@@ -6589,10 +6608,10 @@ fn print_status(info: &StatusInfo) {
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_kind_for_im, development_popup_enabled, marks_session_working, pending_launch_cwd,
-        pending_launch_matches, popup_prewarm_requested, popup_should_dispatch, scoped_candidates,
-        select_im_delivery_candidates, task_workspace_options, update_snapshot_from_state,
-        with_ios, InboundRegistry, PendingLaunchWatch,
+        agent_kind_for_im, development_popup_enabled, idle_exit_due, marks_session_working,
+        pending_launch_cwd, pending_launch_matches, popup_prewarm_requested, popup_should_dispatch,
+        scoped_candidates, select_im_delivery_candidates, task_workspace_options,
+        update_snapshot_from_state, with_ios, InboundRegistry, PendingLaunchWatch,
     };
     use crate::agents::AgentKind;
     use crate::config::AppConfig;
@@ -6672,6 +6691,62 @@ mod tests {
         crate::models::ChannelResult {
             action: crate::models::ChannelAction::Send,
             ..crate::models::ChannelResult::cancel("popup")
+        }
+    }
+
+    /// A card the daemon holds for the person has no caller waiting, yet ending the daemon would
+    /// take it off every screen. Waiting for the person is activity, and the idle wait starts again
+    /// once the last card has gone.
+    #[test]
+    fn a_card_waiting_for_the_person_keeps_the_daemon_from_idling_out() {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        // The fixture counts one connection; nothing else asks anything of the daemon.
+        state.active.store(0, Ordering::SeqCst);
+        let timeout = Duration::from_secs(300);
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(3_600))
+            .expect("the machine has been up for an hour");
+        let quiet_for_an_hour = || *state.last_active.lock().unwrap() = long_ago;
+
+        quiet_for_an_hour();
+        assert!(
+            idle_exit_due(&state, timeout),
+            "nothing asks anything of the daemon"
+        );
+        // Not yet: the daemon was active a moment ago.
+        *state.last_active.lock().unwrap() = Instant::now();
+        assert!(!idle_exit_due(&state, timeout));
+
+        // The cards the daemon keeps: a note, a report, a todo's question, an Agent's failure.
+        for key in [
+            "note/original",
+            "cursor-away-report/session",
+            "todo-question/todo/item",
+            "failure:claude:session:error",
+        ] {
+            let mut task = interject_task(false);
+            task.native_request_id = Some(key.into());
+            let (card, _outcome) = state.registry.create(task, None);
+            assert!(card.held, "{key}: no caller waits for it");
+            assert_eq!(state.registry.active_count(), 0, "{key}");
+
+            quiet_for_an_hour();
+            assert!(
+                !idle_exit_due(&state, timeout),
+                "{key}: the card waits for the person"
+            );
+
+            state.registry.remove(&card.request_id);
+            assert!(
+                !idle_exit_due(&state, timeout),
+                "{key}: the idle wait starts once the card has gone"
+            );
+            quiet_for_an_hour();
+            assert!(idle_exit_due(&state, timeout), "{key}");
         }
     }
 
