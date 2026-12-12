@@ -686,6 +686,19 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.item(id: next)?.state, .pending)
     }
 
+    func testSentNoteCountsTheRemainingQuestionAndItsNoteAsOneRow() async throws {
+        await make(.sessionPageMixed)
+        let migration = try item("req-migration")
+        store.openFromList(migration.id)
+        let composer = try XCTUnwrap(store.composer(for: migration))
+        composer.toggle(question: 0, option: 0)
+        try await store.send(composer, item: migration)
+
+        await eventually("moved on to the mixed row") { self.store.sentNote != nil }
+        XCTAssertEqual(store.pendingCount, 2)
+        XCTAssertEqual(store.sentNote?.remaining, 1)
+    }
+
     func testTheNextRequestTakesTheSentOnesPlaceAndTheReceiptOutlivesTheMove() async throws {
         await make()
         // Slow enough to look at each step.
@@ -711,7 +724,7 @@ final class AppStoreTests: XCTestCase {
         }
         let next = try XCTUnwrap(store.inboxPath.last)
         XCTAssertEqual(store.inboxPath, [next], "the next request takes the sent one's place")
-        XCTAssertEqual(store.sentNote?.remaining, store.pendingCount)
+        XCTAssertEqual(store.sentNote?.remaining, store.inboxRowCount)
         XCTAssertEqual(store.receipt?.from, select.id, "the receipt is still there for the page that takes over to slide in over")
         XCTAssertEqual(store.receipt?.next, next, "and says that page is the one")
         XCTAssertEqual(store.receipt?.summary?.id, select.requestId, "and it knows who asked, now that the request is closed")

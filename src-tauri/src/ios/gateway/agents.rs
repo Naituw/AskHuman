@@ -58,12 +58,11 @@ pub(crate) struct Live {
     pub follow_notices: Vec<FollowNotice>,
     /// New tasks waiting for their Agent session to show up.
     pub task_waits: Vec<TaskWait>,
-    /// `task.create` messages whose terminal is still being started.
-    pub task_inflight: HashSet<String>,
+    /// Current status of each launch, also returned to a phone retrying the same request.
+    pub task_inflight: HashMap<String, wire::TaskStatus>,
     /// Messages being handed to a native app or hook; duplicates await the first result.
     pub interject_inflight: HashSet<String>,
-    /// `task.create` message → Agent session that already showed up while its terminal was still
-    /// being started (the session can beat the launcher's return).
+    /// `task.create` message → Agent session that showed up before the launcher returned.
     pub task_early: HashMap<String, String>,
 }
 

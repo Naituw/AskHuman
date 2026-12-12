@@ -11,6 +11,7 @@ struct MarkdownView: View {
     @Environment(\.todoRefs) private var todoRefs
     /// The search of the screen, which the text takes part in (see `Find/`).
     @Environment(\.findSession) private var session
+    @Environment(\.inlineFiles) private var inlineFiles
     @State private var find = TextFind()
 
     var body: some View {
@@ -23,7 +24,10 @@ struct MarkdownView: View {
         .environment(\.textFind, session == nil ? nil : find)
         .modifier(WideBlockPresentation())
         .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in links.request(url, todoRefs: todoRefs) })
+        .environment(\.openURL, OpenURLAction { url in
+            if inlineFiles?.open(url.absoluteString) == true { return .handled }
+            return links.request(url, todoRefs: todoRefs)
+        })
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { syncFind() }
         .onChange(of: text) { syncFind() }

@@ -246,6 +246,22 @@ public enum TaskSkillsState: Equatable, Sendable {
     case failed(String)
 }
 
+/// A desktop route names a different destination for each Agent family.
+public enum TaskLaunchLocation: Equatable, Sendable {
+    case terminal, codexDesktop, cursorAgents, antigravityApp, connectedHarness
+
+    public init?(target: String, agentKind: String) {
+        switch (target, agentKind) {
+        case ("terminal", _): self = .terminal
+        case ("desktop", "codex"): self = .codexDesktop
+        case ("desktop", "cursor"): self = .cursorAgents
+        case ("desktop", "antigravity"): self = .antigravityApp
+        case ("desktop", "dsh"): self = .connectedHarness
+        default: return nil
+        }
+    }
+}
+
 /// A task created from the phone, from the moment it was sent until its Agent shows up.
 public struct TaskProgress: Identifiable, Sendable, Equatable {
     /// The client message id.
@@ -254,6 +270,7 @@ public struct TaskProgress: Identifiable, Sendable, Equatable {
     /// What the user chose, for display (workspace name).
     public var workspace: String
     public var agentLabel: String
+    public var launchLocation: TaskLaunchLocation?
     public var text: String
     /// `sending`, `accepted`, `launching`, `launched`, `watching`, `unmatched` or `failed`.
     public var stage: String

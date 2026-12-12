@@ -174,7 +174,7 @@ struct AssetViewer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppStore.self) private var store
     @State private var viewings = AssetViewings()
-    @State private var showRaw = false
+    @State var showRaw = false
     @State private var markdownHost = AnnotationHost()
     @State private var showNoteComposer = false
     @State private var quoteDraft = ""
@@ -495,7 +495,7 @@ private struct AssetContent: View {
             }
         case .diff:
             TextFile(url: url, kind: .diff) { text, tier in
-                if tier == .source {
+                if showRaw || tier == .source {
                     SourceText(text: text, url: url)
                 } else {
                     DiffView(text: text)

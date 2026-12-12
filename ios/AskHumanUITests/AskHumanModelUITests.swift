@@ -355,6 +355,7 @@ final class AskHumanModelUITests: XCTestCase {
         shot("120-codex-fast")
         fillAndStart()
         XCTAssertEqual(requireElement("task-speed-pick").label, localized("Selected speed: Fast", "所选速度：Fast"))
+        XCTAssertTrue(waitForLabel("task-launch-stage", containing: "Codex Desktop"))
         shot("121-codex-fast-progress")
     }
 

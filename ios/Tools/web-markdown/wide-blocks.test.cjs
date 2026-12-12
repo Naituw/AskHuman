@@ -69,6 +69,31 @@ test('only resolved file links get a native action, and icons never enter the la
   assert.equal(links[5].getAttribute('href'), '#part');
 });
 
+test('inline taps carry the current page and line suffix, with no targets left on reuse', t => {
+  const { root, window, messages } = page(t);
+  const key = window.AH._inlineRefKey;
+  const text = '[code](src/a.rs#L45-L51) ![chart](chart.png) [gone](b.rs) [other](x.txt)';
+  window.AH.render(text, { lease: 7, rev: 3, inlineMap: {
+    [key('src/a.rs')]: { status: 'file', assetId: 'a' },
+    [key('chart.png')]: { status: 'file', assetId: 'chart', thumbnail: 'YWJj' },
+    [key('b.rs')]: { status: 'missing' },
+  } });
+  const image = root.querySelector('.md-inline-img');
+  assert.equal(image.getAttribute('src'), 'data:image/jpeg;base64,YWJj');
+  const links = root.querySelectorAll('a');
+  links[0].click();
+  image.click();
+  links[1].click();
+  links[2].click();
+  window.AH.setInlineBadges({ [key('src/a.rs')]: 3 });
+  assert.equal(root.querySelector('.md-inline-badge').textContent, '3');
+  window.AH.render(text, { lease: 8, rev: 1 });
+  assert.equal(root.querySelector('[data-inline-ref]'), null);
+  root.querySelector('a').click();
+  assert.deepEqual(messages.filter(m => m.name === 'openInlineAsset').map(({ body }) =>
+    [body.href, body.lease, body.rev]), [['src/a.rs#L45-L51', 7, 3], ['chart.png', 7, 3], ['b.rs', 7, 3]]);
+});
+
 test('a wide phone table opens by row until the reader chooses a layout', t => {
   const { render, root, resize } = page(t);
   render('| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |');

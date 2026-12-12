@@ -66,10 +66,11 @@ private struct MacsList: View {
 
     var body: some View {
         @Bindable var store = store
+        let counts = store.inboxRowCountsByMac
         List {
             Section {
                 ForEach(store.macs) { mac in
-                    row(mac)
+                    row(mac, pendingCount: counts[mac.id, default: 0])
                         .accessibilityIdentifier("mac-row-\(mac.id)")
                 }
                 Button {
@@ -158,12 +159,13 @@ private struct MacsList: View {
     }
 
     @ViewBuilder
-    private func row(_ mac: MacState) -> some View {
+    private func row(_ mac: MacState, pendingCount: Int) -> some View {
+        let content = MacRow(mac: mac, pendingCount: pendingCount)
         if let selection {
-            MacRow(mac: mac)
+            content
                 .pickable(picked: selection.wrappedValue == mac.id) { selection.wrappedValue = mac.id }
         } else {
-            NavigationLink(value: mac.id) { MacRow(mac: mac) }
+            NavigationLink(value: mac.id) { content }
         }
     }
 
@@ -194,6 +196,7 @@ private struct MacsList: View {
 
 private struct MacRow: View {
     let mac: MacState
+    let pendingCount: Int
 
     var body: some View {
         HStack(spacing: 12) {
@@ -224,8 +227,8 @@ private struct MacRow: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if mac.pendingCount > 0 {
-                Text("\(mac.pendingCount)")
+            if pendingCount > 0 {
+                Text("\(pendingCount)")
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)

@@ -24,7 +24,7 @@ struct ConfirmScreen: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if case .failed = item.state { FailedSubmissionNotice(item: item) }
                         RequestHeader(item: item)
-                        DetailCard(confirm: confirm, onSettled: { detailReady = true })
+                        DetailCard(confirm: confirm, item: item, onSettled: { detailReady = true })
                             .background(RequestReadingAnchor(name: "confirmation-detail"))
                             .endedDimming(ended)
                         VStack(spacing: 10) {
@@ -128,6 +128,7 @@ struct ConfirmScreen: View {
 
 private struct DetailCard: View {
     let confirm: ConfirmView
+    let item: InboxItem
     var onSettled: () -> Void = {}
 
     var body: some View {
@@ -147,6 +148,7 @@ private struct DetailCard: View {
             if !body.isEmpty {
                 Divider()
                 WebMarkdownView(text: body, onSettled: onSettled)
+                    .inlineFiles(macId: item.macId, refs: item.view?.inlineAssets ?? [])
             } else if !confirm.detail.summary.isEmpty {
                 Divider()
                 FindableText(text: confirm.detail.summary).font(.body).textSelection(.enabled)

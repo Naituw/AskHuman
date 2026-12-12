@@ -26,6 +26,7 @@ struct SourceText: View {
 private struct SourceTextWebView: UIViewRepresentable {
     let text: String
     let onTerminate: () -> Void
+    @Environment(\.sourceLines) private var lines
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The search of the screen: the text is searched by the page's find (see `Find/`), which scrolls the text itself.
     @Environment(\.findSession) private var findSession
@@ -62,10 +63,11 @@ private struct SourceTextWebView: UIViewRepresentable {
         _ = dynamicTypeSize
         let size = UIFont.preferredFont(forTextStyle: .footnote).pointSize
         // Compared by value: the very string that was loaded compares equal at no cost.
-        guard coordinator.loadedText != text || coordinator.loadedSize != size else { return }
+        guard coordinator.loadedText != text || coordinator.loadedSize != size || coordinator.loadedLines != lines else { return }
         coordinator.loadedText = text
         coordinator.loadedSize = size
-        view.loadHTMLString(Self.page(text, fontSize: size), baseURL: nil)
+        coordinator.loadedLines = lines
+        view.loadHTMLString(Self.page(text, fontSize: size, lines: lines), baseURL: nil)
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
@@ -73,7 +75,7 @@ private struct SourceTextWebView: UIViewRepresentable {
         coordinator.finder = nil
     }
 
-    static func page(_ text: String, fontSize: CGFloat) -> String {
+    static func page(_ text: String, fontSize: CGFloat, lines: LineRange?) -> String {
         """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -83,7 +85,8 @@ private struct SourceTextWebView: UIViewRepresentable {
         html{-webkit-text-size-adjust:none;background:transparent}
         body{margin:0;padding:16px;background:transparent;color:CanvasText}
         pre{margin:0;font:\(fontSize)px/1.45 ui-monospace,Menlo,monospace;white-space:pre;tab-size:4;-webkit-user-select:text;user-select:text}
-        </style></head><body><pre>\(PreviewText.escapedForPre(text))</pre></body></html>
+        mark{scroll-margin-inline-start:16px;color:inherit;background:rgba(255,190,40,.32)}
+        </style></head><body><pre>\(PreviewText.escapedForPre(text, highlighting: lines))</pre></body></html>
         """
     }
 
@@ -92,6 +95,7 @@ private struct SourceTextWebView: UIViewRepresentable {
         var onTerminate: () -> Void = {}
         var loadedText: String?
         var loadedSize: CGFloat?
+        var loadedLines: LineRange?
         var finder: WebDocumentFind?
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -99,6 +103,9 @@ private struct SourceTextWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if loadedLines != nil {
+                webView.evaluateJavaScript("document.querySelector('mark')?.scrollIntoView({block:'center',inline:'start'})", completionHandler: nil)
+            }
             finder?.documentDidLoad()
         }
     }

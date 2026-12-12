@@ -51,7 +51,7 @@ public struct SentReceipt: Equatable, Sendable {
 /// The pill over the request the app moved on to: what was sent and how many requests wait.
 public struct SentNote: Identifiable, Equatable, Sendable {
     public var id = UUID()
-    /// Requests still waiting, the one on screen included.
+    /// Inbox rows still waiting, the one on screen included.
     public var remaining: Int
 }
 
@@ -814,6 +814,17 @@ public final class AppStore {
         projectRequestPages(items, openVisit: noteVisit, hasDraft: hasDraft(for:))
     }
 
+    /// The whole inbox, even when the list is filtered. Session keys already include the Mac and project.
+    private var inboxRows: [RequestPageRow] {
+        projectRequestPages(inboxSlice, openVisit: noteVisit) { _ in false }.rows
+    }
+
+    public var inboxRowCount: Int { inboxRows.count }
+
+    public var inboxRowCountsByMac: [String: Int] {
+        inboxRows.reduce(into: [:]) { $0[$1.anchor.macId, default: 0] += 1 }
+    }
+
     public func openNoteSlot(_ id: String) { noteVisit?.open(id) }
 
     public func noteReplyFocusChanged(_ id: String, focused: Bool) {
@@ -915,7 +926,7 @@ public final class AppStore {
             self.receipt?.next = next.id
             beginRequestNavigation(filter: .all, current: next.id)
             selectRequest(next.id)
-            showSentNote(remaining: pendingCount)
+            showSentNote(remaining: inboxRowCount)
         } else {
             inboxPath = []
         }

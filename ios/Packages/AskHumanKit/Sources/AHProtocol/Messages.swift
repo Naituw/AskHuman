@@ -1918,6 +1918,8 @@ public struct TaskStatus: WireMessage {
     public var stage: String
     public var reason: String?
     public var agentKey: String?
+    /// The Mac's resolved route (`desktop` or `terminal`), absent before selection and on older Macs.
+    public var launchTarget: String?
 }
 
 public struct SlotTake: WireMessage {

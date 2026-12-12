@@ -1491,6 +1491,9 @@ pub struct TaskStatus {
     pub client_msg_id: String,
     /// `accepted`, `launching`, `launched`, `watching`, `unmatched` or `failed`.
     pub stage: String,
+    /// The route selected for this launch, once resolved. Older Macs omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_target: Option<crate::codex_desktop::LaunchTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

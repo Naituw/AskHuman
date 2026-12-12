@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use super::testkit::*;
 use super::*;
 use crate::agents::skill_catalog::SkillScope;
+use crate::codex_desktop::LaunchTarget;
 use crate::ios::wire::{self, t, TodoOption};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -620,15 +621,31 @@ async fn a_session_that_beats_the_launcher_is_still_matched() {
     let (fx, mut phone) = with_agent().await;
     load_options(&mut phone).await;
     fx.host.task_delay_ms.store(500, Ordering::SeqCst);
-    phone.send(&create("n1", "build it")).await;
-    assert_eq!(status(&mut phone).await.stage, "accepted");
-    // The Agent reports its first turn while the terminal is still opening.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    fx.gateway.task_matched(&phone.phone_id, "n1", "claude:s9");
-    assert_eq!(status(&mut phone).await.stage, "launched");
+    let mut task = create("n1", "build it");
+    task.agent_kind = "codex".into();
+    phone.send(&task).await;
+    let accepted = status(&mut phone).await;
+    assert_eq!(accepted.stage, "accepted");
+    assert_eq!(accepted.launch_target, None);
+    fx.gateway
+        .task_launching(&phone.phone_id, "n1", LaunchTarget::Desktop);
+    let launching = status(&mut phone).await;
+    assert_eq!(launching.stage, "launching");
+    assert_eq!(launching.launch_target, Some(LaunchTarget::Desktop));
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await, launching);
+    // The desktop app reports the session before the launch call returns.
+    fx.gateway.task_matched(&phone.phone_id, "n1", "codex:s9");
+    let launched = status(&mut phone).await;
+    assert_eq!(launched.stage, "launched");
+    assert_eq!(launched.launch_target, launching.launch_target);
     let watching = status(&mut phone).await;
     assert_eq!(watching.stage, "watching");
-    assert_eq!(watching.agent_key.as_deref(), Some("claude:s9"));
+    assert_eq!(watching.agent_key.as_deref(), Some("codex:s9"));
+    assert_eq!(watching.launch_target, launching.launch_target);
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await, launched);
+    assert_eq!(fx.host.launches.lock().unwrap().len(), 1);
     // Nothing is left to time out later.
     tokio::time::sleep(Duration::from_secs(70)).await;
     assert!(!phone.gets(t::TASK_STATUS, SECOND).await);
@@ -873,14 +890,19 @@ async fn values_that_cannot_be_a_model_or_an_effort_are_refused_before_anything_
 async fn a_task_that_never_shows_up_is_reported_as_unmatched() {
     let (fx, mut phone) = with_agent().await;
     load_options(&mut phone).await;
+    fx.host.task_delay_ms.store(500, Ordering::SeqCst);
     phone.send(&create("n1", "build it")).await;
     assert_eq!(status(&mut phone).await.stage, "accepted");
+    fx.gateway
+        .task_launching(&phone.phone_id, "n1", LaunchTarget::Terminal);
+    assert_eq!(status(&mut phone).await.stage, "launching");
     assert_eq!(status(&mut phone).await.stage, "launched");
     tokio::time::sleep(Duration::from_secs(55)).await;
     assert!(!phone.gets(t::TASK_STATUS, SECOND).await);
     let unmatched = status(&mut phone).await;
     assert_eq!(unmatched.stage, "unmatched");
     assert_eq!(unmatched.client_msg_id, "n1");
+    assert_eq!(unmatched.launch_target, Some(LaunchTarget::Terminal));
 
     // A late match is ignored: the phone already moved on.
     fx.gateway.task_matched(&phone.phone_id, "n1", "claude:s9");
