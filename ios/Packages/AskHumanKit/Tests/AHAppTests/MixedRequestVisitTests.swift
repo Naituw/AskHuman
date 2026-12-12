@@ -51,12 +51,32 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertEqual(inbox.rows.map { $0.members.map(\.id) }, expectedMembers, label, file: file, line: line)
         XCTAssertEqual(inbox.rowByMemberID.mapValues(\.id), expectedMap, label, file: file, line: line)
         XCTAssertEqual(sidebar.flatMap(\.rows), inbox.rows, label, file: file, line: line)
+        XCTAssertEqual(store.inboxRowCount, expected.count, label, file: file, line: line)
         XCTAssertEqual(store.noteVisit?.id, opener.id, label, file: file, line: line)
         XCTAssertEqual(store.noteVisit?.members.map(\.id), members.map(\.id), label, file: file, line: line)
         let previous = store.adjacentRequest(to: opener.id, direction: -1)
         let next = store.adjacentRequest(to: opener.id, direction: 1)
         XCTAssertEqual(previous, left?.id, label, file: file, line: line)
         XCTAssertEqual(next, right?.id, label, file: file, line: line)
+    }
+
+    func testInboxCountIncludesReadAndFilteredRowsAcrossMacs() async {
+        let a = note("a", at: 1), b = note("b", at: 2), q = question("q", at: 3)
+        let late = note("late", at: 4)
+        let office = MockData.officeMacId
+        let other = groupNote("a", at: 1, macId: office)
+        let otherQuestion = pageQuestion("q", at: 3, macId: office)
+        await make([late, q, b, a, otherQuestion, other])
+        XCTAssertEqual(store.unreadCount, 0)
+        XCTAssertEqual(store.inboxRowCount, 3, "the mixed row, the later note and the other Mac")
+        XCTAssertEqual(store.inboxRowCountsByMac, [mac: 2, office: 1])
+        store.filter = .confirms
+        XCTAssertTrue(store.inboxSections().isEmpty)
+        XCTAssertEqual(store.inboxRowCount, 3)
+        XCTAssertEqual(store.inboxRowCountsByMac.values.reduce(0, +), store.inboxRowCount)
+        await snapshot([])
+        XCTAssertEqual(store.inboxRowCount, 0)
+        XCTAssertTrue(store.inboxRowCountsByMac.isEmpty)
     }
 
     func testSecondQuestionRemainsIndependentUntilMixedVisitCloses() async throws {
@@ -444,10 +464,12 @@ final class MixedRequestVisitTests: XCTestCase {
         summary.view = nil
         await make([summary, a])
         store.openFromList(a.id)
+        XCTAssertEqual(store.inboxRowCount, 2)
         XCTAssertEqual(store.noteVisit?.members, [a])
         XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[summary.id]?.members, [summary])
         XCTAssertEqual(store.adjacentRequest(to: a.id, direction: -1), summary.id)
         await snapshot([original, a])
+        XCTAssertEqual(store.inboxRowCount, 1)
         XCTAssertEqual(store.noteVisit?.members, [a, original])
         XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[original.id]?.members, [a, original])
         XCTAssertNil(store.adjacentRequest(to: a.id, direction: -1))

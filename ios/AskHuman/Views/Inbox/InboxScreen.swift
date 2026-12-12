@@ -109,15 +109,14 @@ private struct InboxDetailPlaceholder: View {
     let onRevealList: () -> Void
 
     var body: some View {
-        let sections = store.inboxSections()
-        let matchingCount = sections.reduce(0) { $0 + $1.items.count }
-        let latestRowID = sections.first.flatMap { store.requestPages($0.items).rows.first }?.id
-        let totalPending = store.pendingCount
+        let rows = store.inboxSections().flatMap { store.requestPages($0.items).rows }
+        let matchingCount = rows.count
+        let totalPending = store.filter == .all ? matchingCount : store.inboxRowCount
         let readiness = store.listReadiness
 
         EmptyStateCenter {
             ZStack {
-                if matchingCount > 0, let latestRowID {
+                if let latestRowID = rows.first?.id {
                     ContentUnavailableView {
                         Label("\(matchingCount) pending requests", systemImage: "tray.full")
                     } description: {

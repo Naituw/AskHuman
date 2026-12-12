@@ -41,7 +41,7 @@ struct MacDetailScreen: View {
                 }
 
                 Section {
-                    LabeledContent("Waiting for you", value: "\(mac.pendingCount)")
+                    LabeledContent("Waiting for you", value: "\(store.inboxRowCountsByMac[macId, default: 0])")
                     if let slot = mac.slot {
                         if slot.autoActivation {
                             LabeledContent("Questions go to") {
