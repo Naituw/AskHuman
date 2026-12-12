@@ -1,4 +1,4 @@
-//! Transparent timeout handback for long foreground Cursor `Shell` commands.
+//! Foreground timeout extensions and transparent handback for Cursor `Shell` commands.
 //!
 //! Cursor adopts a foreground `Shell` call into its own background registry once it outlives its
 //! `block_until_ms`, and starts a billed wake-up turn when the adopted command exits. This module
@@ -113,7 +113,12 @@ fn explain(args: &[String]) -> i32 {
 
 /// The report `explain` prints for `command`.
 fn explain_text(command: &str, params: &rewrite::Params<'_>) -> String {
-    match classify::classify(command) {
+    if params.deadline_ms == 0 {
+        return "rewrite: none (native background request)\n".to_string();
+    }
+    let verdict = classify::classify(command);
+    let timeout = hook::timeout_only_ms(&verdict, params.deadline_ms);
+    match verdict {
         Verdict::Pure(plan) => {
             let mut text = format!(
                 "verdict: pure\nprefix: {:?}\nbody: {:?}\nguarded_names: {}\n",
@@ -121,6 +126,10 @@ fn explain_text(command: &str, params: &rewrite::Params<'_>) -> String {
                 plan.body,
                 plan.command_names.join(" ")
             );
+            if let Some(ms) = timeout {
+                text.push_str(&format!("rewrite: none (timeout only)\ntimeout_ms: {ms}\n"));
+                return text;
+            }
             match rewrite::render(&plan, params) {
                 Some(rewritten) => text.push_str(&format!("rewrite:\n{rewritten}\n")),
                 None => text.push_str("rewrite: none (the rewritten text is not safe to send)\n"),
@@ -129,6 +138,9 @@ fn explain_text(command: &str, params: &rewrite::Params<'_>) -> String {
         }
         Verdict::Impure(why) => {
             let mut text = format!("verdict: impure\nreason: {why}\n");
+            if let Some(ms) = timeout {
+                text.push_str(&format!("timeout_ms: {ms}\n"));
+            }
             if why == Impurity::SyntaxError {
                 text.push_str("hint: tree-sitter-bash could not parse the text cleanly\n");
             }
@@ -163,10 +175,29 @@ mod tests {
     }
 
     #[test]
-    fn explain_reports_why_a_command_is_left_alone() {
+    fn explain_reports_timeout_only_without_suggesting_a_wrapper() {
+        let native = rewrite::Params {
+            deadline_ms: 0,
+            ..params()
+        };
+        assert!(explain_text("pwd", &native).contains("native background"));
+        let short = rewrite::Params {
+            deadline_ms: 3_000,
+            ..params()
+        };
+        assert!(explain_text("pwd", &short)
+            .ends_with("rewrite: none (timeout only)\ntimeout_ms: 20000\n"));
+        assert!(
+            explain_text("AskHuman __bg start -- make", &short).ends_with("timeout_ms: 20000\n")
+        );
+        assert!(!explain_text("AskHuman ask ok", &short).contains("timeout_ms"));
+    }
+
+    #[test]
+    fn explain_reports_why_a_command_is_not_wrapped() {
         assert_eq!(
             explain_text("source env.sh && run", &params()),
-            "verdict: impure\nreason: `source` changes the state of the shell that runs it\n"
+            "verdict: impure\nreason: `source` changes the state of the shell that runs it\ntimeout_ms: 90000\n"
         );
         assert!(explain_text("echo \"x", &params()).contains("hint:"));
     }

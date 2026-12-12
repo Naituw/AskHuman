@@ -70,13 +70,7 @@ fn run_inner(args: &[String]) -> Option<Value> {
         return None;
     }
     let cwd = stop_cwd(kind, &env, &input);
-    let cursor_turn_id = input
-        .get("generation_id")
-        .or_else(|| input.get("generationId"))
-        .or_else(|| input.get("turn_id"))
-        .or_else(|| input.get("turnId"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let cursor_turn_id = cursor_generation(&input).map(str::to_string);
     let cursor_tp = (kind == AgentKind::Cursor)
         .then(|| resolve_cursor_transcript_path(&session_id, &input))
         .flatten();
@@ -541,18 +535,22 @@ fn cursor_session_id_from_input(input: &Value) -> String {
     })
 }
 
+fn cursor_generation(input: &Value) -> Option<&str> {
+    ["generation_id", "generationId", "turn_id", "turnId"]
+        .into_iter()
+        .find_map(|key| input.get(key)?.as_str().filter(|id| !id.is_empty()))
+}
+
 fn cursor_last_message(input: &Value) -> Option<String> {
+    use crate::cursor_desktop::molten_rpc::{self, StopReply};
+
     let session_id = cursor_session_id_from_input(input);
-    // Cursor 3.33+ (`agent-host-daemon`) checkpoints messages into `sessions/<sid>/session.sqlite`
-    // before running `Stop` hooks, whereas Molten's `engine.cjs` writes `<sid>.jsonl` only *after*
-    // `turnEnded` fires. Read `session.sqlite` first so Turn 1 (`transcript_path: null`) and
-    // Turn 2+ never miss or misread the current turn's final assistant message.
-    if !session_id.trim().is_empty() {
-        if let Some(text) =
-            crate::cursor_desktop::molten_rpc::read_session_last_assistant_text(&session_id)
-        {
-            return Some(text);
-        }
+    // A queued wakeup can already be running while the preceding Stop hook reads the store.
+    // Never treat another generation's marker as approval for this one.
+    match molten_rpc::stop_reply(&session_id, cursor_generation(input)) {
+        Some(StopReply::Text(text)) => return Some(text),
+        Some(StopReply::NoMatchingReply) => return None,
+        None => {}
     }
     let path = resolve_cursor_transcript_path(&session_id, input)?;
     super::activity::resolve_last_assistant_text_from_path_raw(AgentKind::Cursor, &path)
@@ -1634,6 +1632,109 @@ mod tests {
         let message = last_assistant_message(AgentKind::Cursor, &input);
         assert!(message.user_confirmed_end_turn);
         assert_eq!(message.display.as_deref(), Some("Finished."));
+    }
+
+    #[test]
+    fn cursor_stop_reads_the_completed_generation_even_after_a_wakeup_starts() {
+        use crate::cursor_bg::{
+            mark_session_ended_with_transcript_in, post_end_wakeup_decision_in,
+        };
+        use rusqlite::params;
+        use sha2::{Digest, Sha256};
+
+        // Redacted Cursor 3.34.8 layout. The prompt log skips the final assistant message:
+        // the tool's away receipt is followed immediately by the synthetic user prompt.
+        let root = tempfile::tempdir().unwrap();
+        let sid = "molten-stop-wakeup";
+        let dir = root.path().join("agent-host-daemon/sessions").join(sid);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join("session.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
+             CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);",
+        )
+        .unwrap();
+        let store = |bytes: &[u8]| {
+            let digest = Sha256::digest(bytes);
+            db.execute(
+                "INSERT INTO cursorDiskKV VALUES ('agentKv:blob:' || lower(hex(?1)), ?2)",
+                params![digest.as_slice(), bytes],
+            )
+            .unwrap();
+            digest
+        };
+        let prompt = |seq: usize, role: &str, content: &str| {
+            let digest =
+                store(&serde_json::to_vec(&json!({"role":role, "content":content})).unwrap());
+            db.execute(
+                "INSERT INTO cursorDiskKV VALUES (?1, ?2)",
+                params![format!("agentHost:prompt:{seq:012}"), digest.as_slice()],
+            )
+            .unwrap();
+        };
+        // Encode the captured wire tags independently of the production decoder.
+        let field = |tag: u8, value: &[u8]| {
+            let mut bytes = vec![tag];
+            prost::encoding::encode_varint(value.len() as u64, &mut bytes);
+            bytes.extend_from_slice(value);
+            bytes
+        };
+        let turn = |id: &str, text: &str| {
+            let step = store(&field(0x0a, &field(0x0a, text.as_bytes())));
+            let mut agent = field(0x12, &[0; 32]);
+            agent.extend(field(0x12, &step));
+            agent.extend(field(0x1a, id.as_bytes()));
+            store(&field(0x0a, &agent))
+        };
+        let checkpoint = |last: String, sealed: u32| {
+            let header = json!({"version":1, "lastTurn":last, "turns":[0,sealed]}).to_string();
+            let mut bytes = (header.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(header.as_bytes());
+            bytes.extend([0x50, 1]);
+            let hash = store(&bytes);
+            let manifest = json!({"latestRootBlobIdHex":format!("{hash:x}")});
+            db.execute(
+                "INSERT OR REPLACE INTO ItemTable VALUES ('agentHost:sessionManifest', ?1)",
+                [manifest.to_string()],
+            )
+            .unwrap();
+        };
+        let marker = crate::prompts::USER_CONFIRMED_END_TURN_MARKER;
+        prompt(
+            4952,
+            "tool",
+            &format!("[cursor_away_report_saved]\n{marker}"),
+        );
+        let done = turn("original", &format!("Done.\n\n{marker}"));
+        checkpoint(format!("{done:x}"), 0);
+        crate::paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            let message = |id: &str| {
+                last_assistant_message(
+                    AgentKind::Cursor,
+                    &json!({
+                        "conversation_id":sid, "generation_id":id, "status":"completed", "transcript_path":null
+                    }),
+                )
+            };
+            assert!(message("original").user_confirmed_end_turn);
+            assert_eq!(message("original").display.as_deref(), Some("Done."));
+            mark_session_ended_with_transcript_in(root.path(), sid, Some("original"), None);
+            prompt(4953, "user", "<system_notification>Finished</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>");
+            db.execute(
+                "INSERT INTO cursorDiskKV VALUES ('agentHost:turns:000000000000', ?1)",
+                [done.as_slice()],
+            )
+            .unwrap();
+            let wake = turn("wake", "Different reply");
+            checkpoint(format!("{wake:x}"), 1);
+            assert!(message("original").user_confirmed_end_turn);
+            assert_eq!(message("wake").display.as_deref(), Some("Different reply"));
+            assert!(!message("wake").user_confirmed_end_turn);
+            assert_eq!(message("unknown").display, None);
+            assert!(post_end_wakeup_decision_in(root.path(), sid, None).block);
+            prompt(4954, "user", "<user_query>Please continue.</user_query>");
+            assert!(!post_end_wakeup_decision_in(root.path(), sid, None).block);
+        });
     }
 
     #[test]

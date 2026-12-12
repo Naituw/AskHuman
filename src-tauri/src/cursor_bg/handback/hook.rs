@@ -1,9 +1,8 @@
 //! The `preToolUse` side of the handback (spec §5.1): decides whether a Cursor `Shell` call is
 //! taken over and, if it is, prepares its job directory and renders the rewritten command.
 //!
-//! Every way out of here that is not a rewrite leaves the call exactly as the agent wrote it,
-//! which is what Cursor does without this feature. Nothing in this module can make a command that
-//! would have run fail to run.
+//! Short calls and commands that must stay in the original shell can receive a timeout-only
+//! update. This never splits a compound command or starts another job.
 
 use super::classify::{classify, Impurity, Verdict};
 use super::job::create_job;
@@ -11,9 +10,9 @@ use super::rewrite::{render, Params};
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// A call that declared this many milliseconds or fewer is left alone. It is Cursor's default
-/// wait, and the first version only takes over calls that asked for more (spec D4).
-const MIN_TAKEOVER_TIMEOUT_MS: f64 = 30_000.0;
+const MIN_TAKEOVER_TIMEOUT_MS: u64 = 10_000;
+const MIN_FOREGROUND_WAIT_MS: u64 = 20_000;
+const MAX_EXTRA_WAIT_MS: u64 = 30 * 60 * 1_000;
 
 /// Cursor's own timeout for a rewritten call is this much later than the waiter's, so that
 /// Cursor's timer is a fail-safe for a waiter that never returns rather than a race with it
@@ -40,9 +39,10 @@ pub(crate) struct Surroundings<'a> {
 /// What the hook does with a call.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
-    /// Nothing this feature looks at: a short or missing timeout, an AskHuman command, a platform
-    /// that is not supported. Not worth a line in the log.
+    /// The call is outside this hook's scope.
     Ignore,
+    /// Keep the original command and adjust only Cursor's foreground wait.
+    TimeoutOnly(u64),
     /// A candidate that is left alone, and why. The label is fixed text, safe to log.
     Skip(&'static str),
     /// Run `command` instead, and let Cursor wait `timeout_ms` for it.
@@ -53,17 +53,40 @@ pub(crate) enum Decision {
     },
 }
 
+/// A timeout-only decision never creates a job. A native background request or interactive
+/// AskHuman call has its own handler. Unparseable input stays untouched.
+pub(super) fn timeout_only_ms(verdict: &Verdict, ms: u64) -> Option<u64> {
+    match verdict {
+        Verdict::Pure(_) if ms > MIN_TAKEOVER_TIMEOUT_MS => None,
+        Verdict::Impure(
+            Impurity::RunsAskHuman
+            | Impurity::Empty
+            | Impurity::TooLarge
+            | Impurity::SyntaxError
+            | Impurity::Background,
+        ) => None,
+        _ if ms <= MIN_FOREGROUND_WAIT_MS => Some(MIN_FOREGROUND_WAIT_MS),
+        _ => Some(ms.saturating_add(ms.min(MAX_EXTRA_WAIT_MS))),
+    }
+}
+
 pub(crate) fn decide(call: &Call<'_>, around: &Surroundings<'_>) -> Decision {
     if !cfg!(target_os = "macos") {
         return Decision::Ignore;
     }
-    let Some(declared) = call
-        .timeout_ms
-        .filter(|ms| ms.is_finite() && *ms > MIN_TAKEOVER_TIMEOUT_MS)
-    else {
+    let Some(declared) = call.timeout_ms.filter(|ms| ms.is_finite() && *ms > 0.0) else {
         return Decision::Ignore;
     };
-    let plan = match classify(call.command) {
+    let deadline_ms = declared as u64;
+    let verdict = classify(call.command);
+    if let Some(timeout_ms) = timeout_only_ms(&verdict, deadline_ms) {
+        return if timeout_ms == deadline_ms {
+            Decision::Ignore
+        } else {
+            Decision::TimeoutOnly(timeout_ms)
+        };
+    }
+    let plan = match verdict {
         Verdict::Pure(plan) => plan,
         Verdict::Impure(Impurity::RunsAskHuman) => return Decision::Ignore,
         Verdict::Impure(why) => return Decision::Skip(why.category()),
@@ -79,8 +102,6 @@ pub(crate) fn decide(call: &Call<'_>, around: &Surroundings<'_>) -> Decision {
     ) else {
         return Decision::Skip("job_directory");
     };
-    // A float that is too large saturates, which the waiter reads as "never".
-    let deadline_ms = declared as u64;
     let rendered = job.dir.to_str().and_then(|job_dir| {
         render(
             &plan,
@@ -109,6 +130,14 @@ pub(crate) fn decide(call: &Call<'_>, around: &Surroundings<'_>) -> Decision {
 pub(crate) fn answer(call: &Call<'_>, around: &Surroundings<'_>) -> Option<Value> {
     match decide(call, around) {
         Decision::Ignore => None,
+        Decision::TimeoutOnly(timeout_ms) => {
+            audit(
+                around.session_id,
+                "extended",
+                &format!("timeout_ms={timeout_ms}"),
+            );
+            Some(json!({"updated_input": {"timeout": timeout_ms}}))
+        }
         Decision::Skip(reason) => {
             audit(around.session_id, "skipped", reason);
             None
@@ -243,6 +272,10 @@ mod tests {
         fn cursors_timeout_is_the_waiters_plus_the_fail_safe_margin() {
             let fixture = Fixture::new();
             for (declared, deadline, expected) in [
+                (10_001.0, 10_001, 25_001),
+                (15_000.0, 15_000, 30_000),
+                (20_000.0, 20_000, 35_000),
+                (30_000.0, 30_000, 45_000),
                 (30_001.0, 30_001, 45_001),
                 (45_000.9, 45_000, 60_000),
                 (900_000.0, 900_000, 915_000),
@@ -263,7 +296,7 @@ mod tests {
         }
 
         #[test]
-        fn a_call_that_declared_little_or_nothing_is_ignored() {
+        fn native_background_and_invalid_timeouts_are_ignored() {
             let fixture = Fixture::new();
             for timeout in [
                 None,
@@ -271,8 +304,6 @@ mod tests {
                 Some(-1.0),
                 Some(f64::NAN),
                 Some(f64::INFINITY),
-                Some(1.0),
-                Some(30_000.0),
             ] {
                 assert_eq!(
                     fixture.decide("make", timeout),
@@ -288,7 +319,7 @@ mod tests {
             let fixture = Fixture::new();
             for command in [
                 "AskHuman 'ready to ship?'",
-                "AskHuman __bg wait bg-1234abcd",
+                "AskHuman __bg status bg-1234abcd; AskHuman ask ok",
                 "cd /work && /usr/local/bin/askhuman --whats-next",
                 "env FOO=1 nohup AskHuman ask",
                 "bash -c 'AskHuman ask'",
@@ -303,20 +334,63 @@ mod tests {
         }
 
         #[test]
-        fn an_impure_command_is_skipped_with_its_category_and_leaves_nothing_behind() {
+        fn short_and_stateful_calls_only_change_the_timeout_without_creating_a_job() {
+            let fixture = Fixture::new();
+            for (command, ms, expected) in [
+                ("pwd", 1, 20_000),
+                ("make", 3_000, 20_000),
+                ("sleep 1", 9_999, 20_000),
+                ("cd /work && make", 10_000, 20_000),
+                (
+                    "cd /work && check | head -2 && AskHuman __bg start -- build",
+                    3_000,
+                    20_000,
+                ),
+                (
+                    "cd src && export PATH=/bin && fmt && AskHuman __bg start -- test",
+                    8_000,
+                    20_000,
+                ),
+                (
+                    "check | head -3; AskHuman __bg start -- build | tail -3",
+                    15_000,
+                    20_000,
+                ),
+                ("AskHuman __bg wait bg-1234abcd", 19_999, 20_000),
+                ("AskHuman __bg start -- make", 20_001, 40_002),
+                ("cd /a && one; cd /b && two; sleep 40", 30_000, 60_000),
+                ("source .env && make", 120_000, 240_000),
+                ("export CI=1; make", 600_000, 1_200_000),
+                ("repeat 3 make", 1_799_999, 3_599_998),
+                ("$BUILD_TOOL --all", 1_800_000, 3_600_000),
+                ("export CI=1; make", 1_800_001, 3_600_001),
+                ("AskHuman __bg start -- make", 3_600_000, 5_400_000),
+            ] {
+                let call = Call {
+                    command,
+                    timeout_ms: Some(ms as f64),
+                    cwd: None,
+                };
+                assert_eq!(
+                    answer(&call, &fixture.around()),
+                    Some(json!({"updated_input": {"timeout": expected}})),
+                    "{command} at {ms}ms"
+                );
+            }
+            assert!(fixture.leftovers().is_empty());
+        }
+
+        #[test]
+        fn malformed_and_background_commands_are_left_alone() {
             let fixture = Fixture::new();
             for (command, label) in [
-                ("source .env && make", "stateful_builtin"),
-                ("export CI=1; make", "stateful_construct"),
                 ("make &", "background"),
-                ("repeat 3 make", "zsh_construct"),
                 ("make (", "syntax_error"),
-                ("$BUILD_TOOL --all", "dynamic_command_name"),
+                ("", "empty"),
             ] {
                 assert_eq!(
                     fixture.decide(command, Some(120_000.0)),
-                    Decision::Skip(label),
-                    "{command}"
+                    Decision::Skip(label)
                 );
             }
             assert!(fixture.leftovers().is_empty());
@@ -396,9 +470,10 @@ mod tests {
             let fixture = Fixture::new();
             let around = fixture.around();
             for (command, timeout_ms) in [
-                ("make", Some(10_000.0)),
                 ("make", None),
-                ("export A=1; make", Some(45_000.0)),
+                ("export A=1; make", Some(20_000.0)),
+                ("AskHuman __bg start -- make", Some(20_000.0)),
+                ("AskHuman ask", Some(3_000.0)),
                 ("AskHuman ask", Some(86_400_000.0)),
             ] {
                 let call = Call {
