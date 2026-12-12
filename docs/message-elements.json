@@ -117,7 +117,7 @@
       "capability": "message_refs (the phone says it in hello; without it the Mac writes the links out as text)",
       "legacy": "Plain text with the label readable.",
       "security": "Opens in the app only and is never handed to the system to open. The person may write on the thread of an open todo; a finished one is read only. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
-      "specs": [],
+      "specs": ["docs/specs/todo-collaboration.md"],
       "fixtures": ["ios/Fixtures/wire-v1/todo_refs.json"],
       "implementations": [
         "src-tauri/src/todo_refs.rs",
