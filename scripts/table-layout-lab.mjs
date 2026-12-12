@@ -195,6 +195,7 @@ function filterMarkdownControlsCss(controlsCss) {
     const block = controlsCss.slice(start, i);
     const headerEnd = block.indexOf("{");
     const selector = headerEnd >= 0 ? block.slice(0, headerEnd) : block;
+    if (selector.startsWith("@import")) continue;
     if (selector.trimStart().startsWith("@media") || keepRe.test(selector)) {
       kept.push(block);
     }
@@ -317,6 +318,8 @@ function buildVariantAssets(id, label, refOrPath, reader) {
     label,
     source: refOrPath,
     desktopCss,
+    // Before and after can straddle the introduction of the shared icon sheet.
+    iconsCss: controlsCss.includes("link-icons.css") ? reader("ios/AskHuman/Resources/WebMarkdown/link-icons.css") : "",
     desktopJs,
     iosCss,
     iosJs,
@@ -658,6 +661,8 @@ function buildRuntimeClientScript() {
         const noop = function () { return ""; };
         return {
           renderer: { rules: { fence: noop, code_block: noop, image: noop } },
+          // The production renderer wraps this method at startup. Cases arrive pre-rendered.
+          validateLink: function () { return true; },
           utils: { escapeHtml: function (s) { return String(s); } },
           render: function (key, env) {
             const entry = caseMap[key];
@@ -700,7 +705,7 @@ function buildRuntimeClientScript() {
   function measureNaturalColWidths(platform, caseItem) {
     if (naturalWidthCache[platform][caseItem.id]) return naturalWidthCache[platform][caseItem.id];
     const refVariant = DATA.variants[DATA.variants.length - 1];
-    const css = ASSETS[platform === "desktop" ? refVariant.desktopCssHash : refVariant.iosCssHash];
+    const css = ASSETS[platform === "desktop" ? refVariant.desktopCssHash : refVariant.iosCssHash] + ASSETS[refVariant.iconsCssHash];
     const box = document.createElement("div");
     box.className = "theme-dark";
     probeHost.appendChild(box);
@@ -712,7 +717,7 @@ function buildRuntimeClientScript() {
     wrap.className = platform === "desktop" ? "desktop-stage theme-dark" : "ios-body";
     wrap.innerHTML = platform === "desktop"
       ? '<div class="markdown-body">' + caseItem.desktopHtml + "</div>"
-      : '<div id="content">' + toIosHtml(caseItem.desktopHtml) + "</div>";
+      : '<div id="content" class="markdown-body">' + toIosHtml(caseItem.desktopHtml) + "</div>";
     shadow.appendChild(wrap);
     const table = shadow.querySelector("table");
     const widths = table && table.rows[0]
@@ -784,7 +789,7 @@ function buildRuntimeClientScript() {
 
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = ASSETS[platform === "desktop" ? variant.desktopCssHash : variant.iosCssHash];
+    style.textContent = ASSETS[platform === "desktop" ? variant.desktopCssHash : variant.iosCssHash] + ASSETS[variant.iconsCssHash];
     shadow.appendChild(style);
 
     let cleanup = function () {};
@@ -805,7 +810,7 @@ function buildRuntimeClientScript() {
       block = body.querySelector(".table-block");
       table = body.querySelector("table");
       scroll = body.querySelector(".table-scroll");
-      if (cardMode && block) {
+      if (cardMode && block && !block.classList.contains("is-card")) {
         const cardBtn = block.querySelector(".blk-bar [aria-pressed]");
         if (cardBtn) cardBtn.click();
         else {
@@ -820,6 +825,7 @@ function buildRuntimeClientScript() {
       iosBody.className = "ios-body";
       const contentEl = document.createElement("div");
       contentEl.id = "content";
+      contentEl.className = "markdown-body";
       iosBody.appendChild(contentEl);
       shadow.appendChild(iosBody);
       const { fakeWindow, fakeDocument } = createIosHarness(contentEl, caseById);
@@ -830,7 +836,7 @@ function buildRuntimeClientScript() {
       block = contentEl.querySelector(".table-block");
       table = contentEl.querySelector("table");
       scroll = contentEl.querySelector(".table-scroll");
-      if (cardMode && block) {
+      if (cardMode && block && !block.classList.contains("is-card")) {
         const cardBtn = block.querySelector(".blk-bar [aria-pressed]");
         if (cardBtn) cardBtn.click();
         else block.classList.add("is-card");
@@ -1262,11 +1268,13 @@ export function buildLabHtml({
 
   const variantDescriptors = variants.map((v) => {
     const desktopCssHash = `dc_${sha12(v.desktopCss)}`;
+    const iconsCssHash = "icons_" + sha12(v.iconsCss);
     const iosCssHash = `ic_${sha12(v.iosCss)}`;
     const desktopJsHash = `dj_${sha12(v.desktopJs)}`;
     const iosJsHash = `ij_${sha12(v.iosJs)}`;
     cssAssets[desktopCssHash] = v.desktopCss;
     cssAssets[iosCssHash] = v.iosCss;
+    cssAssets[iconsCssHash] = v.iconsCss;
     desktopFactories[desktopJsHash] = v.desktopJs;
     iosFactories[iosJsHash] = v.iosJs;
     return {
@@ -1274,6 +1282,7 @@ export function buildLabHtml({
       label: v.label,
       source: v.source,
       desktopCssHash,
+      iconsCssHash,
       iosCssHash,
       desktopJsHash,
       iosJsHash,

@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { normalizeInlineHref } from "./inlineRef";
 import { handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
 import { todoLink } from "./todoRefs";
 
@@ -44,6 +45,30 @@ describe("renderMarkdown", () => {
     expect(html).not.toContain('title="/tmp/b c.md"');
     // The authored href stays what the WebView-blocking handlers read.
     expect(html).toContain('href="docs/a.md:12"');
+  });
+
+  it("decorates the actual file, leaving web, fragment and app targets to their own handlers", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(
+      "[component](./Login.TSX:12) [config](/tmp/tokens.json?raw) [docs](/docs/) " +
+      "[manual.pdf](https://example.org/manual.pdf) [section](#part) [todo](askhuman://todo/abc)",
+      { localImages: true, baseDirectory: "/project" },
+    );
+    const links = Array.from(root.querySelectorAll("a"));
+    expect(links.map(a => a.dataset.mdFile)).toEqual(["tsx", "json", "folder", undefined, undefined, undefined]);
+    expect(root.textContent?.trim()).toBe("component config docs manual.pdf section todo");
+    expect(links[0].getAttribute("href")).toBe("./Login.TSX:12");
+  });
+
+  it("keeps the file type on unavailable remote assets without offering navigation", () => {
+    const key = normalizeInlineHref("docs/review.pdf")!.refKey;
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("[report](docs/review.pdf)", {
+      remoteInlineAssets: new Map([[key, { refKeys: [key], status: "missing" }]]),
+    });
+    const file = root.querySelector("a.md-inline-unavailable")!;
+    expect(file.getAttribute("data-md-file")).toBe("pdf");
+    expect(file.hasAttribute("href")).toBe(false);
   });
 
   it("marks no other link, and nothing at all when the host does not open local files", () => {
