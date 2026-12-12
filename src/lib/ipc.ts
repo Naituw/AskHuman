@@ -872,8 +872,12 @@ export const todosProjectsEnriched = () =>
 export const todosRefStates = (ids: string[]) =>
   invoke<TodoRefStateEntry[]>("todos_ref_states", { ids });
 
-/** The todo a reference names, found by id alone; null when it is not on this Mac. */
-export const todosGetRef = (id: string) => invoke<TodoRefDetail | null>("todos_get_ref", { id });
+/**
+ * The todo a reference names, found by id alone; null when it is not on this Mac. `project` is the project of
+ * the message that names it: replicas of one todo are read from that project's copy.
+ */
+export const todosGetRef = (id: string, project?: string | null) =>
+  invoke<TodoRefDetail | null>("todos_get_ref", { id, project: project || null });
 
 /** Pending todos of every project in one read (the "All todos" view). */
 export const todosAllPending = () => invoke<TodoGroup[]>("todos_all_pending");

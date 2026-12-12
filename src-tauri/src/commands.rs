@@ -1142,11 +1142,13 @@ pub struct TodoRefView {
     thread_text_max: usize,
 }
 
-/// The todo a reference names, found by id alone; `None` when it is not on this Mac.
+/// The todo a reference names, found by id alone; `None` when it is not on this Mac. `project` is the
+/// project of the message that names it: a todo that replicas hold under several projects is read from
+/// that one, and the panel tells a todo of another project (`project` differs) from its own.
 #[tauri::command]
-pub async fn todos_get_ref(id: String) -> Option<TodoRefView> {
+pub async fn todos_get_ref(id: String, project: Option<String>) -> Option<TodoRefView> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::todos::locate(&id).map(|found| match found {
+        crate::todos::locate_near(&id, project.as_deref()).map(|found| match found {
             crate::todos::Located::Pending { project, entry } => TodoRefView {
                 project,
                 pending: Some(TodoEntryView::from(entry)),

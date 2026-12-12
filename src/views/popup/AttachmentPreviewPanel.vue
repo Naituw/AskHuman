@@ -32,7 +32,7 @@ const props = defineProps<{ find?: FindBarState; layoutRevision?: number }>();
 const { t } = useI18n();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
-  popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
+  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
   activeBlock, blockMode, isInlineBlockPreview, activeTodoId, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
   attachmentAnnotations } = useAttachmentPanelContext();
@@ -748,7 +748,7 @@ function markdownContextMenu(event: MouseEvent) {
       </div>
     </header>
     <FindBar v-if="find && findActive && findScope === 'attachment'" :find="find" :preview-open="true" />
-    <TodoRefPanel :id="activeTodoId" :key="previewKey" :submit-with-bare-enter="submitWithBareEnter" />
+    <TodoRefPanel :id="activeTodoId" :key="previewKey" :owner-project="ownerProject" :submit-with-bare-enter="submitWithBareEnter" />
   </aside>
   <aside v-else class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
     <!-- Explicit regions preserve the pointer behavior of controls and preview content. -->

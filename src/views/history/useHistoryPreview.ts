@@ -201,6 +201,7 @@ export function useHistoryPreview(deps: {
   const panel: AttachmentPanelContext = {
     ...attach,
     ownerId,
+    ownerProject: computed(() => owner.value?.project ?? ""),
     popupActive: ref(true),
     nativePreviewBlocked: deps.blocked,
     submitWithBareEnter: ref(false),
