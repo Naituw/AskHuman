@@ -1470,6 +1470,7 @@ mod tests {
                 operation_id: None,
                 status: None,
                 turn_id: None,
+                rename: None,
             };
             state.agent_controls.poll("pi", &signal).unwrap();
             let mut snapshot = state.agents.snapshot();

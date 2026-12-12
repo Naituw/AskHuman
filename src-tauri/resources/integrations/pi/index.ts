@@ -158,10 +158,30 @@ function startControlPolling(pi: ExtensionAPI, ctx: ExtensionContext): void {
   const tick = async () => {
     if (lease !== controlGeneration) return;
     try {
-      controlPoll = spawnJson(["__agent-control"], signal(), ctx, 4000);
+      controlPoll = spawnJson(["__agent-control"], signal({ rename: { status: "ready" } }), ctx, 4000);
       const reply = await controlPoll.result;
       controlPoll = undefined;
       if (lease !== controlGeneration) return;
+      const rename = reply?.rename as JsonObject | undefined;
+      if (rename && typeof rename.title === "string") {
+        // A title is independent of phone messages. Check the live name after
+        // delivery, including when the user renamed while the reply was in flight.
+        try {
+          const title = rename.title;
+          const current = pi.getSessionName();
+          if (current && current !== rename.previous) {
+            await spawnJson(["__agent-control"], signal({ rename: { status: "protected", title, name: current } }), ctx, 4000).result;
+          } else {
+            if (current !== title) pi.setSessionName(title);
+            if (pi.getSessionName() === title) {
+              await spawnJson(["__agent-control"], signal({ rename: { status: "applied", title } }), ctx, 4000).result;
+            }
+          }
+        } catch {
+          // Leave a failed rename unconfirmed and still deliver any message.
+        }
+        if (lease !== controlGeneration) return;
+      }
       const operation = reply?.operation as JsonObject | undefined;
       if (operation && typeof operation.id === "string" && typeof operation.text === "string") {
         const id = operation.id;

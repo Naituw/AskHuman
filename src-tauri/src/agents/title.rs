@@ -1124,13 +1124,13 @@ fn name_tail(path: &Path) -> Vec<Value> {
 
 /// Only title updates may search beyond the usual tail. A long conversation can push
 /// the last /rename out of that window. Never assume a timed-out search found no name.
-pub(crate) const CLAUDE_RENAME_BUDGET: Duration = Duration::from_secs(1);
+pub(crate) const RENAME_LOOKUP_BUDGET: Duration = Duration::from_secs(1);
 
 pub(crate) fn claude_title_before_update(
     session_id: &str,
     transcript: Option<&Path>,
 ) -> std::io::Result<Option<String>> {
-    let deadline = Instant::now() + CLAUDE_RENAME_BUDGET;
+    let deadline = Instant::now() + RENAME_LOOKUP_BUDGET;
     let path = transcript
         .map(Path::to_path_buf)
         .or_else(|| transcript_path(AgentKind::Claude, session_id));
@@ -1141,10 +1141,36 @@ pub(crate) fn claude_title_before_update(
 }
 
 fn read_claude_custom_title(path: &Path, deadline: Instant) -> std::io::Result<Option<String>> {
+    read_custom_title(path, deadline, b"\"custom-title\"", claude_custom_name)
+}
+
+pub(crate) fn pi_title_before_update(session_id: &str) -> std::io::Result<Option<String>> {
+    let deadline = Instant::now() + RENAME_LOOKUP_BUDGET;
+    let Some(path) = transcript_path(AgentKind::Pi, session_id) else {
+        return Ok(None);
+    };
+    let name = read_custom_title(&path, deadline, b"\"session_info\"", |record| {
+        // A blank /name clears older names. Stop at that entry even when it is empty.
+        if record["type"] != "session_info" {
+            return None;
+        }
+        record["name"].as_str().map(str::to_owned)
+    })?;
+    Ok(name
+        .as_deref()
+        .and_then(super::session_titles::normalize_native))
+}
+
+fn read_custom_title(
+    path: &Path,
+    deadline: Instant,
+    field: &[u8],
+    extract: fn(&Value) -> Option<String>,
+) -> std::io::Result<Option<String>> {
     let mut file = fs::File::open(path)?;
     let mut end = file.metadata()?.len();
     let mut buffer = vec![0; end.min(MAX_NAME_TAIL_BYTES) as usize];
-    let marker = memchr::memmem::Finder::new(b"\"custom-title\"");
+    let marker = memchr::memmem::Finder::new(field);
     let check_time = || {
         if Instant::now() >= deadline {
             return Err(std::io::ErrorKind::TimedOut.into());
@@ -1175,7 +1201,7 @@ fn read_claude_custom_title(path: &Path, deadline: Instant) -> std::io::Result<O
             let from = memchr::memrchr(b'\n', &rest[..pos]).map_or(0, |i| i + 1);
             let to = memchr::memchr(b'\n', &rest[pos..]).map_or(rest.len(), |i| pos + i);
             if let Ok(record) = serde_json::from_slice::<Value>(&rest[from..to]) {
-                if let Some(title) = claude_custom_name(&record) {
+                if let Some(title) = extract(&record) {
                     latest = Some(title);
                 }
             }
@@ -2031,7 +2057,44 @@ mod tests {
     }
 
     #[test]
-    fn explicit_title_overrides_native_and_reverts_when_cleared() {
+    fn pi_title_lookup_finds_an_early_name_and_stops_at_an_explicit_clear() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.jsonl");
+        let sid = "pi-title-long-test";
+        let header = serde_json::json!({"type":"session","version":3,"id":sid,"cwd":dir.path()});
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "{header}").unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"session_info","name":"Keep"})
+        )
+        .unwrap();
+        writeln!(file, "{}", "x".repeat(2 * MAX_NAME_TAIL_BYTES as usize)).unwrap();
+        super::super::session_paths::register(
+            AgentKind::Pi,
+            sid,
+            &path.to_string_lossy(),
+            Some(&dir.path().to_string_lossy()),
+        )
+        .unwrap();
+        assert!(pi_session_name(&path).is_none());
+        assert_eq!(
+            pi_title_before_update(sid).unwrap().as_deref(),
+            Some("Keep")
+        );
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"session_info","name":""})
+        )
+        .unwrap();
+        assert_eq!(pi_title_before_update(sid).unwrap(), None);
+    }
+
+    #[test]
+    fn pi_protects_a_custom_title_and_only_replaces_a_confirmed_agent_title() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("session-titles.json");
         let path = dir.path().join("pi-explicit.jsonl");
@@ -2064,13 +2127,25 @@ mod tests {
             );
             let baseline = manual_native_title(AgentKind::Pi, sid, &config);
             assert_eq!(baseline.as_deref(), Some("Native Pi name"));
-            assert!(super::super::session_titles::set_with_baseline(
+            use super::super::session_titles::{self, SetError};
+            let set = |title| {
+                session_titles::set_with_baseline(AgentKind::Pi, sid, title, baseline.as_deref())
+            };
+            assert_eq!(
+                set("Native Pi name"),
+                Err(SetError::Manual("Native Pi name".into()))
+            );
+            assert!(matches!(
+                set("Switch to second task"),
+                Err(SetError::Manual(_))
+            ));
+            session_titles::set_with_baseline(AgentKind::Pi, sid, "Native Pi name", None).unwrap();
+            assert!(session_titles::mark_native_synced(
                 AgentKind::Pi,
                 sid,
-                "Switch to second task",
-                baseline.as_deref(),
-            )
-            .is_ok());
+                "Native Pi name"
+            ));
+            set("Switch to second task").unwrap();
             assert_eq!(
                 resolve_title(AgentKind::Pi, sid).as_deref(),
                 Some("Switch to second task")

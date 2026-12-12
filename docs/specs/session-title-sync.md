@@ -158,7 +158,7 @@ Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字
 | Codex | Desktop 内置 `set_thread_title`，CLI 和缺少工具时走独立 `thread/name/set` | Desktop L2，回退 L1 | 窗口实测与回传规则见[调查报告](../investigations/session-title-native-write.md#2-codex) |
 | Claude Code | hook 输出 `sessionTitle`（二进制内确认存在字段与 `Hook sessionTitle applied` 日志；等效 `/rename`）；需启用 AskHuman 的 Claude 生命周期 hook；另一候选：向 transcript 追加 `custom-title` | L1（下一条提示词提交时生效） | 哪些 hook 事件接受该字段；追加 `custom-title` 的并发安全 |
 | Grok CLI 统一版 | 所属进程的 `SetSessionTitle` | Unix L2 | 自动名可更新，手动名受保护，重启保持，见原生写入调查 §4 |
-| Pi | 托管扩展内 `pi.setSessionName()`，走现有 `__agent-control` 通道（Pi 会话文件的 `session_info{name}` 条目即其落盘形式） | L2? | 本机未装 Pi，需在装有 Pi 的环境验证；通道延迟 |
+| Pi | 托管扩展通过已有的 `__agent-control` 通道接收标题，再调用 `pi.setSessionName()` | L2 | 实测窗口、底栏和恢复，保留 `/name` 设置的名字，见原生写入调查 §5 |
 | Antigravity | LS `GetConversation` → 按需 `UpdateConversation` | L2 | 见原生写入调查 §6 |
 | DeepSeek Harness（后加入的第 7 个家族） | 宿主链路下发 `title`，插件在宿主里调用 `sessionController.rename`（`docs/specs/deepseek-harness-integration.md` §6.11，D20） | L2 | 会话列表是否显示、重启后是否保留、是否被我们自己的「手动改名胜出」误判 |
 
@@ -308,7 +308,7 @@ Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字
 - 每个宿主：spike（§5.2 / §5.3）→ 结论文档 → 适配器 + 对假服务的自动化测试 → 设置里标注 L1 / L2；`nativeSyncedTitle` + baseline 推进（§3.3）。
 - 验收：通过门槛的宿主在真实会话上可见、持久、不自扰；未通过的宿主明确降级 L0 且设置里如实标注。
 - 实现状态：已完成，与上文有以下落差（均不改变已定决策）：
-  - 等级表是 `agents/native_title.rs::level`。Cursor / Antigravity / Codex Desktop / DeepSeek Harness / Grok CLI 统一版（Unix）为 L2，Codex CLI / Claude 为 L1，Pi 暂为 L0。Cursor 与 Grok 使用各自的宿主，找不到会话所属宿主时跳过。
+  - 等级表是 `agents/native_title.rs::level`。Cursor / Antigravity / Codex Desktop / DeepSeek Harness / Grok CLI 统一版（Unix） / Pi（已启用扩展控制通道）为 L2，Codex CLI / Claude 为 L1。Cursor 与 Grok 使用各自的宿主，找不到会话所属宿主时跳过。
   - 触发在 daemon：`handle_set_session_title` 存好显式标题后，如果总开关与「在 Agent 自身界面里显示标题」开启、该 Agent 有 daemon 可用的通道、`nativeSyncedTitle` 还不是这个标题，就在回复之外起一个任务调用 `Writer`（生产是 `SystemWriter`，测试是 `Recording`，所以 daemon 测试从不碰真实宿主）；命令不等待，回复多一个后缀「(native write started)」。Antigravity 的原生写入仍在命令进程里（令牌只在 Agent 的环境里）。
   - 写入完成时，只有 `Written` 才记 `nativeSyncedTitle` 并把登记表的基线推进到该标题。`Queued`（Claude 的 outbox）、`Skipped`、`Failed` 只写 daemon 日志。Claude 后续命名时可以从转录确认上次已生效的标题，并在新标题排队期间保留这份依据。§3.3 的 `manual_title_supersedes` 增加一条：宿主里的名字等于显式标题就是已同步，不是你手动改名。
   - Cursor：对持有该会话的 agent host 调 `SetSessionTitle`（1.5 秒）；持有者按「`sessions/<id>/meta.json` 在哪个 host 的目录里」确定，不向猜测的 host 写。Codex Desktop 先交给当前 Agent 的内置工具，核对结果后才发布。CLI 和缺少工具时使用独立 `codex app-server` 的 `thread/name/set`（12 秒预算，进程在 stdin 关闭后退出）。Claude：标题先入 outbox（`~/.askhuman/state/native-title-outbox/`，24 小时过期），由生命周期 hook 在下一次 `UserPromptSubmit` 或 `SessionStart` 时输出 `hookSpecificOutput.sessionTitle`（实测只有这两个事件应用该字段，`PreToolUse` / `PostToolUse` / `Stop` 不应用，所以一个不结束的长回合里 Claude 自己的界面不会实时变）；入队前检查 `custom-title`。若与上次显式标题和已确认写入的标题都不符，保留手动名，撤掉等待中的标题并让 Agent 停止命名。取出时若已经同名、队列项已失效、你手动改过名或开关已关，则丢弃。`--clear` 撤回等待中的标题。

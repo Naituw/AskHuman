@@ -963,6 +963,7 @@ export default {
       agentMasterOff: "Turned off for every Agent on the Agents page.",
       native: {
         live: "The title is written into this Agent's own conversation list at once.",
+        livePi: "Pi updates open sessions through the AskHuman extension when session tracking or Stop confirmation is on. It keeps names you set with /name.",
         liveDsh:
           "DeepSeek Harness takes the title through its connected host and shows it at once; while no host is connected, it shows in AskHuman and the terminal only.",
         later: "This Agent shows the title in its own interface when it next reads it.",

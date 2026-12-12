@@ -880,10 +880,10 @@ pub fn set_session_title(
     else {
         return SetSessionTitleOutcome::DaemonNotRunning;
     };
-    // Preserve the normal IPC allowance even if Claude needs its entire lookup budget.
+    // Preserve the normal IPC allowance even if the transcript search needs its entire budget.
     let mut reply_timeout = Duration::from_millis(500);
-    if !clear_title && agent_kind.as_deref() == Some("claude") {
-        reply_timeout += crate::agents::title::CLAUDE_RENAME_BUDGET;
+    if !clear_title && matches!(agent_kind.as_deref(), Some("claude" | "pi")) {
+        reply_timeout += crate::agents::title::RENAME_LOOKUP_BUDGET;
     }
     let msg = ClientMsg::AgentEvent {
         agent: agent_kind.unwrap_or_default(),
