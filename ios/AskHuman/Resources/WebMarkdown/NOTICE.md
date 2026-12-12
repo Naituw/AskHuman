@@ -13,3 +13,8 @@ named in `VERSIONS.txt`, the same ones the Mac app uses. They are copied here by
 imports) by `ios/Tools/web-markdown/build-annotations.sh`; its first line names the source it was built from.
 
 `index.html`, `style.css`, `render.js` and `notes.js` are part of AskHuman.
+
+`link-icons.css` is shared with the desktop Markdown renderer. It contains a subset of
+[«Pierre» Trees](https://trees.software/) 1.0.0-beta.6 file icons, adapted for inline use
+(Apache-2.0, see LICENSE-pierre.txt). The light and dark palette is based on
+[T3 Code](https://github.com/pingdotgg/t3code) 0.1.11 (MIT, see LICENSE-t3.txt).

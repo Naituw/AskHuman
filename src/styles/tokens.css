@@ -74,10 +74,13 @@
   --vibrancy-tint: rgba(255, 255, 255, 0.4);
 
   /* Markdown 配色（对齐 Swift HTMLMarkdownRenderer） */
-  --md-link: #0a84ff;
-  --md-code-bg: rgba(0, 0, 0, 0.06);
-  --md-quote-fg: rgba(0, 0, 0, 0.55);
-  --md-quote-border: rgba(0, 0, 0, 0.2);
+  --md-body: #303033;
+  --md-heading: #18181b;
+  --md-marker: #737783;
+  --md-pre: #f3f4f6;
+  --md-link: #1857c8;
+  --md-code-bg: #18181b15;
+  --md-quote-border: rgba(48, 48, 51, 0.35);
   --md-table-border: rgba(0, 0, 0, 0.1);
   --md-thead-bg: rgba(0, 0, 0, 0.05);
   --md-hr: rgba(0, 0, 0, 0.08);
@@ -115,9 +118,12 @@
 
   --vibrancy-tint: rgba(0, 0, 0, 0.4);
 
-  --md-link: #4ea1ff;
-  --md-code-bg: rgba(255, 255, 255, 0.12);
-  --md-quote-fg: #c2c2c6;
+  --md-body: #dedee2;
+  --md-heading: #f5f5f7;
+  --md-marker: #aaadb4;
+  --md-pre: #29292d;
+  --md-link: #75b2ff;
+  --md-code-bg: #f5f5f518;
   --md-quote-border: rgba(255, 255, 255, 0.3);
   --md-table-border: rgba(255, 255, 255, 0.12);
   --md-thead-bg: rgba(255, 255, 255, 0.08);
@@ -152,9 +158,12 @@
 
     --vibrancy-tint: rgba(0, 0, 0, 0.4);
 
-    --md-link: #4ea1ff;
-    --md-code-bg: rgba(255, 255, 255, 0.12);
-    --md-quote-fg: #c2c2c6;
+    --md-body: #dedee2;
+    --md-heading: #f5f5f7;
+    --md-marker: #aaadb4;
+    --md-pre: #29292d;
+    --md-link: #75b2ff;
+    --md-code-bg: #f5f5f518;
     --md-quote-border: rgba(255, 255, 255, 0.3);
     --md-table-border: rgba(255, 255, 255, 0.12);
     --md-thead-bg: rgba(255, 255, 255, 0.08);

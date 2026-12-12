@@ -2,14 +2,17 @@
    with the iOS system colors and Dynamic Type. */
 :root {
   color-scheme: light dark;
-  --fg: #000;
+  --fg: #303033;
+  --heading: #18181b;
+  --marker: #737783;
+  --pre: #f3f4f6;
+  --row-line: #0a142321;
   --fg2: rgba(60, 60, 67, 0.6);
-  --link: #007aff;
+  --link: #1857c8;
   --ok: #34c759;
-  --code-bg: rgba(120, 120, 128, 0.14);
+  --code-bg: #18181b15;
   --border: rgba(60, 60, 67, 0.29);
   --surface: #fff;
-  --thead-bg: rgba(120, 120, 128, 0.12);
   --quote-border: rgba(60, 60, 67, 0.3);
   --btn-bg: rgba(255, 255, 255, 0.85);
   /* Notes written on the text (docs/specs/message-annotations.md D12): the system purple, which keeps them apart from
@@ -21,14 +24,17 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --fg: #fff;
+    --fg: #dedee2;
+    --heading: #f5f5f7;
+    --marker: #aaadb4;
+    --pre: #202124;
+    --row-line: #f6f8ff29;
     --fg2: rgba(235, 235, 245, 0.6);
-    --link: #0a84ff;
+    --link: #75b2ff;
     --ok: #30d158;
-    --code-bg: rgba(120, 120, 128, 0.28);
+    --code-bg: #f5f5f518;
     --border: rgba(84, 84, 88, 0.65);
     --surface: #1c1c1e;
-    --thead-bg: rgba(120, 120, 128, 0.24);
     --quote-border: rgba(235, 235, 245, 0.3);
     --btn-bg: rgba(60, 60, 67, 0.85);
     --note: #bf5af2;
@@ -46,36 +52,40 @@ body {
   color: var(--fg);
   /* The system's body size: it follows Dynamic Type like the native text next to it. */
   font: -apple-system-body;
-  line-height: 1.32;
-  word-wrap: break-word;
-  overflow-wrap: break-word;
+  line-height: 1.43;
+  overflow-wrap: anywhere;
 }
 
 #content > :first-child { margin-top: 0; }
 #content > :last-child { margin-bottom: 0; }
 
+strong, h1, h2, h3, h4, h5, h6 {
+  color: var(--heading);
+  font-weight: 600;
+}
 h1, h2, h3, h4, h5, h6 {
-  font-weight: 700;
-  line-height: 1.25;
-  margin: 14px 0 6px;
+  line-height: 1.27;
+  margin: 1.04em 0 .43em;
 }
 h1 { font-size: 1.3em; }
 h2 { font-size: 1.17em; }
-h3 { font-size: 1.06em; }
+h3 { font-size: 1.075em; }
 h4, h5, h6 { font-size: 1em; }
 
-p { margin: 0 0 10px; }
-ul, ol { margin: 0 0 10px; padding-left: 1.5em; }
-li { margin: 3px 0; }
+p, ul, ol { margin: 0 0 .65em; }
+ul, ol { padding-inline-start: 1.25em; }
+ol:is([start], :has(> li:nth-child(10))) { padding-inline-start: 2.1em; }
+li + li { margin-top: .3em; }
+li::marker { color: var(--marker); }
 li > p { margin: 0 0 4px; }
-li > ul, li > ol { margin: 3px 0 0; }
+li > ul, li > ol { margin: .3em 0 0; }
 
 blockquote {
-  margin: 0 0 10px;
-  padding: 0 0 0 12px;
-  border-left: 3px solid var(--quote-border);
-  color: var(--fg2);
+  margin: .88em 0 1em;
+  padding-inline-start: .88em;
+  border-inline-start: 2px solid var(--quote-border);
 }
+blockquote > :last-child { margin-bottom: 0; }
 hr {
   border: none;
   border-top: 0.5px solid var(--border);
@@ -96,9 +106,16 @@ img { max-width: 100%; border-radius: 6px; }
 code {
   font-family: var(--mono);
   font-size: 0.86em;
-  padding: 1.5px 5px;
+  padding: .095em .35em;
   border-radius: 4px;
   background: var(--code-bg);
+}
+:not(pre) > code {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  line-height: 1.35;
+  color: var(--heading);
 }
 .code-block {
   position: relative;
@@ -106,7 +123,9 @@ code {
 }
 pre {
   margin: 0;
-  background: var(--code-bg);
+  font: inherit;
+  line-height: 1.52;
+  background: var(--pre);
   padding: 12px;
   border-radius: 10px;
   overflow-x: auto;
@@ -114,7 +133,7 @@ pre {
 pre code {
   padding: 0;
   background: none;
-  font-size: 0.8em;
+  font-size: .84em;
   white-space: pre;
 }
 .code-copy {
@@ -258,12 +277,12 @@ pre.fade-right { --right-edge: transparent; }
 
 .table-block { max-width: 100%; margin: 10px 0; }
 .table-scroll { overflow-x: auto; }
-table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
+table { font-size: .91em; font-variant-numeric: tabular-nums; border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
 th, td {
   box-sizing: border-box;
-  border-right: 0.5px solid var(--border);
-  border-bottom: 0.5px solid var(--border);
-  padding: 5px 10px;
+  border-bottom: 0.5px solid var(--row-line);
+  padding: .52em .48em;
+  line-height: 1.43;
   text-align: left;
   vertical-align: top;
   min-width: 3.5em;
@@ -276,8 +295,10 @@ th, td {
 .table-block.is-fit-table:not(.is-card) table { width: 100%; min-width: 0; }
 .table-block.is-fit-table:not(.is-card) th,
 .table-block.is-fit-table:not(.is-card) td { max-width: none; }
-tr > :first-child { border-left: 0.5px solid var(--border); }
-thead th { border-top: 0.5px solid var(--border); background: var(--thead-bg); }
+.table-block:not(.is-card) tr > :first-child { padding-left: 0; }
+.table-block:not(.is-card) tr > :last-child { padding-right: 0; }
+thead th { color: var(--heading); font-weight: 600; border-color: var(--border); }
+td:first-child { color: var(--heading); font-weight: 500; }
 td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; }
 .has-sticky-col tr > :first-child {
   position: sticky;
@@ -304,20 +325,18 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
 }
 .is-card tbody tr {
   display: block;
-  margin: 6px 0;
-  border: 0.5px solid var(--border);
-  border-radius: 8px;
+  padding: .5em 0;
+  border-bottom: .5px solid var(--row-line);
 }
 .is-card td {
   display: flow-root;
   min-width: 0;
   max-width: none;
-  --label-width: clamp(4em, 25vw, 9em);
-  padding-left: calc(var(--label-width) + 10px);
+  --label-width: clamp(4.6em, 22vw, 8em);
+  padding: .14em 0 .14em var(--label-width);
   text-align: start !important;
   border: none;
 }
-.is-card td + td { border-top: 0.5px solid var(--border); }
 .is-card td::before {
   content: attr(data-col-label);
   float: left;
@@ -325,7 +344,9 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   width: var(--label-width);
   margin-left: calc(0px - var(--label-width));
   padding-right: 8px;
-  color: var(--fg2);
+  color: var(--marker);
+  font-weight: 400;
+  font-size: .92em;
 }
 .mermaid-rendered > .code-copy { display: none; }
 .mermaid-rendered.has-bar > .blk-bar {
@@ -426,6 +447,10 @@ mark.an-draft {
 }
 
 /* Inline local file links & inline images (docs/specs/remote-inline-assets.md). */
+a[data-md-file]:not([href]) {
+  color: var(--marker);
+  cursor: text;
+}
 a.md-inline-file {
   display: inline;
   text-decoration-thickness: 1px;

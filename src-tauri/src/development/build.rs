@@ -17,6 +17,7 @@ const DIRECTORIES: &[&str] = &[
     "src-tauri/vendor",
 ];
 const FILES: &[&str] = &[
+    "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
     "package.json",
     "pnpm-lock.yaml",
     "vite.config.ts",
@@ -172,6 +173,11 @@ mod tests {
         std::fs::write(temp.path().join("src/测试.vue"), "changed source").unwrap();
         std::fs::write(temp.path().join("package.json"), "{}").unwrap();
         std::fs::create_dir_all(temp.path().join("src-tauri")).unwrap();
+        let icons = temp
+            .path()
+            .join("ios/AskHuman/Resources/WebMarkdown/link-icons.css");
+        std::fs::create_dir_all(icons.parent().unwrap()).unwrap();
+        std::fs::write(&icons, "a::before {}").unwrap();
         let plist = temp.path().join("src-tauri/Info.plist");
         std::fs::write(&plist, "<plist>original</plist>").unwrap();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/dev-build-record.mjs");

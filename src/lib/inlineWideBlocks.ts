@@ -457,7 +457,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
             setEdges(left, width, edgeScrollWidth);
           };
         }
-        const hasBar = isManualHtml || scrollWidth > width + 1;
+        const hasBar = !isTextLanguage(language) || scrollWidth > width + 1;
         return () => {
           block.classList.toggle(mode, enabled);
           if (hasBar && !bar) bar = makeBar();

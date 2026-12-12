@@ -49,6 +49,41 @@ function page(t) {
   };
 }
 
+test('only resolved file links get a native action, and icons never enter the label', t => {
+  const { root, window } = page(t);
+  const target = 'file:///tmp/Login.SWIFT:86';
+  const key = window.AH._inlineRefKey(target);
+  window.AH.render('[source](' + target + ') [file](docs/tokens.json) [missing](file:///tmp/a.pdf) ' +
+    '[web](https://example.org/a.pdf) [todo](askhuman://todo/abc) [section](#part)', {
+    inlineMap: { [key]: { status: 'file', annotationCount: 2 } },
+  });
+  const links = Array.from(root.querySelectorAll('a'));
+  assert.deepEqual(links.map(a => a.dataset.mdFile), ['swift', 'json', 'pdf', undefined, undefined, undefined]);
+  assert.equal(links[0].dataset.inlineRef, key);
+  assert.equal(links[0].textContent, 'source');
+  assert.equal(links[0].nextElementSibling.textContent, '2');
+  assert.equal(links[1].hasAttribute('href'), false);
+  assert.equal(links[2].hasAttribute('href'), false);
+  assert.equal(links[3].getAttribute('href'), 'https://example.org/a.pdf');
+  assert.equal(links[4].getAttribute('href'), 'askhuman://todo/abc');
+  assert.equal(links[5].getAttribute('href'), '#part');
+});
+
+test('a wide phone table opens by row until the reader chooses a layout', t => {
+  const { render, root, resize } = page(t);
+  render('| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |');
+  const block = root.querySelector('.table-block');
+  assert.ok(block.matches('.is-card.has-bar:not(.has-sticky-col)'));
+  assert.equal(block.querySelector('td').dataset.colLabel, 'A');
+  resize(600);
+  assert.ok(block.matches('.is-fit-table:not(.is-card)'));
+  resize(200);
+  block.querySelector('[aria-label="Table"]').click();
+  resize(199);
+  assert.ok(block.matches('.has-bar:not(.is-card)'));
+  assert.equal(block.querySelector('[aria-label="Card"]').getAttribute('aria-pressed'), 'false');
+});
+
 test('measures unwrapped code, preserves the mode on resize, and sends the original text', t => {
   const { root, render, resize, messages } = page(t);
   const long = 'A line of prose that wraps on a narrow phone.';
@@ -58,7 +93,8 @@ test('measures unwrapped code, preserves the mode on resize, and sends the origi
   assert.equal(prose.dataset.defaultWrap, 'true');
   assert.ok(prose.matches('.has-bar.is-wrapped'));
   assert.equal(code.dataset.defaultWrap, 'false');
-  assert.ok(!code.matches('.has-bar'));
+  assert.ok(code.matches('.has-bar'));
+  assert.equal(code.querySelector('.blk-bar span').textContent, 'swift');
   assert.ok(code.querySelector('.code-copy'));
   const toggle = prose.querySelector('[aria-label="Wrap"]');
   toggle.click();
