@@ -56,10 +56,12 @@ extension PhoneEngine {
         // `leanAgents`: a working Agent nobody watches is shown without its live tool, step count and activity time
         // (`AppStore.showsLiveActivity`). `compression`: the list streams may arrive compressed (`AHEnvelope.open`).
         // `binary`: the phone opens binary envelopes and blob frames; the hello itself is JSON, because only its ack tells
-        // whether the Mac does too (`MacRuntime.takesBinary`).
+        // whether the Mac does too (`MacRuntime.takesBinary`). `messageRefs`: the phone opens the links a message holds to
+        // a todo (docs/specs/todo-collaboration.md 6.3); a Mac without it writes them out as plain words.
         let hello = Hello(
             nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName, lifecycleResults: true, trafficUsage: true,
-            leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true
+            leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true,
+            messageRefs: true
         )
         if var plain = try? Plain(hello, nowMs: clock.nowMs()) {
             // The Mac references the envelope ID when it rejects hello for clock skew.

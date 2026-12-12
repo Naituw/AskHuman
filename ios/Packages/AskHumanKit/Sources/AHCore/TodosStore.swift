@@ -179,6 +179,13 @@ public final class TodosStore {
         return mac.link == .online && mac.caps.todos
     }
 
+    /// The Mac to ask for the page of a todo of the open project: the one serving it, when it opens todo pages
+    /// (`Caps.messageRefs`). `nil` for a Mac that does not: its todos have no page to open.
+    public var detailMacId: String? {
+        guard let id = opened?.macId ?? accessMacId, macs.first(where: { $0.id == id })?.caps.messageRefs == true else { return nil }
+        return id
+    }
+
     public var list: ProjectTodos? { opened.flatMap { list(for: $0.key) } }
 
     public var listState: TodoLoadState { opened.map { listStates[$0.key] ?? .idle } ?? .idle }

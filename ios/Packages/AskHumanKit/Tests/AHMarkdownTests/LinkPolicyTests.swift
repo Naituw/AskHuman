@@ -56,3 +56,46 @@ final class LinkPolicyTests: XCTestCase {
         )
     }
 }
+
+final class TodoRefTests: XCTestCase {
+    private struct Fixture: Decodable {
+        struct Case: Decodable {
+            let href: String
+            let id: String?
+            let why: String
+        }
+        let hrefs: [Case]
+    }
+
+    private func fixture() throws -> Fixture {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }  // AHMarkdownTests, Tests, AskHumanKit, Packages, ios
+        let data = try Data(contentsOf: url.appendingPathComponent("Fixtures/wire-v1/todo_refs.json"))
+        return try JSONDecoder().decode(Fixture.self, from: data)
+    }
+
+    func testEveryTargetOfTheSharedFixtureNamesTheSameIdAsOnTheMac() throws {
+        let cases = try fixture().hrefs
+        XCTAssertFalse(cases.isEmpty)
+        for item in cases {
+            XCTAssertEqual(TodoRef.id(ofHref: item.href), item.id, "\(item.href): \(item.why)")
+        }
+    }
+
+    func testALinkToATodoOpensInsideTheApp() {
+        XCTAssertEqual(LinkPolicy.action(for: URL(string: "askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001")!), .todo("a1b2c3d4-0000-4000-8000-000000000001"))
+        XCTAssertEqual(LinkPolicy.action(for: URL(string: "ASKHUMAN://TODO/Abc_1-2")!), .todo("Abc_1-2"))
+    }
+
+    func testAnIdThatIsNoIdNamesNothingAndIsInertInsteadOfLeavingTheApp() {
+        for link in ["askhuman://todo/", "askhuman://todo/a%20b", "askhuman://todo/a/b", "askhuman://todo/" + String(repeating: "a", count: 65)] {
+            guard let url = URL(string: link) else { continue }
+            XCTAssertEqual(LinkPolicy.action(for: url), .ignore, link)
+        }
+    }
+
+    func testOtherLinksOfTheSameSchemeAreNotTodoReferences() {
+        XCTAssertNil(TodoRef.id(of: URL(string: "askhuman://other/abc")!))
+        XCTAssertEqual(LinkPolicy.action(for: URL(string: "askhuman://other/abc")!), .app)
+    }
+}
