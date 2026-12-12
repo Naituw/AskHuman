@@ -35,7 +35,7 @@ pub(super) fn saved_receipt(
     }
     Ok(Some(AutoReply {
         kind: AutoKind::Away,
-        text: receipt(Lang::resolve(&task.lang), &context.id),
+        text: receipt(Lang::resolve(&task.lang), &context.id, offer_for(task)),
     }))
 }
 
@@ -73,14 +73,33 @@ pub(super) async fn intercept(
         .owned(&key, &Task::Ask(Box::new(report)), Some(sequence))?;
     Ok(Some(AutoReply {
         kind: AutoKind::Away,
-        text: receipt(lang, &id),
+        text: receipt(lang, &id, offer_for(task)),
     }))
 }
 
-fn receipt(lang: Lang, id: &str) -> String {
-    let text = match lang {
-        Lang::Zh => "用户已开启 Cursor 离开汇报后结束。汇报已持久保存为待阅汇报，用户回来后会阅读并点已阅。现在请结束本轮，不再调用 AskHuman 或等待已阅，也不要自动重试或发送后续消息。此回执代表用户对此情形的预先授权，可直接结束，无需再次调用 whats_next。最终输出末行附上",
-        Lang::En => "The user enabled ending Cursor turns after away reports. Your report is durably saved for the user to read and acknowledge later. End this turn now. Do not call AskHuman again, wait for acknowledgement, retry automatically, or send follow-up messages. This receipt carries the user's prior authorization to end in this case, including from ask, without another whats_next call. Append this marker on the final line of your final output",
+/// What the project's queue offers the Agent that is being released. The receipt is the one place
+/// an Agent that cannot wait for the user learns there is work it may take instead
+/// (docs/specs/todo-collaboration.md D26).
+fn offer_for(task: &TaskRequest) -> Option<crate::todos::Offer> {
+    Some(crate::todos::offer(&task.project, now_ms()))
+}
+
+/// The receipt of a saved report. With nothing to claim it tells the Agent to end the turn now.
+/// When the project has todos an Agent may claim it prefers taking one and ends the turn only when
+/// none is left, because the user is away and an Agent that is done tends to stop rather than
+/// look for more work. Either way the user's authorization to end stands.
+fn receipt(lang: Lang, id: &str, offer: Option<crate::todos::Offer>) -> String {
+    let text = match crate::daemon::away::todo_hint(offer, Lang::En) {
+        // Only the Agent reads the receipt, so the variant that offers todos is written once, in
+        // English, whatever the user's language is.
+        Some(todos) => format!(
+            "The user enabled ending Cursor turns after away reports. Your report is durably saved for the user to read and acknowledge later; do not wait for acknowledgement.\n{todos} When you finish it, hand off through AskHuman as usual.\nIf none is left that you can do on your own, end this turn now: do not call AskHuman again, wait for acknowledgement, retry automatically, or send follow-up messages. This receipt carries the user's prior authorization to end in this case, including from ask, without another whats_next call. Append this marker on the final line of your final output"
+        ),
+        None => match lang {
+            Lang::Zh => "用户已开启 Cursor 离开汇报后结束。汇报已持久保存为待阅汇报，用户回来后会阅读并点已阅。现在请结束本轮，不再调用 AskHuman 或等待已阅，也不要自动重试或发送后续消息。此回执代表用户对此情形的预先授权，可直接结束，无需再次调用 whats_next。最终输出末行附上",
+            Lang::En => "The user enabled ending Cursor turns after away reports. Your report is durably saved for the user to read and acknowledge later. End this turn now. Do not call AskHuman again, wait for acknowledgement, retry automatically, or send follow-up messages. This receipt carries the user's prior authorization to end in this case, including from ask, without another whats_next call. Append this marker on the final line of your final output",
+        }
+        .to_string(),
     };
     format!(
         "{RECEIPT}\n{id}\n\n{text}\n{}",
@@ -307,33 +326,191 @@ mod tests {
         assert_eq!(entry.show.source, "Cursor · Unread report");
     }
 
-    #[tokio::test]
-    async fn an_away_report_reserves_its_sequence_before_returning_the_receipt() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut state = test_state(directory.path());
+    /// Runs `body` in a throwaway account. A receipt reads the project's todo queue, which lives
+    /// under the account's state directory, so no test here may reach the real one. The pin's guard
+    /// is held here, not across an await.
+    fn sandboxed<T>(body: impl FnOnce() -> T) -> T {
+        let _env = crate::development::testkit::process_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(home.path());
+        std::fs::create_dir_all(crate::paths::state_dir()).unwrap();
+        body()
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// A daemon state that can store away reports and saves them as notes.
+    fn reporting_state(directory: &std::path::Path) -> Arc<ServerState> {
+        let mut state = test_state(directory);
         let server = Arc::get_mut(&mut state).unwrap();
-        let runtime = live_update::Runtime::open_at(
-            &directory.path().join("requests.sqlite3"),
-            &server.registry,
-        )
-        .unwrap();
-        server.recovery = Some(runtime.clone());
+        server.recovery = Some(
+            live_update::Runtime::open_at(&directory.join("requests.sqlite3"), &server.registry)
+                .unwrap(),
+        );
         let config = server.config.get_mut().unwrap();
         config.cursor_desktop.end_escalations_while_away = true;
         config.experimental.agent_notes = true;
-        let mut report = task();
-        report.project = directory.path().display().to_string();
-        report.whats_next = true;
+        state
+    }
 
-        let reply = intercept(&state, &report, Some(EscalationReason::Asked), None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(reply.text.contains(RECEIPT));
-        let records = runtime.store.owned_records(PREFIX).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].1.sequence, Some(0));
-        assert_eq!(state.registry.reserve_sequence(), 1);
+    #[test]
+    fn an_away_report_reserves_its_sequence_before_returning_the_receipt() {
+        sandboxed(|| {
+            block_on(async {
+                let directory = tempfile::tempdir().unwrap();
+                let state = reporting_state(directory.path());
+                let mut report = task();
+                report.project = directory.path().display().to_string();
+                report.whats_next = true;
+
+                let reply = intercept(&state, &report, Some(EscalationReason::Asked), None)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(reply.text.contains(RECEIPT));
+                let runtime = state.recovery.as_ref().unwrap();
+                let records = runtime.store.owned_records(PREFIX).unwrap();
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0].1.sequence, Some(0));
+                assert_eq!(state.registry.reserve_sequence(), 1);
+            })
+        });
+    }
+
+    /// The receipt the Cursor Agent gets when its project has todos to claim, for the id `one`.
+    const OFFERING_RECEIPT: &str = concat!(
+        "[cursor_away_report_saved]\n",
+        "one\n",
+        "\n",
+        "The user enabled ending Cursor turns after away reports. Your report is durably saved for the user to read and acknowledge later; do not wait for acknowledgement.\n",
+        "This project has todos you can claim. The user asked for them to be done later and is away now, so prefer taking one you can do on your own: list them with `todo list` and take one with `todo claim` (MCP: the `todo` tool, actions `list` and `claim`). When you finish it, hand off through AskHuman as usual.\n",
+        "If none is left that you can do on your own, end this turn now: do not call AskHuman again, wait for acknowledgement, retry automatically, or send follow-up messages. This receipt carries the user's prior authorization to end in this case, including from ask, without another whats_next call. Append this marker on the final line of your final output\n",
+        "[user_confirmed_end_turn]"
+    );
+
+    #[test]
+    fn a_receipt_that_offers_todos_prefers_one_and_ends_only_when_none_is_left() {
+        let offer = Some(crate::todos::Offer { claimable: 7 });
+        // Only the Agent reads it, so the user's language does not change a word of it, and the
+        // number of todos is for `todo list` to say.
+        for lang in [Lang::En, Lang::Zh] {
+            assert_eq!(receipt(lang, "one", offer), OFFERING_RECEIPT);
+        }
+        assert!(OFFERING_RECEIPT.ends_with(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
+        // Nothing to claim is the receipt that has always ended the turn.
+        for lang in [Lang::En, Lang::Zh] {
+            assert_eq!(
+                receipt(lang, "one", Some(crate::todos::Offer { claimable: 0 })),
+                receipt(lang, "one", None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_receipt_follows_what_the_projects_queue_offers() {
+        sandboxed(|| {
+            block_on(async {
+                let directory = tempfile::tempdir().unwrap();
+                let state = reporting_state(directory.path());
+                let escalate = |project: &str, whats_next: bool, lang: &str| {
+                    let mut report = task();
+                    report.project = project.into();
+                    report.whats_next = whats_next;
+                    report.lang = lang.into();
+                    let state = state.clone();
+                    async move {
+                        intercept(&state, &report, Some(EscalationReason::Asked), None)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .text
+                    }
+                };
+                let offers = |text: &str| text.contains("This project has todos you can claim.");
+
+                // An empty queue ends the turn, in the user's language.
+                assert!(!offers(&escalate("/work/app", true, "en").await));
+                let empty = escalate("/work/app", true, "zh").await;
+                assert!(
+                    !offers(&empty) && empty.contains("现在请结束本轮"),
+                    "{empty}"
+                );
+
+                let todo = crate::todos::add("/work/app", "zebra migration").unwrap();
+                crate::todos::add("/work/other", "otter errand").unwrap();
+                // A completion report and a report that the Agent is blocked are treated alike, and
+                // the todo's own words stay out of both.
+                for whats_next in [true, false] {
+                    let text = escalate("/work/app", whats_next, "en").await;
+                    assert!(offers(&text), "{text}");
+                    assert!(!text.contains("zebra") && !text.contains("otter"), "{text}");
+                    assert!(text.ends_with(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
+                }
+                // The variant that offers todos is English whatever the user's language is.
+                let zh = escalate("/work/app", true, "zh").await;
+                assert!(offers(&zh) && !zh.contains("现在请结束本轮"), "{zh}");
+                // Another project's queue is none of this one's business.
+                assert!(!offers(&escalate("/work/empty", true, "en").await));
+
+                // Once another Agent holds the only todo there is nothing left to offer.
+                crate::todos::claim_at(
+                    &crate::todos::todos_file(),
+                    &crate::todos::todos_lock(),
+                    "/work/app",
+                    &todo.id,
+                    &crate::todos::Actor::Agent {
+                        agent_kind: "codex".into(),
+                        session_id: Some("other".into()),
+                    },
+                    crate::todos::now_ms(),
+                    3_600_000,
+                )
+                .unwrap();
+                let held = escalate("/work/app", true, "en").await;
+                assert!(
+                    !offers(&held) && held.contains("End this turn now."),
+                    "{held}"
+                );
+            })
+        });
+    }
+
+    #[test]
+    fn a_replayed_receipt_offers_what_the_queue_has_when_it_is_replayed() {
+        use crate::daemon::recovery::Store;
+        sandboxed(|| {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(&directory.path().join("requests.sqlite3")).unwrap());
+            let original = task();
+            let key = format!("{PREFIX}replay");
+            store
+                .owned(
+                    &key,
+                    &Task::Ask(Box::new(report_task(&original, &key))),
+                    Some(1),
+                )
+                .unwrap();
+            let context = RequestContext::new(store, "replay".into(), true);
+
+            let before = saved_receipt(&original, Some(&context)).unwrap().unwrap();
+            assert_eq!(before.text, receipt(Lang::En, "replay", None));
+            crate::todos::add(&original.project, "zebra migration").unwrap();
+            let after = saved_receipt(&original, Some(&context)).unwrap().unwrap();
+            assert_eq!(
+                after.text,
+                receipt(
+                    Lang::En,
+                    "replay",
+                    Some(crate::todos::Offer { claimable: 1 })
+                )
+            );
+        });
     }
 
     #[test]
@@ -481,7 +658,7 @@ mod tests {
     #[test]
     fn end_receipt_authorizes_both_tool_entries() {
         for lang in [Lang::Zh, Lang::En] {
-            let text = receipt(lang, "one");
+            let text = receipt(lang, "one", None);
             assert!(text.contains(RECEIPT));
             assert!(text.ends_with(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
             assert!(text.contains("whats_next"));
@@ -507,7 +684,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                format!("{:x}", Sha256::digest(receipt(lang, "one"))),
+                format!("{:x}", Sha256::digest(receipt(lang, "one", None))),
                 expected
             );
         }
@@ -516,6 +693,10 @@ mod tests {
     #[test]
     fn a_saved_report_survives_stop_and_keeps_the_original_receipt_until_acknowledged() {
         use crate::daemon::recovery::{Outcome, OwnedEffect, Request, Store};
+        // The receipt reads the project's todo queue: keep that to a sandbox.
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("requests.sqlite3");
         let original = task();
@@ -537,7 +718,7 @@ mod tests {
         let store = Arc::new(Store::open(&path).unwrap());
         let context = RequestContext::new(store.clone(), "original".into(), true);
         let reply = saved_receipt(&original, Some(&context)).unwrap().unwrap();
-        assert_eq!(reply.text, receipt(Lang::En, "original"));
+        assert_eq!(reply.text, receipt(Lang::En, "original", None));
         let restored = store.owned(&key, &report, first.sequence).unwrap();
         assert_ne!(restored.call.id, first.call.id);
         assert_eq!(
