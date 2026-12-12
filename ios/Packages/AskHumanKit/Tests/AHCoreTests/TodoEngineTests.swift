@@ -99,8 +99,8 @@ final class TodoEngineTests: XCTestCase {
 
     // MARK: one todo by its id
 
-    private func linkingHarness() async -> Harness {
-        let h = Harness()
+    private func linkingHarness(collectEvents: Bool = true) async -> Harness {
+        let h = Harness(collectEvents: collectEvents)
         h.mac.caps = Caps(newTask: true, interject: true, watch: true, todos: true, messageRefs: true)
         h.mac.todoDetails["t1"] = TodoDetail(
             todoId: "t1", state: "waiting", project: TodoDetailProject(id: "p1", name: "AskHuman"), text: "One",
@@ -118,6 +118,47 @@ final class TodoEngineTests: XCTestCase {
         XCTAssertEqual(detail.project, TodoDetailProject(id: "p1", name: "AskHuman"))
         XCTAssertEqual(detail.claimedBy, "Cursor")
         XCTAssertEqual(detail.thread.map(\.text), ["Started"])
+    }
+
+    @MainActor
+    func testMacChangesReloadOnlyTheOpenDetailOnThatMac() async {
+        let h = await linkingHarness(collectEvents: false)
+        let app = AppStore(backend: h.engine, drafts: h.store, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        await app.start()
+        let macId = h.mac.macId
+        let page = TodoDetailStore(backend: h.engine, macId: macId, todoId: "t1")
+        let other = TodoDetailStore(backend: h.engine, macId: "another", todoId: "t1")
+        let closed = TodoDetailStore(backend: h.engine, macId: macId, todoId: "t2")
+        app.setTodoDetail(other, visible: true)
+        app.setTodoDetail(closed, visible: true)
+        app.setTodoDetail(closed, visible: false)
+        app.setTodoDetail(page, visible: true)
+        await page.load()
+        XCTAssertEqual(page.entries.map(\.text), ["Started"])
+        XCTAssertEqual(h.mac.todoWatches, [])
+
+        // The existing watch sends its current revision first.
+        h.mac.todoDetails["t1"]?.rev = 7
+        await h.engine.todoWatch(macId: macId, on: true)
+        await eventually { page.detail?.rev == 7 }
+        h.mac.lock.withLock {
+            h.mac.todoDetails["t1"] = TodoDetail(
+                todoId: "t1", rev: 8, state: "claimed", text: "Updated",
+                thread: [TodoThreadEntry(id: "e2", atMs: 6, by: "Cursor", kind: "note", text: "Ready")]
+            )
+        }
+        await h.mac.sendTodoChanged(rev: 8)
+        await h.mac.sendTodoChanged(rev: 9)
+        await eventually { page.entries.last?.text == "Ready" && h.mac.count(TodoGet.type) == 4 }
+        XCTAssertEqual(page.detail?.text, "Updated")
+        XCTAssertEqual(page.detail?.state, "claimed")
+        XCTAssertEqual(page.phase, .loaded)
+        XCTAssertNil(page.lastSentNoteID)
+        XCTAssertNil(page.notice)
+        XCTAssertEqual(other.phase, .loading)
+        XCTAssertNil(closed.detail)
+        XCTAssertEqual(h.mac.count(TodoListGet.type), 0)
+        XCTAssertEqual(h.mac.todoWatches, [true])
     }
 
     func testATodoTheMacDoesNotHaveIsAnAnswerNotAnError() async throws {

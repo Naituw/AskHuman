@@ -95,6 +95,7 @@ final class TodoDetailStoreTests: XCTestCase {
         XCTAssertEqual(store.entries.last?.text, "Use the existing row.")
         XCTAssertEqual(store.entries.last?.human, true)
         XCTAssertEqual(store.entries.count, 5)
+        XCTAssertEqual(store.lastSentNoteID, store.entries.last?.id)
         XCTAssertNil(store.notice)
         XCTAssertFalse(store.writing)
     }
@@ -181,7 +182,7 @@ final class TodoDetailStoreTests: XCTestCase {
         XCTAssertEqual(store.entries.last?.text, "Which colour?")
     }
 
-    func testASlowAnswerNeverReplacesANewerOne() async {
+    func testAChangeDuringASlowReadLoadsTheNewThreadAfterIt() async {
         let (store, backend) = make(MockData.todoCollabNoted)
         await backend.holdNextTodoDetailRead()
         let slow = Task { await store.load() }
@@ -193,12 +194,11 @@ final class TodoDetailStoreTests: XCTestCase {
             macId: home, todoId: MockData.todoCollabNoted,
             TodoThreadEntry(id: "entry-new", atMs: 9, by: "Cursor", kind: "question", text: "Which colour?")
         )
-        await store.load()
-        XCTAssertEqual(store.detail?.state, "waiting")
-
+        let refresh = store.enqueueLoad()
         await backend.releaseTodoDetailRead()
         await slow.value
-        XCTAssertEqual(store.detail?.state, "waiting", "the answer from before the question is dropped")
+        await refresh.value
+        XCTAssertEqual(store.detail?.state, "waiting")
         XCTAssertEqual(store.entries.last?.text, "Which colour?")
     }
 }

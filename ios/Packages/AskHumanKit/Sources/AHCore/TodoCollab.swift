@@ -101,12 +101,12 @@ public final class TodoDetailStore {
     public private(set) var phase = Phase.loading
     /// A write waits for the Mac's answer.
     public private(set) var writing = false
+    public private(set) var lastSentNoteID: String?
     public private(set) var notice: TodoNoticeItem?
 
     @ObservationIgnored private let backend: RemoteBackend
     @ObservationIgnored private var noticeSerial = 0
-    /// Only the newest read counts: a slow answer to an older one must not put the page back.
-    @ObservationIgnored private var readSerial = 0
+    @ObservationIgnored private var readTask: Task<Void, Never>?
 
     public init(backend: RemoteBackend, macId: String, todoId: String) {
         self.backend = backend
@@ -150,16 +150,27 @@ public final class TodoDetailStore {
     /// Asks the Mac for the todo. The first call shows a loading state; later ones keep what is on screen until the
     /// answer comes, and a failure then is only a notice.
     public func load() async {
-        readSerial += 1
-        let serial = readSerial
+        await enqueueLoad().value
+    }
+
+    // The engine has one reply mailbox per todo. Queue pushes behind any pull or post-write read.
+    @discardableResult
+    func enqueueLoad() -> Task<Void, Never> {
+        let task = Task { [readTask] in
+            await readTask?.value
+            await fetch()
+        }
+        readTask = task
+        return task
+    }
+
+    private func fetch() async {
         if detail == nil { phase = .loading }
         do {
             let reply = try await backend.todoDetail(macId: macId, todoId: todoId)
-            guard serial == readSerial else { return }
             detail = reply
             phase = .loaded
         } catch {
-            guard serial == readSerial else { return }
             if detail == nil {
                 phase = .failed(TodoFailure.of(error))
             } else {
@@ -175,7 +186,11 @@ public final class TodoDetailStore {
     public func addNote(_ raw: String) async -> TodoNoteResult {
         switch TodoText.validate(raw) {
         case .failure(let error): return .refused(error)
-        case .success(let text): return await write("note", text: text) ? .sent : .failed
+        case .success(let text):
+            let previous = entries.last?.id
+            guard await write("note", text: text) else { return .failed }
+            if let last = entries.last, last.human, last.id != previous { lastSentNoteID = last.id }
+            return .sent
         }
     }
 
