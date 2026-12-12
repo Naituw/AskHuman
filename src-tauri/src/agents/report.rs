@@ -172,6 +172,7 @@ pub fn run(args: &[String]) {
         title: None,
         clear_title: false,
         session_candidate: None,
+        mcp_codex_result: false,
     };
     // A denial (the guard's, then the human's interjection) always wins. Only a call nothing
     // denies may be taken over by the handback, and that is worked out last so that no job
@@ -323,6 +324,7 @@ pub(super) fn report_simple_event(
         title: None,
         clear_title: false,
         session_candidate: None,
+        mcp_codex_result: false,
     });
 }
 

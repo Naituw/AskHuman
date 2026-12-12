@@ -869,6 +869,10 @@ pub enum ClientMsg {
         /// already registered as an active Antigravity session in the daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_candidate: Option<String>,
+        /// This MCP instance accepts Desktop results via set_session_title. Older servers
+        /// silently drop codexResult, so an absent flag selects the installed CLI.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mcp_codex_result: bool,
     },
     /// Register one long-lived AskHuman MCP server process for the best-effort session binding of
     /// the agents that cannot rewrite MCP tool input (Grok, DeepSeek Harness).
@@ -1945,6 +1949,7 @@ mod tests {
             title: None,
             clear_title: false,
             session_candidate: None,
+            mcp_codex_result: false,
         })
         .unwrap();
         assert!(!out.contains("interject_poll"));
@@ -1971,6 +1976,7 @@ mod tests {
             title: None,
             clear_title: false,
             session_candidate: None,
+            mcp_codex_result: false,
         })
         .unwrap();
         assert!(out.contains(r#""interject_poll":true"#));
@@ -2009,6 +2015,7 @@ mod tests {
             title: None,
             clear_title: false,
             session_candidate: None,
+            mcp_codex_result: false,
         })
         .unwrap();
         assert!(out.contains(r#""failed":true"#));
@@ -2049,11 +2056,13 @@ mod tests {
             title: Some("Refactor IPC".into()),
             clear_title: false,
             session_candidate: Some("cand-1".into()),
+            mcp_codex_result: false,
         };
         let wire = serde_json::to_string(&msg).unwrap();
         assert!(wire.contains(r#""title":"Refactor IPC""#));
         assert!(wire.contains(r#""session_candidate":"cand-1""#));
         assert!(!wire.contains("clear_title"));
+        assert!(!wire.contains("mcp_codex_result"));
     }
 
     /// 插话裁决帧序列化往返（action 小写；text 缺省为空串）。

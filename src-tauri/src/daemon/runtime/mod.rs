@@ -2440,6 +2440,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 title,
                 clear_title,
                 session_candidate,
+                mcp_codex_result,
             } => {
                 let native_result = NativeTitleResult::from_event(&event);
                 if event == "set-title" || native_result.is_some() {
@@ -2451,6 +2452,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         hint_pid,
                         (!clear_title).then_some(title.as_deref().unwrap_or_default()),
                         native_result,
+                        mcp_codex_result,
                     )
                     .await;
                     let _ = ipc::write_msg(
@@ -3530,7 +3532,17 @@ async fn resolve_set_title_target(
 }
 
 const CODEX_TITLE_PROTECTED: &str = "skipped: Codex is preserving a manually chosen title. Stop automatic naming for this thread, including future tasks. Do not call set_session_title, set_thread_title, agents title or agent-title again.";
-const CODEX_TITLE_HANDOFF: &str = "Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via set_session_title with codexResult (CLI: agents title --codex-<result> -- <title>). Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.";
+
+/// Long-lived MCP servers may predate codexResult and parse a report as a fresh proposal.
+/// Only offer the reporting channel the caller supports.
+fn codex_title_handoff(mcp_codex_result: bool) -> String {
+    let channel = if mcp_codex_result {
+        "set_session_title with codexResult"
+    } else {
+        r#"the installed CLI `AskHuman agents title --codex-<result> -- "<title>"`"#
+    };
+    format!("Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via {channel}. Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.")
+}
 
 async fn handle_pi_title_signal(
     state: &Arc<ServerState>,
@@ -3560,6 +3572,7 @@ async fn handle_pi_title_signal(
 }
 
 /// Apply an explicit session title update or clear across the store, registry, and all live surfaces.
+#[allow(clippy::too_many_arguments)] // Mirrors the title and caller fields of AgentEvent.
 async fn handle_set_session_title(
     state: &Arc<ServerState>,
     agent: &str,
@@ -3568,6 +3581,7 @@ async fn handle_set_session_title(
     hint_pid: Option<u32>,
     title: Option<&str>,
     native_result: Option<NativeTitleResult>,
+    mcp_codex_result: bool,
 ) -> String {
     let Some((kind, sid)) =
         resolve_set_title_target(state, agent, session_id, session_candidate, hint_pid).await
@@ -3672,7 +3686,7 @@ async fn handle_set_session_title(
             }
             // Only the owner can update the open window and enforce manual naming.
             // Do not publish a proposed title until Desktop has accepted it.
-            return CODEX_TITLE_HANDOFF.into();
+            return codex_title_handoff(mcp_codex_result);
         }
     }
     use crate::agents::session_titles::{self, SetError};
@@ -7525,6 +7539,7 @@ mod tests {
                 None,
                 Some("Should be ignored"),
                 None,
+                false,
             ));
             assert_eq!(skipped, "skipped: no active session matched");
             assert_eq!(
@@ -7568,6 +7583,7 @@ mod tests {
                 None,
                 Some("Task Two: Verify Title"),
                 None,
+                false,
             ));
             assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
             assert_eq!(
@@ -7597,6 +7613,7 @@ mod tests {
                 None,
                 None,
                 None,
+                false,
             ));
             assert_eq!(cleared, "cleared antigravity:00000000");
             assert_eq!(
@@ -7655,6 +7672,7 @@ mod tests {
                     None,
                     Some(title),
                     None,
+                    false,
                 ));
                 settle(&rt);
                 reply
@@ -7686,7 +7704,7 @@ mod tests {
 
             // Clearing withdraws what may still wait for the Agent.
             rt.block_on(super::handle_set_session_title(
-                &state, "cursor", sid, None, None, None, None,
+                &state, "cursor", sid, None, None, None, None, false,
             ));
             assert_eq!(
                 *recording.withdrawn.lock().unwrap(),
@@ -7727,6 +7745,7 @@ mod tests {
                     None,
                     Some(title),
                     None,
+                    false,
                 ));
                 settle(&rt);
                 reply
@@ -7782,6 +7801,7 @@ mod tests {
                     None,
                     Some(title),
                     None,
+                    false,
                 ));
                 settle(&rt);
                 reply
@@ -7851,6 +7871,7 @@ mod tests {
                     None,
                     Some("Task 1"),
                     None,
+                    false,
                 ));
                 settle(&rt);
                 // Not shown yet, so the same title is offered to the Agent again.
@@ -7889,6 +7910,7 @@ mod tests {
                 None,
                 Some(name),
                 report,
+                false,
             ))
         };
         session_titles::with_test_file(&dir.path().join("titles.json"), || {
@@ -7943,6 +7965,7 @@ mod tests {
                 None,
                 Some(name),
                 None,
+                false,
             ));
             settle(&rt);
             reply
@@ -7997,6 +8020,29 @@ mod tests {
         state.config.lock().unwrap().codex_desktop.codex_home =
             dir.path().to_string_lossy().into_owned();
         let store = dir.path().join("titles.json");
+        let propose = |supports_result: bool| {
+            rt.block_on(async {
+                let mut request = serde_json::json!({
+                    "type": "agentEvent", "agent": "codex", "session_id": "desktop",
+                    "event": "set-title", "title": "Task"
+                });
+                // A long-lived MCP from before codexResult only sends the original fields.
+                if supports_result {
+                    request["mcp_codex_result"] = true.into();
+                }
+                let mut reader: super::Reader =
+                    Box::new(std::io::Cursor::new(format!("{request}\n")));
+                let (response, server) = tokio::io::duplex(4096);
+                let mut writer: super::Writer = Box::new(server);
+                super::control_loop(&mut reader, &mut writer, &state).await;
+                drop(writer);
+                let mut response = tokio::io::BufReader::new(response);
+                match crate::ipc::read_msg(&mut response).await.unwrap() {
+                    Some(crate::ipc::ServerMsg::Final { stdout, .. }) => stdout,
+                    other => panic!("expected a title handoff, got {other:?}"),
+                }
+            })
+        };
         let set = |sid: &str, title: &str, result: Option<CodexTitleResult>| {
             let reply = rt.block_on(super::handle_set_session_title(
                 &state,
@@ -8006,13 +8052,20 @@ mod tests {
                 None,
                 Some(title),
                 result.map(super::NativeTitleResult::Codex),
+                false,
             ));
             settle(&rt);
             reply
         };
         session_titles::with_test_file(&store, || {
             let entry = || session_titles::get_entry(AgentKind::Codex, "desktop");
-            assert!(set("desktop", "Task", None).contains("mcp__codex_app__set_thread_title"));
+            let legacy = propose(false);
+            assert!(legacy.contains("mcp__codex_app__set_thread_title"));
+            assert!(legacy.contains("AskHuman agents title --codex-"));
+            assert!(!legacy.contains("set_session_title"));
+            let current = propose(true);
+            assert!(current.contains("set_session_title with codexResult"));
+            assert!(!current.contains("agents title"));
             assert!(entry().is_none());
             assert!(set("desktop", "Task", Some(CodexTitleResult::Applied)).starts_with("skipped:"));
             db.execute_batch("UPDATE threads SET name='Task' WHERE id='desktop'")
@@ -8023,7 +8076,7 @@ mod tests {
                 Some("Task")
             );
             assert!(set("desktop", "Task", None).starts_with("unchanged"));
-            assert!(set("desktop", "New task", None).contains("codexResult"));
+            assert!(set("desktop", "New task", None).contains("mcp__codex_app__set_thread_title"));
             assert_eq!(entry().unwrap().title, "Task");
             db.execute_batch("UPDATE threads SET name='My name' WHERE id='desktop'")
                 .unwrap();
@@ -8098,6 +8151,7 @@ mod tests {
                 None,
                 Some("Task 1"),
                 None,
+                false,
             ));
             assert!(res.contains("Task 1"));
             let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();
@@ -8154,6 +8208,7 @@ mod tests {
                 None,
                 Some("Task 2"),
                 None,
+                false,
             ));
             assert!(res.contains("Task 2"));
             let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();
