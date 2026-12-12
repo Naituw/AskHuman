@@ -4017,6 +4017,7 @@ pub struct SecretActions {
 pub async fn get_settings() -> Result<SettingsPayload, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let mut config = AppConfig::load();
+        config.session_title = config.session_title.for_display();
         // Presence is derived from the resolved value (keychain first, plaintext fallback).
         let secrets_present = SecretsPresent {
             dingding_secret: !config.channels.dingding.client_secret.is_empty(),
@@ -5106,6 +5107,10 @@ pub fn save_session_title_settings(
         let before = AppConfig::load_without_secrets();
         let mut after = before.clone();
         after.session_title = settings;
+        // Saving a sibling switch or retrying the integration is not a choice of the master switch.
+        if before.session_title.enabled() == after.session_title.enabled() {
+            after.session_title.enabled = before.session_title.enabled;
+        }
         // This snapshot came directly from disk and already has the persisted secret representation.
         after
             .save_to(&crate::paths::config_file())
@@ -5118,7 +5123,7 @@ pub fn save_session_title_settings(
         session_title_rule_changes(&before.session_title, &after.session_title)
     };
     Ok(SessionTitleSaved {
-        session_title: after.session_title,
+        session_title: after.session_title.for_display(),
         results: apply_collaboration_targets(&targets),
     })
 }
@@ -7273,7 +7278,7 @@ mod tests {
         let grok_file = crate::paths::grok_skill_md();
         let has_rule =
             |path: &std::path::Path| std::fs::read_to_string(path).unwrap().contains(RULE);
-        assert!(has_rule(&cursor_file) && has_rule(&grok_file));
+        assert!(!has_rule(&cursor_file) && !has_rule(&grok_file));
         let applied = |saved: &SessionTitleSaved| {
             let mut agents: Vec<_> = saved
                 .results
@@ -7285,24 +7290,49 @@ mod tests {
             agents
         };
 
-        // A save that changes nothing refreshes nothing.
-        let same = save_session_title_settings(SessionTitleConfig::default(), None).unwrap();
-        assert!(same.results.is_empty());
+        // Other switches must not turn the displayed default into a permanent preference.
+        let mut settings = SessionTitleConfig::default().for_display();
+        settings.record_history = false;
+        let saved = save_session_title_settings(settings, None).unwrap();
+        assert!(saved.results.is_empty());
+        assert_eq!(saved.session_title.enabled, Some(false));
+        assert_eq!(
+            AppConfig::load_without_secrets().session_title.enabled,
+            None
+        );
+
+        let on = SessionTitleConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        let saved = save_session_title_settings(on, None).unwrap();
+        assert_eq!(applied(&saved), ["cursor", "grok"]);
+        assert!(has_rule(&cursor_file) && has_rule(&grok_file));
+        assert_eq!(
+            AppConfig::load_without_secrets().session_title.enabled,
+            Some(true)
+        );
 
         // The master switch off removes the rule from every integrated Agent and is stored.
         let off = SessionTitleConfig {
-            enabled: false,
+            enabled: Some(false),
             ..SessionTitleConfig::default()
         };
         let saved = save_session_title_settings(off, None).unwrap();
-        assert!(!saved.session_title.enabled);
+        assert_eq!(saved.session_title.enabled, Some(false));
         assert_eq!(applied(&saved), ["cursor", "grok"]);
         assert!(!has_rule(&cursor_file) && !has_rule(&grok_file));
-        assert!(!AppConfig::load_without_secrets().session_title.enabled);
+        assert_eq!(
+            AppConfig::load_without_secrets().session_title.enabled,
+            Some(false)
+        );
         assert!(!crate::prompts::cli_reference().contains(RULE));
 
         // Back on with one Agent's row off: that Agent keeps no rule, the others get it again.
-        let mut one_off = SessionTitleConfig::default();
+        let mut one_off = SessionTitleConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
         one_off.per_agent.cursor = false;
         let saved = save_session_title_settings(one_off, None).unwrap();
         assert_eq!(applied(&saved), ["grok"]);

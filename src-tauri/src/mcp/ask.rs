@@ -659,7 +659,7 @@ fn this_process_offers_session_title() -> bool {
     cfg!(test)
         || crate::config::AppConfig::load_without_secrets()
             .session_title
-            .enabled
+            .enabled()
 }
 
 /// Takes `set_session_title` out of the catalog.
@@ -1248,7 +1248,7 @@ fn apply_session_title(
 ) -> String {
     use crate::agents::title_sync;
     let cfg = crate::config::AppConfig::load_without_secrets().session_title;
-    if !cfg.enabled {
+    if !cfg.enabled() {
         return "skipped: disabled".into();
     }
     let mut locals = title_sync::Locals::from_process();

@@ -1773,7 +1773,7 @@ export interface AppConfig {
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */
 export interface SessionTitleConfig {
-  /** "Allow Agents to update the session title" (default on); off removes the rule from every Agent's instructions. */
+  /** "Allow Agents to update the session title" (default off); off removes the rule from every Agent's instructions. */
   enabled: boolean;
   /** Which Agents' instructions carry the rule (the command itself follows `enabled` alone). */
   perAgent: Record<AgentId, boolean>;

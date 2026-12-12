@@ -522,6 +522,7 @@ fn test_state_with_native(
     // Agent notes are off by default for users; the tests of what notes add run with them on, and
     // the ones about the switch turn it off themselves.
     config.experimental.agent_notes = true;
+    config.session_title.enabled = Some(true);
     Arc::new(ServerState {
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
@@ -3542,7 +3543,7 @@ async fn handle_pi_title_signal(
     match signal {
         PiTitleSignal::Ready => {
             let cfg = &state.config.lock().unwrap().session_title;
-            reply.rename = native_title::take_pi_title(sid, cfg.enabled && cfg.sync_native);
+            reply.rename = native_title::take_pi_title(sid, cfg.enabled() && cfg.sync_native);
         }
         PiTitleSignal::Applied { title } => {
             confirm_native_title(state, kind, sid, title);
@@ -3662,7 +3663,7 @@ async fn handle_set_session_title(
     }
     if desktop && codex_result.is_none() {
         let cfg = &state.config.lock().unwrap().session_title;
-        if cfg.enabled && cfg.sync_native {
+        if cfg.enabled() && cfg.sync_native {
             if baseline.as_deref() == Some(raw)
                 && crate::agents::session_titles::get_entry(kind, &sid)
                     .is_some_and(|entry| entry.native_synced_title.as_deref() == Some(raw))
@@ -3793,7 +3794,7 @@ fn start_native_write(
 ) -> bool {
     use crate::agents::native_title;
     let config = state.config_snapshot();
-    if !config.session_title.enabled
+    if !config.session_title.enabled()
         || !config.session_title.sync_native
         || !native_title::daemon_writes(kind)
         || already_written
@@ -7740,11 +7741,11 @@ mod tests {
             assert!(!set("cursor", "Held back").contains("native"));
             assert!(!set("pi", "Held back").contains("native"));
             state.config.lock().unwrap().session_title.sync_native = true;
-            state.config.lock().unwrap().session_title.enabled = false;
+            state.config.lock().unwrap().session_title.enabled = Some(false);
             assert!(!set("cursor", "Held back too").contains("native"));
             assert!(recording.requests.lock().unwrap().is_empty());
 
-            state.config.lock().unwrap().session_title.enabled = true;
+            state.config.lock().unwrap().session_title.enabled = Some(true);
             assert!(set("cursor", "Now allowed").ends_with("(native write started)"));
             assert_eq!(recording.requests.lock().unwrap().len(), 1);
         });
