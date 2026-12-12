@@ -646,13 +646,10 @@ mod tests {
             scope: Scope::Global,
             note: Some("no prod".to_string()),
         };
-        let offer = Some(crate::todos::Offer {
-            claimable: 2,
-            with_reply: 0,
-        });
+        let offer = Some(crate::todos::Offer { claimable: 2 });
         let next = away_dir.guidance(true, offer, Lang::En);
         assert!(
-            next.contains("This project has 2 todos you can claim"),
+            next.contains("This project has todos you can claim."),
             "{next}"
         );
         assert!(next.find("`todo claim`").unwrap() < next.find("no prod").unwrap());

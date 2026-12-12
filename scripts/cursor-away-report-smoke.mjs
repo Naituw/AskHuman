@@ -198,10 +198,31 @@ try {
   // note on stderr). A queued todo waits for the human and never redirects a report.
   const added = await run(["todo", "add", "--auto", "PRIVATE ORDINARY WORK"]);
   ok(added); assert.match(added.stderr, /--auto is no longer supported|--auto 已不再支持/);
-  receipt(ok(await run(["QUEUED REPORT", "--escalate", "done"])));
+  // The project now has a todo an Agent may claim, so the receipt offers it (in English, without its words)
+  // and still carries the user's authorization to end once none is left.
+  const offered = ok(await run(["QUEUED REPORT", "--escalate", "done"]));
+  receipt(offered);
+  assert.match(offered, /This project has todos you can claim\./);
+  assert.match(offered, /prefer taking one you can do on your own/);
+  assert.match(offered, /If none is left that you can do on your own, end this turn now/);
+  assert.doesNotMatch(offered, /PRIVATE ORDINARY WORK|End this turn now\. Do not call/);
   await until(() => records().length === count + 1 && unread().length === 1 && cards.length === 5, "report with a todo queued");
   await markRead(cards.at(-1));
-  console.log("PASS a queued todo does not redirect an away report");
+  console.log("PASS a queued todo does not redirect an away report, and the receipt offers it");
+
+  // Once another Agent holds the todo nothing is left to claim: the receipt is the plain one again.
+  const otherAgent = { ...env, CURSOR_AGENT: "1", CURSOR_CONVERSATION_ID: "other-session" };
+  const listing = ok(await run(["todo", "list", "--ids"], otherAgent));
+  const todoId = listing.match(/^\s*1\. \[([^\]]+)\]/m)?.[1];
+  assert.ok(todoId, `the queued todo is listed:\n${listing}`);
+  ok(await run(["todo", "claim", todoId], otherAgent));
+  const held = ok(await run(["HELD REPORT", "--escalate", "done"]));
+  receipt(held);
+  assert.doesNotMatch(held, /todos you can claim/);
+  assert.match(held, /End this turn now\. Do not call AskHuman again/);
+  await until(() => records().length === count + 2 && unread().length === 1 && cards.length === 6, "report with the todo held");
+  await markRead(cards.at(-1));
+  console.log("PASS a todo another Agent holds is not offered and the receipt ends the turn plainly");
 
   await away({ op: "session", sessionKey: "sid:private-session", setting: "mute" });
   assert.match(ok(await run(["MUTED", "--escalate", "done"])), /turned AskHuman off/);

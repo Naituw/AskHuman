@@ -1,6 +1,7 @@
 //! What a project's queue offers an Agent that has just finished a piece of work
-//! (docs/specs/todo-collaboration.md D19): how many todos it may claim, and how many of those the
-//! person has written back on. Counts only: the words of a todo never go into a reply.
+//! (docs/specs/todo-collaboration.md D19): whether it may claim a todo. A reply says that there is
+//! something to claim and where to look; neither a number nor the words of a todo go into it, and
+//! `todo list` has both.
 
 use super::TodoEntry;
 
@@ -9,26 +10,17 @@ pub struct Offer {
     /// Todos an Agent may claim now: nobody holds them, they are not waiting for the person's
     /// answer, and the person did not keep them as a reminder for themself.
     pub claimable: usize,
-    /// Of those, the ones the person has written back on since an Agent last did.
-    pub with_reply: usize,
 }
 
 /// The offer of `entries` (one project's queue) at `now_ms`.
 pub fn offer_of(entries: &[TodoEntry], now_ms: u64) -> Offer {
-    let mut offer = Offer {
-        claimable: 0,
-        with_reply: 0,
-    };
-    for entry in entries {
-        if entry.reminder_only || entry.live_claim(now_ms).is_some() || entry.waiting().is_some() {
-            continue;
-        }
-        offer.claimable += 1;
-        if entry.has_new_reply() {
-            offer.with_reply += 1;
-        }
-    }
-    offer
+    let claimable = entries
+        .iter()
+        .filter(|entry| {
+            !entry.reminder_only && entry.live_claim(now_ms).is_none() && entry.waiting().is_none()
+        })
+        .count();
+    Offer { claimable }
 }
 
 /// The offer of a project's queue as the store holds it now.
@@ -89,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_what_an_agent_may_take() {
+    fn offers_what_an_agent_may_take() {
         let mut held = todo("held");
         held.claim = Some(Claim {
             by: agent(),
@@ -109,10 +101,7 @@ mod tests {
         let entries = vec![todo("free"), held, lapsed, reminder, waiting];
         assert_eq!(
             offer_of(&entries, 5_000),
-            Offer {
-                claimable: 2,
-                with_reply: 0
-            },
+            Offer { claimable: 2 },
             "a free todo and one whose lease ran out"
         );
     }
@@ -124,10 +113,7 @@ mod tests {
         assert!(answered.has_new_reply());
         assert_eq!(
             offer_of(std::slice::from_ref(&answered), 5_000),
-            Offer {
-                claimable: 1,
-                with_reply: 1
-            }
+            Offer { claimable: 1 }
         );
 
         answered.thread.push(note(agent(), 3_000));
@@ -152,10 +138,7 @@ mod tests {
         assert!(open.has_new_reply(), "the note is newer than the question");
         assert_eq!(
             offer_of(std::slice::from_ref(&open), 5_000),
-            Offer {
-                claimable: 0,
-                with_reply: 0
-            },
+            Offer { claimable: 0 },
             "but it waits for an answer, so it is not offered"
         );
     }

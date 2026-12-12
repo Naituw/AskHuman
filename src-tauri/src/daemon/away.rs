@@ -536,26 +536,13 @@ pub fn guidance(kind: AutoKind, whats_next: bool, note: Option<&str>, lang: Lang
     guidance_with_offer(kind, whats_next, note, None, lang)
 }
 
-/// The one line about the project's todos (docs/specs/todo-collaboration.md D19): how many an Agent
-/// may claim and how many of those the person has written back on, with the commands. Counts only; a
-/// todo's own words never go into a reply. `None` when there is nothing to claim.
+/// The one line about the project's todos (docs/specs/todo-collaboration.md D19, D26): that an Agent
+/// may claim some, that the person is away so taking one is preferred, and the commands. No number
+/// and no todo's words go into a reply; `todo list` has both. `None` when there is nothing to claim.
 pub fn todo_hint(offer: Option<crate::todos::Offer>, lang: Lang) -> Option<String> {
-    let offer = offer.filter(|offer| offer.claimable > 0)?;
-    let reply = if offer.with_reply > 0 {
-        crate::i18n::tr(lang, "away.todos.reply").replace("{m}", &offer.with_reply.to_string())
-    } else {
-        String::new()
-    };
-    let key = if offer.claimable == 1 {
-        "away.todos.one"
-    } else {
-        "away.todos.many"
-    };
-    Some(
-        crate::i18n::tr(lang, key)
-            .replace("{n}", &offer.claimable.to_string())
-            .replace("{reply}", &reply),
-    )
+    offer
+        .filter(|offer| offer.claimable > 0)
+        .map(|_| crate::i18n::tr(lang, "away.todos").to_string())
 }
 
 /// [`guidance`], and at a task boundary (a whats-next question) the line about the project's todos
@@ -1147,15 +1134,12 @@ mod tests {
         assert!(reply.text.contains("--escalate"));
     }
 
-    fn offer(claimable: usize, with_reply: usize) -> Option<crate::todos::Offer> {
-        Some(crate::todos::Offer {
-            claimable,
-            with_reply,
-        })
+    fn offer(claimable: usize) -> Option<crate::todos::Offer> {
+        Some(crate::todos::Offer { claimable })
     }
 
     #[test]
-    fn a_task_boundary_reply_says_how_many_todos_can_be_claimed() {
+    fn a_task_boundary_reply_says_the_project_has_todos_to_claim() {
         let e = AwayEngine::in_memory();
         e.apply(
             &AwayOp::Start {
@@ -1165,14 +1149,15 @@ mod tests {
         );
         let mut f = facts(Some("sid:a"));
         f.whats_next = true;
-        f.todo_offer = offer(3, 1);
+        f.todo_offer = offer(3);
         let Verdict::Reply(reply) = e.judge(&f, 20) else {
             panic!("expected an automatic reply");
         };
         assert!(
             reply.text.contains(
-                "This project has 3 todos you can claim (1 with a new reply from the user): \
-                 list them with `todo list` and take one with `todo claim`"
+                "This project has todos you can claim. The user asked for them to be done later \
+                 and is away now, so prefer taking one you can do on your own: list them with \
+                 `todo list` and take one with `todo claim`"
             ),
             "{}",
             reply.text
@@ -1186,24 +1171,27 @@ mod tests {
     }
 
     #[test]
-    fn the_todo_line_is_one_sentence_in_each_language_and_number() {
-        let line = |claimable, with_reply, lang| todo_hint(offer(claimable, with_reply), lang);
+    fn the_todo_line_is_the_same_sentence_for_one_todo_or_many() {
         assert_eq!(
-            line(1, 0, Lang::En).unwrap(),
-            "This project has 1 todo you can claim: list it with `todo list` and take it with \
-             `todo claim` (MCP: the `todo` tool, actions `list` and `claim`). Whether to take it \
-             is your call."
+            todo_hint(offer(1), Lang::En).unwrap(),
+            "This project has todos you can claim. The user asked for them to be done later and \
+             is away now, so prefer taking one you can do on your own: list them with \
+             `todo list` and take one with `todo claim` (MCP: the `todo` tool, actions `list` \
+             and `claim`)."
         );
         assert_eq!(
-            line(2, 0, Lang::Zh).unwrap(),
-            "本项目有 2 条可认领的待办：用 `todo list` 查看、`todo claim` 认领（MCP：`todo` 工具的 \
-             `list`、`claim` 动作）。做不做、做哪条由你决定。"
+            todo_hint(offer(1), Lang::Zh).unwrap(),
+            "本项目有可认领的待办。这些是用户要求稍后完成的事，用户现在不在，请优先认领一条你能自主\
+             完成的：用 `todo list` 查看、`todo claim` 认领（MCP：`todo` 工具的 `list`、`claim` \
+             动作）。"
         );
-        assert!(line(2, 2, Lang::Zh)
-            .unwrap()
-            .contains("（其中 2 条有用户的新答复）"));
-        // Nothing to claim, nothing to say; and a todo's words never appear.
-        assert_eq!(line(0, 0, Lang::En), None);
+        // How many there are is for `todo list` to say, not the reply.
+        for lang in [Lang::En, Lang::Zh] {
+            assert_eq!(todo_hint(offer(1), lang), todo_hint(offer(40), lang));
+            assert!(!todo_hint(offer(40), lang).unwrap().contains("40"));
+        }
+        // Nothing to claim, nothing to say.
+        assert_eq!(todo_hint(offer(0), Lang::En), None);
         assert_eq!(todo_hint(None, Lang::En), None);
     }
 
@@ -1213,7 +1201,7 @@ mod tests {
         start(&e, 10);
         // A question in the middle of a task: the Agent is busy with the current one.
         let mut ask = facts(Some("sid:a"));
-        ask.todo_offer = offer(3, 0);
+        ask.todo_offer = offer(3);
         let Verdict::Reply(reply) = e.judge(&ask, 20) else {
             panic!("expected an automatic reply");
         };
@@ -1221,14 +1209,14 @@ mod tests {
         // A whats-next question with nothing to claim.
         let mut next = facts(Some("sid:a"));
         next.whats_next = true;
-        next.todo_offer = offer(0, 0);
+        next.todo_offer = offer(0);
         let Verdict::Reply(reply) = e.judge(&next, 30) else {
             panic!("expected an automatic reply");
         };
         assert!(!reply.text.contains("`todo list`"), "{}", reply.text);
         // Muted: no guidance about work at all.
         assert_eq!(
-            guidance_with_offer(AutoKind::Mute, true, None, offer(3, 0), Lang::En),
+            guidance_with_offer(AutoKind::Mute, true, None, offer(3), Lang::En),
             guidance(AutoKind::Mute, true, None, Lang::En)
         );
     }
@@ -1826,12 +1814,13 @@ mod tests {
             panic!("expected an automatic reply");
         };
         assert!(
-            next.text.contains("This project has 2 todos you can claim"),
+            next.text.contains("This project has todos you can claim."),
             "{}",
             next.text
         );
-        // Counts only: no todo's own words reach the reply.
+        // No number and no todo's own words reach the reply.
         assert!(!next.text.contains("zebra") && !next.text.contains("walrus"));
+        assert!(!next.text.contains("2 todos"), "{}", next.text);
 
         task.whats_next = false;
         let Verdict::Reply(ask) = e.judge_task(&task, 3) else {
