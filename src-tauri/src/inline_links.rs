@@ -538,8 +538,8 @@ mod tests {
         std::fs::write(&big_path, vec![0u8; 64]).unwrap();
 
         let md = format!(
-            "[rel](sample.rs#L1) [abs](file://{}#L1-L2) [dir](sub) [gone](missing.rs) [big](big.bin) [web](https://example.com)",
-            file_path.display()
+            "[rel](sample.rs#L1) [abs]({}#L1-L2) [dir](sub) [gone](missing.rs) [big](big.bin) [web](https://example.com)",
+            reqwest::Url::from_file_path(&file_path).unwrap()
         );
         let resolved = resolve_inline_targets(&[&md], Some(dir.path()), 32, 32);
         assert_eq!(resolved.len(), 4);
