@@ -12,6 +12,7 @@ pub use models::validate_task_speed;
 pub mod protocol;
 pub mod requests;
 mod runtime;
+pub(crate) use runtime::session_model;
 pub use runtime::CreateTransport;
 
 use crate::agents::model_catalog::ModelChoice;
