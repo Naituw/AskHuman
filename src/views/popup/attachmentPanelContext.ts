@@ -27,6 +27,11 @@ export type AttachmentPanelContext = Pick<Attachments,
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: Readonly<Ref<string>>;
   remote?: Readonly<Ref<boolean>>;
+  /**
+   * The project the message on show was written for ("" or absent when the host cannot tell). A todo it
+   * refers to that sits under another project is shown but not written on (docs/specs/todo-collaboration.md I12).
+   */
+  ownerProject?: Readonly<Ref<string>>;
   remoteInlineAssets?: Readonly<Ref<ReadonlyMap<string, InlineAssetRef>>>;
   popupActive: Readonly<Ref<boolean>>;
   /** A window-level overlay is up: the native preview view floats above the page and has to step aside. */

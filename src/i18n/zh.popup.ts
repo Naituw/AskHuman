@@ -250,6 +250,7 @@ export default {
       title: "待办",
       openInTodos: "在待办窗口打开",
       goneHint: "它可能已被删除，或还没有同步到这台 Mac。",
+      elsewhere: "来自项目 {project}，要回复请在待办窗口打开。",
       done: "{when}完成",
       doneBy: "{when} · {who}",
     },

@@ -83,14 +83,38 @@ function finished(extra: Record<string, unknown> = {}): TodoRefDetail {
   };
 }
 
-async function render(detail: TodoRefDetail | null) {
+/** `ownerProject` is the project of the message that names the todo; the host that cannot tell passes none. */
+async function render(detail: TodoRefDetail | null, ownerProject?: string) {
   ipc.todosGetRef.mockResolvedValue(detail);
   const wrapper = mount(TodoRefPanel, {
-    props: { id: "t1", submitWithBareEnter: false },
+    props: { id: "t1", ownerProject, submitWithBareEnter: false },
     global: { plugins: [i18n] },
   });
   await flushPromises();
   return wrapper;
+}
+
+/** A todo with a question that waits for the person's answer. */
+function askedSomething(): TodoRefDetail {
+  return pending({
+    thread: [
+      { kind: "note", id: "n1", atMs: 1_000, by: AGENT, text: "Read the sidebar code first.", files: [] },
+      {
+        kind: "question",
+        id: "q1",
+        atMs: 1_500,
+        by: AGENT,
+        question: "Truncate long paths?",
+        options: [{ text: "In the middle", recommended: true }],
+        answer: null,
+      },
+    ],
+  });
+}
+
+/** Every IPC command that changes a todo. */
+function writes() {
+  return [ipc.todosNote, ipc.todosAnswer, ipc.todosThreadRemove];
 }
 
 describe("TodoRefPanel", () => {
@@ -102,7 +126,7 @@ describe("TodoRefPanel", () => {
 
   it("shows a pending todo with its thread and a box to write back", async () => {
     const wrapper = await render(pending());
-    expect(ipc.todosGetRef).toHaveBeenCalledWith("t1");
+    expect(ipc.todosGetRef).toHaveBeenCalledWith("t1", undefined);
     expect(wrapper.text()).toContain("ship the sidebar");
     expect(wrapper.text()).toContain("Read the sidebar code first.");
     expect(wrapper.find("textarea").exists()).toBe(true);
@@ -184,6 +208,84 @@ describe("TodoRefPanel", () => {
     // A question nobody answered stays a question: no answer box, no pretence that it was answered.
     expect(wrapper.text()).toContain("Truncate long paths?");
     expect(wrapper.text()).toContain("未回答");
+  });
+
+  describe("a todo of another project than the message's (docs/specs/todo-collaboration.md I12)", () => {
+    it("asks for the copy of the message's own project", async () => {
+      await render(pending(), "/project");
+      expect(ipc.todosGetRef).toHaveBeenCalledWith("t1", "/project");
+    });
+
+    it("lets the person reply on a todo of the message's own project", async () => {
+      const wrapper = await render(askedSomething(), "/project");
+      expect(wrapper.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(false);
+
+      await wrapper.get("textarea.td-composer-input").setValue("Use the narrow variant.");
+      await wrapper.get(".td-composer-send").trigger("click");
+      expect(ipc.todosNote).toHaveBeenCalledWith("/project", "t1", "Use the narrow variant.", []);
+
+      await wrapper.get(".td-option-pick").trigger("click");
+      await wrapper.get(".td-answer-send").trigger("click");
+      expect(ipc.todosAnswer).toHaveBeenCalledWith("/project", "t1", "q1", ["In the middle"], null);
+
+      await wrapper.get(".td-item-remove").trigger("click");
+      await wrapper.get(".td-item-remove.confirm").trigger("click");
+      expect(ipc.todosThreadRemove).toHaveBeenCalledWith("/project", "t1", "n1");
+    });
+
+    it("shows it and writes nothing on it", async () => {
+      const wrapper = await render(askedSomething(), "/other-project");
+      // It can be read: the words, the thread, the question that waits (with its choices), who wrote what.
+      expect(wrapper.text()).toContain("ship the sidebar");
+      expect(wrapper.text()).toContain("Read the sidebar code first.");
+      expect(wrapper.text()).toContain("Truncate long paths?");
+      expect(wrapper.text()).toContain("In the middle");
+      expect(wrapper.text()).toContain("未回答");
+      // And it says whose it is, with the way to its own project.
+      expect(wrapper.get("[data-testid=todo-ref-elsewhere]").text()).toContain("project");
+      // Nothing to write with: no note box, no answer box or button, nothing to take an item off with.
+      expect(wrapper.find("textarea").exists()).toBe(false);
+      expect(wrapper.find(".td-composer-send").exists()).toBe(false);
+      expect(wrapper.find(".td-option-pick").exists()).toBe(false);
+      expect(wrapper.find(".td-answer-send").exists()).toBe(false);
+      expect(wrapper.find(".td-item-remove").exists()).toBe(false);
+      // The way to the todo's own project stays.
+      await wrapper.get(".todo-ref-open").trigger("click");
+      expect(ipc.openTodos).toHaveBeenCalledWith("/project");
+      for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    });
+
+    it("is judged again when the message's project becomes known or changes", async () => {
+      const wrapper = await render(pending());
+      expect(wrapper.find("textarea").exists()).toBe(true);
+
+      await wrapper.setProps({ ownerProject: "/other-project" });
+      await flushPromises();
+      expect(ipc.todosGetRef).toHaveBeenLastCalledWith("t1", "/other-project");
+      expect(wrapper.find("textarea").exists()).toBe(false);
+
+      await wrapper.setProps({ ownerProject: "/project" });
+      await flushPromises();
+      expect(wrapper.find("textarea").exists()).toBe(true);
+    });
+
+    it("leaves a host that cannot tell its project as it was", async () => {
+      for (const unknown of [undefined, ""]) {
+        const wrapper = await render(pending(), unknown);
+        expect(wrapper.find("textarea").exists()).toBe(true);
+        expect(wrapper.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(false);
+      }
+    });
+
+    it("shows a finished todo read only whichever project it is of", async () => {
+      const own = await render(finished(), "/project");
+      expect(own.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(false);
+      expect(own.find("textarea").exists()).toBe(false);
+      const other = await render(finished(), "/other-project");
+      expect(other.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(true);
+      expect(other.find("textarea").exists()).toBe(false);
+      for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    });
   });
 
   it("says so when the todo is not here", async () => {

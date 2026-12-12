@@ -130,6 +130,19 @@ describe("history attachment preview controller", () => {
     expect(preview.panel.popupActive.value).toBe(true);
   });
 
+  it("tells the panel the project the entry on screen was recorded for, and follows the entry", async () => {
+    const entry = shallowRef<HistoryEntry | null>({ ...entryOf("a"), project: "/work/app" });
+    const { preview } = host(entry);
+    expect(preview.panel.ownerProject?.value).toBe("/work/app");
+    // The panel follows the owner, which moves to the next entry only once its panel has collapsed.
+    entry.value = { ...entryOf("b"), project: "/work/other" };
+    await settle();
+    expect(preview.panel.ownerProject?.value).toBe("/work/other");
+    entry.value = null;
+    await settle();
+    expect(preview.panel.ownerProject?.value).toBe("");
+  });
+
   it("collapses under the old owner id before another entry takes over, which starts closed", async () => {
     const entry = shallowRef<HistoryEntry | null>(entryOf("a", ["/tmp/a.md"]));
     const { preview } = host(entry);

@@ -137,6 +137,15 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     expect(stopPreview).toHaveBeenCalledTimes(1);
   });
 
+  it("tells the todo panel which project the message was written for", async () => {
+    const { wrapper } = setup(
+      { activeTodoId: ref("todo-1"), previewKey: ref("todo-todo-1"), ownerProject: ref("/work/app") },
+      { stubs: { TodoRefPanel: true } },
+    );
+    await flushPromises();
+    expect(wrapper.getComponent(TodoRefPanel).props("ownerProject")).toBe("/work/app");
+  });
+
   it("shows no Back on a todo that nothing was on show before", async () => {
     const { wrapper } = setup({ activeTodoId: ref("todo-1"), previewKey: ref("todo-todo-1") }, { stubs: { TodoRefPanel: true } });
     await flushPromises();

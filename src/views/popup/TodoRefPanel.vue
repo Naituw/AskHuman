@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // The todo a message refers to, beside the message (element `todo-ref` of docs/message-elements.json): its words,
 // attachments and thread, which can be written on right here. A finished todo is shown as it was and cannot be
-// written on. The panel reads the todo by id and follows `todos-updated`; it keeps nothing of its own.
+// written on; nor can one of another project than the message's (docs/specs/todo-collaboration.md I12): it is
+// there to read, and "open in the todo window" goes to its own project. The panel reads the todo by id and
+// follows `todos-updated`; it keeps nothing of its own.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -13,7 +15,12 @@ import type { TodoDoneEntry, TodoEntry, TodoRefDetail } from "../../lib/types";
 import TodoAttachmentList from "../todos/TodoAttachmentList.vue";
 import TodoThreadPanel from "../todos/TodoThreadPanel.vue";
 
-const props = defineProps<{ id: string; submitWithBareEnter: boolean }>();
+const props = defineProps<{
+  id: string;
+  /** The project of the message that names the todo; empty when the host cannot tell. */
+  ownerProject?: string;
+  submitWithBareEnter: boolean;
+}>();
 const { t, locale } = useI18n();
 
 type Phase = "loading" | "ready" | "missing";
@@ -28,7 +35,7 @@ let unlisten: UnlistenFn | undefined;
 async function load(): Promise<void> {
   const mine = ++reads;
   try {
-    const found = await todosGetRef(props.id);
+    const found = await todosGetRef(props.id, props.ownerProject);
     if (disposed || mine !== reads) return;
     detail.value = found;
     phase.value = found && (found.pending || found.done) ? "ready" : "missing";
@@ -57,7 +64,7 @@ onBeforeUnmount(() => {
   unlisten?.();
 });
 watch(
-  () => props.id,
+  () => [props.id, props.ownerProject],
   () => {
     detail.value = null;
     phase.value = "loading";
@@ -114,6 +121,14 @@ const doneNote = computed(() => {
   return who ? t("popup.todoRef.doneBy", { who, when }) : t("popup.todoRef.done", { when });
 });
 const submitKeyLabel = computed(() => (props.submitWithBareEnter ? "↵" : primaryShortcutLabel("enter")));
+/** The todo sits under another project than the message that names it: it is read here, not written on. */
+const elsewhere = computed(
+  () => !!props.ownerProject && !!detail.value?.project && detail.value.project !== props.ownerProject,
+);
+const projectName = computed(() => {
+  const project = detail.value?.project ?? "";
+  return project.split(/[\\/]/).filter(Boolean).pop() ?? project;
+});
 
 function openInTodos(): void {
   const project = detail.value?.project;
@@ -132,7 +147,7 @@ function openInTodos(): void {
     <TodoThreadPanel
       v-else
       embedded
-      :readonly="!!done"
+      :readonly="!!done || elsewhere"
       :project="detail.project"
       :entry="entry"
       :text-max="detail.threadTextMax"
@@ -150,6 +165,9 @@ function openInTodos(): void {
         </button>
       </template>
       <template #before>
+        <p v-if="elsewhere" class="todo-ref-elsewhere" data-testid="todo-ref-elsewhere">
+          {{ t("popup.todoRef.elsewhere", { project: projectName }) }}
+        </p>
         <p v-if="done" class="todo-ref-done" data-testid="todo-ref-done">{{ doneNote }}</p>
         <TodoAttachmentList
           v-if="entry.attachments?.length"
@@ -179,7 +197,8 @@ function openInTodos(): void {
 .todo-ref-status p {
   margin: 6px 0 0;
 }
-.todo-ref-done {
+.todo-ref-done,
+.todo-ref-elsewhere {
   margin: 0 0 8px;
   color: var(--text-secondary);
   font-size: 12px;

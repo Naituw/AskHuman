@@ -256,6 +256,7 @@ export default {
       title: "Todo",
       openInTodos: "Open in the todo window",
       goneHint: "It may have been deleted, or it has not reached this Mac yet.",
+      elsewhere: "From the project {project}. Open it in the todo window to reply.",
       done: "Done {when}",
       doneBy: "{when} · {who}",
     },

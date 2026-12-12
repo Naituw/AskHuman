@@ -1,6 +1,7 @@
 // Mock backend for the popup baseline scenario `todo-ref`: a message that refers to five todos in every state a
 // chip shows, with writes that really change them, so the right-hand panel can be tried in a plain browser.
 import { emit } from "@tauri-apps/api/event";
+import { PROJECT } from "./requestPageLiveMock";
 import type {
   TodoActor,
   TodoDoneEntry,
@@ -14,7 +15,8 @@ import type {
 type Language = "zh" | "en";
 type Handlers = Record<string, (args: unknown) => unknown>;
 
-export const TODO_REF_PROJECT = "/Users/me/Developer/AskHuman";
+/** The project of the scenario's popup: its todos are the popup's own, so the panel lets them be written on. */
+export const TODO_REF_PROJECT = PROJECT;
 const AGENT: TodoActor = { kind: "agent", agentKind: "cursor" };
 const HUMAN: TodoActor = { kind: "human" };
 

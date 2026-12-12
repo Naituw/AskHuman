@@ -472,12 +472,29 @@ impl Located {
     }
 }
 
+/// Project keys in name order, the one called `near` (when there is one) first.
+fn near_first<'a>(mut keys: Vec<&'a String>, near: Option<&str>) -> Vec<&'a String> {
+    keys.sort_by(|a, b| {
+        (Some(a.as_str()) != near)
+            .cmp(&(Some(b.as_str()) != near))
+            .then_with(|| a.cmp(b))
+    });
+    keys
+}
+
 impl TodoFile {
     /// The todo with this id. A pending one wins over a finished one, and several projects holding it
     /// are taken in name order so the answer does not change between reads.
     pub(crate) fn locate(&self, id: &str) -> Option<Located> {
-        let mut projects: Vec<&String> = self.projects.keys().collect();
-        projects.sort();
+        self.locate_near(id, None)
+    }
+
+    /// [`Self::locate`] that takes the copy `near` holds first. A panel opened from a project reads that
+    /// project's own copy of a todo that replicas hold under several keys, so the todo is not taken for
+    /// another project's.
+    pub(crate) fn locate_near(&self, id: &str, near: Option<&str>) -> Option<Located> {
+        let near = near.map(str::trim).filter(|near| !near.is_empty());
+        let projects = near_first(self.projects.keys().collect(), near);
         for project in projects {
             if let Some(entry) = self.projects[project].iter().find(|entry| entry.id == id) {
                 return Some(Located::Pending {
@@ -486,8 +503,7 @@ impl TodoFile {
                 });
             }
         }
-        let mut histories: Vec<&String> = self.history.keys().collect();
-        histories.sort();
+        let histories = near_first(self.history.keys().collect(), near);
         for project in histories {
             // Newest completion first: a restored and finished-again todo has more than one record.
             if let Some(entry) = self.history[project]
@@ -505,9 +521,10 @@ impl TodoFile {
     }
 }
 
-/// The todo a reference names, wherever it sits on this Mac.
-pub fn locate(id: &str) -> Option<Located> {
-    snapshot().locate(id)
+/// The todo a reference names, wherever it sits on this Mac; the copy of the project `near` (the one
+/// whose message names it) comes first.
+pub fn locate_near(id: &str, near: Option<&str>) -> Option<Located> {
+    snapshot().locate_near(id, near)
 }
 
 pub fn cleanup_attachment_orphans() {
@@ -2554,6 +2571,50 @@ mod tests {
         assert_eq!(dup.project(), "/a");
         assert_eq!(file.locate("finished").unwrap().project(), "/c");
         assert_eq!(TodoFile::default().locate("plain"), None);
+    }
+
+    #[test]
+    fn a_todo_held_by_replicas_is_read_from_the_project_asking_for_it() {
+        let file = TodoFile {
+            projects: HashMap::from([
+                ("/a".to_string(), vec![bare("same")]),
+                ("/b".to_string(), vec![bare("same")]),
+                ("/c".to_string(), vec![bare("same")]),
+            ]),
+            history: HashMap::from([
+                ("/a".to_string(), vec![]),
+                (
+                    "/d".to_string(),
+                    vec![DoneTodoEntry {
+                        id: "gone-by".into(),
+                        ..Default::default()
+                    }],
+                ),
+                (
+                    "/e".to_string(),
+                    vec![DoneTodoEntry {
+                        id: "gone-by".into(),
+                        ..Default::default()
+                    }],
+                ),
+            ]),
+        };
+        let found = |id: &str, near: Option<&str>| {
+            file.locate_near(id, near)
+                .map(|found| found.project().to_string())
+        };
+
+        // Nobody asks: the first by name, as before. A project that asks gets its own copy.
+        assert_eq!(found("same", None).as_deref(), Some("/a"));
+        for asking in ["/a", "/b", "/c"] {
+            assert_eq!(found("same", Some(asking)).as_deref(), Some(asking));
+        }
+        // The same goes for the copies in the execution history; an unknown or blank project changes nothing.
+        assert_eq!(found("gone-by", Some("/e")).as_deref(), Some("/e"));
+        assert_eq!(found("gone-by", Some("/d")).as_deref(), Some("/d"));
+        assert_eq!(found("same", Some("/elsewhere")).as_deref(), Some("/a"));
+        assert_eq!(found("same", Some("  ")).as_deref(), Some("/a"));
+        assert_eq!(found("nope", Some("/a")), None);
     }
 
     #[test]
