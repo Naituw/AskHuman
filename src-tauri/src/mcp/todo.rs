@@ -24,7 +24,7 @@ use crate::todos::{Actor, AskedOption};
 pub(super) const TODO_DESCRIPTION: &str = "Manage the todo queue of the current project: tasks the human saved to \
 pick up later (they appear as choices at the end-of-task handoff, in the Todos window and in IM). Pick an `action`: \
 `list` shows the pending todos with their stable ids, status, origin and attachments; `get` shows one todo in full, \
-with its thread (`todoId`); `add` appends a todo (`text`, optional `files` to attach); `update` attaches `files` to a \
+with its thread and what its attachments hold (`todoId`); `add` appends a todo (`text`, optional `files` to attach); `update` attaches `files` to a \
 todo or removes `removeAttachmentIds` from it (`todoId`); `claim` takes a todo you are going to work on so no other \
 agent does (`todoId`); `release` gives a claimed todo back (`todoId`); `note` writes progress or a result on a todo's \
 thread (`todoId`, `text`, optional `files`); `ask_later` leaves the human a question on a todo without waiting for \
@@ -296,18 +296,27 @@ impl AskServer {
             origin,
             cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         };
-        let outcome = tokio::task::spawn_blocking(move || todo_command::execute(&caller, &request))
-            .await
-            .map_err(|error| {
-                McpError::internal_error(format!("{tool} task failed: {error}"), None)
-            })?;
+        let (outcome, contents) = tokio::task::spawn_blocking(move || {
+            let outcome = todo_command::execute(&caller, &request);
+            // An Agent that reads or takes a todo reads its files too (I11): what it can be handed
+            // goes in the result, where the host may not let it open the path.
+            let contents = match &outcome {
+                Ok(TodoOutcome::Got { entry, .. } | TodoOutcome::Claimed { entry, .. }) => {
+                    attachment_blocks(&entry.attachments)
+                }
+                _ => Vec::new(),
+            };
+            (outcome, contents)
+        })
+        .await
+        .map_err(|error| McpError::internal_error(format!("{tool} task failed: {error}"), None))?;
         // The daemon is what puts a question left on a todo in front of the person (a card), so one has
         // to be running. Best effort: the question is on the thread whatever happens, and the next
         // daemon shows it.
         if matches!(outcome, Ok(TodoOutcome::Asked { .. })) {
             let _ = crate::client::ensure_running().await;
         }
-        finish(outcome, &actor)
+        finish(outcome, contents, &actor)
     }
 }
 
@@ -332,14 +341,74 @@ fn actor_for(
     }
 }
 
+/// The largest image, and all the images of one result, that are handed over as images.
+const INLINE_IMAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const INLINE_IMAGES_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest text file, and all the text files of one result, that are handed over as text.
+const INLINE_TEXT_MAX_BYTES: u64 = 16 * 1024;
+const INLINE_TEXTS_TOTAL_BYTES: u64 = 48 * 1024;
+
+/// What of a todo's attachments goes in the result of `get` or `claim` beside the paths the text gives
+/// (docs/specs/todo-collaboration.md I11): an image as an image (as `ask` hands back the human's
+/// images), a small text file as text, in the order the todo lists them. A file that is missing, too
+/// big, or neither stays a path: the Agent reads it there, or leaves it.
+fn attachment_blocks(attachments: &[crate::todo_attachments::TodoAttachment]) -> Vec<ContentBlock> {
+    use base64::Engine as _;
+    let mut blocks = Vec::new();
+    let (mut images, mut texts) = (0_u64, 0_u64);
+    for attachment in attachments {
+        let path = std::path::Path::new(&attachment.path);
+        let size = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata.len(),
+            _ => continue,
+        };
+        let label = format!("`{}` (attachment id: {})", attachment.name, attachment.id);
+        if let Some(mime) = super::ask::image_mime(path) {
+            if size > INLINE_IMAGE_MAX_BYTES || images + size > INLINE_IMAGES_TOTAL_BYTES {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            images += size;
+            blocks.push(ContentBlock::text(format!("Attachment {label}:")));
+            blocks.push(ContentBlock::image(
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+                mime.to_string(),
+            ));
+        } else if size <= INLINE_TEXT_MAX_BYTES && texts + size <= INLINE_TEXTS_TOTAL_BYTES {
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            // Text is what decodes as text and has no NUL: anything else is a file for a tool to open.
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            if text.contains('\0') {
+                continue;
+            }
+            texts += size;
+            blocks.push(ContentBlock::text(format!(
+                "Contents of attachment {label}:\n{text}"
+            )));
+        }
+    }
+    blocks
+}
+
 fn finish(
     outcome: Result<TodoOutcome, TodoError>,
+    contents: Vec<ContentBlock>,
     viewer: &Actor,
 ) -> Result<CallToolResult, McpError> {
     match outcome {
-        Ok(outcome) => Ok(CallToolResult::success(vec![ContentBlock::text(
-            todo_command::render_text(&outcome, viewer),
-        )])),
+        Ok(outcome) => {
+            let mut blocks = vec![ContentBlock::text(todo_command::render_text(
+                &outcome, viewer,
+            ))];
+            blocks.extend(contents);
+            Ok(CallToolResult::success(blocks))
+        }
         Err(error) if is_invalid_params(&error) => Err(invalid(&error)),
         Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(
             todo_command::error_text(&error),
@@ -362,6 +431,8 @@ pub(crate) const TODO_PARAM_KEYS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::todo_attachments::TodoAttachment;
+    use crate::todos::TodoEntry;
     use serde_json::json;
 
     fn params(value: Value) -> TodoParams {
@@ -487,7 +558,7 @@ mod tests {
     #[test]
     fn well_formed_calls_that_did_not_go_through_read_as_tool_errors() {
         let viewer = Actor::Human;
-        let refused = finish(Err(TodoError::NotPending { index: 1 }), &viewer).unwrap();
+        let refused = finish(Err(TodoError::NotPending { index: 1 }), Vec::new(), &viewer).unwrap();
         assert_eq!(refused.is_error, Some(true));
         // Holding back a todo is an answer, not a mistake in the call.
         for error in [
@@ -503,7 +574,7 @@ mod tests {
         ] {
             assert!(!is_invalid_params(&error));
         }
-        let wrong = finish(Err(TodoError::MissingText), &viewer).unwrap_err();
+        let wrong = finish(Err(TodoError::MissingText), Vec::new(), &viewer).unwrap_err();
         assert_eq!(wrong.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     }
 
@@ -529,6 +600,144 @@ mod tests {
             }
         );
         assert!(actor_for(None, None).is_agent());
+    }
+
+    fn bytes(limit: u64) -> usize {
+        usize::try_from(limit).unwrap()
+    }
+
+    fn stored(dir: &std::path::Path, name: &str, content: &[u8]) -> TodoAttachment {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        TodoAttachment {
+            id: format!("id-{name}"),
+            name: name.into(),
+            size: content.len() as u64,
+            is_image: false,
+            source_path: path.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            storage: crate::todo_attachments::TodoAttachmentStorage::Managed,
+            thumbnail_path: None,
+            source_modified_ms: None,
+            added_by: None,
+        }
+    }
+
+    fn json_of(blocks: &[ContentBlock]) -> Vec<Value> {
+        blocks
+            .iter()
+            .map(|block| serde_json::to_value(block).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_reads_small_text_files_and_images_from_the_result_of_get() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let png = [0x89, b'P', b'N', b'G', 1, 2, 3];
+        let attachments = [
+            stored(dir.path(), "notes.txt", "hello\n你好".as_bytes()),
+            stored(dir.path(), "shot.png", &png),
+        ];
+        let blocks = json_of(&attachment_blocks(&attachments));
+
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(
+            blocks[0]["text"],
+            "Contents of attachment `notes.txt` (attachment id: id-notes.txt):\nhello\n你好"
+        );
+        assert_eq!(blocks[1]["type"], "text");
+        assert!(blocks[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("`shot.png` (attachment id: id-shot.png)"));
+        assert_eq!(blocks[2]["type"], "image");
+        assert_eq!(blocks[2]["mimeType"], "image/png");
+        assert_eq!(
+            blocks[2]["data"],
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_shown_inline_is_left_to_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gone = stored(dir.path(), "gone.txt", b"x");
+        std::fs::remove_file(&gone.path).unwrap();
+        gone.size = 1;
+        let folder = dir.path().join("folder.txt");
+        std::fs::create_dir(&folder).unwrap();
+        let mut a_folder = stored(dir.path(), "placeholder.txt", b"x");
+        a_folder.path = folder.to_string_lossy().into_owned();
+        let attachments = [
+            stored(
+                dir.path(),
+                "too-long.log",
+                &vec![b'a'; bytes(INLINE_TEXT_MAX_BYTES) + 1],
+            ),
+            stored(dir.path(), "binary.dat", b"abc\0def"),
+            stored(dir.path(), "latin.txt", &[b'o', 0xe9]),
+            stored(
+                dir.path(),
+                "huge.png",
+                &vec![1u8; bytes(INLINE_IMAGE_MAX_BYTES) + 1],
+            ),
+            gone,
+            a_folder,
+        ];
+        assert!(attachment_blocks(&attachments).is_empty());
+    }
+
+    #[test]
+    fn a_todo_with_many_files_does_not_flood_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = vec![7u8; bytes(INLINE_IMAGE_MAX_BYTES) - 1];
+        let pictures: Vec<TodoAttachment> = (0..4)
+            .map(|n| stored(dir.path(), &format!("p{n}.png"), &picture))
+            .collect();
+        let shown = json_of(&attachment_blocks(&pictures));
+        let images = shown
+            .iter()
+            .filter(|block| block["type"] == "image")
+            .count();
+        assert_eq!(
+            images,
+            bytes(INLINE_IMAGES_TOTAL_BYTES) / picture.len(),
+            "{images}"
+        );
+
+        let page = vec![b'a'; bytes(INLINE_TEXT_MAX_BYTES)];
+        let pages: Vec<TodoAttachment> = (0..5)
+            .map(|n| stored(dir.path(), &format!("t{n}.txt"), &page))
+            .collect();
+        let shown = json_of(&attachment_blocks(&pages));
+        assert_eq!(shown.len(), bytes(INLINE_TEXTS_TOTAL_BYTES) / page.len());
+    }
+
+    #[test]
+    fn the_files_of_a_todo_follow_its_text_in_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = TodoEntry {
+            id: "t-1".into(),
+            text: "read".into(),
+            attachments: vec![stored(dir.path(), "a.txt", b"body")],
+            ..Default::default()
+        };
+        let viewer = Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: None,
+        };
+        let outcome = TodoOutcome::Got {
+            index: 1,
+            entry: entry.clone(),
+            now_ms: 0,
+        };
+        let with = finish(Ok(outcome), attachment_blocks(&entry.attachments), &viewer).unwrap();
+        let blocks = json_of(&with.content);
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert!(blocks[0]["text"].as_str().unwrap().contains("read"));
+        assert!(blocks[1]["text"].as_str().unwrap().contains("body"));
     }
 
     #[test]

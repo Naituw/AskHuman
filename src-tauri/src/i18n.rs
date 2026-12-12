@@ -395,6 +395,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.showRef" => pick(lang, "Ref: {ref}", "引用：{ref}"),
         "todo.showAttachments" => pick(lang, "Attachments:", "附件："),
         "todo.showNoAttachments" => pick(lang, "Attachments: none", "附件：无"),
+        // Where an attachment is, so that whoever took the todo can read it (spec todo-collaboration I11).
+        "todo.attachmentPath" => pick(lang, "path: {path}", "路径：{path}"),
         // Claims (spec todo-collaboration D3): which Agent is working on a todo.
         "todo.tagReminder" => pick(lang, "reminder for the human", "仅提醒本人"),
         "todo.tagClaimedByYou" => pick(lang, "in progress: you", "进行中：你"),

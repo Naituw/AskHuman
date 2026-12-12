@@ -1710,7 +1710,7 @@ fn text_result_with_images(text: &str) -> CallToolResult {
 }
 
 /// 按扩展名判断图片 MIME；非图片返回 `None`。
-fn image_mime(path: &Path) -> Option<&'static str> {
+pub(super) fn image_mime(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "image/png",
