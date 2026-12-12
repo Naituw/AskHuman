@@ -224,6 +224,7 @@ fn one_line(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::recovery::Outcome;
     use crate::models::{ChannelAction, ChannelResult, QuestionAnswer};
     use crate::todos::{
         add_at, answer_at, ask_at, list_at, restore_at, take_at, AskedOption, Reply, ThreadBody,
@@ -284,6 +285,20 @@ mod tests {
             .build()
             .unwrap()
             .block_on(body(home.path().to_path_buf()));
+    }
+
+    /// Like [`in_sandbox`], in the Dev instance of a project: the instance that takes a question
+    /// from an Agent only when it comes by `dev ask`.
+    fn in_project_dev_sandbox<F: std::future::Future<Output = ()>>(body: impl FnOnce() -> F) {
+        let _env = crate::development::testkit::process_env_lock();
+        let worktree = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_project_dev_target(worktree.path());
+        std::fs::create_dir_all(crate::paths::state_dir()).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(body());
     }
 
     fn sent(selected: &[&str], text: Option<&str>) -> ChannelResult {
@@ -602,6 +617,82 @@ mod tests {
                 .collect();
             assert_eq!(options, [("Yes", true), ("No", false)]);
             assert!(!ask.r#async, "a card is a question, not a note");
+        });
+    }
+
+    #[test]
+    fn a_project_dev_instance_shows_the_card_it_keeps_without_a_dev_ask() {
+        in_project_dev_sandbox(|| async {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let runtime = state.recovery.as_ref().unwrap();
+            runtime.restore(&state).await.unwrap();
+            let (path, lock) = (dir.path().join("todos.json"), dir.path().join("todos.lock"));
+            let todo = add_at(&path, &lock, PROJECT, "ship it").unwrap().id;
+            let question = ask_at(
+                &path,
+                &lock,
+                PROJECT,
+                &todo,
+                &agent(),
+                "Release?",
+                &yes_no(),
+                1_000,
+            )
+            .unwrap()
+            .item
+            .id;
+            let key = key(&todo, &question);
+
+            reconcile(&runtime.store, &state.registry, &path, Lang::En).unwrap();
+            let call = runtime.store.owned_call(&key).unwrap().unwrap().call.id;
+            live_update::maintain_owned_asks(&state, PREFIX)
+                .await
+                .unwrap();
+
+            // The daemon raised the question and nobody sent it through `dev ask`: it is let in all the
+            // same. This test has no surface to show it on, so the card ends for that reason, and not for
+            // the rule that keeps Agents' bare questions out.
+            let saved = runtime.store.request(&call).unwrap().unwrap();
+            let reason = match saved.outcome {
+                Some(Outcome::Ask(outcome)) => outcome.stderr.unwrap_or_default(),
+                _ => String::new(),
+            };
+            assert!(!reason.contains("dev ask"), "{reason}");
+        });
+    }
+
+    #[test]
+    fn a_project_dev_instance_turns_away_an_agents_bare_question_whatever_its_call_says() {
+        in_project_dev_sandbox(|| async {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let runtime = state.recovery.as_ref().unwrap();
+            runtime.restore(&state).await.unwrap();
+            let task = Task::Ask(Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "message": {"text": "Release?"}, "questions": [], "isMarkdown": true,
+                    "source": "Codex App", "lang": "en", "project": PROJECT
+                }))
+                .unwrap(),
+            ));
+            // The flag is only what the caller wrote: the daemon never made this call for a card.
+            let mut call = crate::daemon::recovery::Call::new();
+            call.daemon_owned = true;
+
+            let events = runtime.submit(&call, task, &state).await.unwrap();
+            let event = events.borrow().clone();
+            let Some(crate::daemon::recovery::Event::Final {
+                outcome: Outcome::Ask(outcome),
+            }) = event
+            else {
+                panic!("the question was let in");
+            };
+            assert_eq!(
+                outcome.stderr.as_deref(),
+                Some("Dev questions require dev ask or an isolated test profile")
+            );
+            assert_eq!(outcome.exit_code, 1);
         });
     }
 

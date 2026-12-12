@@ -340,6 +340,12 @@ impl RequestContext {
         })
     }
 
+    /// Whether this request is a card the daemon keeps for itself (see [`Store::is_owned_call`]).
+    /// A store that cannot be read says no: a question is not let in on a guess.
+    pub fn is_daemon_owned(&self) -> bool {
+        self.store.is_owned_call(&self.id).unwrap_or(false)
+    }
+
     pub fn load<T: serde::de::DeserializeOwned>(&self, channel: &str) -> Result<Option<T>> {
         let pending = self.pending.lock().unwrap();
         let mut saved = self.store.load_checkpoint(&self.id, channel)?;
