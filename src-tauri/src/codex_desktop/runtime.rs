@@ -313,6 +313,21 @@ pub(super) fn session_manual_title(config: &Config, session_id: &str) -> Option<
     name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// The persisted selection for this thread, independent of the global defaults.
+pub(crate) fn session_model(home: &Path, session_id: &str) -> Option<(String, Option<String>)> {
+    if !home.is_absolute() {
+        return None;
+    }
+    thread_database(home)
+        .ok()?
+        .query_row(
+            "SELECT NULLIF(TRIM(model), ''), NULLIF(TRIM(reasoning_effort), '') FROM threads WHERE id=?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+}
+
 pub(super) fn session_workspace(config: &Config, session_id: &str) -> Option<String> {
     let home = data_home(config);
     if !home.is_absolute() || session_id.trim().is_empty() {
