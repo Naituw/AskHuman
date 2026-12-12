@@ -500,9 +500,12 @@ fn collapse(events: &[TitleEvent]) -> Vec<&TitleEvent> {
     kept
 }
 
-/// Older builds called every Codex name manual. Only reinterpret an unconfirmed first
-/// name observed at thread creation, using the timestamp embedded in a Codex UUIDv7.
-fn codex_initial_name(event: &TitleEvent) -> bool {
+/// Claude and Grok distinguish automatic titles from custom ones. Cursor's shared
+/// name field cannot tell us whether the opening title was chosen by the user.
+fn automatic_opening_name(event: &TitleEvent) -> bool {
+    if matches!(event.k.as_str(), "claude" | "grok") {
+        return event.src == TitleSource::Auto;
+    }
     if event.k != "codex" || event.codex_confirmed {
         return false;
     }
@@ -512,6 +515,8 @@ fn codex_initial_name(event: &TitleEvent) -> bool {
     if event.src != TitleSource::Manual {
         return false;
     }
+    // Older builds called every Codex name manual. Only reinterpret an unconfirmed
+    // first name observed at thread creation, using the Codex UUIDv7 timestamp.
     let Some(stamp) = uuid::Uuid::parse_str(&event.s)
         .ok()
         .filter(|id| id.get_version_num() == 7)
@@ -529,7 +534,7 @@ pub(crate) fn periods_of(events: &[TitleEvent]) -> Vec<TitlePeriod> {
     let mut kept = collapse(events);
     let mut initial = None;
     if let [first, next, ..] = kept.as_slice() {
-        if codex_initial_name(first)
+        if automatic_opening_name(first)
             && next.src == TitleSource::Agent
             && next.t - first.t <= COLLAPSE_WINDOW_MS
         {
@@ -1507,29 +1512,39 @@ mod tests {
     }
 
     #[test]
-    fn codex_title_history_keeps_the_first_request_in_the_initial_agent_period() {
+    fn title_history_keeps_the_first_request_in_the_initial_agent_period() {
         let mut events = vec![
             event(1000, "c", "Generated", TitleSource::Auto),
             event(121_000, "c", "Task", TitleSource::Agent),
             event(122_000, "c", "My name", TitleSource::Manual),
             event(123_000, "c", "Another task", TitleSource::Agent),
         ];
-        let mut periods = periods_of(&events);
-        count_requests(&mut periods, &[1000, 10_000, 121_000, 122_000]);
-        assert_eq!(periods.len(), 3);
-        assert_eq!(periods[0].src, TitleSource::Agent);
-        assert_eq!(periods[0].title, "Task");
-        assert_eq!(periods[0].from_ms, 1000);
-        assert_eq!(periods[0].to_ms, Some(122_000));
-        assert_eq!(periods[0].requests, Some(3));
-        assert_eq!(periods[1].requests, Some(1));
-        events[1].t += 1;
-        assert_eq!(periods_of(&events).len(), 4);
-        events[1].t -= 1;
-        for event in &mut events {
-            event.k = "claude".into();
+        for kind in ["codex", "claude", "grok"] {
+            for event in &mut events {
+                event.k = kind.into();
+            }
+            let mut periods = periods_of(&events);
+            count_requests(&mut periods, &[1000, 10_000, 121_000, 122_000]);
+            assert_eq!(periods.len(), 3);
+            assert_eq!(periods[0].src, TitleSource::Agent);
+            assert_eq!(periods[0].title, "Task");
+            assert_eq!(periods[0].from_ms, 1000);
+            assert_eq!(periods[0].to_ms, Some(122_000));
+            assert_eq!(periods[0].requests, Some(3));
+            assert_eq!(periods[1].requests, Some(1));
+            events[1].t += 1;
+            assert_eq!(periods_of(&events).len(), 4);
+            events[1].t -= 1;
+            events[0].src = TitleSource::Manual;
+            assert_eq!(periods_of(&events).len(), 4);
+            events[0].src = TitleSource::Auto;
         }
-        assert_eq!(periods_of(&events).len(), 4);
+        for kind in ["cursor", "pi", "antigravity", "dsh"] {
+            for event in &mut events {
+                event.k = kind.into();
+            }
+            assert_eq!(periods_of(&events).len(), 4, "{kind}");
+        }
     }
 
     #[test]
@@ -2038,7 +2053,8 @@ mod tests {
                     "recorded-claude",
                     "Explicit task",
                     None,
-                );
+                )
+                .unwrap();
                 assert_eq!(popup(None).as_deref(), Some("Explicit task"));
                 assert_eq!(popup(None).as_deref(), Some("Explicit task"));
                 // A rename by hand takes the title back, and stays the title when the explicit

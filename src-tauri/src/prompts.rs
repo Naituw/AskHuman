@@ -148,13 +148,16 @@ fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<Age
         )
     };
     let codex = agent == Some(AgentKind::Codex);
-    let how = if codex && !mcp {
+    let claude = agent == Some(AgentKind::Claude);
+    let how = if (codex || claude) && !mcp {
         format!("running `{program} agents title -v -- \"<title>\"`")
     } else {
         how
     };
     let finish = if codex {
         "Read the result. Only if AskHuman requests a Codex Desktop rename, use the current thread's built-in `mcp__codex_app__set_thread_title` and report the result once as instructed. A protected title ends automatic naming for this thread, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
+    } else if claude {
+        "Read the result. A protected title ends automatic naming for this conversation, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
     } else {
         "Never wait on it, retry it, or mention it in your replies; ignore any failure."
     };
@@ -1100,7 +1103,7 @@ mod session_title_prompt_tests {
     #[test]
     fn the_cli_protocol_names_the_command_and_the_handoff() {
         let prog = crate::cli::help::program_name();
-        let prompt = cli_reference_with_agent(Some(AgentKind::Claude), false, true);
+        let prompt = cli_reference_with_agent(Some(AgentKind::Grok), false, true);
         assert!(prompt.contains(RULE_LEAD));
         assert!(prompt.contains(&format!("running `{prog} agents title \"<title>\"`")));
         assert!(prompt.contains(&format!("returned by `{prog} --whats-next`")));
@@ -1159,7 +1162,7 @@ mod session_title_prompt_tests {
             let end = prompt[start..].find('\n').unwrap() + start;
             prompt[start..end].to_string()
         };
-        let first = rule(AgentKind::ALL[0]);
+        let first = rule(AgentKind::Cursor);
         for agent in AgentKind::ALL {
             let mcp = mcp_reference_with_agent(Some(agent), false, true);
             for prompt in [rule(agent), mcp] {
@@ -1167,10 +1170,13 @@ mod session_title_prompt_tests {
                     prompt.contains("mcp__codex_app__set_thread_title"),
                     agent == AgentKind::Codex
                 );
+                assert_eq!(
+                    prompt.contains("protected title ends automatic naming"),
+                    matches!(agent, AgentKind::Codex | AgentKind::Claude)
+                );
             }
-            if agent == AgentKind::Codex {
+            if matches!(agent, AgentKind::Codex | AgentKind::Claude) {
                 assert!(rule(agent).contains("agents title -v --"));
-                assert!(rule(agent).contains("protected title ends automatic naming"));
             } else {
                 assert_eq!(rule(agent), first, "{agent:?}");
             }

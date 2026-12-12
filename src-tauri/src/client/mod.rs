@@ -880,6 +880,11 @@ pub fn set_session_title(
     else {
         return SetSessionTitleOutcome::DaemonNotRunning;
     };
+    // Preserve the normal IPC allowance even if Claude needs its entire lookup budget.
+    let mut reply_timeout = Duration::from_millis(500);
+    if !clear_title && agent_kind.as_deref() == Some("claude") {
+        reply_timeout += crate::agents::title::CLAUDE_RENAME_BUDGET;
+    }
     let msg = ClientMsg::AgentEvent {
         agent: agent_kind.unwrap_or_default(),
         event: codex_result
@@ -912,11 +917,7 @@ pub fn set_session_title(
         }
         // Close write half so older daemons that ignore `set-title` see EOF immediately.
         let _ = writer.shutdown().await;
-        match tokio::time::timeout(
-            Duration::from_millis(500),
-            ipc::read_msg::<_, ServerMsg>(&mut reader),
-        )
-        .await
+        match tokio::time::timeout(reply_timeout, ipc::read_msg::<_, ServerMsg>(&mut reader)).await
         {
             Ok(Ok(Some(ServerMsg::Final { stdout, .. }))) => {
                 SetSessionTitleOutcome::Handled(stdout)
