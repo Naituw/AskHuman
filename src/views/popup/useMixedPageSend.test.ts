@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import type { AskPort, GroupAnnotationRow, PageMemberPort, NotePort, SendIntent, SubmitResult } from "./pageMemberLink";

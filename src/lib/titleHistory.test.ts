@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { currentTitleOf, formatStamp, formerTitlesOf, periodAt, sameTitle, sourceLabelKey } from "./titleHistory";
 import type { SessionTitlePeriod, SessionTitleSource } from "./types";

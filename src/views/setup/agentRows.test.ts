@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The wizard's Agent-page rules in isolation (docs/plans/onboarding.md §3.3).
 import { describe, expect, it } from "vitest";
 import {

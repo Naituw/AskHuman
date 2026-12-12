@@ -1,3 +1,4 @@
+// @vitest-environment node
 // What the overview page claims: what needs the person, and the state of the four things the app does.
 // The rules are pure, so they are checked here without a window; the page only draws them.
 import { beforeEach, describe, expect, it } from "vitest";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { AskRequest, PopupInboxRequest } from "../../lib/types";
 import { PREVIEW_LINE_MAX } from "../../lib/previewLine";

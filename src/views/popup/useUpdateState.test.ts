@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { computed } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

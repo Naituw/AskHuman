@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The iOS App card, the Agent guide and docs/wiki/ios-broker.md are three summaries of the same
 // facts about the brokers (docs/specs/ios-setup-experience.md §7.5). The wiki is where a fact is kept
 // and dated; this test catches the card drifting from it, in both languages. (The guide's own text is

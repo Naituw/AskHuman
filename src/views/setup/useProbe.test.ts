@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The wizard's optional checks as state machines (docs/specs/onboarding.md D11): idle → running →
 // done, cancel at any point, results that arrive early or late, and checks that never get in the
 // way of each other.
