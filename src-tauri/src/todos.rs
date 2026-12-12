@@ -558,7 +558,7 @@ pub enum AddError {
     /// Could not persist `todos.json` (permissions, sandbox, disk full, …).
     Persist,
     /// One or more attachment paths could not be prepared.
-    Attachment(String),
+    Attachment(crate::todo_attachments::AttachmentIssue),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -568,7 +568,7 @@ pub enum UpdateError {
     Conflict,
     UnknownAttachment,
     Persist,
-    Attachment(String),
+    Attachment(crate::todo_attachments::AttachmentIssue),
     /// The Agent changing the attachments may not work on this todo (see [`Refusal`]).
     Refused(Refusal),
 }
@@ -594,7 +594,7 @@ impl std::fmt::Display for UpdateError {
             Self::Conflict => write!(f, "todo changed while it was being edited"),
             Self::UnknownAttachment => write!(f, "attachment does not belong to this todo"),
             Self::Persist => write!(f, "failed to persist todos.json"),
-            Self::Attachment(message) => f.write_str(message),
+            Self::Attachment(issue) => write!(f, "{issue}"),
             Self::Refused(_) => write!(f, "this todo is not an agent's to change"),
         }
     }
@@ -1029,7 +1029,7 @@ pub fn add_with_attachments_at(
     let (project, text) = normalized(project, text).ok_or(AddError::EmptyInput)?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut staged = crate::todo_attachments::stage_attachments(&id, raw_paths, &[], cwd)
-        .map_err(|error| AddError::Attachment(error.to_string()))?;
+        .map_err(|error| AddError::Attachment((&error).into()))?;
     staged.record_added_by(added_by);
     let _guard = lock_at(lock);
     let mut data = load_at(path);
@@ -1044,7 +1044,7 @@ pub fn add_with_attachments_at(
     };
     staged
         .commit_files()
-        .map_err(|error| AddError::Attachment(error.to_string()))?;
+        .map_err(|error| AddError::Attachment((&error).into()))?;
     data.projects
         .entry(project.clone())
         .or_default()
@@ -1119,7 +1119,7 @@ fn update_with_attachments_at(
         .cloned()
         .collect();
     let mut staged = crate::todo_attachments::stage_attachments(id, add_paths, &kept, cwd)
-        .map_err(|error| UpdateError::Attachment(error.to_string()))?;
+        .map_err(|error| UpdateError::Attachment((&error).into()))?;
     staged.record_added_by(added_by);
 
     let _guard = lock_at(lock);
@@ -1143,7 +1143,7 @@ fn update_with_attachments_at(
 
     staged
         .commit_files()
-        .map_err(|error| UpdateError::Attachment(error.to_string()))?;
+        .map_err(|error| UpdateError::Attachment((&error).into()))?;
     entry.text = text;
     entry.attachments = kept;
     entry.attachments.extend(staged.attachments.clone());

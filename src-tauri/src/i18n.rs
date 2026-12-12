@@ -403,6 +403,23 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "📎 Could not attach {names}: {reason}",
             "📎 未能附上 {names}：{reason}",
         ),
+        // The reasons that go in its {reason}. In English they are what Agents and logs are told; the
+        // Chinese one for an unexpected failure leaves the raw English detail to the daemon log.
+        "todo.attachmentTooMany" => pick(
+            lang,
+            "a todo can have at most {limit} attachments",
+            "每条待办最多 {limit} 个附件",
+        ),
+        "todo.attachmentUnreadable" => pick(
+            lang,
+            "attachment does not exist or is not a readable regular file: {path}",
+            "文件不存在，或不是可读的普通文件：{path}",
+        ),
+        "todo.attachmentOther" => pick(
+            lang,
+            "{details}",
+            "处理文件时出错，详情见 AskHuman daemon logs",
+        ),
         // Claims (spec todo-collaboration D3): which Agent is working on a todo.
         "todo.tagReminder" => pick(lang, "reminder for the human", "仅提醒本人"),
         "todo.tagClaimedByYou" => pick(lang, "in progress: you", "进行中：你"),

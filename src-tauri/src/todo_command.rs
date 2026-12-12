@@ -433,7 +433,7 @@ fn add(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOutc
     .map_err(|error| match error {
         AddError::EmptyInput => TodoError::MissingText,
         AddError::Persist => TodoError::Persist,
-        AddError::Attachment(message) => TodoError::Attachment(message),
+        AddError::Attachment(issue) => TodoError::Attachment(issue.to_string()),
     })?;
     // Never report an index for an entry that is not readable back.
     let Some(index) = todos::list_at(&store.path, &caller.project)
@@ -479,7 +479,7 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
         // somebody else in between.
         UpdateError::UnknownAttachment | UpdateError::Conflict => TodoError::Conflict,
         UpdateError::Persist => TodoError::Persist,
-        UpdateError::Attachment(message) => TodoError::Attachment(message),
+        UpdateError::Attachment(issue) => TodoError::Attachment(issue.to_string()),
         UpdateError::EmptyText => TodoError::Other(error.to_string()),
     })?;
     keep_claim_alive(store, caller, &updated.id);
@@ -526,7 +526,7 @@ fn thread_error(
         ThreadError::Refused(refusal) => refused(refusal, entry, action),
         ThreadError::Empty if action == TodoAction::AskLater => TodoError::MissingQuestion,
         ThreadError::Empty => TodoError::MissingNote,
-        ThreadError::Attachment(message) => TodoError::Attachment(message),
+        ThreadError::Attachment(issue) => TodoError::Attachment(issue.to_string()),
         ThreadError::Persist => TodoError::Persist,
         other => TodoError::Thread(other),
     }
