@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { directoryOf, localFileTarget, resolveMarkdownLink } from "./markdownLinks";
 

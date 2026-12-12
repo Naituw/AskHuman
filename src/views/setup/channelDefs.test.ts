@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The wizard's channel registry: its state rules, required-field check, the settings-page wiring,
 // and that every text it points at exists in both languages.
 import { ref } from "vue";

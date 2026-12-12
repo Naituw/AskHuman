@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { AWAY_PUSH_PRESETS, alertAfterChoices, idleDuration, splitDuration } from "./iosAlertTiming";
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import fixtureFile from "../../ios/Fixtures/wire-v1/inline_ref_keys.json";
 import { normalizeInlineHref } from "./inlineRef";

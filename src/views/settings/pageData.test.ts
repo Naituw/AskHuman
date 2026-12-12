@@ -1,3 +1,4 @@
+// @vitest-environment node
 // What each place of the settings window loads, as one table: which page asks for what, and what a
 // window that must not touch the everyday Agent integration (a Dev Instance) leaves out.
 import { describe, expect, it } from "vitest";

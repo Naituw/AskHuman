@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import rustCommandLine from "../../../src-tauri/src/cli/mod.rs?raw";
 import {

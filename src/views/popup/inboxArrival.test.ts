@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { arrivalAnimator, arrivalFrame, arrivalTiming, type ArrivalFrame } from "./inboxArrival";
 import iosMotionFrames from "../../../ios/Fixtures/arrival-motion.json";

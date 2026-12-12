@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { inboxDropPoint } from "./inboxCoordinates";
 describe("native drop coordinates in the fixed canvas", () => {
