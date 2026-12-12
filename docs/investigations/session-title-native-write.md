@@ -17,7 +17,7 @@
 | Claude Code | `UserPromptSubmit` / `SessionStart` hook 输出 `hookSpecificOutput.sessionTitle` | **L1 稍后**（下一条消息，或下次启动 / 恢复） | 实测：效果等同 `/rename`，转录文件追加 `custom-title` 与 `agent-name` | 落在转录文件里，与 `/rename` 的落盘形式相同（未单独实测 resume） | 官方 hook 协议；不写 Claude 的私有文件 | 见 §3 | 隔离配置目录实测（真实二进制，未调用模型） |
 | Antigravity | 命令进程先读 `GetConversation`，必要时调用 `UpdateConversation` | **L2 实时** | 沿用既有通道 | 以原生回复为准 | 只连回环地址 | 保留无法确认来源的自定义名 | CLI 内置接口说明及隔离回环测试（§6） |
 | DeepSeek Harness（`dsh`，预览版） | 宿主的 `sessionController.rename`（AskHuman 插件在宿主里，守护进程经宿主长连接下发） | **L2 实时**（需要有已连接的宿主） | 真机实测：`dsh web` 侧栏不刷新页面就换成新标题 | 真机实测：重启 `dsh web` 后会话列表仍是该标题 | 宿主的公开服务（dsh 文档里供界面远程调用的 `rename`），不碰 dsh 的私有文件 | 真机实测：在 dsh 里手动改名后 AskHuman 跟随、守护进程不回写，之后的显式标题再次生效 | 真实 `@deepseek-ai/dsh@0.2.2-rc.5` + 隔离实例 + mock 模型，CLI 与 MCP 两种模式，见 §8 |
-| Grok CLI | 无已验证的通道 | **L0** | — | — | — | — | 发现候选，见 §4 |
+| Grok CLI（统一版，Unix） | 会话所属进程的 `SetSessionTitle` | **L2 实时** | 当前窗口、状态栏、恢复列表 | 重启后保留 | 只用该会话所属的本地接口 | 保留手动名 | 2.0.15 隔离实测，见 §4 |
 | Pi | 无法在本机验证 | **L0** | — | — | — | — | 本机未装 Pi，见 §5 |
 | Cursor 旧版 / cursor-agent | 标题在私有 `state.vscdb` / `store.db` | **L0** | — | — | 无安全通道 | — | 放弃 |
 
@@ -83,9 +83,11 @@ hook 取出标题时核对当前显式标题和转录中的自定义名，忽略
 
 ## 4. Grok CLI
 
-- `grok sessions` 只有 list / search / delete，**没有外部改名入口**。
-- 新发现：Grok CLI 2.0.15 起每个进程有自己的 agent host，套接字 `~/.grok/agent-host/daemon-<pid>.sock`，暴露与 Cursor Desktop 相同的 `agent.v1.AgentHostService`，包括 `SetSessionTitle`（`ListSessions` 已可探测）。这是候选通道。
-- 没有验证「Grok TUI 是否刷新」「`summary.json` 的 `generated_title` / `title_is_manual` 是否随之变化」，而这两条正是**可见**与**不自扰**的判据，需要一个**空闲的真实 Grok 会话**才能安全确认。→ 等级暂定 **L0**，已记入项目待办。
+2026-12-12 在 macOS 上用 Grok CLI 2.0.15（统一版）、临时 HOME 和本地模拟模型验证。接口和 Cursor Desktop 相同，但所属进程不同。AskHuman 从 `agent-host/session-leases/<id>.lock` 读取所属进程和套接字，核对它位于该 Grok 配置目录下的 `agent-host/daemon-<pid>.sock`，再向它发送 `SetSessionTitle`。没有对应的运行中宿主时跳过，不改写会话文件。
+
+- 直接调用改名，约 50 毫秒内窗口标题、输入框边框及状态栏更新。恢复列表、`ListSessions`、`agent-host/sessions/<id>/meta.json` 的标题一致。下一轮消息和退出后重新打开都保留了新名。
+- 这个版本新建的会话没有 `summary.json`。自动名只写入 `meta.json`。`/rename` 和接口改名都会额外写入 `grok-manual-title`，`/rename --auto` 移除它。旧版 `summary.json` 的 `title_is_manual` 仍只读。
+- 因为接口本身能覆盖手动名，接收请求和实际写入前都要核对手动名。仅上次确认由 AskHuman 写入的名字可以替换。手动名不同则保留并提示 Agent 停止命名。当前显示名已经相同时不再调用改名接口。
 
 ## 5. Pi
 

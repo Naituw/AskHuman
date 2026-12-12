@@ -148,7 +148,10 @@ fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<Age
         )
     };
     let codex = agent == Some(AgentKind::Codex);
-    let respects_custom_title = matches!(agent, Some(AgentKind::Claude | AgentKind::Antigravity));
+    let respects_custom_title = matches!(
+        agent,
+        Some(AgentKind::Claude | AgentKind::Antigravity | AgentKind::Grok)
+    );
     let how = if (codex || respects_custom_title) && !mcp {
         format!("running `{program} agents title -v -- \"<title>\"`")
     } else {
@@ -897,7 +900,7 @@ mod tests {
     fn grok_skill_body_reuses_mcp_reference_and_appends_grok_note() {
         let p = grok_skill_body();
         // 单一来源:正文须原样包含 MCP 版参考(协议措辞不漂移)。
-        assert!(p.contains(&mcp_reference()));
+        assert!(p.contains(&mcp_reference_for(AgentKind::Grok)));
         // 追加的 Grok 段只描述 MCP 路径和工具发现，不注入 CLI 备选。
         assert!(p.contains("not listed among your currently available tools"));
         assert!(p.contains("the AskHuman `ask` tool"));
@@ -1105,10 +1108,10 @@ mod session_title_prompt_tests {
         let prog = crate::cli::help::program_name();
         let prompt = cli_reference_with_agent(Some(AgentKind::Grok), false, true);
         assert!(prompt.contains(RULE_LEAD));
-        assert!(prompt.contains(&format!("running `{prog} agents title \"<title>\"`")));
+        assert!(prompt.contains(&format!("running `{prog} agents title -v -- \"<title>\"`")));
         assert!(prompt.contains(&format!("returned by `{prog} --whats-next`")));
         assert!(prompt.contains("about 8-24 characters, or 3-7 words"));
-        assert!(prompt.contains("Never wait on it, retry it, or mention it in your replies"));
+        assert!(prompt.contains("A protected title ends automatic naming"));
         assert!(!prompt.contains("set_session_title"));
     }
 
@@ -1174,13 +1177,16 @@ mod session_title_prompt_tests {
                     prompt.contains("protected title ends automatic naming"),
                     matches!(
                         agent,
-                        AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity
+                        AgentKind::Codex
+                            | AgentKind::Claude
+                            | AgentKind::Antigravity
+                            | AgentKind::Grok
                     )
                 );
             }
             if matches!(
                 agent,
-                AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity
+                AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity | AgentKind::Grok
             ) {
                 assert!(rule(agent).contains("agents title -v --"));
             } else {

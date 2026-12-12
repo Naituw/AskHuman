@@ -7,6 +7,7 @@ describe("the line about an Agent's own interface", () => {
   it("says a live Agent updates at once and an Agent without a channel only follows in AskHuman", () => {
     expect(nativeTitleNote("cursor", "live", on)).toBe("live");
     expect(nativeTitleNote("antigravity", "live", on)).toBe("live");
+    expect(nativeTitleNote("grok", "live", on)).toBe("live");
     expect(nativeTitleNote("grok", "none", on)).toBe("none");
     expect(nativeTitleNote("pi", "none", on)).toBe("none");
   });

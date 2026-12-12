@@ -3470,7 +3470,6 @@ async fn resolve_set_title_target(
     state.agents.active_session_by_pid(Some(walked.0), walked.1)
 }
 
-const CLAUDE_TITLE_PROTECTED: &str = "skipped: Claude Code is preserving a manually chosen title. Stop automatic naming for this conversation, including future tasks. Do not call set_session_title, agents title or agent-title again.";
 const CODEX_TITLE_PROTECTED: &str = "skipped: Codex is preserving a manually chosen title. Stop automatic naming for this thread, including future tasks. Do not call set_session_title, set_thread_title, agents title or agent-title again.";
 const CODEX_TITLE_HANDOFF: &str = "Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via set_session_title with codexResult (CLI: agents title --codex-<result> -- <title>). Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.";
 
@@ -3552,6 +3551,8 @@ async fn handle_set_session_title(
         tokio::task::spawn_blocking(move || {
             let name = if kind == AgentKind::Claude {
                 crate::agents::title::claude_title_before_update(&sid_owned, None)
+            } else if kind == AgentKind::Grok {
+                crate::agents::title::grok_manual_before_update(&sid_owned)
             } else {
                 Ok(crate::agents::title::manual_native_title(
                     kind,
@@ -3590,11 +3591,11 @@ async fn handle_set_session_title(
     let entry = match session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref()) {
         Ok(entry) => entry,
         Err(SetError::Empty) => return "skipped: empty title".into(),
-        Err(SetError::ClaudeManual(name)) => {
+        Err(SetError::Manual(name)) => {
             state.native_titles.withdraw(kind, &sid);
             session_titles::clear(kind, &sid);
             publish_manual_title(state, kind, sid, name).await;
-            return CLAUDE_TITLE_PROTECTED.into();
+            return format!("skipped: {} is preserving a manually chosen title. Stop automatic naming for this conversation, including future tasks. Do not call set_session_title, agents title or agent-title again.", kind.label());
         }
     };
     let clean = entry.title;
@@ -7559,8 +7560,8 @@ mod tests {
                 reply
             };
 
-            // Grok and Pi have no channel; Antigravity's is written by the command itself.
-            for agent in ["grok", "pi", "antigravity"] {
+            // Pi has no channel. Antigravity is written by the command itself.
+            for agent in ["pi", "antigravity"] {
                 let reply = set(agent, "Anything");
                 assert!(!reply.contains("native"), "{agent}: {reply}");
             }
