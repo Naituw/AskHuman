@@ -126,7 +126,7 @@ try {
   const catalog = await call('tools/list', {});
   // The end-of-task handoff is a parameter of `ask` and the todo queue is one `todo` tool; the old
   // `whats_next` and `todo_*` tools are callable but not listed.
-  assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), ['ask', 'show_last', 'todo']);
+  assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), ['ask', 'set_session_title', 'show_last', 'todo']);
   const todos = () => call('tools/call', { name: 'todo', arguments: { action: 'list' } });
   assert.match(JSON.stringify(await todos()), /formal-sentinel/);
   // A session that still knows the old name keeps working.
@@ -254,7 +254,7 @@ try {
   assert.equal(fs.existsSync(legacy), false);
   assert.equal(fs.readFileSync(path.join(b.root, '.askhuman-dev/legacy-enabled.before'),'utf8'), 'legacy marker');
   assert.equal(json(['dev','target'], b.root).kind, 'system');
-  console.log('PASS: project-only prep; two worktrees; normal three tools plus project dev_ask; system/Dev/system; resume; stale builds; native profile isolation; legacy marker upgrade; globals preserved');
+  console.log('PASS: project-only prep; two worktrees; system tool catalog and project-only dev_ask; system/Dev/system; resume; stale builds; native profile isolation; legacy marker upgrade; globals preserved');
 
 } finally {
   server?.kill();

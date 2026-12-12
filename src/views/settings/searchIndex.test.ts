@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The settings search index: what it lists for each window (language, platform, limits, what an Agent
 // supports), and that every element it points at is really on the page it names, so a hit never lands
 // on nothing.

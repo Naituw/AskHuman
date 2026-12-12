@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import type { AgentId, AgentMode } from "../../../lib/types";
 import BrandBadge from "../../setup/BrandBadge.vue";
 import { agentTags, hasDetails, type AgentCardInput } from "../agentCard";
+import { nativeTitleNote } from "../sessionTitleNative";
 import AgentArtifactRow from "../AgentArtifactRow.vue";
 import AgentCapabilityRow from "../AgentCapabilityRow.vue";
 import AgentProfilesSection from "../AgentProfilesSection.vue";
@@ -16,6 +17,7 @@ import CollaborationStyleEditor from "../CollaborationStyleEditor.vue";
 import { useSettingsContext } from "../context";
 import CursorDesktopSettings from "../CursorDesktopSettings.vue";
 import CursorMaxCard from "../CursorMaxCard.vue";
+import DshHostSettings from "../DshHostSettings.vue";
 import ManualPromptGroup from "../ManualPromptGroup.vue";
 import PermissionRulesCard from "../PermissionRulesCard.vue";
 import SAdvanced from "../shell/SAdvanced.vue";
@@ -58,6 +60,9 @@ const {
   collabResults,
   saveAgentCollaborationStyle,
   retryCollaborationStyle,
+  sessionTitle,
+  sessionTitleBusy,
+  saveSessionTitle,
   addProfile,
   toggleProfile,
   removeProfile,
@@ -127,6 +132,8 @@ const instructionTip = computed(() => {
       return t("settings.integration.codexProtocolHint");
     case "antigravity":
       return t("settings.integration.antigravityScope");
+    case "dsh":
+      return t("settings.integration.dshRulesHint");
     default:
       return undefined;
   }
@@ -136,10 +143,45 @@ const stopTip = computed(() => {
   if (id.value === "antigravity") return t("settings.integration.stopAntigravityHint");
   return t("settings.integration.stopHint");
 });
-const permissionTip = computed(
-  () =>
-    `${t(id.value === "claude" ? "settings.integration.permissionClaudeHint" : "settings.integration.permissionCodexHint")} ${t("settings.integration.permissionInflightHint")}`,
+const permissionTip = computed(() => {
+  const hint =
+    id.value === "claude"
+      ? "settings.integration.permissionClaudeHint"
+      : id.value === "dsh"
+        ? "settings.integration.permissionDshHint"
+        : "settings.integration.permissionCodexHint";
+  return `${t(hint)} ${t("settings.integration.permissionInflightHint")}`;
+});
+/** The label and the hint of the runtime file a CLI-mode integration installs besides its rules. */
+const runtimeArtifact = computed(() => {
+  switch (status.value.runtimeArtifactKind) {
+    case "extension":
+      return { title: t("settings.integration.extensionLabel"), tip: t("settings.integration.piExtensionHint") };
+    case "plugin":
+      return { title: t("settings.integration.pluginLabel"), tip: t("settings.integration.dshPluginHint") };
+    default:
+      return { title: t("settings.integration.hookLabel"), tip: t("settings.integration.hookShort") };
+  }
+});
+/** The hint of the "take over the question tool" row: each Agent that has one names its own tool. */
+const askQuestionTip = computed(() =>
+  id.value === "dsh" ? t("settings.integration.askQuestionDshHint") : t("settings.integration.askQuestionHint"),
 );
+// Under the session title rule: with the master switch off the rule is in no Agent's instructions;
+// otherwise what writing the title into the Agent's own interface does for this Agent.
+const sessionTitleDesc = computed(() => {
+  if (!sessionTitle.value.enabled) return t("settings.sessionTitle.agentMasterOff");
+  const note = nativeTitleNote(id.value, status.value.titleNative, {
+    syncNative: sessionTitle.value.syncNative,
+    tracking: status.value.lifecycle.installed,
+  });
+  return note ? t(`settings.sessionTitle.native.${note}`) : undefined;
+});
+const permissionCoexistTip = computed(() => {
+  if (id.value === "claude") return t("settings.integration.permissionClaudeCoexist");
+  if (id.value === "dsh") return t("settings.integration.permissionDshCoexist");
+  return t("settings.integration.permissionCodexCoexist");
+});
 const lifecycleState = computed(() => {
   const lifecycle = status.value.lifecycle;
   if (!lifecycle.supported) return "unsupported" as const;
@@ -264,6 +306,20 @@ const piVersionMessage = computed(() =>
           :tip="instructionTip"
         />
 
+        <!-- Whether this Agent's instructions tell it to name each conversation. The Agents page holds the
+             master switch; with it off the rule is in no Agent's instructions, whatever this row says. -->
+        <AgentCapabilityRow
+          :id="`session-title-${meta.id}`"
+          :title="t('settings.sessionTitle.agentTitle')"
+          :tip="t('settings.sessionTitle.agentTip')"
+          :desc="sessionTitleDesc"
+          :enabled="sessionTitle.enabled && sessionTitle.perAgent[meta.id]"
+          :outdated="sessionTitle.enabled && sessionTitle.perAgent[meta.id] && status.ruleNeedsUpdate"
+          :busy="busy || sessionTitleBusy || !sessionTitle.enabled"
+          @toggle="(value: boolean) => saveSessionTitle((draft) => (draft.perAgent[meta.id] = value))"
+          @update="updateArtifact(meta.id, 'rule')"
+        />
+
         <!-- Delegated (non-interactive) runs: a pure preference, off by default = silent. -->
         <AgentCapabilityRow
           v-if="status.delegated.supported"
@@ -281,18 +337,10 @@ const piVersionMessage = computed(() =>
             <AgentArtifactRow
               :agent="meta.id"
               kind="hook"
-              :title="
-                status.runtimeArtifactKind === 'extension'
-                  ? t('settings.integration.extensionLabel')
-                  : t('settings.integration.hookLabel')
-              "
+              :title="runtimeArtifact.title"
               :installed="status.timeoutHookInstalled"
               :needs-update="status.hookNeedsUpdate && !status.lifecycle.needsUpdate"
-              :tip="
-                status.runtimeArtifactKind === 'extension'
-                  ? t('settings.integration.piExtensionHint')
-                  : t('settings.integration.hookShort')
-              "
+              :tip="runtimeArtifact.tip"
             />
           </template>
           <SRow v-else-if="meta.id === 'codex'" :desc="t('settings.integration.codexCliHint')" />
@@ -327,12 +375,12 @@ const piVersionMessage = computed(() =>
           </template>
         </AgentCapabilityRow>
 
-        <!-- Taking over Claude's built-in AskUserQuestion (only Claude Code has that tool). -->
+        <!-- Taking over the built-in question tool (Claude Code's AskUserQuestion, DeepSeek Harness's user questions). -->
         <AgentCapabilityRow
           v-if="status.askQuestion.supported"
           :id="`ask-question-${meta.id}`"
           :title="t('settings.integration.askQuestionTitle')"
-          :tip="t('settings.integration.askQuestionHint')"
+          :tip="askQuestionTip"
           :state="status.askQuestion.installed ? 'configured' : 'notConfigured'"
           :enabled="status.askQuestion.enabled"
           :outdated="status.askQuestion.outdated"
@@ -358,13 +406,7 @@ const piVersionMessage = computed(() =>
               {{ permissionBlockedText(status.permission.knownBlockedReason) }}
             </p>
             <p v-if="status.permission.otherHandlersDetected" class="sx-sub-err">
-              {{
-                t(
-                  meta.id === "claude"
-                    ? "settings.integration.permissionClaudeCoexist"
-                    : "settings.integration.permissionCodexCoexist",
-                )
-              }}
+              {{ permissionCoexistTip }}
             </p>
           </template>
         </AgentCapabilityRow>
@@ -421,6 +463,7 @@ const piVersionMessage = computed(() =>
     <CodexDesktopSettings v-if="meta.id === 'codex' && integrated && isMac" />
     <PermissionRulesCard v-if="meta.id === 'codex'" />
     <AntigravityDesktopSettings v-if="meta.id === 'antigravity' && integrated" />
+    <DshHostSettings v-if="meta.id === 'dsh' && integrated" />
 
     <ManualPromptGroup :agent="meta.id" />
   </template>

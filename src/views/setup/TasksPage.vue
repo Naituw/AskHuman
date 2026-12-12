@@ -21,6 +21,7 @@ const FLOW_AGENTS: readonly { id: string; label: string }[] = [
   { id: "grok", label: "Grok" },
   { id: "antigravity", label: "Antigravity" },
   { id: "pi", label: "Pi" },
+  { id: "dsh", label: "DeepSeek Harness" },
 ];
 
 const { t } = useI18n();

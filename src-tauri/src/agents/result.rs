@@ -101,7 +101,9 @@ fn event_name(input: &Value) -> String {
 
 /// Whether a hook payload comes from a sub-agent of the session rather than from the session
 /// itself. Grok marks its sub-agents with `subagentType`; Claude Code tags every hook input
-/// raised inside a sub-agent with that sub-agent's `agent_id`.
+/// raised inside a sub-agent with that sub-agent's `agent_id`. The DeepSeek Harness plugin does the
+/// same for a delegated session: it reports the sub-agent's events under the root session's id
+/// together with the sub-agent's own id as `agent_id`.
 pub(super) fn is_subagent_event(kind: AgentKind, input: &Value) -> bool {
     let text = |key: &str| {
         input
@@ -109,7 +111,8 @@ pub(super) fn is_subagent_event(kind: AgentKind, input: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
     };
-    kind == AgentKind::Grok && text("subagentType") || kind == AgentKind::Claude && text("agent_id")
+    kind == AgentKind::Grok && text("subagentType")
+        || matches!(kind, AgentKind::Claude | AgentKind::Dsh) && text("agent_id")
 }
 
 /// Whether a Claude `Stop` leaves a background sub-agent running.
@@ -205,10 +208,16 @@ pub fn observation(
             Some("aborted") => (TurnOutcome::Interrupted, Some("user_interrupt")),
             _ => (TurnOutcome::Unknown, Some("unknown")),
         },
-        AgentKind::Pi => match text("stop_reason") {
+        // The extension (Pi) and the plugin (DeepSeek Harness) both report the turn's stop reason.
+        AgentKind::Pi | AgentKind::Dsh => match text("stop_reason") {
             Some("stop") => (TurnOutcome::Completed, None),
             Some("error") => (TurnOutcome::Failed, Some("runtime_error")),
             Some("aborted") => (TurnOutcome::Interrupted, Some("user_interrupt")),
+            // The plugin reports a turn that ran out of output tokens as `length`: the work is
+            // unfinished, not failed.
+            Some("length") if kind == AgentKind::Dsh => {
+                (TurnOutcome::Incomplete, Some("max_tokens"))
+            }
             _ => (TurnOutcome::Unknown, Some("unknown")),
         },
         AgentKind::Claude | AgentKind::Codex | AgentKind::Grok if name == "stop" => {
@@ -240,10 +249,10 @@ pub fn observation(
             })
             .flatten(),
         source: Some(
-            if kind == AgentKind::Pi {
-                "piExtension"
-            } else {
-                "hook"
+            match kind {
+                AgentKind::Pi => "piExtension",
+                AgentKind::Dsh => "dshPlugin",
+                _ => "hook",
             }
             .into(),
         ),
@@ -451,6 +460,7 @@ mod tests {
             ),
             (AgentKind::Cursor, json!({"status":"aborted"})),
             (AgentKind::Pi, json!({"stop_reason":"aborted"})),
+            (AgentKind::Dsh, json!({"stop_reason":"aborted"})),
         ] {
             let result = observation(kind, super::super::LifecycleEvent::TurnEnd, Some(&input))
                 .result
@@ -458,6 +468,44 @@ mod tests {
             assert_eq!(result.outcome, TurnOutcome::Interrupted);
             assert!(!result.outcome.needs_attention());
         }
+    }
+
+    #[test]
+    fn a_dsh_turn_end_maps_the_plugins_stop_reason_to_one_outcome() {
+        let outcome = |input: Value| {
+            observation(
+                AgentKind::Dsh,
+                super::super::LifecycleEvent::TurnEnd,
+                Some(&input),
+            )
+            .result
+            .unwrap()
+        };
+        assert_eq!(
+            outcome(json!({"stop_reason":"stop"})).outcome,
+            TurnOutcome::Completed
+        );
+        let failed = outcome(json!({"stop_reason":"error","error_details":"model overloaded"}));
+        assert_eq!(failed.outcome, TurnOutcome::Failed);
+        assert_eq!(failed.summary.as_deref(), Some("model overloaded"));
+        // Running out of output tokens leaves the work unfinished, which needs the user's eye.
+        let length = outcome(json!({"stop_reason":"length"}));
+        assert_eq!(length.outcome, TurnOutcome::Incomplete);
+        assert_eq!(length.reason.as_deref(), Some("max_tokens"));
+        assert!(length.outcome.needs_attention());
+        assert_eq!(
+            outcome(json!({"stop_reason":"something-new"})).outcome,
+            TurnOutcome::Unknown
+        );
+        // Pi's `length` stays unmapped: only the DeepSeek Harness plugin reports it this way.
+        let pi = observation(
+            AgentKind::Pi,
+            super::super::LifecycleEvent::TurnEnd,
+            Some(&json!({"stop_reason":"length"})),
+        )
+        .result
+        .unwrap();
+        assert_eq!(pi.outcome, TurnOutcome::Unknown);
     }
 
     #[test]

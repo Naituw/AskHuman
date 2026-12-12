@@ -8,6 +8,19 @@
 
 在「设置 → Agents」顶部选择默认协作风格。打开某个 Agent 的页面（如「Agents → Codex」），在「协作风格」里可选择「跟随默认 / 对齐 / 自主 / 自定义」，编辑后点击「保存并应用」。每家独立保存完整自定义正文，切换风格后保留草稿。Agents 列表里每个 Agent 那一行会显示它当前使用的风格。要让某段文案仅供 Codex 使用，将其保存为 Codex 的自定义正文，再把默认风格设为其他 Agent 所需的档位。Codex 在后续会话协议注入时加载，规则文件型 Agent 请重新开启会话。
 
+## 会话标题
+
+Agent 在同一个会话里先后做几件事时，可以按当前任务给会话命名。Agent 通过 `AskHuman agents title -v -- "<标题>"` 或 MCP 工具 `set_session_title` 发起命名。标题会出现在你看这个会话的各个地方：AskHuman 的弹窗、历史与 Agent 控制台，Agent 所在的终端，以及 Agent 自身的会话列表（Agent 有接收方式时）。这条命令取代你以前为此自备的封装脚本，且绝不让 Agent 报错：不在会话内，或开关已关闭时，它什么也不做并正常退出。
+
+「设置 → Agents → **会话标题**」：
+
+- **允许 Agent 更新会话标题**是总开关，默认开启。开启时，每个已接入 Agent 的提示词里带一条简短规则，让它在新任务开始时给会话命名（后续追问、小改动不改名）；关闭后，所有 Agent 的提示词里不再带这条规则，命令也不再生效。某个 Agent 自己的页面里有一行「会话标题规则」，可以只对这个 Agent 关掉。升级 AskHuman 后，AskHuman 不会自己改写你的 Agent 文件：请在各个 Agent 上点一次「更新」（或运行 `AskHuman agents update`），让早先安装的提示词带上这条规则。
+- **在终端里显示标题**会重命名 Agent 所在的 Rex 窗口、tmux 窗口或 Zellij 标签页（按这个顺序，第一个适用的生效），其他终端则设置标签页标题。身处多路复用器内时只改多路复用器，不会把标题写到别处。
+- **在 Agent 自身界面里显示标题**会在 Agent 有接收方式时，把标题写进它自己的会话列表。Cursor、Antigravity 和已连接宿主的 DeepSeek Harness 立即显示。Antigravity 已有自定义名时，只有能确认是 AskHuman 上次写入的名字，Agent 才能改。否则两边都保留原名，包括部分升级前的旧名字。同名不会重复写入。若读取或改名失败，AskHuman 也不显示这次提议的新名。Claude Code 在下次发消息或启动会话时显示。如果你已在 Claude 用 `/rename` 取名，Claude 和 AskHuman 都保留这个名字。AskHuman 会提醒 Agent 停止给该会话自动命名。只有发起改名和应用待写标题时才会向前查找早期手动名，每次最多查 1 秒，超时跳过这次改名。Grok 和 Pi 只在 AskHuman 里显示。Codex 桌面版通过内置工具实时更新。若桌面版提示你已手动命名，AskHuman 也会保留该名字，并通知 Agent 停止自动命名。Codex CLI 或缺少内置工具时，标题在重新读取会话后可见。
+- **记录会话标题历史**独立于以上开关。在 Codex、Claude Code 和 Grok 中，如果会话开头的自动标题之后两分钟内出现 Agent 标题，历史只显示 Agent 标题，开始时间和请求数从自动标题算起。开启后，记下每个会话的每次标题变化（见[回复历史](#回复历史)）；**清除标题历史**会删除这些记录，不影响当前显示的标题。
+
+命令行里，`AskHuman agents title --dry-run -v "<标题>"` 只展示标题在各处会做什么、不做任何修改，`AskHuman agents title --clear` 撤销这样设置的标题，`AskHuman agents title --history` 列出当前会话的命名历史。
+
 ## 通用与提问窗口
 
 iCloud 待办同步在「实验室」里（先打开页面顶部的总开关）；系统要求、启用步骤与限制见
@@ -115,7 +128,7 @@ macOS 的「Agents → Cursor」页（「Cursor 专属」一栏）提供 **Curso
 **设置 → 远程控制** 汇集了「人不在电脑前也能响应」的入口。
 
 - **渠道**：多设备互联（iPhone 与其他 Mac）和飞书 / Telegram / 钉钉 / Slack 各有一页，页面顶部的开关单独控制，可以同时开启多个。接入步骤见各自的指南：[iOS](ios-setup.md)、[Telegram](telegram-setup.md)、[飞书](feishu-setup.md)、[钉钉](dingtalk-setup.md)、[Slack](slack-setup.md)。
-- **Agent 任务**：「允许从手机 / IM 创建 Agent 任务」是手机 App 和所有 IM 渠道共用的一个总开关，开启后后台服务会常驻并开机自启。新任务的运行环境、权限与安全、可启动任务的位置都在这一页；Cursor、Codex 和 Antigravity 各自的新建任务选项在它们自己的 Agent 页里。
+- **Agent 任务**：「允许从手机 / IM 创建 Agent 任务」是手机 App 和所有 IM 渠道共用的一个总开关，开启后后台服务会常驻并开机自启。新任务的运行环境、权限与安全、可启动任务的位置都在这一页；Cursor、Codex、Antigravity 和 DeepSeek Harness 各自的新建任务选项在它们自己的 Agent 页里。
 - **IM 分发**（在「远程控制」页）：「IM 渠道按需发送」和「切换渠道时自动结束关注」。
 
 ## Codex MCP 环境变量

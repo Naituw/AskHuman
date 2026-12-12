@@ -432,6 +432,26 @@ pub struct WhatsNextSpec {
     pub options: Option<Vec<AskOption>>,
 }
 
+// Input for `set_session_title` (same effect as CLI `AskHuman agents title`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionTitleParams {
+    /// Short plain label of the conversation's current task: about 8-24 characters (or 3-7
+    /// words), in the human's language, without paths, secrets, quotation marks or trailing
+    /// punctuation.
+    pub title: String,
+    /// When true, remove the title AskHuman holds for this conversation (`title` is then ignored).
+    #[serde(default)]
+    pub clear: Option<bool>,
+    /// Only when AskHuman requests a Codex Desktop rename. Report applied with the returned
+    /// title, protected for a manually named thread, or unavailable if the tool is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
+    #[serde(default, rename = "__askhuman_session_token_v1")]
+    #[schemars(skip)]
+    session_token: Option<String>,
+}
+
 // Input of the legacy `whats_next` tool (spec todo-whats-next D2). The handoff is now the
 // `whats_next` parameter of `ask` (docs/specs/ask-call-shapes.md D9); the tool is no longer listed
 // but stays callable (D13), so a session that already knows it keeps working. These field docs are
@@ -631,6 +651,24 @@ fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
     Ok(())
 }
 
+/// Whether this MCP process offers `set_session_title`: the "allow Agents to update the session
+/// title" switch decides at start, like `no_reply` on `ask`, so a disabled feature costs the model no
+/// tool schema. Unit tests run wherever the developer runs them, so the real config must never
+/// decide what their server offers.
+fn this_process_offers_session_title() -> bool {
+    cfg!(test)
+        || crate::config::AppConfig::load_without_secrets()
+            .session_title
+            .enabled
+}
+
+/// Takes `set_session_title` out of the catalog.
+fn withdraw_session_title(router: &mut ToolRouter<AskServer>) {
+    router.map.remove(SET_SESSION_TITLE_TOOL);
+}
+
+const SET_SESSION_TITLE_TOOL: &str = "set_session_title";
+
 /// Takes `no_reply` out of the `ask` tool: the property, the closing sentence of the description
 /// and the two clauses that name it. What is left is the tool as it was before notes existed
 /// (docs/specs/agent-notes.md D24).
@@ -673,10 +711,14 @@ fn rewrite_property_description(
 #[tool_router(router = tool_router)]
 impl AskServer {
     pub fn new() -> Self {
-        Self::with_features(
+        let mut server = Self::with_features(
             this_process_is_delegated_exec(),
             this_process_offers_notes(),
-        )
+        );
+        if !this_process_offers_session_title() {
+            withdraw_session_title(&mut server.tool_router);
+        }
+        server
     }
 
     fn with_features(hidden: bool, notes: bool) -> Self {
@@ -966,6 +1008,68 @@ summarization/compaction, or whenever prior AskHuman details are uncertain. Opti
             .await
     }
 
+    /// Name the current conversation (same command as CLI `AskHuman agents title`).
+    #[tool(
+        name = "set_session_title",
+        description = "Name the current conversation with a short, plain label of its task (about \
+8-24 characters, in the human's language, no paths or secrets). Call it when the first concrete \
+task becomes clear and again for each new, independent task; never for follow-ups. It updates the \
+title AskHuman shows for this conversation, the terminal tab or multiplexer window around the \
+agent, and the agent's own conversation list where that is supported. Best effort: it needs no \
+retry, and a result that starts with `skipped` is not an error. Set `clear` to true to remove the \
+title AskHuman holds. Follow a Codex Desktop handoff only when requested. If the title is \
+protected, stop automatically naming this conversation.",
+        // Renaming is idempotent and touches only the human's own windows and records.
+        annotations(destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn set_session_title(
+        &self,
+        Parameters(params): Parameters<SetSessionTitleParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Some(blocked) = codex_thread_guard(&context.meta, SET_SESSION_TITLE_TOOL) {
+            return Ok(blocked);
+        }
+        if params.clear == Some(true) && params.codex_result.is_some() {
+            return Err(McpError::invalid_params(
+                "clear and codexResult are mutually exclusive",
+                None,
+            ));
+        }
+        let request = if params.clear == Some(true) {
+            crate::agents::title_sync::Request::Clear
+        } else {
+            match crate::agents::title_sync::clean_title(&params.title) {
+                Some(title) => crate::agents::title_sync::Request::Set(title),
+                None => {
+                    return Err(McpError::invalid_params(
+                        "set_session_title requires a non-empty `title`",
+                        None,
+                    ));
+                }
+            }
+        };
+        let binding = self
+            .resolve_binding(
+                &context.meta,
+                params.session_token.as_deref(),
+                SET_SESSION_TITLE_TOOL,
+                &todo_arguments_value(&params),
+            )
+            .await;
+        if let Some(blocked) = delegated_child_guard(binding.as_ref(), SET_SESSION_TITLE_TOOL) {
+            return Ok(blocked);
+        }
+        let text = tokio::task::spawn_blocking(move || {
+            apply_session_title(request, binding, params.codex_result)
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("set_session_title task failed: {error}"), None)
+        })?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
     /// Old `todo_list`: `todo` with `action: list`.
     #[tool(
         name = "todo_list",
@@ -1096,7 +1200,7 @@ summarization/compaction, or whenever prior AskHuman details are uncertain. Opti
         if let Some(binding) = resolve_direct_binding(meta, token, tool_name) {
             return Some(binding);
         }
-        let session_id = claim_grok_binding(
+        let (agent_kind, session_id) = claim_side_channel_binding(
             self.mcp_instance_id.clone(),
             self.project.clone(),
             tool_name.to_string(),
@@ -1105,13 +1209,13 @@ summarization/compaction, or whenever prior AskHuman details are uncertain. Opti
         )
         .await?;
         Some(crate::context_binding::AgentBinding {
-            agent_kind: "grok".into(),
+            agent_kind,
             session_id,
         })
     }
 }
 
-/// Canonical public arguments used by the existing Grok binding side channel.
+/// Canonical public arguments used by the side-channel binding (Grok, DeepSeek Harness).
 pub(crate) fn todo_arguments_value(params: &impl Serialize) -> Value {
     let mut value = serde_json::to_value(params).expect("todo arguments are serializable");
     if let Some(object) = value.as_object_mut() {
@@ -1119,6 +1223,58 @@ pub(crate) fn todo_arguments_value(params: &impl Serialize) -> Value {
         object.retain(|_, value| !value.is_null());
     }
     value
+}
+
+/// This server may have outlived the conversation its environment names. The terminal it runs in
+/// is the same for every conversation it serves, but an Antigravity conversation id is not, so the
+/// Antigravity layer is kept only for the conversation the call is bound to.
+fn antigravity_for_call(
+    env: Option<crate::agents::title_sync::AntigravityEnv>,
+    binding: Option<&crate::context_binding::AgentBinding>,
+) -> Option<crate::agents::title_sync::AntigravityEnv> {
+    env.filter(|env| {
+        binding.is_some_and(|binding| {
+            binding.agent_kind == "antigravity" && binding.session_id == env.conversation_id
+        })
+    })
+}
+
+/// Run one `set_session_title` call: the local layers of this process and the daemon, for the
+/// conversation the call is bound to. Blocking; returns the text the model sees.
+fn apply_session_title(
+    request: crate::agents::title_sync::Request,
+    binding: Option<crate::context_binding::AgentBinding>,
+    codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
+) -> String {
+    use crate::agents::title_sync;
+    let cfg = crate::config::AppConfig::load_without_secrets().session_title;
+    if !cfg.enabled {
+        return "skipped: disabled".into();
+    }
+    let mut locals = title_sync::Locals::from_process();
+    locals.antigravity = antigravity_for_call(locals.antigravity.take(), binding.as_ref());
+    let caller = title_sync::Caller {
+        codex_result,
+        agent_kind: binding
+            .as_ref()
+            .map(|binding| binding.agent_kind.clone())
+            .or_else(|| {
+                crate::agents::detect::detect_invoking_agent().map(|kind| kind.as_str().to_string())
+            }),
+        session_id: binding.map(|binding| binding.session_id),
+        session_candidate: None,
+        hint_pid: crate::agents::detect::parent_pid(std::process::id()),
+    };
+    let ask = |request: title_sync::Publication<'_>| title_sync::ask_daemon(&caller, request);
+    let report = title_sync::apply(
+        &request,
+        &cfg,
+        &locals,
+        &title_sync::find_outermost_tty,
+        Some(&ask),
+        false,
+    );
+    report.lines().join("\n")
 }
 
 fn show_last_scope(
@@ -1285,14 +1441,14 @@ async fn register_mcp_instance(mcp_instance_id: String, project: String, server_
         .await;
 }
 
-async fn claim_grok_binding(
+async fn claim_side_channel_binding(
     mcp_instance_id: String,
     project: String,
     tool_name: String,
     arguments_sha256: String,
     server_pid: u32,
-) -> Option<String> {
-    crate::client::claim_grok_binding(
+) -> Option<(String, String)> {
+    crate::client::claim_side_channel_binding(
         mcp_instance_id,
         project,
         tool_name,
@@ -2055,7 +2211,7 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        for expected in ["ask", "show_last", "todo"] {
+        for expected in ["ask", "show_last", "todo", "set_session_title"] {
             assert!(
                 names.contains(&expected),
                 "{expected} missing from {names:?}"
@@ -2622,9 +2778,11 @@ mod tests {
         // adding a tool, or growing one, is a decision: raise this number on purpose. Folding the four
         // `todo_*` tools into `todo` (docs/specs/todo-collaboration.md D2) is what keeps the catalog
         // from growing with every new todo action: the catalog was 9208 bytes before `todo` replaced
-        // them and measures 8542 with `claim`, `release`, `note` and `ask_later` in it (D3, D4, D20),
-        // which is still below where the four tools left it; the budget leaves about 2% of room.
-        const BUDGET: usize = 8700;
+        // them and measured 8542 with `claim`, `release`, `note` and `ask_later` in it (D3, D4, D20),
+        // which was still below where the four tools left it. `set_session_title` (a separate line of
+        // work) is 1851 bytes of the 10529 the catalog measures with it; the budget leaves about 2% of
+        // room.
+        const BUDGET: usize = 10750;
         let size = listed_tools_size(&AskServer::with_features(false, true));
         assert!(
             size <= BUDGET,
@@ -2904,6 +3062,72 @@ mod tests {
             serde_json::from_value(json!({ "action": "add", "text": "t", "auto": true })).unwrap();
         assert_eq!(current.text.as_deref(), Some("t"));
         assert!(tool.output_schema.is_none());
+    }
+
+    #[test]
+    fn set_session_title_tool_has_a_small_public_schema() {
+        let server = AskServer::new();
+        let tool = server.tool_router.get("set_session_title").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(
+            schema.pointer("/properties/title/type"),
+            Some(&json!("string"))
+        );
+        assert!(schema.pointer("/properties/clear").is_some());
+        assert!(schema.pointer("/properties/codexResult").is_some());
+        for result in ["applied", "protected", "unavailable"] {
+            let input = json!({"title":"Title", "codexResult":result});
+            let parsed: SetSessionTitleParams = serde_json::from_value(input).unwrap();
+            assert_eq!(serde_json::to_value(parsed.codex_result).unwrap(), result);
+        }
+        assert_eq!(schema.pointer("/required"), Some(&json!(["title"])));
+        // The hidden binding token is never part of what the model sees.
+        let public = schema["properties"].as_object().unwrap();
+        assert!(
+            public.keys().all(|key| !key.starts_with("__askhuman")),
+            "{public:?}"
+        );
+        assert!(tool
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("never for follow-ups"));
+    }
+
+    #[test]
+    fn set_session_title_is_withdrawn_with_its_switch_and_absent_when_hidden() {
+        let mut router = AskServer::tool_router();
+        assert!(router.get(SET_SESSION_TITLE_TOOL).is_some());
+        withdraw_session_title(&mut router);
+        assert!(router.get(SET_SESSION_TITLE_TOOL).is_none());
+        assert!(router.get("ask").is_some(), "only the title tool leaves");
+        assert!(AskServer::with_features(true, true)
+            .tool_router
+            .get(SET_SESSION_TITLE_TOOL)
+            .is_none());
+    }
+
+    #[test]
+    fn antigravity_naming_needs_the_call_bound_to_the_environments_conversation() {
+        use crate::agents::title_sync::AntigravityEnv;
+        let env = || {
+            Some(AntigravityEnv {
+                address: "127.0.0.1:4000".into(),
+                csrf_token: "token".into(),
+                conversation_id: "conv-a".into(),
+            })
+        };
+        let bound = |kind: &str, session: &str| crate::context_binding::AgentBinding {
+            agent_kind: kind.into(),
+            session_id: session.into(),
+        };
+        assert!(antigravity_for_call(env(), Some(&bound("antigravity", "conv-a"))).is_some());
+        // Another conversation served by the same long-lived server, another agent, or no
+        // binding at all: the conversation id in the environment must not be written.
+        assert!(antigravity_for_call(env(), Some(&bound("antigravity", "conv-b"))).is_none());
+        assert!(antigravity_for_call(env(), Some(&bound("claude", "conv-a"))).is_none());
+        assert!(antigravity_for_call(env(), None).is_none());
+        assert!(antigravity_for_call(None, Some(&bound("antigravity", "conv-a"))).is_none());
     }
 
     #[test]

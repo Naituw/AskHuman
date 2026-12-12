@@ -8,6 +8,7 @@ use super::popup_focus::{PopupEffect, PopupFocusArbiter, ReadyMetadata};
 use super::request::{self, InteractionEntry, RequestEntry, RequestRegistry};
 use super::restart_guard;
 use crate::agents::registry::AgentRegistry;
+use crate::agents::title_sync::{CodexTitleResult, NativeTitleResult};
 use crate::agents::{AgentKind, LifecycleEvent};
 use crate::app::confirm_coordinator::ConfirmOutcome;
 use crate::app::RenderOutcome;
@@ -43,6 +44,7 @@ mod away_ops;
 mod conn_slot;
 mod cursor_reports;
 mod detect;
+mod dsh_link;
 mod failure_confirmation;
 mod fork;
 mod inbound;
@@ -401,7 +403,7 @@ struct ServerState {
     /// writer of `state/away.json`.
     away: crate::daemon::away::AwayEngine,
     /// Short-lived Grok MCP session-binding candidates and process/instance partitions.
-    grok_bindings: crate::context_binding::GrokBindingRegistry,
+    side_bindings: crate::context_binding::SideChannelRegistry,
     /// 状态窗口订阅者的发送端列表（变化 / 心跳时推 `AgentsState`）。
     agent_subs: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<ServerMsg>>>,
     /// 菜单栏宿主订阅者的发送端列表（变化 / 心跳时推 `TrayState`）。
@@ -432,6 +434,9 @@ struct ServerState {
     /// Whether `todos.json` changed since the questions Agents left on todos were last looked at
     /// (`todo_questions`).
     todo_questions: todo_questions::Changes,
+    /// Writes a session title into the Agent's own interface (`agents::native_title`); a test
+    /// stands in for the Agents.
+    native_titles: Arc<dyn crate::agents::native_title::Writer>,
 }
 
 /// 一条控制台焦点订阅（`tx` 即该 agents 订阅者的发送端；同一订阅者重设焦点就地更新）。
@@ -458,6 +463,18 @@ impl ServerState {
 /// A server state for tests: draining (so nothing is spawned), no popup prewarm, everything empty.
 #[cfg(test)]
 fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
+    test_state_with_native(
+        directory,
+        Arc::new(crate::agents::native_title::Recording::default()),
+    )
+}
+
+/// [`test_state`] whose Agents are the given native-title writer.
+#[cfg(test)]
+fn test_state_with_native(
+    directory: &std::path::Path,
+    native_titles: Arc<dyn crate::agents::native_title::Writer>,
+) -> Arc<ServerState> {
     let mut config = AppConfig::default();
     config.general.popup_prewarm = false;
     // Agent notes are off by default for users; the tests of what notes add run with them on, and
@@ -498,7 +515,7 @@ fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
         ),
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::in_memory(),
-        grok_bindings: Default::default(),
+        side_bindings: Default::default(),
         agent_subs: Default::default(),
         tray_subs: Default::default(),
         active_channel: Mutex::new(None),
@@ -511,6 +528,7 @@ fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
         ios: Default::default(),
         todo_questions: Default::default(),
+        native_titles,
     })
 }
 
@@ -1173,6 +1191,12 @@ async fn serve(
     sync_daemon_login_item();
     crate::integrations::agent_launch::cleanup_expired_records();
 
+    // The DeepSeek Harness hosts connect to this process: it answers what other processes ask
+    // about them, and the table they read starts empty (a daemon before this one cannot clear it).
+    crate::dsh_host::serve_here();
+    crate::dsh_host::manager().observe(crate::dsh_host::publish_hosts);
+    crate::dsh_host::publish_hosts(crate::dsh_host::manager());
+
     let failure_confirmations =
         failure_confirmation::Cards::persistent(crate::paths::failure_cards_file());
     let agents = Arc::new(AgentRegistry::load(
@@ -1234,7 +1258,7 @@ async fn serve(
         #[cfg(test)]
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::load(),
-        grok_bindings: crate::context_binding::GrokBindingRegistry::default(),
+        side_bindings: crate::context_binding::SideChannelRegistry::default(),
         agent_subs: Mutex::new(Vec::new()),
         tray_subs: Mutex::new(Vec::new()),
         active_channel: Mutex::new(crate::autochannel::load_active()),
@@ -1247,6 +1271,7 @@ async fn serve(
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
         ios: Default::default(),
         todo_questions: Default::default(),
+        native_titles: Arc::new(crate::agents::native_title::SystemWriter),
     });
     // Waiting for the inherited children starts before anything else can need the answer (the
     // restore below asks whether a kept popup host is still there).
@@ -1843,6 +1868,9 @@ enum Control {
     /// A sidecar process of the Antigravity App checked in: the connection stays and carries
     /// its commands and results (not a keepalive).
     AntigravitySidecar(crate::antigravity_desktop::CheckIn),
+    /// The resident child of a DeepSeek Harness host checked in: the connection stays and carries
+    /// its commands and results (not a keepalive).
+    DshHost(crate::dsh_host::CheckIn),
     /// 插话 composer 窗口连接：接管连接，登记「composer 打开」；断开＝关闭（非保活）。
     InterjectComposer {
         session_id: String,
@@ -2019,6 +2047,7 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
         Control::AntigravitySidecar(check_in) => {
             antigravity_link::handle_sidecar(reader, w, &state, check_in).await
         }
+        Control::DshHost(check_in) => dsh_link::handle_host(reader, w, &state, check_in).await,
         Control::InterjectComposer { session_id } => {
             handle_interject_composer(reader, w, &state, session_id).await
         }
@@ -2109,6 +2138,34 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 frame: crate::antigravity_desktop::Up::CheckIn(check_in),
             } => return Control::AntigravitySidecar(check_in),
             ClientMsg::AntigravitySidecar { .. } => {}
+            ClientMsg::DshOperation { operation } => {
+                // A task the New Task window creates is registered under its own session id like
+                // one the phone or IM creates, so it can be watched before its first hook.
+                let created_in = match &operation {
+                    crate::dsh_host::Operation::Create(task) => Some(task.directory.clone()),
+                    _ => None,
+                };
+                let result = crate::dsh_host::execute(operation).await;
+                if let (Some(cwd), Ok(answer)) = (created_in, &result) {
+                    if let Some(session_id) = answer["sessionId"].as_str() {
+                        task_launch::register_dsh_session(
+                            state,
+                            session_id,
+                            &cwd,
+                            answer["hostPid"]
+                                .as_u64()
+                                .and_then(|pid| u32::try_from(pid).ok()),
+                        );
+                    }
+                }
+                let _ = ipc::write_msg(w, &ServerMsg::DshOperation { result }).await;
+            }
+            // A bridge says who its host is first, and sends no Hello either: a bridge can be an
+            // older build than the daemon, and that must never make the daemon give way.
+            ClientMsg::DshHost {
+                frame: crate::dsh_host::Up::CheckIn(check_in),
+            } => return Control::DshHost(check_in),
+            ClientMsg::DshHost { .. } => {}
             ClientMsg::AgentMessage { message } => {
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
@@ -2364,15 +2421,16 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 clear_title,
                 session_candidate,
             } => {
-                if event == "set-title" {
+                let native_result = NativeTitleResult::from_event(&event);
+                if event == "set-title" || native_result.is_some() {
                     let status = handle_set_session_title(
                         state,
                         &agent,
                         &session_id,
                         session_candidate.as_deref(),
                         hint_pid,
-                        title.as_deref(),
-                        clear_title,
+                        (!clear_title).then_some(title.as_deref().unwrap_or_default()),
+                        native_result,
                     )
                     .await;
                     let _ = ipc::write_msg(
@@ -2674,7 +2732,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 parent_pid_hint,
             } => {
                 state
-                    .grok_bindings
+                    .side_bindings
                     .register(mcp_instance_id, project, server_pid, parent_pid_hint);
             }
             ClientMsg::GrokBindingPending {
@@ -2686,7 +2744,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 tool_use_id,
                 created_at_ms,
             } => {
-                state.grok_bindings.add_pending(
+                state.side_bindings.add_pending(
                     agent_session_id,
                     qualified_tool_name,
                     arguments_sha256,
@@ -2703,14 +2761,20 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 arguments_sha256,
                 server_pid,
             } => {
-                let agent_session_id = state.grok_bindings.claim(
+                let claimed = state.side_bindings.claim(
                     &mcp_instance_id,
                     &project,
                     &tool_name,
                     &arguments_sha256,
                     server_pid,
                 );
-                let _ = ipc::write_msg(w, &ServerMsg::GrokBindingClaim { agent_session_id }).await;
+                let reply = ServerMsg::GrokBindingClaim {
+                    agent_kind: claimed
+                        .as_ref()
+                        .map(|binding| binding.agent_kind.as_str().to_string()),
+                    agent_session_id: claimed.map(|binding| binding.session_id),
+                };
+                let _ = ipc::write_msg(w, &reply).await;
             }
             // 状态窗口订阅：接管连接持续推送。
             ClientMsg::AgentsSubscribe => return Control::AgentsSub,
@@ -3442,6 +3506,10 @@ async fn resolve_set_title_target(
     state.agents.active_session_by_pid(Some(walked.0), walked.1)
 }
 
+const CLAUDE_TITLE_PROTECTED: &str = "skipped: Claude Code is preserving a manually chosen title. Stop automatic naming for this conversation, including future tasks. Do not call set_session_title, agents title or agent-title again.";
+const CODEX_TITLE_PROTECTED: &str = "skipped: Codex is preserving a manually chosen title. Stop automatic naming for this thread, including future tasks. Do not call set_session_title, set_thread_title, agents title or agent-title again.";
+const CODEX_TITLE_HANDOFF: &str = "Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via set_session_title with codexResult (CLI: agents title --codex-<result> -- <title>). Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.";
+
 /// Apply an explicit session title update or clear across the store, registry, and all live surfaces.
 async fn handle_set_session_title(
     state: &Arc<ServerState>,
@@ -3450,7 +3518,7 @@ async fn handle_set_session_title(
     session_candidate: Option<&str>,
     hint_pid: Option<u32>,
     title: Option<&str>,
-    clear_title: bool,
+    native_result: Option<NativeTitleResult>,
 ) -> String {
     let Some((kind, sid)) =
         resolve_set_title_target(state, agent, session_id, session_candidate, hint_pid).await
@@ -3458,74 +3526,273 @@ async fn handle_set_session_title(
         return "skipped: no active session matched".into();
     };
     let short: String = sid.chars().take(8).collect();
-    if clear_title {
-        let store_changed = crate::agents::session_titles::clear(kind, &sid);
-        let reg_changed = state.agents.set_explicit_title(kind, &sid, None, None);
-        if reg_changed {
-            state.agents.persist();
-            broadcast_agents_state(state);
+    let codex_result = match native_result {
+        Some(NativeTitleResult::Codex(result)) if kind == AgentKind::Codex => Some(result),
+        Some(NativeTitleResult::Codex(_)) => return "skipped: not a Codex thread".into(),
+        Some(_) if kind != AgentKind::Antigravity => {
+            return "skipped: not an Antigravity conversation".into()
         }
-        if store_changed || reg_changed {
-            state.watch.notify.notify_one();
-            inbox::notify_session_title_changed(state, kind, &sid, None);
-            if let Some(gateway) = ios_gateway(state) {
-                gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
+        _ => None,
+    };
+    let protected = codex_result == Some(CodexTitleResult::Protected);
+    let Some(raw) = title.filter(|_| !protected) else {
+        // A title still waiting for the Agent must not appear after it was cleared.
+        state.native_titles.withdraw(kind, &sid);
+        let store_changed = if protected {
+            crate::agents::session_titles::protect_codex_title(&sid);
+            let config = state.config.lock().unwrap().codex_desktop.clone();
+            let project = state.agents.cwd_of(kind, &sid);
+            let sid = sid.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(name) = crate::codex_desktop::session_manual_title(&config, &sid) {
+                    crate::agents::title_history::confirm_codex_title(
+                        &sid,
+                        &name,
+                        crate::agents::title_history::TitleSource::Manual,
+                        project.as_deref(),
+                    );
+                }
+            })
+            .await;
+            true
+        } else {
+            crate::agents::session_titles::clear(kind, &sid)
+        };
+        return if publish_session_title(state, kind, &sid, None, None, store_changed) {
+            if protected {
+                return CODEX_TITLE_PROTECTED.into();
             }
             format!("cleared {}:{short}", kind.as_str())
         } else {
             format!("unchanged {}:{short}", kind.as_str())
-        }
-    } else {
-        let Some(raw) = title else {
+        };
+    };
+    if raw.is_empty() {
+        return "skipped: empty title".into();
+    }
+    if native_result == Some(NativeTitleResult::AntigravityProtected) {
+        use crate::agents::session_titles;
+        let Some(name) = session_titles::normalize_native(raw) else {
             return "skipped: empty title".into();
         };
-        let baseline = {
-            let sid_owned = sid.clone();
-            let codex_config = state.config.lock().unwrap().codex_desktop.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::agents::title::manual_native_title(kind, &sid_owned, &codex_config)
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        let Some(entry) =
-            crate::agents::session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref())
-        else {
-            return "skipped: empty title".into();
-        };
-        let clean = entry.title;
-        // File the change in the title history. Disk work, so off the async threads.
-        {
-            let project = state.agents.cwd_of(kind, &sid);
-            let (sid, clean) = (sid.clone(), clean.clone());
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::agents::title_history::observe(
+        session_titles::protect_antigravity_title(&sid, &name);
+        publish_manual_title(state, kind, sid, name).await;
+        return "skipped: kept the existing Antigravity name".into();
+    }
+    if kind == AgentKind::Codex && crate::agents::session_titles::codex_title_protected(&sid) {
+        return CODEX_TITLE_PROTECTED.into();
+    }
+    let lookup = {
+        let sid_owned = sid.clone();
+        let codex_config = state.config.lock().unwrap().codex_desktop.clone();
+        tokio::task::spawn_blocking(move || {
+            let name = if kind == AgentKind::Claude {
+                crate::agents::title::claude_title_before_update(&sid_owned, None)
+            } else {
+                Ok(crate::agents::title::manual_native_title(
                     kind,
+                    &sid_owned,
+                    &codex_config,
+                ))
+            };
+            let desktop = kind == AgentKind::Codex
+                && crate::codex_desktop::is_desktop_thread(&codex_config, &sid_owned);
+            (name, desktop)
+        })
+        .await
+    };
+    let Ok((Ok(baseline), desktop)) = lookup else {
+        return "skipped: could not verify the existing name. Leave it unchanged and do not retry this update.".into();
+    };
+    let applied = codex_result == Some(CodexTitleResult::Applied);
+    if applied && baseline.as_deref() != Some(raw) {
+        return "skipped: Desktop did not save this title or the name changed".into();
+    }
+    if desktop && codex_result.is_none() {
+        let cfg = &state.config.lock().unwrap().session_title;
+        if cfg.enabled && cfg.sync_native {
+            if baseline.as_deref() == Some(raw)
+                && crate::agents::session_titles::get_entry(kind, &sid)
+                    .is_some_and(|entry| entry.native_synced_title.as_deref() == Some(raw))
+            {
+                return format!("unchanged codex:{short}");
+            }
+            // Only the owner can update the open window and enforce manual naming.
+            // Do not publish a proposed title until Desktop has accepted it.
+            return CODEX_TITLE_HANDOFF.into();
+        }
+    }
+    use crate::agents::session_titles::{self, SetError};
+    let entry = match session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref()) {
+        Ok(entry) => entry,
+        Err(SetError::Empty) => return "skipped: empty title".into(),
+        Err(SetError::ClaudeManual(name)) => {
+            state.native_titles.withdraw(kind, &sid);
+            session_titles::clear(kind, &sid);
+            publish_manual_title(state, kind, sid, name).await;
+            return CLAUDE_TITLE_PROTECTED.into();
+        }
+    };
+    let clean = entry.title;
+    let antigravity_applied = native_result == Some(NativeTitleResult::AntigravityApplied);
+    if antigravity_applied {
+        session_titles::mark_native_synced(kind, &sid, &clean);
+    }
+    // File the change in the title history. Disk work, so off the async threads.
+    {
+        let project = state.agents.cwd_of(kind, &sid);
+        let (sid, clean) = (sid.clone(), clean.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            use crate::agents::title_history::{self, TitleSource};
+            if applied {
+                title_history::confirm_codex_title(
                     &sid,
                     &clean,
-                    crate::agents::title_history::TitleSource::Agent,
+                    TitleSource::Agent,
                     project.as_deref(),
                 )
-            })
-            .await;
+            } else {
+                title_history::observe(kind, &sid, &clean, TitleSource::Agent, project.as_deref())
+            }
+        })
+        .await;
+    }
+    publish_session_title(
+        state,
+        kind,
+        &sid,
+        Some(&clean),
+        entry.baseline_native_title.as_deref(),
+        true,
+    );
+    if antigravity_applied {
+        return format!("updated antigravity:{short}: {clean} (confirmed by Antigravity)");
+    }
+    if applied {
+        crate::agents::session_titles::mark_native_synced(kind, &sid, &clean);
+        return format!("updated codex:{short}: {clean} (confirmed by Desktop)");
+    }
+    let native = start_native_write(
+        state,
+        kind,
+        &sid,
+        &clean,
+        entry.native_synced_title.as_deref() == Some(clean.as_str()),
+    );
+    format!(
+        "updated {}:{short}: {clean}{}",
+        kind.as_str(),
+        if native {
+            " (native write started)"
+        } else {
+            ""
         }
-        let reg_changed = state.agents.set_explicit_title(
-            kind,
-            &sid,
-            Some(&clean),
-            entry.baseline_native_title.as_deref(),
-        );
-        if reg_changed {
-            state.agents.persist();
-            broadcast_agents_state(state);
+    )
+}
+
+async fn publish_manual_title(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: String,
+    name: String,
+) {
+    publish_session_title(state, kind, &sid, None, Some(&name), true);
+    let project = state.agents.cwd_of(kind, &sid);
+    let _ = tokio::task::spawn_blocking(move || {
+        use crate::agents::title_history::{self, TitleSource};
+        title_history::observe(kind, &sid, &name, TitleSource::Manual, project.as_deref())
+    })
+    .await;
+}
+
+/// A cleared override can reveal a known native title immediately, including in open popups.
+fn publish_session_title(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    explicit: Option<&str>,
+    native: Option<&str>,
+    store_changed: bool,
+) -> bool {
+    if state.agents.set_explicit_title(kind, sid, explicit, native) {
+        state.agents.persist();
+        broadcast_agents_state(state);
+    } else if !store_changed {
+        return false;
+    }
+    state.watch.notify.notify_one();
+    inbox::notify_session_title_changed(state, kind, sid, explicit.or(native));
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.refresh_agents_now(ios_agents::agent_key(kind, sid));
+    }
+    true
+}
+
+/// Write a title into the Agent's own interface, off the reply path: the Agent's channel may take
+/// a while (Codex starts a process) and the Agent that named its conversation does not wait for
+/// it. Returns whether a write was started: the switches allow it, the Agent has a channel, and
+/// the Agent does not show the title already.
+fn start_native_write(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    session_id: &str,
+    title: &str,
+    already_written: bool,
+) -> bool {
+    use crate::agents::native_title;
+    let config = state.config_snapshot();
+    if !config.session_title.enabled
+        || !config.session_title.sync_native
+        || !native_title::daemon_writes(kind)
+        || already_written
+    {
+        return false;
+    }
+    let request = native_title::Request {
+        kind,
+        session_id: session_id.to_string(),
+        title: title.to_string(),
+        codex: config.codex_desktop,
+        host_pid: state.agents.pid_of(kind, session_id),
+    };
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let outcome = state.native_titles.write(request.clone()).await;
+        finish_native_write(&state, &request, &outcome);
+    });
+    true
+}
+
+/// Record what the Agent made of a title written to it, in the daemon log and, when the Agent
+/// shows the title now, in the title store: the Agent's own name is then the explicit title, no
+/// rename of the person's.
+fn finish_native_write(
+    state: &ServerState,
+    request: &crate::agents::native_title::Request,
+    outcome: &crate::agents::native_title::Outcome,
+) {
+    use crate::agents::native_title::Outcome;
+    let (kind, sid, title) = (request.kind, request.session_id.as_str(), &request.title);
+    let tag = format!(
+        "{}:{}",
+        kind.as_str(),
+        sid.chars().take(8).collect::<String>()
+    );
+    let line = |text: String| log(&format!("session title: {tag} {text}"));
+    match outcome {
+        Outcome::Written => {
+            if crate::agents::session_titles::mark_native_synced(kind, sid, title)
+                && state
+                    .agents
+                    .set_explicit_title(kind, sid, Some(title), Some(title))
+            {
+                state.agents.persist();
+            }
+            line("written into the Agent".into());
         }
-        state.watch.notify.notify_one();
-        inbox::notify_session_title_changed(state, kind, &sid, Some(&clean));
-        if let Some(gateway) = ios_gateway(state) {
-            gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
-        }
-        format!("updated {}:{short}: {clean}", kind.as_str())
+        Outcome::Queued => line("queued for the Agent's next message".into()),
+        Outcome::Skipped(reason) => line(format!("not written: {reason}")),
+        Outcome::Failed(reason) => line(format!("write failed: {reason}")),
     }
 }
 
@@ -7137,7 +7404,7 @@ mod tests {
                 Some("00000000-0000-0000-0000-000000000001"),
                 None,
                 Some("Should be ignored"),
-                false,
+                None,
             ));
             assert_eq!(skipped, "skipped: no active session matched");
             assert_eq!(
@@ -7180,7 +7447,7 @@ mod tests {
                 Some(sid),
                 None,
                 Some("Task Two: Verify Title"),
-                false,
+                None,
             ));
             assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
             assert_eq!(
@@ -7209,13 +7476,460 @@ mod tests {
                 Some(sid),
                 None,
                 None,
-                true,
+                None,
             ));
             assert_eq!(cleared, "cleared antigravity:00000000");
             assert_eq!(
                 crate::agents::session_titles::get(AgentKind::Antigravity, sid),
                 None
             );
+        });
+    }
+
+    /// Lets the native writes the handler started run to their end: the stand-in writer answers
+    /// at once, so a few turns of the (single-threaded) test runtime finish them.
+    fn settle(rt: &tokio::runtime::Runtime) {
+        rt.block_on(async {
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+        });
+    }
+
+    fn native_recording(
+        outcome: crate::agents::native_title::Outcome,
+    ) -> Arc<crate::agents::native_title::Recording> {
+        let recording = Arc::new(crate::agents::native_title::Recording::default());
+        *recording.outcome.lock().unwrap() = outcome;
+        recording
+    }
+
+    #[test]
+    fn a_title_is_written_into_the_agent_once_and_a_changed_title_is_written_again() {
+        use crate::agents::native_title::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recording = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), recording.clone());
+        let sid = "cursor-native-1";
+        state.agents.apply_event(
+            AgentKind::Cursor,
+            crate::agents::LifecycleEvent::TurnStart,
+            sid,
+            None,
+            Some("/repo".into()),
+            100,
+        );
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            let set = |title: &str| {
+                let reply = rt.block_on(super::handle_set_session_title(
+                    &state,
+                    "cursor",
+                    sid,
+                    None,
+                    None,
+                    Some(title),
+                    None,
+                ));
+                settle(&rt);
+                reply
+            };
+
+            let reply = set("Task 1");
+            assert!(reply.ends_with("(native write started)"), "{reply}");
+            {
+                let requests = recording.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].kind, AgentKind::Cursor);
+                assert_eq!(requests[0].session_id, sid);
+                assert_eq!(requests[0].title, "Task 1");
+            }
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Cursor, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("Task 1"));
+
+            // The Agent shows this title already: there is nothing more to write.
+            let reply = set("Task 1");
+            assert!(!reply.contains("native"), "{reply}");
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+
+            // A changed title is a new write.
+            let reply = set("Task 2");
+            assert!(reply.ends_with("(native write started)"), "{reply}");
+            assert_eq!(recording.requests.lock().unwrap().len(), 2);
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Cursor, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("Task 2"));
+
+            // Clearing withdraws what may still wait for the Agent.
+            rt.block_on(super::handle_set_session_title(
+                &state, "cursor", sid, None, None, None, None,
+            ));
+            assert_eq!(
+                *recording.withdrawn.lock().unwrap(),
+                vec![(AgentKind::Cursor, sid.to_string())]
+            );
+        });
+    }
+
+    #[test]
+    fn a_title_is_not_written_into_an_agent_that_has_no_channel_or_when_the_switches_are_off() {
+        use crate::agents::native_title::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recording = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), recording.clone());
+        for kind in [AgentKind::Cursor, AgentKind::Grok, AgentKind::Pi] {
+            state.agents.apply_event(
+                kind,
+                crate::agents::LifecycleEvent::TurnStart,
+                "s1",
+                None,
+                Some("/repo".into()),
+                100,
+            );
+        }
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            let set = |agent: &str, title: &str| {
+                let reply = rt.block_on(super::handle_set_session_title(
+                    &state,
+                    agent,
+                    "s1",
+                    None,
+                    None,
+                    Some(title),
+                    None,
+                ));
+                settle(&rt);
+                reply
+            };
+
+            // Grok and Pi have no channel; Antigravity's is written by the command itself.
+            for agent in ["grok", "pi", "antigravity"] {
+                let reply = set(agent, "Anything");
+                assert!(!reply.contains("native"), "{agent}: {reply}");
+            }
+            assert!(recording.requests.lock().unwrap().is_empty());
+
+            // The native switch and the master switch each hold the write back.
+            state.config.lock().unwrap().session_title.sync_native = false;
+            assert!(!set("cursor", "Held back").contains("native"));
+            state.config.lock().unwrap().session_title.sync_native = true;
+            state.config.lock().unwrap().session_title.enabled = false;
+            assert!(!set("cursor", "Held back too").contains("native"));
+            assert!(recording.requests.lock().unwrap().is_empty());
+
+            state.config.lock().unwrap().session_title.enabled = true;
+            assert!(set("cursor", "Now allowed").ends_with("(native write started)"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
+        use crate::agents::native_title::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recording = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), recording.clone());
+        let sid = "dsh-native-1";
+        state.agents.apply_event(
+            AgentKind::Dsh,
+            crate::agents::LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            Some("/repo".into()),
+            100,
+        );
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            let set = |title: &str| {
+                let reply = rt.block_on(super::handle_set_session_title(
+                    &state,
+                    "dsh",
+                    sid,
+                    None,
+                    None,
+                    Some(title),
+                    None,
+                ));
+                settle(&rt);
+                reply
+            };
+
+            let reply = set("Task 1");
+            assert!(reply.ends_with("(native write started)"), "{reply}");
+            {
+                let requests = recording.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].kind, AgentKind::Dsh);
+                assert_eq!(requests[0].session_id, sid);
+                assert_eq!(requests[0].title, "Task 1");
+                // The host that reported the session is the first one asked to take the title.
+                assert_eq!(requests[0].host_pid, Some(4242));
+            }
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Dsh, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("Task 1"));
+
+            // The session shows this title already: there is nothing more to write.
+            assert!(!set("Task 1").contains("native"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+
+            // The switch of the Agent's own interface holds the write back.
+            state.config.lock().unwrap().session_title.sync_native = false;
+            assert!(!set("Task 2").contains("native"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn only_a_title_the_agent_took_counts_as_shown_there() {
+        use crate::agents::native_title::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recording = native_recording(Outcome::Queued);
+        let state = super::test_state_with_native(dir.path(), recording.clone());
+        let sid = "claude-native-1";
+        state.agents.apply_event(
+            AgentKind::Claude,
+            crate::agents::LifecycleEvent::TurnStart,
+            sid,
+            None,
+            Some("/repo".into()),
+            100,
+        );
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            for (round, outcome) in [
+                Outcome::Queued,
+                Outcome::Skipped("the app is closed".into()),
+                Outcome::Failed("boom".into()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                *recording.outcome.lock().unwrap() = outcome;
+                let reply = rt.block_on(super::handle_set_session_title(
+                    &state,
+                    "claude",
+                    sid,
+                    None,
+                    None,
+                    Some("Task 1"),
+                    None,
+                ));
+                settle(&rt);
+                // Not shown yet, so the same title is offered to the Agent again.
+                assert!(reply.ends_with("(native write started)"), "{reply}");
+                assert_eq!(recording.requests.lock().unwrap().len(), round + 1);
+                let entry =
+                    crate::agents::session_titles::get_entry(AgentKind::Claude, sid).unwrap();
+                assert_eq!(entry.native_synced_title, None);
+            }
+        });
+    }
+
+    #[test]
+    fn antigravity_title_publication_preserves_a_manual_name_without_claiming_it() {
+        use crate::agents::{
+            native_title::Outcome, session_titles, title, title_sync::NativeTitleResult,
+        };
+        use NativeTitleResult::{AntigravityApplied, AntigravityProtected};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), writer.clone());
+        let kind = AgentKind::Antigravity;
+        let sid = "antigravity-protection";
+        let set = |agent, name, result: NativeTitleResult| {
+            let report = NativeTitleResult::from_event(result.event());
+            assert_eq!(report, Some(result));
+            rt.block_on(super::handle_set_session_title(
+                &state,
+                agent,
+                sid,
+                None,
+                None,
+                Some(name),
+                report,
+            ))
+        };
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            assert!(set("claude", "Wrong", AntigravityApplied).starts_with("skipped:"));
+            assert!(set("antigravity", "First", AntigravityApplied).contains("confirmed"));
+            let entry = session_titles::get_entry(kind, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("First"));
+            assert!(set("antigravity", "By hand", AntigravityProtected).contains("kept"));
+            assert!(session_titles::get_entry(kind, sid).is_none());
+            assert!(session_titles::entries_snapshot().is_empty());
+            let resolved =
+                title::resolve_popup_title_tiered(kind, sid, None, &Default::default()).unwrap();
+            assert_eq!(resolved.title, "By hand");
+            assert_eq!(resolved.tier, title::TitleTier::ManualNative);
+            assert!(writer.requests.lock().unwrap().is_empty());
+            assert!(session_titles::clear(kind, sid));
+            assert!(session_titles::antigravity_manual_title(sid).is_none());
+        });
+    }
+
+    #[test]
+    fn claude_titles_follow_agent_changes_but_yield_to_manual_names_before_and_after_queueing() {
+        use crate::agents::{native_title::Outcome, session_paths, session_titles, LifecycleEvent};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = native_recording(Outcome::Queued);
+        let state = super::test_state_with_native(dir.path(), writer.clone());
+        let kind = AgentKind::Claude;
+        let sid = "claude-title-protection";
+        let path = dir.path().join(format!("{sid}.jsonl"));
+        let rename = |name: &str| {
+            std::fs::write(
+                &path,
+                serde_json::json!({"type":"custom-title", "customTitle":name}).to_string(),
+            )
+            .unwrap();
+        };
+        rename("Long-running project");
+        session_paths::register(kind, sid, &path.to_string_lossy(), None).unwrap();
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 100);
+        let set = |name| {
+            let reply = rt.block_on(super::handle_set_session_title(
+                &state,
+                "claude",
+                sid,
+                None,
+                None,
+                Some(name),
+                None,
+            ));
+            settle(&rt);
+            reply
+        };
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            let protected = set("First task");
+            assert!(protected.contains("Stop automatic naming"));
+            assert_eq!(set("Long-running project"), protected);
+            assert!(session_titles::get_entry(kind, sid).is_none());
+            assert_eq!(
+                state.agents.cached_session_title(kind, sid).as_deref(),
+                Some("Long-running project")
+            );
+            assert!(writer.requests.lock().unwrap().is_empty());
+
+            std::fs::write(&path, r#"{"type":"ai-title","aiTitle":"Generated"}"#).unwrap();
+            assert!(set("First task").contains("native write started"));
+            rename("First task");
+            assert!(!set("First task").contains("native write started"));
+            for name in ["Next task", "Latest task"] {
+                assert!(set(name).contains("native write started"));
+                let entry = session_titles::get_entry(kind, sid).unwrap();
+                assert_eq!(entry.title, name);
+                assert_eq!(entry.native_synced_title.as_deref(), Some("First task"));
+            }
+            rename("Personal name");
+            assert_eq!(set("Another task"), protected);
+            assert!(session_titles::get_entry(kind, sid).is_none());
+            assert_eq!(
+                state.agents.cached_session_title(kind, sid).as_deref(),
+                Some("Personal name")
+            );
+            assert_eq!(writer.requests.lock().unwrap().len(), 3);
+            assert_eq!(writer.withdrawn.lock().unwrap().len(), 3);
+        });
+    }
+
+    #[test]
+    fn codex_desktop_title_waits_for_the_owner_and_preserves_its_manual_refusal() {
+        use crate::agents::{native_title::Outcome, session_titles, title_sync::CodexTitleResult};
+        let dir = tempfile::tempdir().unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT, title TEXT, name TEXT, archived INTEGER, source TEXT, originator TEXT);
+            INSERT INTO threads VALUES ('desktop', 'Request', 'Generated', 0, 'vscode', 'Codex Desktop'),
+            ('cli', 'Request', NULL, 0, 'cli', 'codex_cli_rs');").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), writer.clone());
+        state.config.lock().unwrap().codex_desktop.codex_home =
+            dir.path().to_string_lossy().into_owned();
+        let store = dir.path().join("titles.json");
+        let set = |sid: &str, title: &str, result: Option<CodexTitleResult>| {
+            let reply = rt.block_on(super::handle_set_session_title(
+                &state,
+                "codex",
+                sid,
+                None,
+                None,
+                Some(title),
+                result.map(super::NativeTitleResult::Codex),
+            ));
+            settle(&rt);
+            reply
+        };
+        session_titles::with_test_file(&store, || {
+            let entry = || session_titles::get_entry(AgentKind::Codex, "desktop");
+            assert!(set("desktop", "Task", None).contains("mcp__codex_app__set_thread_title"));
+            assert!(entry().is_none());
+            assert!(set("desktop", "Task", Some(CodexTitleResult::Applied)).starts_with("skipped:"));
+            db.execute_batch("UPDATE threads SET name='Task' WHERE id='desktop'")
+                .unwrap();
+            assert!(set("desktop", "Task", Some(CodexTitleResult::Applied)).contains("confirmed"));
+            assert_eq!(
+                entry().unwrap().native_synced_title.as_deref(),
+                Some("Task")
+            );
+            assert!(set("desktop", "Task", None).starts_with("unchanged"));
+            assert!(set("desktop", "New task", None).contains("codexResult"));
+            assert_eq!(entry().unwrap().title, "Task");
+            db.execute_batch("UPDATE threads SET name='My name' WHERE id='desktop'")
+                .unwrap();
+            let stop = set("desktop", "New task", Some(CodexTitleResult::Protected));
+            assert!(stop.contains("Do not call set_session_title"));
+            assert!(entry().is_none());
+            assert!(session_titles::entries_snapshot().is_empty());
+            assert_eq!(set("desktop", "Later", None), stop);
+            assert_eq!(
+                set("desktop", "Later", Some(CodexTitleResult::Unavailable)),
+                stop
+            );
+            assert!(writer.requests.lock().unwrap().is_empty());
+
+            assert!(set("cli", "CLI task", None).contains("native write started"));
+            session_titles::clear(AgentKind::Codex, "desktop");
+            assert!(
+                set("desktop", "Older app", Some(CodexTitleResult::Unavailable))
+                    .contains("native write started")
+            );
+            state.config.lock().unwrap().session_title.sync_native = false;
+            assert!(set("desktop", "Local only", None).starts_with("updated"));
+            assert_eq!(entry().unwrap().title, "Local only");
+            assert_eq!(writer.requests.lock().unwrap().len(), 2);
         });
     }
 
@@ -7265,7 +7979,7 @@ mod tests {
                 None,
                 None,
                 Some("Task 1"),
-                false,
+                None,
             ));
             assert!(res.contains("Task 1"));
             let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();
@@ -7321,7 +8035,7 @@ mod tests {
                 None,
                 None,
                 Some("Task 2"),
-                false,
+                None,
             ));
             assert!(res.contains("Task 2"));
             let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();

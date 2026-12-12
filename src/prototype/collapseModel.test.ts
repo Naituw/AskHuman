@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
   arrive, browse, collapseWindow, defaultOpenTarget, emptyState, finish, markSecondary, nextPrimary,

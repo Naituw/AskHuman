@@ -11,6 +11,7 @@ import antigravitySvg from "../../../ios/Tools/agent-logos/antigravity.svg?raw";
 import claudeSvg from "../../../ios/Tools/agent-logos/claude.svg?raw";
 import codexSvg from "../../../ios/Tools/agent-logos/codex.svg?raw";
 import cursorSvg from "../../../ios/Tools/agent-logos/cursor.svg?raw";
+import dshSvg from "../../../ios/Tools/agent-logos/dsh.svg?raw";
 import grokSvg from "../../../ios/Tools/agent-logos/grok.svg?raw";
 import piSvg from "../../../ios/Tools/agent-logos/pi.svg?raw";
 import askhumanSvg from "./logos/askhuman.svg?raw";
@@ -95,6 +96,12 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
     shade: "light",
     mark: { svg: antigravitySvg, scale: 0.62 },
   },
+  // DeepSeek's blue with the whale in white.
+  dsh: {
+    tile: "linear-gradient(180deg, #6f88ff, #4d6bfe)",
+    hairline: LIGHT_HAIRLINE,
+    mark: { svg: dshSvg, scale: 0.6, paint: WHITE },
+  },
   // Non-Agent / CLI / direct calls: the porcelain tile and blue question-mark bubble shared with the arrival notice.
   askhuman: {
     tile: "linear-gradient(145deg, #fff 10%, #f8fbff 47%, #eaf1fb)",
@@ -155,6 +162,7 @@ export const KNOWN_AGENT_IDS: ReadonlySet<string> = new Set([
   "grok",
   "pi",
   "antigravity",
+  "dsh",
 ]);
 
 /** Whether an Agent kind maps to a known brand badge (as opposed to a direct/non-Agent caller). */

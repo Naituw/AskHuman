@@ -1,4 +1,8 @@
-//! User-level PermissionRequest hook capability for Claude Code and Codex.
+//! User-level PermissionRequest capability for Claude Code, Codex and DeepSeek Harness.
+//!
+//! Claude Code and Codex carry it as a hook in their own configuration. DeepSeek Harness has no
+//! hooks: the flag lives in the AskHuman-generated plugin (`dsh_plugin`), which answers the host's
+//! approval requests through the same `__permission-hook` adapter.
 
 use super::agent_rules::AgentTarget;
 use super::hook_edit;
@@ -33,10 +37,15 @@ struct Preferences {
     claude: Option<bool>,
     #[serde(default)]
     codex: Option<bool>,
+    #[serde(default)]
+    dsh: Option<bool>,
 }
 
 pub fn supported(target: AgentTarget) -> bool {
-    matches!(target, AgentTarget::ClaudeCode | AgentTarget::Codex)
+    matches!(
+        target,
+        AgentTarget::ClaudeCode | AgentTarget::Codex | AgentTarget::Dsh
+    )
 }
 
 pub fn enabled(target: AgentTarget) -> bool {
@@ -44,6 +53,7 @@ pub fn enabled(target: AgentTarget) -> bool {
     match target {
         AgentTarget::ClaudeCode => preferences.claude.unwrap_or(true),
         AgentTarget::Codex => preferences.codex.unwrap_or(true),
+        AgentTarget::Dsh => preferences.dsh.unwrap_or(true),
         _ => false,
     }
 }
@@ -57,6 +67,7 @@ pub fn set_enabled(target: AgentTarget, value: bool) -> Result<()> {
     match target {
         AgentTarget::ClaudeCode => preferences.claude = Some(value),
         AgentTarget::Codex => preferences.codex = Some(value),
+        AgentTarget::Dsh => preferences.dsh = Some(value),
         _ => unreachable!(),
     }
     save_preferences(&preferences)?;
@@ -82,6 +93,27 @@ pub fn status(target: AgentTarget) -> PermissionStatus {
             installed: false,
             outdated: false,
             needs_update: false,
+            known_blocked_reason: None,
+            other_handlers_detected: false,
+        };
+    }
+    if target == AgentTarget::Dsh {
+        let plugin = super::dsh_plugin::status();
+        let enabled = enabled(target);
+        let mode = super::agent_mode::current(target);
+        let outdated = plugin.permission && plugin.outdated;
+        let needs_update = if mode == super::agent_mode::Mode::None || !enabled {
+            plugin.permission
+        } else {
+            !plugin.permission || outdated
+        };
+        return PermissionStatus {
+            supported: true,
+            unsupported_reason: None,
+            enabled,
+            installed: plugin.permission,
+            outdated,
+            needs_update,
             known_blocked_reason: None,
             other_handlers_detected: false,
         };
@@ -159,6 +191,9 @@ pub(crate) fn install_unlocked(target: AgentTarget) -> Result<()> {
     if !supported(target) {
         return Ok(());
     }
+    if target == AgentTarget::Dsh {
+        return super::dsh_plugin::set_permission_enabled(true);
+    }
     let path = hook_path(target);
     let original_hooks = std::fs::read(&path).ok();
     let original_config = (target == AgentTarget::Codex)
@@ -198,6 +233,9 @@ pub(crate) fn install_unlocked(target: AgentTarget) -> Result<()> {
 pub(crate) fn uninstall_unlocked(target: AgentTarget) -> Result<()> {
     if !supported(target) {
         return Ok(());
+    }
+    if target == AgentTarget::Dsh {
+        return super::dsh_plugin::set_permission_enabled(false);
     }
     let path = hook_path(target);
     let Ok(existing) = std::fs::read_to_string(&path) else {

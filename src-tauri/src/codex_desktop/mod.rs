@@ -247,6 +247,10 @@ pub(crate) fn session_title(config: &Config, session_id: &str) -> Option<String>
     runtime::session_title(config, session_id)
 }
 
+pub(crate) fn is_desktop_thread(config: &Config, session_id: &str) -> bool {
+    runtime::is_desktop_thread(&runtime::data_home(config), session_id)
+}
+
 pub(crate) fn session_manual_title(config: &Config, session_id: &str) -> Option<String> {
     runtime::session_manual_title(config, session_id)
 }
@@ -918,7 +922,7 @@ fn save(path: &std::path::Path, value: &Value) -> Result<(), String> {
     }
     let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
     file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
-        .and_then(|_| file.sync_all())
+        .and_then(|_| crate::durable_sync::sync_all(&file))
         .map_err(|e| e.to_string())?;
     std::fs::rename(temporary, path).map_err(|e| e.to_string())
 }

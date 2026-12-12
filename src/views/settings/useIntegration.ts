@@ -29,6 +29,8 @@ import {
   getPrompt,
   collaborationStyleDefaults,
   saveCollaborationStyle,
+  saveSessionTitleSettings,
+  clearSessionTitleHistory,
 } from "../../lib/ipc";
 import type {
   AgentId,
@@ -37,6 +39,7 @@ import type {
   AgentTaskReadiness,
   CollaborationStyle,
   CollaborationStyleApplyResult,
+  SessionTitleConfig,
 } from "../../lib/types";
 import { isMac, isWindows, supportsAgentTasks } from "../../lib/platform";
 import type { SettingsCore } from "./context";
@@ -97,6 +100,7 @@ export function useIntegration(
     { id: "grok", title: "Grok", hasTimeoutHook: false, hasCli: false, hasMcp: true, instructionKind: "skill", recommended: "mcp" },
     { id: "antigravity", title: "Antigravity", hasTimeoutHook: false, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "mcp" },
     { id: "pi", title: "Pi", hasTimeoutHook: true, hasCli: true, hasMcp: false, instructionKind: "rule", recommended: "cli" },
+    { id: "dsh", title: "DeepSeek Harness", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
   ];
 
   const emptyMode = (): AgentModeStatus => ({
@@ -156,6 +160,7 @@ export function useIntegration(
     mcpGrant: null,
     profiles: [],
     discoveredProfiles: [],
+    titleNative: "none",
   });
   const modes = ref<Record<AgentId, AgentModeStatus>>({
     cursor: emptyMode(),
@@ -164,6 +169,7 @@ export function useIntegration(
     grok: emptyMode(),
     pi: emptyMode(),
     antigravity: emptyMode(),
+    dsh: emptyMode(),
   });
   const modeBusy = ref<Record<AgentId, boolean>>({
     cursor: false,
@@ -172,6 +178,7 @@ export function useIntegration(
     grok: false,
     pi: false,
     antigravity: false,
+    dsh: false,
   });
   const modeMessage = ref<Record<AgentId, string | null>>({
     cursor: null,
@@ -180,6 +187,7 @@ export function useIntegration(
     grok: null,
     pi: null,
     antigravity: null,
+    dsh: null,
   });
   const modeError = ref<Record<AgentId, boolean>>({
     cursor: false,
@@ -188,6 +196,7 @@ export function useIntegration(
     grok: false,
     pi: false,
     antigravity: false,
+    dsh: false,
   });
 
   const modeReadError = ref<Partial<Record<AgentId, boolean>>>({});
@@ -690,6 +699,67 @@ export function useIntegration(
     await saveAgentCollaborationStyle(agent, preference?.style ?? null, preference?.customText ?? null, true);
   }
 
+  // Session titles: the switches the Agents' instructions follow. A save also rewrites the
+  // instructions of the Agents whose rule changed, and says how each went.
+  const sessionTitleBusy = ref(false);
+  const sessionTitleError = ref<string | null>(null);
+  const sessionTitleResults = ref<CollaborationStyleApplyResult[]>([]);
+  const sessionTitleMessage = ref("");
+
+  /** The settings as the window holds them; everything on until a save says otherwise. */
+  const sessionTitle = computed<SessionTitleConfig>(() => {
+    const saved = config.value?.sessionTitle;
+    const on = Object.fromEntries(AGENTS.map((agent) => [agent.id, true])) as Record<AgentId, boolean>;
+    return {
+      enabled: saved?.enabled ?? true,
+      perAgent: { ...on, ...saved?.perAgent },
+      syncTerminal: saved?.syncTerminal ?? true,
+      syncNative: saved?.syncNative ?? true,
+      recordHistory: saved?.recordHistory ?? true,
+    };
+  });
+
+  async function saveSessionTitle(change: (draft: SessionTitleConfig) => void, retry = false) {
+    if (!config.value || sessionTitleBusy.value) return;
+    sessionTitleBusy.value = true;
+    sessionTitleError.value = null;
+    sessionTitleMessage.value = "";
+    try {
+      // A copy: the computed value is what the switches show, and it must not change before the save did.
+      const draft: SessionTitleConfig = { ...sessionTitle.value, perAgent: { ...sessionTitle.value.perAgent } };
+      change(draft);
+      const saved = await saveSessionTitleSettings(draft, retry);
+      config.value.sessionTitle = saved.sessionTitle;
+      sessionTitleResults.value = saved.results;
+      sessionTitleMessage.value = t("settings.sessionTitle.saved");
+      await Promise.all([
+        loadPrompt(),
+        ...saved.results.filter((result) => result.applied || result.error).map((result) => refreshMode(result.agent)),
+      ]);
+    } catch (error) {
+      sessionTitleError.value = String(error);
+    } finally {
+      sessionTitleBusy.value = false;
+    }
+  }
+
+  async function retrySessionTitle() {
+    await saveSessionTitle(() => undefined, true);
+  }
+
+  /** Forgets every recorded title change; resolves to how many that was (null when it failed). */
+  async function clearSessionTitles(): Promise<number | null> {
+    sessionTitleError.value = null;
+    try {
+      const removed = await clearSessionTitleHistory();
+      sessionTitleMessage.value = t("settings.sessionTitle.cleared", { count: removed });
+      return removed;
+    } catch (error) {
+      sessionTitleError.value = String(error);
+      return null;
+    }
+  }
+
   // MCP 手动配置示例。直接填入当前可执行文件绝对路径（与自动集成写入一致），免用户手改；
   // 取不到时退回占位符。
   const MCP_EXE_PLACEHOLDER = "<absolute path to AskHuman>";
@@ -770,6 +840,14 @@ tool_timeout_sec = 86400`,
     collaborationSummary,
     saveAgentCollaborationStyle,
     retryCollaborationStyle,
+    sessionTitle,
+    sessionTitleBusy,
+    sessionTitleError,
+    sessionTitleMessage,
+    sessionTitleResults,
+    saveSessionTitle,
+    retrySessionTitle,
+    clearSessionTitles,
     AGENTS,
     modes,
     integrationLoading,

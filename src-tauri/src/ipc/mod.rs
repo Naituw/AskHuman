@@ -701,6 +701,20 @@ pub enum ClientMsg {
     AntigravitySidecar {
         frame: crate::antigravity_desktop::Up,
     },
+    /// The resident AskHuman child of a DeepSeek Harness host (`AskHuman __dsh-host`): the first
+    /// frame checks in, and the connection then carries the daemon's commands and their results
+    /// (docs/specs/deepseek-harness-integration.md §6.8). Like a sidecar it sends no `Hello`, so a
+    /// bridge of an older build never makes the daemon give way, and the connection does not keep
+    /// the daemon running.
+    DshHost {
+        frame: crate::dsh_host::Up,
+    },
+    /// The New Task window, which is not the process the DeepSeek Harness hosts are connected to,
+    /// asks the daemon to create a task on a host or to list what a host offers
+    /// (docs/specs/deepseek-harness-integration.md §6.8); answered with `ServerMsg::DshOperation`.
+    DshOperation {
+        operation: crate::dsh_host::Operation,
+    },
     /// Mac 控制台给一个不在工作中的会话发消息（目前只有 Cursor Desktop 聊天）：Daemon 直接送进原聊天，
     /// 并回 `ServerMsg::AgentMessage`。同一 `id` 的重试得到同一个结果。
     AgentMessage {
@@ -856,7 +870,8 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_candidate: Option<String>,
     },
-    /// Register one long-lived AskHuman MCP server process for Grok's best-effort session binding.
+    /// Register one long-lived AskHuman MCP server process for the best-effort session binding of
+    /// the agents that cannot rewrite MCP tool input (Grok, DeepSeek Harness).
     McpInstanceRegister {
         mcp_instance_id: String,
         project: String,
@@ -864,7 +879,8 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_pid_hint: Option<u32>,
     },
-    /// Grok PreToolUse side channel. It carries only a versioned canonical-arguments hash.
+    /// PreToolUse side channel of Grok and DeepSeek Harness (the qualified tool name tells which).
+    /// It carries only a versioned canonical-arguments hash.
     GrokBindingPending {
         agent_session_id: String,
         qualified_tool_name: String,
@@ -876,7 +892,7 @@ pub enum ClientMsg {
         tool_use_id: Option<String>,
         created_at_ms: i64,
     },
-    /// Claim one pending Grok binding in the current MCP instance/project partition.
+    /// Claim one pending side-channel binding in the current MCP instance partition.
     GrokBindingClaim {
         mcp_instance_id: String,
         project: String,
@@ -1033,6 +1049,16 @@ pub enum ServerMsg {
     /// The daemon's side of a sidecar's connection: the welcome, a refusal, or a command.
     AntigravitySidecar {
         frame: crate::antigravity_desktop::Down,
+    },
+    /// The daemon's side of a DeepSeek Harness host's connection: the welcome, a refusal, or a
+    /// command. Only a bridge that sent `ClientMsg::DshHost` ever receives it.
+    DshHost {
+        frame: crate::dsh_host::Down,
+    },
+    /// The answer to `ClientMsg::DshOperation`: the operation's result, or the reason in the
+    /// user's language.
+    DshOperation {
+        result: Result<serde_json::Value, String>,
     },
     /// `ClientMsg::AgentMessage` 的答复：`Ok` 载荷的 `status` 为 `accepted`、`rejected`（没有发出，
     /// 该 `id` 已作废）或 `unknown`（可能已发出），`message` 是给用户看的本地化文案。
@@ -1225,10 +1251,13 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<Box<crate::agents::control::ControlReply>>,
     },
-    /// Unique Grok side-channel claim. None means unavailable or ambiguous.
+    /// Unique side-channel claim (Grok, DeepSeek Harness). None means unavailable or ambiguous.
+    /// `agent_kind` names the agent the session belongs to; a reply without it is Grok's.
     GrokBindingClaim {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_kind: Option<String>,
     },
     /// 插话待送达状态（D→composer/查询方；`InterjectQuery` 的回帧）。`text` 为按空行拼接的全文
     /// （composer 预填），`entries` 为条数（IM 回执）。
@@ -1344,19 +1373,34 @@ mod tests {
         }
         let reply = ServerMsg::GrokBindingClaim {
             agent_session_id: Some("session".into()),
+            agent_kind: Some("dsh".into()),
         };
         let json = serde_json::to_string(&reply).unwrap();
         assert!(matches!(
             serde_json::from_str::<ServerMsg>(&json).unwrap(),
             ServerMsg::GrokBindingClaim {
-                agent_session_id: Some(session)
-            } if session == "session"
+                agent_session_id: Some(session),
+                agent_kind: Some(kind),
+            } if session == "session" && kind == "dsh"
+        ));
+        // A reply from a daemon that predates the kind field still decodes (the kind is Grok's).
+        assert!(matches!(
+            serde_json::from_str::<ServerMsg>(
+                r#"{"type":"grokBindingClaim","agent_session_id":"session"}"#
+            )
+            .unwrap(),
+            ServerMsg::GrokBindingClaim {
+                agent_session_id: Some(_),
+                agent_kind: None,
+            }
         ));
         let empty = serde_json::to_string(&ServerMsg::GrokBindingClaim {
             agent_session_id: None,
+            agent_kind: None,
         })
         .unwrap();
         assert!(!empty.contains("agent_session_id"));
+        assert!(!empty.contains("agent_kind"));
     }
 
     fn confirm_task() -> ConfirmTask {
@@ -1643,6 +1687,67 @@ mod tests {
         assert_eq!(
             answer,
             r#"{"type":"antigravityDesktop","result":{"Ok":{"status":"done"}}}"#
+        );
+    }
+
+    /// A DeepSeek Harness host's link rides in the ordinary envelope too: the bridge's frames
+    /// inside `ClientMsg::DshHost`, the daemon's inside `ServerMsg::DshHost`. Neither is ever sent
+    /// to a peer that did not start the conversation (the bridge sends no `Hello` and the daemon
+    /// answers only the connection that checked in), so `PROTOCOL_VERSION` stays as it is.
+    #[test]
+    fn dsh_host_messages_have_a_stable_wire_form() {
+        use crate::dsh_host::{Command, Down, Outcome, Up};
+        let check_in =
+            r#"{"type":"dshHost","frame":{"type":"checkIn","id":"host-1","linkVersion":1}}"#;
+        assert!(matches!(
+            serde_json::from_str::<ClientMsg>(check_in).unwrap(),
+            ClientMsg::DshHost {
+                frame: Up::CheckIn(_)
+            }
+        ));
+        let done = serde_json::to_string(&ClientMsg::DshHost {
+            frame: Up::Done {
+                command_id: "c1".into(),
+                outcome: Outcome::success(serde_json::Value::Null),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            done,
+            r#"{"type":"dshHost","frame":{"type":"done","commandId":"c1","outcome":{"ok":true}}}"#
+        );
+        let welcome = serde_json::to_string(&ServerMsg::DshHost {
+            frame: Down::Welcome,
+        })
+        .unwrap();
+        assert_eq!(welcome, r#"{"type":"dshHost","frame":{"type":"welcome"}}"#);
+        let run = serde_json::to_string(&ServerMsg::DshHost {
+            frame: Down::Run {
+                command_id: "c2".into(),
+                command: Command::Catalog,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            run,
+            r#"{"type":"dshHost","frame":{"type":"run","commandId":"c2","command":{"kind":"catalog"}}}"#
+        );
+        // What another process asks the daemon to do with the hosts, and the answer.
+        let ask = serde_json::to_string(&ClientMsg::DshOperation {
+            operation: crate::dsh_host::Operation::Catalog,
+        })
+        .unwrap();
+        assert_eq!(
+            ask,
+            r#"{"type":"dshOperation","operation":{"op":"catalog"}}"#
+        );
+        let answer = serde_json::to_string(&ServerMsg::DshOperation {
+            result: Ok(serde_json::json!({"sessionId": "s"})),
+        })
+        .unwrap();
+        assert_eq!(
+            answer,
+            r#"{"type":"dshOperation","result":{"Ok":{"sessionId":"s"}}}"#
         );
     }
 
@@ -2351,6 +2456,8 @@ mod tests {
             "CursorDesktop",
             "AntigravityDesktop",
             "AntigravitySidecar",
+            "DshHost",
+            "DshOperation",
             "AgentMessage",
             "Hello",
             "Status",
@@ -2403,6 +2510,8 @@ mod tests {
             "CursorDesktop",
             "AntigravityDesktop",
             "AntigravitySidecar",
+            "DshHost",
+            "DshOperation",
             "AgentMessage",
             "HelloAck",
             "Status",

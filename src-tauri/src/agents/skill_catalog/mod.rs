@@ -100,7 +100,9 @@ pub fn delivery_mode(kind: AgentKind, route: LaunchTarget) -> SkillDeliveryMode 
         (AgentKind::Codex | AgentKind::Grok, _)
         | (AgentKind::Antigravity, LaunchTarget::Terminal) => NativeMulti,
         (AgentKind::Claude | AgentKind::Pi, _) => FirstNativeRestGuided,
-        (AgentKind::Antigravity, LaunchTarget::Desktop) | (AgentKind::Cursor, _) => GuidedAll,
+        (AgentKind::Antigravity, LaunchTarget::Desktop)
+        | (AgentKind::Cursor, _)
+        | (AgentKind::Dsh, _) => GuidedAll,
     }
 }
 

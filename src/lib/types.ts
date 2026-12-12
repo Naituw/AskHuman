@@ -1,4 +1,4 @@
-import type { AntigravityLaunchStatus, CodexLaunchStatus, CursorLaunchStatus } from "./ipc";
+import type { AntigravityLaunchStatus, CodexLaunchStatus, CursorLaunchStatus, DshLaunchStatus } from "./ipc";
 import type { HtmlAnnotationEntry, HtmlViewport } from "./htmlAnnotations";
 
 export type OutputFormat = "text" | "json";
@@ -1211,7 +1211,7 @@ export interface AgentsInit {
   newTaskSupported: boolean;
 }
 
-export type AgentKind = "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity";
+export type AgentKind = "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity" | "dsh";
 
 /** Lifecycle preference and artifact state inside an Agent integration. */
 export interface LifecycleStatus {
@@ -1746,8 +1746,8 @@ export interface AgentTaskReadiness {
   startable?: boolean;
   /** Where a task would run when `startable`; `null` when it cannot start. */
   startRoute?: "desktop" | "terminal" | null;
-  /** Codex, Cursor and Antigravity: the launch status behind `startable` (both routes, and why each is unavailable). */
-  launch?: CodexLaunchStatus | CursorLaunchStatus | AntigravityLaunchStatus | null;
+  /** Codex, Cursor, Antigravity and DeepSeek Harness: the launch status behind `startable` (both routes, and why each is unavailable). */
+  launch?: CodexLaunchStatus | CursorLaunchStatus | AntigravityLaunchStatus | DshLaunchStatus | null;
   diagnostics: string[];
   /** Codex only: oldest version that can receive the protocol through its SessionStart hook. */
   protocolMinimumVersion?: string | null;
@@ -1760,6 +1760,8 @@ export interface AppConfig {
   cursorDesktop?: {suppressBackgroundCompletionFollowUp: boolean; endEscalationsWhileAway?: boolean; launchPreference?: "terminal" | "desktop"};
   /** `launchPreference` says which route a new task tries first; `manageSidecars` is the one-time allowance to create and remove the App route's sidecars. */
   antigravityDesktop?: {launchPreference?: "terminal" | "desktop"; manageSidecars?: boolean};
+  /** DeepSeek Harness: `launchPreference` says whether a new task tries a host that is already running (`desktop`) or `dsh web` in a terminal first. */
+  dshHost?: {launchPreference?: "terminal" | "desktop"};
   general: GeneralConfig;
   channels: ChannelsConfig;
   agentTasks: AgentTasksConfig;
@@ -1771,8 +1773,22 @@ export interface AppConfig {
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */
 export interface SessionTitleConfig {
+  /** "Allow Agents to update the session title" (default on); off removes the rule from every Agent's instructions. */
+  enabled: boolean;
+  /** Which Agents' instructions carry the rule (the command itself follows `enabled` alone). */
+  perAgent: Record<AgentId, boolean>;
+  /** Rename the outer terminal or multiplexer (Rex, tmux, Zellij, the terminal tab). */
+  syncTerminal: boolean;
+  /** Write the title into the Agent's own interface where it has a channel for it. */
+  syncNative: boolean;
   /** Keep a history of every change of a session's title (default on). */
   recordHistory: boolean;
+}
+
+/** What saving the title settings did: the settings as saved and how refreshing each Agent's instructions went. */
+export interface SessionTitleSaved {
+  sessionTitle: SessionTitleConfig;
+  results: CollaborationStyleApplyResult[];
 }
 
 /** Whether each channel secret is currently stored (drives the "Saved" placeholder). */
@@ -2040,7 +2056,7 @@ export interface IosTestError {
   warnings: string[];
 }
 
-export type AgentId = "cursor" | "claude" | "codex" | "grok" | "pi" | "antigravity";
+export type AgentId = "cursor" | "claude" | "codex" | "grok" | "pi" | "antigravity" | "dsh";
 
 export interface UpdateInfo {
   available: boolean;
@@ -2073,6 +2089,9 @@ export interface PushedAgent {
 /** Agent 集成模式（三态互斥）。 */
 export type AgentMode = "none" | "cli" | "mcp";
 
+/** When an Agent's own interface shows a session title written to it: at once, later (a refresh, the next message), or never. */
+export type NativeTitleLevel = "live" | "later" | "none";
+
 /** 某家 Agent 的模式聚合状态（驱动设置页三态分段控件 + 产物清单）。 */
 export interface AgentModeStatus {
   mode: AgentMode;
@@ -2095,7 +2114,7 @@ export interface AgentModeStatus {
   mcpSupported: boolean;
   mcpConfigPath: string;
   mcpConfigInstalled: boolean;
-  runtimeArtifactKind: "hook" | "extension";
+  runtimeArtifactKind: "hook" | "extension" | "plugin";
   agentVersion: string | null;
   minimumVersion: string | null;
   versionSupported: boolean;
@@ -2107,6 +2126,8 @@ export interface AgentModeStatus {
   profiles?: ExtraProfileStatus[];
   /** Un-enrolled directories discovered on disk (currently an external host's isolated Antigravity homes). */
   discoveredProfiles?: DiscoveredProfileInfo[];
+  /** When this Agent's own interface shows a session title written to it. */
+  titleNative: NativeTitleLevel;
 }
 
 export type ProfileSource = "discovered" | "manual";

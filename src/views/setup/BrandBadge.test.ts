@@ -7,6 +7,7 @@ import antigravitySvg from "../../../ios/Tools/agent-logos/antigravity.svg?raw";
 import claudeSvg from "../../../ios/Tools/agent-logos/claude.svg?raw";
 import codexSvg from "../../../ios/Tools/agent-logos/codex.svg?raw";
 import cursorSvg from "../../../ios/Tools/agent-logos/cursor.svg?raw";
+import dshSvg from "../../../ios/Tools/agent-logos/dsh.svg?raw";
 import grokSvg from "../../../ios/Tools/agent-logos/grok.svg?raw";
 import piSvg from "../../../ios/Tools/agent-logos/pi.svg?raw";
 import type { AgentId } from "../../lib/types";
@@ -22,6 +23,7 @@ const AGENT_IDS: Record<AgentId, true> = {
   grok: true,
   pi: true,
   antigravity: true,
+  dsh: true,
 };
 
 describe("badge registry", () => {
@@ -57,6 +59,7 @@ describe("badge registry", () => {
     expect(BADGES.grok.mark.svg).toBe(grokSvg);
     expect(BADGES.pi.mark.svg).toBe(piSvg);
     expect(BADGES.antigravity.mark.svg).toBe(antigravitySvg);
+    expect(BADGES.dsh.mark.svg).toBe(dshSvg);
   });
 
   it("paints Codex as its app icon does: a white tile, the cloud in a violet-to-blue gradient", () => {
@@ -68,7 +71,7 @@ describe("badge registry", () => {
   });
 
   it("paints a one-colour mark white on a coloured tile, and leaves a mark in its own colours alone on white", () => {
-    for (const id of ["cursor", "claude", "grok", "dingding", "ios", "popup"]) {
+    for (const id of ["cursor", "claude", "grok", "dsh", "dingding", "ios", "popup"]) {
       expect(BADGES[id].mark.paint, id).toBe("#fff");
       expect(BADGES[id].tile, id).toContain("linear-gradient");
     }
@@ -86,7 +89,7 @@ describe("badge registry", () => {
     for (const id of ["codex", "antigravity", "askhuman", "telegram", "slack", "feishu"]) {
       expect(BADGES[id].shade, id).toBe("light");
     }
-    for (const id of ["claude", "dingding", "ios", "tasks", "popup"]) {
+    for (const id of ["claude", "dsh", "dingding", "ios", "tasks", "popup"]) {
       expect(BADGES[id].shade, id).toBeUndefined();
     }
   });

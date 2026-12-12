@@ -7,6 +7,9 @@
 //! agent 注册表（进程存活轮询 + TTL 兜底推导「工作中 / 空闲 / 已结束」），并把
 //! 全量快照推送给 `AskHuman agents monitor` 打开的 GUI 状态窗口。
 //!
+//! DeepSeek Harness reports the same events through its AskHuman-managed plugin (see
+//! `integrations::dsh_plugin`) instead of hook files.
+//!
 //! 设计与决策见 `docs/specs/agent-lifecycle-tracking.md`，调研见
 //! `demo/agent-lifecycle/FINDINGS.md`。
 
@@ -27,6 +30,7 @@ pub mod external_host;
 pub mod failure;
 pub mod interject;
 pub mod model_catalog;
+pub mod native_title;
 pub mod observation;
 pub mod registry;
 pub mod report;
@@ -39,6 +43,7 @@ pub mod stop;
 pub mod task_options;
 pub mod title;
 pub mod title_history;
+pub mod title_sync;
 pub mod transcript_full;
 pub mod workspaces;
 
@@ -54,6 +59,8 @@ pub enum AgentKind {
     Grok,
     Pi,
     Antigravity,
+    /// DeepSeek Harness (`dsh`), driven through the AskHuman-managed Cordis plugin.
+    Dsh,
 }
 
 impl AgentKind {
@@ -66,6 +73,7 @@ impl AgentKind {
             AgentKind::Grok => "grok",
             AgentKind::Pi => "pi",
             AgentKind::Antigravity => "antigravity",
+            AgentKind::Dsh => "dsh",
         }
     }
 
@@ -78,6 +86,7 @@ impl AgentKind {
             AgentKind::Grok => "Grok",
             AgentKind::Pi => "Pi",
             AgentKind::Antigravity => "Antigravity",
+            AgentKind::Dsh => "DeepSeek Harness",
         }
     }
 
@@ -89,18 +98,20 @@ impl AgentKind {
             "grok" => Some(AgentKind::Grok),
             "pi" => Some(AgentKind::Pi),
             "antigravity" => Some(AgentKind::Antigravity),
+            "dsh" => Some(AgentKind::Dsh),
             _ => None,
         }
     }
 
     /// All supported agent families (for iteration).
-    pub const ALL: [AgentKind; 6] = [
+    pub const ALL: [AgentKind; 7] = [
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Cursor,
         AgentKind::Grok,
         AgentKind::Pi,
         AgentKind::Antigravity,
+        AgentKind::Dsh,
     ];
 
     /// Whether `session_id` names a draft the agent's UI keeps for a message that has not been

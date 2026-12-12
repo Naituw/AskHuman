@@ -317,7 +317,8 @@ fn is_natural_stop(kind: AgentKind, input: &Value) -> bool {
             .is_some_and(|event| event.eq_ignore_ascii_case("stop")),
         AgentKind::Grok => false,
         AgentKind::Antigravity => super::antigravity_hook::stop_is_natural(input),
-        AgentKind::Pi => {
+        // The DeepSeek Harness plugin reports the same payload shape as the Pi extension.
+        AgentKind::Pi | AgentKind::Dsh => {
             input.get("stop_reason").and_then(Value::as_str) == Some("stop")
                 && input
                     .get("hook_event_name")
@@ -337,7 +338,7 @@ pub(super) fn turn_failed(kind: AgentKind, input: &Value) -> bool {
             .is_some_and(|event| event.eq_ignore_ascii_case("stopfailure")),
         // `aborted` is the user pressing stop, not a failure.
         AgentKind::Cursor => text("status") == Some("error"),
-        AgentKind::Pi => text("stop_reason") == Some("error"),
+        AgentKind::Pi | AgentKind::Dsh => text("stop_reason") == Some("error"),
         AgentKind::Antigravity => super::antigravity_hook::stop_failed(input),
         AgentKind::Codex => false,
     }
@@ -418,7 +419,7 @@ fn last_assistant_message(kind: AgentKind, input: &Value) -> LastAssistantMessag
         AgentKind::Cursor => cursor_last_message(input),
         AgentKind::Antigravity => antigravity_last_message(input),
         AgentKind::Grok => None,
-        AgentKind::Pi => input
+        AgentKind::Pi | AgentKind::Dsh => input
             .get("last_assistant_message")
             .or_else(|| input.get("lastAssistantMessage"))
             .and_then(Value::as_str)
@@ -780,7 +781,7 @@ fn continuation_output(kind: AgentKind, prompt: &str) -> Value {
         AgentKind::Grok => json!({}),
         // The host runs another invocation with this as the reason it was not allowed to stop.
         AgentKind::Antigravity => json!({ "decision": "continue", "reason": prompt }),
-        AgentKind::Pi => json!({ "followup_message": prompt }),
+        AgentKind::Pi | AgentKind::Dsh => json!({ "followup_message": prompt }),
     }
 }
 
@@ -822,6 +823,14 @@ mod tests {
         assert!(!is_natural_stop(
             AgentKind::Pi,
             &json!({"hook_event_name":"Stop","stop_reason":"error"})
+        ));
+        assert!(is_natural_stop(
+            AgentKind::Dsh,
+            &json!({"hook_event_name":"Stop","stop_reason":"stop"})
+        ));
+        assert!(!is_natural_stop(
+            AgentKind::Dsh,
+            &json!({"hook_event_name":"Stop","stop_reason":"aborted"})
         ));
     }
 

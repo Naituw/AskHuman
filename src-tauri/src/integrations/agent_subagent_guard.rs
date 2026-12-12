@@ -1,4 +1,6 @@
-//! Managed `SubagentStart` context hook for Claude Code and Codex.
+//! Managed `SubagentStart` context hook for Claude Code and Codex, and the matching flag of the
+//! DeepSeek Harness plugin (which has no hooks: the plugin asks `__subagent-hook dsh` for the same
+//! text when the host starts a subagent session).
 
 use super::agent_mode::Mode;
 use super::agent_rules::AgentTarget;
@@ -17,12 +19,22 @@ pub struct GuardStatus {
 }
 
 pub fn supported(target: AgentTarget) -> bool {
-    matches!(target, AgentTarget::ClaudeCode | AgentTarget::Codex)
+    matches!(
+        target,
+        AgentTarget::ClaudeCode | AgentTarget::Codex | AgentTarget::Dsh
+    )
 }
 
 pub fn status(target: AgentTarget) -> GuardStatus {
     if !supported(target) {
         return GuardStatus::default();
+    }
+    if target == AgentTarget::Dsh {
+        let plugin = super::dsh_plugin::status();
+        return GuardStatus {
+            installed: plugin.subagent_guard,
+            outdated: plugin.subagent_guard && plugin.outdated,
+        };
     }
     let path = hook_path(target);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
@@ -85,6 +97,9 @@ pub(crate) fn reconcile_unlocked(target: AgentTarget, mode: Mode) -> Result<()> 
 }
 
 fn install_unlocked(target: AgentTarget) -> Result<()> {
+    if target == AgentTarget::Dsh {
+        return super::dsh_plugin::set_subagent_guard_enabled(true);
+    }
     let path = hook_path(target);
     let original_hooks = std::fs::read(&path).ok();
     let original_config = (target == AgentTarget::Codex)
@@ -124,6 +139,9 @@ fn install_unlocked(target: AgentTarget) -> Result<()> {
 }
 
 fn uninstall_unlocked(target: AgentTarget) -> Result<()> {
+    if target == AgentTarget::Dsh {
+        return super::dsh_plugin::set_subagent_guard_enabled(false);
+    }
     let path = hook_path(target);
     let Ok(existing) = std::fs::read_to_string(&path) else {
         return Ok(());
@@ -185,7 +203,7 @@ fn windows_hook_command(target: AgentTarget) -> Result<String> {
 }
 
 pub fn hook_output(agent: Option<&str>) -> Option<String> {
-    if !matches!(agent, Some("claude" | "codex")) {
+    if !matches!(agent, Some("claude" | "codex" | "dsh")) {
         return None;
     }
     Some(
@@ -216,7 +234,7 @@ mod tests {
 
     #[test]
     fn hook_output_is_exact_for_supported_agents() {
-        for agent in ["claude", "codex"] {
+        for agent in ["claude", "codex", "dsh"] {
             let output: Value = serde_json::from_str(&hook_output(Some(agent)).unwrap()).unwrap();
             assert_eq!(
                 output["hookSpecificOutput"]["hookEventName"],

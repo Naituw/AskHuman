@@ -9,12 +9,20 @@ use crate::integrations::agent_rules::AgentTarget;
 use crate::integrations::codex_protocol::{self, Delivery};
 use crate::integrations::{
     agent_delegated, agent_lifecycle, agent_mode, agent_permission, agent_profiles, agent_rules,
-    agent_stop, antigravity_plugin, claude_hook, cursor_hook, mcp_config,
+    agent_stop, antigravity_plugin, mcp_config,
 };
 use serde_json::Value;
 use std::process::exit;
 
-const AGENTS: [&str; 6] = ["cursor", "claude", "codex", "grok", "pi", "antigravity"];
+const AGENTS: [&str; AgentKind::ALL.len()] = [
+    "cursor",
+    "claude",
+    "codex",
+    "grok",
+    "pi",
+    "antigravity",
+    "dsh",
+];
 
 // Dedicated queries remain available and return an explicit unsupported-platform error.
 pub(super) fn aggregate_agents() -> Vec<&'static str> {
@@ -181,25 +189,39 @@ fn now_secs() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TitleCommand {
     Help,
-    Empty { verbose: bool },
-    Set { title: String, verbose: bool },
-    Clear { verbose: bool },
-    History { json: bool },
+    Empty {
+        verbose: bool,
+    },
+    Set {
+        title: crate::agents::title_sync::CleanTitle,
+        codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
+        verbose: bool,
+        dry_run: bool,
+    },
+    Clear {
+        verbose: bool,
+    },
+    History {
+        json: bool,
+    },
 }
 
 fn title_usage(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "usage: agents title [--verbose] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
-        "用法: agents title [--verbose] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "usage: agents title [--verbose] [--dry-run | --codex-applied | --codex-protected | --codex-unavailable] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "用法: agents title [--verbose] [--dry-run | --codex-applied | --codex-protected | --codex-unavailable] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
     )
 }
 
 fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String> {
+    use crate::agents::title_sync::CodexTitleResult;
+    let mut codex_result = None;
     let mut clear = false;
     let mut history = false;
     let mut json = false;
     let mut verbose = false;
+    let mut dry_run = false;
     let mut literal = false;
     let mut words: Vec<&str> = Vec::new();
     for arg in args {
@@ -210,8 +232,18 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         match arg.as_str() {
             "--" => literal = true,
             "--clear" => clear = true,
+            "--codex-applied" if codex_result.is_none() => {
+                codex_result = Some(CodexTitleResult::Applied)
+            }
+            "--codex-protected" if codex_result.is_none() => {
+                codex_result = Some(CodexTitleResult::Protected)
+            }
+            "--codex-unavailable" if codex_result.is_none() => {
+                codex_result = Some(CodexTitleResult::Unavailable)
+            }
             "--history" => history = true,
             "--json" => json = true,
+            "--dry-run" => dry_run = true,
             "-v" | "--verbose" => verbose = true,
             "-h" | "--help" => return Ok(TitleCommand::Help),
             flag if flag.starts_with('-') && flag.len() > 1 => {
@@ -224,16 +256,19 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
             word => words.push(word),
         }
     }
+    if codex_result.is_some() && (clear || history || dry_run) {
+        return Err(title_usage(lang));
+    }
     if history {
-        if clear || !words.is_empty() {
+        if clear || dry_run || !words.is_empty() {
             return Err(cfgio::t(
                 lang,
                 &format!(
-                    "--history cannot be combined with a title or --clear\n\n{}",
+                    "--history cannot be combined with a title, --clear or --dry-run\n\n{}",
                     title_usage(lang)
                 ),
                 &format!(
-                    "--history 不能与标题或 --clear 同时使用\n\n{}",
+                    "--history 不能与标题、--clear 或 --dry-run 同时使用\n\n{}",
                     title_usage(lang)
                 ),
             ));
@@ -248,14 +283,17 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         ));
     }
     if clear {
-        if !words.is_empty() {
+        if !words.is_empty() || dry_run {
             return Err(cfgio::t(
                 lang,
                 &format!(
-                    "--clear cannot be combined with a title\n\n{}",
+                    "--clear cannot be combined with a title or --dry-run\n\n{}",
                     title_usage(lang)
                 ),
-                &format!("--clear 不能与标题同时使用\n\n{}", title_usage(lang)),
+                &format!(
+                    "--clear 不能与标题或 --dry-run 同时使用\n\n{}",
+                    title_usage(lang)
+                ),
             ));
         }
         return Ok(TitleCommand::Clear { verbose });
@@ -264,15 +302,22 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         return Err(title_usage(lang));
     }
     let joined = words.join(" ");
-    match crate::agents::session_titles::sanitize(&joined) {
-        Some(title) => Ok(TitleCommand::Set { title, verbose }),
+    match crate::agents::title_sync::clean_title(&joined) {
+        // A dry run exists to be read, so it always prints.
+        Some(title) => Ok(TitleCommand::Set {
+            title,
+            codex_result,
+            verbose: verbose || dry_run || codex_result.is_some(),
+            dry_run,
+        }),
         None => Ok(TitleCommand::Empty { verbose }),
     }
 }
 
 fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
+    use crate::agents::title_sync::{self, Request};
     let cmd = parse_title_args(args, lang)?;
-    let (title, clear, verbose) = match cmd {
+    let (request, verbose, dry_run, codex_result) = match cmd {
         TitleCommand::Help => {
             print_line(&title_usage(lang));
             return Ok(());
@@ -283,43 +328,58 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             }
             return Ok(());
         }
-        TitleCommand::Set { title, verbose } => (Some(title), false, verbose),
-        TitleCommand::Clear { verbose } => (None, true, verbose),
+        TitleCommand::Set {
+            title,
+            verbose,
+            dry_run,
+            codex_result,
+        } => (Request::Set(title), verbose, dry_run, codex_result),
+        TitleCommand::Clear { verbose } => (Request::Clear, verbose, false, None),
         TitleCommand::History { json } => {
             return super::title_history_cmd::history_cmd(json, lang);
         }
     };
+    let cfg = crate::config::AppConfig::load_without_secrets().session_title;
+    if !cfg.enabled {
+        if verbose {
+            print_line("skipped: disabled");
+        }
+        return Ok(());
+    }
     if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
         if verbose {
             print_line(&format!("skipped: delegated run ({reason})"));
         }
         return Ok(());
     }
-    if super::is_caller_unidentified() {
-        if verbose {
-            print_line("skipped: conflicting caller markers");
-        }
-        return Ok(());
-    }
+    // An unidentified caller still names its terminal and host; only the AskHuman record, which
+    // needs to know the session, is left out.
+    let unidentified = super::is_caller_unidentified();
     let context = super::caller_context();
-    let hint_pid = crate::agents::detect::parent_pid(std::process::id());
-    let outcome = crate::client::set_session_title(
-        context.agent_kind,
-        context.agent_session_id,
-        context.agent_session_candidate,
-        hint_pid,
-        title,
-        clear,
+    let caller = title_sync::Caller {
+        codex_result,
+        agent_kind: context.agent_kind,
+        session_id: context.agent_session_id,
+        session_candidate: context.agent_session_candidate,
+        hint_pid: crate::agents::detect::parent_pid(std::process::id()),
+    };
+    let ask = move |request: title_sync::Publication<'_>| {
+        if unidentified {
+            return title_sync::Layer::skipped("askhuman", "conflicting caller markers");
+        }
+        title_sync::ask_daemon(&caller, request)
+    };
+    let report = title_sync::apply(
+        &request,
+        &cfg,
+        &title_sync::Locals::from_process(),
+        &title_sync::find_outermost_tty,
+        Some(&ask),
+        dry_run,
     );
     if verbose {
-        match outcome {
-            crate::client::SetSessionTitleOutcome::Handled(msg) => print_line(&msg),
-            crate::client::SetSessionTitleOutcome::DaemonNotRunning => {
-                print_line("skipped: daemon not running");
-            }
-            crate::client::SetSessionTitleOutcome::UnsupportedOrSilent => {
-                print_line("skipped: daemon did not acknowledge set-title");
-            }
+        for line in report.lines() {
+            print_line(&line);
         }
     }
     Ok(())
@@ -338,8 +398,10 @@ fn mode_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let target = AgentTarget::parse(agent).ok_or_else(|| {
         cfgio::t(
             lang,
-            &format!("unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity)"),
-            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity）"),
+            &format!(
+                "unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity|dsh)"
+            ),
+            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity|dsh）"),
         )
     })?;
     let kind = AgentKind::parse(agent).unwrap();
@@ -454,8 +516,10 @@ fn parse_target(agent: &str, lang: Lang) -> Result<AgentTarget, String> {
     AgentTarget::parse(agent).ok_or_else(|| {
         cfgio::t(
             lang,
-            &format!("unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity)"),
-            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity）"),
+            &format!(
+                "unknown agent: {agent} (expected cursor|claude|codex|grok|pi|antigravity|dsh)"
+            ),
+            &format!("未知 agent: {agent}（应为 cursor|claude|codex|grok|pi|antigravity|dsh）"),
         )
     })
 }
@@ -549,15 +613,15 @@ fn permission_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let agent = args.first().ok_or_else(|| {
         cfgio::t(
             lang,
-            "usage: agents permission <claude|codex> [on|off]",
-            "用法: agents permission <claude|codex> [on|off]",
+            "usage: agents permission <claude|codex|dsh> [on|off]",
+            "用法: agents permission <claude|codex|dsh> [on|off]",
         )
     })?;
-    if args.len() > 2 || !matches!(agent.as_str(), "claude" | "codex") {
+    if args.len() > 2 || !matches!(agent.as_str(), "claude" | "codex" | "dsh") {
         return Err(cfgio::t(
             lang,
-            "permission approval is supported only for claude and codex",
-            "权限审批仅支持 claude 与 codex",
+            "permission approval is supported only for claude, codex and dsh",
+            "权限审批仅支持 claude、codex 与 dsh",
         ));
     }
     let target = parse_target(agent, lang)?;
@@ -591,8 +655,8 @@ fn stop_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let agent = args.first().ok_or_else(|| {
         cfgio::t(
             lang,
-            "usage: agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]",
-            "用法: agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]",
+            "usage: agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
+            "用法: agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
         )
     })?;
     if args.len() > 2 {
@@ -603,8 +667,8 @@ fn stop_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     if !agent_stop::supported(kind) {
         return Err(cfgio::t(
             lang,
-            "Completion/error confirmation is supported for claude, codex, cursor, grok, pi, and antigravity",
-            "结束／出错确认支持 claude、codex、cursor、grok、pi 与 antigravity",
+            "Completion/error confirmation is supported for claude, codex, cursor, grok, pi, antigravity, and dsh",
+            "结束／出错确认支持 claude、codex、cursor、grok、pi、antigravity 与 dsh",
         ));
     }
     if let Some(value) = args.get(1) {
@@ -902,32 +966,13 @@ fn show(args: &[String], lang: Lang) -> Result<(), String> {
         }
 
         // Hook
-        let hook = match target {
-            AgentTarget::Cursor => hook_state(
-                cursor_hook::is_installed(),
-                cursor_hook::needs_update(),
-                &yes,
-                &no,
-                &upd,
-            ),
-            AgentTarget::ClaudeCode => hook_state(
-                claude_hook::is_installed(),
-                claude_hook::needs_update(),
-                &yes,
-                &no,
-                &upd,
-            ),
-            AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => na.clone(),
-            AgentTarget::Pi => hook_state(
-                agent_mode::timeout_hook_is_installed(target),
-                agent_mode::timeout_hook_needs_update(target),
-                &yes,
-                &no,
-                &upd,
-            ),
-        };
+        let hook = agent_mode::runtime_status(target)
+            .map(|(installed, outdated)| hook_state(installed, outdated, &yes, &no, &upd))
+            .unwrap_or_else(|| na.clone());
         let hook_label = if target == AgentTarget::Pi {
             cfgio::t(lang, "runtime extension", "运行时 Extension")
+        } else if target == AgentTarget::Dsh {
+            cfgio::t(lang, "runtime plugin", "运行时 Plugin")
         } else {
             cfgio::t(lang, "timeout hook", "超时 hook")
         };
@@ -1418,17 +1463,18 @@ fn hook_state(installed: bool, needs_update: bool, yes: &str, no: &str, upd: &st
 fn help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity)\n\
+        "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity | dsh)\n\
 \n\
   agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
-  agents title [--clear] <title>     Override the current Agent session's display title (silent no-op outside a session or when daemon is stopped)\n\
+  agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Session titles; never fails the Agent)\n\
+  agents title --clear [-v]          Drop the title set this way\n\
   agents title --history [--json]    How the current session's title changed over time\n\
   agents find [--limit N] [--json] <keyword>...  Find sessions by any title they have had (not only the current one)\n\
   agents mode <agent> [none|cli|mcp] Switch the integration mode (omit to query); auto-swaps products\n\
   agents mode codex mcp [--env NAME=VALUE] Repeatable; merge explicit environment overrides\n\
   agents update [<agent>]            Refresh each current mode's complete managed bundle\n\
-  agents permission <claude|codex> [on|off]  Query or set permission approval\n\
-  agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]  Query or set completion/error confirmation\n\
+  agents permission <claude|codex|dsh> [on|off]  Query or set permission approval\n\
+  agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]  Query or set completion/error confirmation\n\
   agents delegated codex [on|off]    Query or set whether delegated Codex runs (codex exec, review, plugins) may use AskHuman (on = allow; default off = silent)\n\
   agents lifecycle <agent> [on|off]  Query or set lifecycle tracking inside an active integration\n\
   agents profile <list|add|enable|disable|remove|sync|dismiss> ...  Manage extra config directories (e.g. an isolated Antigravity home, custom CODEX_HOME)\n\
@@ -1440,19 +1486,21 @@ fn help(lang: Lang) -> String {
   Grok only supports none | mcp (skill + MCP config); it has no CLI mode and no timeout hook.\n\
   Pi only supports none | cli; its runtime artifact is a managed Extension and Stop defaults on.\n\
   Antigravity supports none | cli | mcp on Unix as one AskHuman plugin shared by the app and agy; MCP is recommended; lifecycle tracking uses the plugin's hooks.\n\
+  DeepSeek Harness (dsh) supports none | cli | mcp as one AskHuman plugin that every dsh host sharing the same dsh home loads (verified with dsh web); lifecycle tracking, messages into a session and new tasks all go through the plugin.\n\
   Codex receives its protocol from a SessionStart hook (no AGENTS.md block); delegated runs such as `codex exec` stay silent unless `agents delegated codex on`.\n\
   Legacy install/uninstall and per-artifact write flags have been removed.",
-        "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity）\n\
+        "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity | dsh）\n\
 \n\
   agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
-  agents title [--clear] <标题>      显式更新当前 Agent 会话的展示标题（非会话内或 daemon 未运行时静默退出）\n\
+  agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 会话标题」开启；绝不让 Agent 报错）\n\
+  agents title --clear [-v]          撤销这样设置的标题\n\
   agents title --history [--json]    当前会话的标题变更历史\n\
   agents find [--limit N] [--json] <关键词>...  按会话用过的任意标题（不止当前标题）查找会话\n\
   agents mode <agent> [none|cli|mcp] 切换集成模式（省略则查询）；自动切换底层产物\n\
   agents mode codex mcp [--env NAME=VALUE] 可重复，合并显式环境变量\n\
   agents update [<agent>]            更新当前模式的完整托管产物包\n\
-  agents permission <claude|codex> [on|off]  查询或设置权限审批\n\
-  agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]  查询或设置结束／出错确认\n\
+  agents permission <claude|codex|dsh> [on|off]  查询或设置权限审批\n\
+  agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]  查询或设置结束／出错确认\n\
   agents delegated codex [on|off]    查询或设置被委派的 Codex 运行（codex exec、review、插件等）是否可使用 AskHuman（on = 允许；默认 off = 静默）\n\
   agents lifecycle <agent> [on|off]  查询或设置已启用集成内的生命周期追踪\n\
   agents profile <list|add|enable|disable|remove|sync|dismiss> ...  管理额外配置目录（如隔离的 Antigravity 目录、自定义 CODEX_HOME）\n\
@@ -1464,6 +1512,7 @@ fn help(lang: Lang) -> String {
   Grok 仅支持 none | mcp（skill + MCP 配置）；无 CLI 模式、无超时 hook。\n\
   Pi 仅支持 none | cli；运行时产物为托管 Extension，Stop 默认开启。\n\
   Antigravity 在 Unix 支持 none | cli | mcp，以一个 AskHuman 插件的形式供 App 与 agy 共用；推荐 MCP；生命周期追踪走插件的 hooks。\n\
+  DeepSeek Harness（dsh）支持 none | cli | mcp，以一个 AskHuman 插件的形式供共用同一 dsh 主目录的宿主加载（已在 dsh web 上验证）；生命周期追踪、向会话发消息与新建任务都经由该插件。\n\
   Codex 通过 SessionStart hook 注入协议（不再写 AGENTS.md 区块）；委派运行（如 codex exec）默认静默，可用 `agents delegated codex on` 放行。\n\
   旧 install/uninstall 与逐产物写 flags 已移除。",
     )
@@ -1541,7 +1590,15 @@ mod antigravity_aggregate_tests {
         let targets = aggregate_agents();
         assert_eq!(&targets[..5], &["cursor", "claude", "codex", "grok", "pi"]);
         assert_eq!(targets.contains(&"antigravity"), cfg!(unix));
-        assert_eq!(targets.len(), if cfg!(unix) { 6 } else { 5 });
+        for kind in AgentKind::ALL {
+            if kind != AgentKind::Antigravity {
+                assert!(targets.contains(&kind.as_str()), "missing {kind:?}");
+            }
+        }
+        assert_eq!(
+            targets.len(),
+            AgentKind::ALL.len() - usize::from(!cfg!(unix))
+        );
         let cleanup = cleanup_targets();
         assert_eq!(cleanup.len(), targets.len());
         assert_eq!(
@@ -1585,9 +1642,14 @@ mod antigravity_aggregate_tests {
 #[cfg(test)]
 mod title_cmd_tests {
     use super::*;
+    use crate::agents::title_sync::{clean_title, CleanTitle};
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    fn clean(text: &str) -> CleanTitle {
+        clean_title(text).unwrap()
     }
 
     #[test]
@@ -1595,15 +1657,19 @@ mod title_cmd_tests {
         assert_eq!(
             parse_title_args(&args(&["Fix", "auth", "flow"]), Lang::En),
             Ok(TitleCommand::Set {
-                title: "Fix auth flow".into(),
-                verbose: false
+                codex_result: None,
+                title: clean("Fix auth flow"),
+                verbose: false,
+                dry_run: false
             })
         );
         assert_eq!(
             parse_title_args(&args(&["-v", "--", "-leading-dash"]), Lang::En),
             Ok(TitleCommand::Set {
-                title: "-leading-dash".into(),
-                verbose: true
+                codex_result: None,
+                title: clean("-leading-dash"),
+                verbose: true,
+                dry_run: false
             })
         );
         assert_eq!(
@@ -1621,10 +1687,60 @@ mod title_cmd_tests {
     }
 
     #[test]
+    fn a_dry_run_is_always_verbose() {
+        assert_eq!(
+            parse_title_args(&args(&["--dry-run", "Plan"]), Lang::En),
+            Ok(TitleCommand::Set {
+                codex_result: None,
+                title: clean("Plan"),
+                verbose: true,
+                dry_run: true
+            })
+        );
+    }
+
+    #[test]
+    fn the_title_is_cleaned_and_shortened_while_parsing() {
+        let Ok(TitleCommand::Set { title, .. }) =
+            parse_title_args(&args(&[&format!("{}\u{7}", "word ".repeat(40))]), Lang::En)
+        else {
+            panic!("a long title still parses");
+        };
+        assert!(title.truncated);
+        assert!(title.text.chars().count() <= crate::agents::title_sync::MAX_TITLE_CHARS);
+        assert!(!title.text.contains('\u{7}'));
+    }
+
+    #[test]
+    fn codex_title_results_only_apply_to_one_set_request() {
+        use crate::agents::title_sync::CodexTitleResult;
+        for (flag, result) in [
+            ("--codex-applied", CodexTitleResult::Applied),
+            ("--codex-unavailable", CodexTitleResult::Unavailable),
+            ("--codex-protected", CodexTitleResult::Protected),
+        ] {
+            assert_eq!(
+                parse_title_args(&args(&[flag, "--", "Test"]), Lang::En),
+                Ok(TitleCommand::Set {
+                    title: clean("Test"),
+                    codex_result: Some(result),
+                    verbose: true,
+                    dry_run: false
+                })
+            );
+            for conflict in ["--clear", "--history", "--dry-run", "--codex-unavailable"] {
+                assert!(parse_title_args(&args(&[flag, conflict, "Test"]), Lang::En).is_err());
+            }
+            assert_eq!(CodexTitleResult::from_event(result.event()), Some(result));
+        }
+    }
+
+    #[test]
     fn rejects_empty_unknown_and_conflicting_title_args() {
         assert!(parse_title_args(&args(&[]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--bogus", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--clear", "hello"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--clear", "--dry-run"]), Lang::En).is_err());
     }
 
     #[test]
@@ -1643,14 +1759,17 @@ mod title_cmd_tests {
     fn keeps_the_history_view_apart_from_setting_a_title() {
         assert!(parse_title_args(&args(&["--history", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--history", "--clear"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--history", "--dry-run"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--json", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--json", "--clear"]), Lang::Zh).is_err());
         // Past `--` a word that looks like a flag is part of the title.
         assert_eq!(
             parse_title_args(&args(&["--", "--history"]), Lang::En),
             Ok(TitleCommand::Set {
-                title: "--history".into(),
-                verbose: false
+                codex_result: None,
+                title: clean("--history"),
+                verbose: false,
+                dry_run: false
             })
         );
     }

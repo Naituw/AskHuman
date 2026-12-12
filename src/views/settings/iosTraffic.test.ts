@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { IosTraffic } from "../../lib/types";
 import { GIGABYTE, aggregateTraffic, hasCompleteTrafficHistory, brokerEstimate, formatBytes, trafficReminder } from "./iosTraffic";

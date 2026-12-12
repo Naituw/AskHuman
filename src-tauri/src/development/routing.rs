@@ -1082,7 +1082,13 @@ mod tests {
         }
         // `..` cannot name the System data through a directory that does not exist yet.
         let error = build(&root.join("missing/../account/.askhuman")).unwrap_err();
-        assert!(error.contains("parent traversal"), "{error}");
+        // Joining onto a verbatim Windows path already collapses `missing/..`.
+        let reason = if cfg!(windows) {
+            "overlaps the System instance data"
+        } else {
+            "parent traversal"
+        };
+        assert!(error.contains(reason), "{error}");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&system, root.join("alias")).unwrap();

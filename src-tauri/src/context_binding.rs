@@ -27,15 +27,69 @@ pub struct AgentBinding {
     pub session_id: String,
 }
 
+/// Agents whose PreToolUse hook cannot rewrite the MCP tool input and therefore binds a call to a
+/// native session through a side channel (the hook reports a hash of the call, the MCP server
+/// claims it). Each carries the prefix the host puts in front of the MCP tool name.
+const SIDE_CHANNEL_AGENTS: [(AgentKind, &str); 2] = [
+    (AgentKind::Grok, "askhuman__"),
+    (AgentKind::Dsh, "mcp__askhuman__"),
+];
+
+/// The tools a bound MCP call may name; shared by the hook side and the registry.
+const BINDABLE_TOOLS: [&str; 9] = [
+    "ask",
+    "whats_next",
+    "show_last",
+    "todo",
+    "todo_add",
+    "todo_list",
+    "todo_update",
+    "todo_complete",
+    "set_session_title",
+];
+
+/// Splits a qualified MCP tool name into the agent whose naming it follows and the bare tool.
+fn split_qualified_tool(qualified: &str) -> Option<(AgentKind, &str)> {
+    // Longest prefix first: `mcp__askhuman__` must not be read through `askhuman__`.
+    let mut agents = SIDE_CHANNEL_AGENTS;
+    agents.sort_by_key(|(_, prefix)| std::cmp::Reverse(prefix.len()));
+    agents.into_iter().find_map(|(kind, prefix)| {
+        let tool = qualified.strip_prefix(prefix)?;
+        BINDABLE_TOOLS.contains(&tool).then_some((kind, tool))
+    })
+}
+
+fn qualified_tool(kind: AgentKind, tool: &str) -> Option<String> {
+    SIDE_CHANNEL_AGENTS
+        .iter()
+        .find(|(candidate, _)| *candidate == kind)
+        .map(|(_, prefix)| format!("{prefix}{tool}"))
+}
+
+/// A DeepSeek Harness host serves every session it runs through one MCP server process, and that
+/// process's working directory is the host's, not the session's. The host process alone
+/// partitions its calls; the project is not a partition dimension for it.
+fn project_partitions(kind: AgentKind) -> bool {
+    kind != AgentKind::Dsh
+}
+
+/// The native session one claimed MCP call belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedBinding {
+    pub agent_kind: AgentKind,
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone)]
 struct McpInstance {
+    kind: AgentKind,
     project: String,
     server_pid: u32,
     agent_pid: u32,
 }
 
 #[derive(Debug, Clone)]
-struct GrokPending {
+struct SideChannelPending {
     mcp_instance_id: String,
     agent_session_id: String,
     qualified_tool_name: String,
@@ -46,17 +100,17 @@ struct GrokPending {
 }
 
 #[derive(Default)]
-struct GrokInner {
+struct SideChannelInner {
     instances: HashMap<String, McpInstance>,
-    pending: Vec<GrokPending>,
+    pending: Vec<SideChannelPending>,
 }
 
 #[derive(Default)]
-pub struct GrokBindingRegistry {
-    inner: Mutex<GrokInner>,
+pub struct SideChannelRegistry {
+    inner: Mutex<SideChannelInner>,
 }
 
-impl GrokBindingRegistry {
+impl SideChannelRegistry {
     pub fn register(
         &self,
         mcp_instance_id: String,
@@ -68,16 +122,20 @@ impl GrokBindingRegistry {
             return;
         }
         let start = parent_pid_hint.unwrap_or(server_pid);
-        let Some(agent_pid) = crate::agents::detect::walk_agent_pid(AgentKind::Grok, start)
-            .or_else(|| crate::agents::detect::walk_agent_pid(AgentKind::Grok, server_pid))
-        else {
+        // A server process has exactly one agent ancestor; the first kind that finds one owns it.
+        let Some((kind, agent_pid)) = SIDE_CHANNEL_AGENTS.iter().find_map(|(kind, _)| {
+            crate::agents::detect::walk_agent_pid(*kind, start)
+                .or_else(|| crate::agents::detect::walk_agent_pid(*kind, server_pid))
+                .map(|pid| (*kind, pid))
+        }) else {
             return;
         };
-        self.register_resolved(mcp_instance_id, project, server_pid, agent_pid);
+        self.register_resolved(kind, mcp_instance_id, project, server_pid, agent_pid);
     }
 
     fn register_resolved(
         &self,
+        kind: AgentKind,
         mcp_instance_id: String,
         project: String,
         server_pid: u32,
@@ -90,10 +148,11 @@ impl GrokBindingRegistry {
             return;
         }
         let mut inner = self.inner.lock().unwrap();
-        clean_grok(&mut inner);
+        clean_side_channel(&mut inner);
         inner.instances.insert(
             mcp_instance_id,
             McpInstance {
+                kind,
                 project,
                 server_pid,
                 agent_pid,
@@ -112,24 +171,14 @@ impl GrokBindingRegistry {
         tool_use_id: Option<String>,
         created_at_ms: i64,
     ) {
-        if agent_session_id.trim().is_empty()
-            || project.is_empty()
-            || !matches!(
-                qualified_tool_name.as_str(),
-                "askhuman__ask"
-                    | "askhuman__whats_next"
-                    | "askhuman__show_last"
-                    | "askhuman__todo"
-                    | "askhuman__todo_add"
-                    | "askhuman__todo_list"
-                    | "askhuman__todo_update"
-                    | "askhuman__todo_complete"
-            )
-        {
+        let Some((kind, _)) = split_qualified_tool(&qualified_tool_name) else {
+            return;
+        };
+        if agent_session_id.trim().is_empty() || project.is_empty() {
             return;
         }
-        let Some(agent_pid) = hook_parent_hint
-            .and_then(|pid| crate::agents::detect::walk_agent_pid(AgentKind::Grok, pid))
+        let Some(agent_pid) =
+            hook_parent_hint.and_then(|pid| crate::agents::detect::walk_agent_pid(kind, pid))
         else {
             return;
         };
@@ -155,39 +204,31 @@ impl GrokBindingRegistry {
         tool_use_id: Option<String>,
         created_at_ms: i64,
     ) {
-        if agent_session_id.trim().is_empty()
-            || project.is_empty()
-            || !matches!(
-                qualified_tool_name.as_str(),
-                "askhuman__ask"
-                    | "askhuman__whats_next"
-                    | "askhuman__show_last"
-                    | "askhuman__todo"
-                    | "askhuman__todo_add"
-                    | "askhuman__todo_list"
-                    | "askhuman__todo_update"
-                    | "askhuman__todo_complete"
-            )
-        {
+        let Some((kind, _)) = split_qualified_tool(&qualified_tool_name) else {
+            return;
+        };
+        if agent_session_id.trim().is_empty() || project.is_empty() {
             return;
         }
         let mut inner = self.inner.lock().unwrap();
-        clean_grok(&mut inner);
+        clean_side_channel(&mut inner);
         let matching: Vec<String> = inner
             .instances
             .iter()
             .filter(|(_, instance)| {
-                instance.project == project
+                instance.kind == kind
+                    && (!project_partitions(kind) || instance.project == project)
                     && instance.agent_pid == agent_pid
                     && crate::agents::detect::pid_alive(instance.server_pid)
             })
             .map(|(id, _)| id.clone())
             .collect();
-        // Partition permanently only when process+project identify exactly one MCP instance.
+        // Partition permanently only when process (+project, where it partitions) identify
+        // exactly one MCP instance.
         if matching.len() != 1 {
             return;
         }
-        inner.pending.push(GrokPending {
+        inner.pending.push(SideChannelPending {
             mcp_instance_id: matching[0].clone(),
             agent_session_id,
             qualified_tool_name,
@@ -205,24 +246,25 @@ impl GrokBindingRegistry {
         tool_name: &str,
         arguments_sha256: &str,
         server_pid: u32,
-    ) -> Option<String> {
-        let qualified = format!("askhuman__{tool_name}");
+    ) -> Option<ClaimedBinding> {
         let mut inner = self.inner.lock().unwrap();
-        clean_grok(&mut inner);
+        clean_side_channel(&mut inner);
         let instance = inner.instances.get(mcp_instance_id)?;
-        if instance.project != project
+        let kind = instance.kind;
+        if (project_partitions(kind) && instance.project != project)
             || instance.server_pid != server_pid
             || !crate::agents::detect::pid_alive(server_pid)
         {
             return None;
         }
+        let qualified = qualified_tool(kind, tool_name)?;
         let matches: Vec<usize> = inner
             .pending
             .iter()
             .enumerate()
             .filter(|(_, pending)| {
                 pending.mcp_instance_id == mcp_instance_id
-                    && pending.project == project
+                    && (!project_partitions(kind) || pending.project == project)
                     && pending.qualified_tool_name == qualified
                     && pending.arguments_sha256 == arguments_sha256
             })
@@ -231,11 +273,14 @@ impl GrokBindingRegistry {
         if matches.len() != 1 {
             return None;
         }
-        Some(inner.pending.remove(matches[0]).agent_session_id)
+        Some(ClaimedBinding {
+            agent_kind: kind,
+            session_id: inner.pending.remove(matches[0]).agent_session_id,
+        })
     }
 }
 
-fn clean_grok(inner: &mut GrokInner) {
+fn clean_side_channel(inner: &mut SideChannelInner) {
     let now = crate::history::now_ms();
     inner
         .instances
@@ -331,12 +376,19 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
             &serde_json::from_value::<crate::mcp::todo::TodoCompleteParams>(arguments.clone())
                 .ok()?,
         ),
+        "set_session_title" => crate::mcp::ask::todo_arguments_value(
+            &serde_json::from_value::<crate::mcp::ask::SetSessionTitleParams>(arguments.clone())
+                .ok()?,
+        ),
         _ => return None,
     };
     Some(canonical_arguments_sha256(&normalized))
 }
 
-pub fn record_grok_pending(
+/// Hook side of the side channel: report the hash of one MCP call so the MCP server process can
+/// claim the native session it belongs to. `kind` is the agent whose hook runs.
+pub fn record_pending(
+    kind: AgentKind,
     session_id: &str,
     qualified_tool_name: &str,
     tool_name: &str,
@@ -344,7 +396,7 @@ pub fn record_grok_pending(
     hook_input: &Value,
     env: &HashMap<String, String>,
 ) {
-    let project = super_project(session_id, env, hook_input);
+    let project = side_channel_project(kind, session_id, env, hook_input);
     if project.is_empty() {
         return;
     }
@@ -356,7 +408,7 @@ pub fn record_grok_pending(
         .find_map(|key| hook_input.get(key).and_then(Value::as_str))
         .map(str::to_string);
     let hook_parent_hint = crate::agents::detect::parent_pid(std::process::id());
-    crate::client::report_grok_binding_pending(crate::ipc::ClientMsg::GrokBindingPending {
+    crate::client::report_side_channel_pending(crate::ipc::ClientMsg::GrokBindingPending {
         agent_session_id: session_id.to_string(),
         qualified_tool_name: qualified_tool_name.to_string(),
         arguments_sha256,
@@ -367,14 +419,23 @@ pub fn record_grok_pending(
     });
 }
 
-fn super_project(session_id: &str, env: &HashMap<String, String>, input: &Value) -> String {
+fn side_channel_project(
+    kind: AgentKind,
+    session_id: &str,
+    env: &HashMap<String, String>,
+    input: &Value,
+) -> String {
     let cwd = crate::agents::report::resolve_cwd(env, Some(input))
         .map(PathBuf::from)
         .unwrap_or_default();
-    if cwd.as_os_str().is_empty() {
+    if !cwd.as_os_str().is_empty() {
+        return crate::project::for_session(Some(kind.as_str()), Some(session_id), &cwd);
+    }
+    // Where the project does not partition, a missing working directory costs nothing.
+    if project_partitions(kind) {
         String::new()
     } else {
-        crate::project::for_session(Some("grok"), Some(session_id), &cwd)
+        kind.as_str().to_string()
     }
 }
 
@@ -463,6 +524,7 @@ fn is_supported_tool(name: &str) -> bool {
             | "todo_list"
             | "todo_update"
             | "todo_complete"
+            | "set_session_title"
     )
 }
 
@@ -719,7 +781,7 @@ mod tests {
 
     #[test]
     fn grok_claim_requires_one_candidate_in_exact_instance_partition() {
-        let registry = GrokBindingRegistry::default();
+        let registry = SideChannelRegistry::default();
         let now = crate::history::now_ms();
         let pid = std::process::id();
         {
@@ -727,6 +789,7 @@ mod tests {
             inner.instances.insert(
                 "instance-1".into(),
                 McpInstance {
+                    kind: AgentKind::Grok,
                     project: "/p".into(),
                     server_pid: pid,
                     agent_pid: 42,
@@ -735,12 +798,13 @@ mod tests {
             inner.instances.insert(
                 "instance-2".into(),
                 McpInstance {
+                    kind: AgentKind::Grok,
                     project: "/p".into(),
                     server_pid: pid,
                     agent_pid: 42,
                 },
             );
-            inner.pending.push(GrokPending {
+            inner.pending.push(SideChannelPending {
                 mcp_instance_id: "instance-1".into(),
                 agent_session_id: "session-1".into(),
                 qualified_tool_name: "askhuman__show_last".into(),
@@ -755,12 +819,12 @@ mod tests {
             .is_none());
         assert_eq!(
             registry.claim("instance-1", "/p", "show_last", "hash", pid),
-            Some("session-1".into())
+            Some(claimed(AgentKind::Grok, "session-1"))
         );
 
         let mut inner = registry.inner.lock().unwrap();
         for session in ["s2", "s3"] {
-            inner.pending.push(GrokPending {
+            inner.pending.push(SideChannelPending {
                 mcp_instance_id: "instance-1".into(),
                 agent_session_id: session.into(),
                 qualified_tool_name: "askhuman__ask".into(),
@@ -778,18 +842,19 @@ mod tests {
 
     #[test]
     fn grok_claim_rejects_every_mismatched_or_expired_dimension() {
-        fn registry_with(created_at_ms: i64) -> GrokBindingRegistry {
-            let registry = GrokBindingRegistry::default();
+        fn registry_with(created_at_ms: i64) -> SideChannelRegistry {
+            let registry = SideChannelRegistry::default();
             let mut inner = registry.inner.lock().unwrap();
             inner.instances.insert(
                 "instance".into(),
                 McpInstance {
+                    kind: AgentKind::Grok,
                     project: "/p".into(),
                     server_pid: std::process::id(),
                     agent_pid: 42,
                 },
             );
-            inner.pending.push(GrokPending {
+            inner.pending.push(SideChannelPending {
                 mcp_instance_id: "instance".into(),
                 agent_session_id: "session".into(),
                 qualified_tool_name: "askhuman__ask".into(),
@@ -821,7 +886,7 @@ mod tests {
         let registry = registry_with(now);
         assert_eq!(
             registry.claim("instance", "/p", "ask", "hash", std::process::id()),
-            Some("session".into())
+            Some(claimed(AgentKind::Grok, "session"))
         );
         assert!(registry
             .claim("instance", "/p", "ask", "hash", std::process::id())
@@ -830,15 +895,15 @@ mod tests {
 
     #[test]
     fn grok_registration_and_pending_partition_require_unique_live_process_project() {
-        let registry = GrokBindingRegistry::default();
+        let registry = SideChannelRegistry::default();
         let pid = std::process::id();
         let first = uuid::Uuid::new_v4().to_string();
         let second = uuid::Uuid::new_v4().to_string();
-        registry.register_resolved("not-a-uuid".into(), "/p".into(), pid, 42);
-        registry.register_resolved(first.clone(), String::new(), pid, 42);
+        registry.register_resolved(AgentKind::Grok, "not-a-uuid".into(), "/p".into(), pid, 42);
+        registry.register_resolved(AgentKind::Grok, first.clone(), String::new(), pid, 42);
         assert!(registry.inner.lock().unwrap().instances.is_empty());
 
-        registry.register_resolved(first.clone(), "/p".into(), pid, 42);
+        registry.register_resolved(AgentKind::Grok, first.clone(), "/p".into(), pid, 42);
         registry.add_pending_resolved(
             "session-1".into(),
             "askhuman__show_last".into(),
@@ -850,10 +915,10 @@ mod tests {
         );
         assert_eq!(
             registry.claim(&first, "/p", "show_last", "hash", pid),
-            Some("session-1".into())
+            Some(claimed(AgentKind::Grok, "session-1"))
         );
 
-        registry.register_resolved(second.clone(), "/p".into(), pid, 42);
+        registry.register_resolved(AgentKind::Grok, second.clone(), "/p".into(), pid, 42);
         registry.add_pending_resolved(
             "ambiguous".into(),
             "askhuman__show_last".into(),
@@ -893,5 +958,65 @@ mod tests {
             crate::history::now_ms(),
         );
         assert!(registry.inner.lock().unwrap().pending.is_empty());
+    }
+
+    fn claimed(agent_kind: AgentKind, session_id: &str) -> ClaimedBinding {
+        ClaimedBinding {
+            agent_kind,
+            session_id: session_id.into(),
+        }
+    }
+
+    #[test]
+    fn qualified_names_follow_the_naming_of_the_agent_that_owns_them() {
+        assert_eq!(
+            split_qualified_tool("askhuman__ask"),
+            Some((AgentKind::Grok, "ask"))
+        );
+        assert_eq!(
+            split_qualified_tool("mcp__askhuman__whats_next"),
+            Some((AgentKind::Dsh, "whats_next"))
+        );
+        assert_eq!(split_qualified_tool("mcp__askhuman__other"), None);
+        assert_eq!(split_qualified_tool("mcp__other__ask"), None);
+        assert_eq!(
+            qualified_tool(AgentKind::Dsh, "ask").as_deref(),
+            Some("mcp__askhuman__ask")
+        );
+        assert_eq!(qualified_tool(AgentKind::Claude, "ask"), None);
+    }
+
+    #[test]
+    fn a_dsh_host_is_partitioned_by_its_process_not_by_project() {
+        let registry = SideChannelRegistry::default();
+        let pid = std::process::id();
+        let instance = uuid::Uuid::new_v4().to_string();
+        // The MCP server of a DeepSeek Harness host runs in the host's directory while its
+        // sessions run elsewhere, so the two projects differ and must not matter.
+        registry.register_resolved(AgentKind::Dsh, instance.clone(), "/host".into(), pid, 42);
+        registry.add_pending_resolved(
+            "session-a".into(),
+            "mcp__askhuman__ask".into(),
+            "hash".into(),
+            "/session-project".into(),
+            42,
+            None,
+            crate::history::now_ms(),
+        );
+        // A pending report of the other agent family never lands on a DeepSeek Harness instance.
+        registry.add_pending_resolved(
+            "grok-session".into(),
+            "askhuman__ask".into(),
+            "hash".into(),
+            "/host".into(),
+            42,
+            None,
+            crate::history::now_ms(),
+        );
+        assert_eq!(registry.inner.lock().unwrap().pending.len(), 1);
+        assert_eq!(
+            registry.claim(&instance, "/host", "ask", "hash", pid),
+            Some(claimed(AgentKind::Dsh, "session-a"))
+        );
     }
 }

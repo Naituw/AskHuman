@@ -21,7 +21,7 @@ pub struct AgentDef {
 }
 
 /// Display order is the wizard's row order.
-const ALL: [AgentDef; 6] = [
+const ALL: [AgentDef; 7] = [
     AgentDef {
         id: "cursor",
         title: "Cursor",
@@ -70,6 +70,16 @@ const ALL: [AgentDef; 6] = [
         target: AgentTarget::Pi,
         cli: true,
         mcp: false,
+        recommended: Mode::Cli,
+    },
+    // The bash tool carries the session identity in its environment, so CLI mode binds every ask
+    // to its session exactly; MCP mode binds through a best-effort side channel.
+    AgentDef {
+        id: "dsh",
+        title: "DeepSeek Harness",
+        target: AgentTarget::Dsh,
+        cli: true,
+        mcp: true,
         recommended: Mode::Cli,
     },
 ];
@@ -158,7 +168,7 @@ mod tests {
     fn antigravity_is_listed_only_where_it_is_supported() {
         let has = available().iter().any(|def| def.id == "antigravity");
         assert_eq!(has, cfg!(unix));
-        assert_eq!(available().len(), if cfg!(unix) { 6 } else { 5 });
+        assert_eq!(available().len(), if cfg!(unix) { 7 } else { 6 });
     }
 
     /// The Settings page keeps its own `AGENTS` list (`useIntegration.ts`); both must agree on

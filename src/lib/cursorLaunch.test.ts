@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { cursorLaunchDescription, cursorLaunchReasons } from "./cursorLaunch";
 import { i18n } from "../i18n";

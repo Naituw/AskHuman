@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { createI18n } from "vue-i18n";
 import { describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";

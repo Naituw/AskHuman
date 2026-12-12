@@ -36,6 +36,8 @@ mod dev_instance;
 mod dev_presets;
 mod development;
 mod dingtalk;
+mod dsh_host;
+mod durable_sync;
 mod executable;
 mod export;
 mod feishu;

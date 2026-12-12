@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::AgentKind;
 
@@ -72,8 +73,8 @@ fn development_manual_title(kind: AgentKind, session_id: &str) -> Option<Option<
     crate::development::session::requires_test_profile().then_some(None)
 }
 
-/// Read the session's current native manual-rename title (excluding auto-generated titles for
-/// Codex, Claude, and Grok) normalized for baseline snapshot and last-writer-wins comparison.
+/// Read the native name used for last-writer-wins comparisons. For Codex this excludes
+/// the initial prompt but can include a generated name.
 pub(crate) fn manual_native_title(
     kind: AgentKind,
     session_id: &str,
@@ -95,6 +96,7 @@ pub(crate) fn manual_native_title(
             .and_then(|p| pi_session_name(&p))
             .flatten(),
         AgentKind::Cursor => cursor_session_name(session_id),
+        AgentKind::Dsh => dsh_session_file(session_id).and_then(|p| claude_manual_title(&p)),
         AgentKind::Antigravity => None,
     }?;
     super::session_titles::normalize_native(&raw)
@@ -128,6 +130,8 @@ pub(crate) struct TieredTitle {
 /// How a name an Agent saved for a session came about, as far as the Agent's own files tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SavedTitleOrigin {
+    /// Desktop saves its generated first name and subsequent renames in the same column.
+    CodexName,
     /// The user renamed the session.
     Manual,
     /// The Agent (or its summarizer) named the session.
@@ -150,7 +154,11 @@ pub(crate) fn saved_title_origin(
     if kind != AgentKind::Cursor {
         if let Some(manual) = manual_native_title(kind, session_id, codex_config) {
             if clean_title(&manual) == title {
-                return SavedTitleOrigin::Manual;
+                return if kind == AgentKind::Codex {
+                    SavedTitleOrigin::CodexName
+                } else {
+                    SavedTitleOrigin::Manual
+                };
             }
         }
     }
@@ -201,10 +209,19 @@ pub(crate) fn effective_explicit_or_manual_tiered(
     {
         return None;
     }
+    if kind == AgentKind::Antigravity {
+        if let Some(title) = super::session_titles::antigravity_manual_title(session_id) {
+            return Some(TieredTitle {
+                title,
+                tier: TitleTier::ManualNative,
+            });
+        }
+    }
     let entry = super::session_titles::get_entry(kind, session_id)?;
     let manual = manual_native_title(kind, session_id, codex_config);
     if let Some(superseded) = super::session_titles::manual_title_supersedes(
         kind,
+        &entry.title,
         entry.baseline_native_title.as_deref(),
         manual.as_deref(),
     ) {
@@ -242,6 +259,7 @@ pub(crate) fn resolve_title_with_codex_config(
         AgentKind::Claude => claude_title(session_id),
         AgentKind::Grok => grok_title(session_id),
         AgentKind::Pi => pi_title(session_id),
+        AgentKind::Dsh => dsh_title(session_id),
         AgentKind::Antigravity => antigravity_title(session_id),
     }?;
     Some(clean_title(&raw))
@@ -300,6 +318,9 @@ pub(crate) fn resolve_popup_title_tiered(
             .and_then(|path| grok_session_name(&path))
             .map(Some),
         AgentKind::Pi => pi_session_file(session_id).and_then(|path| pi_session_name(&path)),
+        AgentKind::Dsh => dsh_session_file(session_id)
+            .and_then(|path| claude_session_name(&path))
+            .map(Some),
         // A conversation has no name of its own; the fallback below uses its first request.
         AgentKind::Antigravity => None,
     };
@@ -584,6 +605,27 @@ fn claude_session_file(session_id: &str) -> Option<PathBuf> {
 
 fn claude_title(session_id: &str) -> Option<String> {
     let file = claude_session_file(session_id)?;
+    claude_session_name(&file).or_else(|| first_user_message(&file))
+}
+
+// ── DeepSeek Harness ──
+
+/// The AskHuman-owned transcript the DeepSeek Harness plugin writes for one session. It carries
+/// Claude's line shape (including the `custom-title` / `ai-title` lines the plugin derives from
+/// the host's own title events), so the Claude readers serve it unchanged.
+fn dsh_session_file(session_id: &str) -> Option<PathBuf> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    if let Some(path) = super::session_paths::get(AgentKind::Dsh, session_id) {
+        return Some(path);
+    }
+    let path = paths::dsh_transcripts_dir().join(format!("{session_id}.jsonl"));
+    path.is_file().then_some(path)
+}
+
+fn dsh_title(session_id: &str) -> Option<String> {
+    let file = dsh_session_file(session_id)?;
     claude_session_name(&file).or_else(|| first_user_message(&file))
 }
 
@@ -976,6 +1018,7 @@ pub(crate) fn transcript_path(kind: AgentKind, session_id: &str) -> Option<PathB
             .map(|dir| dir.join("chat_history.jsonl"))
             .filter(|f| f.is_file()),
         AgentKind::Pi => pi_session_file(session_id),
+        AgentKind::Dsh => dsh_session_file(session_id),
     }
 }
 
@@ -1064,19 +1107,87 @@ fn name_tail(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn claude_manual_title(path: &Path) -> Option<String> {
-    let values = name_tail(path);
-    values.iter().rev().find_map(|value| {
-        (value.get("type").and_then(Value::as_str) == Some("custom-title"))
-            .then(|| {
-                value
-                    .get("customTitle")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string)
-            })
-            .flatten()
-    })
+/// Only title updates may search beyond the usual tail. A long conversation can push
+/// the last /rename out of that window. Never assume a timed-out search found no name.
+pub(crate) const CLAUDE_RENAME_BUDGET: Duration = Duration::from_secs(1);
+
+pub(crate) fn claude_title_before_update(
+    session_id: &str,
+    transcript: Option<&Path>,
+) -> std::io::Result<Option<String>> {
+    let deadline = Instant::now() + CLAUDE_RENAME_BUDGET;
+    let path = transcript
+        .map(Path::to_path_buf)
+        .or_else(|| transcript_path(AgentKind::Claude, session_id));
+    let Some(path) = path else { return Ok(None) };
+    Ok(read_claude_custom_title(&path, deadline)?
+        .as_deref()
+        .and_then(super::session_titles::normalize_native))
+}
+
+fn read_claude_custom_title(path: &Path, deadline: Instant) -> std::io::Result<Option<String>> {
+    let mut file = fs::File::open(path)?;
+    let mut end = file.metadata()?.len();
+    let mut buffer = vec![0; end.min(MAX_NAME_TAIL_BYTES) as usize];
+    let marker = memchr::memmem::Finder::new(b"\"custom-title\"");
+    let check_time = || {
+        if Instant::now() >= deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    while end > 0 {
+        check_time()?;
+        let start = end.saturating_sub(MAX_NAME_TAIL_BYTES);
+        let block = &mut buffer[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(block)?;
+        // Read the leading partial line again with the preceding block. A message
+        // longer than a block may span several reads and cannot be a title record.
+        end = start;
+        let complete = if start == 0 {
+            &block[..]
+        } else if let Some(first) = memchr::memchr(b'\n', block) {
+            end += first as u64;
+            &block[first + 1..]
+        } else {
+            continue;
+        };
+        let mut latest = None;
+        let mut rest = complete;
+        while let Some(pos) = marker.find(rest) {
+            check_time()?;
+            let from = memchr::memrchr(b'\n', &rest[..pos]).map_or(0, |i| i + 1);
+            let to = memchr::memchr(b'\n', &rest[pos..]).map_or(rest.len(), |i| pos + i);
+            if let Ok(record) = serde_json::from_slice::<Value>(&rest[from..to]) {
+                if let Some(title) = claude_custom_name(&record) {
+                    latest = Some(title);
+                }
+            }
+            rest = &rest[to..];
+        }
+        check_time()?;
+        if latest.is_some() {
+            return Ok(latest);
+        }
+    }
+    Ok(None)
+}
+
+fn claude_custom_name(value: &Value) -> Option<String> {
+    if value.get("type")?.as_str()? != "custom-title" {
+        return None;
+    }
+    value
+        .get("customTitle")?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Read the custom name from the usual bounded tail on ordinary title resolutions.
+pub(crate) fn claude_manual_title(path: &Path) -> Option<String> {
+    name_tail(path).iter().rev().find_map(claude_custom_name)
 }
 
 fn claude_session_name(path: &Path) -> Option<String> {
@@ -1292,6 +1403,36 @@ mod tests {
             grok_session_name(dir.path()).as_deref(),
             Some("Legacy name")
         );
+    }
+
+    #[test]
+    fn claude_title_updates_find_early_and_split_renames_but_normal_reads_stay_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let early = r#"{"type":"custom-title","customTitle":"Early"}"#;
+        let latest = r#"{"type":"custom-title","customTitle":"Pinned"}"#;
+        let size = MAX_NAME_TAIL_BYTES as usize;
+        let check = || claude_title_before_update("sid", Some(&path)).unwrap();
+        for padding in [size - 20, size, 2 * size + 10] {
+            let text = format!("{early}\n{latest}\n{}", "x".repeat(padding));
+            fs::write(&path, text).unwrap();
+            assert_eq!(claude_manual_title(&path), None);
+            assert_eq!(check().as_deref(), Some("Pinned"));
+        }
+        fs::write(
+            &path,
+            format!("{early}\n{latest}\n{{\"type\":\"custom-title\""),
+        )
+        .unwrap();
+        assert_eq!(check().as_deref(), Some("Pinned"));
+        assert_eq!(
+            read_claude_custom_title(&path, Instant::now())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        fs::write(&path, "x".repeat(size * 2)).unwrap();
+        assert_eq!(check(), None);
     }
 
     #[test]
@@ -1782,7 +1923,8 @@ mod tests {
                 "tier-claude",
                 "Explicit task",
                 None,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 tier(None),
                 Some(("Explicit task".into(), TitleTier::ExplicitAgent))
@@ -1846,7 +1988,7 @@ mod tests {
 
         assert_eq!(
             saved_title_origin(AgentKind::Codex, "origin-named", "Login fix", &config),
-            SavedTitleOrigin::Manual
+            SavedTitleOrigin::CodexName
         );
         let first_request = "Please fix the login page now";
         assert_eq!(
@@ -1913,7 +2055,7 @@ mod tests {
                 "Switch to second task",
                 baseline.as_deref(),
             )
-            .is_some());
+            .is_ok());
             assert_eq!(
                 resolve_title(AgentKind::Pi, sid).as_deref(),
                 Some("Switch to second task")
@@ -2009,7 +2151,8 @@ mod tests {
                 "codex-lww",
                 "Agent Task 1",
                 None,
-            );
+            )
+            .unwrap();
             // Async auto-generated threads.title arrives: must NOT supersede.
             db.execute(
                 "UPDATE threads SET title = 'Async Auto Codex Title' WHERE id = 'codex-lww'",
@@ -2043,7 +2186,8 @@ mod tests {
                 "codex-lww",
                 "Agent Task 2",
                 next_base.as_deref(),
-            );
+            )
+            .unwrap();
             assert_eq!(
                 resolve_popup_title(AgentKind::Codex, "codex-lww", None, &codex_cfg).as_deref(),
                 Some("Agent Task 2")
@@ -2055,7 +2199,8 @@ mod tests {
                 "claude-lww",
                 "Claude Agent Task",
                 None,
-            );
+            )
+            .unwrap();
             fs::OpenOptions::new()
                 .append(true)
                 .open(&claude_path)
@@ -2083,7 +2228,8 @@ mod tests {
                 "grok-lww",
                 "Grok Agent Task",
                 None,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 resolve_popup_title(AgentKind::Grok, "grok-lww", None, &codex_cfg).as_deref(),
                 Some("Grok Agent Task")

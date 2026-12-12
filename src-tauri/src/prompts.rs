@@ -118,9 +118,57 @@ fn cursor_bg_protocol_rule(
     }
 }
 
+/// Whether the managed protocol of `agent` carries the session title rule: the master switch
+/// and, for a named Agent, its own row (`docs/specs/session-title-sync.md` §4.1). The generic
+/// reference that Settings copies has no Agent and follows the master switch alone.
+fn session_title_rule_enabled(agent: Option<AgentKind>) -> bool {
+    let cfg = AppConfig::load_without_secrets().session_title;
+    match agent {
+        Some(kind) => cfg.rule_for(kind),
+        None => cfg.enabled,
+    }
+}
+
+/// The session title rule (`docs/specs/session-title-sync.md` §4.4), one bullet placed next to the
+/// todo rule, outside the mandatory interaction protocol. Empty when `enabled` is false.
+fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<AgentKind>) -> String {
+    if !enabled {
+        return String::new();
+    }
+    let (how, handoff) = if mcp {
+        (
+            "calling the AskHuman MCP `set_session_title` tool with the label as `title`"
+                .to_string(),
+            "the AskHuman `ask` tool's `whats_next` parameter".to_string(),
+        )
+    } else {
+        (
+            format!("running `{program} agents title \"<title>\"`"),
+            format!("`{program} --whats-next`"),
+        )
+    };
+    let codex = agent == Some(AgentKind::Codex);
+    let respects_custom_title = matches!(agent, Some(AgentKind::Claude | AgentKind::Antigravity));
+    let how = if (codex || respects_custom_title) && !mcp {
+        format!("running `{program} agents title -v -- \"<title>\"`")
+    } else {
+        how
+    };
+    let finish = if codex {
+        "Read the result. Only if AskHuman requests a Codex Desktop rename, use the current thread's built-in `mcp__codex_app__set_thread_title` and report the result once as instructed. A protected title ends automatic naming for this thread, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
+    } else if respects_custom_title {
+        "Read the result. A protected title ends automatic naming for this conversation, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
+    } else {
+        "Never wait on it, retry it, or mention it in your replies; ignore any failure."
+    };
+    format!(
+        "- When the first concrete task of this conversation becomes clear, and again whenever I give you a new, independent task in the same conversation (including one returned by {handoff}), name the conversation by {how}. Do not rename for follow-ups, confirmations or tweaks of the current task. The title is a short, plain label of the task (about 8-24 characters, or 3-7 words) in the language I use, without paths, secrets, quotation marks or trailing punctuation. {finish}\n"
+    )
+}
+
 /// CLI 版：行为约束 + 当前协作风格段。
 pub fn cli_reference() -> String {
-    cli_reference_with_agent(None, false)
+    cli_reference_with_agent(None, false, session_title_rule_enabled(None))
 }
 
 /// Render the CLI protocol for one agent family while keeping the shared body centralized.
@@ -134,10 +182,18 @@ pub fn cli_reference_for(agent: AgentKind) -> String {
 
 /// Render the CLI protocol for one agent family with explicit Cursor background-guard state.
 pub fn cli_reference_for_with_cursor_bg(agent: AgentKind, cursor_bg_guard: bool) -> String {
-    cli_reference_with_agent(Some(agent), cursor_bg_guard)
+    cli_reference_with_agent(
+        Some(agent),
+        cursor_bg_guard,
+        session_title_rule_enabled(Some(agent)),
+    )
 }
 
-fn cli_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> String {
+fn cli_reference_with_agent(
+    agent: Option<AgentKind>,
+    cursor_bg_guard: bool,
+    session_title: bool,
+) -> String {
     let antigravity = agent == Some(AgentKind::Antigravity);
     let program = crate::cli::help::program_name();
     let tool = if antigravity {
@@ -147,6 +203,10 @@ fn cli_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> 
     };
     let wait_rule = if antigravity {
         "- Start each request once and wait for the actual human result. If execution yields, keep retrieving the original request; do not relaunch or treat a task handle as an answer. When available, use run_command's TaskId with manage_task Action=status to retrieve complete stdout. If command execution is unavailable, report that the integration cannot run.".to_string()
+    } else if agent == Some(AgentKind::Dsh) {
+        // The bash tool of DeepSeek Harness names its per-call timeout `timeoutMs` and stops a
+        // call that omits it after the default; a call below the day-long value is refused.
+        format!("- When invoking `{program}` through the Shell/Bash tool, you MUST pass `timeoutMs: 86400000` (24 hours) in that bash call's arguments to give me enough time to respond. A call without it is stopped at the tool's default timeout.")
     } else {
         format!("- When invoking `{program}` through the Shell/Bash tool, you MUST set that tool call's timeout to 24 hours (86400000 ms) to give me enough time to respond.")
     };
@@ -156,6 +216,7 @@ fn cli_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> 
         ""
     };
     let cursor_bg_rule = cursor_bg_protocol_rule(agent, cursor_bg_guard, &program);
+    let title_rule = session_title_rule(session_title, false, &program, agent);
     let collab = collaboration_section_from_config(agent);
     let scope_rules = protocol_scope_rules(agent);
 
@@ -182,7 +243,7 @@ fn cli_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> 
 {cursor_bg_rule}{binding_rule}</mandatory_interaction_protocol>
 
 - When I ask for a project todo or defer a concrete task or suggestion until later, add it with `{program} todo add "<concise task>"`. Never use project todos for your own work plan or an unaccepted suggestion.
-{collab}"#,
+{title_rule}{collab}"#,
         program = program,
         tool = tool,
         wait_rule = wait_rule,
@@ -190,13 +251,14 @@ fn cli_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> 
         binding_rule = binding_rule,
         end_marker = USER_CONFIRMED_END_TURN_MARKER,
         scope_rules = scope_rules,
+        title_rule = title_rule,
         collab = collab,
     )
 }
 
 /// MCP 版参考提示词：交互纪律与 CLI 版一致，工具改为 AskHuman MCP `ask`；协作风格同配置。
 pub fn mcp_reference() -> String {
-    mcp_reference_with_agent(None, false)
+    mcp_reference_with_agent(None, false, session_title_rule_enabled(None))
 }
 
 /// Render the MCP protocol for one agent family while keeping the shared body centralized.
@@ -210,14 +272,23 @@ pub fn mcp_reference_for(agent: AgentKind) -> String {
 
 /// Render the MCP protocol for one agent family with explicit Cursor background-guard state.
 pub fn mcp_reference_for_with_cursor_bg(agent: AgentKind, cursor_bg_guard: bool) -> String {
-    mcp_reference_with_agent(Some(agent), cursor_bg_guard)
+    mcp_reference_with_agent(
+        Some(agent),
+        cursor_bg_guard,
+        session_title_rule_enabled(Some(agent)),
+    )
 }
 
-fn mcp_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> String {
+fn mcp_reference_with_agent(
+    agent: Option<AgentKind>,
+    cursor_bg_guard: bool,
+    session_title: bool,
+) -> String {
     let collab = collaboration_section_from_config(agent);
     let scope_rules = protocol_scope_rules(agent);
     let program = crate::cli::help::program_name();
     let cursor_bg_rule = cursor_bg_protocol_rule(agent, cursor_bg_guard, &program);
+    let title_rule = session_title_rule(session_title, true, &program, agent);
     format!(
         r#"<mandatory_interaction_protocol>
 {scope_rules}
@@ -240,10 +311,11 @@ fn mcp_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> 
 {cursor_bg_rule}</mandatory_interaction_protocol>
 
 - When I ask for a project todo or defer a concrete task or suggestion until later, call the AskHuman MCP `todo` tool with `action: "add"` and the task text. Never use project todos for your own work plan or an unaccepted suggestion.
-{collab}"#,
+{title_rule}{collab}"#,
         end_marker = USER_CONFIRMED_END_TURN_MARKER,
         scope_rules = scope_rules,
         cursor_bg_rule = cursor_bg_rule,
+        title_rule = title_rule,
         collab = collab,
     )
 }
@@ -459,7 +531,8 @@ pub fn stop_continue_prompt(kind: crate::agents::AgentKind, instruction: Option<
             // Cursor/Codex consume the text as a user message / user prompt — no meta wrapper.
             crate::agents::AgentKind::Cursor
             | crate::agents::AgentKind::Codex
-            | crate::agents::AgentKind::Pi => message.to_string(),
+            | crate::agents::AgentKind::Pi
+            | crate::agents::AgentKind::Dsh => message.to_string(),
             // Claude (and unsupported Grok fallback): reason = why stop was blocked.
             crate::agents::AgentKind::Claude
             | crate::agents::AgentKind::Grok
@@ -1019,6 +1092,102 @@ mod antigravity_prompt_tests {
             );
             assert_eq!(cli_on.contains("__bg"), agent == AgentKind::Cursor);
             assert_eq!(mcp_on.contains("__bg"), agent == AgentKind::Cursor);
+        }
+    }
+}
+
+#[cfg(test)]
+mod session_title_prompt_tests {
+    use super::*;
+
+    const RULE_LEAD: &str = "name the conversation by ";
+
+    #[test]
+    fn the_cli_protocol_names_the_command_and_the_handoff() {
+        let prog = crate::cli::help::program_name();
+        let prompt = cli_reference_with_agent(Some(AgentKind::Grok), false, true);
+        assert!(prompt.contains(RULE_LEAD));
+        assert!(prompt.contains(&format!("running `{prog} agents title \"<title>\"`")));
+        assert!(prompt.contains(&format!("returned by `{prog} --whats-next`")));
+        assert!(prompt.contains("about 8-24 characters, or 3-7 words"));
+        assert!(prompt.contains("Never wait on it, retry it, or mention it in your replies"));
+        assert!(!prompt.contains("set_session_title"));
+    }
+
+    #[test]
+    fn the_mcp_protocol_names_the_tool_and_not_the_command() {
+        let prompt = mcp_reference_with_agent(Some(AgentKind::Cursor), false, true);
+        assert!(prompt.contains(RULE_LEAD));
+        assert!(prompt.contains("`set_session_title` tool with the label as `title`"));
+        assert!(prompt.contains("returned by the AskHuman `ask` tool's `whats_next` parameter"));
+        // The handoff is a call of `ask` now; no prompt names a separate `whats_next` tool.
+        assert!(!prompt.contains("`whats_next` tool"));
+        assert!(!prompt.contains("agents title"));
+    }
+
+    #[test]
+    fn the_rule_sits_between_the_todo_rule_and_the_collaboration_style() {
+        for prompt in [
+            cli_reference_with_agent(Some(AgentKind::Codex), false, true),
+            mcp_reference_with_agent(Some(AgentKind::Codex), false, true),
+        ] {
+            let todo = prompt.find("When I ask for a project todo").unwrap();
+            let title = prompt.find(RULE_LEAD).unwrap();
+            let collab = prompt.find("<collaboration_style").unwrap();
+            assert!(todo < title && title < collab, "{prompt}");
+            // One bullet on its own line, outside the mandatory protocol block.
+            let protocol_end = prompt.find("</mandatory_interaction_protocol>").unwrap();
+            assert!(title > protocol_end);
+            assert_eq!(prompt.matches(RULE_LEAD).count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_disabled_rule_leaves_no_trace_in_any_variant() {
+        for agent in AgentKind::ALL {
+            for prompt in [
+                cli_reference_with_agent(Some(agent), false, false),
+                mcp_reference_with_agent(Some(agent), false, false),
+            ] {
+                assert!(!prompt.contains(RULE_LEAD), "{agent:?}");
+                assert!(!prompt.contains("agents title"), "{agent:?}");
+                assert!(!prompt.contains("set_session_title"), "{agent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_codex_follows_the_desktop_handoff_in_both_modes() {
+        let rule = |agent| {
+            let prompt = cli_reference_with_agent(Some(agent), false, true);
+            let start = prompt.find("- When the first concrete task").unwrap();
+            let end = prompt[start..].find('\n').unwrap() + start;
+            prompt[start..end].to_string()
+        };
+        let first = rule(AgentKind::Cursor);
+        for agent in AgentKind::ALL {
+            let mcp = mcp_reference_with_agent(Some(agent), false, true);
+            for prompt in [rule(agent), mcp] {
+                assert_eq!(
+                    prompt.contains("mcp__codex_app__set_thread_title"),
+                    agent == AgentKind::Codex
+                );
+                assert_eq!(
+                    prompt.contains("protected title ends automatic naming"),
+                    matches!(
+                        agent,
+                        AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity
+                    )
+                );
+            }
+            if matches!(
+                agent,
+                AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity
+            ) {
+                assert!(rule(agent).contains("agents title -v --"));
+            } else {
+                assert_eq!(rule(agent), first, "{agent:?}");
+            }
         }
     }
 }

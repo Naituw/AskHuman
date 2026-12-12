@@ -63,7 +63,7 @@ pub fn timeout_hook_supported(target: AgentTarget) -> bool {
         AgentTarget::Cursor => cursor_hook::supported(),
         AgentTarget::ClaudeCode => claude_hook::supported(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => false,
-        AgentTarget::Pi => true,
+        AgentTarget::Pi | AgentTarget::Dsh => true,
     }
 }
 
@@ -74,6 +74,7 @@ pub fn timeout_hook_is_installed(target: AgentTarget) -> bool {
         AgentTarget::ClaudeCode => claude_hook::is_installed(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => false,
         AgentTarget::Pi => super::pi_extension::status().cli,
+        AgentTarget::Dsh => super::dsh_plugin::status().cli,
     }
 }
 
@@ -87,7 +88,26 @@ pub fn timeout_hook_needs_update(target: AgentTarget) -> bool {
             let status = super::pi_extension::status();
             status.cli && status.outdated
         }
+        AgentTarget::Dsh => {
+            let status = super::dsh_plugin::status();
+            status.cli && status.outdated
+        }
     }
+}
+
+/// Installation and update status shown by `agents show` and `doctor`. The DeepSeek
+/// plugin also runs in MCP mode, where its CLI timeout guard is deliberately off.
+pub fn runtime_status(target: AgentTarget) -> Option<(bool, bool)> {
+    if target == AgentTarget::Dsh {
+        let plugin = super::dsh_plugin::status();
+        return Some((plugin.installed, plugin.outdated));
+    }
+    timeout_hook_supported(target).then(|| {
+        (
+            timeout_hook_is_installed(target),
+            timeout_hook_needs_update(target),
+        )
+    })
 }
 
 fn timeout_hook_install(target: AgentTarget) -> Result<()> {
@@ -96,6 +116,7 @@ fn timeout_hook_install(target: AgentTarget) -> Result<()> {
         AgentTarget::ClaudeCode => claude_hook::install().map(|_| ()),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => Ok(()),
         AgentTarget::Pi => super::pi_extension::set_cli_enabled(true),
+        AgentTarget::Dsh => super::dsh_plugin::set_cli_enabled(true),
     }
 }
 
@@ -105,6 +126,7 @@ fn timeout_hook_uninstall(target: AgentTarget) -> Result<()> {
         AgentTarget::ClaudeCode => claude_hook::uninstall().map(|_| ()),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => Ok(()),
         AgentTarget::Pi => super::pi_extension::set_cli_enabled(false),
+        AgentTarget::Dsh => super::dsh_plugin::set_cli_enabled(false),
     }
 }
 
@@ -115,6 +137,7 @@ pub fn timeout_hook_reveal(target: AgentTarget) {
         AgentTarget::ClaudeCode => claude_hook::reveal(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => {}
         AgentTarget::Pi => super::pi_extension::reveal(),
+        AgentTarget::Dsh => super::dsh_plugin::reveal(),
     }
 }
 
@@ -125,6 +148,7 @@ pub fn timeout_hook_open(target: AgentTarget) {
         AgentTarget::ClaudeCode => claude_hook::open(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => {}
         AgentTarget::Pi => super::pi_extension::open(),
+        AgentTarget::Dsh => super::dsh_plugin::open(),
     }
 }
 
@@ -634,6 +658,7 @@ pub(crate) fn kind_for_target(target: AgentTarget) -> crate::agents::AgentKind {
         AgentTarget::Grok => crate::agents::AgentKind::Grok,
         AgentTarget::Pi => crate::agents::AgentKind::Pi,
         AgentTarget::Antigravity => crate::agents::AgentKind::Antigravity,
+        AgentTarget::Dsh => crate::agents::AgentKind::Dsh,
     }
 }
 
@@ -1101,7 +1126,7 @@ mod antigravity_capability_tests {
 }
 
 #[cfg(all(test, unix))]
-mod antigravity_transition_tests {
+mod plugin_transition_tests {
     use super::*;
     use crate::integrations::antigravity_rule::{self, RuleContext, RuleState};
     use std::os::unix::fs::PermissionsExt;
@@ -1199,7 +1224,7 @@ mod antigravity_transition_tests {
     /// Runs `body` in a child process whose `HOME` and pinned isolated target point into a fresh
     /// directory: the plugin and the earlier artifacts live at fixed global locations.
     fn in_isolated_home(test: &str, body: impl FnOnce()) {
-        const CHILD: &str = "ASKHUMAN_TEST_ANTIGRAVITY_ISOLATED_CHILD";
+        const CHILD: &str = "ASKHUMAN_TEST_PLUGIN_ISOLATED_CHILD";
         if std::env::var_os(CHILD).is_some() {
             body();
             return;
@@ -1214,7 +1239,7 @@ mod antigravity_transition_tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!("integrations::agent_mode::antigravity_transition_tests::{test}"),
+                &format!("integrations::agent_mode::plugin_transition_tests::{test}"),
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -1281,6 +1306,19 @@ mod antigravity_transition_tests {
         };
         let context = agent_rules::antigravity_context_for_variant(variant);
         set_antigravity_prepared(&context, &config, mode).unwrap();
+    }
+
+    #[test]
+    fn dsh_runtime_stays_installed_in_mcp_mode() {
+        in_isolated_home("dsh_runtime_stays_installed_in_mcp_mode", || {
+            let target = AgentTarget::Dsh;
+            for mode in [Mode::Cli, Mode::Mcp, Mode::None] {
+                set(target, mode).unwrap();
+                assert_eq!(current(target), mode);
+                assert_eq!(timeout_hook_is_installed(target), mode == Mode::Cli);
+                assert_eq!(runtime_status(target), Some((mode != Mode::None, false)));
+            }
+        });
     }
 
     #[test]

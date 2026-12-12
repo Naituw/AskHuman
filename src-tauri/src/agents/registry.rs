@@ -521,8 +521,12 @@ impl AgentRegistry {
                 // is alive. A Claude background sub-agent keeps running after the main agent's
                 // `Stop`, and its tool calls are then the only sign of life, so they feed the
                 // working backstop (only while the session is working, they never wake it up).
+                // A DeepSeek Harness sub-agent works while its parent waits inside the delegating
+                // tool call, so its tool calls are the parent's only sign of life too.
                 // Grok sub-agent events stay entirely out of the session.
-                if kind == AgentKind::Claude && event == LifecycleEvent::Activity {
+                if matches!(kind, AgentKind::Claude | AgentKind::Dsh)
+                    && event == LifecycleEvent::Activity
+                {
                     if let Some(record) = inner.active.iter_mut().find(|r| {
                         r.kind == kind
                             && r.session_id == session_id
@@ -635,8 +639,11 @@ impl AgentRegistry {
         }
 
         // 轮换（spec D7）：同一 pid 上若已有「另一个 session」活动 → 旧的判结束。
+        // A DeepSeek Harness host runs many live sessions in one process, so a shared pid says
+        // nothing about one session replacing another; the host's exit still ends them all
+        // through the liveness check.
         let mut changed = false;
-        if let Some(pid) = pid {
+        if let Some(pid) = pid.filter(|_| kind != AgentKind::Dsh) {
             let rotated: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
                 r.pid == Some(pid) && r.session_id != session_id
             });
@@ -1463,7 +1470,8 @@ impl AgentRegistry {
 
     /// Set or clear an explicit external title on any tracked record for `(kind, session_id)`.
     /// Stores `baseline_native_title` alongside the title so a later manual rename in the native
-    /// Agent supersedes it (last-writer-wins). Returns `true` when at least one record changed.
+    /// Agent supersedes it (last-writer-wins). On clear, a known native name replaces the
+    /// override immediately. Returns `true` when at least one record changed.
     pub fn set_explicit_title(
         &self,
         kind: AgentKind,
@@ -1484,7 +1492,10 @@ impl AgentRegistry {
         let next_baseline = next_explicit
             .as_ref()
             .and_then(|_| baseline_native_title.and_then(super::session_titles::normalize_native));
-        let next_list = next_explicit.as_deref().map(clean_title);
+        let next_list = next_explicit
+            .as_deref()
+            .or(baseline_native_title)
+            .map(clean_title);
         let mut inner = self.inner.lock().unwrap();
         let Inner {
             active,
@@ -1510,10 +1521,13 @@ impl AgentRegistry {
                     }
                 }
                 _ => {
-                    if record.explicit_title.is_some() || record.explicit_title_baseline.is_some() {
+                    if record.explicit_title.is_some()
+                        || record.explicit_title_baseline.is_some()
+                        || (next_list.is_some() && record.title != next_list)
+                    {
                         record.explicit_title = None;
                         record.explicit_title_baseline = None;
-                        record.title = None;
+                        record.title = next_list.clone();
                         title_checks.remove(&(kind, session_id.to_string()));
                         changed = true;
                     }
@@ -1581,6 +1595,7 @@ impl AgentRegistry {
             let current_manual = read_manual(kind, &session_id);
             if let Some(superseded) = super::session_titles::manual_title_supersedes(
                 kind,
+                &held_explicit,
                 held_baseline.as_deref(),
                 current_manual.as_deref(),
             ) {
@@ -1706,6 +1721,17 @@ impl AgentRegistry {
             .find(|record| record.kind == kind && record.session_id == session_id)
             .and_then(|record| record.cwd.clone())
             .filter(|cwd| !cwd.trim().is_empty())
+    }
+
+    /// The process that reported a tracked session; for DeepSeek Harness, the host it runs in.
+    pub fn pid_of(&self, kind: AgentKind, session_id: &str) -> Option<u32> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|record| record.kind == kind && record.session_id == session_id)
+            .and_then(|record| record.pid)
     }
 
     /// [`Self::refresh_titles`] with the clock and the reader injected. `read` gets the title the
@@ -1955,9 +1981,10 @@ impl AgentRegistry {
             .iter_mut()
             .find(|r| r.session_id == id)
         {
-            if r.explicit_title.is_some() {
+            if let Some(explicit) = r.explicit_title.as_deref() {
                 if let Some(new_manual) = super::session_titles::manual_title_supersedes(
                     AgentKind::Codex,
+                    explicit,
                     r.explicit_title_baseline.as_deref(),
                     manual_title,
                 ) {
@@ -4252,7 +4279,8 @@ mod tests {
                 "codex-d",
                 "Agent Task 1",
                 None,
-            );
+            )
+            .unwrap();
             assert!(r.set_explicit_title(AgentKind::Codex, "codex-d", Some("Agent Task 1"), None));
 
             // Desktop push without a manual name (threads.name IS NULL) keeps explicit title.
@@ -4282,7 +4310,8 @@ mod tests {
                 "codex-d",
                 "Agent Task 2",
                 Some("User Renamed"),
-            );
+            )
+            .unwrap();
             assert!(r.set_explicit_title(
                 AgentKind::Codex,
                 "codex-d",
@@ -4331,7 +4360,8 @@ mod tests {
                 "codex-h",
                 "Agent Task",
                 None,
-            );
+            )
+            .unwrap();
             assert!(r.set_explicit_title(AgentKind::Codex, "codex-h", Some("Agent Task"), None));
             super::super::title_history::with_test_store(&history, true, || {
                 // A rename in the Codex App takes the title over from the Agent's.
@@ -4350,7 +4380,8 @@ mod tests {
                     "codex-h",
                     "Agent Task 2",
                     Some("Renamed in the app"),
-                );
+                )
+                .unwrap();
                 assert!(r.set_explicit_title(
                     AgentKind::Codex,
                     "codex-h",

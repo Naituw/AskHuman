@@ -200,7 +200,7 @@ describe("OverviewPage", () => {
       const { wrapper } = mountOverview({ modes: { cursor: modeStatus({ mode: "cli" }) } });
       const agents = wrapper.get('[data-testid="status-agents"]');
       expect(agents.get(".sx-stat-label").text()).toBe(t("settings.ui.overview.tileAgents"));
-      expect(agents.get(".sx-stat-value").text()).toBe(t("settings.ui.overview.agentsValue", { n: 1, total: 6 }));
+      expect(agents.get(".sx-stat-value").text()).toBe(t("settings.ui.overview.agentsValue", { n: 1, total: 7 }));
       expect(agents.get(".sx-stat-dot").classes()).toContain("ok");
       expect(agents.get(".sx-stat-sub").text()).toBe(t("settings.ui.overview.agentsCurrent"));
     });
