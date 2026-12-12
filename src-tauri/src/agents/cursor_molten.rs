@@ -1211,8 +1211,8 @@ mod tests {
         let daemon = profile.path().join("agent-host-daemon");
         std::fs::create_dir_all(daemon.join("sessions")).unwrap();
         let session_dir = store.roots[0].join("sessions").join(&store.sid);
-        std::fs::rename(&session_dir, daemon.join("sessions").join(&store.sid)).unwrap();
         drop(store.conn);
+        std::fs::rename(&session_dir, daemon.join("sessions").join(&store.sid)).unwrap();
         // A jsonl snapshot from an earlier turn, which must not shadow the live store.
         let jsonl = daemon
             .join("projects")
