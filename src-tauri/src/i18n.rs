@@ -458,6 +458,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         // Threads (spec todo-collaboration D4, D5, D17): notes, questions left for the person.
         "todo.tagWaiting" => pick(lang, "waiting for a reply", "等待人类回复"),
+        // Only a pending todo the person wrote back on after an Agent's last note, and only to an Agent.
+        "todo.tagReplied" => pick(
+            lang,
+            "the human replied after the last Agent note: `todo show` reads the thread",
+            "人类在上一条 Agent 留言之后回复了：用 `todo show` 查看线程",
+        ),
         "todo.statusWaiting" => pick(
             lang,
             "Status: waiting for the human's reply since {since} to \"{question}\" (it cannot be worked on until they answer)",
