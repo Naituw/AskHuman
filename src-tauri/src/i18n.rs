@@ -336,8 +336,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todo.doneOneAtATime" => pick(
             lang,
-            "todo done takes exactly one todo number (run it once per todo; numbers shift after each completion)",
-            "todo done 一次只接受一个待办编号（每条待办单独运行一次；完成一条后编号会前移）",
+            "todo done takes exactly one todo (its number or id; run it once per todo; numbers shift after each completion)",
+            "todo done 一次只接受一个待办（编号或 id；每条待办单独运行一次；完成一条后编号会前移）",
         ),
         "todo.removed" => pick(lang, "Removed todo #{n}: {text}", "已删除待办 #{n}: {text}"),
         "todo.invalidIndex" => pick(
@@ -360,8 +360,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todo.unknownSubcommand" => pick(
             lang,
-            "unknown todo subcommand: {cmd} (use add / list / show / claim / release / done / attach / detach / rm / clear / help)",
-            "未知的 todo 子命令: {cmd}（可用 add / list / show / claim / release / done / attach / detach / rm / clear / help）",
+            "unknown todo subcommand: {cmd} (use add / list / show / claim / release / done / note / ask-later / attach / detach / rm / clear / help)",
+            "未知的 todo 子命令: {cmd}（可用 add / list / show / claim / release / done / note / ask-later / attach / detach / rm / clear / help）",
         ),
         "todo.notFound" => pick(
             lang,

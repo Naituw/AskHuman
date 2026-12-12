@@ -1,6 +1,6 @@
 # 待办协作：认领、线程、提问，以及在消息里引用待办（设计讨论记录）
 
-> 状态：**设计讨论已收尾（第 7 轮，D22）；§12 的分阶段实施计划已由用户确认（第 8 轮：全部做完、独立 Dev Worktree，D23–D25），实现进度记在 §13。第 9 轮他看完实现汇报后说「该提交的都提交」，于是文档随实现一起提交在分支 `feat/todo-collaboration` 上（D12 的「等他说了再提交」就此兑现）；同一轮还定了 D26（Cursor 离开回执也带待办提示，并改写 D19 的措辞：不写数量、带鼓励）。** 已定的有：工具形态、认领、线程提问、消息引用、元素抽象、「线程必须同步」、同步通道（iCloud 管状态、互联互通管实时与字节）、手机暂不做离线能力、⚡ 整个下线、Agent 自主（D18）、新增「等待人类回复」状态、离开回复的一行提示（D19）、`ask_later` 保留为独立 action（D20）、Agent 只能删自己加的附件（D21）。仍是默认值、没被逐条点名的只有 I1、I2、I3、I7、I9，以及线程体积 / 保留期（O8，实施阶段定数字）。 · 日期：2026-12-11 · 关联项目待办 #5（离开模式 × 待办）
+> 状态：**设计讨论已收尾（第 7 轮，D22）；§12 的分阶段实施计划已由用户确认（第 8 轮：全部做完、独立 Dev Worktree，D23–D25），实现进度记在 §13。第 9 轮他看完实现汇报后说「该提交的都提交」，于是文档随实现一起提交在分支 `feat/todo-collaboration` 上（D12 的「等他说了再提交」就此兑现）；同一轮还定了 D26（Cursor 离开回执也带待办提示，并改写 D19 的措辞：不写数量、带鼓励）。** 已定的有：工具形态、认领、线程提问、消息引用、元素抽象、「线程必须同步」、同步通道（iCloud 管状态、互联互通管实时与字节）、手机暂不做离线能力、⚡ 整个下线、Agent 自主（D18）、新增「等待人类回复」状态、离开回复的一行提示（D19）、`ask_later` 保留为独立 action（D20）、Agent 只能删自己加的附件（D21）。没被逐条点名的 I1、I2、I3、I7、I9 在第 8 轮一并定稿（D25）；线程体积 / 保留期（O8）的数字实施阶段定为一个线程 50 项、一段文字 4000 字符、一个问题 12 个选项、一个选项 200 字符，打磨轮（13.17）里用户看过体积与同步影响后确认保持。 · 日期：2026-12-11 · 关联项目待办 #5（离开模式 × 待办）
 > 目的：记下这一轮讨论的脉络、已定的决定和没定的问题，免得后面遗忘。「已定」都来自用户在 AskHuman 里的回答（原话见 §11）；我推出来、用户没有单独确认的写成「推论」。
 > 标记：✅ 用户已定 · 🔶 推论（由已定模型推出，用户尚未单独确认）· ❓ 未决
 > 边界：**只涉及 todo。** `ask` / `whats_next` / `show_last` 的调用形状（包括把 What's next 折叠进 ask）由 `refactor/ask-call-shapes` 分支上的另一个 Agent 负责，本文不碰（D1）。
@@ -51,7 +51,7 @@
 | I15 | 答案到达不唤醒 Agent，下次领取 / 查看时交付（原 O5） | ✅ | §5.3 · 第 7 轮 Q5 |
 | I16 | 「等待人类回复」是派生状态（线程里有未答复的提问即是），与认领正交；显示优先级：等待人类回复 > 进行中 > 待办；`claim` 对它拒绝、`get` 可用；离开回复的计数不含它；因「需要人做一件事」而卡住也用 `ask_later`（选项「已完成 / 做不到」），不另设阻塞状态 | ✅ | §5.6 · 第 7 轮 Q5 |
 | I17 | ⚡ 完全下线：桌面 / 手机 / IM / CLI `--auto` / MCP `auto` 的入口都撤；已有 ⚡ 标记当普通待办；数据字段与线协议里的 `auto` 保留兼容（旧客户端的 `auto` 操作静默忽略）；历史里的 `auto` 渠道条目照旧显示；todo-sync T5 作废 | ✅ | §5.4 · 第 7 轮 Q5 |
-| O8 | 线程的体积上限 / 保留期：实现计划阶段定数字（原则：每个线程项自成一条记录，单项上限沿用 todo-sync 的单条 256 KB；条数与保留期参照 `todo_history_limit` 的做法） | ❓ | §10 |
+| O8 | 线程的体积上限 / 保留期：一个线程 50 项、一段文字 4000 字符、一个问题 12 个选项、一个选项 200 字符（每个线程项自成一条记录，单项上限沿用 todo-sync 的单条 256 KB；线程随待办进历史，条数上限沿用 `todo_history_limit`）。数字实施阶段定，打磨轮里用户看过体积与同步影响后确认保持 | ✅ | §10 · 13.17 |
 
 编号说明：原 I5、I6、I8、O1、O2、O4、O10 已随第 5 轮回答并入 D13–D16；原 O3、O5、O6、O7、O9、O12 由我按默认值定为 I4、I10–I15；第 7 轮把 O11、O13、O14 并入 D19、D18、D20，I10、I14 并入 D20、D21；I13 已作废。编号不再复用。I1、I2、I3、I7、I9 在第 7 轮 Q5 里没被逐条点名，第 8 轮 Q5 里一并定稿（D25）。现在没有仍是 🔶 的条目。「来源」里的轮次见 §11：第 0 轮是最初的提问，第 1–8 轮是 AskHuman 里的八次回答。
 
@@ -369,7 +369,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 - **R1 单一工具的权限粒度**：见 §4.4（缓解方案已由用户定稿，D21）。
 - **R2 旧版本看不到线程**：忽略未知类型不会崩，但旧 Mac 上看不到线程；升级后要丢令牌重拉一次。
 - **R3 跨机重复认领**：认领是建议性的（D13）：两台 Mac 上的 Agent 可能同时认领、做同一条待办，较早的认领胜出，另一个在下次写入时才知道。⚡ 下线后，没有「自动派发」会让两台 Mac 同时去做同一条；风险只剩两个 Agent 几乎同时认领。
-- **R4 线程会增长**（O8 ❓）：需要上限或折叠；完成后的待办线程保留多久、历史条数上限与 `todo_history_limit` 怎么配合，实现计划阶段定数字（原则见决定一览 O8）。
+- **R4 线程会增长**（O8 ✅）：需要上限或折叠；完成后的待办线程保留多久、历史条数上限与 `todo_history_limit` 怎么配合，数字已在实施阶段定下并经用户确认（见决定一览 O8）。
 - **R5 旧客户端看到 chip**：退化为普通链接，标签可读（§6.4）。
 - **R6 沙箱宿主读附件**（I11 🔶）：MCP 能回图片 / 小文本内容，CLI 只给路径；沙箱里的 Agent 能不能读路径取决于宿主。默认：`todo get` 在 MCP 下沿用 ask 读回用户文件的做法（图片回 `ImageContent`、小文本内联），其余给路径；CLI 给路径。读不到时 Agent 要换 MCP 模式，这是 §3 的同一条理由。 已落地，见 13.14。
 - **R7 Agent 长期占着不放**：靠租约到期 + 人工强制释放兜底。
@@ -522,7 +522,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 - 数据：`ThreadItem`（Note / Question / Event），`Question` 复用 ask 的模型；线程项自成一条记录；O8 的体积与保留期数字在这一阶段定。
 - 动作：`note` / `ask_later`；`get` 返回线程与答案；`claim` 随待办交付答案；派生状态「等待人类回复」（I16）。
 - 到达与作答：弹窗置前 + 气泡 + 手机推送（D16）。**开头先读 daemon 的 owned 请求机制**（`daemon/runtime/notes.rs`、`cursor_reports.rs`），确认能不能让手机、IM 沿用现有提问卡片作答并把答案落回线程；能的话手机 / IM 作答随本阶段到，不能的话拆到 P5。
-- 同步：线程项是 todo-sync 的新记录类型（`absorb` 对未知类型本来就忽略，旧 Mac 不崩，R2）；认领与 `doneBy` 一并进。**新记录类型要由你在 CloudKit Dashboard 里部署到 Production**（和之前部署 Todo 一样：一次性、只增不减，todo-sync 设计里就是这样规定的）；开发环境会自动创建，不受影响。备选是把线程项放进已部署的 `Todo` 记录类型、靠 payload 里的 `kind` 区分，免部署，但老版本会把它当成待办来解析，要先确认老版本遇到未知 `kind` 时的行为。
+- 同步：线程项是 todo-sync 的新记录类型（`absorb` 对未知类型本来就忽略，旧 Mac 不崩，R2）；认领与 `doneBy` 一并进。**新记录类型要由你在 CloudKit Dashboard 里部署到 Production**（和之前部署 Todo 一样：一次性、只增不减，todo-sync 设计里就是这样规定的；`TodoItem` 已于 2026-12-12 部署，见 13.17）；开发环境会自动创建，不受影响。备选是把线程项放进已部署的 `Todo` 记录类型、靠 payload 里的 `kind` 区分，免部署，但老版本会把它当成待办来解析，要先确认老版本遇到未知 `kind` 时的行为。
 - 验证：同步仿真（`todo_sync/sim.rs`）加线程场景（多设备并发加线程项、答复的 LWW）；T11 新鲜度；两台真实 Mac 实测。
 
 **P4 在消息里引用待办**
@@ -542,7 +542,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 
 ### 12.5 需要用户配合的事
 
-1. P3 之前：在 CloudKit Dashboard 把新记录类型部署到 Production。
+1. P3 之前：在 CloudKit Dashboard 把新记录类型部署到 Production（已部署，见 13.17）。
 2. P5：测试 bot / iOS 配对，或选一个预设；iOS 发版（TestFlight）。
 3. 提示词、离开回复、`--agent-help` 的措辞稿审阅（P2、P6）。
 4. I1、I2、I3、I7、I9 这五个没被逐条点名的默认值（引用语法 `[标签](askhuman://todo/<id>)`；whats-next 里选中待办仍立即出队；旧工具名静默别名与 CLI 同时认序号和稳定 id；新鲜度 20 秒 / 1.5 秒；IM 引用预渲染纯文本）。
@@ -693,8 +693,8 @@ P3 按 12.4 拆成四步：a 数据与命令（线程、`note`、`ask_later`、�
 - `./scripts/install.sh` 装好后，用新二进制重跑了四个真实二进制验证脚本（P2 的 CLI + MCP、P3a 线程、P2 daemon 认领、P3c 真 daemon + 回环 Telegram 的提问卡），全部 PASS——也就是同步没开时本机行为没有变。
 
 没法验证 / 没覆盖：
-- **真 iCloud**：同步的核心是在内存云（`mem::Cloud`）上做的多副本仿真；CloudKit 本身、`TodoItem` 记录类型在真实容器里的行为、两台真 Mac 的实测都没做。`scripts/todo-sync-e2e.py`（开发环境）和 `todo-sync-e2e-twomac.py`（生产）需要真 iCloud，也**还没加线程 / 认领的用例**。
-- **需要你配合**：把记录类型 `TodoItem` 在 CloudKit Dashboard 里部署到 Production（和之前部署 `Todo` 一样，一次性、只增不减；字段只有加密的 `payload`）；开发环境会自动创建。部署前不要发版：按代码推断（没在真 Production 里试过），Production 里没有的记录类型保存会按条失败，待办本身照常同步，线程项则一直留在「待上传」里每个 tick 重试、状态栏总显示有未上传的改动。
+- **真 iCloud**：同步的核心是在内存云（`mem::Cloud`）上做的多副本仿真；CloudKit 本身、`TodoItem` 记录类型在真实容器里的行为、两台真 Mac 的实测都没做。`scripts/todo-sync-e2e.py`（开发环境）和 `todo-sync-e2e-twomac.py`（生产）需要真 iCloud，也**还没加线程 / 认领的用例**（13.17 给开发环境那份加了 `thread` / `claim` / `finish`，还没在真 iCloud 里跑过）。
+- **需要你配合**：把记录类型 `TodoItem` 在 CloudKit Dashboard 里部署到 Production（和之前部署 `Todo` 一样，一次性、只增不减；字段只有加密的 `payload`）；开发环境会自动创建。部署前不要发版：按代码推断（没在真 Production 里试过），Production 里没有的记录类型保存会按条失败，待办本身照常同步，线程项则一直留在「待上传」里每个 tick 重试、状态栏总显示有未上传的改动。**这一条已完成：`TodoItem` 于 2026-12-12 部署到 Production（13.17）。**
 
 自行定的细节与偏离（都不改设计，用户可否决）：
 1. 认领续期同步的 30 分钟阈值、「已过期的本机认领不写」——避免续租风暴，是我定的数字。
@@ -728,7 +728,7 @@ P4 按 12.4 拆成：a 引用的数据层与外发（Rust）、b 桌面 chip 与
 - **真 Tauri 窗口**（Dev 实例，`AskHuman dev ask`，用计算机操作工具点击，隔离在 worktree 自己的 home，没碰真实账户）：弹窗里五种 chip（待办、进行中、已完成、不存在；等待）都按真实状态画出来；点 chip 窗口向右展开出面板，面板里「返回」「关闭」正常；CLI 在另一个进程里写备注、留问题、完成待办，**面板与 chip 自己跟着变，不用手动刷新**（真文件监听 + `todos-updated`）；面板里点选项并点「回答」，答案真的写进了待办线程（`todo show` 看得到）；已完成的待办是只读的；不存在的 id 显示「找不到这条待办」；「在待办窗口打开」真的开出待办窗口并选中该项目。
 
 没法验证 / 没覆盖：
-- **真实窗口里打字**：计算机操作工具对后台窗口发不了键盘事件（要接管显示器，规则只在你要求时才许），所以面板里「写备注并发送」、输入框里 Enter / Esc 的行为、粘贴，只在 vitest 与浏览器原型页里验过（一样的组件，一样的命令，但没在真 WKWebView 里按过键）。
+- **真实窗口里打字**：计算机操作工具对后台窗口发不了键盘事件（要接管显示器，规则只在你要求时才许），所以面板里「写备注并发送」、输入框里 Enter / Esc 的行为、粘贴，只在 vitest 与浏览器原型页里验过（一样的组件，一样的命令，但没在真 WKWebView 里按过键；13.17 接管显示器按过了）。
 - History 窗口里的 chip（单测有；`useHistoryPreview` 把弹窗那套面板上下文原样透传，没开真窗口看）；远端弹窗（惰性链接，单测有）。
 - 手机与各 IM 渠道：Telegram 在回环里验过；Slack、飞书、钉钉走同一个 `flatten`，没逐个跑；手机视图的 `flatten` 只有单测（`ios/views.rs`、`ios/history_view.rs`）。
 
@@ -736,7 +736,7 @@ P4 按 12.4 拆成：a 引用的数据层与外发（Rust）、b 桌面 chip 与
 1. 纯文字的写法是 `📌 标签 (#id 前 8 位)`，不是 spec 示例的「待办：登录页重构（#a1b2c3）」：更短，📌 让人一眼看出它是待办，括号里的短 id 仍能让人手动找到它。
 2. IM 与手机的 `flatten` 是**无条件**的，不看能力位。原因：手机现在还不认引用，这一步必须先有；等手机学会 `message_refs` 再按端区分（见 5）。
 3. `todo-ref` 在注册表里的 `specs` 暂为空，等 spec 提交后补。
-4. 「在待办窗口打开」只切到待办所在的**项目**，没有再选中那一条（`openTodos(project)` 现有的形状）。要选中并展开线程，得给待办窗口加一个「定位到某条」的入口，我没做。
+4. 「在待办窗口打开」只切到待办所在的**项目**，没有再选中那一条（`openTodos(project)` 现有的形状）。要选中并展开线程，得给待办窗口加一个「定位到某条」的入口，我没做（13.17 做了）。
 5. **P4 的顺序**：12.4 把「手机 chip / `refs` 旁路 / `inline_assets` 泛化 / 四份 `ref_key`」放在 P4。实际上它们都是手机与远端的改动，没法在这台机器上验证，与 P5（手机与 IM）合并做更合理，所以 P4d 并入 P5；在那之前手机看到的是 `📌 标签 (#id)` 文字。
 6. 草稿：面板里写了一半没发的备注，面板关掉时就没了（Esc 的两步规则只防误按）。
 7. 同一条待办同时被认领和在等人回复时，chip 标成「等待你回复」（优先级见上）。
@@ -772,9 +772,9 @@ P4 按 12.4 拆成：a 引用的数据层与外发（Rust）、b 桌面 chip 与
 - `pnpm run typecheck`、`pnpm exec vitest run`（250 个文件 4017 个用例全过，标签修正之前）、`pnpm test`（node 354 通过 / 21 平台跳过）、`node scripts/lint-repo-invariants.mjs`、`node --test scripts/message-elements.node-test.mjs` 通过；标签修正之后 Rust `todo_refs` 的 10 个测试通过、`cargo clippy --all-targets -- -D warnings` 干净。
 
 **没法验证 / 没覆盖**
-- 真 Tauri 窗口（WKWebView）里按键：计算机操作工具打不进后台 WKWebView 的输入框（要接管显示器，规则只在你要求时才许），所以 `@` 菜单只在 jsdom 与 Chromium 里验过；`execCommand("insertText")` 在 WKWebView 里的行为（是否保留撤销栈）没在真窗口里按过——退路（直接设值）有单测。
+- 真 Tauri 窗口（WKWebView）里按键：计算机操作工具打不进后台 WKWebView 的输入框（要接管显示器，规则只在你要求时才许），所以 `@` 菜单只在 jsdom 与 Chromium 里验过；`execCommand("insertText")` 在 WKWebView 里的行为（是否保留撤销栈）没在真窗口里按过——退路（直接设值）有单测（13.17 在真窗口里按过：撤销栈保留，没走退路）。
 - 输入法组字（中文、日文输入法下打 `@`）：弹窗里的单测发 `compositionstart` / `compositionend` 与带 `isComposing` 的事件，验了「组字期间不打开、组字提交时再判断、组字中的 Enter 不拿」（我分别撤掉两处守卫，测试都会失败），但没有真输入法。
-- 菜单挂在下方（输入框上方放不下）的真实布局：只有单测量过的数值，没在真窗口里看过。
+- 菜单挂在下方（输入框上方放不下）的真实布局：只有单测量过的数值，没在真窗口里看过（13.17 看过，符合预期）。
 
 **面向用户的新文案**（`popup.todoMention`，中英；没有改任何 Agent 看到的提示词）：标题「提及一条待办 / Mention a todo」、提示「只发送链接 / Sends only a link」、溢出行「还有 {n} 条 · 继续输入以缩小范围 / {n} more · keep typing to narrow down」。
 
@@ -883,13 +883,13 @@ P5b 包含原先放在 P4 里的 P4d（手机的 `refs` 旁路）。
 - iOS 26.2 模拟器上 `AskHumanWebUITests` 有 8 个用例失败：WebContent 进程在 JavaScriptCore 的 DFG JIT 里 SIGBUS 崩溃（崩溃报告早于本次工作），与待办无关，是环境问题。在 iPhone Duo / iOS 27.1 上 Mermaid 相关用例通过，那里另有 6 个失败，在不含 `c90c799e` / `248108da` 的基线构建（`42099804`）上同样出现，不是本次引入。
 - 手工点一遍：AXe 的合成点击激活不了 SwiftUI 的文本链接（连普通 https 链接也不弹确认），这是工具限制；原生渲染器里的待办链接是用 XCUITest（点击会生效）验证的。
 - 超过 XXXL 的 Dynamic Type、横屏手机上的页面没有逐个看。
-- **CloudKit Production 里 `TodoItem` 记录类型还没部署**（见 13.5 与下面的 13.12）。
+- ~~**CloudKit Production 里 `TodoItem` 记录类型还没部署**（见 13.5 与下面的 13.12）。~~ 已于 2026-12-12 部署（见 13.17）。
 - TestFlight 发版留给你。
 
 ### 13.12 要你定的事与合并说明
 
 **要你配合 / 决定的事**
-1. **CloudKit**：在 CloudKit Dashboard 把记录类型 `TodoItem` 部署到 Production（一次性、只增不减；字段只有加密的 `payload`）。部署之前不要发版（理由见 13.5）。
+1. **CloudKit**：在 CloudKit Dashboard 把记录类型 `TodoItem` 部署到 Production（一次性、只增不减；字段只有加密的 `payload`）。部署之前不要发版（理由见 13.5）。**已部署（2026-12-12，见 13.17）。**
 2. **iOS 发版**走 TestFlight（项目里有 `ios-testflight` 技能），我没动。
 3. ~~**spec 要不要提交**~~ 已提交（第 9 轮 Q2「该提交的都提交」），`todo-ref` 在 `docs/message-elements.json` 里的 `specs` 也补上了。
 4. **措辞的事后确认**：前面各阶段「前 / 后」对照都留在 13.3 – 13.11；你没逐条看过。
@@ -1140,3 +1140,81 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 - 没有改 `keepalive` / IM 通道的任何东西：那条路径本来就不空闲退出。
 
 **提交**（分支 `fix/todo-card-followups`）：`e3a31c94`（`fix(daemon): keep the daemon up while a card of its own waits`），本节随后一个文档提交。
+
+### 13.17 打磨轮：真窗口验证补漏、两处行为缺口、认领释放的生命周期审计（实现记录；提交见本节末尾）
+
+**来由**：你说 TestFlight 与 AskHuman 的发版之后统一发一个新版，其余的让我推进，并要我提速、能并行的交给 Codex Worker。这一轮的范围是你选的：验证补漏（A）、两处行为缺口（B）、真 iCloud 验收（C）、接管显示器验证键盘（D）、Cursor 一侧恰好一次会话测试（E，后来按你的指示改成本机 Grok CLI + 隔离实例）。独立 Dev Worktree `HumanInLoop-todo-polish`（分支 `fix/todo-collab-polish`，没挂渠道预设）；Worker 的改动在另一个工作树里，我逐个看过 diff 才提交。不动日常用的 `~/.local/bin/AskHuman`，也不动真实账户的守护进程与数据。
+
+**(B①) 「在待办窗口打开」现在会选中并展开那一条**（13.6「偏离」第 4 条的缺口）
+
+- 之前：只切到待办所在的项目。
+- 现在：`openTodos(project, todo)` → Tauri 命令 `open_todos(dir, todo)` → gui-host 的窗口请求（`WindowKind::Todos` 带 `todo`）→ 新开的窗口把 `&todo=<id>` 放进 URL，已开着的窗口收 `todos-goto-project` 事件（载荷 `{project, todo}`）→ `TodosView.focusPreselection`：待办还开着就展开它的线程；已完成或不存在就落到添加框。只读的跨项目待办走同一条路（先切到那个项目再展开）。
+- 测试：`TodosView.test.ts`、`TodoRefPanel.test.ts` 共 70 个用例通过（新增的覆盖 URL 参数、事件载荷、已完成时落到添加框）。
+- 真窗口（装好的新二进制，Dev 实例，计算机操作工具点击）：弹窗里点待办链接、面板里点「在待办窗口打开」——(1) 待办窗口没开：新窗口落在该项目，那条待办被选中，右侧线程已展开并显示备注；(2) 窗口已开着：同一个窗口切到另一条待办并展开它的线程；(3) 只读的跨项目待办：窗口切到那个项目，选中并展开。三种都符合预期。顺带观察：弹窗不是当前窗口时，第一下点击只负责把它提到前面，链接要点第二下才触发（macOS 的第一次点击激活行为，不是改动引入的）。
+
+**(B②) iOS 待办详情页在 Mac 上有变化时自动刷新**
+
+- 之前：详情页只在打开和下拉时读一次，Agent 回答、留言或完成之后页面一直是旧的。
+- 现在：可见的详情页向 `AppStore` 登记；收到它所在那台 Mac 的 `todo.changed` 推送（推送只带版本号，所以是 Mac 粒度）就排一次单条待办的重取，排在已在途的读之后（引擎对每条待办只有一个回信信箱，所以读必须串行；原来的「只认最新一次读」改成「串行，最后一次最新」）。已显示的内容保留，失败只出提示。滚到末尾只在**自己的备注发送成功后**发生（以前是任何新的末项都滚，别人的留言会把你正在看的位置拽走）。
+- **订阅范围的补充（你要求补，提交 `ac70e4a7`）**：推送的订阅原本只在「待办页可见且 App 在前台」时开（`TodosStore.syncWatch`：服务列表的那台 Mac 与打开的项目所在的 Mac），所以从消息里的待办 chip 直接打开的详情页（待办页不可见）不会自动刷新。现在可见的详情页本身也是订阅需求：登记表从 `AppStore` 搬进 `TodosStore`（仍是同一份登记，没有第二份）；App 在前台时，详情页所在的 Mac 与待办页需要的 Mac 取并集订阅；关闭页面或进后台就退订（待办页仍需要同一台 Mac 时不退）。`todo.changed` 对该 Mac 上可见的详情页触发重取，不再要求待办页可见；列表只在待办页可见时才重取，行为不变。
+- 测试：新增 `testMacChangesReloadOnlyTheOpenDetailOnThatMac`（只刷新同一台 Mac 上打开的那一页，别的 Mac 与已关闭的页面不动），改写了「慢读取期间又有变化」的测试；补充订阅后又新增 `testADetailOutsideTheTabWatchesOnlyInTheForeground`（待办页不可见时可见详情页订阅，进后台退订，回前台恢复，关闭页面退订）与 `testClosingADetailKeepsTheVisibleTabsWatch`（关闭详情页时待办页仍需要的订阅保留），`TodoEngineTests` 里详情页刷新的用例改成靠登记触发订阅；`swift test` 全包 1529 通过 / 83 跳过 / 0 失败；iOS 模拟器 Debug 构建成功。没有在真机或模拟器里点过页面（滚动、输入框状态是读代码和模型测试得来的）。
+
+**认领释放的生命周期审计与一处修复**
+
+只读审计了七种宿主（Claude Code、Codex、Cursor、Grok、Pi、DeepSeek Harness、Antigravity）：认领带的是 `(agent 类型, session id)`；结束时由 TurnEnd / SessionEnd 释放，宿主进程死亡由 15 秒一次的巡检兜底（实际在死亡后约 15–30 秒；没有进程号的会话是不活动超过 1 小时再加这一段），再兜底是 2 小时租约。结论是静态读代码得来的，没有起真实宿主。
+
+| 宿主 | CLI 的 session id | TurnEnd 释放 | SessionEnd 释放 | 死亡清理 | 只靠租约的情形 |
+|---|---|---|---|---|---|
+| Claude | 环境变量 | 是（Stop / StopFailure） | 是 | 进程号或不活动清扫 | 没有 id、或没被跟踪 |
+| Codex | 环境变量 | 是（hook 路径） | 0.163.0 起 | 共享的 app-server 走不活动清扫 | 同上 |
+| Cursor | 环境变量 | 是（hook 路径） | 是 | 共享宿主走不活动清扫 | 同上 |
+| Grok | 环境变量 / 侧通道 | 有条件：普通 Stop 先算「暂定」，要等确认事件 | 是 | 共享宿主走不活动清扫 | 同上 |
+| Pi | 环境变量 | 是 | 是 | 进程号或不活动清扫 | 同上 |
+| DeepSeek Harness | 环境变量 | 是 | 是 | 按宿主进程 | 同上 |
+| Antigravity | **没有**（走 CLI 的认领是 `(antigravity, 无)`） | 只有最终的 Stop | 没有 | `agy` 按进程号，App / ACP 走清扫 | **所有走 CLI 的认领**、未绑定的 MCP |
+
+- **修了的（提交 `7fb9e09c`）**：守护进程自己观察到的结束——Cursor 日志里重试耗尽的失败、Codex CLI 与桌面端观察到的完成 / 失败 / 中断的回合、Antigravity 子树收尾时合成的根 TurnEnd——都经 `agent_control::apply` 进注册表，被接受之后**没有**释放认领（经 IPC 来的有）。现在 `apply` 里被接受的 TurnEnd / SessionEnd 调用同一个 `release_todo_claims`。新增两个单测（`accepted_end_releases_only_its_session`：只释放这个会话的认领；`duplicate_end_keeps_a_new_claim`：重复的结束事件不会放掉后来一轮的认领），一个旧测试改成 `#[tokio::test]`；`cargo test --bin AskHuman -- agent_control todo` 571 通过 / 0 失败 / 2 个本来就忽略，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 干净。
+- **审计余下的四处，和 Codex 逐条对过之后的处理**（它首轮把 (3)(5) 说成缺陷、证据不足，把 (2) 叫 bug 也说重了，它其实是已记录的身份降级限制；对完之后四项都不需要你拍板）：
+  - (2) Antigravity 的 CLI 认领拿不到 session id（认领是 `(antigravity, 无)`：同一类型的两个未绑定会话互相算同一个认领者，一个能续租甚至释放另一个的认领，结束与死亡也对不上它，只能靠 2 小时租约）——**已修（提交 `0ef784d2`）**：`todo` 命令的调用者身份（`cli/todo_cmd.rs` 的 `agent_actor`）在没有权威 session id、环境里有 `ANTIGRAVITY_CONVERSATION_ID` 候选时，向本机守护进程取一次 agents 快照（`agents_snapshot_if_running`，已有 800 ms 超时、不会启动守护进程），只在快照里有同家族、同 id 且状态为 working 或 idle 的会话时才采用；其余情形（没有守护进程、超时、没匹配、已结束、别的家族）保持原来的无会话身份。没有新的 IPC 消息、协议版本、存储格式或信任规则，取快照沿用 `cli/title_history_cmd.rs` 里的做法。新增 3 个单测：活跃匹配被采用；已结束、别的家族、无快照不采用；已有权威 id 时不取快照；两个活跃会话互相抢占不了、释放不了对方的认领。你的 Agents 列表里有 8 个 Antigravity 会话，这条是在用的路径。**没起过真实 `agy` 会话**，「活跃匹配」这一支只用与真实 `agents monitor --json` 同形状的模拟快照在单测里验证（真实的 `kind` / `sessionId` / `state` 字段，状态只有 working / idle / ended 三种）。Dev 实例里只验证了管线：Dev 实例只接受已准备好的测试档案名下的原生会话（`development::session::native_binding_allowed`），不能把模拟的 Antigravity 会话塞进去，所以在环境里带 `ANTIGRAVITY_CONVERSATION_ID` 但会话没登记时，用重装后的新二进制跑 `todo claim / show / release`：经一次真实的守护进程快照往返（整条命令约 20 ms），回到原来的无会话身份，认领、查看、释放照常，没有卡住也没有报错。
+  - (3) hook 载荷里的 session id 与环境变量里的不一致时，MCP 绑定取载荷、生命周期取环境——**关闭，不修**：只在人为构造的测试夹具里见到，没有任何真实宿主的现场样本；统一两处解析规则会改变所有宿主所有 hook 的身份，风险大于收益。
+  - (4) 一个宿主的会话批量死亡、已结束记录超过历史上限 10 条——**已知限制，不修**：Codex 纠正了最初的说法（不需要 11 个会话都持有认领，一个持认领的会话先结束、随后再有 10 个会话进历史，就会把它挤出去），也否决了我设想的「在清扫处直接释放」（启动时发现的死进程、同 PID 会话轮换也经同一个 `push_ended` 进历史，不会再经过那两个清扫，直接改会引入回归）；正确修法要在注册表里新增仅内存的待释放集合（约 25–35 行加新状态），不值得为这个低频场景做。最坏后果：待办多显示最长 2 小时「进行中」，可以在待办窗口手动释放。
+  - (5) 旧版 Grok（1.0.70 之前，或版本未知）的钩子集里没有确认事件、普通成功的 Stop 一直算「暂定」——**关闭，不修**：这台机器是 Grok 1.0.106，`~/.grok/hooks/askhuman-lifecycle.json` 里已有 `StopCancelled` 与 `idle_prompt` 通知两个确认钩子；按版本改变普通 Stop 的「暂定」语义，没有旧版宿主现场的证据证明那样足以安全释放。
+
+**没改的观察（D 里看到的）**：待办有 9 条时 `@` 菜单显示 7 行并可滚动，菜单下沿贴着「配置 IM 渠道…」那条提示栏的上缘；默认设置下面板备注输入框里 Enter 是换行、⌘↵ 才发送（和回复框一致，不是缺陷）。
+
+**验证（本轮实际跑过的）**
+
+- 单测 / 集成测（最终状态）：Rust 全套 `cargo test` 4974 通过 / 0 失败 / 13 个本来就忽略，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 干净；vitest 全套 4094 通过（有一次在后台编译时跑出 1 条失败，没定位是哪条，重跑全过）；node 测试 380 通过 / 24 跳过；iOS `swift test` 全包 1529 通过 / 83 跳过；iOS 模拟器构建成功；仓库不变量检查通过。
+- D · 真 WKWebView 键盘（Dev 实例，接管显示器约十分钟）：`@` 菜单（Enter 选定且不发送、↑↓ 环绕、Esc 关菜单且继续打字不再弹出）、菜单挂在输入框下方并滚动、`⌘Z` 撤销（`execCommand("insertText")` 保留了撤销栈）、粘贴落在面板备注输入框而不是回复框、`⌘↵` 发送备注（线程里出现署名「用户」的留言，回复框的问题仍未答）、第一次 Esc 让备注框失焦、第二次 Esc 关面板，全部符合预期。过程中真弹窗被其它 Agent 的新消息顶到前面两三次，有一次点击落进了真弹窗（选项行之间的空隙，没选中也没发送），并行发的三个按键都进了 Dev 弹窗；没有答案被误发。
+- E · Cursor 一侧改成本机 Grok CLI（统一版 2.0.15）+ 隔离的 AskHuman 实例（假 HOME、真 `GROK_HOME` 只为登录、`ASKHUMAN_RESOLVED_TARGET_V1` 钉住、PATH 上放一个钉住隔离实例的 `AskHuman` 包装、`--tools Shell,run_terminal_cmd` 并禁掉 MCP 元工具，CLI 没有报工具名警告）；先确认账号是 dev@example.invalid，模型 Grok 4.7，离开模式开着，项目里一条待办「写 proof.txt，内容 OK」，规则里只说「做完用 `AskHuman --whats-next` 交接」，没提待办和认领。结果：模型写完 greeting.txt 后调了 `--whats-next`，收到离开回复里的那行待办提示；接着 `todo list --ids` → `todo claim 1` → 写出 proof.txt（`OK\n`）→ `todo done 1` → `todo list --ids`（没有待办了）→ 第二次 `--whats-next --escalate "<原因>"`（隔离实例没有渠道，退出码 3，符合预期）。10 个回合用完（上限 10），输入 38,384 + 输出 3,112 个 token（缓存读取 89,088）。**一次样本**，只能说明这句提示足以让 Grok 4.7 去认领，不是概率。真实账户的守护进程里没有出现这个会话；隔离实例与目录已删，CLI 里的会话用它自己的 `sessions delete` 删掉了，登录态没变。
+- C · 真 iCloud（CloudKit Development 环境）验收：**做成了，72 项检查全部通过，0 失败**。
+  - 第一次尝试失败：两台 Mac 上 `xcodebuild` 的自动签名都拿不到 Apple 账号的凭据（Mac mini 的 Xcode 里没登录任何账号；Mac Studio 的 Xcode 里列着账号，但命令行读不到钥匙串里的 `Xcode-Token`，SSH 与 GUI 的 launchd 域两种方式都是 `Invalid credentials in keychain … missing Xcode-Token`）。那一次没有产生任何 Apple 侧改动，没写 CloudKit。
+  - 你在这台 Mac mini 的 Xcode 里登录之后，开发签名的 helper 第二次编译停在「这台设备没有登记在开发者账号里」（测试机 Mac mini，Provisioning UDID `00000000-0000000000000001`；Mac Studio 早就在 `Mac Team Provisioning Profile: com.naituw.humaninloop.todosync` 的设备列表里，所以走 Studio 不需要这一步）。你批准后，我只对这一次编译加了 `-allowProvisioningDeviceRegistration`（`scripts/build.sh dev` 本身没改）。**Apple 侧的改动**：开发者账号的设备列表多了这一台 Mac mini（Mac 设备名额每年 100 个，删除不会立刻回收），该开发描述文件随之包含它（设备数 9 → 10）。编出的 helper 由 `Apple Development: Maintainer`、团队 DMJXDB9H6Q 签名，带 iCloud 容器与推送权限。
+  - `scripts/todo-sync-e2e.py` 在 `/tmp/ah-ts`（两个假 HOME 副本 A / B 在同一台 Mac 上，不碰真实 `~/.askhuman`，也没碰日常那个 helper 进程）里跑完整个默认矩阵，约 7 分钟：T1 RPC；T2 基本传播；T3 编辑 / 排序 / 完成 / 恢复 / 删除；T4 并发编辑收敛；T5 清空历史；T6 虚拟项目与接管；E6 同仓多目录；E5 / E9 helper 缺席时两边各自编辑；E11 账号变更暂停与恢复；E12 删掉旁路元数据后重建；T10 清空 iCloud 数据；T7 helper 自己追上（这台机器上**没收到推送**，靠 1 分钟轮询在 31–88 秒内追上；真正的推送延迟仍要两台 Mac，见计划 E1）；T8 kill -9 循环（B 的 tick 与 helper，没丢没重）；**T11 线程**（备注与提问双向传，并发备注按 (时间, id) 合并成同一个线程）；**T12 认领**（B 拿不了 A 的活认领、A 释放后 B 可认领、两边并发认领收敛到同一个）；**T13 完成**（完成者同步、认领移除）。
+  - 跑完用脚本自带的 `teardown` 清掉 Development 区的测试数据（`iCloud todo data cleared`）与 `/tmp/ah-ts`；日常的 helper 进程没被动过。完整日志在本轮的验证记录里。
+- `scripts/todo-sync-e2e.py` 新增的 `thread`、`claim`、`finish` 三个用例（驱动带 Agent 身份的 CLI 对真实的 Development 容器）已经在上面跑过，全部通过。
+
+**没法验证 / 没做**
+
+- 两台真 Mac 之间的推送延迟（计划 E1）仍没测；这次是同一台 Mac 上的两个副本，没收到推送，靠轮询追上。CloudKit Production 里 `TodoItem` 记录类型在写这一节时还没部署，随后已部署（见本节末尾的「CloudKit Production 部署」）。
+- iOS 详情页的自动刷新与滚动：模拟器里验证过（见本节末尾的「iOS 模拟器验证」），真机没看过。
+- 输入法组字时的 `@`（中文输入法）：只有单测，真输入法没试。
+- 真弹窗自己的「关闭」之后问题是否仍开着（13.4）：这一轮只点了面板的 Esc，没有点弹窗的关闭。
+- 其它宿主的认领释放：只有静态审计，没起真实的 Claude / Codex / Pi / DeepSeek Harness / Antigravity。
+- Antigravity CLI 认领绑定的「活跃匹配」分支（两个活跃会话互相抢不了认领）：只有单测，没在真实守护进程里跑过（原因见上面的 (2)：Dev 实例不接受模拟的原生会话，要验证得起真实 `agy`）。
+
+**帮助文字三处**（你看过 before / after 后同意；只改文字，不改行为；提交 `4c625bb5`）：
+
+- MCP `todo` 工具 `topic` 参数的说明：`` (`attachments`, `claims`, `threads`) `` → `` (`attachments`, `claims`, `threads`, `refs`) ``（实际支持四个主题，说明漏了 `refs`）。
+- CLI 未知子命令提示：`use add / list / show / claim / release / done / attach / detach / rm / clear / help` → `use add / list / show / claim / release / done / note / ask-later / attach / detach / rm / clear / help`（中文 `可用 …` 同样补上 `note / ask-later`）。
+- `todo done` 传了多个参数时的拒绝：`takes exactly one todo number (…)` → `takes exactly one todo (its number or id; …)`；中文 `一个待办编号（…）` → `一个待办（编号或 id；…）`。
+
+**线程大小上限（O8）**：我第一次只丢了四个数字，你说没法决策（没讲它们有多大、对同步有多大影响）；补上之后你选了**保持不变**。体积：一条备注 / 问题 / 回答 4000 字符（英文约 4 KB，中文约 12 KB）；一个问题 12 个选项、每个 200 字符（最大的一个中文问题约 20 KB）；一个线程 50 条（全是写满的中文备注，理论最大约 0.6 MB）。同步影响几乎没有：每个线程项是 iCloud 里独立的一条记录、写入后不再改，给长线程再加一条只上传这一条；单条记录的硬上限是 1 MiB，我们最大的一条约 20 KB；手机取一条待办时线程装不下约半 MB 的单条消息，会丢掉最旧的、并标出没显示的条数（`ios/gateway/todos.rs` 的 `send_todo_detail`）；上限只管新写入，不删已有内容。这些体积是按存储格式算的上界，没有拿真 iCloud 实测「50 条全写满」的极端情形。上限的作用是防失控（Agent 在循环里写备注会在第 50 条被拒绝）；唯一现实的碰头情形是一个长任务每回合写一条进度备注、约 50 回合后被拒，真出现时可以只放宽条数。
+
+**CloudKit Production 部署（你要我推进，已完成）**：我之前把这一步当成「要你自己在 Dashboard 里点」，没有主动推进，你指出之后补做。2026-12-12，在 CloudKit Console（容器 `iCloud.com.naituw.humaninloop.todosync`，团队 `DMJXDB9H6Q`）里用你已登录的 Safari 把 Development 部署到 Production；用命令行走不通，因为 `cktool` 没有部署到 Production 的子命令，且要先在网页里生成管理令牌。点「Deploy」之前先核对了变更清单与 Diff：**只有新增记录类型 `TodoItem`**，结构与 `Todo` 完全相同（`payload` 加密字节；`_creator` 可写、`_icloud` 可创建、`_world` 可读），没有索引变化，`Device`、`Todo`、`Users` 都没变；清单里「Security Roles (3)」的 Modify 只是给 `_world` / `_icloud` / `_creator` 带上 `TodoItem` 的授权。部署前 Production 是 2026-10-27 的版本，Development 是 2026-12-12 10:27 的版本；部署后控制台提示「The schema is deployed to Production」，Production 的 Record Types 里有 `Device`、`Todo`、`TodoItem`、`Users`。这一步单向、不可撤回（只增不减）。**没做的**：没有在生产环境跑 e2e（`scripts/todo-sync-e2e-twomac.py` 会写真实的 iCloud 数据，要生产签名的 helper 和两台 Mac，要你另外同意），所以只确认了 Schema，没有在 Production 里实测过线程项的保存与同步。
+
+**iOS 模拟器验证（你要我起一个 Astra 6.3 的 Codex Worker 去测，已完成）**：模拟器 iPhone 17 Pro / iOS 26.2，Xcode 27.2，对着 App 自带的模拟后端；测试进程通过 Darwin 通知遥控 App 里的模拟 Mac，钩子只在 Debug 模拟器构建里编译。测试在 `ios/AskHumanUITests/AskHumanTodoDetailRefreshUITests.swift`，4 个用例约 75 秒，全部通过，没有改产品代码：① 从待办页打开的详情页，Agent 写一条留言后约 1.5 秒自动出现新留言，新内容到达之前页面与之前逐字节相同（没有闪成空白或转圈）；② 从消息里的待办 chip 打开（待办页不可见）同样自动出现；③ 关闭详情页后 Mac 上取消认领，列表状态更新，3 秒内没有对已关闭页面的重新读取；④ 自己发的留言滚到输入框上方可见，往上翻旧留言时来了新留言，视口位置不动（锚点行 y 前后都是 551.67），往下滑能看到新留言。负向对照：临时回退 `ac70e4a7` 的订阅修复后，② 失败（3 秒内手机没有重新读取详情）、① 仍通过（待办页可见时本来就在订阅），之后已恢复。**没验证的**：真机、两台真 Mac 之间的推送延迟、真 iCloud；滚动是模拟器里的手势，不是真手指。
+
+**这一轮里我自己的疏漏与更正**：我在 B① 的验证里为了模拟 Pi 的身份，在自己的 Shell 里 export 了 `PI_SESSION_ID=pi-b1-verify` 和 `AGENT_ENV`，没有清掉。AskHuman 识别 Agent 时 Pi 的标记排在最前，所以我这一整轮的提问都被登记成了一个叫 `pi-b1-verify` 的 Pi 会话（弹窗来源显示「Pi Agent」，你发现的）；它没有进程，闲置满 1 小时会被清扫自动移除。我还一度把全套测试里的一条失败（`child_environment_removes_stale_native_sessions_and_sets_only_binding`，它对整段 `env` 输出做子串断言，被 `AGENT_ENV` 的值误判）错说成宿主塞的变量；其实是我自己的残留，变量清掉之后全套 4974 通过 / 0 失败，测试本身没问题，「改成按变量名匹配」的打算已撤回。
+
+**提交**（分支 `fix/todo-collab-polish`，一条一个）：`4fc809e1`（B①）、`7fb9e09c`（认领释放）、`2a7a0a72`（B②）、`ee8d789b`（e2e 用例）、`27392b3b`（本节第一版）、`0ef784d2`（Antigravity CLI 认领绑定到活跃会话）、`ac70e4a7`（iOS 详情页订阅补充）、`4c625bb5`（三处帮助文字）、`f6224ace`（本节更新），合并进 main 的提交是 `2504c1f3`；O8 的确认（`91472c5f`）与 CloudKit Production 部署的记录各是随后的一个文档提交。

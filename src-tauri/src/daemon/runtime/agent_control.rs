@@ -1084,6 +1084,9 @@ pub(super) fn apply(
     if applied.accepted && event == LifecycleEvent::TurnStart {
         state.agent_controls.cancel_unsubmitted(kind, sid);
     }
+    if applied.accepted && matches!(event, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+        release_todo_claims(kind, sid);
+    }
     if applied.accepted || event == LifecycleEvent::TurnEnd && started_control.is_some() {
         failure_confirmation::observe(state, kind, sid, event);
         if let Some(gateway) = ios_gateway(state) {
@@ -1359,6 +1362,70 @@ mod tests {
 
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         super::super::test_state(directory)
+    }
+
+    #[cfg(unix)]
+    mod todo_claims {
+        use super::*;
+        use crate::{onboarding::testutil, todos};
+
+        fn claim(sid: &str) -> todos::Claim {
+            let entry = todos::add("project", sid).unwrap();
+            todos::claim_at(
+                &todos::todos_file(),
+                &todos::todos_lock(),
+                "project",
+                &entry.id,
+                &todos::Actor::Agent {
+                    agent_kind: "codex".into(),
+                    session_id: Some(sid.into()),
+                },
+                todos::now_ms(),
+                todos::DEFAULT_LEASE_MS,
+            )
+            .unwrap()
+            .claim
+        }
+
+        fn observe_end(state: &Arc<ServerState>) {
+            // Dropping the runtime waits for the blocking claim release to finish.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let _guard = runtime.enter();
+            let (event, observation) =
+                desktop_observation(&json!({"turnId":"turn", "status":"completed"})).unwrap();
+            apply(state, AgentKind::Codex, "chat", event, observation, None);
+        }
+
+        #[test]
+        fn accepted_end_releases_only_its_session() {
+            if !testutil::in_child() {
+                return testutil::run_in_child(
+                    module_path!(),
+                    "accepted_end_releases_only_its_session",
+                );
+            }
+            let state = state(&testutil::throwaway_home());
+            claim("chat");
+            let other = claim("other");
+            observe_end(&state);
+            let entries = todos::list("project");
+            assert_eq!(entries[0].claim, None);
+            assert_eq!(entries[1].claim, Some(other));
+        }
+
+        #[test]
+        fn duplicate_end_keeps_a_new_claim() {
+            if !testutil::in_child() {
+                return testutil::run_in_child(module_path!(), "duplicate_end_keeps_a_new_claim");
+            }
+            let state = state(&testutil::throwaway_home());
+            observe_end(&state);
+            let new_claim = claim("chat");
+            observe_end(&state);
+            assert_eq!(todos::list("project")[0].claim, Some(new_claim));
+        }
     }
 
     /// A session retained in the registry after its lifecycle ended.
@@ -3030,8 +3097,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn desktop_turns_confirm_the_native_client_message_identity() {
+    #[tokio::test]
+    async fn desktop_turns_confirm_the_native_client_message_identity() {
         // Captured Desktop snapshots keep the submitted UUID in params.clientUserMessageId
         // and userMessage.clientId; the item's id is a different, server-generated UUID.
         for status in ["inProgress", "completed"] {

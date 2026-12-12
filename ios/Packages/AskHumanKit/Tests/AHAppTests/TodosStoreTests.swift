@@ -639,6 +639,31 @@ final class TodosStoreTests: XCTestCase {
         }
     }
 
+    func testADetailOutsideTheTabWatchesOnlyInTheForeground() async {
+        await make(.todoCollab)
+        let page = TodoDetailStore(backend: backend, macId: home, todoId: MockData.todoCollabWorking)
+        app.setTodoDetail(page, visible: true)
+        await watching(true, "a detail opened from a message watches its Mac")
+        await app.setForeground(false)
+        await watching(false, "a backgrounded detail releases its watch")
+        await app.setForeground(true)
+        await watching(true, "the visible detail resumes its watch")
+        app.setTodoDetail(page, visible: false)
+        await watching(false, "closing the detail releases its watch")
+    }
+
+    func testClosingADetailKeepsTheVisibleTabsWatch() async {
+        await make(.todoCollab)
+        await show()
+        await watching(true, "the tab watches its Mac")
+        let page = TodoDetailStore(backend: backend, macId: home, todoId: MockData.todoCollabWorking)
+        app.setTodoDetail(page, visible: true)
+        app.setTodoDetail(page, visible: false)
+        await watching(true, "the tab still needs the Mac")
+        todos.setVisible(false)
+        await watching(false, "neither page needs the Mac")
+    }
+
     func testHidingTheTabOrBackgroundingTheAppStopsTheSubscription() async {
         await make()
         await show()

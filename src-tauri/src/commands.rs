@@ -1868,7 +1868,7 @@ pub async fn todos_projects_enriched() -> Vec<TodoProjectInfo> {
 /// 打开（或聚焦）项目待办窗口（spec todo-whats-next D9）：经统一宿主路由（全局单窗）。
 /// `dir` 为预选项目定位目录（如 agent 的 cwd），后端映射到 git 根 key；None＝前端自选默认。
 #[tauri::command]
-pub fn open_todos(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn open_todos(app: AppHandle, dir: Option<String>, todo: Option<String>) -> Result<(), String> {
     let project = dir
         .filter(|d| !d.trim().is_empty())
         .map(|d| crate::project::detect_from(std::path::Path::new(&d)))
@@ -1879,7 +1879,7 @@ pub fn open_todos(app: AppHandle, dir: Option<String>) -> Result<(), String> {
         false,
         project,
         None,
-        None,
+        todo,
     );
     Ok(())
 }
@@ -3400,9 +3400,13 @@ pub(crate) fn route_open_window(
                     None => Ok(false),
                 },
                 // `project` 槽位在待办窗口语义下是「预选项目 key」。
-                WindowKind::Todos => {
-                    crate::app::create_todos_window(&fallback, &cfg, project.as_deref(), pin)
-                }
+                WindowKind::Todos => crate::app::create_todos_window(
+                    &fallback,
+                    &cfg,
+                    project.as_deref(),
+                    todo.as_deref(),
+                    pin,
+                ),
                 // `project` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
                 WindowKind::NewTask => crate::app::create_new_task_window(
                     &fallback,
@@ -4092,6 +4096,7 @@ pub async fn save_settings(
     app: AppHandle,
     mut config: AppConfig,
     secret_actions: SecretActions,
+    changed_preferences: Option<Vec<String>>,
 ) -> Result<(), String> {
     crate::development::routing::require_config_writes()?;
     // The menu holds a handful of one-line replies: what the settings page sent is cut to that.
@@ -4150,6 +4155,9 @@ pub async fn save_settings(
         )
         .map_err(|error| error.to_string())?;
         let previous = AppConfig::load_without_secrets();
+        if let Some(changed) = changed_preferences {
+            crate::preferences_sync::keep_unedited(&mut config, &previous, &changed)?;
+        }
         let cursor_bg_changed = previous
             .cursor_desktop
             .suppress_background_completion_follow_up
@@ -4964,7 +4972,7 @@ fn apply_collaboration_target(kind: crate::agents::AgentKind) -> Result<bool, St
     Ok(true)
 }
 
-fn apply_collaboration_targets(
+pub(crate) fn apply_collaboration_targets(
     kinds: &[crate::agents::AgentKind],
 ) -> Vec<CollaborationStyleApplyResult> {
     kinds

@@ -67,6 +67,10 @@ function toggleFold(page: Page) {
 function visiblePages(pages: readonly Page[]): Page[] {
   return pages.filter((page) => !(page === "agents" && limits.value.everydayIntegrationsReadOnly));
 }
+
+function selected(page: Page) {
+  return route.value.page === page && (!route.value.child || !childrenOf(page, limits.value).length);
+}
 const sections = computed(() =>
   NAV_SECTIONS.map((section) => ({ ...section, pages: visiblePages(section.pages) })).filter(
     (section) => section.pages.length > 0,
@@ -140,11 +144,11 @@ const shortcut = isMac ? "⌘F" : "Ctrl+F";
               type="button"
               class="sx-nav-item"
               :class="{
-                active: routeEquals(route, { page, child: '' }),
+                active: selected(page),
                 open: route.page === page,
                 'has-children': childrenOf(page, limits).length > 0,
               }"
-              :aria-current="routeEquals(route, { page, child: '' }) ? 'page' : undefined"
+              :aria-current="selected(page) ? 'page' : undefined"
               :data-testid="`nav-${page}`"
               :title="pageTitle(page)"
               @click="go({ page, child: '' })"

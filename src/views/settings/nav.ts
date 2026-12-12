@@ -57,7 +57,7 @@ export const NAV_SECTIONS: readonly { id: string; heading: string | null; pages:
   { id: "system", heading: "system", pages: ["labs", "about"] },
 ];
 
-/** The sub-pages a page has under the given limits. */
+/** Sub-pages listed in the sidebar. General opens preference sync from a single row only. */
 export function childrenOf(page: Page, limits: NavLimits = DEFAULT_LIMITS): readonly string[] {
   if (page === "agents") return limits.everydayIntegrationsReadOnly ? [] : AGENT_IDS;
   if (page === "remote") {
@@ -75,6 +75,7 @@ export function isValidRoute(route: SettingsRoute, limits: NavLimits = DEFAULT_L
   if (!isPage(route.page)) return false;
   if (route.page === "agents" && limits.everydayIntegrationsReadOnly) return false;
   if (route.child === "") return true;
+  if (route.page === "general") return route.child === "preference-sync";
   return childrenOf(route.page, limits).includes(route.child);
 }
 
@@ -86,7 +87,7 @@ export function isValidRoute(route: SettingsRoute, limits: NavLimits = DEFAULT_L
 export function limitRoute(route: SettingsRoute, limits: NavLimits = DEFAULT_LIMITS): SettingsRoute {
   if (!isPage(route.page)) return OVERVIEW_ROUTE;
   if (route.page === "agents" && limits.everydayIntegrationsReadOnly) return OVERVIEW_ROUTE;
-  if (route.child !== "" && !childrenOf(route.page, limits).includes(route.child)) {
+  if (!isValidRoute(route, limits)) {
     return { page: route.page, child: "" };
   }
   return route;
@@ -153,7 +154,7 @@ export function resolveSettingsTarget(raw: string): ResolvedTarget | null {
   const [pageName = "", child = ""] = place.split("/");
   if (isPage(pageName)) {
     // A sub-page the page does not have is a typo, not a place: keep the page only when no child was named.
-    if (child !== "" && !childrenOf(pageName).includes(child)) return null;
+    if (!isValidRoute({ page: pageName, child })) return null;
     // "general" is both the earlier General tab and today's page: an element that moved out of the tab
     // goes where it lives now, and any other stays on the page.
     if (child === "" && pageName === "general") {

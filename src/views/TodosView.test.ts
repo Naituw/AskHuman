@@ -370,6 +370,41 @@ describe("TodosView sidebar", () => {
     wrapper.unmount();
   });
 
+  it("selects the pending todo from the URL and opens its thread", async () => {
+    const url = window.location.href;
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: B, todo: "b1" }));
+    try {
+      const wrapper = await open();
+      expect(wrapper.get(".td-project").text()).toBe("b");
+      expect(wrapper.get(".td-row.selected .td-text").text()).toBe("bravo one");
+      expect(wrapper.get(".td-detail-todo").text()).toBe("bravo one");
+      wrapper.unmount();
+    } finally {
+      window.history.replaceState(null, "", url);
+    }
+  });
+
+  it("switches projects and opens the requested todo's thread on an event", async () => {
+    const wrapper = await open();
+    tauriEvents.listeners.get("todos-goto-project")?.({ payload: { project: B, todo: "b1" } });
+    await flushPromises();
+    expect(wrapper.get(".td-project").text()).toBe("b");
+    expect(wrapper.get(".td-row.selected .td-text").text()).toBe("bravo one");
+    expect(wrapper.get(".td-detail-todo").text()).toBe("bravo one");
+    wrapper.unmount();
+  });
+
+  it("only switches projects when the requested todo is no longer pending", async () => {
+    const wrapper = await open();
+    await wrapper.get(".td-thread-chip").trigger("click");
+    tauriEvents.listeners.get("todos-goto-project")?.({ payload: { project: B, todo: "gone" } });
+    await flushPromises();
+    expect(wrapper.get(".td-project").text()).toBe("b");
+    expect(wrapper.find(".td-row.selected").exists()).toBe(false);
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("preselects the project of the todos-goto-project event", async () => {
     const wrapper = await open();
     tauriEvents.listeners.get("todos-goto-project")?.({ payload: C });

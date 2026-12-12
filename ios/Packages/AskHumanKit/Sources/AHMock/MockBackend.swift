@@ -273,6 +273,7 @@ public actor MockBackend: RemoteBackend {
     /// The next read of a single todo answers with the todo as it was when asked, but only once released: a slow answer.
     var holdNextTodoDetail = false
     var todoDetailRead: CheckedContinuation<Void, Never>?
+    var todoDetailTestChannel: String?
     public private(set) var sessionRetries: [String] = []
     #endif
     var beforeSendingSnapshot: (@Sendable (InboxItem) async -> Void)?
@@ -468,6 +469,11 @@ public actor MockBackend: RemoteBackend {
     // MARK: lifecycle
 
     public func start() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if let channel = UserDefaults.standard.string(forKey: "AHTodoDetailTest") {
+            startTodoDetailTest(channel)
+        }
+        #endif
         publish()
         if let syncDelay {
             Task { [weak self] in

@@ -93,6 +93,9 @@ public final class TodosStore {
     @ObservationIgnored private var runner: Task<Void, Never>?
     @ObservationIgnored private var queue: [QueuedWrite] = []
     @ObservationIgnored private var drainer: Task<Void, Never>?
+    @ObservationIgnored var todoDetails: [ObjectIdentifier: TodoDetailStore] = [:] {
+        didSet { syncWatch() }
+    }
     /// The Macs whose `todo.changed` the phone is subscribed to.
     @ObservationIgnored private var watching: Set<String> = []
     @ObservationIgnored private var noticeSerial = 0
@@ -281,8 +284,12 @@ public final class TodosStore {
         }
     }
 
-    /// `todo.changed` of a Mac. Only the Mac serving the list and the one serving the open project are watched.
+    /// `todo.changed` of a Mac: its visible detail pages reload, even when they were opened from a message
+    /// while the Todos tab is hidden; the lists reload only for a visible tab on that Mac.
     public func changed(macId: String, rev: UInt64) {
+        for detail in todoDetails.values where detail.macId == macId {
+            detail.enqueueLoad()
+        }
         guard visible, macId == accessMacId || macId == opened?.macId, rev != knownRevs[macId] else { return }
         kick(projects: true, list: opened != nil)
     }
@@ -763,11 +770,9 @@ public final class TodosStore {
 
     // MARK: subscription
 
-    /// Keeps the Macs' `todo.changed` subscriptions in step with what is on screen: only the Mac serving the
-    /// list and the one serving the open project (with iCloud it can be another one) of a visible Todos tab
-    /// in a foreground app are asked.
+    /// The visible details and the Todos tab share one watch per Mac while the app is in the foreground.
     private func syncWatch() {
-        var want: Set<String> = []
+        var want = foreground ? Set(todoDetails.values.map(\.macId)) : []
         if visible, foreground {
             if let accessMacId { want.insert(accessMacId) }
             if let opened { want.insert(opened.macId) }
