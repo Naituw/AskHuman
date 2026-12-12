@@ -9,7 +9,11 @@ private final class PopupActivationObserver {
     private let center = NotificationCenter.default
     private var observers: [NSObjectProtocol] = []
 
-    init(changed: @escaping PopupActivationChanged) {
+    init(window: NSWindow, changed: @escaping PopupActivationChanged, minimized: @escaping PopupActivationChanged,
+         screensChanged: @escaping @convention(c) () -> Void) {
+        observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in screensChanged() })
+        observers.append(center.addObserver(forName: NSWindow.willMiniaturizeNotification, object: window, queue: .main) { _ in minimized(1) })
+        observers.append(center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { _ in minimized(0) })
         observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in changed(1) })
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in changed(0) })
     }
@@ -21,7 +25,12 @@ private var popupActivationObserver: PopupActivationObserver?
 
 // Main thread only. Starts reporting (once) and returns whether the process is the active application right now.
 @_cdecl("ah_popup_activation_observe")
-func observePopupActivation(_ changed: @escaping PopupActivationChanged) -> Int32 {
-    if popupActivationObserver == nil { popupActivationObserver = PopupActivationObserver(changed: changed) }
+func observePopupActivation(_ native: UnsafeRawPointer, _ changed: @escaping PopupActivationChanged, _ minimized: @escaping PopupActivationChanged,
+                            _ screensChanged: @escaping @convention(c) () -> Void) -> Int32 {
+    let window = Unmanaged<NSWindow>.fromOpaque(native).takeUnretainedValue()
+    if popupActivationObserver == nil {
+        popupActivationObserver = PopupActivationObserver(window: window, changed: changed, minimized: minimized, screensChanged: screensChanged)
+    }
+    minimized(window.isMiniaturized ? 1 : 0)
     return NSApplication.shared.isActive ? 1 : 0
 }

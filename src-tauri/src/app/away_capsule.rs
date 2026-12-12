@@ -277,7 +277,7 @@ pub fn place(
     (anchor.cx - width / 2, anchor.top)
 }
 
-fn load_anchor() -> Option<Anchor> {
+pub(super) fn load_anchor() -> Option<Anchor> {
     let text = std::fs::read_to_string(crate::paths::away_capsule_file()).ok()?;
     serde_json::from_str(&text).ok()
 }

@@ -940,7 +940,8 @@ describe("canceling a real mixed request page", () => {
     } finally { rect.mockRestore(); }
   });
 
-  it("defers explicit external focus until the cancellation attempt settles", async () => {
+  it.each([false, true])("defers external focus until the cancellation settles (workspace %s)", async persistent => {
+    if (persistent) rig.workspace();
     const wire = host();
     await seed(ask(), askToSend("b", 4, { agentSessionId: "other" }));
     await clickCancel();

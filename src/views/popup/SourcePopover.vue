@@ -7,8 +7,15 @@ import SessionTitleTimeline from "../../components/SessionTitleTimeline.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 const props = withDefaults(defineProps<{ kind: "agent" | "project"; requestId: string; active: boolean;
-  enabled?: boolean; label: string; agentKind?: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
-const { t } = useI18n();
+  clickOnly?: boolean; canFocusTerminal?: boolean; remote?: string; receivedAt?: number; enabled?: boolean; label: string; agentKind?: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
+const emit = defineEmits<{ openProject: []; focusTerminal: [] }>();
+const { t, te } = useI18n();
+const sessionCard = computed(() => props.clickOnly && props.kind === "agent");
+const reasoning = computed(() => {
+  const value = agent.value?.reasoning;
+  const key = `sourceInfo.efforts.${value}`;
+  return sessionCard.value && value && te(key) ? t(key) : value;
+});
 const anchor = ref<HTMLElement | null>(null), card = ref<HTMLElement | null>(null);
 const open = ref(false), agent = ref<PopupAgentInfo | null>(null), git = ref<PopupProjectInfo | null>(null);
 // The titles the session has had; the card lists them from the second one on.
@@ -28,6 +35,7 @@ function trigger() { return anchor.value?.querySelector<HTMLElement>(".brand-chi
 function position() {
   const element = trigger(); if (!element || !open.value) return;
   const rect = element.getBoundingClientRect();
+  if (props.clickOnly && element.closest(".preview-only")) { close(); return; }
   const main = element.closest(".popup-main")?.getBoundingClientRect();
   const leftLimit = Math.max(12, (main?.left ?? 0) + 12);
   const rightLimit = Math.min(window.innerWidth - 12, (main?.right ?? window.innerWidth) - 12);
@@ -41,7 +49,7 @@ async function show() {
   if (disposed || !props.active || !props.enabled || !props.requestId) return;
   window.dispatchEvent(new CustomEvent("popup-source-open", { detail: owner }));
   open.value = true; error.value = ""; await nextTick(); position();
-  if (Date.now() - loadedAt < 2000) return;
+  if (props.remote || Date.now() - loadedAt < 2000) return;
   agent.value = null; git.value = null; titles.value = [];
   const token = ++generation, requestId = props.requestId;
   try {
@@ -67,8 +75,8 @@ async function readTitles(): Promise<SessionTitlePeriod[]> {
   } catch { return []; }
 }
 function stay() { clearTimeout(closing); }
-function enter() { clearTimeout(closing); clearTimeout(opening); opening = setTimeout(() => { void show(); },100); }
-function leave() { clearTimeout(opening); clearTimeout(closing); closing = setTimeout(() => {
+function enter() { if (props.clickOnly) return; clearTimeout(closing); clearTimeout(opening); opening = setTimeout(() => { void show(); },100); }
+function leave() { if (props.clickOnly) return; clearTimeout(opening); clearTimeout(closing); closing = setTimeout(() => {
   if (!card.value?.contains(document.activeElement)) close();
 },160); }
 function close(restore = false) {
@@ -78,7 +86,7 @@ function close(restore = false) {
   if (restore && focused) { suppressFocus = true; trigger()?.focus(); queueMicrotask(() => { suppressFocus = false; }); }
 }
 function focus(event: FocusEvent) {
-  if (suppressFocus) return;
+  if (suppressFocus || props.clickOnly) return;
   if (Date.now() - intentAt < INTENT_MS) { void show(); return; }
   // A page that owns no focus has not been shown yet, so this is the initial focus nobody chose. Drop it, or the chip wears
   // a focus ring (and, for a terminal Agent, answers Space / Enter) as soon as the window becomes key.
@@ -88,7 +96,7 @@ function key(event: KeyboardEvent) {
   if (event.key === "Tab") intentAt = Date.now();
   if (event.key === "Escape" && open.value) { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
   if (event.key === "ArrowDown" && anchor.value?.contains(document.activeElement) && props.enabled && props.active) {
-    event.preventDefault(); event.stopPropagation(); void show().then(() => card.value?.querySelector<HTMLButtonElement>("button")?.focus());
+    event.preventDefault(); event.stopPropagation(); void show().then(() => (card.value?.querySelector<HTMLButtonElement>("button:not(.workspace-source-close)") ?? card.value?.querySelector("button"))?.focus());
   }
 }
 function outside(event: PointerEvent) {
@@ -128,12 +136,19 @@ const paths = computed(() => [
   ...(props.project ? [{ key: "project" as const, label: t("sourceInfo.projectPath"), value: props.project }] : []),
   ...(differentCaller.value ? [{ key: "caller" as const, label: t("sourceInfo.callerCwd"), value: differentCaller.value }] : []),
 ]);
-function tokens(value: number) { return value >= 1e6 ? `${(value/1e6).toFixed(1)}M` : value >= 1000 ? `${(value/1000).toFixed(1)}k` : String(value); }
+function tokens(value: number) {
+  const formatted = value >= 1e6 ? `${(value/1e6).toFixed(1)}M` : value >= 1000 ? `${(value/1000).toFixed(1)}k` : String(value);
+  return sessionCard.value ? formatted.replace(".0","") : formatted;
+}
 const contextText = computed(() => {
   const ctx = agent.value?.context;
   return ctx ? t("sourceInfo.contextValue", { n: Math.round(ctx.remainingPercent), used: tokens(ctx.usedTokens), total: tokens(ctx.windowTokens) }) : "";
 });
-const reported = computed(() => agent.value?.reportedAt ? new Date(agent.value.reportedAt*1000).toLocaleString() : "");
+function sessionTime(ms: number) {
+  const date = new Date(ms);
+  return sessionCard.value && date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString() : date.toLocaleString();
+}
+const reported = computed(() => agent.value?.reportedAt ? sessionTime(agent.value.reportedAt*1000) : "");
 let openListenersAttached = false;
 function setOpenListeners(attached: boolean) {
   if (attached === openListenersAttached) return;
@@ -183,17 +198,33 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <span ref="anchor" class="source-popover-anchor" @mouseenter="enter" @mouseleave="leave" @focusin="focus" @focusout="leave">
-    <slot />
+  <span ref="anchor" class="source-popover-anchor" @click="clickOnly && (open ? close() : show())" @mouseenter="enter" @mouseleave="leave" @focusin="focus" @focusout="leave">
+    <slot :open="open" />
   </span>
   <Teleport to="body">
-    <section v-if="open" ref="card" class="source-info-card" :style="cardStyle" role="dialog" :aria-label="t(kind === 'agent' ? 'sourceInfo.agentDetails' : 'sourceInfo.projectDetails')"
+    <section v-if="open" ref="card" class="source-info-card" :class="{ 'session-card': sessionCard }" :style="cardStyle" role="dialog" :aria-label="t(kind === 'agent' ? 'sourceInfo.agentDetails' : 'sourceInfo.projectDetails')"
       @mouseenter="stay" @mouseleave="leave" @focusin="stay" @focusout="leave" @click.stop @pointerdown.stop>
+      <button v-if="clickOnly" type="button" class="source-info-action workspace-source-close" :aria-label="t('sourceInfo.close')" @click="close(true)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
       <template v-if="kind === 'agent'">
         <div class="source-agent-head">
           <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="detail" />
-          <h2>{{ sessionTitle || label }}</h2>
+          <div v-if="sessionCard" class="session-identity">
+            <h2>{{ sessionTitle || label }}</h2>
+            <div class="session-caption">
+              <span v-if="sessionTitle && sessionTitle !== label">{{ label }}</span>
+              <span v-if="remote">{{ remote }}</span>
+              <time v-if="receivedAt" :title="new Date(receivedAt).toLocaleString()">{{ t('sourceInfo.received', { time: sessionTime(receivedAt) }) }}</time>
+            </div>
+          </div>
+          <h2 v-else>{{ sessionTitle || label }}</h2>
         </div>
+        <button v-if="sessionCard && canFocusTerminal" type="button" class="session-terminal" @click="close(true); emit('focusTerminal')">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="m5 7 3 3-3 3 M10 13h5"/></svg>
+          {{ t("sourceInfo.goToTerminal") }}
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M6 5h9v9"/></svg>
+        </button>
         <div v-if="sessionId" class="source-info-row source-session-id">
           <span class="source-info-key">{{ t('sourceInfo.sessionId') }}</span>
           <code :title="sessionId">{{ sessionId }}</code>
@@ -204,23 +235,42 @@ onBeforeUnmount(() => {
         <div v-if="titles.length >= 2 && agentKind && sessionId" class="source-titles" data-testid="source-titles">
           <SessionTitleTimeline :periods="titles" :agent-kind="agentKind" :session-id="sessionId" :limit="3" @opened="close()" />
         </div>
+        <div v-if="agent?.model || reasoning" :class="{ 'session-settings': sessionCard }">
         <div v-if="agent?.model" class="source-info-row"><span class="source-info-key">{{ t('sourceInfo.model') }}</span><span class="source-info-value">{{ agent.model }}</span><span v-if="agent.maxMode === true" class="source-max" data-testid="source-max" :title="t('sourceInfo.maxModeHint')">{{ t('sourceInfo.maxMode') }}</span></div>
-        <div v-if="agent?.reasoning" class="source-info-row"><span class="source-info-key">{{ t('sourceInfo.reasoning') }}</span><span>{{ agent.reasoning }}</span></div>
-        <div v-if="contextText" class="source-context"><span class="source-info-key">{{ t('sourceInfo.context') }}</span><span>{{ contextText }}</span><small v-if="agent?.context?.estimated">{{ t('sourceInfo.estimated') }}</small></div>
-        <p v-if="reported && (agent?.model || agent?.context)" class="source-info-time">{{ t('sourceInfo.reportedAt', { time: reported }) }}</p>
+        <div v-if="reasoning" class="source-info-row"><span class="source-info-key">{{ t('sourceInfo.reasoning') }}</span><span class="source-info-value">{{ reasoning }}</span></div>
+        </div>
+        <div v-if="contextText" class="source-context">
+          <span class="source-info-key">{{ t('sourceInfo.context') }}</span>
+          <template v-if="sessionCard && agent?.context">
+            <span class="session-tokens">{{ tokens(agent.context.usedTokens) }} / {{ tokens(agent.context.windowTokens) }}</span>
+            <span class="session-left">{{ t('sourceInfo.remaining', { n: Math.round(agent.context.remainingPercent) }) }}</span>
+          </template>
+          <span v-else>{{ contextText }}</span>
+          <small v-if="agent?.context?.estimated">{{ t('sourceInfo.estimated') }}</small>
+        </div>
+        <div v-if="sessionCard && agent?.context" class="session-usage" aria-hidden="true">
+          <span :style="{ width: (100 - agent.context.remainingPercent) + '%' }"></span>
+        </div>
+        <p v-if="reported && (agent?.model || agent?.context)" class="source-info-time" :title="agent?.reportedAt ? new Date(agent.reportedAt*1000).toLocaleString() : undefined">{{ t('sourceInfo.reportedAt', { time: reported }) }}</p>
       </template>
       <template v-else>
         <h2>{{ label }}</h2>
+        <div v-if="remote" class="source-info-row">{{ remote }}</div>
         <div v-for="path in paths" :key="path.key" class="source-directory">
           <span class="source-info-key">{{ path.label }}</span>
           <div class="source-directory-value"><span>{{ path.value }}</span><span class="source-directory-actions">
             <button type="button" class="source-info-action" :title="copied === path.key ? t('common.copied') : t('sourceInfo.copyPath')" :aria-label="t('sourceInfo.copyPath')" @click="copy(path.value,path.key)"><svg viewBox="0 0 20 20" aria-hidden="true"><path v-if="copied === path.key" d="m4 10 4 4 8-9"/><path v-else d="M7 3h9v11H7z M4 6H3v11h9v-1"/></svg></button>
-            <button type="button" class="source-info-action" :title="t('sourceInfo.openTerminal')" :aria-label="t('sourceInfo.openTerminal')" @click="terminal(path.key)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m5 7 3 3-3 3 M10 13h5"/></svg></button>
+            <button v-if="!remote" type="button" class="source-info-action" :title="t('sourceInfo.openTerminal')" :aria-label="t('sourceInfo.openTerminal')" @click="terminal(path.key)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m5 7 3 3-3 3 M10 13h5"/></svg></button>
           </span></div>
         </div>
         <div v-if="git?.branch" class="source-info-row"><span class="source-info-key">{{ t(git.detached ? 'sourceInfo.commit' : 'sourceInfo.branch') }}</span><code class="source-info-value">{{ git.branch }}</code></div>
         <div v-if="git?.worktree" class="source-info-row"><span class="source-info-key">{{ t('sourceInfo.worktree') }}</span><span class="source-info-value">{{ git.worktree }}</span></div>
         <div v-if="git?.changes" class="source-git-summary"><span>{{ t('sourceInfo.changes', { n: git.changes.total }) }}</span><small>{{ t('sourceInfo.changeDetails', { staged: git.changes.staged, unstaged: git.changes.unstaged, untracked: git.changes.untracked }) }}</small></div>
+        <button v-if="clickOnly && project && !remote" type="button" class="source-open-project"
+          @click="close(true); emit('openProject')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 011-1h6l2 3h8a1 1 0 011 1v11H3ZM3 10h18"/></svg>
+          {{ t('sourceInfo.openProject') }}
+        </button>
       </template>
       <p v-if="error" class="source-info-error" role="alert">{{ error }}</p>
     </section>
@@ -242,7 +292,10 @@ onBeforeUnmount(() => {
 .source-info-action { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 25px; height: 25px; padding: 4px; background: transparent; color: var(--text-secondary); border: none; border-radius: 5px; cursor: pointer; }
 .source-info-action:hover { background: var(--bg-elevated); color: var(--text-primary); }
 .source-info-action:focus-visible { outline: 2px solid var(--accent); }
-.source-info-action svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.source-open-project { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; margin-top: 12px; background: var(--bg-elevated); color: var(--text-primary); border: 0; border-radius: 7px; cursor: pointer; font: inherit; }
+.source-open-project:hover { background: color-mix(in srgb, var(--text-primary) 12%, transparent); }
+.source-open-project svg { color: var(--accent); }
+.source-info-action svg, .source-open-project svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .source-titles { margin: 10px -8px 2px; padding-top: 10px; border-top: var(--hairline) solid var(--border); }
 .source-directory { margin-top: 10px; }
 .source-directory-value { display: flex; gap: 8px; align-items: flex-start; margin-top: 3px; }
@@ -253,4 +306,30 @@ onBeforeUnmount(() => {
 .source-info-time { color: var(--text-tertiary); font-size: 11px; margin: 10px 0 0; }
 .source-git-summary { display: flex; flex-direction: column; gap: 3px; margin-top: 10px; }
 .source-info-error { margin: 8px 0 0; color: var(--accent-orange); }
+
+.session-card { border-radius: 14px; padding: 16px; font-size: 12px; }
+.session-card .source-agent-head { gap: 10px; margin-bottom: 0; }
+.session-card .brand-badge { --size: 32px; border-radius: 9px; }
+.session-identity { min-width: 0; }
+.session-identity h2 { font-size: 14px; line-height: 1.35; }
+.session-caption { display: flex; flex-wrap: wrap; color: var(--text-secondary); font-size: 11px; gap: 0 7px; margin-top: 2px; overflow-wrap: anywhere; }
+.session-caption > * + *::before { content: "·"; margin-right: 7px; }
+.session-terminal {
+  width: 100%; display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; padding: 8px 10px;
+  color: inherit; background: color-mix(in srgb, currentColor 6%, transparent); border: none; border-radius: 8px;
+  font: inherit; font-weight: 500; cursor: pointer;
+}
+.session-terminal:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+.session-terminal svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.session-terminal svg:last-child { margin-left: auto; width: 15px; color: var(--text-secondary); }
+.session-card .source-session-id { margin: 9px -4px 0 0; }
+.session-card .source-session-id code { font-variant-ligatures: none; }
+.session-settings { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; border-top: var(--hairline) solid var(--border); margin-top: 10px; padding-top: 12px; }
+.session-settings .source-info-row { margin: 0; }
+.session-card .source-context { margin-top: 12px; }
+.session-tokens { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.session-left { margin-left: auto; }
+.session-usage { margin-top: 6px; height: 4px; background: color-mix(in srgb, currentColor 10%, transparent); border-radius: 3px; overflow: hidden; }
+.session-usage span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.session-card .source-info-time { margin-top: 7px; }
 </style>

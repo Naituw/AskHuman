@@ -221,6 +221,20 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "row", outcome: "added" })]);
   });
 
+  it("keeps a closed mixed page's question as the destination of a compact row drop", async () => {
+    rig.workspace();
+    await mount();
+    await question(1).trigger("mousedown");
+    await editNote();
+    rig.events.get("popup-inbox-close")!({ payload: undefined });
+    await flushPromises();
+    rig.events.get("popup-mini-drop")!({ payload: { id: "q", paths: [path] } });
+    await flushPromises();
+    expect(files()).toEqual([["q", "1", "report.pdf"]]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "row", outcome: "added" })]);
+    expect(rig.invoke.mock.calls.filter(([cmd, args]) => cmd === "popup_workspace" && args.action.kind === "reveal")).toHaveLength(2);
+  });
+
   it("targets the other sidebar request even with a note reply focused", async () => {
     await mount();
     await editNote();

@@ -1,0 +1,47 @@
+/* The review surface supplies the desktop and the native window frame only. */
+body { margin:0; overflow:hidden; }
+#review { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100dvh; background:#ebedf2; color:#394154; font:13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.theme-dark #review { background:#1c1f26; color:#c3c8d4; }
+#review [hidden] { display:none!important; }
+#scenes { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:12px 18px; flex-wrap:wrap; }
+#scenes div { display:flex; flex-wrap:wrap; gap:2px; }
+#scenes button,#reopen { border:none; outline-offset:-2px; background:transparent; color:inherit; border-radius:7px; font:500 13px inherit; padding:7px 12px; cursor:pointer; white-space:nowrap; }
+#scenes button:hover { background:#82859921; }
+#scenes button.on,#reopen { background:var(--bg); color:var(--text-primary); box-shadow:0 1px 3px #1c213926,0 0 0 1px #1c213910; }
+#scenes #arrive { color:var(--accent); }
+#desk { position:relative; overflow:hidden; margin:0 16px; border-radius:16px; display:grid; place-items:center; background:radial-gradient(ellipse at 23% 103%, #adc5f6, transparent 58%),radial-gradient(ellipse at 80% 100%,#f6dacb,transparent 62%),linear-gradient(128deg,#cddcf2,#a1b2dd 65%,#9ea1ce); }
+.theme-dark #desk { background:radial-gradient(ellipse at 17% 25%,#344569,transparent 52%),radial-gradient(ellipse at 93% 94%,#6d5669,transparent 60%),#20253b; }
+#frame { width:min(1090px,calc(100% - 68px)); height:min(720px,calc(100% - 60px)); position:relative; border-radius:17px; overflow:hidden; box-shadow:0 16px 44px -14px #1c264562, 0 2px 6px #1c26451a,0 0 0 1px #0001; isolation:isolate; background:color-mix(in srgb,var(--bg) 22%,transparent); }
+#desk.expanded #frame { width:min(calc(1090px + var(--preview-extra)),calc(100% - 52px)); }
+#desk.narrow #frame { width:min(390px,calc(100% - 24px)); }
+#frame .lights { display:flex; gap:8px; position:absolute; top:15px; left:17px; z-index:50; pointer-events:none; }
+.lights i { display:block; width:12px; height:12px; border-radius:50%; background:#ff6058; box-shadow: inset 0 0 0 .5px #0002; }
+.lights i:nth-child(2) { background:#ffbd2e; }
+.lights i:nth-child(3) { background:#28c840; }
+#app { width:100%; height:100%; margin:0; isolation:isolate; }
+#bubble { position:absolute; right:26px; top:24px; width:min(322px,calc(100% - 36px)); height:242px; border-radius:15px; overflow:hidden; box-shadow:0 12px 38px -7px #11163355, 0 1px 3px #11163333; }
+#bubble > .compact-inbox { height:100%; }
+#bubble .compact-inbox nav { height:calc(100% - 44px); }
+#caption { text-align:center; padding:10px; font-size:12px; opacity:.8; min-height:34px; }
+@media(max-width:860px) {
+  #desk { margin:0 5px; }
+  #desk #frame { width:calc(100% - 22px); height:calc(100% - 26px); }
+  #scenes { padding:6px; }
+  #scenes button { font-size:12px; padding:6px 7px; }
+}
+
+#frame .inbox-root { width:100%; height:100%; }
+
+/* In the macOS host the window, title bar buttons and scene menu come from AppKit. */
+.native-review :is(#scenes,#caption,.lights) { display:none; }
+.native-review :is(body,#review,#desk) { background:transparent; }
+.native-review #caption.action-hint {
+  display:block; position:fixed; z-index:300; bottom:94px; left:50%; transform:translateX(-50%);
+  background:var(--surface-overlay); color:var(--text-primary); border-radius:14px;
+  padding:8px 14px; box-shadow:0 2px 15px #0002,inset 0 0 0 var(--hairline) var(--border);
+  white-space:nowrap; pointer-events:none;
+}
+.native-review #review { display:block; height:100vh; }
+.native-review #desk { width:100%; height:100%; margin:0; border-radius:0; }
+.native-review #review #frame { width:100%; height:100%; border-radius:0; box-shadow:none; background:transparent; }
+.native-review #desk:has(#bubble:not([hidden])) { background:color-mix(in srgb,var(--ws-paper) 92%,var(--accent)); }

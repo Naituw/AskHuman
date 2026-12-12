@@ -33,6 +33,30 @@ const showMessageGroupHeader = computed(
   () => messageNotes.value.length > 0 && attachmentGroups.value.length > 0,
 );
 
+watch(count, n => {
+  if (!n && annotationListOpen.value) closeAnnotationList();
+  else if (annotationListIndex.value >= n) annotationListIndex.value = n - 1;
+});
+
+// The rendered menu includes attachment rows after the message rows.
+function onListKey(event: KeyboardEvent) {
+  if (!attachmentGroups.value.length || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+  const rows = menuEl.value!.querySelectorAll<HTMLElement>(".an-row");
+  const index = Array.from(rows).findIndex(row => row.contains(document.activeElement));
+  if (index < 0) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    annotationListIndex.value = (index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+  } else if (index < messageNotes.value.length || event.target instanceof HTMLButtonElement) {
+    return;
+  } else if (event.key === "Enter" || event.key === " ") {
+    rows[index].click();
+  } else if (event.key === "Delete" || event.key === "Backspace") {
+    rows[index].querySelector<HTMLButtonElement>(".an-icon-btn")?.click();
+  } else if (event.key !== "e") return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 const WINDOW_MARGIN = 12;
 const shiftX = ref(0);
 async function keepMenuInside() {
@@ -111,6 +135,7 @@ function onLocateHtmlEntry(target: Parameters<NonNullable<typeof attachmentAnnot
       :aria-label="t('popup.annotations.chip')"
       @paste.stop
       @focusout="onFocusOut"
+      @keydown="onListKey"
     >
       <div class="qr-head">
         <span>{{ t("popup.annotations.listTitle", { n: count }) }}</span>

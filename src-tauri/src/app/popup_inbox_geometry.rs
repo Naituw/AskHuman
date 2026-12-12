@@ -188,6 +188,9 @@ enum Anchor {
 
 #[derive(Default)]
 pub struct Geometry {
+    workspace: bool,
+    // The outer edge adjusts the attachment. Only an explicit split can change the answer baseline.
+    workspace_base: Option<Frame>,
     preferred_main: Option<(f64, f64)>,
     preferred_sidebar: Option<f64>,
     preferred_preview: Option<f64>,
@@ -243,7 +246,73 @@ pub fn allocate(main: f64, left: f64, right: f64, available: f64) -> (f64, f64, 
     }
     (main, left, right)
 }
+/// Allocate within the user's existing frame. A narrow preview occupies the answer area,
+/// while the original editor stays mounted and its native preview keeps the same owner.
+fn workspace_regions(
+    width: f64,
+    sidebar: f64,
+    preview: bool,
+    preferred_main: f64,
+) -> (f64, f64, f64) {
+    if preview && width < 719.0 {
+        return (1.0, 0.0, (width - GAP - 1.0).max(1.0));
+    }
+    let min_body = if preview { 719.0 } else { 420.0 };
+    let left = if width >= if preview { 935.0 } else { 617.0 } {
+        sidebar.min(width - GAP - min_body)
+    } else {
+        0.0
+    };
+    let body = width - if left > 0.0 { left + GAP } else { 0.0 };
+    if !preview {
+        return (body, left, 0.0);
+    }
+    let main = preferred_main.clamp(360.0, body - GAP - 320.0);
+    (main, left, body - GAP - main)
+}
+
 impl Geometry {
+    fn workspace_columns(&self, width: f64, sidebar: f64, main: f64) -> (f64, f64, f64) {
+        // Expanding the frame must not cause the drawer to turn into a new column.
+        let (main, sidebar) = if let Some(base) = self.workspace_base.filter(|_| self.preview) {
+            let (answer, left, _) = workspace_regions(base.width, sidebar, false, main);
+            (answer, left)
+        } else {
+            (main, sidebar)
+        };
+        workspace_regions(width, sidebar, self.preview, main)
+    }
+
+    fn workspace_target(&mut self, native: Native, right: f64) -> Result<Frame, PlanError> {
+        let Native {
+            mut frame,
+            special,
+            work,
+            page_scale,
+            ..
+        } = native;
+        if special {
+            return Ok(frame);
+        }
+        if !self.preview {
+            if let Some(base) = self.workspace_base.take() {
+                frame.width = base.width;
+                // Undo only the automatic left shift, keeping a subsequent manual move.
+                if self
+                    .published
+                    .as_ref()
+                    .is_some_and(|last| (last.frame.x - frame.x).abs() < 1.)
+                {
+                    frame.x = base.x;
+                }
+            }
+        } else if self.workspace_base.is_none() {
+            self.workspace_base = Some(frame);
+            frame.width += right + GAP;
+        }
+        frame_from_css(frame, page_scale, work)
+    }
+
     fn is_collapsed(&self) -> bool {
         self.published.as_ref().is_some_and(|p| p.collapsed)
     }
@@ -357,9 +426,18 @@ impl Geometry {
         } else {
             work_css.map_or(main.0 + left + right + 2.0 * GAP, |w| w.width)
         };
-        let (mut main_width, sidebar_width, preview_width) =
-            allocate(main.0, left, right, available);
-        if special {
+        let workspace_frame = if self.workspace {
+            Some(self.workspace_target(native, right)?)
+        } else {
+            self.workspace_base = None;
+            None
+        };
+        let (mut main_width, sidebar_width, preview_width) = if let Some(target) = workspace_frame {
+            self.workspace_columns(target.width, left, main.0)
+        } else {
+            allocate(main.0, left, right, available)
+        };
+        if special && !self.workspace {
             main_width += (frame.width
                 - main_width
                 - sidebar_width
@@ -368,12 +446,9 @@ impl Geometry {
                 - if self.preview { GAP } else { 0.0 })
             .max(0.0);
         }
-        let width = main_width
-            + sidebar_width
-            + preview_width
-            + if self.sidebar { GAP } else { 0.0 }
-            + if self.preview { GAP } else { 0.0 };
-        let left_span_new = sidebar_width + if self.sidebar { GAP } else { 0.0 };
+        let left_span_new = sidebar_width + if sidebar_width > 0.0 { GAP } else { 0.0 };
+        let width =
+            main_width + left_span_new + preview_width + if self.preview { GAP } else { 0.0 };
         let left_span_new_native = left_span_new * page_scale;
         let (anchor_x, anchor_y) = match mode {
             Anchor::Body => anchor,
@@ -386,7 +461,9 @@ impl Geometry {
             width,
             height: main.1,
         };
-        let target = if special {
+        let target = if let Some(target) = workspace_frame {
+            target
+        } else if special {
             // The OS owns the extent and position of maximized and full-screen windows. Keep the
             // sampled frame so allocation dimensions match the viewport the page actually has.
             frame
@@ -442,9 +519,15 @@ impl Geometry {
             preview_width,
             main_height: target.height,
             frame: window_frame,
-            limited: main_width < main.0 - 0.5
-                || sidebar_width < left - 0.5
-                || preview_width < right - 0.5,
+            limited: if self.workspace {
+                self.workspace_base.is_some_and(|base| {
+                    self.preview && base.width + GAP + 320. > target.width + 0.5
+                })
+            } else {
+                main_width < main.0 - 0.5
+                    || sidebar_width < left - 0.5
+                    || preview_width < right - 0.5
+            },
             collapsed: mini.is_some(),
         };
         self.transition = Some(match (mini.is_some(), was_collapsed) {
@@ -509,6 +592,11 @@ impl Geometry {
             return false;
         }
         if let Some(layout) = self.published.as_ref() {
+            if let Some(base) = &mut self.workspace_base {
+                if (layout.frame.x - frame.x).abs() >= 1. {
+                    base.x = frame.x;
+                }
+            }
             let page_scale = self.page_scale.unwrap_or(1.0);
             self.anchor = Some((frame.x + layout.left_span() * page_scale, frame.y));
         }
@@ -677,6 +765,7 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
     let planned = {
         let state = state(window);
         let mut owner = state.lock().unwrap();
+        owner.inbox.workspace = window.state::<super::popup_inbox::Inbox>().persistent();
         owner.inbox.plan(native, &request, &defaults)
     };
     let Planned {
@@ -825,6 +914,7 @@ pub async fn finish(window: &Window, revision: u64, arrival: bool) -> Result<All
     }
     publish(window, &allocation);
     if arrival
+        && !window.state::<super::popup_inbox::Inbox>().persistent()
         && window
             .app_handle()
             .state::<super::popup_inbox::Inbox>()
@@ -1018,6 +1108,9 @@ pub async fn resize_preview(
         if durable {
             c.preferred_main = Some((allocation.main_width, allocation.main_height));
             c.preferred_preview = Some(allocation.preview_width);
+            if let Some(base) = c.workspace_base.as_mut() {
+                base.width = allocation.left_span() + allocation.main_width;
+            }
             c.normal = Some(frame);
         }
         c.anchor = Some((frame.x + allocation.left_span() * page_scale, frame.y));
@@ -1123,16 +1216,35 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
                 }
                 > work.width + 2.0 / page_scale
     });
-    let (main_width, left, right) = resize_regions(&previous, frame.width);
+    let next = c.workspace.then(|| {
+        c.workspace_columns(
+            frame.width,
+            if c.sidebar {
+                c.preferred_sidebar.unwrap_or(240.0)
+            } else {
+                0.0
+            },
+            main.0,
+        )
+    });
+    let reflow = next.is_some_and(|(answer, sidebar, _)| {
+        sidebar != previous.sidebar_width || (answer <= 1.0) != (previous.main_width <= 1.0)
+    });
+    let (main_width, left, right) = if reflow {
+        // Changing the left span also moves the native canvas; do it in a layout transaction.
+        resize_regions(&previous, frame.width)
+    } else {
+        next.unwrap_or_else(|| resize_regions(&previous, frame.width))
+    };
     let mut preview_memory = None;
-    if !transient {
+    if !transient && !reflow && !(c.workspace && !c.preview && c.sidebar && left == 0.0) {
         // Sidebar preferences are changed only by its divider. A closed preview gives the
         // entire width delta to the answer; an open preview receives that delta itself.
         if !c.preview && !constrained {
             c.preferred_main = Some((main_width, frame.height));
         } else {
             c.preferred_main = Some((main.0, frame.height));
-            if c.preview && right >= 320.0 && !constrained {
+            if c.preview && right >= 320.0 && !constrained && main_width > 1.0 {
                 c.preferred_preview = Some(right);
                 preview_memory = Some(right);
             }
@@ -1175,7 +1287,7 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
     // AppKit resizes the canvas, WebView and native preview synchronously. This event only
     // updates authoritative geometry and persistence; it must never reset their frames.
     publish(window, &layout);
-    if dpi_changed || (restoring && !cfg!(target_os = "macos")) {
+    if reflow || dpi_changed || (restoring && (!cfg!(target_os = "macos") || next.is_some())) {
         let _ = window.emit("popup-inbox-reconcile", ());
     }
     if transient {
@@ -1260,6 +1372,15 @@ pub fn capture_reload_geometry(
     if special {
         return None;
     }
+    let controller = window.app_handle().try_state::<Mutex<Controller>>()?;
+    let owner = controller.lock().unwrap();
+    let c = &owner.inbox;
+    // The restored preview will expand exactly once from the pre-preview workspace frame.
+    let frame = c.workspace_base.map_or(frame, |base| Frame {
+        x: base.x,
+        width: base.width,
+        ..frame
+    });
     let width = frame.width * page_scale;
     let height = frame.height * page_scale;
     if !(frame.x.is_finite()
@@ -1272,9 +1393,6 @@ pub fn capture_reload_geometry(
         return None;
     }
     let (anchor, drift, preferred_main, preferred_sidebar, preferred_preview) = {
-        let controller = window.app_handle().try_state::<Mutex<Controller>>()?;
-        let owner = controller.lock().unwrap();
-        let c = &owner.inbox;
         let anchor = c
             .published
             .as_ref()
@@ -1288,6 +1406,7 @@ pub fn capture_reload_geometry(
             c.preferred_preview,
         )
     };
+    drop(owner);
     Some(super::popup_reload::ReloadWindowGeometry {
         x: frame.x,
         y: frame.y,
@@ -1442,6 +1561,18 @@ mod tests {
             },
             limited: false,
             collapsed: false,
+        }
+    }
+    #[test]
+    fn workspace_columns_fit_without_changing_the_frame() {
+        for w in [320., 390., 616., 617., 718., 719., 934., 935., 1152.] {
+            for preview in [true, false] {
+                let (main, left, right) = workspace_regions(w, 266., preview, 560.);
+                assert_eq!(left > 0., w >= if preview { 935. } else { 617. });
+                assert_eq!(main == 1., preview && w < 719.);
+                let gaps = if left > 0. { GAP } else { 0. } + if preview { GAP } else { 0. };
+                assert_eq!(main + left + right + gaps, w);
+            }
         }
     }
     #[test]
@@ -1887,6 +2018,75 @@ mod tests {
                 canvas_right,
                 ..Geometry::default()
             };
+        }
+    }
+
+    fn workspace_preview(open: bool) -> Request {
+        Request {
+            sidebar: Some(true),
+            preview: Some(open),
+            ..Request::default()
+        }
+    }
+
+    #[test]
+    fn workspace_preview_expands_only_once_and_restores_its_shifted_origin() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 808.;
+        sim.frame.x = 800.;
+        let base = sim.run(workspace_preview(false));
+        let open = sim.run(workspace_preview(true));
+        assert_eq!((open.frame.width, open.frame.x), (1514., 214.));
+        assert_eq!(
+            (open.main_width, open.sidebar_width),
+            (base.main_width, base.sidebar_width)
+        );
+        assert_eq!(sim.run(workspace_preview(true)).frame.width, 1514.);
+        sim.frame.width -= 100.;
+        assert_eq!(sim.run(workspace_preview(true)).preview_width, 600.);
+        let close = sim.run(workspace_preview(false));
+        assert_eq!(
+            (close.frame.x, close.frame.width, close.main_width),
+            (800., 808., base.main_width)
+        );
+    }
+
+    #[test]
+    fn workspace_preview_honours_moves_and_only_squeezes_the_answer_as_a_last_resort() {
+        let mut sim = Sim::with_scale(2., 1.25);
+        sim.geometry.workspace = true;
+        sim.frame.width = 840.;
+        sim.work.width = 1320. * 1.25;
+        let opened = sim.run(workspace_preview(true));
+        assert_eq!((opened.main_width, opened.preview_width), (594., 474.));
+        sim.work.width = 2000.;
+        sim.user_move(75.);
+        let closed = sim.run(workspace_preview(false));
+        assert_eq!((closed.frame.x, closed.frame.width), (75., 840.));
+        sim.work.width = 390. * 1.25;
+        let tiny = sim.run(workspace_preview(true));
+        assert_eq!((tiny.sidebar_width, tiny.main_width), (0., 1.));
+        assert_eq!(sim.run(workspace_preview(false)).frame.width, 390.);
+        assert_eq!(sim.geometry.preferred_preview, Some(700.));
+    }
+
+    #[test]
+    fn workspace_drawer_and_full_screen_do_not_acquire_an_extra_column_or_width() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 500.;
+        let open = sim.run(workspace_preview(true));
+        assert_eq!(
+            (open.sidebar_width, open.main_width, open.preview_width),
+            (0., 500., 700.)
+        );
+        assert_eq!(sim.run(workspace_preview(false)).frame.width, 500.);
+        sim.frame.width = 1728.;
+        sim.special = true;
+        for preview in [true, false] {
+            let next = sim.run(workspace_preview(preview));
+            assert_eq!(next.frame.width, 1728.);
         }
     }
 

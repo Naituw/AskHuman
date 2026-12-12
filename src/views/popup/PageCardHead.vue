@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import MessageTools from "./MessageTools.vue";
+import { useWorkspace } from "./inboxWorkspace";
 // A grouped card shows its kind and time. Only an empty note offers a receipt (H4, S4).
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -8,6 +10,7 @@ import { noteCardTime } from "./noteCardText";
 const { t } = useI18n();
 const props = withDefaults(defineProps<{ kind?: "note" | "ask" }>(), { kind: "note" });
 const { createdAtMs, popupTimeAbs, hasAnyContent, submitting, pageLink, popupRequestId, isAwayReport } = usePopupContext();
+const workspace = useWorkspace();
 const time = computed(() => noteCardTime(createdAtMs.value));
 // A card with something on it (a reply, a picture, a file, a note on a passage) goes out with the page, so the check
 // is only for a card with nothing; and not while the page is being sent, which takes every card with it.
@@ -31,7 +34,9 @@ const canAcknowledge = computed(() => props.kind === "note" && !hasAnyContent.va
       :aria-label="t('popup.note.ackOne')"
       @click="pageLink?.acknowledge(popupRequestId)"
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
+      <template v-if="workspace">{{ t("popup.note.ackOne") }}</template>
+      <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
     </button>
+    <MessageTools v-if="workspace" />
   </header>
 </template>

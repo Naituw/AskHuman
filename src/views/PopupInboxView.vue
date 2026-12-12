@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
+import { provide, watchEffect, computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -16,7 +16,7 @@ import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, openConsoleTarget, openHistory, openSettings, openTodos, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -36,6 +36,8 @@ import { formAnimation, measureMini, type FormAnimation, type FormChange } from 
 import { acceptsFiles, DRAG, type DropReport } from "./popup/inboxDrop";
 import { addedCount, createDragLog, describeIgnored, describeResult, NOTICE_MS, resultLog, type DropWords } from "./popup/dropFeedback";
 import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
+import { compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
+import "./popup/workspace.css";
 
 const { t } = useI18n();
 const layoutReview = new URLSearchParams(location.search).get("layoutReview") === "1";
@@ -58,6 +60,11 @@ const rootStyle = computed(() => {
 const requests = ref<PopupInboxRequest[]>([]);
 const sessionTitles = new Map<string, string>();
 const groupOrder = ref<string[]>([]);
+const persistent = ref(false);
+provide(workspaceKey, persistent);
+const mainOpen = ref(false);
+const minimized = ref(false);
+const drawer = ref(false);
 const sidebar = ref(false);
 const sidebarWidth = ref(0);
 const pin = ref<boolean | null>(null);
@@ -66,6 +73,9 @@ const pin = ref<boolean | null>(null);
 const loneList = ref(0);
 const listWidth = computed(() => sidebarWidth.value || loneList.value);
 const renderedSidebar = computed(() => listWidth.value > 0);
+watch(renderedSidebar, expanded => {
+  if (expanded) drawer.value = false;
+});
 interface PreviewIntent { ownerId: string | null }
 const previewIntents = shallowReactive(new Map<string, PreviewIntent>());
 const nativePreviewSync = new Map<string, () => Promise<void>>();
@@ -190,6 +200,7 @@ let tail = Promise.resolve();
 let nativePaused = false;
 const ordered = computed(() => inboxGroups(requests.value, groupOrder.value, compareInboxRequests).flatMap(group => group.requests));
 const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePresentation } = useInboxPresentation({
+  // A covered workspace still owns its current visit. Visibility for receipts is checked separately.
   requests, view, look, visible: () => hostPresented && !loadingInitialSnapshot.value && look.value === "expanded"
     && view.value === "expanded" && !shifting.value && !motion.value && (!swap.value || swap.value.phase === "in"),
   selection: id => swap.value?.phase === "out" ? swap.value.incoming : motion.value?.phase === "prepare" ? motion.value.from : id,
@@ -200,12 +211,7 @@ const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePre
   bindVisits, terminal: id => terminals.has(id), ready: id => readyIds.has(id),
   removeEnded: id => { terminals.add(id); removeLocal(id); },
   markSeen: id => {
-    const fresh = !visited.value.has(id);
-    visited.value.add(id);
-    if (fresh) {
-      const req = requests.value.find(r => r.requestId === id);
-      if (req?.origin?.kind === "remote") void popupRemoteSeen(id).catch(() => {});
-    }
+    if (!persistent.value) markViewed(id);
   },
   enqueue, nativeActivation, syncPreview: syncPresentedPreview, foreground: () => appActive.value,
 });
@@ -394,6 +400,106 @@ const cancelNoteCount = computed(() => cancelTargets.value.filter(target => targ
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
 const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "note").length);
+const compact = computed(() => compactList(projection.value.projects, requests.value.length - noteCount.value, noteCount.value, droppableRows.value));
+const workspaceFront = computed(() => mainOpen.value && appActive.value && !minimized.value);
+const filterDots = computed(() => {
+  const ids = new Set<string>();
+  if (persistent.value && macFilter.value !== "all") {
+    for (const group of projection.value.projects) {
+      const host = group.hostId ?? "local";
+      if (host !== macFilter.value && group.rows.some(r => r.unread)) ids.add(host);
+    }
+  }
+  return ids;
+});
+const listUnread = computed(() => visibleProjects.value.some(group => group.rows.some(r => r.unread)) || filterDots.value.size > 0);
+const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
+let updatingList: Promise<unknown> = Promise.resolve();
+function updateCompact(arrival: string | null = null) {
+  if (!persistent.value) return;
+  const list = compact.value;
+  updatingList = updatingList.catch(() => {}).then(() => {
+    if (disposed || !persistent.value) return;
+    return workspace({ kind: "update", list, arrival, foreground: workspaceFront.value });
+  });
+  return updatingList;
+}
+
+function markViewed(id: string) {
+  if (visited.value.has(id)) return;
+  visited.value.add(id);
+  if (requests.value.find(r => r.requestId === id)?.origin?.kind === "remote") void popupRemoteSeen(id).catch(() => {});
+}
+function readCurrentPage() {
+  if (!persistent.value || !workspaceFront.value || !active.value || drawer.value || previewOnly.value
+    || loadingInitialSnapshot.value || blocked.value || !readyIds.has(active.value)) return;
+  for (const member of rowMembers(active.value)) {
+    if (readyIds.has(member)) markViewed(member);
+  }
+}
+watchEffect(() => { if (persistent.value) readCurrentPage(); }, { flush: "post" });
+
+function setWorkspace(enabled: boolean) {
+  persistent.value = enabled;
+  pin.value = enabled ? false : null;
+  sidebar.value = enabled && localStorage.getItem("askhuman.inbox.sidebar") !== "hidden";
+  mainOpen.value = false;
+  drawer.value = false;
+  sidebarWidth.value = 0;
+  allocation.value = null;
+}
+function toggleSidebar() {
+  if (drawer.value) { drawer.value = false; return; }
+  if (!renderedSidebar.value && sidebar.value) { drawer.value = true; return; }
+  void enqueue(async () => {
+    sidebar.value = !sidebar.value;
+    localStorage.setItem("askhuman.inbox.sidebar", sidebar.value ? "shown" : "hidden");
+    await geometry();
+    if (sidebar.value && !renderedSidebar.value) drawer.value = true;
+  });
+}
+async function revealWorkspace() {
+  miniPeek = null;
+  if (!allocation.value) await geometry();
+  await workspace({ kind: "reveal" });
+  mainOpen.value = true;
+  minimized.value = false;
+  await nextTick();
+  if (pageCancel.value) focusCancelDialog();
+  else if (modal.value) continueButton.value?.focus();
+  else if (active.value && !document.activeElement?.closest("[data-inbox-request]")) restoreFocus(active.value);
+  readCurrentPage();
+}
+async function closeWorkspace() {
+  rememberFocus();
+  pageController.stopSpeech();
+  miniPeek = null;
+  await updateCompact();
+  await workspace({ kind: "close" });
+  mainOpen.value = false;
+  drawer.value = false;
+}
+async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "settings") {
+  // A remote project without a local match can focus the page's own todo editor.
+  const id = active.value;
+  const ctx = id ? members.get(id)?.contexts.ctx : null;
+  drawer.value = false;
+  await nextTick();
+  if (tool === "settings") return openSettings();
+  if (tool === "history") return openHistory(id ?? undefined);
+  if (tool === "agents") {
+    if (ctx?.agentConsoleAvailable.value) return ctx.openAgentConsoleWindow();
+    return openConsoleTarget();
+  }
+  if (ctx?.todosShortcutAvailable.value) return ctx.onTodosShortcut();
+  return openTodos(null);
+}
+function openFromList(id: string) {
+  if (!requests.value.some(r => r.requestId === id && !terminals.has(id))) return;
+  drawer.value = false;
+  choose(id);
+}
+
 const snapshot = computed(() => requests.value.filter(r => modal.value?.ids.includes(r.requestId)));
 const newAfterModal = computed(() => requests.value.filter(r => !modal.value?.ids.includes(r.requestId)).length);
 // "Current" is what the window shows: a group's page is all of its notes.
@@ -425,10 +531,17 @@ function arrivalSettled(id: string, reason: ArrivalEnd) {
 function arrivalRow(id: string) {
   return root.value?.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(pageController.rowOf(id))}"]`);
 }
+// Rows under the heading or tools are inside the scroller but outside the visible list.
+function navigationViewport(nav: HTMLElement) {
+  const { left, top, right, bottom } = nav.getBoundingClientRect();
+  const style = getComputedStyle(nav);
+  return { left, top: top + (parseFloat(style.scrollPaddingTop) || 0), right, bottom: bottom - (parseFloat(style.scrollPaddingBottom) || 0) };
+}
 function measureArrival(id: string): ArrivalGeometry | null {
   if (!unreadArrival(id) || !root.value) return null;
   const row = arrivalRow(id);
-  const nav = row?.closest(".inbox-navigation")?.getBoundingClientRect();
+  const scroller = row?.closest<HTMLElement>(".inbox-navigation");
+  const nav = scroller && navigationViewport(scroller);
   const targetEl = row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot");
   const dot = targetEl?.getBoundingClientRect();
   const main = root.value.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`)?.getBoundingClientRect();
@@ -450,7 +563,7 @@ function flushArrivals() {
     if (!unreadArrival(id)) { cancelArrival(id); continue; }
     const row = arrivalRow(id), nav = row?.closest<HTMLElement>(".inbox-navigation");
     if (row && nav) {
-      const r = row.getBoundingClientRect(), n = nav.getBoundingClientRect();
+      const r = row.getBoundingClientRect(), n = navigationViewport(nav);
       // Change only the navigation scroll offset; scrollIntoView can move the answer.
       if (r.top < n.top) nav.scrollTop += r.top - n.top;
       else if (r.bottom > n.bottom) nav.scrollTop += r.bottom - n.bottom;
@@ -542,7 +655,7 @@ function reportDrop(report: DropReport) {
     dragLog.seen(report.from, report.paths, { ...(report.ignored ? { outcome: report.ignored } : {}), ...(report.own ? { own: true } : {}) });
     return;
   }
-  if (report.kind === "leave") { dragLog.left(); return; }
+  if (report.kind === "leave") { dragLog.left(); springBackMini(); return; }
   dragLog.end();
   if (report.reason !== "own_drag_out" && report.reason !== "no_target") {
     const request = requests.value.find(r => r.requestId === report.id);
@@ -570,6 +683,7 @@ const drop = useInboxDrop({
   springBack: () => { void enqueue(async () => { carrying = true; try { await peekShrink(); } finally { carrying = false; } }); },
   fail: e => { error.value = String(e); dragLog.send({ action: "error" }); },
 });
+watch(compact, () => { if (persistent.value && !loadingInitialSnapshot.value) void updateCompact(); }, { flush: "post" });
 const visitKeyOf = (id: string | null) => id === null ? undefined : visitKeys.value.get(id);
 const previewOwnerOf = (key: string | undefined) => key === undefined ? null : previewIntents.get(key)?.ownerId ?? null;
 const presentedVisit = () => visitKeyOf(active.value);
@@ -692,7 +806,7 @@ function scopeFor(id: string): PopupScope {
       remote: computed(() => request.origin?.kind === "remote"),
       blocked: computed(() => {
         const origin = requests.value.find(r => r.requestId === id)?.origin;
-        return ordinaryBlocked.value || (origin?.kind === "remote" && origin.bodyState !== "ready");
+        return (persistent.value && !mainOpen.value) || ordinaryBlocked.value || (origin?.kind === "remote" && origin.bodyState !== "ready");
       }), pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
@@ -720,7 +834,7 @@ function scopeFor(id: string): PopupScope {
       completion: computed(() => motion.value?.from === id ? motion.value.completion : null),
       nativePreviewBlocked: computed(() => {
         // An incoming surface can bypass the transition, but it would cover a close dialog or mini list.
-        if (modal.value || cancelBusy.value || view.value === "collapsed") return true;
+        if (drawer.value || modal.value || cancelBusy.value || view.value === "collapsed") return true;
         const incoming = incomingPreviewTarget();
         return incoming === null ? blocked.value : incoming !== id && (blocked.value || previewWanted());
       }),
@@ -731,8 +845,8 @@ function scopeFor(id: string): PopupScope {
       },
       // A group's notes are set aside together, so the page's footer reads the row.
       secondary: computed(() => pageController.rowFor(id)?.allLater ?? secondary.value.has(id)),
-      markLater: () => markLater(id),
-      unmarkLater: () => unmarkLater(id),
+      markLater: persistent.value ? undefined : () => markLater(id),
+      unmarkLater: persistent.value ? undefined : () => unmarkLater(id),
       shrinkWindow,
       restoreFocus: restore => { if (restore) focusRestorers.set(id, restore); else focusRestorers.delete(id); },
       draftReader: reader => { if (reader) draftReaders.set(id, reader); else draftReaders.delete(id); },
@@ -752,7 +866,7 @@ function scopeFor(id: string): PopupScope {
         readyIds.add(id); settleReady(id);
         reconcilePresentation({ kind: "ready", id });
       },
-      close: openClose,
+      close: closeInbox,
       preview: (open, extent, finished) => requestPreview(id, open, extent, finished),
       draft: (_: string, hasDraft: boolean) => { if (hasDraft) drafts.value.add(id); else drafts.value.delete(id); },
       nativePreviewSync: sync => { if (sync) nativePreviewSync.set(id, sync); else nativePreviewSync.delete(id); },
@@ -910,9 +1024,14 @@ function appActivity(inForeground: boolean) {
   appActive.value = inForeground;
   if (leaving) { clearTimeout(leaving); timers.delete(leaving); leaving = null; }
   if (inForeground) {
+    if (persistent.value && !miniPeek) {
+      if (mainOpen.value && !minimized.value) void workspace({ kind: "foreground" });
+      else if (returned && !loadingInitialSnapshot.value) focusInbox("");
+    }
     void enqueue(() => reconcilePresentation({ kind: "foreground", returned }) ?? Promise.resolve());
     return;
   }
+  if (persistent.value) return;
   const timer = leaving = setTimeout(() => {
     timers.delete(timer); leaving = null;
     if (!disposed) collapseOnLeave();
@@ -1006,7 +1125,10 @@ async function select(requested: string, explicit = false, arrival = false, anim
   id = active.value!;
   if (swapping) swap.value = { fromVisit: fromVisit!, incoming: id, incomingVisit: visitKeyOf(id), phase: "prepare" };
   // Opening the page shows every note on it: all of them count as seen.
-  for (const member of rowMembers(id)) { visited.value.add(member); cancelArrival(member); }
+  for (const member of rowMembers(id)) {
+    if (!persistent.value) visited.value.add(member);
+    cancelArrival(member);
+  }
   // The list the small window shows, in case the expansion has to be undone.
   const list = sidebarWidth.value;
   if (expanding) {
@@ -1034,7 +1156,7 @@ async function select(requested: string, explicit = false, arrival = false, anim
   if (expanding) await nextTick();
   if (!deferShow && readyIds.has(id)) await reconcilePresentation({ kind: "showReady", id });
   restoreFocus(id);
-  if (explicit) await getCurrentWindow().setFocus();
+  if (explicit && !persistent.value) await getCurrentWindow().setFocus();
   if (!modal.value) error.value = "";
 }
 function choose(id: string) {
@@ -1046,6 +1168,30 @@ function choose(id: string) {
 async function openForDrag(id: string) {
   if (terminals.has(id) || !requests.value.some(r => r.requestId === id) || blocked.value) return;
   await select(id, false, false, true);
+}
+// Keep the compact drop target under the pointer while exposing the destination's other cards.
+let miniPeek: { previous: string | null; minimized: boolean; hidden: boolean } | null = null;
+async function peekFromMini(row: string) {
+  if (blocked.value || !droppableRows.value.has(row) || !uncoverWorkspaceTarget(row)) return;
+  miniPeek ??= { previous: active.value, minimized: minimized.value, hidden: !mainOpen.value };
+  carrying = true;
+  try {
+    await select(row);
+    await workspace({ kind: "peek" });
+  } finally { carrying = false; }
+}
+function springBackMini() {
+  const peek = miniPeek;
+  if (!peek) return;
+  later(() => {
+    if (drop.dragging.value || peek !== miniPeek) return;
+    void enqueue(async () => {
+      if (peek !== miniPeek || drop.dragging.value) return;
+      miniPeek = null;
+      if (peek.hidden || peek.minimized) await workspace({ kind: "endPeek", minimized: peek.minimized });
+      if (peek.previous && peek.previous !== active.value) await select(peek.previous);
+    });
+  }, DRAG.springBackMs);
 }
 // A request that has never been opened has no core yet: mount it hidden and wait until it can take files.
 async function receiverFor(id: string): Promise<DropReceiver | undefined> {
@@ -1066,6 +1212,7 @@ function say(message: string, level: "info" | "warn" = "info") {
 // Whatever comes of the files is told to the user and logged (§6.9), including when nothing could be attached.
 async function deliverDrop({ id, question }: DropDestination, paths: string[], landed: DropLogTarget, own: boolean) {
   dragLog.end();
+  miniPeek = null;
   const log = (fields: Omit<DropLogEntry, "action">) => dragLog.send({ ...fields, action: "drop", paths, target: landed, requestId: id, ...(own ? { own } : {}) });
   const request = requests.value.find(r => r.requestId === id);
   if (!request || terminals.has(id)) { log({ outcome: "request_gone" }); return; }
@@ -1087,6 +1234,10 @@ async function deliverDrop({ id, question }: DropDestination, paths: string[], l
 }
 async function revealDropped(id: string) {
   if (terminals.has(id) || !requests.value.some(r => r.requestId === id) || blocked.value) return;
+  if (persistent.value) {
+    await openWorkspaceTarget(id);
+    return;
+  }
   // Already open: nothing to switch to, only the focus to take.
   if (view.value === "expanded" && visitKeyOf(id) === presentedVisit()) await getCurrentWindow().setFocus();
   else await select(id, true, false, true);
@@ -1098,7 +1249,7 @@ function append(show: PopupInboxRequest) {
   reconcilePresentation({ kind: "beforeAdd", show });
   if (!groupOrder.value.includes(show.project)) groupOrder.value.push(show.project);
   requests.value.push({ ...show, agentSessionTitle: sessionTitles.get(show.requestId) ?? show.agentSessionTitle });
-  if (requests.value.length > 1) sidebar.value = true;
+  if (!persistent.value && requests.value.length > 1) sidebar.value = true;
 }
 async function add(show: PopupInboxRequest, arrival = true) {
   if (terminals.has(show.requestId)) return;
@@ -1118,13 +1269,18 @@ async function add(show: PopupInboxRequest, arrival = true) {
   const declaration = reconcilePresentation({ kind: "add", id: show.requestId, previousRow, fresh });
   if (declaration && await declaration === supersededActivation) return;
   if (!fresh) return;
-  if (active.value === null) await select(show.requestId);
+  const first = active.value === null;
+  if (first) await select(show.requestId);
+  if (persistent.value && arrival) {
+    void updateCompact(show.requestId);
+    if (workspaceFront.value) shownArrivals.add(show.requestId);
+  }
   // C4: the small window opens onto a live newcomer (a primary request); wake snapshots stay collapsed.
   const opened = arrival && view.value === "collapsed";
   if (opened) await openArrival(show.requestId, arrival);
   // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
   if (opened && arrival) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
-  const animate = arrival && unreadArrival(show.requestId);
+  const animate = arrival && (!persistent.value || workspaceFront.value) && unreadArrival(show.requestId);
   if (animate) arriving.value.add(show.requestId);
   await nextTick();
   // Ready means that an answer surface exists, including navigation to unopened confirmations.
@@ -1202,6 +1358,9 @@ async function handleHostReload(handoffId: string) {
       // Skip a broken reader instead of aborting the other cards' drafts.
     }
   }
+  const owner = presentedPreviewOwner();
+  const ctx = owner ? members.get(owner)?.contexts.ctx : undefined;
+  const index = ctx?.previewIndex.value;
   const snapshot: ReloadSnapshotInput = {
     asks,
     confirms,
@@ -1213,6 +1372,12 @@ async function handleHostReload(handoffId: string) {
       view: view.value,
       macFilter: macFilter.value,
       groupOrder: [...groupOrder.value],
+      ...(persistent.value && { workspace: {
+        open: mainOpen.value, minimized: minimized.value,
+        preview: owner && ctx && index != null && index >= 0 && !ctx.isLinkedPreview.value
+          ? { requestId: owner, index, question: ctx.isReplyPreview.value ? ctx.replyPreviewQuestion.value : null }
+          : undefined,
+      } }),
     },
   };
   try {
@@ -1224,16 +1389,20 @@ async function handleHostReload(handoffId: string) {
   }
 }
 async function finishRound() {
+  miniPeek = null;
   pendingArrivals.clear(); shownArrivals.clear(); arriving.value.clear(); arrivalNotice.value?.clear(); hostPresented = false;
   reconcilePresentation({ kind: "idle" });
-  sidebar.value = false; sidebarWidth.value = 0; groupOrder.value = [];
+  if (!persistent.value) { sidebar.value = false; sidebarWidth.value = 0; }
+  groupOrder.value = [];
+  drawer.value = false;
   recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
-  pin.value = null;
+  pin.value = persistent.value ? false : null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
   secondary.value.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
   settled.value = false; loneList.value = 0; motionMs.value = 0; swap.value = null;
   // A drag that was over the window when the round ended does not carry into the next one.
   drop.reset();
+  if (persistent.value && mainOpen.value) await geometry();
   await popupInboxIdle();
 }
 async function advance(preferred: string | null) {
@@ -1338,7 +1507,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       if (terminals.has(next)) { removeLocal(next); continue; }
       // Visibility, unread state and native preview ownership change together.
       motion.value!.phase = "in";
-      for (const member of rowMembers(next)) if (readyIds.has(member)) visited.value.add(member);
+      if (!persistent.value) for (const member of rowMembers(next)) if (readyIds.has(member)) visited.value.add(member);
       await nextTick();
       if (ended && !terminals.has(next)) tellEnded(next, ended.source);
       root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(next)}"] .content`)?.getBoundingClientRect();
@@ -1571,19 +1740,46 @@ async function finishCancelPage(batch: Extract<Paging, { kind: "cancel" }>) {
 }
 
 function closeInbox() {
+  if (persistent.value) {
+    void enqueue(closeWorkspace);
+    return;
+  }
   if (pageCancel.value && pageCancel.value.phase !== "executing") closePageCancel(false);
   openClose();
 }
 
+function uncoverWorkspaceTarget(id: string) {
+  const target = requests.value.find(r => r.requestId === id);
+  if (!target || terminals.has(id)) return false;
+  if (macFilter.value !== "all" && macFilter.value !== originHostKey(target)) macFilter.value = "all";
+  drawer.value = false;
+  return true;
+}
+async function openWorkspaceTarget(id: string) {
+  if (id) {
+    if (!uncoverWorkspaceTarget(id)) return;
+    if (active.value !== pageController.rowOf(id)) await select(id);
+  }
+  await revealWorkspace();
+}
 function focusInbox(id: string) {
   void enqueue(async () => {
+    if (!id && !persistent.value) id = active.value ?? requests.value[0]?.requestId ?? "";
+    if (!id && !persistent.value) return;
+    if (id && (terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
     const current = pageCancel.value;
     if (current?.phase === "executing") { void current.settled.then(() => focusInbox(id)); return; }
     if (current) {
-      if (visitKeyOf(id) === current.plan.visitKey) return;
+      if (!id || visitKeyOf(id) === current.plan.visitKey) {
+        if (persistent.value) await revealWorkspace();
+        return;
+      }
       closePageCancel(false);
     }
-    await select(id, true);
+    if (persistent.value) {
+      if (id && modal.value) modal.value = null;
+      await openWorkspaceTarget(id);
+    } else await select(id, true);
   });
 }
 
@@ -1788,6 +1984,14 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
   }
 }
 function keydown(event: KeyboardEvent) {
+  if (persistent.value && !event.isComposing && !event.defaultPrevented) {
+    if (event.key === "Escape" && drawer.value && !document.querySelector(".inbox-row-menu")) {
+      event.preventDefault(); drawer.value = false; return;
+    }
+    if ((!active.value || drawer.value) && primaryModifierPressed(event) && event.key.toLowerCase() === "w") {
+      event.preventDefault(); closeInbox(); return;
+    }
+  }
   if (pageCancel.value) {
     const close = primaryModifierPressed(event) && event.key.toLowerCase() === "w";
     if (close) { event.preventDefault(); closeInbox(); return; }
@@ -1816,12 +2020,15 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault(); buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
   }
 }
+const titleDrag = workspaceTitleDrag(() => void getCurrentWindow().startDragging());
+
 function beginResize(event: PointerEvent) {
   if (event.button !== 0 || blocked.value) return;
   event.preventDefault();
   const divider = event.currentTarget as HTMLElement;
   const start = event.clientX, initial = sidebarWidth.value;
   divider.setPointerCapture(event.pointerId);
+  divider.classList.add("resizing");
   let width = initial, frame = 0;
   let pending = false, ending = false, stopped = false, lastApplied = initial, finishSent = false;
   const apply = () => {
@@ -1842,7 +2049,15 @@ function beginResize(event: PointerEvent) {
     });
   };
   const move = (e: PointerEvent) => { width = Math.max(180, initial + e.clientX - start); if (!frame) frame = requestAnimationFrame(apply); };
-  const end = () => { ending = true; cancelAnimationFrame(frame); frame = 0; apply(); divider.removeEventListener("pointermove", move); divider.removeEventListener("lostpointercapture", end); };
+  const end = () => {
+    divider.classList.remove("resizing");
+    ending = true;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    apply();
+    divider.removeEventListener("pointermove", move);
+    divider.removeEventListener("lostpointercapture", end);
+  };
   divider.addEventListener("pointermove", move); divider.addEventListener("lostpointercapture", end);
 }
 onMounted(async () => {
@@ -1924,13 +2139,42 @@ onMounted(async () => {
       }
     }),
     listen<boolean>("popup-app-active", event => { activityHeard = true; appActivity(!!event.payload); }),
+    listen<boolean>("popup-inbox-minimized", event => {
+      minimized.value = event.payload;
+      if (persistent.value && workspaceFront.value) void workspace({ kind: "foreground" });
+    }),
     listen("popup-inbox-close", closeInbox),
+    listen<boolean>("popup-inbox-mode", event => { setWorkspace(event.payload); }),
+    listen<string>("popup-mini-hover", ({ payload }) => {
+      if (!persistent.value) return;
+      if (!payload) { springBackMini(); return; }
+      void enqueue(() => peekFromMini(payload));
+    }),
+    listen<{ id: string; paths: string[] }>("popup-mini-drop", event => {
+      if (!persistent.value || blocked.value) return;
+      const { id: row, paths } = event.payload;
+      const id = pageController.dropMember(row);
+      if (terminals.has(id) || !requests.value.some(r => r.requestId === id)) return;
+      const from = draggingOutOf();
+      const reason = from === id ? "own_drag_out" : !paths.length ? "no_paths" : !droppable.value.has(id) ? "not_accepting" : null;
+      if (reason) {
+        reportDrop({ kind: "turned_away", reason, paths, id, target: "row", own: !!from });
+        if (from !== id) focusInbox(id);
+        return;
+      }
+      // Delivery enqueues its own reveal after the receiver finishes reading.
+      void deliverDrop({ id, question: receivers.get(id)?.currentQuestion() ?? 0 }, paths, "row", !!from)
+        .catch(e => { error.value = String(e); });
+    }),
     listen<string>("popup-inbox-focus", event => focusInbox(event.payload)),
     listen<InboxLayout>("popup-inbox-layout", ({ payload }) => {
       if (payload.revision <= ignoredPreviewResizeRevision || (allocation.value && payload.revision < allocation.value.revision)
         || (pendingPreviewResize && !pendingPreviewResize())) return;
       allocation.value = payload;
       sidebarWidth.value = payload.sidebarWidth;
+    }),
+    listen("popup-displays-changed", () => {
+      if (persistent.value && mainOpen.value) void enqueue(() => geometry());
     }),
     listen("popup-inbox-reconcile", () => { void enqueue(() => geometry()); }),
     // The window's own drag-drop events (C28): one listener routes a drag to any request, instead of each request's core.
@@ -1958,6 +2202,10 @@ onMounted(async () => {
     .then(active => { if (!activityHeard && typeof active === "boolean") appActive.value = active; })
     .catch(() => {});
   const snapshot = await popupInboxInit();
+  if (snapshot.persistent) {
+    setWorkspace(true);
+    mainOpen.value = snapshot.focusedRequestId != null || !!snapshot.restoreFocus || !!snapshot.reloadView?.workspace?.open;
+  }
   updating.value = snapshot.updating ?? false;
   hostOutdated.value = snapshot.outdated ?? false;
   reloadedFromHandoff.value = snapshot.reloaded ?? false;
@@ -1976,7 +2224,7 @@ onMounted(async () => {
       if (rv.macFilter) macFilter.value = rv.macFilter;
     }
     const explicitFocus = Boolean(snapshot.focusedRequestId);
-    const restoreCollapsed = rv?.view === "collapsed" && snapshot.requests.length > 0;
+    const restoreCollapsed = !persistent.value && rv?.view === "collapsed" && snapshot.requests.length > 0;
     const preferredFocus = snapshot.focusedRequestId
       ?? (rv?.activeRequestId && liveIds.has(rv.activeRequestId) ? rv.activeRequestId : null)
       ?? (rv?.lastBrowsed && liveIds.has(rv.lastBrowsed) ? rv.lastBrowsed : null);
@@ -2003,7 +2251,27 @@ onMounted(async () => {
     if (!opening && preferredFocus) {
       await reconcilePresentation({ kind: "snapshotFocus", id: preferredFocus, open: id => select(id, explicitFocus) });
     }
-    if (rv?.view === "collapsed" && requests.value.length > 0 && view.value === "expanded") {
+    if (persistent.value) {
+      secondary.value.clear();
+      if (snapshot.focusedRequestId != null || snapshot.restoreFocus) await revealWorkspace();
+      else if (rv?.workspace) {
+        minimized.value = rv.workspace.minimized;
+        await updateCompact();
+        await workspace({ kind: "resume", open: rv.workspace.open, minimized: minimized.value, mini: !!rv.workspace.mini });
+      } else if (opening && initialArrival) {
+        for (const r of requests.value) {
+          if (r.origin?.kind !== "remote" || !r.origin.fromSnapshot) void updateCompact(r.requestId);
+        }
+      } else if (snapshot.requests.length) void updateCompact();
+      const preview = rv?.workspace?.preview;
+      if (active.value && preview && rowMembers(active.value).includes(preview.requestId)) {
+        await awaitPage(active.value);
+        const ctx = members.get(preview.requestId)?.contexts.ctx;
+        if (preview.question == null) ctx?.openAttachment(preview.index);
+        else ctx?.openReplyImage(preview.question, preview.index);
+      }
+    }
+    if (!persistent.value && rv?.view === "collapsed" && requests.value.length > 0 && view.value === "expanded") {
       await shrink(active.value, true);
     }
     if (snapshot.reloaded && requests.value.length > 0) {
@@ -2022,17 +2290,28 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="inbox-root" :class="{ 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
+  <div ref="root" class="inbox-root" :class="{ 'inbox-workspace': persistent, 'with-drawer': drawer, 'preview-only': previewOnly, 'workspace-signal': listUnread && !renderedSidebar, 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
-    :data-dragging="drop.dragging.value ? 'yes' : 'no'">
-    <InboxSidebar v-if="renderedSidebar" :projects="visibleProjects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
+    :data-dragging="drop.dragging.value ? 'yes' : 'no'"
+    @pointerdown="persistent && titleDrag($event)">
+    <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
+    <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"
-      @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event" />
+      @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
     <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
-    <main class="inbox-body" :inert="blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
+    <main class="inbox-body" :inert="drawer || blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
+      <button v-if="persistent && !renderedSidebar && !previewOnly" class="workspace-toggle" :class="{ unread: listUnread }"
+        :aria-label="t('popup.workspace.toggle')" @click="toggleSidebar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg><span>{{ requests.length }}</span>
+      </button>
+      <div v-if="persistent && !requests.length" class="workspace-empty" data-tauri-drag-region>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20"/><path d="m15 24 6 6 12-13"/></svg>
+        <h2>{{ t(updating ? "popup.workspace.offline" : "popup.workspace.empty") }}</h2>
+        <p v-if="!updating">{{ t("popup.workspace.detail") }}</p>
+      </div>
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <Transition name="host-notice">
         <PopupHostNotice v-if="hostNotice" :kind="hostNotice" :busy="reloadBusy" @reload="requestHostReload" @dismiss="dismissHostNotice" />

@@ -3,6 +3,7 @@
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
+import { useWorkspace } from "./inboxWorkspace";
 import AnswerComposer from "./AnswerComposer.vue";
 import TodoAddRow from "./TodoAddRow.vue";
 import TodoQueueFoldButton from "./TodoQueueFoldButton.vue";
@@ -13,9 +14,11 @@ import type { NoteMemberAttrs } from "./pageMemberLink";
 
 defineProps<{ memberAttrs?: NoteMemberAttrs; dockTargetId?: string }>();
 const { t } = useI18n();
+const workspace = useWorkspace();
 const {
   request,
   findPrefix,
+  isMulti,
   showQuestionHeader,
   showDescription,
   questionAsMessage,
@@ -45,7 +48,7 @@ const {
 <template>
   <!-- 问题头部：间距 + 分割线 + 问号图标 + 「Question i/n」 -->
   <div
-    v-if="showQuestionHeader"
+    v-if="showQuestionHeader && (!workspace || isMulti)"
     :ref="(el) => (qHeaderRef = el as HTMLElement | null)"
     class="q-header"
     v-bind="memberAttrs"

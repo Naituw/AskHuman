@@ -6,6 +6,7 @@ pub mod confirm_coordinator;
 pub mod coordinator;
 pub(crate) mod desktop_connection;
 pub mod gui_host;
+pub mod inbox_window;
 mod invoke;
 pub mod linked_files;
 #[cfg(target_os = "linux")]
@@ -927,10 +928,20 @@ pub fn run_gui_helper(_endpoint: String, token: String, warm: bool) -> ! {
 /// 成功路径在内部进入事件循环并退出进程（不返回）；构建失败返回 `Err` 供调用方兜底。
 fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Result<()> {
     let theme = window_theme(&state.config);
+    let popup_theme = state.config.general.theme;
     let lang = Lang::resolve(&state.config.general.language);
     let window_bg = background_for(resolved_theme(&state.config));
-    let (popup_w, popup_h) = popup_size::restored_size_live(&state.config.channels.popup);
-    let always_on_top = state.config.general.always_on_top;
+    let persistent = matches!(view, View::PopupInbox) && state.config.experimental.persistent_inbox;
+    let (popup_w, popup_h) = if persistent {
+        popup_size::workspace_size(&state.config.channels.popup)
+    } else {
+        popup_size::restored_size_live(&state.config.channels.popup)
+    };
+    #[cfg(target_os = "macos")]
+    if persistent || (matches!(view, View::GuiHost) && state.config.experimental.persistent_inbox) {
+        tao::platform::macos::set_activate_on_launch(false);
+    }
+    let always_on_top = state.config.general.always_on_top && !persistent;
     let window_effect = state.config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     // 方案6 预热弹窗：建窗后隐藏待命、不带请求，由首条 `Show` 领用上屏（延后 show）。
@@ -1101,7 +1112,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             // 方案6：预热弹窗待命期不该入坞——尽早设 accessory（在设 Dock 图标 / 建窗前），避免常驻 Dock 图标。
             // 领用上屏时 `finalize_popup_show` 再切回 Regular，使弹窗像冷路径一样入坞。
             #[cfg(target_os = "macos")]
-            if warm {
+            if warm && !persistent {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
             // 裸二进制运行时 Dock 不会用 bundle 图标；运行时显式覆盖（仅影响本进程）。
@@ -1143,6 +1154,9 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         });
                         url.push_str("&lang=");
                         url.push_str(lang.code());
+                        if matches!(view, View::PopupInbox) {
+                            inbox_window::append_theme(&mut url, popup_theme);
+                        }
                         if matches!(view, View::PopupInbox)
                             && crate::dev_instance::is_dev_instance()
                             && std::env::var("ASKHUMAN_INBOX_LAYOUT_REVIEW").as_deref() == Ok("1")
@@ -1202,6 +1216,11 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                 .min_inner_size(minimum.0, minimum.1)
                                 .center();
                         }
+                        if persistent {
+                            builder = builder.min_inner_size(320., 260.).title("AskHuman");
+                            #[cfg(target_os = "macos")]
+                            { builder = builder.traffic_light_position(tauri::LogicalPosition::new(17., 27.)); }
+                        }
                         let win =
                             apply_surface(builder, window_bg, effective_window_effect).build()?;
                         #[cfg(target_os = "macos")]
@@ -1218,7 +1237,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
 
                     if matches!(view, View::PopupInbox) {
-                        popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"))?;
+                        popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"), persistent)?;
                     } else {
                         match popup_ipc {
                             // —— GUI Helper 模式：作答经 IPC 回 Daemon，无本地协调器 / 消息渠道 ——
@@ -1515,11 +1534,16 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             return;
         }
         if let Some(inbox) = app_handle.try_state::<popup_inbox::Inbox>() {
+            #[cfg(target_os = "macos")]
+            if matches!(&event, RunEvent::Reopen { .. }) && inbox.persistent() {
+                inbox.request_focus(app_handle, String::new());
+            }
             if let RunEvent::ExitRequested { code, api, .. } = &event {
                 if code.is_none() {
                     use tauri::Emitter;
                     api.prevent_exit();
-                    if inbox.snapshot().requests.is_empty() {
+                    // The persistent page also owns the open state of an empty window.
+                    if !inbox.persistent() && inbox.snapshot().requests.is_empty() {
                         inbox.idle(app_handle);
                     } else {
                         let _ = app_handle.emit("popup-inbox-close", ());
@@ -2167,7 +2191,10 @@ pub(crate) fn apply_window_effect_to_all<R: tauri::Runtime>(
             let config = AppConfig::load_without_secrets();
             background_for(resolved_theme(&config))
         };
-        for (_label, w) in app2.webview_windows() {
+        for (label, w) in app2.webview_windows() {
+            if label == inbox_window::LABEL {
+                continue;
+            }
             #[cfg(target_os = "macos")]
             set_runtime_window_effect_with_bg(&w, effect, window_bg);
             #[cfg(not(target_os = "macos"))]
@@ -2185,7 +2212,10 @@ pub(crate) fn refresh_solid_window_backgrounds<R: tauri::Runtime>(
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
-        for (_label, window) in app2.webview_windows() {
+        for (label, window) in app2.webview_windows() {
+            if label == inbox_window::LABEL {
+                continue;
+            }
             if let Err(error) = window.set_background_color(Some(window_bg)) {
                 stderr_redirect::eprintln_real(&format!(
                     "solid window background refresh failed: window={} error={error}",
@@ -2256,7 +2286,7 @@ where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    if !config.general.always_on_top {
+    if config.experimental.persistent_inbox || !config.general.always_on_top {
         return false;
     }
     if let Some(inbox) = manager.try_state::<popup_inbox::Inbox>() {
@@ -3103,7 +3133,7 @@ fn persist_popup_size(window: &tauri::Window, event_size: tauri::PhysicalSize<u3
     let app = window.app_handle();
     let presented = app
         .try_state::<popup_inbox::Inbox>()
-        .is_some_and(|inbox| inbox.presented())
+        .is_some_and(|inbox| inbox.presented() || inbox.persistent())
         || app
             .try_state::<GuiBridge>()
             .is_some_and(|bridge| bridge.presented.load(Ordering::SeqCst) && !bridge.is_done());

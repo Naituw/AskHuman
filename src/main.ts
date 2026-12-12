@@ -6,8 +6,8 @@ import "./styles/base.css";
 import "./styles/controls.css";
 import { i18n, applyLanguage, ensureLocaleReady, isPopupRoute, resolveLocale } from "./i18n";
 import { mark as perfMarkFe } from "./lib/perf";
-import { applyWindowMaterial } from "./lib/theme";
-import type { WindowEffect } from "./lib/types";
+import { applyTheme, applyWindowMaterial } from "./lib/theme";
+import type { ThemeMode, WindowEffect } from "./lib/types";
 
 function isWindowEffect(value: string | null): value is WindowEffect {
   return value === "glass" || value === "blur" || value === "solid";
@@ -28,6 +28,15 @@ async function bootstrap() {
   });
   const view = params.get("view") ?? "popup";
   const initialLang = params.get("lang") ?? "auto";
+  // The empty inbox and the notification do not have an active question to apply preferences.
+  if (view === "popup-inbox" || view === "popup-mini") {
+    const theme = params.get("theme");
+    if (theme === "light" || theme === "dark") applyTheme(theme);
+    void listen<{ theme?: ThemeMode; language?: string }>("settings-updated", ({ payload }) => {
+      if (payload.theme) applyTheme(payload.theme);
+      if (payload.language) applyLanguage(payload.language);
+    });
+  }
   // Mount English popups synchronously with zero await; load non-English popup or secondary
   // route catalogs before mounting so templates never flash raw i18n keys.
   if (isPopupRoute(view) && resolveLocale(initialLang) === "en") {

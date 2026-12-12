@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh" class="popup-window macos material-translucent">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AskHuman · 常驻主窗口预览</title>
+  </head>
+  <body>
+    <div id="review">
+      <nav id="scenes" aria-label="场景">
+        <div>
+          <button data-scene="scroll">长文</button><button data-scene="all">作答</button><button data-scene="mixed">留言与提问</button><button data-scene="file">附件</button><button data-scene="one">单条</button><button data-scene="empty">空页</button><button data-scene="mini">小窗</button><button data-scene="devices">多设备</button>
+        </div>
+        <div><button id="arrive">＋ 来信</button><button id="narrow">窄屏</button><button id="dark">深色</button></div>
+      </nav>
+      <main id="desk">
+        <div id="frame">
+          <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div id="app"></div>
+        </div>
+        <div id="bubble" hidden></div>
+        <button id="reopen" hidden>打开 AskHuman</button>
+      </main>
+      <div id="caption" role="status">示例数据 · 可输入、切换请求和提交，所有操作只在本页生效。</div>
+    </div>
+    <script type="module" src="./persistent-inbox-main.ts"></script>
+  </body>
+</html>

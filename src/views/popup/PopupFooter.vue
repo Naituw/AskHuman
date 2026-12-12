@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { primaryShortcutLabel } from "../../lib/platform";
 import type { PopupMemberEntry } from "./context";
+import { useWorkspace } from "./inboxWorkspace";
 import AnnotationChip from "./AnnotationChip.vue";
 import MemberProvider from "./MemberProvider.vue";
 import PageAnnotationChip from "./PageAnnotationChip.vue";
@@ -12,6 +13,7 @@ import QuickReplyMenu from "./QuickReplyMenu.vue";
 
 const props = defineProps<{ member?: PopupMemberEntry; questionIsMulti?: boolean }>();
 const { t } = useI18n();
+const workspace = useWorkspace();
 const cancelShortcut = primaryShortcutLabel("w");
 const previousShortcut = primaryShortcutLabel("[");
 const action = computed(() => props.member?.contexts.ctx);
@@ -37,6 +39,10 @@ const note = computed(() => {
 });
 const question = computed(() => action.value && !action.value.isNote.value && !action.value.isConfirm.value ? action.value : null);
 const navigation = computed(() => question.value?.isMulti.value && !question.value.armedDirective.value);
+const answered = computed(() => {
+  const ctx = question.value;
+  return ctx?.questions.value.filter((_, i) => ctx.isAnswered(i)).length ?? 0;
+});
 const setupHint = computed(() => action.value && !note.value && !action.value.request.value?.setupProbe
   ? action.value.setupHint.value : null);
 const sendingLabel = computed(() => action.value?.submitting.value || action.value?.mixedPageSending.value ? t("popup.inbox.sending") : null);
@@ -60,7 +66,8 @@ const primary = computed(() => {
     const showKey = ctx.mixedSend.value ? !ctx.submitting.value && ctx.mixedSendKey.value === "next"
       : !ctx.onLastQuestion.value && !ctx.submitShowsCmdEnter.value;
     return { classes: ctx.nextPrimary.value ? "btn-primary" : "", disabled: ctx.submitting.value || ctx.actionQuestionIndex.value === ctx.total.value - 1,
-      label: t("popup.next"), key: showKey ? ctx.submitKeyLabel.value : null, activate: ctx.goNext };
+      label: t(workspace.value ? "popup.workspace.nextQuestion" : "popup.next"),
+      key: showKey ? ctx.submitKeyLabel.value : null, activate: ctx.goNext };
   }
   const directive = ctx.armedDirective.value;
   const disabled = ctx.mixedSend.value ? !ctx.canSendMixedPage.value
@@ -124,7 +131,7 @@ function pressPrimary(event: MouseEvent) {
 
   <!-- The visit keeps its footer, action button and label text through promotion. Removing any of them during a
        sidebar update lets WebKit lay out a shorter footer and clamp the reading position before the new one renders. -->
-  <div class="footer" :class="{ 'note-footer': note }" data-tauri-drag-region>
+  <div class="footer" :class="{ 'note-footer': note, 'workspace-navigation': workspace && navigation }" data-tauri-drag-region>
     <MemberProvider v-if="member && action" :key="member.id" :contexts="member.contexts">
       <button v-if="!note" class="btn" type="button"
         :disabled="question?.mixedSend.value ? !question.canCancelMixedPage.value : action.submitting.value"
@@ -141,26 +148,38 @@ function pressPrimary(event: MouseEvent) {
       <button v-if="note?.kind === 'unavailable' && !note.group" class="btn" type="button" @click="action.clearUnavailableReply">
         {{ t("popup.note.clear") }}
       </button>
-      <button v-if="question && navigation" class="btn" type="button"
+      <button v-if="question && navigation" class="btn nav-previous" type="button"
+        :aria-label="workspace ? t('popup.workspace.previousQuestion') : undefined"
+        :title="workspace ? t('popup.workspace.previousQuestion') : undefined"
         :disabled="question.submitting.value || !question.canGoPrev.value" @mousedown.prevent @click="question.goPrev">
-        {{ t("popup.prev") }} <kbd v-if="question.canGoPrev.value" class="sc">{{ previousShortcut }}</kbd>
+        <svg v-if="workspace" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 10 4.5-4.5 4.5 4.5"/></svg>
+        <template v-else>{{ t("popup.prev") }}<kbd v-if="question.canGoPrev.value" class="sc">{{ previousShortcut }}</kbd></template>
       </button>
     </MemberProvider>
     <span v-else class="spacer"></span>
-    <button class="btn" :class="primary.classes" type="button" :disabled="primary.disabled"
+    <button class="btn nav-primary" :class="primary.classes" type="button" :disabled="primary.disabled"
+      :aria-label="workspace && navigation ? primary.label : undefined" :title="workspace && navigation ? primary.label : undefined"
       @mousedown="pressPrimary" @click="primaryPress.click">
-      <svg v-if="note?.kind === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="m5 12.5 4.5 4.5L19 7" />
-      </svg>{{ (note ? " " : "") + primary.label + (action ? " " : "") }}<kbd
-        v-if="action?.isConfirm.value || primary.key" class="sc">{{ primary.key }}</kbd>
+      <template v-if="workspace && navigation">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>
+      </template>
+      <template v-else>
+        <svg v-if="note?.kind === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m5 12.5 4.5 4.5L19 7" />
+        </svg>{{ (note ? " " : "") + primary.label + (action ? " " : "") }}<kbd
+          v-if="action?.isConfirm.value || primary.key" class="sc">{{ primary.key }}</kbd>
+      </template>
     </button>
     <button v-if="question && navigation && (question.verticalMode.value ? question.lastSeen.value : question.allViewed.value)"
-      class="btn" :class="{ 'btn-primary': question.submitPrimary.value }" type="button"
+      class="btn nav-submit" :class="{ 'btn-primary': question.submitPrimary.value }" type="button"
       :disabled="question.mixedSend.value ? !question.canSendMixedPage.value : question.submitting.value || !question.canSubmit.value"
       v-on="submitPress">
       {{ sendingLabel ?? t("common.submit") }}
       <kbd v-if="question.mixedSend.value ? mixedKeyShown : question.submitShowsCmdEnter.value" class="sc">{{ question.submitKeyLabel.value }}</kbd>
     </button>
+    <span v-else-if="workspace && question && navigation" class="nav-progress">
+      {{ t("popup.workspace.progress", { n: answered, total: question.total.value }) }}
+    </span>
     <NoteWakeConfirm v-if="note && member" :key="`wake:${member.id}`" :busy="note.busy" :wake-open="note.wakeOpen" :active="note.active"
       @dismiss-wake="note.dismissWake" @confirm-wake="note.confirmWake" />
   </div>

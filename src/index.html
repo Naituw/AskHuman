@@ -41,6 +41,7 @@
         if (view === "popup" || view === "popup-inbox") {
           root.classList.add("popup-window");
         }
+        if (view === "popup-mini") root.classList.add("mini-window");
         if (/Mac/.test(navigator.userAgent)) {
           var effect = params.get("effect");
           root.classList.add("macos");

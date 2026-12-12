@@ -436,6 +436,15 @@ pub(super) fn restored_size_with_state(
     )
 }
 
+pub(super) fn workspace_size(config: &PopupChannelConfig) -> (f64, f64) {
+    let state = load_geometry_state();
+    let (width, height) = restored_size_with_state(config, &state);
+    (
+        width + restored_sidebar_width_with_state(config, &state) + 6.,
+        height,
+    )
+}
+
 pub(super) fn restored_size_live(config: &PopupChannelConfig) -> (f64, f64) {
     restored_size_with_state(config, &load_geometry_state())
 }

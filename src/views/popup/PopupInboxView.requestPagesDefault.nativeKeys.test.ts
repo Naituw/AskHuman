@@ -89,6 +89,22 @@ describe("native preview keys on a default-module note page", () => {
     expect(invoke.mock.calls.filter(([command]) => command === "submit_popup" || command === "cancel_popup")).toEqual([]);
   });
 
+  it("closes the workspace from a native PDF without acknowledging a note or losing its reply", async () => {
+    rig.workspace();
+    await pdf();
+    const editor = () => page().get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
+    await editor().setValue("keep this");
+    await flushPromises();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    await key("w", { metaKey: true });
+    expect(invoke.mock.calls).toContainEqual(["popup_workspace", { action: { kind: "close" } }]);
+    expect(rig.inbox.find(".inbox-close-dialog").exists()).toBe(false);
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "submit_popup" || cmd === "cancel_popup")).toBe(false);
+    emit("popup-inbox-focus", "");
+    await flushPromises();
+    expect(editor().element.value).toBe("keep this");
+  });
+
   it("starts one legacy note batch on native Cmd-Enter from the nonrepresentative note", async () => {
     const host = holdSubmissions(rig);
     await pdf();

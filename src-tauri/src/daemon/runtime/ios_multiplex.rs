@@ -1080,6 +1080,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
     let id = r.origin_request_id.clone();
     match op {
         DesktopOp::PopupSeen { .. } => {
+            entry.shown.store(true, Ordering::SeqCst);
             g.remote_send(host, &wire::RequestSeen { request_id: id })
                 .await
         }

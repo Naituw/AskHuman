@@ -38,6 +38,7 @@ vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {
 
 export function useRequestPageInbox(presented: boolean) {
   let initialFocus: string | undefined;
+  let persistent: boolean;
   let inbox: VueWrapper;
   let requests: Map<string, PopupInboxRequest>;
   let initGate: Map<string, Promise<void>>;
@@ -47,6 +48,7 @@ export function useRequestPageInbox(presented: boolean) {
     listeners.clear();
     initGate = new Map();
     initialFocus = undefined;
+    persistent = false;
     vi.stubGlobal("CSS", { escape: (id: string) => id });
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { queueMicrotask(() => run(0)); return 1; });
@@ -59,7 +61,8 @@ export function useRequestPageInbox(presented: boolean) {
     });
     invoke.mockImplementation(async (command: string, args?: { requestId: string }) => {
       switch (command) {
-        case "popup_inbox_init": return { recovered: false, presented, focusedRequestId: initialFocus, requests: [...requests.values()] };
+        case "popup_app_active": return persistent;
+        case "popup_inbox_init": return { recovered: false, presented, persistent, focusedRequestId: initialFocus ?? (persistent ? "" : undefined), requests: [...requests.values()] };
         case "popup_inbox_layout": return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0,
           frame: { width: 806, height: 620 } };
         case "popup_init": {
@@ -124,6 +127,7 @@ export function useRequestPageInbox(presented: boolean) {
     await flushPromises();
   }
   return { get inbox() { return inbox; }, get initGate() { return initGate; },
+    workspace() { persistent = true; },
     initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, mountStandalone, arrive, end, pane, row, select, invoke, events,
     dragEvent: (payload: DragPayload) => drag.handler!({ payload }), dragRegistration: drag.register, windowFocus: drag.focus,
     drop: (paths: string[]) => drag.handler!({ payload: { type: "drop", paths, position: { x: 300, y: 300 } } }),

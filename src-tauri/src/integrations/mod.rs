@@ -18,6 +18,7 @@ pub mod cursor_hook;
 pub mod dsh_plugin;
 pub mod grok_skill;
 pub mod hook_edit;
+pub mod inbox_launcher;
 pub mod login_item;
 pub mod mcp_config;
 pub mod mutation_lock;

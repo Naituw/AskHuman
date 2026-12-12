@@ -14,12 +14,17 @@ const EVENT: &str = "popup-app-active";
 #[cfg(target_os = "macos")]
 mod platform {
     use std::sync::OnceLock;
-    use tauri::{AppHandle, Emitter};
+    use tauri::{AppHandle, Emitter, Manager};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
 
     unsafe extern "C" {
-        fn ah_popup_activation_observe(changed: extern "C" fn(i32)) -> i32;
+        fn ah_popup_activation_observe(
+            window: *mut std::ffi::c_void,
+            changed: extern "C" fn(i32),
+            minimized: extern "C" fn(i32),
+            screens_changed: extern "C" fn(),
+        ) -> i32;
     }
 
     extern "C" fn changed(active: i32) {
@@ -28,10 +33,25 @@ mod platform {
         }
     }
 
-    /// Main thread only: starts reporting once and says whether the process is active right now.
-    pub fn observe(app: &AppHandle) -> bool {
-        let _ = APP.set(app.clone());
-        unsafe { ah_popup_activation_observe(changed) != 0 }
+    extern "C" fn screens_changed() {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("popup-displays-changed", ());
+        }
+    }
+
+    extern "C" fn minimized(value: i32) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("popup-inbox-minimized", value != 0);
+        }
+    }
+
+    pub fn observe(window: &tauri::WebviewWindow) -> tauri::Result<bool> {
+        let _ = APP.set(window.app_handle().clone());
+        // SAFETY: called on the main thread with the live popup's NSWindow.
+        Ok(unsafe {
+            ah_popup_activation_observe(window.ns_window()?, changed, minimized, screens_changed)
+                != 0
+        })
     }
 }
 
@@ -40,14 +60,15 @@ mod platform {
 pub async fn start(app: &AppHandle, window: &WebviewWindow) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        let _ = window;
+        let window = window.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let handle = app.clone();
         app.run_on_main_thread(move || {
-            let _ = tx.send(platform::observe(&handle));
+            let _ = tx.send(platform::observe(&window));
         })
         .map_err(|e| e.to_string())?;
-        rx.await.map_err(|e| e.to_string())
+        rx.await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -2,6 +2,23 @@
 use super::popup_inbox_geometry::{Allocation, Animation, Frame, Transition};
 use tauri::WebviewWindow;
 
+fn minimum_size(window: &WebviewWindow, allocation: &Allocation) -> (f64, f64) {
+    use tauri::Manager;
+    if window
+        .try_state::<super::popup_inbox::Inbox>()
+        .is_some_and(|i| i.persistent())
+    {
+        return (
+            320.0_f64.min(allocation.frame.width),
+            260.0_f64.min(allocation.frame.height),
+        );
+    }
+    (
+        allocation.minimum_width(),
+        super::popup_size::MIN_HEIGHT.min(allocation.frame.height),
+    )
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
@@ -157,8 +174,7 @@ mod mac {
     pub async fn resume(window: &WebviewWindow, allocation: &Allocation) -> Result<(), String> {
         let canvas = allocation.canvas.clone().ok_or("missing native canvas")?;
         let left = allocation.left_span();
-        let minimum = allocation.minimum_width();
-        let minimum_height = super::super::popup_size::MIN_HEIGHT.min(allocation.frame.height);
+        let (minimum, minimum_height) = minimum_size(window, allocation);
         let review = crate::dev_instance::is_dev_instance()
             && std::env::var("ASKHUMAN_INBOX_LAYOUT_REVIEW").as_deref() == Ok("1");
         let plan = allocation.clone();
@@ -468,10 +484,7 @@ mod instant {
         page_scale: f64,
     ) -> Result<(), String> {
         let minimum = platform_logical_size(
-            (
-                allocation.minimum_width(),
-                super::super::popup_size::MIN_HEIGHT.min(allocation.frame.height),
-            ),
+            minimum_size(window, allocation),
             page_scale,
             cfg!(target_os = "linux"),
         )

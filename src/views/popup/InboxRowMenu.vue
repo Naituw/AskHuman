@@ -11,9 +11,13 @@ const props = defineProps<{
   x: number;
   y: number;
   /** The row is set aside, so its first action undoes that. */
-  secondary: boolean;
+  secondary?: boolean;
+  /** The toolbar button that opened this menu, for dismissal and focus return. */
+  anchor?: HTMLElement;
+  devices?: boolean;
+  persistent?: boolean;
   /** Offered only while no note of the row holds content: one click would lose it. */
-  canAcknowledge: boolean;
+  canAcknowledge?: boolean;
 }>();
 const emit = defineEmits<{ close: []; later: []; acknowledge: [] }>();
 const { t } = useI18n();
@@ -26,17 +30,23 @@ const MARGIN = 8;
 function place() {
   const box = menu.value?.getBoundingClientRect();
   if (!box || box.width === 0) return;
+  const x = props.anchor ? props.x - box.width : props.x;
+  const left = props.devices && props.anchor ? props.anchor.parentElement!.getBoundingClientRect().left + MARGIN : MARGIN;
   at.value = {
-    left: Math.max(MARGIN, Math.min(props.x, window.innerWidth - box.width - MARGIN)),
+    left: Math.max(left, Math.min(x, window.innerWidth - box.width - MARGIN)),
     top: Math.max(MARGIN, Math.min(props.y, window.innerHeight - box.height - MARGIN)),
   };
 }
-const items = () => [...(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+const items = () => [...(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]') ?? [])];
 function close() { emit("close"); }
+function onScroll(event: Event) {
+  if (event.target !== menu.value) close();
+}
 // The keys belong to the menu while it is open: the page behind it must not also act on Esc.
 function onKey(event: KeyboardEvent) {
   if (event.key === "Escape" || event.key === "Tab") {
-    event.preventDefault(); event.stopPropagation(); close();
+    event.preventDefault(); event.stopImmediatePropagation(); close();
+    props.anchor?.focus({ preventScroll: true });
     return;
   }
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -46,22 +56,23 @@ function onKey(event: KeyboardEvent) {
   all[(index + (event.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
 }
 function outside(event: PointerEvent) {
-  if (!menu.value?.contains(event.target as Node)) close();
+  if (!menu.value?.contains(event.target as Node) && !props.anchor?.contains(event.target as Node)) close();
 }
 onMounted(async () => {
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("pointerdown", outside, true);
-  window.addEventListener("scroll", close, true);
+  window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", close);
   window.addEventListener("blur", close);
   await nextTick();
   place();
-  items()[0]?.focus();
+  const choices = items();
+  (choices.find(item => item.getAttribute("aria-checked") === "true") ?? choices[0])?.focus();
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey, true);
   window.removeEventListener("pointerdown", outside, true);
-  window.removeEventListener("scroll", close, true);
+  window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", close);
   window.removeEventListener("blur", close);
 });
@@ -69,8 +80,9 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div ref="menu" class="inbox-row-menu" role="menu" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
-      <button class="irm-item" type="button" role="menuitem" @click="emit('later')">
+    <div ref="menu" class="inbox-row-menu" :class="{ 'device-menu': devices }" role="menu" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
+      <slot />
+      <button v-if="!persistent" class="irm-item" type="button" role="menuitem" @click="emit('later')">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
           <path v-if="secondary" d="m9 15 3-3 3 3" /><path v-if="secondary" d="M12 12v9" /><path v-else d="M10 12h4" />
@@ -96,6 +108,8 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; gap: 9px; width: 100%; box-sizing: border-box; padding: 6px 10px; border: 0; border-radius: 6px;
   background: transparent; color: inherit; font: inherit; line-height: 1.35; text-align: left; white-space: nowrap; cursor: default; outline: none;
 }
+.irm-item.danger { color: var(--accent-red, #e2524d); }
+.irm-item.danger svg { stroke: currentColor; }
 .irm-item:hover, .irm-item:focus-visible { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
 .irm-item svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--text-secondary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 </style>

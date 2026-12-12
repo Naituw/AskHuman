@@ -1,7 +1,12 @@
 # AskHuman Tao patch
 
-This is crates.io `tao` **0.35.3**, with its original Apache-2.0 license. Only
-`src/platform_impl/macos/window.rs` and `window_delegate.rs` differ from that release.
+This is crates.io `tao` **0.35.3**, with its original Apache-2.0 license. The mouse-down changes are in
+`src/platform_impl/macos/window.rs` and `window_delegate.rs`.
+
+The macOS platform module and `app_state.rs` also expose an opt-out for launch-time
+activation. Tauri's setup hook runs after Tao activates the process. An invisible,
+unfocused window alone cannot prevent focus theft on cold launch. The opt-out
+leaves explicit window focus and the default startup behavior unchanged.
 
 The macOS `drag_window()` implementation used `NSApp.currentEvent` after asynchronous WebView
 IPC. Its `0x15` fallback built a window-associated event with `NSEvent.mouseLocation`, a screen

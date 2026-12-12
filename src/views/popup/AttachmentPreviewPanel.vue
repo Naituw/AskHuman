@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useWorkspace } from "./inboxWorkspace";
 import { desktopPlatform, primaryModifierPressed } from "../../lib/platform";
 import { openPath } from "../../lib/ipc";
 import { directoryOf, handleMarkdownLinkClick, localFileTarget, resolveMarkdownLink } from "../../lib/markdownLinks";
@@ -30,6 +31,7 @@ import { useAttachmentFind } from "./useAttachmentFind";
 const props = defineProps<{ find?: FindBarState; layoutRevision?: number }>();
 
 const { t } = useI18n();
+const persistent = useWorkspace();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
   ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
@@ -739,6 +741,7 @@ function markdownContextMenu(event: MouseEvent) {
   <!-- A todo the text refers to: its own body; none of the file controls apply. -->
   <aside v-if="activeTodoId" class="attachment-preview todo-ref-view" :aria-label="t('popup.todoRef.title')">
     <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
+      <button v-if="persistent" type="button" class="workspace-back" @click="stopPreview()">‹ {{ t("popup.workspace.back") }}</button>
       <span class="attachment-preview-title" data-tauri-drag-region>
         <button v-if="canGoBack" type="button" class="attachment-preview-back" :title="t('popup.preview.back')" :aria-label="t('popup.preview.back')" @click="goBack()">‹ {{ t('popup.preview.back') }}</button>
         <span class="attachment-preview-name" data-tauri-drag-region>{{ t('popup.todoRef.title') }}</span>
@@ -753,16 +756,17 @@ function markdownContextMenu(event: MouseEvent) {
   <aside v-else class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
     <!-- Explicit regions preserve the pointer behavior of controls and preview content. -->
     <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
+      <button v-if="persistent" type="button" class="workspace-back" @click="stopPreview()">‹ {{ t("popup.workspace.back") }}</button>
       <span class="attachment-preview-title" data-tauri-drag-region>
         <button v-if="canGoBack" type="button" class="attachment-preview-back" :title="t('popup.preview.back')" :aria-label="t('popup.preview.back')" @click="goBack()">‹ {{ t('popup.preview.back') }}</button>
         <span class="attachment-preview-name" :title="previewName || t('popup.replyImage')" data-tauri-drag-region>{{ previewName || t('popup.replyImage') }}</span>
-        <span v-if="!isInlineBlockPreview" class="attachment-preview-mode-slot" data-tauri-drag-region>
+        <span v-if="!isInlineBlockPreview && (!persistent || canToggle)" class="attachment-preview-mode-slot" data-tauri-drag-region>
           <button v-if="canToggle" type="button" class="attachment-preview-mode" @click="toggleRaw">{{ t(raw ? 'popup.preview.rendered' : 'popup.preview.raw') }}</button>
         </span>
       </span>
       <div class="attachment-preview-actions" data-tauri-drag-region>
         <!-- A file the text links to is shown on its own: there is nothing to step through. -->
-        <template v-if="!isLinkedPreview && !isInlineBlockPreview">
+        <template v-if="!isLinkedPreview && !isInlineBlockPreview && (!persistent || previewCount > 1)">
           <span class="attachment-preview-count" data-tauri-drag-region>{{ (previewIndex ?? 0) + 1 }} / {{ previewCount }}</span>
           <button type="button" :disabled="previewIndex === 0" :aria-label="t('popup.prev')" @click="showPreview((previewIndex ?? 0) - 1)">‹</button>
           <button type="button" :disabled="previewIndex === previewCount - 1" :aria-label="t('popup.next')" @click="showPreview((previewIndex ?? 0) + 1)">›</button>

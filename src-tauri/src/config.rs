@@ -631,6 +631,8 @@ pub struct ExperimentalConfig {
     /// Cursor away reports keep their old card and queued messages wait for the next tool call.
     /// Independent of `enabled`, which only shows the Experimental tab.
     pub agent_notes: bool,
+    /// Keep the merged inbox accessible between requests. Independent of Labs visibility.
+    pub persistent_inbox: bool,
 }
 
 impl Default for ExperimentalConfig {
@@ -640,6 +642,7 @@ impl Default for ExperimentalConfig {
             // 老配置缺该字段时（容器级 `#[serde(default)]` 回退到此）按开处理。
             vertical_questions: true,
             agent_notes: false,
+            persistent_inbox: false,
         }
     }
 }
@@ -1474,6 +1477,16 @@ mod tests {
         let c: AppConfig = serde_json::from_str(json).unwrap();
         assert!(c.channels.auto_activation);
         assert!(c.channels.auto_end_watch);
+    }
+
+    #[test]
+    fn persistent_inbox_is_opt_in_and_independent_of_labs_visibility() {
+        let old: ExperimentalConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(!old.persistent_inbox);
+        let new: ExperimentalConfig = serde_json::from_str(r#"{"persistentInbox":true}"#).unwrap();
+        assert!(!new.enabled);
+        assert!(new.persistent_inbox);
+        assert!(new.vertical_questions);
     }
 
     #[test]

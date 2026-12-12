@@ -53,6 +53,8 @@ struct Terminal {
 }
 #[derive(Default)]
 struct Inner {
+    persistent: bool,
+    preferred_persistent: bool,
     updating: bool,
     outdated: bool,
     reloading: Option<String>,
@@ -210,6 +212,8 @@ impl Drop for Inbox {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    persistent: bool,
+    restore_focus: bool,
     updating: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     outdated: bool,
@@ -274,6 +278,8 @@ impl Inbox {
             .filter(|_| !requests.is_empty())
             .map(|h| h.view.clone());
         Snapshot {
+            persistent: state.persistent,
+            restore_focus: state.reload_focus_pending,
             updating: state.updating,
             outdated: state.outdated,
             reloaded,
@@ -394,6 +400,43 @@ impl Inbox {
             && state.requests.contains_key(id)
             && (state.active.as_deref() == Some(id) || state.page.contains(id))
     }
+    pub fn persistent(&self) -> bool {
+        self.inner.lock().unwrap().persistent
+    }
+    pub fn request_focus(&self, app: &AppHandle, id: String) {
+        self.inner.lock().unwrap().focus = Some(id.clone());
+        let _ = app.emit("popup-inbox-focus", id);
+    }
+    pub fn pending(&self) -> bool {
+        !self.inner.lock().unwrap().requests.is_empty()
+    }
+    /// Switch variants only between rounds. Never replace a live editor.
+    fn settle_mode(&self, app: &AppHandle) -> bool {
+        let mut state = self.inner.lock().unwrap();
+        if !state.requests.is_empty() || state.persistent == state.preferred_persistent {
+            return false;
+        }
+        state.persistent = state.preferred_persistent;
+        let persistent = state.persistent;
+        drop(state);
+        if let Some(window) = app.get_webview_window("popup") {
+            let config = crate::config::AppConfig::load_without_secrets();
+            let _ = window.set_always_on_top(!persistent && config.general.always_on_top);
+            if persistent {
+                #[cfg(target_os = "macos")]
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(320., 260.)));
+                if !window.is_visible().unwrap_or(false) {
+                    let (width, height) = super::popup_size::workspace_size(&config.channels.popup);
+                    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+                }
+            } else {
+                super::inbox_window::clear(app);
+            }
+        }
+        let _ = app.emit("popup-inbox-mode", persistent);
+        true
+    }
     pub fn presented(&self) -> bool {
         self.inner.lock().unwrap().presented
     }
@@ -416,7 +459,8 @@ impl Inbox {
             .get(id)
             .ok_or("popup request is no longer pending")?;
         let remote = show.remote_ref();
-        let note = show.interaction.ask().is_some_and(|ask| ask.r#async);
+        let note = remote.is_none() && show.interaction.ask().is_some_and(|ask| ask.r#async);
+        let remote = remote.filter(|_| !state.persistent);
         state.page = page
             .iter()
             .filter(|member| state.requests.contains_key(member.as_str()))
@@ -440,6 +484,28 @@ impl Inbox {
         self.tx
             .send(message)
             .map_err(|_| "popup daemon connection is unavailable".into())
+    }
+    pub fn end_round(&self, app: &AppHandle) -> bool {
+        if self.settle_mode(app) || !self.persistent() {
+            return false;
+        }
+        let mut state = self.inner.lock().unwrap();
+        if !state.requests.is_empty() {
+            return true;
+        }
+        state.page.clear();
+        state.active = None;
+        state.focus = None;
+        state.reload_handoff = None;
+        state.reloaded_from_handoff = false;
+        state.suppress_next_arrival_sound = false;
+        state.presented = false;
+        state.cycle = state.cycle.wrapping_add(1);
+        drop(state);
+        self.clear_all_remote_assets();
+        super::inbox_window::clear(app);
+        app.get_webview_window("popup")
+            .is_some_and(|w| w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false))
     }
     pub fn begin_idle(&self, app: &AppHandle) -> bool {
         let mut state = self.inner.lock().unwrap();
@@ -476,7 +542,8 @@ impl Inbox {
             let app = app.clone();
             let app_for_policy = app.clone();
             let _ = app.run_on_main_thread(move || {
-                if !app_for_policy.state::<Inbox>().presented() {
+                let inbox = app_for_policy.state::<Inbox>();
+                if !inbox.persistent() && !inbox.presented() {
                     let _ =
                         app_for_policy.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 }
@@ -486,6 +553,13 @@ impl Inbox {
     }
     pub fn idle(&self, app: &AppHandle) {
         if self.begin_idle(app) {
+            self.announce_idle();
+        }
+    }
+    pub fn announce_idle(&self) {
+        let mut state = self.inner.lock().unwrap();
+        if state.requests.is_empty() {
+            state.focus = None;
             let _ = self.send(ClientMsg::PopupHostIdle {
                 generation: self.generation,
             });
@@ -869,6 +943,11 @@ impl Inbox {
                     return;
                 }
                 state.presented = true;
+                if state.persistent {
+                    drop(state);
+                    let _ = app.emit("popup-inbox-presented", ());
+                    return;
+                }
                 let cycle = state.cycle;
                 let instant_reload = state.reloaded_from_handoff;
                 let restore_focus = std::mem::take(&mut state.reload_focus_pending);
@@ -911,8 +990,7 @@ impl Inbox {
                 });
             }
             ServerMsg::FocusPopup { request_id } => {
-                self.inner.lock().unwrap().focus = Some(request_id.clone());
-                let _ = app.emit("popup-inbox-focus", request_id);
+                self.request_focus(app, request_id);
             }
             ServerMsg::AgentResolved {
                 request_id: Some(id),
@@ -961,6 +1039,15 @@ impl Inbox {
                 let _ = app.emit("update-state", update);
             }
             ServerMsg::ConfigChanged { general } => {
+                if let Some(next) = general
+                    .get("persistentInbox")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.inner.lock().unwrap().preferred_persistent = next;
+                    if self.settle_mode(app) && !next {
+                        self.idle(app);
+                    }
+                }
                 // Native materials must follow the theme before the WebView updates its colors.
                 if let Some(theme) = general.get("theme").and_then(serde_json::Value::as_str) {
                     crate::commands::apply_theme_to_windows(app, theme);
@@ -977,7 +1064,7 @@ impl Inbox {
                     .and_then(serde_json::Value::as_bool)
                 {
                     if let Some(window) = app.get_webview_window("popup") {
-                        let _ = window.set_always_on_top(always_on_top);
+                        let _ = window.set_always_on_top(always_on_top && !self.persistent());
                     }
                     if !always_on_top {
                         for (label, window) in app.webview_windows() {
@@ -994,7 +1081,7 @@ impl Inbox {
     }
     fn current_cycle(&self, cycle: u64) -> bool {
         let state = self.inner.lock().unwrap();
-        state.presented && state.cycle == cycle && !state.requests.is_empty()
+        (state.presented || state.persistent) && state.cycle == cycle && !state.requests.is_empty()
     }
     pub fn notify_arrival(&self, window: &tauri::WebviewWindow) {
         let (cycle, arrival, suppressed) = {
@@ -1020,13 +1107,24 @@ impl Inbox {
     }
 }
 
-pub(super) fn setup(app: &mut tauri::App, ipc: super::PopupIpc) -> tauri::Result<()> {
+pub(super) fn setup(
+    app: &mut tauri::App,
+    ipc: super::PopupIpc,
+    persistent: bool,
+) -> tauri::Result<()> {
     let (generation, recovered) = ipc.host.expect("shared popup requires a host lease");
+    app.manage(super::inbox_window::Mini::default());
     app.manage(
         Inbox::new(ipc.gui_tx, generation, recovered)
             .with_recovery(ipc.recoverable)
             .with_reload_handoff(ipc.reload_handoff),
     );
+    {
+        let inbox = app.state::<Inbox>();
+        let mut state = inbox.inner.lock().unwrap();
+        state.persistent = persistent;
+        state.preferred_persistent = persistent;
+    }
     let app = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         let mut reader = ipc.reader;

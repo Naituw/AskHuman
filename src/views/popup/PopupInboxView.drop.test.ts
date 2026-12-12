@@ -90,12 +90,13 @@ const CONTENT = { top: 40, height: 500 };
 describe("files dragged over the window", () => {
   let wrapper: VueWrapper;
   let requests: PopupInboxRequest[];
+  let persistent: boolean;
   let revision: number;
   let canvas: boolean;
   // What native last laid out: the small window or the open one.
   let collapsed: boolean;
   beforeEach(() => {
-    requests = ["a", "b", "c"].map(id => ask(id)); revision = 0; canvas = false; collapsed = false;
+    requests = ["a", "b", "c"].map(id => ask(id)); revision = 0; canvas = false; collapsed = false; persistent = false;
     mock.handlers.clear(); mock.invoke.mockReset(); mock.scopes.clear(); mock.focus.mockReset(); mock.drag = null;
     mock.rects.clear(); mock.received.length = 0; mock.current.clear(); mock.stacked.clear(); mock.previews.clear(); mock.draggingOut.clear(); mock.neverReady.clear(); mock.results.clear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
@@ -117,7 +118,7 @@ describe("files dragged over the window", () => {
       return best;
     } });
     mock.invoke.mockImplementation(async (command: string, args?: LayoutArgs & { revision?: number }) => {
-      if (command === "popup_inbox_init") return { recovered: false, requests };
+      if (command === "popup_inbox_init") return { recovered: false, requests, persistent };
       if (command === "popup_inbox_layout") {
         collapsed = !!args?.collapsed;
         const base = { revision: ++revision, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0, limited: false, collapsed };
@@ -227,6 +228,47 @@ describe("files dragged over the window", () => {
     arrange();
     mock.focus.mockClear(); mock.invoke.mockClear();
   }
+
+  describe("over the persistent notification", () => {
+    const actions = () => calls("popup_workspace").map(a => a.action);
+    it("routes a file once, then allows a second queued window action", async () => {
+      persistent = true;
+      await start();
+      emit("popup-mini-drop", { id: "b", paths: ["/tmp/x.txt"] });
+      await flushPromises();
+      expect(mock.received).toEqual([{ id: "b", paths: ["/tmp/x.txt"], question: 0 }]);
+      expect(visible("b")).toBe(true);
+      expect(actions()).toContainEqual({ kind: "reveal" });
+      emit("popup-inbox-close", null);
+      await flushPromises();
+      expect(actions()).toContainEqual({ kind: "close" });
+    });
+    it("exposes the target without focus and springs back on an abandoned drag", async () => {
+      persistent = true;
+      await start();
+      emit("popup-mini-hover", "b");
+      await flushPromises();
+      expect(actions()).toContainEqual({ kind: "peek" });
+      expect(visible("b")).toBe(true);
+      emit("popup-mini-hover", "");
+      await tick(600);
+      expect(actions()).toContainEqual({ kind: "endPeek", minimized: false });
+      expect(visible("a")).toBe(true);
+      expect(actions()).not.toContainEqual({ kind: "reveal" });
+      expect(mock.focus).not.toHaveBeenCalled();
+    });
+    it("does not divert files meant for a confirmation to the open question", async () => {
+      persistent = true;
+      requests = [ask("a"), confirmation("b")];
+      await start();
+      emit("popup-mini-drop", { id: "b", paths: ["/tmp/x.txt"] });
+      await flushPromises();
+      expect(mock.received).toEqual([]);
+      expect(calls("popup_drop_log")).toContainEqual(expect.objectContaining({
+        entry: expect.objectContaining({ outcome: "not_accepting", requestId: "b" }),
+      }));
+    });
+  });
 
   describe("over the small window", () => {
     it("opens it onto the row under the pointer after resting there, without taking the focus", async () => {

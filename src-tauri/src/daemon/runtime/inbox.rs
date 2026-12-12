@@ -340,7 +340,10 @@ pub(super) fn show_entry(
     let mut show = entry.show();
     if let InteractionEntry::Remote(remote) = entry {
         remote.held.store(true, Ordering::SeqCst);
-        remote.shown.store(true, Ordering::SeqCst);
+        // A notification may be dismissed without ever showing the remote body.
+        if !state.config_snapshot().experimental.persistent_inbox {
+            remote.shown.store(true, Ordering::SeqCst);
+        }
         let _ = tx.send(ServerMsg::Show(show));
         return;
     }
@@ -898,10 +901,42 @@ pub(super) fn prewarm_inbox(state: &Arc<ServerState>) {
 }
 pub(super) fn recycle_inbox(state: &Arc<ServerState>) {
     prune_inbox(state);
-    if let Some(tx) = state.popup_inbox.lock().unwrap().stop_idle() {
+    let mut host = state.popup_inbox.lock().unwrap();
+    if host.workspace_open
+        && !state.draining.load(Ordering::SeqCst)
+        && !state.closing.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    if let Some(tx) = host.stop_idle() {
         let _ = tx.send(ServerMsg::PopupHostShutdown);
     }
 }
+/// The existing focus command with no target means "return to the workspace".
+/// Use the same generation and cold-start reservation as a real request, without a fake row.
+pub(super) fn open_inbox(state: &Arc<ServerState>) {
+    if !has_display() || state.draining.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut host = state.popup_inbox.lock().unwrap();
+    let launch = host.launch(Instant::now());
+    if matches!(launch, Launch::Refused) {
+        return;
+    }
+    host.workspace_open = true;
+    if let Some(tx) = host.sender() {
+        let _ = tx.send(ServerMsg::FocusPopup {
+            request_id: String::new(),
+        });
+    } else {
+        host.request_focus("");
+    }
+    drop(host);
+    if let Launch::Started(lease) = launch {
+        spawn_inbox_host(lease, state);
+    }
+}
+
 pub(super) fn focus_inbox_request(state: &Arc<ServerState>, id: &str) -> bool {
     let resolved = if let Some(rest) = id.strip_prefix("remote-origin:") {
         let Some((host, origin_id)) = rest.split_once(':') else {
@@ -1308,6 +1343,9 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                     let _ = tx.send(ServerMsg::DesktopV7(Box::new(msg)));
                 }
             }
+            ClientMsg::FocusRequest { request_id } if request_id.is_empty() => {
+                state.popup_inbox.lock().unwrap().workspace_open = true;
+            }
             ClientMsg::PopupHostIdle {
                 generation: requested,
             } if requested == generation => {
@@ -1316,6 +1354,9 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                 let (answered, keep_warm) = {
                     let mut host = state.popup_inbox.lock().unwrap();
                     let empty = host.requests().is_empty();
+                    if empty {
+                        host.workspace_open = false;
+                    }
                     // A host kept across a live update runs the previous image's windows. It
                     // outlives the update for the requests it held; once it is idle it is not
                     // kept warm but retired, and `prewarm_inbox` below puts one of this image in

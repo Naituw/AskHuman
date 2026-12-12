@@ -629,7 +629,10 @@ describe("mixed page sends from the real footer", () => {
     }));
   });
 
-  it.each(["primary Enter", "bare Enter"])("advances sequential questions before sending on the last one with %s", async entrance => {
+  it.each([
+    ["primary Enter", false], ["bare Enter", false], ["primary Enter", true], ["bare Enter", true],
+  ] as const)("advances sequential questions before sending on the last one with %s (workspace %s)", async (entrance, persistent) => {
+    if (persistent) rig.workspace();
     const bare = entrance === "bare Enter";
     configureQuestion({ verticalQuestions: false, popupSubmitKey: bare ? "enter" : "cmdEnter" });
     const host = holdSubmissions(rig);
@@ -640,7 +643,7 @@ describe("mixed page sends from the real footer", () => {
       const keyCaps = pane("q").findAll(".footer button")
         .filter(button => button.findAll("kbd").some(badge => badge.text() === (bare ? "↵" : sendHint)));
       expect(keyCaps.map(button => button.text().replace(bare ? "↵" : sendHint, "").trim()))
-        .toEqual([index < 2 ? "Next" : "Submit"]);
+        .toEqual(index === 2 ? ["Submit"] : persistent ? [] : ["Next"]);
       press(qField().element, { key: "Enter", ...(bare ? {} : primary) });
       await flushPromises();
       if (index < 2) expect(host.calls).toEqual([]);

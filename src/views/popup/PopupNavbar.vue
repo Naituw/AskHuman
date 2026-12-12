@@ -16,6 +16,7 @@ import { resolveAgentBadgeId } from "../setup/brandBadges";
 import SourcePopover from "./SourcePopover.vue";
 import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
+import { useWorkspace } from "./inboxWorkspace";
 import { usePopupWindowTitle } from "./usePopupWindowTitle";
 
 defineProps<{ grouped: boolean }>();
@@ -44,6 +45,7 @@ const {
   onOpenWorkspace,
   popupTimeRel,
   popupTimeAbs,
+  createdAtMs,
   updateAvailable,
   updatePending,
   updateLatest,
@@ -69,6 +71,7 @@ const {
   openSettingsWindow,
 } = usePopupContext();
 
+const persistent = useWorkspace();
 const sourceBadgeId = computed(() => resolveAgentBadgeId(agentKind?.value));
 const directSourceLabel = computed(() => (!agentLabel?.value ? (sourceName?.value || "").trim() : ""));
 
@@ -93,9 +96,30 @@ const titles = useSessionTitleTimeline({
 </script>
 
 <template>
-  <header class="navbar" :class="{ scrolled }" data-tauri-drag-region>
+  <header class="navbar" :class="{ scrolled }" :data-tauri-drag-region="persistent ? 'deep' : ''">
     <!-- macOS only (CSS): the Agent session title in the title strip beside the traffic lights. It is out of flow, so it adds no height and a late title shifts nothing. -->
-    <Transition name="session-strip">
+    <div v-if="persistent" class="workspace-heading" data-tauri-drag-region="deep">
+      <SourcePopover kind="agent" :request-id="popupRequestId" :active="popupActive" :label="agentLabel || directSourceLabel || 'AskHuman'"
+        :agent-kind="agentKind" :session-id="agentSessionId" :session-title="sessionTitle" :remote="remoteHostName || undefined" :received-at="grouped ? undefined : createdAtMs"
+        :can-focus-terminal="agentFocusable" @focus-terminal="onFocusAgentTerminal" click-only v-slot="{open}">
+        <button type="button" class="brand-chip workspace-session" aria-haspopup="dialog" :aria-expanded="open">
+          <BrandBadge :id="sourceBadgeId" size="list" />
+          <strong>{{ sessionTitle || agentLabel || directSourceLabel || headerPrefix }}</strong>
+          <svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+          <time v-if="popupTimeRel && !grouped">{{ popupTimeRel }}</time>
+        </button>
+      </SourcePopover>
+      <span v-if="remoteHostName" class="workspace-host">{{ remoteHostName }}</span>
+      <SourcePopover v-if="projectName" kind="project" :request-id="popupRequestId" :active="popupActive"
+        :label="projectName" :project="projectPath" :caller-cwd="callerCwd" :remote="remoteHostName || undefined"
+        click-only @open-project="onOpenWorkspace" v-slot="{open}">
+        <button type="button" class="brand-chip workspace-folder" :aria-label="projectName" :aria-expanded="open">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 011-1h6l2 3h8a1 1 0 011 1v11H3ZM3 10h18"/></svg>
+          <span>{{ projectName }}</span>
+        </button>
+      </SourcePopover>
+    </div>
+    <Transition v-if="!persistent" name="session-strip">
       <div v-if="sessionTitle" class="session-strip">
         <SessionIcon />
         <span class="session-strip-title">{{ sessionTitle }}</span>
@@ -107,7 +131,7 @@ const titles = useSessionTitleTimeline({
         />
       </div>
     </Transition>
-    <span class="brand" :class="{ inline: agentInline }">
+    <span v-if="!persistent" class="brand" :class="{ inline: agentInline }">
       <span class="brand-dot"></span>
       <span class="brand-title">{{ headerPrefix }}</span>
       <span
@@ -200,7 +224,7 @@ const titles = useSessionTitleTimeline({
         >· {{ popupTimeRel }}</span
       >
     </span>
-    <span class="nav-actions">
+    <span v-if="!persistent || updateAvailable" class="nav-actions">
       <span class="nav-actions-btns">
         <div v-if="updateAvailable" class="update-wrap">
           <button
@@ -266,6 +290,7 @@ const titles = useSessionTitleTimeline({
           </div>
         </div>
         <!-- 合并窗口的 peek（只剩「稍后答」）且没有 Sidebar 时，缩回小窗的入口放在图钉旁；显隐由 CSS 按窗口状态决定 -->
+        <template v-if="!persistent">
         <button
           v-if="shrinkAvailable"
           class="nav-btn nav-shrink"
@@ -339,6 +364,7 @@ const titles = useSessionTitleTimeline({
             <path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" />
           </svg>
         </button>
+        </template>
       </span>
     </span>
   </header>

@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from "vitest";
+import { workspaceTitleDrag } from "./inboxWorkspace";
+
+function fixture() {
+  const root = document.createElement("div");
+  root.innerHTML = '<div class="workspace-heading"><button><strong>Title</strong></button></div><button>Answer</button>';
+  const [title, answer] = root.querySelectorAll("button");
+  title.setPointerCapture = vi.fn();
+  const start = vi.fn(), click = vi.fn();
+  root.addEventListener("pointerdown", workspaceTitleDrag(start));
+  root.addEventListener("click", click);
+  function pointer(el: Element, type: string, screenX = 0) {
+    el.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX, buttons: 1, detail: 1 }));
+  }
+  return { root, title, answer, start, click, pointer };
+}
+
+describe("workspace title buttons", () => {
+  it("keeps the button click on small movements and ignores content controls", () => {
+    const { title, answer, start, click, pointer } = fixture();
+    pointer(title.firstElementChild!, "pointerdown");
+    pointer(title, "pointermove", 3);
+    pointer(title, "lostpointercapture");
+    pointer(title, "click");
+    pointer(answer, "pointerdown");
+    pointer(answer, "pointermove", 20);
+    pointer(answer, "click");
+    expect(start).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(2);
+  });
+
+  it("moves the window once and consumes only the click following the drag", () => {
+    const { title, start, click, pointer } = fixture();
+    pointer(title.firstElementChild!, "pointerdown");
+    pointer(title, "pointermove", 4);
+    pointer(title, "pointermove", 10);
+    pointer(title, "lostpointercapture");
+    pointer(title, "click");
+    expect(start).toHaveBeenCalledOnce();
+    expect(click).not.toHaveBeenCalled();
+    pointer(title, "pointerdown");
+    pointer(title, "click");
+    expect(click).toHaveBeenCalledOnce();
+  });
+
+  it("allows keyboard activation and a fresh press when native dragging takes the release", () => {
+    const { title, click, pointer } = fixture();
+    pointer(title, "pointerdown");
+    pointer(title, "pointermove", 8);
+    title.click();
+    pointer(title, "pointerdown");
+    pointer(title, "pointermove", 8);
+    pointer(title, "pointerdown");
+    pointer(title, "click");
+    expect(click).toHaveBeenCalledTimes(2);
+  });
+});

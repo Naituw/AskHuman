@@ -106,7 +106,7 @@ fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
     // it over from its saved record. Nothing takes over when the daemon ends itself, and the card
     // would be gone from every screen until some command started the daemon again. Waiting for the
     // person is activity, and the idle wait starts once the last such card has gone.
-    if state.registry.held_count() > 0 {
+    if state.registry.held_count() > 0 || state.popup_inbox.lock().unwrap().workspace_open {
         if let Ok(mut last_active) = state.last_active.lock() {
             *last_active = Instant::now();
         }
@@ -2854,7 +2854,9 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
             }
             // 托盘「待答」子菜单点击：聚焦/闪烁对应请求的弹窗（即发即走，无回包）。
             ClientMsg::FocusRequest { request_id } => {
-                if !focus_inbox_request(state, &request_id) {
+                if request_id.is_empty() {
+                    open_inbox(state);
+                } else if !focus_inbox_request(state, &request_id) {
                     update_popup_focus(state, |focus| focus.claim_and_focus(&request_id));
                 }
             }
@@ -6335,8 +6337,10 @@ async fn on_config_changed(state: &Arc<ServerState>) {
         ensure_inbound_listeners(state).await;
         ensure_ios_gateway(state).await;
     }
-    if general_changed {
-        let general = new_general.unwrap_or(serde_json::Value::Null);
+    let inbox_changed = old.experimental.persistent_inbox != new.experimental.persistent_inbox;
+    if general_changed || inbox_changed {
+        let mut general = new_general.unwrap_or(serde_json::Value::Null);
+        general["persistentInbox"] = serde_json::Value::Bool(new.experimental.persistent_inbox);
         broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
     }
     if old.general.menu_bar_icon != new.general.menu_bar_icon

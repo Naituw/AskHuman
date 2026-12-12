@@ -195,6 +195,47 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(w.emitted("filterMac")).toEqual([["mac-a"]]);
   });
 
+  it("lets a project source narrow the workspace and a device menu reveal hidden unread hosts", async () => {
+    const local = makeRequest("local", 1, { project: "/work/app" });
+    const remote = makeRequest("remote/a", 2, { project: "mac:mac-a:/work/app", origin: makeRemoteOrigin() });
+    const { projects } = groupPages([local, remote], [local.project, remote.project], null,
+      { visited: new Set(), drafts: new Set(), secondary: new Set() });
+    const macFilters = [
+      { id: "all", label: "All", count: 2 },
+      { id: "local", label: "This Mac", count: 1 },
+      { id: "mac-a", label: "Studio Mac", count: 1 },
+    ];
+    const w = mount(InboxSidebar, {
+      props: {
+        persistent: true, projects, total: 2, selectedId: "local", macFilters, macFilter: "all",
+        arriving: new Set<string>(), flashed: new Set<string>(), blocked: false, motion: null, collapsingGroup: null,
+      },
+      global: { plugins: [createTestI18n()] },
+    });
+    wrappers.push(w);
+    expect(w.find(".inbox-mac-filters").exists()).toBe(false);
+    expect(w.get(".workspace-wordmark").text()).toContain("AskHuman");
+    expect(w.get(".workspace-counts").text()).not.toContain("All");
+    await w.findAll(".device-source")[1].trigger("click");
+    expect(w.emitted("filterMac")).toEqual([["mac-a"]]);
+    await w.setProps({ macFilter: "mac-a", projects: [projects[1]], filterDots: new Set(["local"]) });
+    expect(w.find(".device-source").exists()).toBe(false);
+    expect(w.get(".workspace-counts b").text()).toBe("Studio Mac");
+    await w.get(".workspace-counts.unread").trigger("click");
+    await flushPromises();
+    const menu = document.querySelector<HTMLElement>(".device-menu")!;
+    expect(menu.querySelector('[aria-checked="true"]')?.getAttribute("data-mac-filter")).toBe("mac-a");
+    expect(menu.querySelector('[data-mac-filter="local"] i')).toBeTruthy();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(document.querySelector(".device-menu")).toBeNull();
+    await w.get(".workspace-counts").trigger("click");
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>('.device-menu [data-mac-filter="all"]')!.click();
+    expect(w.emitted("filterMac")).toEqual([["mac-a"], ["all"]]);
+    expect(w.emitted("choose")).toBeUndefined();
+  });
+
   it("shows remote target-Mac warning banner for both Permission and Ask-shaped Stop, and handles bodyState loading/failed/retry", async () => {
     const stopInit: PopupInit = {
       interaction: {

@@ -39,6 +39,27 @@ pub struct ReloadViewState {
     pub mac_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceView {
+    pub open: bool,
+    pub minimized: bool,
+    #[serde(default)]
+    pub mini: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<WorkspacePreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacePreview {
+    pub request_id: String,
+    pub index: usize,
+    pub question: Option<usize>,
 }
 
 fn default_view() -> String {
@@ -533,6 +554,10 @@ mod tests {
             },
             "view": {
                 "activeRequestId": "req-ask",
+                "workspace": {
+                    "open": true, "minimized": true, "mini": true,
+                    "preview": { "requestId": "req-ask", "index": 0 }
+                },
                 "lastBrowsed": "req-confirm",
                 "visited": ["req-ask", "req-confirm"],
                 "secondary": ["req-confirm"],
@@ -570,6 +595,9 @@ mod tests {
 
         let mut loaded = load_and_consume_in(&base, &handoff_id, 10_500).unwrap();
         assert_eq!(loaded.window, Some(window));
+        let workspace = loaded.view.workspace.as_ref().unwrap();
+        assert!(workspace.open && workspace.minimized && workspace.mini);
+        assert_eq!(workspace.preview.as_ref().unwrap().request_id, "req-ask");
         assert!(
             !base.join(&handoff_id).exists(),
             "handoff directory must be purged immediately after loading"

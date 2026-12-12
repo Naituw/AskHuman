@@ -269,6 +269,19 @@ pub fn dispatch() {
     }
 
     match argv[1].as_str() {
+        "--inbox" => {
+            if !crate::config::AppConfig::load_without_secrets()
+                .experimental
+                .persistent_inbox
+            {
+                crate::app::run_settings(crate::config::AppConfig::load_without_secrets());
+            }
+            if let Err(err) = tauri::async_runtime::block_on(crate::client::open_inbox()) {
+                eprintln!("AskHuman: {err}");
+                exit(1);
+            }
+            exit(0);
+        }
         "__dev-window" => {
             if let Err(error) = crate::development::workbench::run_window(
                 argv.get(2).map(String::as_str).unwrap_or("settings"),

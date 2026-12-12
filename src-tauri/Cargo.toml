@@ -187,6 +187,8 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 # 需 NSResponder：预览控制者作为 NSResponder 子类插入弹窗响应链，方可经 QLPreviewPanelController
 # 协议（acceptsPreviewPanelControl/begin/end）控制面板，从而触发 previewPanel:handleEvent: 回调。
 [target.'cfg(target_os = "macos")'.dependencies]
+# The same patched event loop Tauri uses. Background windows opt out of process activation.
+tao = { version = "=0.35.3", default-features = false }
 # Store channel secrets in the OS keychain (login keychain via Security.framework).
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 objc2 = "0.6"

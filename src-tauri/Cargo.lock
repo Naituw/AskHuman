@@ -2296,6 +2296,7 @@ dependencies = [
  "similar",
  "subtle",
  "sys-locale",
+ "tao",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

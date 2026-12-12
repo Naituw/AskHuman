@@ -772,6 +772,12 @@ export interface PopupInboxRequest {
   kind?: "ask" | "permission" | "stop";
 }
 export interface ReloadViewState {
+  workspace?: {
+    open: boolean;
+    minimized: boolean;
+    mini?: boolean;
+    preview?: { requestId: string; index: number; question: number | null };
+  };
   activeRequestId?: string | null;
   lastBrowsed?: string | null;
   visited: string[];
@@ -816,6 +822,8 @@ export type ReloadDraftPayload =
   | ({ kind: "confirm" } & ConfirmReloadState);
 
 export interface PopupInboxSnapshot {
+  persistent?: boolean;
+  restoreFocus?: boolean;
   updating?: boolean;
   outdated?: boolean;
   reloaded?: boolean;
@@ -1579,6 +1587,7 @@ export interface ExperimentalConfig {
    * 与 `enabled`（只决定是否显示「实验」Tab）互相独立。
    */
   agentNotes: boolean;
+  persistentInbox: boolean;
 }
 
 /** iCloud todo sync settings (the on/off switch is a marker file, not config; spec todo-sync §8). */

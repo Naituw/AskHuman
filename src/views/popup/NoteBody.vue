@@ -10,9 +10,11 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import AnswerComposer from "./AnswerComposer.vue";
 import MessageSection from "./MessageSection.vue";
+import { useWorkspace } from "./inboxWorkspace";
 import PageCardHead from "./PageCardHead.vue";
 import { usePopupContext } from "./context";
 
+const workspace = useWorkspace();
 const props = defineProps<{
   grouped: boolean;
   last: boolean;
@@ -78,7 +80,7 @@ function onFocusOut(event: FocusEvent) {
 
 <template>
   <PageCardHead v-if="grouped" v-bind="memberAttrs" />
-  <MessageSection :member-attrs="memberAttrs" :tools-end-row="toolsEndRow" />
+  <MessageSection :tools-in-head="workspace && grouped" :member-attrs="memberAttrs" :tools-end-row="toolsEndRow" />
   <div
     ref="replyRoot"
     class="question-pane"

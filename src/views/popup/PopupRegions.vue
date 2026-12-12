@@ -15,6 +15,7 @@ import DevVerificationBanner from "./DevVerificationBanner.vue";
 import FindBar from "./FindBar.vue";
 import ConfirmPane from "./ConfirmPane.vue";
 import MessageSection from "./MessageSection.vue";
+import { useWorkspace } from "./inboxWorkspace";
 import QuestionCards from "./QuestionCards.vue";
 import QuestionSkipLink from "./QuestionSkipLink.vue";
 import SequentialPane from "./SequentialPane.vue";
@@ -114,6 +115,7 @@ function onFindFrameKey(event: Event) {
 }
 
 // A mixed visit adopts its flat layout with the second visible card.
+const workspace = useWorkspace();
 const flatNotes = computed(() => facePage.value.onGroupPage.value && (!props.questionId || readyMembers.value.length > 1));
 // The visit owns the target even when a different member becomes its first card.
 const visitDockTargetId = newComposerDockTargetId();
@@ -310,7 +312,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
         <NoteBody v-else-if="member.ctx.isNote.value" :grouped="flatNotes" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
         <template v-else>
           <PageCardHead v-if="member.memberAttrs && flatNotes" kind="ask" v-bind="member.memberAttrs" />
-          <MessageSection :member-attrs="member.memberAttrs" />
+          <MessageSection :member-attrs="member.memberAttrs" :tools-in-head="workspace && !!member.memberAttrs && flatNotes" />
           <QuestionCards v-if="member.ctx.verticalMode.value" :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
           <SequentialPane v-else :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
         </template>

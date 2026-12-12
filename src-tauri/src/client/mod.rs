@@ -176,6 +176,19 @@ async fn background_peer_ready() -> bool {
     !dev || require_development_peer().await.is_ok()
 }
 
+pub(crate) async fn open_inbox() -> Result<(), String> {
+    ensure_running().await.map_err(|e| e.to_string())?;
+    let (_, mut writer) = connect_split().await.map_err(|e| e.to_string())?;
+    ipc::write_msg(
+        &mut writer,
+        &ClientMsg::FocusRequest {
+            request_id: String::new(),
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 async fn ensure_running_inner() -> std::io::Result<()> {
     // 1. 已在运行且 Ok → 直接用。
     match hello_status().await {

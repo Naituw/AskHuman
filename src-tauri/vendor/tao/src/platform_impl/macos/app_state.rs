@@ -287,10 +287,12 @@ impl AppState {
     unsafe {
       let mtm = MainThreadMarker::new().unwrap();
       let ns_app = NSApp(mtm);
-      window_activation_hack(&ns_app);
-      let ignore = get_aux_state_mut(app_delegate).activate_ignoring_other_apps;
-      #[allow(deprecated)]
-      ns_app.activateIgnoringOtherApps(ignore);
+      if crate::platform::macos::ACTIVATE_ON_LAUNCH.load(std::sync::atomic::Ordering::Relaxed) {
+        window_activation_hack(&ns_app);
+        let ignore = get_aux_state_mut(app_delegate).activate_ignoring_other_apps;
+        #[allow(deprecated)]
+        ns_app.activateIgnoringOtherApps(ignore);
+      }
 
       let dock_visible = get_aux_state_mut(app_delegate).dock_visibility;
       if !dock_visible {

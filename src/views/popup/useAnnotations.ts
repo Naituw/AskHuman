@@ -48,6 +48,7 @@ export interface AnnotationDeps {
   keepDraftOnSuspend?: () => boolean;
   /** Written here, read by the todo popover and the quick-reply menu: they stay shut while an editor or list is open. */
   modalOpen: Ref<boolean>;
+  attachmentCount?: () => number;
 }
 
 export function useAnnotations(deps: AnnotationDeps) {
@@ -235,11 +236,11 @@ export function useAnnotations(deps: AnnotationDeps) {
   function removeNote(id: number): void {
     notes.value = notes.value.filter(n => n.id !== id);
     if (editor.value?.id === id) closeEditor(false);
-    if (notes.value.length === 0) {
+    if (notes.value.length === 0 && !deps.attachmentCount?.()) {
       listOpen.value = false;
       restoreFocus();
     } else {
-      listIndex.value = Math.min(listIndex.value, notes.value.length - 1);
+      listIndex.value = Math.min(listIndex.value, Math.max(0, notes.value.length - 1));
     }
     reapply();
   }
@@ -269,7 +270,7 @@ export function useAnnotations(deps: AnnotationDeps) {
   // ===== The list =====
 
   function openList(): void {
-    if (listOpen.value || editor.value || notes.value.length === 0 || deps.suspended()) return;
+    if (listOpen.value || editor.value || (!notes.value.length && !deps.attachmentCount?.()) || deps.suspended()) return;
     rememberFocus();
     pending.value = null;
     listIndex.value = 0;

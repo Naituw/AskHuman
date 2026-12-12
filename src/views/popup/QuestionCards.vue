@@ -3,6 +3,7 @@
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
+import { useWorkspace } from "./inboxWorkspace";
 import AnswerComposer from "./AnswerComposer.vue";
 import TodoAddRow from "./TodoAddRow.vue";
 import TodoQueueFoldButton from "./TodoQueueFoldButton.vue";
@@ -13,6 +14,7 @@ import type { NoteMemberAttrs } from "./pageMemberLink";
 
 defineProps<{ memberAttrs?: NoteMemberAttrs; dockTargetId?: string }>();
 const { t } = useI18n();
+const workspace = useWorkspace();
 const {
   request,
   findPrefix,
@@ -24,6 +26,8 @@ const {
   single,
   selectOnly,
   cardOptionHotkey,
+  optionHotkey,
+  actionQuestionIndex,
   liveTodoOptions,
   isTodoCompleting,
   addedTodoId,
@@ -52,7 +56,7 @@ function bindElement(elements: Map<number, HTMLElement>, bind: typeof setCardRef
     :ref="(el) => bindElement(cards, setCardRef, qi, el as HTMLElement | null)"
     class="q-card"
     v-bind="memberAttrs"
-    :class="{ 'drop-target': dropTargetQ === qi }"
+    :class="{ 'drop-target': dropTargetQ === qi, 'workspace-numbered': workspace && !!q.message }"
     :role="memberAttrs && selectOnly ? 'region' : undefined"
     :aria-label="memberAttrs && selectOnly ? t('popup.question.indexed', { i: qi + 1, n: total }) : undefined"
     :tabindex="memberAttrs && selectOnly ? -1 : undefined"
@@ -64,12 +68,14 @@ function bindElement(elements: Map<number, HTMLElement>, bind: typeof setCardRef
     <div
       class="q-header with-divider"
     >
-      <svg class="q-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <span v-if="workspace && q.message" class="workspace-index" :class="{active: qi === actionQuestionIndex}"
+        :aria-label="t('popup.question.indexed', { i: qi + 1, n: total })">{{ qi + 1 }}</span>
+      <svg v-else class="q-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="9" />
         <path d="M9.2 9.3a2.8 2.8 0 0 1 5.4 1c0 1.9-2.8 2.5-2.8 2.5" />
         <path d="M12 17.2h.01" />
       </svg>
-      <span class="q-label">{{
+      <span v-if="!workspace || !q.message" class="q-label">{{
         t("popup.question.indexed", { i: qi + 1, n: total })
       }}</span>
     </div>
@@ -116,7 +122,9 @@ function bindElement(elements: Map<number, HTMLElement>, bind: typeof setCardRef
             >{{ t("common.attachmentBadge", { n: opt.todoAttachments.length }) }}</span>
           </span>
           <TodoRowActions v-if="liveTodoOptions && opt.todoId" :todo-id="opt.todoId" />
-          <kbd v-if="cardOptionHotkey(qi, i)" class="opt-sc" data-find-skip>{{ cardOptionHotkey(qi, i) }}</kbd>
+          <kbd v-if="workspace && optionHotkey(i)" class="opt-sc" data-find-skip
+            :class="{ 'reserved-key': !cardOptionHotkey(qi, i) }">{{ optionHotkey(i) }}</kbd>
+          <kbd v-else-if="cardOptionHotkey(qi, i)" class="opt-sc" data-find-skip>{{ cardOptionHotkey(qi, i) }}</kbd>
         </div>
       </template>
       <template v-if="todoAddRowIndex(qi) >= q.predefinedOptions.length">

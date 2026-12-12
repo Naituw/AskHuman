@@ -338,7 +338,7 @@ fn can_position(_: &Window) -> bool {
     true
 }
 #[cfg(target_os = "linux")]
-fn can_position(window: &Window) -> bool {
+pub(super) fn can_position(window: &Window) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
         .window_handle()

@@ -22,6 +22,8 @@ export interface MacFilterOption {
 }
 
 const props = defineProps<{
+  persistent?: boolean;
+  filterDots?: Set<string>;
   projects: readonly ProjectRows[];
   total: number;
   noteCount?: number;
@@ -36,11 +38,15 @@ const props = defineProps<{
   droppable?: ReadonlySet<string>;
   dropTarget?: string | null;
   dwell?: { id: string; ms: number } | null;
-  /** Visual-only Mac filter pills shown when remote Mac requests are present. */
+  /** Available sources including the unfiltered list. */
   macFilters?: readonly MacFilterOption[];
   macFilter?: string;
 }>();
 const emit = defineEmits<{
+  toggle: [];
+  tool: [tool: typeof tools[number]];
+  closeWorkspace: [];
+  cancelAll: [];
   choose: [id: string];
   remember: [];
   mark: [id: string];
@@ -51,10 +57,38 @@ const emit = defineEmits<{
   expand: [];
   /** A peek's way back to the small window. */
   shrink: [];
-  /** Switch visual-only Mac filter pill. */
+  /** Change which sources the list displays. */
   filterMac: [id: string];
 }>();
 const { t } = useI18n();
+const scope = computed(() => props.macFilter && props.macFilter !== "all"
+  ? props.macFilters?.find(m => m.id === props.macFilter)
+  : undefined);
+const devices = computed(() => !!scope.value || (props.macFilters?.length ?? 0) > 2);
+const summary = computed(() => {
+  if (!scope.value) return { asks: props.total, notes: props.noteCount ?? 0 };
+  let notes = 0;
+  for (const project of props.projects) for (const row of project.rows) notes += row.noteCount;
+  return { asks: scope.value.count - notes, notes };
+});
+type ToolbarMenu = { anchor: HTMLElement; x: number; y: number };
+const actions = ref<ToolbarMenu | null>(null);
+const deviceMenu = ref<ToolbarMenu | null>(null);
+watch(devices, shown => { if (!shown) deviceMenu.value = null; });
+function chooseDevice(id: string) {
+  deviceMenu.value = null;
+  emit("filterMac", id);
+}
+function toggleActions(event: MouseEvent, isDeviceMenu = false) {
+  const anchor = event.currentTarget as HTMLElement;
+  const { right, bottom } = anchor.getBoundingClientRect();
+  const target = isDeviceMenu ? deviceMenu : actions;
+  target.value = target.value ? null : { anchor, x: right, y: bottom + 4 };
+}
+const tools = ["agents", "todos", "history", "settings"] as const;
+function timeLabel(ms: number) {
+  return ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false}) : "";
+}
 const heading = computed(() => t(props.total === 0 && props.noteCount ? "popup.inbox.notes" : "popup.inbox.pending"));
 
 function agentLabel(request: PopupInboxRequest) {
@@ -69,7 +103,7 @@ function hasKnownAgent(request: PopupInboxRequest) {
 }
 // A question that came with notes keeps what came with it on this line, so it has the line even when nothing else would.
 function showRowMeta(row: PageRow) {
-  return !hasKnownAgent(row.face) || Boolean(row.sessionTitle) || row.hasDraft || isMixed(row);
+  return props.persistent || !hasKnownAgent(row.face) || Boolean(row.sessionTitle) || row.hasDraft || isMixed(row);
 }
 function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || t("popup.inbox.unknownProject"); }
 
@@ -100,7 +134,7 @@ const canDrop = (row: PageRow) => row.memberIds.some(id => props.droppable?.has(
 const menu = ref<{ key: string; x: number; y: number } | null>(null);
 const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => isFolded(row) && row.rowKey === menu.value?.key));
 function openMenu(event: MouseEvent, row: PageRow) {
-  if (!isFolded(row) || props.blocked) return;
+  if (!isFolded(row) || props.blocked || (props.persistent && !row.canAcknowledgeAll)) return;
   event.preventDefault();
   menu.value = { key: row.rowKey, x: event.clientX, y: event.clientY };
 }
@@ -116,7 +150,50 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 <template>
   <aside class="inbox-sidebar" :inert="blocked" :aria-label="heading">
     <div class="sb-lift">
-      <header class="inbox-heading" data-tauri-drag-region>
+      <header v-if="persistent" class="workspace-list-head" data-tauri-drag-region="deep">
+        <div class="workspace-chrome" data-tauri-drag-region="deep">
+          <button type="button" :aria-label="t('popup.workspace.menu')" aria-haspopup="menu" :aria-expanded="!!actions" @click="toggleActions">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+          <button type="button" :aria-label="t('popup.workspace.toggle')" @click="emit('toggle')">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg>
+          </button>
+          <InboxRowMenu v-if="actions" v-bind="actions" persistent @close="actions = null">
+            <button class="irm-item" type="button" role="menuitem" @click="actions = null; emit('closeWorkspace')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 11h6m-3-3 3 3-3 3"/></svg>
+              {{ t('popup.workspace.collapse') }}
+            </button>
+            <button v-if="total || noteCount" class="irm-item danger" type="button" role="menuitem" @click="actions = null; emit('cancelAll')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>
+              {{ t('popup.workspace.cancel') }}
+            </button>
+          </InboxRowMenu>
+        </div>
+        <div class="workspace-wordmark" data-tauri-drag-region="deep">
+          <div class="workspace-brand" data-tauri-drag-region="deep">
+            <strong data-tauri-drag-region="deep">Ask<span>Human</span></strong>
+          </div>
+          <component :is="devices ? 'button' : 'div'" class="workspace-counts" :class="{ unread: filterDots?.size }"
+            :type="devices ? 'button' : undefined" :aria-haspopup="devices ? 'menu' : undefined"
+            :aria-expanded="devices ? !!deviceMenu : undefined" :title="devices ? t('popup.inbox.filterByMac') : undefined"
+            :data-tauri-drag-region="devices ? undefined : 'deep'" @click="devices && toggleActions($event, true)">
+            <b v-if="scope">{{ scope.label }}</b>
+            <span v-if="!scope || summary.asks || !summary.notes">{{ t("popup.inbox.pending") }} {{ summary.asks }}</span>
+            <span v-if="summary.notes" class="note-total">{{ t("popup.inbox.notes") }} {{ summary.notes }}</span>
+            <svg v-if="devices" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.4 3.5-3.4" /></svg>
+          </component>
+          <InboxRowMenu v-if="deviceMenu" v-bind="deviceMenu" devices persistent @close="deviceMenu = null">
+            <button v-for="source in macFilters" :key="source.id" type="button" role="menuitemradio"
+              class="irm-item" :data-mac-filter="source.id" :aria-checked="source.id === (macFilter ?? 'all')" @click="chooseDevice(source.id)">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path v-if="source.id === (macFilter ?? 'all')" d="M2.5 8.5 6 12 13.5 4.5"/></svg>
+              <span>{{ source.id === "all" ? t("popup.workspace.devices") : source.label }}</span>
+              <i v-if="filterDots?.has(source.id)" :aria-label="t('popup.inbox.unread')" />
+              <small>{{ source.count }}</small>
+            </button>
+          </InboxRowMenu>
+        </div>
+      </header>
+      <header v-else class="inbox-heading" data-tauri-drag-region>
         <span data-tauri-drag-region>
           {{ heading }} <span class="inbox-count" data-tauri-drag-region>{{ total || noteCount || 0 }}</span>
           <span v-if="total && noteCount" class="inbox-note-count" data-tauri-drag-region>{{ " · " }}{{ t('popup.inbox.notes') }} {{ noteCount }}</span>
@@ -129,7 +206,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>
         </button>
       </header>
-      <div v-if="macFilters && macFilters.length > 1" class="inbox-mac-filters" role="tablist" :aria-label="t('popup.inbox.filterByMac')">
+      <div v-if="!persistent && macFilters && macFilters.length > 1" class="inbox-mac-filters" role="tablist" :aria-label="t('popup.inbox.filterByMac')">
         <button
           v-for="pill in macFilters"
           :key="pill.id"
@@ -148,9 +225,20 @@ function chooseFromMenu(act: (row: PageRow) => void) {
       <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')">
         <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
           <h2 :title="group.hostName ? `${group.hostName} · ${group.displayProject || projectName(group.path)}` : group.path">
-            {{ group.displayProject || projectName(group.path) }}
-            <em v-if="group.hostName" class="inbox-host-badge">{{ group.hostName }}</em>
-            <span>{{ group.requestCount }}</span>
+            <template v-if="persistent">
+              <b>{{ group.displayProject || projectName(group.path) }}</b>
+              <button v-if="devices && !scope && group.rows.every(row => row.hostId === group.hostId)" type="button" class="device-source"
+                :title="t('popup.workspace.deviceOnly', { name: group.hostName || t('popup.inbox.thisMac') })"
+                @click="chooseDevice(group.hostId ?? 'local')">
+                {{ group.hostName || t("popup.inbox.thisMac") }}
+              </button>
+              <span v-else-if="!devices && !scope && group.hostName">{{ group.hostName }}</span>
+            </template>
+            <template v-else>
+              {{ group.displayProject || projectName(group.path) }}
+              <em v-if="group.hostName" class="inbox-host-badge">{{ group.hostName }}</em>
+              <span>{{ group.requestCount }}</span>
+            </template>
           </h2>
           <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
             <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
@@ -166,13 +254,13 @@ function chooseFromMenu(act: (row: PageRow) => void) {
                 </span>
               </span>
               <span class="inbox-row-content">
-                <strong><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <strong><span v-if="row.hostName && (!persistent || group.rows.some(other => other.hostName !== row.hostName))" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span v-if="showRowMeta(row)" class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
                   <span v-if="!hasKnownAgent(row.face)" class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
                   <template v-if="row.sessionTitle">
                     <span v-if="!hasKnownAgent(row.face)" class="inbox-source-separator" aria-hidden="true">/</span>
                     <span class="inbox-session" :title="row.sessionTitle">
-                      <SessionIcon />
+                      <SessionIcon v-if="!persistent" />
                       <span class="inbox-session-title" :title="row.sessionTitle">{{ row.sessionTitle }}</span>
                     </span>
                   </template>
@@ -182,6 +270,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
                     <span v-if="plainNotes(row)" class="inbox-row-count" data-kind="note" :title="noteTag(row)"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>{{ plainNotes(row) }}</span>
                   </span>
                   <em v-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
+                  <time v-if="persistent">{{ timeLabel(row.faceTime) }}</time>
                 </span>
               </span>
             </button>
@@ -192,7 +281,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
               </button>
               <!-- An archive box at the end of the title with three looks: an icon on hover (answer later), the "later"
                    label on a row that is set aside, and "undo" instead of the label while that row is hovered. -->
-              <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': row.allLater }"
+              <button v-if="!persistent" class="row-flag flag-archive" type="button" :class="{ 'is-secondary': row.allLater }"
                 :aria-label="row.allLater ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
                 :title="row.allLater ? t('popup.inbox.undoLaterHint') : t(isFolded(row) && !isMixed(row) ? 'popup.inbox.laterHintGroup' : 'popup.inbox.laterHint')"
                 @click="row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId)">
@@ -205,9 +294,24 @@ function chooseFromMenu(act: (row: PageRow) => void) {
             </div>
           </div>
         </section>
+        <div v-if="persistent && !projects.length && (total || noteCount)" class="workspace-filtered">
+          <p>{{ t("popup.workspace.filtered") }}</p>
+          <button class="btn" @click="emit('filterMac','all')">{{ t("popup.workspace.all") }}</button>
+        </div>
       </nav>
+      <div v-if="persistent" class="workspace-tools" :aria-label="t('popup.workspace.tools')">
+        <button v-for="tool in tools" :key="tool" type="button" @click="emit('tool', tool)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path v-if="tool === 'agents'" d="M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4"/>
+            <path v-else-if="tool === 'todos'" d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9"/>
+            <path v-else-if="tool === 'history'" d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>
+            <path v-else d="M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/>
+          </svg>
+          {{ t("popup.workspace." + tool) }}
+        </button>
+      </div>
     </div>
-    <InboxRowMenu v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll"
+    <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll"
       @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))" />
   </aside>
 </template>

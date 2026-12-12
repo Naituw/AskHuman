@@ -16,6 +16,14 @@ use crate::{
   window::{Window, WindowBuilder},
 };
 
+pub(crate) static ACTIVATE_ON_LAUNCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Controls whether the process takes foreground activation when the event loop starts.
+/// Set before running the application. Explicit window activation is unaffected.
+pub fn set_activate_on_launch(activate: bool) {
+  ACTIVATE_ON_LAUNCH.store(activate, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Additional methods on `Window` that are specific to MacOS.
 pub trait WindowExtMacOS {
   /// Returns a pointer to the cocoa `NSWindow` that is used by this window.

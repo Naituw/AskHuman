@@ -1,5 +1,18 @@
 <script setup lang="ts">
 import type { CSSProperties } from "vue";
+import { useWorkspace } from "./inboxWorkspace";
+
+const workspace = useWorkspace();
+
+// Folding a note editor on mouse-down would move the choice away before its click.
+function keepChoiceInPlace(event: MouseEvent) {
+  if (!workspace.value || !(event.target instanceof Element) || !event.target.closest(".option")
+      || event.target.closest("button")) return;
+  const editor = document.activeElement;
+  if (!(editor instanceof HTMLElement) || !editor.closest(".ng-reply.is-typing")) return;
+  if (event.type === "mousedown") event.preventDefault();
+  else editor.blur();
+}
 
 defineProps<{
   shellStyle: CSSProperties;
@@ -47,6 +60,8 @@ defineProps<{
         @wheel.passive="onContentWheel"
         @touchstart.passive="clearLayoutScroll"
         @pointerdown.self="clearLayoutScroll"
+        @mousedown.left="keepChoiceInPlace"
+        @click="keepChoiceInPlace"
         @keydown.capture="onContentKeydown"
         @animationend="onContentAnimation"
         @animationcancel="onContentAnimation"

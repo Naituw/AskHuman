@@ -156,6 +156,8 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::popup_project_info,
         crate::commands::popup_open_terminal,
         crate::app::popup_title::popup_set_session_title,
+        crate::commands::open_inbox,
+        crate::app::inbox_window::popup_workspace,
         crate::commands::popup_inbox_init,
         crate::commands::popup_inbox_activate,
         crate::commands::popup_inbox_idle,

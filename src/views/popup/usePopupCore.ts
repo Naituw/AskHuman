@@ -538,11 +538,26 @@ export function usePopupCore(scope?: PopupScope) {
     return value;
   }
 
+  // Scroll padding is the space occupied by the translucent header and footer.
+  // Both manual navigation and the pinned editor use the same readable area.
+  function readingInsets(root: HTMLElement) {
+    const style = getComputedStyle(root);
+    return { start: parseFloat(style.scrollPaddingTop) || 0, end: parseFloat(style.scrollPaddingBottom) || 0 };
+  }
+  function readingViewport(root: HTMLElement) {
+    const rect = root.getBoundingClientRect();
+    const { start, end } = readingInsets(root);
+    const top = rect.top + start;
+    const bottom = rect.top + root.clientHeight - end;
+    return { top, bottom, height: bottom - top };
+  }
+
   function composerGeometry(i: number): ComposerDockGeometry | null {
     const root = contentRef.value;
     const anchor = composerAnchorRefs.value[i];
     if (!root || !anchor) return null;
     const viewport = root.getBoundingClientRect();
+    const { start, end } = readingInsets(root);
     const anchorRect = anchor.getBoundingClientRect();
     const liveHomeHeight =
       dockedComposerQ.value === i
@@ -578,9 +593,9 @@ export function usePopupCore(scope?: PopupScope) {
       homeTop: anchorRect.top,
       homeBottom: anchorRect.top + homeHeight,
       dockedHomeHeight,
-      viewportTop: viewport.top,
-      viewportBottom: viewport.bottom,
-      viewportBottomAfterUndock: viewport.bottom + releasedHeight,
+      viewportTop: viewport.top + start,
+      viewportBottom: viewport.bottom - end,
+      viewportBottomAfterUndock: viewport.bottom - end + releasedHeight,
     };
   }
 
@@ -782,10 +797,10 @@ export function usePopupCore(scope?: PopupScope) {
   // 跳到末题、中间题选不中」）；且因用真实卡片边界，超长题在其铺满视口期间持续保持 active（高度自适应）。
   // Keep scroll-spy from overriding keyboard/button navigation during NAV_LOCK_MS.
   function readingLineY(root: HTMLElement): number {
-    const r = root.getBoundingClientRect();
+    const r = readingViewport(root);
     const max = root.scrollHeight - root.clientHeight;
     const p = max > 0 ? Math.min(1, Math.max(0, root.scrollTop / max)) : 0;
-    return r.top + p * root.clientHeight;
+    return r.top + p * r.height;
   }
   function activeForScroll(root: HTMLElement): number {
     const line = readingLineY(root);
@@ -844,6 +859,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (!verticalMode.value) return;
     const root = contentRef.value;
     if (!root) return;
+    const { start, end } = readingInsets(root);
     io = new IntersectionObserver(
       (entries) => {
         for (const en of entries) {
@@ -852,7 +868,7 @@ export function usePopupCore(scope?: PopupScope) {
           if (!Number.isNaN(idx)) markVisited(idx);
         }
       },
-      { root, threshold: 0 }
+      { root, rootMargin: `${-start}px 0px ${-end}px 0px`, threshold: 0 }
     );
     for (const el of sentinelRefs.value) if (el) io.observe(el);
   }
@@ -1853,7 +1869,16 @@ export function usePopupCore(scope?: PopupScope) {
     ) {
       activateComposer(i);
     }
+    const field = inputRefs.value[i];
+    const before = field?.clientHeight;
     autoGrow(i, inputMayShrinkTextarea(event));
+    if (field && before && field.clientHeight > before && field === document.activeElement
+        && field.selectionEnd === field.value.length && contentRef.value?.contains(field)) {
+      const root = contentRef.value;
+      const { bottom } = readingViewport(root);
+      const overflow = field.getBoundingClientRect().bottom - bottom;
+      if (overflow > 0 && readingInsets(root).end) root.scrollTop += overflow + 8;
+    }
     // What is typed may be an `@word`; the text of an input method still being composed is not looked at until it ends.
     if (!(event as InputEvent).isComposing && composingQ !== i) mention.refreshTodoMention(i, true);
   }
@@ -1891,11 +1916,11 @@ export function usePopupCore(scope?: PopupScope) {
     const el = cardRefs.value[i];
     if (!root || !el) return true;
     const margin = 16;
-    const rootRect = root.getBoundingClientRect();
+    const rootRect = readingViewport(root);
     const elRect = el.getBoundingClientRect();
     return (
       elRect.top >= rootRect.top + margin &&
-      elRect.bottom <= rootRect.top + root.clientHeight - margin
+      elRect.bottom <= rootRect.bottom - margin
     );
   }
 
@@ -1905,10 +1930,10 @@ export function usePopupCore(scope?: PopupScope) {
     const root = contentRef.value;
     const el = cardRefs.value[i];
     if (!root || !el) return false;
-    const rootRect = root.getBoundingClientRect();
+    const rootRect = readingViewport(root);
     const elRect = el.getBoundingClientRect();
     return (
-      elRect.top >= rootRect.top + root.clientHeight || elRect.bottom <= rootRect.top
+      elRect.top >= rootRect.bottom || elRect.bottom <= rootRect.top
     );
   }
 
@@ -1943,14 +1968,14 @@ export function usePopupCore(scope?: PopupScope) {
     const anchor = i === null ? null : composerAnchorRefs.value[i];
     if (i === null || !root || !anchor) return;
     if (verticalMode.value) setActive(i, false);
-    const rootRect = root.getBoundingClientRect();
+    const rootRect = readingViewport(root);
     const anchorRect = anchor.getBoundingClientRect();
     const offsetTop = anchorRect.top - rootRect.top + root.scrollTop;
     const homeHeight = composerHomeHeights[i] ?? 0;
     const max = Math.max(0, root.scrollHeight - root.clientHeight);
     const top = Math.max(
       0,
-      Math.min(max, offsetTop + homeHeight - root.clientHeight + 16)
+      Math.min(max, offsetTop + homeHeight - rootRect.height + 16)
     );
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     returnFocusQ = i;
@@ -1970,7 +1995,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (max <= 0) return; // 内容未超视口：无可滚动空间（active 由 setActive 直接置位）
     // 已完整可见（含上下 16px 呼吸位）就**不滚动**：避免「目标题本就在屏内还硬滚一段」（用户反馈）。
     if (isCardFullyVisible(i)) return;
-    const rootRect = root.getBoundingClientRect();
+    const rootRect = readingViewport(root);
     const elRect = el.getBoundingClientRect();
     const offsetTop = elRect.top - rootRect.top + root.scrollTop;
     const top = Math.max(0, Math.min(max, offsetTop - 16));
@@ -2728,6 +2753,7 @@ export function usePopupCore(scope?: PopupScope) {
   const annotations = useAnnotations({
     target: annotationTarget,
     annotationRootEl,
+    attachmentCount: (): number => attachmentAnnotations.attachmentAnnotationCount.value,
     submitWithBareEnter,
     insertNewline: insertNewlineInFocusedTextarea,
     suspended: () =>
@@ -3876,6 +3902,7 @@ export function usePopupCore(scope?: PopupScope) {
     // 题目与作答
     questions,
     total,
+    isAnswered,
     isMulti,
     verticalMode,
     selectOnly,

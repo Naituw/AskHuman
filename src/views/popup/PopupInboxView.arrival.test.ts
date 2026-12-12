@@ -80,6 +80,108 @@ describe("inbox arrival lifecycle", () => {
   async function step(time: number) {
     now = time; const batch = [...frames.values()]; frames.clear(); batch.forEach(cb => cb(time)); await nextTick();
   }
+  const actions = () => mocks.invoke.mock.calls.filter(([name]) => name === "popup_workspace").map(([, args]) => args.action);
+  it("opens the empty workspace, keeps its tools after a round and never submits on close", async () => {
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    expect(actions()).toContainEqual({ kind: "reveal" });
+    expect(view.get(".workspace-empty").text()).toContain("All caught up");
+    for (const tool of view.findAll(".workspace-tools button")) await tool.trigger("click");
+    await flushPromises();
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd.startsWith("open_")).map(([cmd]) => cmd))
+      .toEqual(["open_console_target", "open_todos", "open_history", "open_settings"]);
+    expect(view.findAll(".workspace-tools button")).toHaveLength(4);
+    await emit("popup-inbox-show", request("a", 1));
+    expect(view.find(".inbox-sidebar").exists()).toBe(true);
+    expect(view.find(".flag-archive").exists()).toBe(false);
+    await emit("popup-inbox-close");
+    expect(actions()).toContainEqual({ kind: "close" });
+    expect(mocks.invoke.mock.calls.some(([command]) => ["submit_popup", "cancel_popup"].includes(command))).toBe(false);
+    await emit("popup-inbox-focus", "");
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "phone" });
+    expect(view.find(".workspace-empty").exists()).toBe(true);
+    expect(view.findAll(".workspace-tools button")).toHaveLength(4);
+    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
+  });
+  it("prepares a hidden request without marking it read or stealing focus, then reveals that row", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false };
+    const view = await open();
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: false }));
+    expect(actions().some(a => a.kind === "reveal")).toBe(false);
+    expect(view.get(".inbox-row").classes()).toContain("unread");
+    expect(mocks.invoke.mock.calls.some(([name]) => name === "popup_show_window")).toBe(true);
+    await emit("popup-inbox-focus", "a");
+    await emit("popup-app-active", true);
+    expect(view.get(".inbox-row").classes()).not.toContain("unread");
+    await emit("popup-app-active", false);
+    expect(actions().some(a => a.kind === "close")).toBe(false);
+    await emit("popup-inbox-show", request("b", 2));
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "b", foreground: false }));
+    expect(mocks.focus).not.toHaveBeenCalled();
+    await emit("popup-inbox-focus", "gone");
+    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(1);
+    await emit("popup-inbox-focus", "b");
+    expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
+    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
+  });
+  it("flies the first foreground request into its row even after it is opened", async () => {
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    await emit("popup-app-active", true);
+    await emit("popup-inbox-show", request("a", 1));
+    await emit("popup-inbox-presented");
+    expect(view.get(".inbox-row").classes()).not.toContain("unread");
+    expect(view.findAll(".inbox-arrival-floater")).toHaveLength(1);
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: true }));
+  });
+  it("notifies about each new member of a cold mixed page only on first delivery", async () => {
+    const note = { ...request("n", 1), agentSessionId: "same" };
+    if (note.interaction.type === "ask") note.interaction.request.async = true;
+    snapshot = { persistent: true, requests: [note, { ...request("q", 2), agentSessionId: "same" }], recovered: false };
+    await open();
+    expect(actions().filter(a => a.arrival).map(a => a.arrival)).toEqual(["n", "q"]);
+    expect(actions().some(a => a.kind === "reveal")).toBe(false);
+    wrapper?.unmount();
+    mocks.invoke.mockClear();
+    snapshot.reloaded = true;
+    await open();
+    expect(actions().some(a => a.arrival)).toBe(false);
+  });
+  it("keeps a minimized first arrival unread until the window is actually restored", async () => {
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    await emit("popup-app-active", true);
+    await emit("popup-inbox-minimized", true);
+    await emit("popup-inbox-show", request("a", 1));
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: false }));
+    expect(view.get(".inbox-row").classes()).toContain("unread");
+    await emit("popup-inbox-minimized", false);
+    expect(view.get(".inbox-row").classes()).not.toContain("unread");
+    expect(actions()).toContainEqual({ kind: "foreground" });
+  });
+  it("restores a minimized workspace on switching back to the app, without selecting a newer arrival", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-app-active", true);
+    await emit("popup-inbox-minimized", true);
+    await emit("popup-app-active", false);
+    await emit("popup-inbox-show", request("b", 2));
+    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(1);
+    await emit("popup-app-active", true);
+    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
+    expect(view.get('[data-inbox-row="a"]').classes()).toContain("selected");
+    expect(view.get('[data-inbox-row="b"]').classes()).toContain("unread");
+  });
+  it("does not acknowledge unread notes or cancel the caller when closing a workspace", async () => {
+    const note = request("n", 1);
+    if (note.interaction.type === "ask") note.interaction.request.async = true;
+    snapshot = { persistent: true, requests: [note], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    await emit("popup-inbox-close");
+    expect(actions()).toContainEqual({kind: "close"});
+    expect(view.find(".inbox-close-dialog").exists()).toBe(false);
+    expect(mocks.invoke.mock.calls.some(([name]) => ["submit_popup","cancel_popup"].includes(name))).toBe(false);
+  });
   it("keeps the current editor, selection and composition focus while two notices overlap", async () => {
     const view = await open();
     expect(view.findAll(".inbox-arrival-floater")).toHaveLength(0);

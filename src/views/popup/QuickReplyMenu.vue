@@ -8,8 +8,10 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { primaryShortcutLabel } from "../../lib/platform";
 import { usePopupContext } from "./context";
+import { useWorkspace } from "./inboxWorkspace";
 
 const { t } = useI18n();
+const workspace = useWorkspace();
 const {
   quickReplyAvailable,
   quickReplyOpen,
@@ -82,12 +84,15 @@ function onFocusOut(event: FocusEvent) {
       :class="{ open: quickReplyOpen }"
       type="button"
       aria-haspopup="menu"
-      :aria-expanded="quickReplyOpen"
+      :aria-label="t('popup.quickReply.button')" :aria-expanded="quickReplyOpen"
       :disabled="submitting || mixedPageSending"
       :title="t('popup.quickReply.hint', { shortcut })"
       @click="toggleQuickReply()"
     >
-      {{ t("popup.quickReply.button") }}
+      <span class="qr-label">{{ t("popup.quickReply.button") }}</span>
+      <svg v-if="workspace" class="qr-compact" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M8 16H3l1.5-3A7.5 7 0 1 1 8 16Z M11 5.5 8 10h4l-3 4.5"/>
+      </svg>
       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="m7 15 5 5 5-5" />
         <path d="m7 9 5-5 5 5" />

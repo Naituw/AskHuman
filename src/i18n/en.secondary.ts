@@ -182,6 +182,9 @@ export default {
         newerState: "The sync data comes from a newer AskHuman. Update this Mac first.",
         failed: "Operation failed: {e}",
       },
+      inboxTitle: "Persistent main window",
+      inboxDesc: "Keep the window open after answering. It stays at normal level and shows a compact list for new arrivals in the background. Reopen from the launcher or tray. Changes take effect when pending requests finish.",
+      openInbox: "Open AskHuman",
       agentNotesTitle: "Agent notes",
       agentNotesDesc:
         "Let Agents send you notes that need no answer (AskHuman --no-reply, or no_reply: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the iPhone app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. Off by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",

@@ -365,6 +365,7 @@ pub struct HostState {
     /// Last applied `general.alwaysOnTop` value, so `apply_config` only promotes focused hosted
     /// windows on an actual `false -> true` toggle (not on unrelated theme/language saves).
     always_on_top: AtomicBool,
+    persistent_inbox: AtomicBool,
     /// Set once the initial `start_status_subscription` probe either receives its first
     /// `TrayState` frame or observes that the daemon is unavailable.
     first_status_done: AtomicBool,
@@ -467,15 +468,20 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
         executable_path,
         binary_stale: AtomicBool::new(false),
         pinned_windows: Mutex::new(PinnedWindows::default()),
-        always_on_top: AtomicBool::new(config.general.always_on_top),
+        always_on_top: AtomicBool::new(
+            config.general.always_on_top && !config.experimental.persistent_inbox,
+        ),
+        persistent_inbox: AtomicBool::new(config.experimental.persistent_inbox),
         first_status_done: AtomicBool::new(false),
         first_status_notify: Notify::new(),
     });
 
+    #[cfg(target_os = "macos")]
+    let persistent = config.experimental.persistent_inbox;
     // 初始活动策略（macOS）：有图标 → accessory（不占 Dock/Cmd-Tab）；off → regular（窗口正常入坞）。
     #[cfg(target_os = "macos")]
     {
-        let policy = if mode == MenuBarIconMode::Off {
+        let policy = if mode == MenuBarIconMode::Off && !persistent {
             tauri::ActivationPolicy::Regular
         } else {
             tauri::ActivationPolicy::Accessory
@@ -526,10 +532,10 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
 }
 
 /// macOS 活动策略：有图标（菜单栏 app）→ accessory（不占 Dock/Cmd-Tab）；off → regular（窗口正常入坞）。
-fn apply_activation_policy(app: &AppHandle, mode: MenuBarIconMode) {
+fn apply_activation_policy(app: &AppHandle, mode: MenuBarIconMode, persistent: bool) {
     #[cfg(target_os = "macos")]
     {
-        let policy = if mode == MenuBarIconMode::Off {
+        let policy = if mode == MenuBarIconMode::Off && !persistent {
             tauri::ActivationPolicy::Regular
         } else {
             tauri::ActivationPolicy::Accessory
@@ -538,7 +544,7 @@ fn apply_activation_policy(app: &AppHandle, mode: MenuBarIconMode) {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, mode);
+        let _ = (app, mode, persistent);
     }
 }
 
@@ -863,6 +869,10 @@ pub fn refresh_tray(app: &AppHandle) {
         dark_tray,
         setup_pending,
     );
+    let persistent = state.persistent_inbox.load(Ordering::SeqCst);
+    if persistent {
+        sig.push_str("|inbox");
+    }
     sig.push_str(if crate::daemon::handoff::failed() {
         "|handoff-failed"
     } else {
@@ -873,7 +883,7 @@ pub fn refresh_tray(app: &AppHandle) {
     }
 
     if let Some(tm) = state.tray_menu.lock().unwrap().as_mut() {
-        let specs = build_specs(
+        let mut specs = build_specs(
             up,
             lang,
             &data,
@@ -883,6 +893,13 @@ pub fn refresh_tray(app: &AppHandle) {
             &update_action,
             setup_pending,
         );
+        if persistent {
+            let title = match lang {
+                Lang::Zh => "打开 AskHuman",
+                Lang::En => "Open AskHuman",
+            };
+            specs.insert(0, super::tray_menu::Node::item("open_inbox", title, true));
+        }
         if tm.is_tracking() {
             tm.append_agents(specs);
             // The close callback invalidates this signature before applying the full snapshot.
@@ -1819,6 +1836,10 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// 托盘菜单事件分派（由 launch() 的全局 `on_menu_event` 在宿主进程中调用）。
 pub fn on_menu_event(app: &AppHandle, id: &str) {
+    if id == "open_inbox" {
+        tauri::async_runtime::spawn(crate::client::open_inbox());
+        return;
+    }
     // 待答子菜单项：聚焦对应弹窗（向 daemon 发 FocusRequest，由 daemon 转发到该请求的弹窗进程）。
     if let Some(request_id) = id.strip_prefix("focus_req:") {
         let request_id = request_id.to_string();
@@ -2285,7 +2306,11 @@ pub(crate) fn should_pin_above_popup(app: &AppHandle, cfg: &AppConfig) -> bool {
         .map(|s| {
             let daemon_up = s.daemon_up.load(Ordering::SeqCst);
             let active_requests = s.data.lock().unwrap().active_requests;
-            should_pin_above_popup_for(cfg.general.always_on_top, daemon_up, active_requests)
+            should_pin_above_popup_for(
+                cfg.general.always_on_top && !cfg.experimental.persistent_inbox,
+                daemon_up,
+                active_requests,
+            )
         })
         .unwrap_or(false)
 }
@@ -3098,14 +3123,15 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
             let _ = app.emit("settings-updated", general);
         }
     }
-    let prev_always_on_top = state
-        .always_on_top
-        .swap(cfg.general.always_on_top, Ordering::SeqCst);
+    let persistent = cfg.experimental.persistent_inbox;
+    let prev_persistent = state.persistent_inbox.swap(persistent, Ordering::SeqCst);
+    let always_on_top = cfg.general.always_on_top && !persistent;
+    let prev_always_on_top = state.always_on_top.swap(always_on_top, Ordering::SeqCst);
     let daemon_up = state.daemon_up.load(Ordering::SeqCst);
     let active_requests = state.data.lock().unwrap().active_requests;
     if should_promote_focused_on_config_change(
         prev_always_on_top,
-        cfg.general.always_on_top,
+        always_on_top,
         daemon_up,
         active_requests,
     ) {
@@ -3123,7 +3149,7 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
         if promoted {
             unpin_hosted_windows_if_not_needed(app, cfg);
         }
-    } else if !cfg.general.always_on_top {
+    } else if !always_on_top {
         unpin_hosted_windows_if_not_needed(app, cfg);
     }
     let new_lang = Lang::resolve(&cfg.general.language);
@@ -3133,8 +3159,11 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
     *state.mode.lock().unwrap() = new_mode;
     *state.away_cfg.lock().unwrap() = cfg.general.away.clone();
 
+    if new_mode != old_mode || prev_persistent != persistent {
+        apply_activation_policy(app, new_mode, persistent);
+        refresh_tray(app);
+    }
     if new_mode != old_mode {
-        apply_activation_policy(app, new_mode);
         match new_mode {
             MenuBarIconMode::Off => {
                 let _ = ensure_tray(app, false);

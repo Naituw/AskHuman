@@ -85,6 +85,24 @@ describe("the mixed page's skip to question button", () => {
     expect(scroll.mock.contexts[scroll.mock.contexts.length - 1]).toBe(target.element);
   });
 
+  it("keeps the two navigation arrows independent from the final submit action", async () => {
+    rig.workspace();
+    await rig.mountInbox(noteToSend("n", 1), questionForm(2, false, false));
+    const pane = rig.pane("q");
+    const next = pane.get(".nav-primary");
+    expect(next.attributes("aria-label")).toBe("Next");
+    expect(next.find("kbd").exists()).toBe(false);
+    expect(pane.find(".nav-submit").exists()).toBe(false);
+    await next.trigger("click");
+    await flushPromises();
+    expect(next.attributes("disabled")).toBeDefined();
+    expect(pane.get(".nav-submit").text()).toContain("Submit");
+    await pane.get(".nav-previous").trigger("click");
+    await flushPromises();
+    expect(next.attributes("disabled")).toBeUndefined();
+    expect(rig.invoke.mock.calls.some(([cmd]) => cmd === "submit_popup")).toBe(false);
+  });
+
   it("focuses the multipart textbox for the current question index", async () => {
     await rig.mountInbox(noteToSend("n", 1), questionForm(2, false, false));
     const pane = rig.pane("q");

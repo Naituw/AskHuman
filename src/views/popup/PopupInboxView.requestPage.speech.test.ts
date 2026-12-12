@@ -410,6 +410,21 @@ describe("speech on real popup forms", () => {
     expect(values(n, q, b)).toEqual(["before switch", "", ""]);
   });
 
+  it("stops recording when the workspace closes and keeps the text for its return", async () => {
+    rig.workspace();
+    await rig.mountInbox(noteToSend("n1", 1), question());
+    const n = (await openNote()).element;
+    await note().get(".mic-btn").trigger("click");
+    await startReady("workspace draft");
+    rig.events.get("popup-inbox-close")!({ payload: undefined });
+    await flushPromises();
+    expect(calls).toEqual([start, stop]);
+    await stopped();
+    rig.events.get("popup-inbox-focus")!({ payload: "" });
+    await flushPromises();
+    expect(n.value).toBe("workspace draft");
+  });
+
   it("stops when Answer later collapses the visit into the mini window", async () => {
     await rig.mountInbox(noteToSend("n1", 1), question());
     const n = (await openNote()).element;

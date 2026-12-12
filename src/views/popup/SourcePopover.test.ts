@@ -34,6 +34,36 @@ describe("source information cards",()=>{
     expect(mocks.agent).toHaveBeenCalledWith("request-a");expect(mocks.project).not.toHaveBeenCalled();
     await wrapper.find("button").trigger("click");expect(mocks.click).toHaveBeenCalledOnce();
   });
+  it("opens the workspace session on click and targets its existing terminal", async () => {
+    const wrapper = start();
+    await wrapper.setProps({ clickOnly: true, canFocusTerminal: true, receivedAt: Date.now() });
+    await hover(wrapper);
+    expect(mocks.agent).not.toHaveBeenCalled();
+    await wrapper.find("button").trigger("click");
+    await flushPromises();
+    const card = document.querySelector(".session-card")!;
+    expect(card.textContent).toContain("Received");
+    expect(card.textContent).toContain("High");
+    expect(card.textContent).toContain("90% left");
+    expect(card.querySelector<HTMLElement>(".session-usage span")!.style.width).toBe("10%");
+    expect(wrapper.emitted("focusTerminal")).toBeUndefined();
+    card.querySelector<HTMLButtonElement>(".session-terminal")!.click();
+    await nextTick();
+    expect(wrapper.emitted("focusTerminal")).toHaveLength(1);
+    expect(mocks.terminal).not.toHaveBeenCalled();
+    expect(document.querySelector(".session-card")).toBeNull();
+  });
+  it("uses just the remote identity when no local session actions are available", async () => {
+    const wrapper = start();
+    await wrapper.setProps({ clickOnly: true, remote: "Mac mini" });
+    await wrapper.find("button").trigger("click");
+    await flushPromises();
+    const card = document.querySelector(".session-card")!;
+    expect(card.textContent).toContain("Mac mini");
+    expect(card.querySelector(".session-terminal")).toBeNull();
+    expect(card.querySelector(".session-settings")).toBeNull();
+    expect(mocks.agent).not.toHaveBeenCalled();
+  });
   it("copies the full identity and closes on Escape without cancelling the question",async()=>{
     const cancel=vi.fn();window.addEventListener("keydown",cancel);
     const wrapper=start();await hover(wrapper);

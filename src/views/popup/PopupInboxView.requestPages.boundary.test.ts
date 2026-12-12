@@ -163,7 +163,8 @@ describe("the desktop question boundary", () => {
     expect(rows()).toEqual([]);
   });
 
-  it("keeps the unread late note displayed when retrying Q's failed cancellation", async () => {
+  it.each([false, true])("keeps the late note through a cancellation retry and marks it seen in the foreground workspace (%s)", async persistent => {
+    if (persistent) rig.workspace();
     const host = holdSubmissions(rig);
     await mountInbox(n1(), n2(), q());
     await arrive(n3());
@@ -181,7 +182,7 @@ describe("the desktop question boundary", () => {
     await settleNote(host, "n2");
     expect(shown()).toBe("n3");
     expect(pane("n3").element).toBe(frame);
-    expect(row("n3").classes()).toContain("unread");
+    expect(row("n3").classes().includes("unread")).toBe(!persistent);
     expect(terminalInvokes()).toEqual([submission("n1", "", ["Received"]), submission("n2", "", ["Received"]),
       ["cancel_popup", { requestId: "q" }], submission("n2", "", ["Received"])]);
   });

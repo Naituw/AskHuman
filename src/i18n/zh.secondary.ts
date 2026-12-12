@@ -182,6 +182,9 @@ export default {
         newerState: "同步数据来自更新版本的 AskHuman，请先升级本机。",
         failed: "操作失败：{e}",
       },
+      inboxTitle: "常驻主窗口",
+      inboxDesc: "答完后保留主窗口。主窗口不置顶，切到其他应用时用小窗提醒。可从应用启动器或菜单找回。有未完成请求时，本轮处理完后切换。",
+      openInbox: "打开 AskHuman",
       agentNotesTitle: "Agent 留言",
       agentNotesDesc:
         "允许 Agent 发送无需回答的留言（AskHuman --no-reply，MCP 为 no_reply: true）并继续执行任务。留言在作答窗口、iPhone App 和 IM 渠道中显示为「无需回复」卡片，也可以回复。Agent 在会话开始时读取此选项，因此仅对开启之后新启动的会话生效。默认关闭；关闭时 Cursor 离开汇报沿用之前的卡片，排队的消息仍在 Agent 下一次调用工具时送达。",
