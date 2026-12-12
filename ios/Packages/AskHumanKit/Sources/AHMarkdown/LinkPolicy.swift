@@ -10,6 +10,8 @@ public enum LinkAction: Equatable, Sendable {
     /// scheme. There is no list of schemes to allow: opening needs none (only asking beforehand whether an app
     /// would, which is not done), and the person sees where a link goes before it leaves the app.
     case app
+    /// A link to a todo (`askhuman://todo/<id>`): it opens inside the app, never in another one.
+    case todo(String)
     /// Nothing to follow: no scheme, or one that runs script or reads local data instead of leading to an app.
     case ignore
 }
@@ -22,6 +24,11 @@ public enum LinkPolicy {
     static let refused: Set<String> = ["javascript", "vbscript", "file", "data"]
 
     public static func action(for url: URL) -> LinkAction {
+        // A reference to a todo is the app's own element. One whose id is not an id names nothing and is inert, rather
+        // than being offered to another app.
+        if TodoRef.isTodoTarget(url.absoluteString) {
+            return TodoRef.id(of: url).map(LinkAction.todo) ?? .ignore
+        }
         guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return .ignore }
         switch scheme {
         case "http", "https": return .browser
