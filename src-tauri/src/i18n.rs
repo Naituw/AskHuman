@@ -397,6 +397,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.showNoAttachments" => pick(lang, "Attachments: none", "附件：无"),
         // Where an attachment is, so that whoever took the todo can read it (spec todo-collaboration I11).
         "todo.attachmentPath" => pick(lang, "path: {path}", "路径：{path}"),
+        // Left on a todo's thread when the files sent with a question's answer could not be attached.
+        "todo.answerFilesNotKept" => pick(
+            lang,
+            "📎 Could not attach {names}: {reason}",
+            "📎 未能附上 {names}：{reason}",
+        ),
         // Claims (spec todo-collaboration D3): which Agent is working on a todo.
         "todo.tagReminder" => pick(lang, "reminder for the human", "仅提醒本人"),
         "todo.tagClaimedByYou" => pick(lang, "in progress: you", "进行中：你"),
