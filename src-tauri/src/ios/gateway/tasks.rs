@@ -1,6 +1,6 @@
 //! Interjections, new tasks and the "take over questions" button (plan §4.7).
 //!
-//! Slow host work (listing workspaces, starting a terminal) runs outside the actor and continues
+//! Slow host work (listing workspaces, starting an Agent) runs outside the actor and continues
 //! through [`Cmd::Run`], so questions and answers keep flowing meanwhile.
 
 use std::collections::HashMap;
@@ -34,7 +34,7 @@ pub(crate) struct WorkspaceMap {
 /// A task that was started and is waiting for its Agent session.
 pub(crate) struct TaskWait {
     pub phone_id: String,
-    pub client_msg_id: String,
+    pub status: wire::TaskStatus,
     pub until: i64,
 }
 
@@ -481,6 +481,7 @@ impl Actor {
         let status = wire::TaskStatus {
             client_msg_id: client_msg_id.to_string(),
             stage: stage.to_string(),
+            launch_target: None,
             reason: reason.map(str::to_string),
             agent_key: None,
         };
@@ -510,12 +511,12 @@ impl Actor {
                 JournalLookup::Conflict => {
                     self.task_status(phone_id, &id, "failed", Some("conflict"));
                 }
-                _ if self.live.task_inflight.contains(&id) => {
-                    // The first attempt is still starting the terminal: no second launch.
-                    self.task_status(phone_id, &id, "accepted", None);
-                }
                 _ => {
-                    self.task_status(phone_id, &id, "failed", Some("interrupted"));
+                    if let Some(status) = self.live.task_inflight.get(&id).cloned() {
+                        self.send(phone_id, &status);
+                    } else {
+                        self.task_status(phone_id, &id, "failed", Some("interrupted"));
+                    }
                 }
             }
             return;
@@ -560,8 +561,8 @@ impl Actor {
                 .collect(),
             Err(_) => return self.task_failed(phone_id, &id, "attachment"),
         };
-        self.task_status(phone_id, &id, "accepted", None);
-        self.live.task_inflight.insert(id.clone());
+        let status = self.task_status(phone_id, &id, "accepted", None);
+        self.live.task_inflight.insert(id.clone(), status);
         let launch = TaskLaunch {
             files,
             speed: create.speed,
@@ -582,23 +583,23 @@ impl Actor {
         self.spawn_then(
             async move { host.task_create(launch).await },
             move |actor, result| {
-                actor.live.task_inflight.remove(&id);
+                let mut status = actor.live.task_inflight.remove(&id).unwrap();
                 let early = actor.live.task_early.remove(&id);
-                match result {
-                    Ok(()) => {
-                        let status = actor.task_status(&phone, &id, "launched", None);
-                        actor.finish_journal(&id, t::TASK_STATUS, &status);
-                        let until = actor.now() + TASK_MATCH_TIMEOUT_MS;
-                        actor.live.task_waits.push(TaskWait {
-                            phone_id: phone.clone(),
-                            client_msg_id: id.clone(),
-                            until,
-                        });
-                        if let Some(agent_key) = early {
-                            actor.on_task_matched(&phone, &id, &agent_key);
-                        }
+                let launched = result.is_ok();
+                status.stage = if launched { "launched" } else { "failed" }.into();
+                status.reason = result.err().filter(|reason| !reason.is_empty());
+                actor.send(&phone, &status);
+                actor.finish_journal(&id, t::TASK_STATUS, &status);
+                if launched {
+                    let until = actor.now() + TASK_MATCH_TIMEOUT_MS;
+                    actor.live.task_waits.push(TaskWait {
+                        phone_id: phone.clone(),
+                        status,
+                        until,
+                    });
+                    if let Some(agent_key) = early {
+                        actor.on_task_matched(&phone, &id, &agent_key);
                     }
-                    Err(reason) => actor.task_failed(&phone, &id, &reason),
                 }
             },
         );
@@ -606,30 +607,27 @@ impl Actor {
 
     /// The Agent session of a task showed up: follow it for the phone when there is room.
     pub(super) fn on_task_matched(&mut self, phone_id: &str, client_msg_id: &str, agent_key: &str) {
-        let before = self.live.task_waits.len();
-        self.live
+        let Some(index) = self
+            .live
             .task_waits
-            .retain(|w| !(w.phone_id == phone_id && w.client_msg_id == client_msg_id));
-        if self.live.task_waits.len() == before {
-            if self.live.task_inflight.contains(client_msg_id) {
+            .iter()
+            .position(|w| w.phone_id == phone_id && w.status.client_msg_id == client_msg_id)
+        else {
+            if self.live.task_inflight.contains_key(client_msg_id) {
                 // The session beat the launcher's return: apply the match once it returns.
                 self.live
                     .task_early
                     .insert(client_msg_id.to_string(), agent_key.to_string());
             }
             return;
-        }
+        };
+        let mut status = self.live.task_waits.swap_remove(index).status;
         let followed = self.follow_if_room(phone_id, agent_key);
         self.live.agents_at = 0;
-        self.send(
-            phone_id,
-            &wire::TaskStatus {
-                client_msg_id: client_msg_id.to_string(),
-                stage: if followed { "watching" } else { "launched" }.to_string(),
-                reason: (!followed).then(|| "followLimit".to_string()),
-                agent_key: Some(agent_key.to_string()),
-            },
-        );
+        status.stage = if followed { "watching" } else { "launched" }.into();
+        status.reason = (!followed).then(|| "followLimit".into());
+        status.agent_key = Some(agent_key.into());
+        self.send(phone_id, &status);
     }
 
     pub(super) fn tick_tasks(&mut self, now: i64) {
@@ -641,8 +639,9 @@ impl Actor {
                 .into_iter()
                 .partition(|w| now >= w.until);
         self.live.task_waits = waiting;
-        for wait in expired {
-            self.task_status(&wait.phone_id, &wait.client_msg_id, "unmatched", None);
+        for mut wait in expired {
+            wait.status.stage = "unmatched".into();
+            self.send(&wait.phone_id, &wait.status);
         }
     }
 

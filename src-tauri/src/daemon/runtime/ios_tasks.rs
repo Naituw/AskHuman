@@ -1,5 +1,5 @@
 //! New Agent tasks from the iOS app (docs/plans/ios-channel.md §4.7): what the phone may choose
-//! from, and starting the Agent in a new terminal window through the same launcher IM `/new` uses.
+//! from, and starting the Agent through the same launcher IM `/new` uses.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -97,7 +97,7 @@ fn parent_label(path: &str) -> String {
 struct AgentProbes {
     readiness: Vec<AgentReadiness>,
     /// Where a task started now would run, for the families with a route besides the CLI: Codex's
-    /// App, Cursor's Agents window and Antigravity's App.
+    /// App, Cursor's Agents window, Antigravity's App and a connected DeepSeek Harness.
     statuses: LaunchStatuses,
     /// The Codex executable and data directory a task started now would run on.
     codex_runtime: Option<(PathBuf, PathBuf)>,
@@ -651,6 +651,9 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
     })
     .await
     .map_err(|_| "agentNotReady")??;
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.task_launching(&launch.phone_id, &launch.client_msg_id, route);
+    }
     let permission = effective_permission(
         config.agent_tasks.permission_prompt,
         kind,
@@ -734,8 +737,7 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
     match result {
         Ok(Started::Terminal) => Ok(()),
         Ok(Started::Desktop(answer)) => {
-            // The Codex App and Cursor's Agents window name the session right away: there is
-            // nothing to wait for.
+            // A desktop app or a connected host can name the session right away.
             if let (Some(sid), Some(gateway)) = (answer["sessionId"].as_str(), ios_gateway(state)) {
                 gateway.task_matched(&phone_id, &client_msg_id, &agent_key(kind, sid));
             }

@@ -605,6 +605,7 @@ final class AgentTests: XCTestCase {
         let task = try unwrap(await h.state().tasks.first)
         XCTAssertEqual(task.id, id)
         XCTAssertEqual(task.agentKey, "claude:new1")
+        XCTAssertNil(task.launchLocation, "an older Mac did not report its route")
         XCTAssertTrue(task.isFinal)
         let create = try h.mac.received(TaskCreate.type)[0].body(as: TaskCreate.self)
         XCTAssertEqual(create.clientMsgId, id)
@@ -613,6 +614,44 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(create.permission, "default")
         XCTAssertEqual(create.text, "Fix the build")
         XCTAssertNil(create.todoId)
+    }
+
+    func testLaunchLocationUsesTheReportedRouteForEveryAgent() {
+        let apps: [String: TaskLaunchLocation] = [
+            "codex": .codexDesktop, "cursor": .cursorAgents,
+            "antigravity": .antigravityApp, "dsh": .connectedHarness
+        ]
+        for (kind, location) in apps {
+            XCTAssertEqual(TaskLaunchLocation(target: "desktop", agentKind: kind), location)
+        }
+        for kind in Array(apps.keys) + ["claude", "grok", "pi"] {
+            XCTAssertEqual(TaskLaunchLocation(target: "terminal", agentKind: kind), .terminal)
+        }
+        XCTAssertNil(TaskLaunchLocation(target: "desktop", agentKind: "future"))
+        XCTAssertNil(TaskLaunchLocation(target: "future", agentKind: "codex"))
+    }
+
+    func testTaskLocationFollowsTheMacThroughTimeoutAndReplay() async throws {
+        let h = Harness()
+        h.mac.taskScript = [("accepted", nil, nil)]
+        await h.pair()
+        let draft = TaskDraft(workspaceId: "ws1", workspaceName: "HumanInLoop", agentKind: "codex", agentLabel: "Codex", permission: "default", text: "Go")
+        let id = try await h.engine.createTask(macId: h.mac.macId, draft: draft)
+        await eventually("accepted") { await h.state().tasks.first?.stage == "accepted" }
+        let accepted = try unwrap(await h.state().tasks.first)
+        XCTAssertNil(accepted.launchLocation)
+        await h.mac.sendTaskStatus(id, stage: "launching", launchTarget: "desktop")
+        await eventually("the Mac chose Codex Desktop") { await h.state().tasks.first?.launchLocation == .codexDesktop }
+        await h.mac.sendTaskStatus(id, stage: "unmatched")
+        await eventually("timed out") { await h.state().tasks.first?.stage == "unmatched" }
+        let timedOut = try unwrap(await h.state().tasks.first)
+        XCTAssertEqual(timedOut.launchLocation, .codexDesktop)
+
+        let other = try await h.engine.createTask(macId: h.mac.macId, draft: draft)
+        await h.mac.sendTaskStatus(other, stage: "launched", launchTarget: "terminal")
+        await eventually("a replay can be the first status with a route") {
+            await h.state().tasks.first?.launchLocation == .terminal
+        }
     }
 
     func testALateEarlierStageDoesNotUndoProgress() async throws {

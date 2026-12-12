@@ -2,7 +2,31 @@ import SwiftUI
 import AHCore
 import AHProtocol
 
-/// How a task that was sent is doing: sent, started in a terminal, found as an Agent session.
+private extension TaskProgress {
+    var launchTitle: LocalizedStringKey {
+        switch launchLocation {
+        case .terminal: "Creating a session in a terminal"
+        case .codexDesktop: "Creating a session in Codex Desktop"
+        case .cursorAgents: "Creating a session in Cursor’s Agents window"
+        case .antigravityApp: "Creating a session in the Antigravity app"
+        case .connectedHarness: "Creating a session in the connected DeepSeek Harness"
+        case nil: "Creating a session"
+        }
+    }
+
+    var unmatchedMessage: LocalizedStringKey {
+        switch launchLocation {
+        case .terminal: "No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input."
+        case .codexDesktop: "No session appeared within a minute. Check Codex Desktop on your Mac."
+        case .cursorAgents: "No session appeared within a minute. Check Cursor’s Agents window on your Mac."
+        case .antigravityApp: "No session appeared within a minute. Check the Antigravity app on your Mac."
+        case .connectedHarness: "No session appeared within a minute. Check the connected DeepSeek Harness on your Mac."
+        case nil: "No session appeared within a minute. Check whether the Agent started on your Mac."
+        }
+    }
+}
+
+/// Progress from sending a task to finding its Agent session.
 struct TaskProgressScreen: View {
     let id: String
 
@@ -124,7 +148,7 @@ struct TaskProgressScreen: View {
                 Label("The Agent has not reported in", systemImage: "questionmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.orange)
-                Text("The terminal was opened, but no session showed up within a minute. Look at the terminal window on your Mac. The Agent may be waiting for you there, or it did not start.")
+                Text(task.unmatchedMessage)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -184,7 +208,8 @@ private struct StageList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             row("Sent to your Mac", state: sentState)
-            row("Starting the Agent in a terminal", state: startState)
+            row(task.launchTitle, state: startState)
+                .accessibilityIdentifier("task-launch-stage")
             row("Waiting for the session to appear", state: findState)
         }
         .card()

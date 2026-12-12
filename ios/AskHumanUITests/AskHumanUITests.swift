@@ -1247,6 +1247,7 @@ final class AskHumanUITests: XCTestCase {
         _ = requireElement("task-progress")
         shot("81-task-progress")
         let open = requireElement("task-open-agent", timeout: 30)
+        XCTAssertTrue(requireElement("task-launch-stage").label.contains(localized("in a terminal", "在终端中")))
         // The new Agent is one the Mac notifies about: the page says what to expect.
         let promise = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", localized("when it finishes or fails", "完成或出错时"))).firstMatch
         XCTAssertTrue(promise.waitForExistence(timeout: 5), "the progress page does not say that the Agent will notify")

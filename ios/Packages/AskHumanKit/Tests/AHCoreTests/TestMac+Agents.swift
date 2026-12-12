@@ -99,9 +99,9 @@ extension TestMac {
         for phone in pairedPhones { await sendDown(InterjectConsumed(agentKey: agentKey), to: phone) }
     }
 
-    func sendTaskStatus(_ id: String, stage: String, reason: String? = nil, agentKey: String? = nil) async {
+    func sendTaskStatus(_ id: String, stage: String, reason: String? = nil, agentKey: String? = nil, launchTarget: String? = nil) async {
         for phone in pairedPhones {
-            await sendDown(TaskStatus(clientMsgId: id, stage: stage, reason: reason, agentKey: agentKey), to: phone)
+            await sendDown(TaskStatus(clientMsgId: id, stage: stage, reason: reason, agentKey: agentKey, launchTarget: launchTarget), to: phone)
         }
     }
 
