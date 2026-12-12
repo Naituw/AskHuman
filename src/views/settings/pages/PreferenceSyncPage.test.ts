@@ -2,7 +2,13 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import { openPath, preferenceSync } from "../../../lib/ipc";
-import { labels, optionalPreferences, preferenceSnapshot, refreshPreferences, wordingChanges } from "../../../lib/preferenceSync";
+import {
+  labels,
+  optionalPreferences,
+  preferenceSnapshot,
+  refreshPreferences,
+  wordingChanges,
+} from "../../../lib/preferenceSync";
 import type { AppConfig } from "../../../lib/types";
 import PreferenceSyncPage from "./PreferenceSyncPage.vue";
 
@@ -17,6 +23,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/sample" }));
 
+// jsdom does not implement the native modal API.
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+
 const key = "cursorDesktop.suppressBackgroundCompletionFollowUp";
 const sync = vi.mocked(preferenceSync);
 
@@ -25,8 +36,7 @@ async function joinPreview() {
   await flushPromises();
   await wrapper.get("[data-testid=choose-folder]").trigger("click");
   await flushPromises();
-  await wrapper.get(".btn-primary").trigger("click");
-  await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(true);
   return wrapper;
 }
 
@@ -70,27 +80,34 @@ describe("preference sync", () => {
   });
   it("cancels without submitting, with no optional data selected", async () => {
     const wrapper = await joinPreview();
-    await wrapper.get(".sync-actions button").trigger("click");
-    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
-    expect(sync.mock.calls[2][0].optional).toEqual([]);
+    expect(
+      wrapper.findAll(".sx-row.is-link[data-testid=choose-folder], .sx-row.is-link[data-testid=use-icloud]"),
+    ).toHaveLength(2);
+    expect(wrapper.get("dialog").text()).not.toMatch(/预览差异|Preview|下一步|Next/);
+    await wrapper.get("dialog footer button").trigger("click");
+    expect(wrapper.find("dialog").exists()).toBe(false);
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview"]);
+    expect(sync.mock.calls[1][0].optional).toEqual([]);
     wrapper.unmount();
   });
   it("previews the iCloud shortcut and rechecks a missing profile without creating one", async () => {
     const view = { connected: false, icloud: true, alias: "Laptop", folder: "/cloud/AskHuman" };
-    sync.mockResolvedValueOnce({ connected: false }).mockResolvedValueOnce(view)
+    sync
+      .mockResolvedValueOnce({ connected: false })
+      .mockResolvedValueOnce(view)
       .mockResolvedValueOnce({ ...view, profile: "existing", devices: ["Studio"] });
     const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
     await flushPromises();
     await wrapper.get("[data-testid=use-icloud]").trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain(view.folder);
-    await wrapper.get(".sx-row button.btn").trigger("click");
+    expect(wrapper.get("[data-testid=enable-sync]").text()).toMatch(/创建并开启同步|Create & Sync/);
+    await wrapper.get("dialog .sx-callout button").trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("Studio");
-    await wrapper.get(".btn-primary").trigger("click");
-    await flushPromises();
-    await wrapper.get(".sync-actions button").trigger("click");
-    expect(sync).toHaveBeenCalledTimes(4);
+    expect(wrapper.get("dialog header").text()).toContain("Studio");
+    expect(wrapper.get("[data-testid=enable-sync]").text()).toMatch(/加入并开启同步|Join & Sync/);
+    await wrapper.get("dialog").trigger("cancel");
+    expect(wrapper.find("dialog").exists()).toBe(false);
+    expect(sync).toHaveBeenCalledTimes(3);
     for (const [request] of sync.mock.calls.slice(1)) {
       expect(request).toMatchObject({ op: "preview", icloud: true, folder: undefined });
     }
@@ -104,26 +121,29 @@ describe("preference sync", () => {
     await flushPromises();
     expect(wrapper.get(".sx-callout").text()).toMatch(/iCloud/);
     expect(wrapper.text()).not.toContain("icloud-download-pending");
-    expect(wrapper.find(".sync-actions").exists()).toBe(false);
-    expect(wrapper.get("[data-testid=choose-folder]").attributes("disabled")).toBeUndefined();
+    expect(wrapper.find("dialog").exists()).toBe(false);
+    expect(wrapper.get("[data-testid=choose-folder]").attributes("aria-disabled")).toBeUndefined();
     wrapper.unmount();
   });
   it("shows transfer progress while the device snapshot downloads and then continues to preview", async () => {
     let finish!: () => void;
-    sync.mockResolvedValueOnce({ connected: false }).mockImplementationOnce(() => new Promise((resolve) => {
-      finish = () => resolve({ connected: false, icloud: true, profile: "existing", alias: "Laptop" });
-    }));
+    sync.mockResolvedValueOnce({ connected: false }).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ connected: false, icloud: true, profile: "existing", alias: "Laptop" });
+        }),
+    );
     const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
     await flushPromises();
     await wrapper.get("[data-testid=use-icloud]").trigger("click");
     events.get("preference-download")!({ payload: "device" });
     await flushPromises();
     expect(wrapper.get(".sx-callout").text()).toMatch(/设备偏好|device preferences/);
-    expect(wrapper.get("[data-testid=use-icloud]").attributes("disabled")).toBeDefined();
+    expect(wrapper.get("[data-testid=use-icloud]").attributes("aria-disabled")).toBe("true");
     finish();
     await flushPromises();
     expect(wrapper.find(".sx-callout").exists()).toBe(false);
-    expect(wrapper.get(".sync-actions").text()).toMatch(/预览差异|Preview/);
+    expect(wrapper.get("[data-testid=enable-sync]").text()).toMatch(/加入并开启同步|Join & Sync/);
     wrapper.unmount();
   });
   it("offers Finder for an existing cloud folder without changing the binding", async () => {
@@ -137,10 +157,10 @@ describe("preference sync", () => {
     expect(sync).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
-  it("selects all optional preferences and allows individual exceptions before choosing a folder", async () => {
-    const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
-    await flushPromises();
-    await wrapper.get(".sx-row.is-link").trigger("click");
+  it("refreshes scope in the sheet and keeps choices for unchanged rows", async () => {
+    const wrapper = await joinPreview();
+    await wrapper.get("[data-testid=preference-choice]").setValue("pin");
+    await wrapper.get("[data-testid=setup-scope]").trigger("click");
     const toggle = wrapper.get(".sx-group-act button");
     const switches = wrapper.findAll<HTMLInputElement>(".switch input");
     expect(switches).toHaveLength(13);
@@ -150,10 +170,10 @@ describe("preference sync", () => {
     await toggle.trigger("click");
     expect(switches.every((s) => s.element.checked)).toBe(true);
     await switches[1].setValue(false);
-    await wrapper.get(".btn-primary").trigger("click");
-    expect(sync).toHaveBeenCalledTimes(1);
-    await wrapper.get("[data-testid=choose-folder]").trigger("click");
+    await wrapper.get("dialog footer .btn-primary").trigger("click");
     await flushPromises();
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
+    expect(wrapper.get<HTMLSelectElement>("[data-testid=preference-choice]").element.value).toBe("pin");
     expect(sync).toHaveBeenLastCalledWith(
       expect.objectContaining({ op: "preview", optional: optionalPreferences.filter((_, i) => i !== 1) }),
     );
@@ -176,16 +196,46 @@ describe("preference sync", () => {
     expect(connected.optional).toEqual(optionalPreferences);
     wrapper.unmount();
   });
-  it("requires a separate confirmation in review and resets it on a changed decision", async () => {
+  it("returns from scope with Escape without modifying or publishing the selection", async () => {
+    const wrapper = await joinPreview();
+    await wrapper.get("[data-testid=setup-scope]").trigger("click");
+    await wrapper.get(".sx-group-act button").trigger("click");
+    await wrapper.get("dialog").trigger("cancel");
+    expect(wrapper.get("[data-testid=setup-scope]").text()).toContain("36");
+    expect(sync).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+  it("sends no settings until the single explicit create action", async () => {
+    sync.mockResolvedValueOnce({ connected: false }).mockResolvedValueOnce({
+      connected: false,
+      alias: "Mac",
+      profile: "",
+      icloud: true,
+      rows: [],
+      folder: "/cloud/AskHuman",
+    });
+    const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
+    await flushPromises();
+    await wrapper.get("[data-testid=use-icloud]").trigger("click");
+    await flushPromises();
+    await wrapper.get(".device-name").setValue(" ");
+    expect(wrapper.get("[data-testid=enable-sync]").attributes("disabled")).toBeDefined();
+    await wrapper.get(".device-name").setValue("Office");
+    await wrapper.get("[data-testid=enable-sync]").trigger("click");
+    await flushPromises();
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "apply"]);
+    expect(sync.mock.calls[2][0]).toMatchObject({ create: true, icloud: true, alias: "Office" });
+    expect(wrapper.find("dialog").exists()).toBe(false);
+    wrapper.unmount();
+  });
+  it("requires inline confirmation and resets it on a changed decision", async () => {
     const wrapper = await joinPreview();
     await wrapper.get("[data-testid=preference-choice]").setValue("take/0");
-    await wrapper.get(".btn-primary").trigger("click");
-    expect(wrapper.get(".btn-primary").attributes("disabled")).toBeDefined();
+    expect(wrapper.get("[data-testid=enable-sync]").attributes("disabled")).toBeDefined();
     await wrapper.get(".approval input").setValue(true);
-    await wrapper.get(".sync-actions button").trigger("click");
+    expect(wrapper.get("[data-testid=enable-sync]").attributes("disabled")).toBeUndefined();
     await wrapper.get("[data-testid=preference-choice]").setValue("reset");
-    await wrapper.get(".btn-primary").trigger("click");
-    expect(wrapper.get(".btn-primary").attributes("disabled")).toBeDefined();
+    expect(wrapper.get("[data-testid=enable-sync]").attributes("disabled")).toBeDefined();
     await wrapper.get(".approval input").setValue(true);
     await wrapper.get(".btn-primary").trigger("click");
     await flushPromises();
