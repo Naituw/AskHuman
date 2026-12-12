@@ -11,7 +11,7 @@ use crate::integrations::agent_rules::AgentTarget;
 use crate::integrations::codex_protocol::{self, Delivery};
 use crate::integrations::{
     agent_delegated, agent_lifecycle, agent_mode, agent_permission, agent_profiles, agent_rules,
-    agent_subagent_guard, antigravity_plugin, claude_hook, cursor_hook, mcp_config,
+    agent_subagent_guard, antigravity_plugin, mcp_config,
 };
 
 fn daemon_login_ready() -> bool {
@@ -200,26 +200,9 @@ fn render_text(
                 state_label(rule_installed, rule_outdated, lang),
             ),
         };
-        let hook = match target {
-            AgentTarget::Cursor => state_label(
-                cursor_hook::is_installed(),
-                cursor_hook::needs_update(),
-                lang,
-            ),
-            AgentTarget::ClaudeCode => state_label(
-                claude_hook::is_installed(),
-                claude_hook::needs_update(),
-                lang,
-            ),
-            AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => {
-                cfgio::t(lang, "n/a", "—")
-            }
-            AgentTarget::Pi | AgentTarget::Dsh => state_label(
-                agent_mode::timeout_hook_is_installed(target),
-                agent_mode::timeout_hook_needs_update(target),
-                lang,
-            ),
-        };
+        let hook = agent_mode::runtime_status(target)
+            .map(|(installed, outdated)| state_label(installed, outdated, lang))
+            .unwrap_or_else(|| cfgio::t(lang, "n/a", "—"));
         let mcp = if mcp_config::supported(target) {
             state_label(
                 mcp_config::is_installed(target),
@@ -652,15 +635,7 @@ fn render_json(
                     return integration_error_row(name, &error);
                 }
             };
-            let hook = match target {
-                AgentTarget::Cursor => Some((cursor_hook::is_installed(), cursor_hook::needs_update())),
-                AgentTarget::ClaudeCode => Some((claude_hook::is_installed(), claude_hook::needs_update())),
-                AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => None,
-                AgentTarget::Pi | AgentTarget::Dsh => Some((
-                    agent_mode::timeout_hook_is_installed(target),
-                    agent_mode::timeout_hook_needs_update(target),
-                )),
-            };
+            let hook = agent_mode::runtime_status(target);
             let lc = agent_lifecycle::status(kind);
             let permission = agent_permission::status(target);
             let guard = agent_subagent_guard::status(target);
