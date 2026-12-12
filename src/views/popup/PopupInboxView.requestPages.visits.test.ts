@@ -37,6 +37,7 @@ describe("request page visits", () => {
   }
   const scroller = (id: string) => pane(id).get(".content").element;
   const activation = "popup_inbox_activate";
+  const publishedRows = () => invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_rows").map(([, args]) => args.rows);
 
   function verticalAsk(id: string, sequence: number) {
     const request = ask(id, sequence);
@@ -1151,6 +1152,29 @@ describe("request page visits", () => {
     } finally { restore(); }
   });
 
+  it("publishes merged rows for all Macs even when the sidebar is filtered, then clears them", async () => {
+    const remote = (id: string, sequence: number) => note(id, sequence, {
+      project: "mac:office:/work/app",
+      origin: {
+        kind: "remote", hostId: "office", hostName: "Office", originProjectKey: "/work/app", displayProject: "app",
+        originRequestId: id, originSequence: sequence, agentKey: "codex:s1", popupKind: "ask", bodyState: "ready",
+      },
+    });
+    await mountInbox(note("n", 1), ask("q", 2), remote("r1", 3), remote("r2", 4));
+    expect(publishedRows()).toEqual([[["n", "q"], ["r1", "r2"]]]);
+    expect(rig.inbox.findAll(".inbox-mac-pill-count").map(el => el.text())).toEqual(["2", "1", "1"]);
+    expect(rig.inbox.findAll(".inbox-group h2 span").map(el => el.text())).toEqual(["1", "1"]);
+    await rig.inbox.findAll(".inbox-mac-pill")[2].trigger("click");
+    expect(requestRows()).toEqual(["r1"]);
+    expect(rig.inbox.get(".inbox-count").text()).toBe("1");
+    expect(rig.inbox.find(".inbox-note-count").exists()).toBe(false);
+    expect(publishedRows()).toHaveLength(1);
+    await end("n");
+    expect(publishedRows().pop()).toEqual([["r1", "r2"]]);
+    await end("r2");
+    expect(publishedRows().pop()).toEqual([]);
+  });
+
   it.each(["switch", "q1", "q2"])("a second question holds only the visible composition until %s", async release => {
     await mountInbox(note("n1", 1));
     await arrive(ask("q1", 2));
@@ -1159,16 +1183,18 @@ describe("request page visits", () => {
     await arrive(ask("q2", 4));
     await arrive(note("n3", 3));
     await arrive(note("n4", 5));
-    expectDeclarations();
     expectFrame("q1", existing);
     expect(requestRows()).toEqual(["q1", "n3", "q2"]);
+    expect(publishedRows().pop()).toEqual([["n1", "q1"], ["n3", "n4"]]);
+    expectDeclarations();
     expect(row("n3").get(".inbox-kind").text()).toBe("Notes ×2");
     expect(Array.from(scroller("q1").querySelectorAll('.ng-head[data-note-member^="n"]')).map(card => card.getAttribute("data-note-member"))).toEqual(["n1"]);
 
     if (release === "switch") {
       await select("q2");
-      expectDeclarations(["q2"]);
       expect(requestRows()).toEqual(["n1", "q1", "q2"]);
+      expect(publishedRows().pop()).toEqual([["n1", "n3", "n4"]]);
+      expectDeclarations(["q2"]);
       expect(row("q2").attributes("aria-current")).toBe("true");
     } else if (release === "q1") {
       await end(release);

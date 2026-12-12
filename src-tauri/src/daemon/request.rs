@@ -1181,9 +1181,8 @@ impl RequestRegistry {
         inner.by_id.values().filter(|entry| entry.held).count()
     }
 
-    /// Every request the user may still answer, held cards included: the menu-bar icon and the
-    /// list of pending questions (`pending_infos`) show all of them. Only the drain decision leaves
-    /// the held ones out (`active_count`).
+    /// All individual requests, including held cards, before the tray folds inbox rows.
+    #[cfg(test)]
     pub fn in_flight_count(&self) -> usize {
         let inner = self.inner.lock().unwrap();
         inner.by_id.len() + inner.confirm_by_id.len()

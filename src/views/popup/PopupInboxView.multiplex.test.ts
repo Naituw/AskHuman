@@ -169,7 +169,6 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     const w = mount(InboxSidebar, {
       props: {
         projects: proj.projects,
-        total: 2,
         selectedId: "local-1",
         arriving: new Set<string>(),
         flashed: new Set<string>(),
@@ -207,7 +206,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     ];
     const w = mount(InboxSidebar, {
       props: {
-        persistent: true, projects, total: 2, selectedId: "local", macFilters, macFilter: "all",
+        persistent: true, projects, selectedId: "local", macFilters, macFilter: "all",
         arriving: new Set<string>(), flashed: new Set<string>(), blocked: false, motion: null, collapsingGroup: null,
       },
       global: { plugins: [createTestI18n()] },

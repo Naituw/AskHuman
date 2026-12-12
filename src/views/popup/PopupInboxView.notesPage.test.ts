@@ -146,8 +146,9 @@ describe("a session's notes in the inbox list", () => {
       expect(rows()).toEqual(["q1", "n1"]);
       expect(entry("n1").dataset.noteGroup).toBe("3");
       expect(row("n1").querySelector(".inbox-kind")!.textContent).toBe("Notes ×3");
-      // The heading and the project still count requests, not rows.
-      expect(document.querySelector(".inbox-group h2 span")!.textContent).toBe("4");
+      expect(document.querySelector(".inbox-group h2 span")!.textContent).toBe("2");
+      expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
+      expect(document.querySelector(".inbox-note-count")!.textContent).toContain("Notes 1");
     });
 
     it("keeps a session's notes apart from another session's", async () => {

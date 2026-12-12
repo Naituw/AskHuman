@@ -743,6 +743,11 @@ pub enum ClientMsg {
     PopupHostHello {
         token: String,
     },
+    /// Folded inbox rows from the connected popup. Only sent to a daemon that advertised
+    /// support in PopupHostAccepted. Each row ends with the member displayed on its face.
+    PopupRows {
+        rows: Vec<Vec<String>>,
+    },
     /// The host has no visible requests; retirement is authorized against the current ledger.
     PopupHostIdle {
         generation: u64,
@@ -1118,6 +1123,8 @@ pub enum ServerMsg {
     PopupHostAccepted {
         #[serde(default)]
         protocol_version: u32,
+        #[serde(default)]
+        accepts_popup_rows: bool,
         generation: u64,
         recovered: bool,
     },
@@ -2475,6 +2482,7 @@ mod tests {
             "SubmitConfirm",
             "GuiHello",
             "PopupHostHello",
+            "PopupRows",
             "PopupHostIdle",
             "GuiWarmReady",
             "PopupReady",

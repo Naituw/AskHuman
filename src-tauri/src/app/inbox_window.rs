@@ -450,7 +450,7 @@ pub async fn popup_workspace(
                 return Ok(None);
             }
             #[cfg(target_os = "macos")]
-            let _ = main.set_badge_count(Some((list.pending + list.notes) as i64));
+            let _ = main.set_badge_count(Some(list.rows.len() as i64));
             let background = !foreground
                 || !main.is_visible().unwrap_or(false)
                 || main.is_minimized().unwrap_or(false);

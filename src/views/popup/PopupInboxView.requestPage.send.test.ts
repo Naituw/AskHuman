@@ -1124,7 +1124,7 @@ describe("mixed page sends from the real footer", () => {
     expect(pane("b").element).toBe(existing);
     expect(document.activeElement).toBe(field.element);
     expect(field.element.value).toBe("new page");
-    expect(invoke.mock.calls.filter(([command]) => command !== "submit_popup")).toEqual([]);
+    expect(invoke.mock.calls.filter(([command]) => command !== "submit_popup")).toEqual([["popup_inbox_rows", { rows: [] }]]);
   });
 
   it("lets B be opened, but shares one batch lock between the two send paths", async () => {

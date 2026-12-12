@@ -197,6 +197,34 @@ pub(super) fn has_tray_subs(state: &Arc<ServerState>) -> bool {
         .unwrap_or(false)
 }
 
+/// Keep the position of the first pending member and the preview and focus target of the
+/// displayed member. Until the popup provides a row with a live face, leave its entries alone.
+fn fold_pending_rows(pending: &mut Vec<ipc::PendingRequestInfo>, rows: &[Vec<String>]) {
+    if rows.is_empty() {
+        return;
+    }
+    let by_id: std::collections::HashMap<_, _> = pending
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let mut faces = std::collections::HashMap::new();
+    for row in rows {
+        if let Some(face) = row.last().and_then(|id| by_id.get(id.as_str())) {
+            for id in row {
+                faces.insert(id.as_str(), *face);
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    *pending = pending
+        .iter()
+        .filter_map(|entry| {
+            let face = faces.get(entry.id.as_str()).copied().unwrap_or(entry);
+            seen.insert(&face.id).then(|| face.clone())
+        })
+        .collect();
+}
+
 /// 构造一帧整合的 `TrayState`（含 IM 连接、agent 忙闲、更新态）。
 pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
     let u = { state.update.lock().unwrap().clone() };
@@ -214,14 +242,12 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
             .map(|mode| mode.as_str().to_string());
     }
     let mut pending_requests = state.registry.pending_infos();
-    let mut remote_held = 0usize;
     let mut mirrors = state.registry.mirrors();
     mirrors.sort_by_key(|e| e.sequence);
     for entry in mirrors {
         if !entry.held.load(Ordering::SeqCst) {
             continue;
         }
-        remote_held += 1;
         let mirror = entry.mirror.lock().unwrap();
         let preview = remote_tray_preview(
             &mirror.summary.preview,
@@ -247,15 +273,15 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
     });
     let (popup_host_adopted, popup_host_reloadable) = {
         let host = state.popup_inbox.lock().unwrap();
+        fold_pending_rows(&mut pending_requests, &host.folded_rows);
         (host.adopted(), host.reloadable())
     };
     ServerMsg::TrayState {
         running: true,
         version: version(),
         uptime_secs: now_secs().saturating_sub(state.started_at),
-        // Cards the daemon holds for the user are not waited for by a drain, but they are pending
-        // questions all the same: the icon and the list below show them.
-        active_requests: state.registry.in_flight_count() + remote_held,
+        // The icon and menu count the same local and remote rows, including held cards.
+        active_requests: pending_requests.len(),
         im_connections: active_im_connections(state),
         draining: state.draining.load(Ordering::SeqCst),
         agents_working: state.agents.working_count(),

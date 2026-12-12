@@ -2969,6 +2969,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
             | ClientMsg::ConfirmReady { .. }
             | ClientMsg::PopupReady { .. }
             | ClientMsg::PopupFocused { .. }
+            | ClientMsg::PopupRows { .. }
             | ClientMsg::PopupDismissed { .. } => {}
             ClientMsg::PopupHostIdle { .. } => {}
         }

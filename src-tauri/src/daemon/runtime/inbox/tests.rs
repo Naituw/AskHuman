@@ -1049,6 +1049,83 @@ async fn focused_note_refreshes_the_mode_and_returns_exact_rejection_codes() {
     handler.abort();
 }
 
+#[tokio::test]
+async fn popup_rows_update_the_tray_without_changing_individual_requests() {
+    let state = state();
+    let (note, _n) = request(&state);
+    let (other, _o) = request(&state);
+    let (ask, _q) = request(&state);
+    let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+    let (server, client) = tokio::io::duplex(16 * 1024);
+    let (read, write) = tokio::io::split(server);
+    let cloned = state.clone();
+    let handler = tokio::spawn(async move {
+        handle_popup_host_version(
+            lease.token,
+            None,
+            (vec![], vec![]),
+            ipc::PROTOCOL_VERSION,
+            BufReader::new(read),
+            write,
+            &cloned,
+        )
+        .await
+    });
+    let (read, mut write) = tokio::io::split(client);
+    let mut reader = ipc::MessageReader::new(BufReader::new(read));
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::PopupHostAccepted {
+            accepts_popup_rows: true,
+            ..
+        }
+    ));
+    let (tx, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    state.tray_subs.lock().unwrap().push(tx);
+    let all = vec![&note.request_id, &other.request_id, &ask.request_id];
+    for (rows, expected) in [
+        (
+            vec![vec![note.request_id.clone(), ask.request_id.clone()]],
+            vec![&ask.request_id, &other.request_id],
+        ),
+        (
+            vec![vec![note.request_id.clone(), "departed".into()]],
+            all.clone(),
+        ),
+        (
+            vec![vec![note.request_id.clone(), other.request_id.clone()]],
+            vec![&other.request_id, &ask.request_id],
+        ),
+        (vec![], all),
+    ] {
+        ipc::write_msg(&mut write, &ClientMsg::PopupRows { rows })
+            .await
+            .unwrap();
+        let update = tokio::time::timeout(Duration::from_secs(2), updates.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ServerMsg::TrayState {
+            active_requests,
+            pending_requests,
+            ..
+        } = update
+        else {
+            panic!()
+        };
+        assert_eq!(active_requests, expected.len());
+        assert_eq!(
+            pending_requests
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(state.registry.pending_infos().len(), 3);
+    }
+    handler.abort();
+}
+
 async fn fragmented_answer(external_terminal: bool) {
     let state = state();
     let (first, mut first_result) = request(&state);
@@ -1869,6 +1946,7 @@ async fn adopted_reloadable_host_receives_outdated_and_hands_off_on_reload() {
         next(&mut reader).await,
         ServerMsg::PopupHostAccepted {
             protocol_version: ipc::PROTOCOL_VERSION,
+            accepts_popup_rows: true,
             generation: 7,
             recovered: false,
         }

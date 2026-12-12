@@ -36,6 +36,7 @@ describe("the default request-page module", () => {
     const postPaint = [["speech_available"], ["popup_setup_hint"]];
     expect(invoke.mock.calls).toEqual([
       ["popup_app_active"], ["popup_inbox_init"],
+      ["popup_inbox_rows", { rows: [["n1", "n2", "q"]] }],
       init("n1"), init("n2"), init("q"),
       ...postPaint, ...postPaint, ...postPaint,
       cancelRead("n1", 1), cancelRead("n2", 1), cancelRead("q", 1),

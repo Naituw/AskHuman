@@ -28,7 +28,7 @@ describe("legacy note batch on the default module", () => {
     expect(rig.pane("b").get("textarea").element).toBe(field.element);
     expect(field.element.value).toBe("still pending");
     expect(document.activeElement).toBe(field.element);
-    expect(rig.invoke.mock.calls).toEqual([]);
+    expect(rig.invoke.mock.calls).toEqual([["popup_inbox_rows", { rows: [] }]]);
   });
 
   it("keeps an arriving third note out of the legacy batch and advances to the existing successor", async () => {

@@ -76,8 +76,6 @@ describe("a session's notes as one row of the Sidebar", () => {
       attachTo: root,
       props: {
         projects: projectsFor(requests, options),
-        total: requests.filter(r => r.interaction.type === "ask" && !r.interaction.request.async).length,
-        noteCount: requests.filter(r => r.interaction.type === "ask" && r.interaction.request.async).length,
         selectedId: options.selectedId ?? null,
         arriving: new Set(options.arriving ?? []),
         flashed: new Set(options.flashed ?? []),
@@ -146,10 +144,10 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(row.get("strong").text()).toBe(tooltip);
     });
 
-    it("counts requests for the project, not rows (the row's ×3 adds two)", () => {
+    it("counts the folded notes once in the heading and project, keeping their actual size on the row", () => {
       const w = sidebar();
-      expect(w.get(".inbox-group h2 span").text()).toBe("4");
-      expect(w.get(".inbox-note-count").text()).toContain("Notes 3");
+      expect(w.get(".inbox-group h2 span").text()).toBe("2");
+      expect(w.get(".inbox-note-count").text()).toContain("Notes 1");
     });
 
     it("lists notes one by one when nothing groups them", () => {
@@ -407,7 +405,9 @@ describe("a session's notes as one row of the Sidebar", () => {
         const requests = mixedRequests();
         const options = { view, visited: ["q1", "n1"], drafts: ["n2"], secondary: ["q1", "n1"] };
         const w = sidebar({ requests, ...options });
-        expect(w.get(".inbox-group h2 span").text()).toBe("3");
+        expect(w.get(".inbox-group h2 span").text()).toBe("1");
+        expect(w.get(".inbox-count").text()).toBe("1");
+        expect(w.find(".inbox-note-count").exists()).toBe(false);
         const row = w.get('[data-inbox-row="q1"]');
         expect(row.classes()).toContain("unread");
         expect(row.get("em").text()).toBe("Draft");
@@ -436,7 +436,9 @@ describe("a session's notes as one row of the Sidebar", () => {
       const w = sidebar({ requests, locale: "zh", visited: ["n1", "n2", "q1"], selectedId: "n2",
         arriving: ["n4"], flashed: ["n4"] });
       expect(rows(w)).toEqual(["q1", "n3"]);
-      expect(w.get(".inbox-group h2 span").text()).toBe("5");
+      expect(w.get(".inbox-group h2 span").text()).toBe("2");
+      expect(w.get(".inbox-count").text()).toBe("1");
+      expect(w.get(".inbox-note-count").text()).toContain("留言 1");
       const q = w.get('[data-inbox-row="q1"]'), late = w.get('[data-inbox-row="n3"]');
       // The question has the notes before it as a count, and the later notes are a row of notes with the tag that says so.
       expect(q.find(".inbox-kind").exists()).toBe(false);

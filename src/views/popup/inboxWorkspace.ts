@@ -2,7 +2,7 @@ import { inject, ref, type InjectionKey, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
-import type { ProjectRows } from "./requestPageProjection";
+import { pageCounts, type ProjectRows } from "./requestPageProjection";
 
 export const workspaceKey: InjectionKey<Ref<boolean>> = Symbol("persistent inbox");
 export function useWorkspace() {
@@ -35,7 +35,7 @@ export function workspaceTitleDrag(start: () => void) {
   }
 }
 
-export function compactList(groups: readonly ProjectRows[], pending: number, notes: number, droppable: ReadonlySet<string>) {
+export function compactList(groups: readonly ProjectRows[], droppable: ReadonlySet<string>) {
   const rows = groups.flatMap(group => group.rows.map(row => ({
     id: row.representativeId,
     members: row.memberIds,
@@ -49,7 +49,7 @@ export function compactList(groups: readonly ProjectRows[], pending: number, not
     unread: row.unread,
     droppable: droppable.has(row.representativeId),
   })));
-  return { pending, notes, rows, arrivals: [] as string[] };
+  return { ...pageCounts(groups), rows, arrivals: [] as string[] };
 }
 
 export type CompactList = ReturnType<typeof compactList>;

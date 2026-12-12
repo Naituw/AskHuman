@@ -221,23 +221,30 @@ const projectRows = (pending: readonly PopupInboxRequest[], order: readonly stri
 });
 // The painted queue retains departing and submitted cards until their existing lifecycle removes them.
 const projection = computed(() => projectRows(requests.value));
+// Send only folded rows. A visit can hold a mixed page together while another question arrives.
+const foldedRows = computed(() => Array.from(projection.value.byRowKey.values())
+  .filter(row => row.memberIds.length > 1)
+  .map(row => row.memberIds));
+watch(foldedRows, async (rows, previous) => {
+  if (JSON.stringify(rows) !== JSON.stringify(previous)) await invoke("popup_inbox_rows", { rows });
+}, { flush: "post" });
 const hasRemoteRequests = computed(() => requests.value.some(r => r.origin?.kind === "remote"));
 const macFilter = ref<string>("all");
 const macFilters = computed<MacFilterOption[]>(() => {
   if (!hasRemoteRequests.value) return [];
   const counts = new Map<string, MacFilterOption>();
   let localCount = 0;
-  for (const r of requests.value) {
-    if (r.origin?.kind === "remote") {
-      const id = r.origin.hostId;
+  for (const row of projection.value.byRowKey.values()) {
+    if (row.hostId) {
+      const id = row.hostId;
       const cur = counts.get(id);
       if (cur) cur.count++;
-      else counts.set(id, { id, label: r.origin.hostName || id, count: 1 });
+      else counts.set(id, { id, label: row.hostName || id, count: 1 });
     } else {
       localCount++;
     }
   }
-  const pills: MacFilterOption[] = [{ id: "all", label: t("popup.inbox.allMacs"), count: requests.value.length }];
+  const pills: MacFilterOption[] = [{ id: "all", label: t("popup.inbox.allMacs"), count: projection.value.byRowKey.size }];
   if (localCount > 0) pills.push({ id: "local", label: t("popup.inbox.thisMac"), count: localCount });
   for (const entry of counts.values()) pills.push(entry);
   return pills;
@@ -257,8 +264,7 @@ const visibleProjects = computed(() => {
         macFilter.value === "local" ? !row.hostId : row.hostId === macFilter.value,
       );
       if (!rows.length) return null;
-      const requestCount = rows.reduce((sum, row) => sum + row.memberIds.length, 0);
-      return { ...group, requestCount, rows };
+      return { ...group, rows };
     })
     .filter((group): group is NonNullable<typeof group> => group !== null);
 });
@@ -399,8 +405,7 @@ const lossCategories = computed(() => discardCategories.filter(category => cance
 const cancelNoteCount = computed(() => cancelTargets.value.filter(target => target.acknowledgement).length);
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
-const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "note").length);
-const compact = computed(() => compactList(projection.value.projects, requests.value.length - noteCount.value, noteCount.value, droppableRows.value));
+const compact = computed(() => compactList(projection.value.projects, droppableRows.value));
 const workspaceFront = computed(() => mainOpen.value && appActive.value && !minimized.value);
 const filterDots = computed(() => {
   const ids = new Set<string>();
@@ -2295,7 +2300,7 @@ onBeforeUnmount(() => {
     :data-dragging="drop.dragging.value ? 'yes' : 'no'"
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
-    <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
+    <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"
       @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event" />

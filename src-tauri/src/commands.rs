@@ -342,6 +342,20 @@ pub async fn popup_open_terminal(
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+pub fn popup_inbox_rows(
+    window: tauri::WebviewWindow,
+    rows: Vec<Vec<String>>,
+) -> Result<(), String> {
+    if window.label() != "popup" {
+        return Err("inbox rows are only available to the popup".into());
+    }
+    window
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?
+        .send(crate::ipc::ClientMsg::PopupRows { rows })
+}
+
 /// `page`: the other requests the popup shows on the same page as `request_id` (a session's notes);
 /// they are as active as it is until another request is activated.
 #[tauri::command]

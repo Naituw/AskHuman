@@ -55,8 +55,19 @@ export interface ProjectRows {
   hostId: string | null;
   hostName: string | null;
   displayProject: string | null;
-  requestCount: number;
   rows: readonly PageRow[];
+}
+
+/** A mixed row belongs to its question. Only standalone note rows add to the notes total. */
+export function pageCounts(projects: readonly ProjectRows[]) {
+  let pending = 0, notes = 0;
+  for (const { rows } of projects) {
+    for (const row of rows) {
+      if (inboxKind(row.face) === "note") notes++;
+      else pending++;
+    }
+  }
+  return { pending, notes };
 }
 
 export interface PageProjection {
@@ -78,8 +89,8 @@ export function groupPages(
   held: HeldPage | null,
   marks: PageMarks,
 ): PageProjection {
-  const projects = new Map<string, { path: string; hostId: string | null; hostName: string | null; displayProject: string | null; requestCount: number; rows: PageRow[] }>(
-    projectOrder.map(path => [path, { path, hostId: null, hostName: null, displayProject: null, requestCount: 0, rows: [] }]),
+  const projects = new Map<string, { path: string; hostId: string | null; hostName: string | null; displayProject: string | null; rows: PageRow[] }>(
+    projectOrder.map(path => [path, { path, hostId: null, hostName: null, displayProject: null, rows: [] }]),
   );
   const sessions = new Map<string, { notes: PopupInboxRequest[]; asks: PopupInboxRequest[] }>();
   const byMember = new Map<string, PageRow>();
@@ -120,7 +131,6 @@ export function groupPages(
   }
 
   for (const request of pending) {
-    projects.get(request.project)!.requestCount++;
     const kind = inboxKind(request);
     const key = sessionKeyFor(request, kind);
     if (key === null) {
@@ -159,7 +169,7 @@ export function groupPages(
     }
   }
 
-  const listed = [...projects.values()].filter(project => project.requestCount > 0);
+  const listed = [...projects.values()].filter(project => project.rows.length > 0);
   for (const project of listed) {
     project.rows.sort((a, b) => compareInboxPosition(a.sortSequence, a.sortId, b.sortSequence, b.sortId));
   }

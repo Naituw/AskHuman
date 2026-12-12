@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { PopupInboxRequest } from "../../lib/types";
-import { groupPages, type HeldPage, type PageProjection, type PageRow } from "./requestPageProjection";
+import { groupPages, pageCounts, type HeldPage, type PageProjection, type PageRow } from "./requestPageProjection";
 import { awayReport, note, permission, question } from "./pageProjection.testkit";
 
 const projectOrder = (requests: readonly PopupInboxRequest[]) => [...new Set(requests.map(r => r.project))];
@@ -88,6 +88,7 @@ function expectIndexes(pending: readonly PopupInboxRequest[], projection: PagePr
   expect(projection.byRowKey.size).toBe(projected.length);
   for (const row of projected) {
     expect(projection.byRowKey.get(row.rowKey)).toBe(row);
+    expect(row.memberIds[row.memberIds.length - 1]).toBe(row.faceId);
     for (const id of row.memberIds) expect(projection.byMember.get(id)).toBe(row);
   }
 }
@@ -138,7 +139,7 @@ describe("page projection", () => {
     });
     expectIndexes(pending, result);
     expect(ids(rows(result))).toEqual([["B", "a"], ["a1", "b"]]);
-    expect(result.projects[0].requestCount).toBe(4);
+    expect(pageCounts(result.projects)).toEqual({ pending: 1, notes: 1 });
     expect(result.byMember.get("a")).toMatchObject({ representativeId: "a", faceId: "a", unread: false, allLater: true, hasDraft: false });
     expect(result.byMember.get("b")).toMatchObject({ representativeId: "a1", faceId: "b", unread: true, allLater: false, hasDraft: true });
     expect(result.byMember.get("b")!.rowKey).toBe(project([q, n3]).byMember.get("a1")!.rowKey);

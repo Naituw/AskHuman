@@ -1,5 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { workspaceTitleDrag } from "./inboxWorkspace";
+import { compactList, workspaceTitleDrag } from "./inboxWorkspace";
+import { groupPages } from "./requestPageProjection";
+import { awayReport, note, permission, question, PROJECT } from "./pageProjection.testkit";
+
+it("counts a mixed page once, groups later notes and keeps permission prompts separate", () => {
+  const { projects } = groupPages([
+    note("a", 1), note("b", 2), question("q", 3), note("c", 4), awayReport("d", 5), permission("p", 6),
+  ], [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() });
+  const list = compactList(projects, new Set());
+  expect([list.pending, list.notes]).toEqual([2, 1]);
+  expect(list.rows.map(row => row.members)).toEqual([["a", "b", "q"], ["c", "d"], ["p"]]);
+});
 
 function fixture() {
   const root = document.createElement("div");

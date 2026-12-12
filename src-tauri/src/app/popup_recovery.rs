@@ -13,11 +13,24 @@ type Writer = transport::OwnedWriteHalf;
 pub(super) enum Kind {
     Host {
         token: String,
+        accepts_popup_rows: bool,
     },
     Independent {
         token: Option<String>,
         request_id: Option<String>,
     },
+}
+
+impl Kind {
+    fn accepts_rows(&self) -> bool {
+        matches!(
+            self,
+            Self::Host {
+                accepts_popup_rows: true,
+                ..
+            }
+        )
+    }
 }
 
 pub(super) fn operation(operation: ClientOperation) -> ClientMsg {
@@ -180,6 +193,7 @@ pub(super) fn bridge(
         let mut refs = HashMap::<String, ipc::PopupRef>::new();
         let mut pending = HashMap::<String, ClientMsg>::new();
         let mut ready = HashMap::<String, Vec<ClientMsg>>::new();
+        let mut folded_rows = None;
         let mut updating = false;
         let mut reloading = false;
         let mut retry = tokio::time::interval(Duration::from_secs(1));
@@ -195,6 +209,12 @@ pub(super) fn bridge(
                 message = reader.read::<ServerMsg>() => message,
                 outgoing = messages.recv() => {
                     let Some(message) = outgoing else { return; };
+                    if let ClientMsg::PopupRows { .. } = &message {
+                        folded_rows = Some(message.clone());
+                        if !kind.accepts_rows() {
+                            continue;
+                        }
+                    }
                     handle_outgoing_state(&message, &mut known, &mut refs, &mut pending, &mut ready);
                     if ipc::write_msg(&mut writer, &message).await.is_ok() { continue; }
                     continue;
@@ -213,7 +233,7 @@ pub(super) fn bridge(
                             if let Ok(stream) = crate::client::connect_stream().await {
                                 let (read, mut write) = stream.into_split();
                                 let hello = match &kind {
-                                    Kind::Host { token } => {
+                                    Kind::Host { token, .. } => {
                                         operation(ClientOperation::PopupHostV7 {
                                             desktop_protocol: ipc::PROTOCOL_VERSION,
                                             known_refs: refs.values().cloned().collect(),
@@ -239,19 +259,25 @@ pub(super) fn bridge(
                                 };
                                 if ipc::write_msg(&mut write, &hello).await.is_ok() {
                                     reader = ipc::MessageReader::new(BufReader::new(read));
-                                    if matches!(kind, Kind::Host { .. })
-                                        && !matches!(
-                                            reader.read::<ServerMsg>().await,
-                                            Ok(Some(ServerMsg::PopupHostAccepted {
-                                                protocol_version: ipc::PROTOCOL_VERSION,
-                                                ..
-                                            }))
-                                        )
+                                    if let Kind::Host {
+                                        accepts_popup_rows, ..
+                                    } = &mut kind
                                     {
-                                        tokio::time::sleep(delay).await;
-                                        continue;
-                                    }
-                                    if matches!(kind, Kind::Host { .. }) {
+                                        let Ok(Some(ServerMsg::PopupHostAccepted {
+                                            protocol_version: ipc::PROTOCOL_VERSION,
+                                            accepts_popup_rows: supported_rows,
+                                            ..
+                                        })) = reader.read::<ServerMsg>().await
+                                        else {
+                                            tokio::time::sleep(delay).await;
+                                            continue;
+                                        };
+                                        *accepts_popup_rows = supported_rows;
+                                        if let Some(rows) =
+                                            folded_rows.as_ref().filter(|_| supported_rows)
+                                        {
+                                            let _ = ipc::write_msg(&mut write, rows).await;
+                                        }
                                         let updated = ServerMsg::Recovery {
                                             version: VERSION,
                                             event: serde_json::to_value(Event::Updated).unwrap(),
@@ -385,6 +411,29 @@ pub(super) fn bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_rows_require_an_explicit_offer_even_on_protocol_seven() {
+        for offer in [None, Some(false), Some(true)] {
+            let mut frame = serde_json::json!({
+                "type": "popupHostAccepted", "protocol_version": 7, "generation": 1, "recovered": false
+            });
+            if let Some(value) = offer {
+                frame["accepts_popup_rows"] = value.into();
+            }
+            let ServerMsg::PopupHostAccepted {
+                accepts_popup_rows, ..
+            } = serde_json::from_value(frame).unwrap()
+            else {
+                panic!()
+            };
+            let host = Kind::Host {
+                token: "test".into(),
+                accepts_popup_rows,
+            };
+            assert_eq!(host.accepts_rows(), offer == Some(true));
+        }
+    }
 
     #[test]
     fn desktop_v7_handler_swallows_retry_forwards_timeout_and_clears_on_closed() {

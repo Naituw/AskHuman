@@ -716,13 +716,21 @@ pub fn run_popup_host(token: String, handoff_id: Option<String>) -> ! {
                 generation,
                 recovered,
                 protocol_version: ipc::PROTOCOL_VERSION,
-            }) => Ok((reader, writer, generation, recovered, supported)),
+                accepts_popup_rows,
+            }) => Ok((
+                reader,
+                writer,
+                generation,
+                recovered,
+                supported,
+                accepts_popup_rows,
+            )),
             _ => Err(std::io::Error::other(
                 "popup host was not accepted by daemon",
             )),
         }
     });
-    let (reader, writer, generation, recovered, supported) = match connected {
+    let (reader, writer, generation, recovered, supported, accepts_popup_rows) = match connected {
         Ok(connection) => connection,
         Err(error) => {
             stderr_redirect::eprintln_real(&format!("popup host connection failed: {error}"));
@@ -734,6 +742,7 @@ pub fn run_popup_host(token: String, handoff_id: Option<String>) -> ! {
         writer,
         popup_recovery::Kind::Host {
             token: reconnect_token,
+            accepts_popup_rows,
         },
         supported,
     );

@@ -1584,6 +1584,14 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                 });
                 prune_inbox(state);
             }
+            ClientMsg::PopupRows { rows } => {
+                let mut host = state.popup_inbox.lock().unwrap();
+                if host.generation() == Some(generation) && host.folded_rows != rows {
+                    host.folded_rows = rows;
+                    drop(host);
+                    broadcast_tray_state(state);
+                }
+            }
             ClientMsg::PopupFocused { request_id } => {
                 let entry = state.popup_inbox.lock().unwrap().get(&request_id);
                 if let Some(InteractionEntry::Ask(entry)) = entry {

@@ -78,7 +78,7 @@ onBeforeUnmount(() => observer?.disconnect());
       <div class="pt-body">
         <template v-if="params.sidebar">
           <div class="pt-sidebar inbox-root" data-view="expanded" data-sidebar="on" data-primary="yes" data-lights="keep" data-settled="no">
-            <InboxSidebar :projects="projects" :total="requests.length" :selected-id="requests[0].requestId"
+            <InboxSidebar :projects="projects" :selected-id="requests[0].requestId"
               :arriving="none" :flashed="none" :blocked="false" :motion="null" :collapsing-group="null" />
           </div>
           <div class="pt-divider"></div>

@@ -114,6 +114,8 @@ pub struct Host<T> {
     phase: Phase,
     desktop_protocol: u32,
     legacy_forms: Option<HashSet<String>>,
+    /// Presentation only. Entries in the ledger still have independent lifetimes.
+    pub(super) folded_rows: Vec<Vec<String>>,
     generation: u64,
     requests: BTreeMap<String, Assignment<T>>,
     failures: VecDeque<Instant>,
@@ -144,6 +146,7 @@ impl<T> Default for Host<T> {
             phase: Phase::Absent,
             desktop_protocol: 0,
             legacy_forms: None,
+            folded_rows: Vec::new(),
             generation: 0,
             requests: BTreeMap::new(),
             failures: VecDeque::new(),
@@ -503,8 +506,10 @@ impl<T: Clone> Host<T> {
         // Queue authentication before publishing the sender. Concurrent assignments must never
         // put Show ahead of the handshake expected by the host's bootstrap reader.
         self.desktop_protocol = protocol;
+        self.folded_rows.clear();
         let _ = tx.send(ServerMsg::PopupHostAccepted {
             protocol_version: protocol,
+            accepts_popup_rows: true,
             generation,
             recovered: self.recovered,
         });

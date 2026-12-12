@@ -12,7 +12,7 @@ import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
-import type { PageRow, ProjectRows } from "./requestPageProjection";
+import { pageCounts, type PageRow, type ProjectRows } from "./requestPageProjection";
 import type { InboxMotion } from "./inboxTransition";
 
 export interface MacFilterOption {
@@ -25,8 +25,6 @@ const props = defineProps<{
   persistent?: boolean;
   filterDots?: Set<string>;
   projects: readonly ProjectRows[];
-  total: number;
-  noteCount?: number;
   selectedId: string | null;
   arriving: ReadonlySet<string>;
   flashed: ReadonlySet<string>;
@@ -65,12 +63,8 @@ const scope = computed(() => props.macFilter && props.macFilter !== "all"
   ? props.macFilters?.find(m => m.id === props.macFilter)
   : undefined);
 const devices = computed(() => !!scope.value || (props.macFilters?.length ?? 0) > 2);
-const summary = computed(() => {
-  if (!scope.value) return { asks: props.total, notes: props.noteCount ?? 0 };
-  let notes = 0;
-  for (const project of props.projects) for (const row of project.rows) notes += row.noteCount;
-  return { asks: scope.value.count - notes, notes };
-});
+const summary = computed(() => pageCounts(props.projects));
+const hasRequests = computed(() => props.projects.length > 0 || !!scope.value);
 type ToolbarMenu = { anchor: HTMLElement; x: number; y: number };
 const actions = ref<ToolbarMenu | null>(null);
 const deviceMenu = ref<ToolbarMenu | null>(null);
@@ -89,7 +83,7 @@ const tools = ["agents", "todos", "history", "settings"] as const;
 function timeLabel(ms: number) {
   return ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false}) : "";
 }
-const heading = computed(() => t(props.total === 0 && props.noteCount ? "popup.inbox.notes" : "popup.inbox.pending"));
+const heading = computed(() => t(!summary.value.pending && summary.value.notes ? "popup.inbox.notes" : "popup.inbox.pending"));
 
 function agentLabel(request: PopupInboxRequest) {
   const kind = request.agentKind;
@@ -163,7 +157,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 11h6m-3-3 3 3-3 3"/></svg>
               {{ t('popup.workspace.collapse') }}
             </button>
-            <button v-if="total || noteCount" class="irm-item danger" type="button" role="menuitem" @click="actions = null; emit('cancelAll')">
+            <button v-if="hasRequests" class="irm-item danger" type="button" role="menuitem" @click="actions = null; emit('cancelAll')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>
               {{ t('popup.workspace.cancel') }}
             </button>
@@ -178,7 +172,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
             :aria-expanded="devices ? !!deviceMenu : undefined" :title="devices ? t('popup.inbox.filterByMac') : undefined"
             :data-tauri-drag-region="devices ? undefined : 'deep'" @click="devices && toggleActions($event, true)">
             <b v-if="scope">{{ scope.label }}</b>
-            <span v-if="!scope || summary.asks || !summary.notes">{{ t("popup.inbox.pending") }} {{ summary.asks }}</span>
+            <span v-if="!scope || summary.pending || !summary.notes">{{ t("popup.inbox.pending") }} {{ summary.pending }}</span>
             <span v-if="summary.notes" class="note-total">{{ t("popup.inbox.notes") }} {{ summary.notes }}</span>
             <svg v-if="devices" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.4 3.5-3.4" /></svg>
           </component>
@@ -195,8 +189,8 @@ function chooseFromMenu(act: (row: PageRow) => void) {
       </header>
       <header v-else class="inbox-heading" data-tauri-drag-region>
         <span data-tauri-drag-region>
-          {{ heading }} <span class="inbox-count" data-tauri-drag-region>{{ total || noteCount || 0 }}</span>
-          <span v-if="total && noteCount" class="inbox-note-count" data-tauri-drag-region>{{ " · " }}{{ t('popup.inbox.notes') }} {{ noteCount }}</span>
+          {{ heading }} <span class="inbox-count" data-tauri-drag-region>{{ summary.pending || summary.notes }}</span>
+          <span v-if="summary.pending && summary.notes" class="inbox-note-count" data-tauri-drag-region>{{ " · " }}{{ t('popup.inbox.notes') }} {{ summary.notes }}</span>
         </span>
         <!-- One slot, two icons: "expand" in the small window, "shrink" in a peek (expanded with nothing left to answer). -->
         <button class="mini-expand" type="button" :aria-label="t('popup.inbox.expand')" :title="t('popup.inbox.expand')" @click="emit('expand')">
@@ -237,7 +231,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
             <template v-else>
               {{ group.displayProject || projectName(group.path) }}
               <em v-if="group.hostName" class="inbox-host-badge">{{ group.hostName }}</em>
-              <span>{{ group.requestCount }}</span>
+              <span>{{ group.rows.length }}</span>
             </template>
           </h2>
           <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
@@ -294,7 +288,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
             </div>
           </div>
         </section>
-        <div v-if="persistent && !projects.length && (total || noteCount)" class="workspace-filtered">
+        <div v-if="persistent && !projects.length && hasRequests" class="workspace-filtered">
           <p>{{ t("popup.workspace.filtered") }}</p>
           <button class="btn" @click="emit('filterMac','all')">{{ t("popup.workspace.all") }}</button>
         </div>
