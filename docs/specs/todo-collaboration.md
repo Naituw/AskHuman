@@ -1014,7 +1014,7 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
    - 之后：`…the human removes the rest. It cannot change the attachments of a todo another agent holds, or of a reminder meant for the human. Removing an attachment never deletes the original file. To read an attachment, `get` and `claim` (CLI: `show`, `claim`) give its `path`; through MCP they also return images and small text files (up to 16 KiB each) in the result itself, for hosts that cannot open the path.`
    - 中文：`…其余由人来移除。移除附件不会删除原文件。` → `…其余由人来移除；别的 Agent 认领着的待办、给人本人的提醒，Agent 都不能改它的附件。移除附件不会删除原文件。要读附件：`get` 与 `claim`（CLI：`show`、`claim`）会给出它的 `path`；走 MCP 时，图片和小文本文件（每个最大 16 KiB）还会直接放在结果里，给打不开路径的宿主用。`
 6. MCP `todo` 工具说明：`` `get` shows one todo in full, with its thread (`todoId`) `` → `` `get` shows one todo in full, with its thread and what its attachments hold (`todoId`) ``。
-7. 线程上的备注（新增，卡片答复的文件没挂上时，数据里写一份，按用户语言）：英文 `📎 Could not attach spec.md, shot.png: a todo can have at most 20 attachments`，中文 `📎 未能附上 spec.md, shot.png：a todo can have at most 20 attachments`（最多列 5 个名字，其余写成 `(+N)`；原因是原始错误，英文）。
+7. 线程上的备注（新增，卡片答复的文件没挂上时，数据里写一份，按用户语言）：英文 `📎 Could not attach spec.md, shot.png: a todo can have at most 20 attachments`，中文 `📎 未能附上 spec.md, shot.png：a todo can have at most 20 attachments`（最多列 5 个名字，其余写成 `(+N)`；这一轮的原因是原始错误，英文。**中文里的英文原因在 §13.15 改成了中文**）。
 8. 弹窗里引用面板的提示（新增，跨项目时）：英文 `From the project <name>. Open it in the todo window to reply.`，中文 `来自项目 <name>，要回复请在待办窗口打开。`
 
 **验证（本轮实际跑过的）**
@@ -1054,3 +1054,52 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 - 第 2 轮：我把 04 改成线程备注、把 05 做完，连同修复前后的脚本对照一起发给 Codex 核对。Codex 回答「全部同意」：04 的备注方案满足最低要求，两个上限同时触发时只记日志可以接受，无需原子事务或重试队列；05 按 I12 实现跨项目只读合理，History 已传入来源项目；`02 other author` 维持第 1 轮结论、撤回原脚本预期；没有其他必须修改的意见（他还跑了 `git diff --check`）。两轮就达成一致，没有走到第 3 轮。
 
 **提交**（分支 `feat/todo-collaboration`，一条一个，顺序即依赖顺序）：`88a591bf`（02）、`6c140afb`（03）、`f360a2b5`（01）、`72fd1ed2`（04）、`20422f34`（05）。05 是唯一取决于 D7 / I12 读法的改动，你已确认按 I12 字面（跨项目只读）；以后想改回「跨项目也能当场回复」，改 `TodoRefPanel.vue` 里的 `elsewhere`（让它恒为 false）即可，不必整条回退，因为同一提交里「同步副本取来源项目那一份」的读取修正仍然需要。
+
+### 13.15 Dev 实例里的卡片，与「未能附上」说明的中文原因（实现记录；提交见本节末尾）
+
+**来由**：上一轮在 Dev 实例里点真窗口，撞到两件事；你都让我改，并先看方案再动手（方案的三个选择都选了我推荐的那一项）：(1) project Dev 实例拒收守护进程自己建的卡片，并每 2 秒重试一次；(2) 中文的「未能附上」备注里夹着英文原因。另外你要我清掉已合并的 `feat/todo-collaboration` 和 `HumanInLoop-todo-collab` 工作树：旧分支已删，这几处改动在同一工作树的新分支 `fix/todo-card-followups` 上做，工作树等合并之后再整个删。
+
+**(1) 根因与做法**
+
+- 现象：Dev 实例里 `todo ask-later` 之后，卡片出不来，守护进程日志每 2 秒一条失败，`requests.sqlite3` 里每一轮多一行失败的请求（现场 72 行），错误都是 `Dev questions require dev ask or an isolated test profile`。
+- 根因：`development::verification::validate_task` 对 project Dev 实例（有 `.askhuman-dev/workspace.json` 的 worktree）要求每个提问带 `message.development`（只有 `dev ask` 会带），不带的一律拒收；这条规则是为了不让 Agent 的裸提问去驱动 Dev 实例（提交 `5f8bfe75`）。可守护进程自己为「待办提问、Agent 留言、Cursor 离开汇报」建的保留卡片也不带，于是被同一条规则拒收；`present_owned_record` 又把「被拒」当作投递失败，下一个 2 秒周期换一个新 call 再交（`retry_owned`），就成了空转。
+- 做法（你选的「放开自有卡片」）：`validate_task(task, from_the_daemon)` 多收一个惰性的闭包；只有在 project Dev 实例里、且提问不带 `development` 时才会去问它。闭包问的是 `RequestContext::is_daemon_owned` → `Store::is_owned_call(call_id)`：这个 call 是不是守护进程自己落盘的某条 `owned/<key>` 记录里的那一个。**不看 `Call.daemon_owned` 这个标志**：它是调用方自己写进 call 的（CLI 提交时 call 由客户端给），Agent 想写就能写，等于一道可以自己开的门；`owned/<key>` 只有守护进程会写。记录读不出来（库打不开）时按「不是」处理，不放行。Agent 的裸提问照旧被拒，错误文字一字不变；非 project Dev 的实例（系统、隔离、没启用的 Dev）不查库，行为不变。
+- 续期的 call 也认：`retry_owned` 换了新 call 之后，记录里存的就是新 id，所以新 call 通过，被换掉的旧 id 不再通过。
+
+**(2) 根因与做法**
+
+- 根因：`UpdateError::Attachment` / `AddError::Attachment` / `ThreadError::Attachment` 都把错误早早压成了一个英文字符串，到了要对人说话的这一层（线程里的备注）只剩英文，再没法按语言说。
+- 做法：这三个变体改带 `todo_attachments::AttachmentIssue`：它记下是哪一类（附件已满 / 文件不存在或读不了 / 其它）和原来的英文；`Display` 仍是那句英文，所以 Agent 看到的 CLI / MCP 错误、日志、桌面待办窗口的错误一字不变。只有「未能附上」备注按用户语言用 `said_in(lang)` 取原因，措辞放在 `i18n.rs`（`todo.attachmentTooMany` / `todo.attachmentUnreadable` / `todo.attachmentOther`）。其它不是文件问题的原因（线程已满、保存失败……）本来就写不进备注，仍按原样说英文。
+- 只改这一条留言，英文界面不变（你选的范围）。原始英文原因仍写进守护进程日志（`askhuman: cannot attach what came with a todo question's answer: …`）。
+
+**改动的文字（之前 → 之后）**
+
+「未能附上」备注的原因部分，中文界面（英文界面三类都不变，仍是 `📎 Could not attach {names}: {reason}`，原因是原来的英文）：
+
+| 情形 | 之前 | 之后 |
+|---|---|---|
+| 待办已有 20 个附件 | `📎 未能附上 a.png：a todo can have at most 20 attachments` | `📎 未能附上 a.png：每条待办最多 20 个附件` |
+| 文件不存在，或不是可读的普通文件 | `📎 未能附上 a.png：attachment does not exist or is not a readable regular file: /路径` | `📎 未能附上 a.png：文件不存在，或不是可读的普通文件：/路径` |
+| 其它（路径无效、拷贝或写入失败……） | `📎 未能附上 a.png：failed to prepare attachment /路径: Permission denied (os error 13)`（举例） | `📎 未能附上 a.png：处理文件时出错，详情见 AskHuman daemon logs` |
+
+**验证（本轮实际跑过的）**
+
+- 单测 / 集成测（都在沙箱账号或临时目录里，没碰真实账号）：
+  - `Store::is_owned_call`：守护进程为卡片建的 call 为真；调用方自己写了 `daemon_owned` 的 call 为假；不存在的 id 为假；续期后新 call 为真、旧 call 为假。
+  - `validate_task`：project Dev 实例里裸提问被拒（原文字）、`from_the_daemon` 为真时放行；系统 / 隔离实例里闭包根本不被调用（闭包里 `panic!` 都不触发）。
+  - 守护进程层：project Dev 实例里让守护进程为一个待办提问建卡并呈现，卡片没有被 Dev 规则拒收（把闭包换成恒为假，这条测试失败，报出的就是现场那句 `Dev questions require dev ask…`；还原后通过）；同一实例里一个自称 `daemon_owned` 的 Agent 裸提问仍被拒，错误文字、退出码 1 都不变。
+  - `AttachmentIssue` 三类原因中英文逐字；线程上整条备注：英文已满、中文已满、文件读不了（中英文）、其它原因（中文指向日志、英文保留细节）。原来那条英文备注的测试依赖系统语言，现在把沙箱账号的语言固定下来了。
+- 全套：`cargo test` 4966 通过 / 0 失败（13 个本来就忽略）；`cargo clippy --all-targets -- -D warnings` 干净；`cargo fmt --check`；`node scripts/lint-comments.mjs --staged`。
+- 真窗口（`./scripts/install.sh` 装的新二进制，Dev 实例，用计算机操作工具点击，隔离在 worktree 自己的 home，没碰真实账户的守护进程与窗口）：
+  - project Dev 实例里 `todo ask-later`，守护进程自己建的卡片在 Dev 弹窗里出来了（这一步修复前是被拒，现场空转）；点「合并」、发送：线程里是 `用户 回答：合并`，请求正常结束，`owned` 记录变成完成；`requests.sqlite3` 里被 Dev 规则拒收的行是 0（修复前是 51 行、日志每 2 秒一条）。
+  - 第二张卡建在一个已有 20 个附件的待办上，用真文件选择器带一张 PNG 回答：线程里先是答案 `放进仓库`，接着一条署名「用户」的备注 `📎 未能附上 多出来的一张.png：每条待办最多 20 个附件`；守护进程日志里仍是英文原因。
+
+**没法验证 / 没做**
+
+- 「文件不存在」「其它」两种中文原因没有在真窗口里点过：覆盖的是上面的集成测（真实的附件流水线，只是不经界面）。
+- 英文界面这一轮没再在真窗口里点：英文备注由测试逐字钉住。
+- 没有改 `ask-later` 之后守护进程空闲退出的行为（见下一条）。
+
+**顺带发现，没改，等你定**：Dev 实例（`daemonLifecycle = activity`，默认 300 秒空闲后退出，每 30 秒查一次）在卡片还没人答时也会因空闲退出：空闲守卫只看在途请求、订阅与「工作中」的 Agent（`runtime/mod.rs` 的空闲检查），守护进程自己保留的未答卡片不算。这次现场里，守护进程启动 330 秒后退出，弹窗宿主随它一起走，卡片窗口就消失了；下一次任何 AskHuman 命令把守护进程拉起来，卡片恰好再出一张（这次实测过：`daemon start` 之后卡片回来了，答案写进了线程）。「留给人的问题」窗口会在没人答的时候自己消失，是不是想要的行为，要你定；`keepalive` 模式没有这件事。
+
+**提交**（分支 `fix/todo-card-followups`，一条一个）：`8209146d`（(1) Dev 实例放开自有卡片）、`189a4b01`（(2) 中文「未能附上」原因）；本节随后一个文档提交。是否合并进 main、是否推送，等你定。
