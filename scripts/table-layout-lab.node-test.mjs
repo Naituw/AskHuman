@@ -13,6 +13,7 @@ import {
   loadVariantFromDirectory,
   parseCliArgs,
   preRenderCases,
+  runMacWkWebViewRunner,
   transformDesktopCssForShadowDom,
   transformIosCssForShadowDom,
 } from "./table-layout-lab.mjs";
@@ -108,6 +109,7 @@ describe("table-layout-lab CLI & HTML generator", () => {
     assert.deepEqual(opts.variants, [{ label: "Plan B", dir: "/tmp/plan-b" }]);
     assert.deepEqual(opts.extraCaseFiles, ["/tmp/a.md", "/tmp/b.json"]);
     assert.equal(opts.platform, "desktop");
+    assert.equal(parseCliArgs(["--platform", "attachment"]).platform, "attachment");
     assert.equal(opts.viewport, 720);
     assert.equal(opts.check, true);
     assert.equal(opts.strict, true);
@@ -147,12 +149,41 @@ describe("table-layout-lab CLI & HTML generator", () => {
     assert.ok(built.withinSandboxLimit, `expected <= ${HTML_SANDBOX_MAX_BYTES} bytes, got ${built.byteLength}`);
     assert.ok(built.html.startsWith("<!doctype html>"));
     assert.ok(built.html.includes("window.__TABLE_LAB__"));
+    assert.ok(built.html.includes('data-platform="attachment"'));
+    assert.match(current.attachmentCss, /\.attachment-preview-markdown\{[^}]*padding:/);
     // Must stay compatible with AskHuman's strict offline sandbox CSP (no iframes, no eval).
     assert.ok(!/<iframe\b/i.test(built.html));
     assert.ok(!/\bnew Function\b/.test(built.html));
     // Identical variants deduplicate CSS & JS factory payloads.
     const factoryMatches = built.html.match(/window\.__DESKTOP_FACTORIES__\[/g) || [];
     assert.equal(factoryMatches.length, 1);
+  });
+
+  it("flags the attachment grid with flush header and body cells in WebKit", {
+    skip: process.platform !== "darwin" && "requires WKWebView",
+  }, (t) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "table-lab-attachment-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const current = loadVariantFromDirectory(REPO_ROOT);
+    const grid = {
+      ...current, id: "grid", label: "Old grid",
+      attachmentCss: current.attachmentCss +
+        ".attachment-preview-markdown th,.attachment-preview-markdown td{border:1px solid var(--border);padding:6px 10px}",
+    };
+    const sample = BUILTIN_CASES.find(c => c.id === "bc12-attachment-edges");
+    const htmlPath = path.join(dir, "report.html");
+    writeFileSync(htmlPath, buildLabHtml({ cases: [sample], variants: [grid, current] }).html);
+    const { results, platforms } = runMacWkWebViewRunner({ htmlPath, viewports: [613] });
+    assert.deepEqual(platforms, ["desktop", "attachment", "ios"]);
+    const failures = results.filter(r => r.anomalies.some(a => a.code === "EDGE_NO_PADDING"));
+    assert.deepEqual(failures.map(r => [r.variantId, r.platform]), [["grid", "attachment"]]);
+    assert.deepEqual(failures[0].edges.map(e => [e.cell, e.side, e.border, e.padding]), [
+      ["th", "left", 1, 0], ["th", "right", 1, 0],
+      ["td", "left", 1, 0], ["td", "right", 1, 0],
+    ]);
+    const preview = results.find(r => r.platform === "attachment" && r.variantId === "current");
+    assert.ok(preview.containerWidth < preview.viewport);
+    assert.ok(preview.edges.every(e => e.border === 0));
   });
 
   it("formats a concise before-vs-after WKWebView diff report", () => {

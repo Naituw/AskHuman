@@ -197,6 +197,21 @@ export const BUILTIN_CASES = [
       "| `crates/askhuman-daemon/src/channels/ios_relay/multiplex_handler.rs` | 处理长无空格文件路径与长链接 https://github.com/naituw/humaninloop/blob/main/docs/architecture-invariants.md 时，需确保 `overflow-wrap: anywhere` 仅在合理列宽下折行，而不会因为 `min-content` 坍缩导致左列被压成 56px 竖条；同时在窄屏（358px）下能够优雅折行或触发横向滚动，不破坏外层消息气泡容器边界。 |",
     ].join("\n"),
   },
+  {
+    id: "bc12-attachment-edges",
+    title: "BC #12 · Markdown attachment table edges",
+    historyRef: "d4ffd1d9 → 294a5c77",
+    category: "bad-case",
+    description: "The preview kept its grid when the message table dropped its outer cell padding.",
+    expectedBehavior: "Only horizontal rules separate rows. Both the header and the right-aligned values stay clear of vertical borders.",
+    focusViewports: [358, 560, 613, 720, 930],
+    markdown: [
+      "| 项目 | 负责人 | 数量 |",
+      "| :--- | --- | ---: |",
+      "| 设计稿 | 林晓 | 12 |",
+      "| 测试用例 | 陈宇 | 36 |",
+    ].join("\n"),
+  },
 ];
 
 /**

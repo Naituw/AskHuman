@@ -8,7 +8,8 @@ import WebKit
 
 private struct RunnerOptions {
     var htmlPath = ""
-    var platforms: [String] = ["desktop", "ios"]
+    // An empty list lets each report select its own supported views.
+    var platforms: [String] = []
     var viewports: [Int] = [358, 560, 613, 720, 930]
     var screenshotPath: String?
     var screenshotPlatform = "desktop"
@@ -197,7 +198,7 @@ struct TableLayoutLabRunner {
             let platformsJson = try String(
                 data: JSONSerialization.data(withJSONObject: opts.platforms),
                 encoding: .utf8
-            ) ?? "[\"desktop\",\"ios\"]"
+            ) ?? "[]"
             let viewportsJson = try String(
                 data: JSONSerialization.data(withJSONObject: opts.viewports),
                 encoding: .utf8

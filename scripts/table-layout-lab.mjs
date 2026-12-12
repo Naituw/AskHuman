@@ -13,7 +13,7 @@
 //   --label <text>            Custom display label for the current working tree variant
 //   --variant <label>=<dir>   Add an extra variant loaded from another directory/worktree (repeatable)
 //   --cases <path>            Append extra cases from a .json or .md file (repeatable)
-//   --platform <both|desktop|ios>  Platforms to include/check (default: both)
+//   --platform <both|desktop|attachment|ios>  Select a view (checks all three by default)
 //   --viewport <px>           Default active viewport width (default: 613)
 //   --check                   Run real macOS WKWebView verification across all preset viewports
 //   --strict                  With --check, exit 1 if the latest variant has any red alerts
@@ -37,18 +37,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, "..");
 export const HTML_SANDBOX_MAX_BYTES = 256 * 1024;
 
-const DESKTOP_FILES = [
-  "src/styles/tokens.css",
-  "src/styles/base.css",
-  "src/styles/controls.css",
-  "src/lib/wideBlocks.ts",
-  "src/lib/inlineWideBlocks.ts",
-];
-
-const IOS_FILES = [
-  "ios/AskHuman/Resources/WebMarkdown/style.css",
-  "ios/AskHuman/Resources/WebMarkdown/render.js",
-];
+const PLATFORMS = ["desktop", "attachment", "ios"];
 
 function sha12(text) {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -141,12 +130,12 @@ function minifyJs(filename, code) {
 }
 
 /**
- * Filter unrelated app-chrome rules (buttons, settings, todos, sidebar) out of controls.css
+ * Filter unrelated app-chrome rules (buttons, settings, todos, sidebar) out of the desktop styles
  * while keeping every rule touching Markdown, tables, wide-blocks, code, links, or themes
  * so 3-way reports stay well within AskHuman's 256 KB HTML preview sandbox budget.
  */
 function filterMarkdownControlsCss(controlsCss) {
-  const keepRe = /(?:markdown|table|thead|tbody|\btr\b|\bth\b|\btd\b|colgroup|\bcol\b|blk-|code|pre|blockquote|\bhr\b|theme-|:root|:host|scroll|is-card|is-fit|is-measur|has-sticky|fade-)/i;
+  const keepRe = /(?:markdown|table|thead|tbody|\btr\b|\bth\b|\btd\b|colgroup|\bcol\b|blk-|code|\bpre\b|blockquote|\bhr\b|theme-|:root|:host|scroll|is-card|is-fit|is-measur|has-sticky|fade-|\.attachment-preview(?:-body)?(?![\w-]))/i;
   const kept = [];
   let i = 0;
   const len = controlsCss.length;
@@ -196,7 +185,7 @@ function filterMarkdownControlsCss(controlsCss) {
     const headerEnd = block.indexOf("{");
     const selector = headerEnd >= 0 ? block.slice(0, headerEnd) : block;
     if (selector.startsWith("@import")) continue;
-    if (selector.trimStart().startsWith("@media") || keepRe.test(selector)) {
+    if (selector.startsWith("@media") || selector.startsWith("@container") || keepRe.test(selector)) {
       kept.push(block);
     }
   }
@@ -303,6 +292,7 @@ function buildVariantAssets(id, label, refOrPath, reader) {
   const tokensCss = reader("src/styles/tokens.css");
   const baseCss = reader("src/styles/base.css");
   const controlsCss = reader("src/styles/controls.css");
+  const attachmentCss = minifyCss(filterMarkdownControlsCss(reader("src/views/popup/popup.css")));
   const wideBlocksTs = reader("src/lib/wideBlocks.ts");
   const inlineWideBlocksTs = reader("src/lib/inlineWideBlocks.ts");
   const iosStyleCss = reader("ios/AskHuman/Resources/WebMarkdown/style.css");
@@ -318,6 +308,7 @@ function buildVariantAssets(id, label, refOrPath, reader) {
     label,
     source: refOrPath,
     desktopCss,
+    attachmentCss,
     // Before and after can straddle the introduction of the shared icon sheet.
     iconsCss: controlsCss.includes("link-icons.css") ? reader("ios/AskHuman/Resources/WebMarkdown/link-icons.css") : "",
     desktopJs,
@@ -591,6 +582,7 @@ function buildReportUiStyles() {
       gap: 5px;
       font-size: 11px;
     }
+    .variant-meta .badge-err { white-space: normal; }
     .variant-label { font-weight: 650; font-size: 12px; }
     .col-chips {
       display: flex;
@@ -698,14 +690,30 @@ function buildRuntimeClientScript() {
   const caseById = {};
   for (const c of DATA.cases) caseById[c.id] = c;
 
+  function stageCss(variant, platform) {
+    const base = platform === "ios" ? variant.iosCssHash : variant.desktopCssHash;
+    return ASSETS[base] + ASSETS[variant.iconsCssHash] + (platform === "attachment" ? ASSETS[variant.attachmentCssHash] : "");
+  }
+
+  // The attachment and message renderers share the same enhanced table markup.
+  function mountDesktopStage(shadow, platform, theme, html) {
+    const stage = document.createElement("div");
+    stage.className = "desktop-stage theme-" + theme;
+    stage.innerHTML = platform === "attachment"
+      ? '<aside class="attachment-preview"><div class="attachment-preview-body"><article class="markdown-body attachment-preview-markdown">' + html + '</article></div></aside>'
+      : '<div class="markdown-body">' + html + '</div>';
+    shadow.appendChild(stage);
+    return stage.querySelector(".markdown-body");
+  }
+
   // Measure true uncapped single-line column widths once per (platform, case) in a hidden shadow host.
-  const naturalWidthCache = { desktop: {}, ios: {} };
+  const naturalWidthCache = Object.fromEntries(DATA.platforms.map(p => [p, {}]));
   const probeHost = document.getElementById("natural-probe");
 
   function measureNaturalColWidths(platform, caseItem) {
     if (naturalWidthCache[platform][caseItem.id]) return naturalWidthCache[platform][caseItem.id];
     const refVariant = DATA.variants[DATA.variants.length - 1];
-    const css = ASSETS[platform === "desktop" ? refVariant.desktopCssHash : refVariant.iosCssHash] + ASSETS[refVariant.iconsCssHash];
+    const css = stageCss(refVariant, platform);
     const box = document.createElement("div");
     box.className = "theme-dark";
     probeHost.appendChild(box);
@@ -713,12 +721,14 @@ function buildRuntimeClientScript() {
     const style = document.createElement("style");
     style.textContent = css + "\\n.table-block table{width:max-content!important;min-width:0!important;} .table-block th,.table-block td{max-width:none!important;min-width:0!important;white-space:nowrap!important;}";
     shadow.appendChild(style);
-    const wrap = document.createElement("div");
-    wrap.className = platform === "desktop" ? "desktop-stage theme-dark" : "ios-body";
-    wrap.innerHTML = platform === "desktop"
-      ? '<div class="markdown-body">' + caseItem.desktopHtml + "</div>"
-      : '<div id="content" class="markdown-body">' + toIosHtml(caseItem.desktopHtml) + "</div>";
-    shadow.appendChild(wrap);
+    if (platform === "ios") {
+      const wrap = document.createElement("div");
+      wrap.className = "ios-body";
+      wrap.innerHTML = '<div id="content" class="markdown-body">' + toIosHtml(caseItem.desktopHtml) + "</div>";
+      shadow.appendChild(wrap);
+    } else {
+      mountDesktopStage(shadow, platform, "dark", caseItem.desktopHtml);
+    }
     const table = shadow.querySelector("table");
     const widths = table && table.rows[0]
       ? Array.from(table.rows[0].cells, function (c) { return Math.round(c.getBoundingClientRect().width * 10) / 10; })
@@ -733,9 +743,31 @@ function buildRuntimeClientScript() {
     return key.split(".").pop() || key;
   }
 
+  function measureAttachmentEdges(table) {
+    const edges = [];
+    for (const row of table.querySelectorAll("thead tr:first-child, tbody tr:first-child")) {
+      const left = getComputedStyle(row.firstElementChild);
+      const right = getComputedStyle(row.lastElementChild);
+      const cell = row.firstElementChild.localName;
+      edges.push(
+        { cell, side: "left", border: parseFloat(left.borderLeftWidth), padding: parseFloat(left.paddingLeft) },
+        { cell, side: "right", border: parseFloat(right.borderRightWidth), padding: parseFloat(right.paddingRight) },
+      );
+    }
+    return edges;
+  }
+
   function detectAnomalies(metrics, naturalWidths, platform) {
     const alerts = [];
     if (metrics.card) return alerts;
+    const flush = metrics.edges.filter(edge => edge.border > 0 && edge.padding === 0);
+    if (flush.length) {
+      alerts.push({
+        level: "err",
+        code: "EDGE_NO_PADDING",
+        text: "Border without padding · " + flush.map(edge => edge.cell + " " + edge.side).join(", "),
+      });
+    }
     const cellCap = platform === "ios" ? 272 : 240;
     const cols = metrics.colWidths;
     const maxCol = cols.length ? Math.max.apply(null, cols) : 0;
@@ -789,7 +821,7 @@ function buildRuntimeClientScript() {
 
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = ASSETS[platform === "desktop" ? variant.desktopCssHash : variant.iosCssHash] + ASSETS[variant.iconsCssHash];
+    style.textContent = stageCss(variant, platform);
     shadow.appendChild(style);
 
     let cleanup = function () {};
@@ -797,14 +829,8 @@ function buildRuntimeClientScript() {
     let table = null;
     let scroll = null;
 
-    if (platform === "desktop") {
-      const stage = document.createElement("div");
-      stage.className = "desktop-stage " + (theme === "dark" ? "theme-dark" : "theme-light");
-      const body = document.createElement("div");
-      body.className = "markdown-body";
-      body.innerHTML = caseItem.desktopHtml;
-      stage.appendChild(body);
-      shadow.appendChild(stage);
+    if (platform !== "ios") {
+      const body = mountDesktopStage(shadow, platform, theme, caseItem.desktopHtml);
       const mod = getDesktopModule(variant.desktopJsHash);
       cleanup = mod.enhanceWideBlocks(body, { t: translateDesktop });
       block = body.querySelector(".table-block");
@@ -882,6 +908,7 @@ function buildRuntimeClientScript() {
       card: card,
       fitCols: fitCols,
       colWidths: colWidths,
+      edges: platform === "attachment" && table && !card ? measureAttachmentEdges(table) : [],
       naturalColWidths: naturalWidths,
     };
     metrics.anomalies = detectAnomalies(metrics, naturalWidths, platform);
@@ -1048,7 +1075,12 @@ function buildRuntimeClientScript() {
 
         if (errs.length) anyErr = true;
         if (errs.length || warns.length) anyAlert = true;
-        if (vi > 0 && (colWidthsChanged(baseMetrics.colWidths, m.colWidths) || baseMetrics.fits !== m.fits || baseMetrics.overflow !== m.overflow)) {
+        if (vi > 0 && (
+          colWidthsChanged(baseMetrics.colWidths, m.colWidths) ||
+          baseMetrics.fits !== m.fits ||
+          baseMetrics.overflow !== m.overflow ||
+          JSON.stringify(baseMetrics.edges) !== JSON.stringify(m.edges)
+        )) {
           anyChanged = true;
         }
 
@@ -1218,7 +1250,7 @@ function buildRuntimeClientScript() {
     },
     evaluateAll: function (platforms, viewports) {
       const saved = { ...state };
-      const targetPlatforms = platforms && platforms.length ? platforms : ["desktop", "ios"];
+      const targetPlatforms = platforms && platforms.length ? platforms : DATA.platforms;
       const targetViewports = viewports && viewports.length ? viewports : DATA.viewports.map(function (v) { return v.width; });
       const results = [];
       state.filter = "all";
@@ -1268,11 +1300,13 @@ export function buildLabHtml({
 
   const variantDescriptors = variants.map((v) => {
     const desktopCssHash = `dc_${sha12(v.desktopCss)}`;
+    const attachmentCssHash = `ac_${sha12(v.attachmentCss)}`;
     const iconsCssHash = "icons_" + sha12(v.iconsCss);
     const iosCssHash = `ic_${sha12(v.iosCss)}`;
     const desktopJsHash = `dj_${sha12(v.desktopJs)}`;
     const iosJsHash = `ij_${sha12(v.iosJs)}`;
     cssAssets[desktopCssHash] = v.desktopCss;
+    cssAssets[attachmentCssHash] = v.attachmentCss;
     cssAssets[iosCssHash] = v.iosCss;
     cssAssets[iconsCssHash] = v.iconsCss;
     desktopFactories[desktopJsHash] = v.desktopJs;
@@ -1282,6 +1316,7 @@ export function buildLabHtml({
       label: v.label,
       source: v.source,
       desktopCssHash,
+      attachmentCssHash,
       iconsCssHash,
       iosCssHash,
       desktopJsHash,
@@ -1291,6 +1326,7 @@ export function buildLabHtml({
 
   const labData = {
     generatedAt,
+    platforms: PLATFORMS,
     defaultPlatform,
     defaultViewport,
     viewports,
@@ -1340,6 +1376,7 @@ export function buildLabHtml({
     <div class="lab-title">Table Layout Lab <span class="lab-sub">${subtitle.replace(/</g, "&lt;")}</span></div>
     <div class="seg" role="group" aria-label="Platform">
       <button type="button" data-platform="desktop">Desktop</button>
+      <button type="button" data-platform="attachment">附件预览</button>
       <button type="button" data-platform="ios">iOS WebMarkdown</button>
     </div>
     <div class="seg" role="group" aria-label="Filter">
@@ -1466,6 +1503,7 @@ export function formatCheckReport(evalResult) {
         const base = variantRows[0];
         const anyAnomaly = variantRows.some((r) => (r.anomalies || []).length > 0);
         const anyDiff = variantRows.slice(1).some((r) => {
+          if (JSON.stringify(r.edges) !== JSON.stringify(base.edges)) return true;
           if (r.colWidths.length !== base.colWidths.length) return true;
           return r.colWidths.some((w, i) => Math.abs(w - base.colWidths[i]) > 1.5);
         });
@@ -1538,8 +1576,8 @@ export function parseCliArgs(argv) {
       opts.extraCaseFiles.push(argv[++i]);
     } else if (arg === "--platform") {
       const val = argv[++i];
-      if (!["both", "desktop", "ios"].includes(val)) {
-        throw new Error(`Invalid --platform "${val}": expected both | desktop | ios`);
+      if (val !== "both" && !PLATFORMS.includes(val)) {
+        throw new Error(`Invalid --platform "${val}": expected both | ${PLATFORMS.join(" | ")}`);
       }
       opts.platform = val;
     } else if (arg === "--viewport") {
@@ -1575,7 +1613,7 @@ function printHelp() {
     "  --no-base                     Single-variant showcase of current working tree only",
     "  --variant <label>=<dir>       Compare an additional directory/worktree variant (repeatable)",
     "  --cases <path>                Append extra table cases from a .json or .md file (repeatable)",
-    "  --platform <both|desktop|ios> Default/checked platform(s) (default: both)",
+    "  --platform <both|desktop|attachment|ios>  Select a view (default: both platforms, all three views)",
     "  --viewport <px>               Initial viewport width in px (default: 613)",
     "  --check                       Run real macOS WKWebView metrics & anomaly verification",
     "  --strict                      Exit non-zero if the latest variant has red alerts under --check",
@@ -1607,7 +1645,7 @@ function main() {
     variants.push(loadVariantFromDirectory(v.dir, v.label, `var${idx + 1}`));
   });
 
-  const defaultPlatform = opts.platform === "ios" ? "ios" : "desktop";
+  const defaultPlatform = opts.platform === "both" ? "desktop" : opts.platform;
   const built = buildLabHtml({
     cases,
     variants,
@@ -1626,7 +1664,7 @@ function main() {
   console.log(`Generated ${outPath} (${kb} KB / ${limitKb} KB — ${sandboxStatus})`);
 
   if (opts.check || opts.screenshot) {
-    const platforms = opts.platform === "both" ? ["desktop", "ios"] : [opts.platform];
+    const platforms = opts.platform === "both" ? PLATFORMS : [opts.platform];
     const viewports = PRESET_VIEWPORTS.map((v) => v.width);
     const evalResult = runMacWkWebViewRunner({
       htmlPath: outPath,
