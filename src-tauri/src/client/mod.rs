@@ -870,6 +870,7 @@ pub fn set_session_title(
     session_id: Option<String>,
     session_candidate: Option<String>,
     hint_pid: Option<u32>,
+    codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
     title: Option<String>,
     clear_title: bool,
 ) -> SetSessionTitleOutcome {
@@ -881,7 +882,9 @@ pub fn set_session_title(
     };
     let msg = ClientMsg::AgentEvent {
         agent: agent_kind.unwrap_or_default(),
-        event: "set-title".into(),
+        event: codex_result
+            .map_or("set-title", |result| result.event())
+            .into(),
         session_id: session_id.unwrap_or_default(),
         pid: None,
         hint_pid,

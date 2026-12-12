@@ -10,14 +10,14 @@ Choose the default collaboration style at the top of Settings → Agents. On an 
 
 ## Session titles
 
-An Agent that works on several tasks in one conversation can name the conversation after each one. It does that with a single command, `AskHuman agents title "<title>"` (Agents that use MCP call the `set_session_title` tool instead), and the title then shows up everywhere you look at the session: AskHuman's popups, History and Agents console, the terminal the Agent runs in, and the Agent's own conversation list where the Agent has a way to take it. The command replaces any private wrapper script you used for this, and never fails the Agent: outside a session, or with the switch off, it does nothing and exits normally.
+An Agent can name a conversation for each new task with `AskHuman agents title -v -- "<title>"` or the MCP tool `set_session_title`. The name appears in AskHuman popups, History, the Agents console, the Agent’s terminal and supported conversation lists. No wrapper script is needed. Outside a session or with naming disabled, the command exits normally.
 
 Settings → Agents → **Session titles**:
 
 - **Let Agents update the session title** is the master switch, on by default. While it is on, each integrated Agent's instructions carry one short rule that tells it to name the conversation when a new task begins (not for follow-ups or tweaks). Turning it off removes the rule from every Agent's instructions and makes the command do nothing. An Agent's own page has a "Session title rule" row to keep the rule out of that one Agent. AskHuman never rewrites your Agents' files by itself after an upgrade, so after updating AskHuman press **Update** on each Agent (or run `AskHuman agents update`) once to bring the rule to instructions installed earlier.
 - **Show the title in the terminal** renames the Rex window, the tmux window or the Zellij tab the Agent runs in (the first of them that applies), and in any other terminal sets the title of the tab. Inside a multiplexer nothing but the multiplexer is renamed, so a title never ends up in the wrong place.
-- **Show the title in the Agent's own interface** writes the title into the Agent's own conversation list where the Agent has a channel for it. Today that is Antigravity; other Agents show the title in AskHuman only.
-- **Keep the title history** is independent of the switches above: it records every title change of every session (see [Reply history](#reply-history)), and **Clear the title history** deletes those records without touching the titles shown now.
+- **Show the title in the Agent's own interface** updates supported conversation lists. Codex Desktop updates the current window through its built-in tool. When Desktop protects a name you chose, AskHuman keeps it and tells the Agent to stop naming the thread. The Codex CLI and sessions without the tool show changes when they reload the thread.
+- **Keep the title history** works independently. The first generated Codex title and an Agent title within two minutes appear as one entry, counting requests from the earlier time. **Clear the title history** removes the records without changing current titles (see [Reply history](#reply-history)).
 
 On the command line, `AskHuman agents title --dry-run -v "<title>"` shows what a title would do in each place without changing anything, `AskHuman agents title --clear` drops the title set this way, and `AskHuman agents title --history` lists how the current session was named over time.
 

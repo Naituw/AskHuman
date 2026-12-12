@@ -131,7 +131,7 @@ fn session_title_rule_enabled(agent: Option<AgentKind>) -> bool {
 
 /// The session title rule (`docs/specs/session-title-sync.md` §4.4), one bullet placed next to the
 /// todo rule, outside the mandatory interaction protocol. Empty when `enabled` is false.
-fn session_title_rule(enabled: bool, mcp: bool, program: &str) -> String {
+fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<AgentKind>) -> String {
     if !enabled {
         return String::new();
     }
@@ -147,8 +147,19 @@ fn session_title_rule(enabled: bool, mcp: bool, program: &str) -> String {
             format!("`{program} --whats-next`"),
         )
     };
+    let codex = agent == Some(AgentKind::Codex);
+    let how = if codex && !mcp {
+        format!("running `{program} agents title -v -- \"<title>\"`")
+    } else {
+        how
+    };
+    let finish = if codex {
+        "Read the result. Only if AskHuman requests a Codex Desktop rename, use the current thread's built-in `mcp__codex_app__set_thread_title` and report the result once as instructed. A protected title ends automatic naming for this thread, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
+    } else {
+        "Never wait on it, retry it, or mention it in your replies; ignore any failure."
+    };
     format!(
-        "- When the first concrete task of this conversation becomes clear, and again whenever I give you a new, independent task in the same conversation (including one returned by {handoff}), name the conversation by {how}. Do not rename for follow-ups, confirmations or tweaks of the current task. The title is a short, plain label of the task (about 8-24 characters, or 3-7 words) in the language I use, without paths, secrets, quotation marks or trailing punctuation. Never wait on it, retry it, or mention it in your replies; ignore any failure.\n"
+        "- When the first concrete task of this conversation becomes clear, and again whenever I give you a new, independent task in the same conversation (including one returned by {handoff}), name the conversation by {how}. Do not rename for follow-ups, confirmations or tweaks of the current task. The title is a short, plain label of the task (about 8-24 characters, or 3-7 words) in the language I use, without paths, secrets, quotation marks or trailing punctuation. {finish}\n"
     )
 }
 
@@ -198,7 +209,7 @@ fn cli_reference_with_agent(
         ""
     };
     let cursor_bg_rule = cursor_bg_protocol_rule(agent, cursor_bg_guard, &program);
-    let title_rule = session_title_rule(session_title, false, &program);
+    let title_rule = session_title_rule(session_title, false, &program, agent);
     let collab = collaboration_section_from_config(agent);
     let scope_rules = protocol_scope_rules(agent);
 
@@ -270,7 +281,7 @@ fn mcp_reference_with_agent(
     let scope_rules = protocol_scope_rules(agent);
     let program = crate::cli::help::program_name();
     let cursor_bg_rule = cursor_bg_protocol_rule(agent, cursor_bg_guard, &program);
-    let title_rule = session_title_rule(session_title, true, &program);
+    let title_rule = session_title_rule(session_title, true, &program, agent);
     format!(
         r#"<mandatory_interaction_protocol>
 {scope_rules}
@@ -1136,7 +1147,7 @@ mod session_title_prompt_tests {
     }
 
     #[test]
-    fn the_rule_text_is_identical_for_every_agent_that_gets_it() {
+    fn only_codex_follows_the_desktop_handoff_in_both_modes() {
         let rule = |agent| {
             let prompt = cli_reference_with_agent(Some(agent), false, true);
             let start = prompt.find("- When the first concrete task").unwrap();
@@ -1145,7 +1156,19 @@ mod session_title_prompt_tests {
         };
         let first = rule(AgentKind::ALL[0]);
         for agent in AgentKind::ALL {
-            assert_eq!(rule(agent), first, "{agent:?}");
+            let mcp = mcp_reference_with_agent(Some(agent), false, true);
+            for prompt in [rule(agent), mcp] {
+                assert_eq!(
+                    prompt.contains("mcp__codex_app__set_thread_title"),
+                    agent == AgentKind::Codex
+                );
+            }
+            if agent == AgentKind::Codex {
+                assert!(rule(agent).contains("agents title -v --"));
+                assert!(rule(agent).contains("protected title ends automatic naming"));
+            } else {
+                assert_eq!(rule(agent), first, "{agent:?}");
+            }
         }
     }
 }

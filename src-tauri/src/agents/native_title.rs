@@ -8,7 +8,8 @@
 //! | host | channel | shows the title |
 //! |---|---|---|
 //! | Cursor Desktop (agent host) | `SetSessionTitle` on the host's socket | at once |
-//! | Codex | `thread/name/set` on an independent app-server | when the App next reads the thread |
+//! | Codex Desktop | owner tool `set_thread_title` | immediately when available |
+//! | Codex CLI, Desktop without the tool | independent app-server | on the next read |
 //! | Claude Code | `sessionTitle` in the answer of the next `UserPromptSubmit` / `SessionStart` hook | from the next message or start |
 //! | Antigravity | language-server call the command makes itself (`title_sync`) | at once |
 //! | Grok, Pi | none verified | never |
@@ -39,8 +40,8 @@ pub enum Level {
 /// How soon each Agent shows a title that was written to it.
 pub fn level(kind: AgentKind) -> Level {
     match kind {
-        AgentKind::Cursor | AgentKind::Antigravity => Level::Live,
-        AgentKind::Codex | AgentKind::Claude => Level::Later,
+        AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Codex => Level::Live,
+        AgentKind::Claude => Level::Later,
         AgentKind::Grok | AgentKind::Pi => Level::None,
     }
 }
@@ -391,7 +392,7 @@ mod tests {
     fn the_level_table_says_when_each_agent_shows_a_title() {
         assert_eq!(level(AgentKind::Cursor), Level::Live);
         assert_eq!(level(AgentKind::Antigravity), Level::Live);
-        assert_eq!(level(AgentKind::Codex), Level::Later);
+        assert_eq!(level(AgentKind::Codex), Level::Live);
         assert_eq!(level(AgentKind::Claude), Level::Later);
         assert_eq!(level(AgentKind::Grok), Level::None);
         assert_eq!(level(AgentKind::Pi), Level::None);

@@ -291,9 +291,9 @@ pub(super) fn session_title(config: &Config, session_id: &str) -> Option<String>
     (!title.is_empty()).then(|| title.to_string())
 }
 
-/// Read only the manual rename column (`threads.name`) for an exact Codex session.
-/// Excludes `threads.title` (auto-generated title / first prompt) so async turn-1 title
-/// generation never clobbers an explicit title set by `AskHuman agents title`.
+/// Read the named title column (`threads.name`) for an exact Codex session.
+/// Desktop stores both generated and manual names there. Ignore `threads.title`, which can
+/// hold a copy of the first request.
 pub(super) fn session_manual_title(config: &Config, session_id: &str) -> Option<String> {
     let home = data_home(config);
     if !home.is_absolute() || session_id.trim().is_empty() {

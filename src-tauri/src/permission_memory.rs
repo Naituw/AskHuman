@@ -661,6 +661,9 @@ const SELF_CALL_TITLE_FLAGS: &[&str] = &[
     "--verbose",
     "--dry-run",
     "--clear",
+    "--codex-applied",
+    "--codex-protected",
+    "--codex-unavailable",
     "--history",
     "--json",
     "--",
@@ -2204,6 +2207,13 @@ mod tests {
         assert!(ok(&["agents", "title", "--dry-run", "Plan"]));
         assert!(ok(&["agents", "title", "--clear"]));
         assert!(ok(&["agents", "title", "--history", "--json"]));
+        for flag in [
+            "--codex-applied",
+            "--codex-protected",
+            "--codex-unavailable",
+        ] {
+            assert!(ok(&["agents", "title", flag, "--", "My title"]));
+        }
 
         assert!(!ok(&[]));
         assert!(!ok(&["--agent-help", "extra"]));

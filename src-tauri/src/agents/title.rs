@@ -72,8 +72,8 @@ fn development_manual_title(kind: AgentKind, session_id: &str) -> Option<Option<
     crate::development::session::requires_test_profile().then_some(None)
 }
 
-/// Read the session's current native manual-rename title (excluding auto-generated titles for
-/// Codex, Claude, and Grok) normalized for baseline snapshot and last-writer-wins comparison.
+/// Read the native name used for last-writer-wins comparisons. For Codex this excludes
+/// the initial prompt but can include a generated name.
 pub(crate) fn manual_native_title(
     kind: AgentKind,
     session_id: &str,
@@ -128,6 +128,8 @@ pub(crate) struct TieredTitle {
 /// How a name an Agent saved for a session came about, as far as the Agent's own files tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SavedTitleOrigin {
+    /// Desktop saves its generated first name and subsequent renames in the same column.
+    CodexName,
     /// The user renamed the session.
     Manual,
     /// The Agent (or its summarizer) named the session.
@@ -150,7 +152,11 @@ pub(crate) fn saved_title_origin(
     if kind != AgentKind::Cursor {
         if let Some(manual) = manual_native_title(kind, session_id, codex_config) {
             if clean_title(&manual) == title {
-                return SavedTitleOrigin::Manual;
+                return if kind == AgentKind::Codex {
+                    SavedTitleOrigin::CodexName
+                } else {
+                    SavedTitleOrigin::Manual
+                };
             }
         }
     }
@@ -1848,7 +1854,7 @@ mod tests {
 
         assert_eq!(
             saved_title_origin(AgentKind::Codex, "origin-named", "Login fix", &config),
-            SavedTitleOrigin::Manual
+            SavedTitleOrigin::CodexName
         );
         let first_request = "Please fix the login page now";
         assert_eq!(
