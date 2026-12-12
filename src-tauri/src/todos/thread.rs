@@ -663,18 +663,52 @@ pub fn open_questions_at(path: &Path) -> Vec<OpenQuestion> {
     open
 }
 
-/// The project whose queue or history holds a todo (a todo's id is unique across projects).
-fn project_of(data: &TodoFile, todo_id: &str) -> Option<String> {
+/// The thread of a todo the way [`thread_mut`] finds it: in the queue, or when it is not there in the
+/// history.
+fn thread_of<'a>(data: &'a TodoFile, project: &str, todo_id: &str) -> Option<&'a [ThreadItem]> {
     data.projects
-        .iter()
-        .find(|(_, entries)| entries.iter().any(|entry| entry.id == todo_id))
-        .map(|(project, _)| project.clone())
+        .get(project)
+        .and_then(|entries| entries.iter().find(|entry| entry.id == todo_id))
+        .map(|entry| entry.thread.as_slice())
         .or_else(|| {
             data.history
-                .iter()
-                .find(|(_, entries)| entries.iter().any(|entry| entry.id == todo_id))
-                .map(|(project, _)| project.clone())
+                .get(project)
+                .and_then(|entries| entries.iter().find(|entry| entry.id == todo_id))
+                .map(|entry| entry.thread.as_slice())
         })
+}
+
+/// The project a card's answer is written in. A todo's id is not unique on this Mac: checkouts of one
+/// repository are one project in todo sync, so each of them holds the same todo under its own key, and
+/// a question an Agent has just asked is on one of them only until the sync catches up. So the answer
+/// goes to the project the card was raised for as long as it holds the question; else to another
+/// project that holds this todo with this question (the project moved); else, when the question has
+/// gone, to a project that holds the todo, so that the answer is told apart from a todo that is gone.
+/// The others are taken in name order, so the choice does not change between reads.
+fn project_for_card(
+    data: &TodoFile,
+    raised_for: &str,
+    todo_id: &str,
+    item_id: &str,
+) -> Option<String> {
+    let raised_for = raised_for.trim();
+    let mut projects: Vec<&str> = data
+        .projects
+        .keys()
+        .chain(data.history.keys())
+        .map(String::as_str)
+        .collect();
+    projects.sort_unstable();
+    projects.dedup();
+    projects.sort_by_key(|project| *project != raised_for);
+    let holding = |with_question: bool| {
+        projects.iter().copied().find(|project| {
+            thread_of(data, project, todo_id).is_some_and(|thread| {
+                !with_question || thread.iter().any(|item| item.id == item_id)
+            })
+        })
+    };
+    holding(true).or_else(|| holding(false)).map(str::to_string)
 }
 
 /// The words of an answer that came as attachments alone, and of the note that carries them. An answer
@@ -684,7 +718,8 @@ const ATTACHMENTS_ONLY: &str = "📎";
 /// Records the answer a card collected, when the card was a thread question's: whoever answers it, on
 /// whichever surface, the answer is the person's and goes onto the thread (no caller waits for it).
 /// `None` when the card is no thread question's, or nobody answered it (a cancelled card leaves the
-/// question open).
+/// question open). `raised_for` is the project the card was raised for: the answer goes there while it
+/// holds the question (see [`project_for_card`]).
 ///
 /// A card cannot tell the person that their answer was refused, and the card is gone once they sent it,
 /// so nothing they sent is dropped: words beyond the limit are cut where the limit is, and pasted
@@ -692,6 +727,7 @@ const ATTACHMENTS_ONLY: &str = "📎";
 pub fn apply_card_answer_at(
     path: &Path,
     lock: &Path,
+    raised_for: &str,
     request: &AskRequest,
     result: &ChannelResult,
     now_ms: u64,
@@ -700,7 +736,8 @@ pub fn apply_card_answer_at(
     if result.action != ChannelAction::Send {
         return None;
     }
-    let Some(project) = project_of(&load_at(path), &card.todo_id) else {
+    let Some(project) = project_for_card(&load_at(path), raised_for, &card.todo_id, &card.item_id)
+    else {
         return Some(Err(ThreadError::NotFound));
     };
     let given = result.answers.first();
@@ -795,12 +832,14 @@ fn keep_attachments(
 
 /// A card's answer onto the account's thread (see [`apply_card_answer_at`]).
 pub fn apply_card_answer(
+    raised_for: &str,
     request: &AskRequest,
     result: &ChannelResult,
 ) -> Option<Result<Answered, ThreadError>> {
     apply_card_answer_at(
         &super::todos_file(),
         &super::todos_lock(),
+        raised_for,
         request,
         result,
         super::now_ms(),
@@ -1573,9 +1612,16 @@ mod tests {
         let request = card(&id, &asked.item.id);
 
         let result = sent(picked("Yes", Some("after lunch")));
-        let answered = apply_card_answer_at(&fixture.path, &fixture.lock, &request, &result, T + 9)
-            .expect("a card of a question")
-            .unwrap();
+        let answered = apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            &request,
+            &result,
+            T + 9,
+        )
+        .expect("a card of a question")
+        .unwrap();
         assert!(answered.pending);
         let answer = fixture.entry(&id).thread[0]
             .asked()
@@ -1592,9 +1638,16 @@ mod tests {
         // The first answer stands, whichever surface gave the second.
         let again = sent(picked("No", None));
         assert_eq!(
-            apply_card_answer_at(&fixture.path, &fixture.lock, &request, &again, T + 10)
-                .unwrap()
-                .unwrap_err(),
+            apply_card_answer_at(
+                &fixture.path,
+                &fixture.lock,
+                PROJECT,
+                &request,
+                &again,
+                T + 10
+            )
+            .unwrap()
+            .unwrap_err(),
             ThreadError::AlreadyAnswered
         );
     }
@@ -1612,6 +1665,7 @@ mod tests {
         assert!(apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &card(&id, &asked.item.id),
             &cancelled,
             T
@@ -1621,6 +1675,7 @@ mod tests {
         assert!(apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &ordinary,
             &sent(picked("Yes", None)),
             T
@@ -1638,15 +1693,191 @@ mod tests {
             .unwrap();
         let result = sent(picked("Yes", None));
         let apply = |todo: &str, item: &str| {
-            apply_card_answer_at(&fixture.path, &fixture.lock, &card(todo, item), &result, T)
-                .unwrap()
-                .unwrap_err()
+            apply_card_answer_at(
+                &fixture.path,
+                &fixture.lock,
+                PROJECT,
+                &card(todo, item),
+                &result,
+                T,
+            )
+            .unwrap()
+            .unwrap_err()
         };
 
         assert_eq!(apply("no-such-todo", &asked.item.id), ThreadError::NotFound);
         assert_eq!(apply(&id, "no-such-item"), ThreadError::ItemNotFound);
         remove_item_at(&fixture.path, &fixture.lock, PROJECT, &id, &asked.item.id).unwrap();
         assert_eq!(apply(&id, &asked.item.id), ThreadError::ItemNotFound);
+    }
+
+    /// Checkouts of one repository are one project in todo sync, so the same todo (the same id) sits
+    /// under a key of each of them. Puts a copy of the todo as it is now under each of `keys`.
+    fn replicate(fixture: &Fixture, id: &str, keys: &[&str]) {
+        let _guard = lock_at(&fixture.lock);
+        let mut data = load_at(&fixture.path);
+        let copy = data.projects[PROJECT]
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap()
+            .clone();
+        for key in keys {
+            data.projects
+                .entry((*key).to_string())
+                .or_default()
+                .push(copy.clone());
+        }
+        assert!(store_at(&fixture.path, data));
+    }
+
+    fn answered_in(fixture: &Fixture, project: &str, id: &str) -> bool {
+        list_at(&fixture.path, project)
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.thread.iter().find_map(|item| item.asked().cloned()))
+            .is_some_and(|asked| asked.answer.is_some())
+    }
+
+    #[test]
+    fn a_card_is_answered_in_the_project_it_was_raised_for_whatever_order_replicas_come_in() {
+        // The projects are a hash map, read back in a different order each time. With eight replicas
+        // that never saw the question, a lookup by todo id alone lands on the right one one time in
+        // nine, so a few rounds make this fail for as long as it is looked up that way.
+        let others: Vec<String> = (0..8).map(|n| format!("/replica-{n}")).collect();
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
+        for _ in 0..6 {
+            let fixture = Fixture::new();
+            let id = fixture.todo("ship it");
+            replicate(&fixture, &id, &others);
+            let asked = fixture
+                .ask(&id, &agent("cursor", "s1"), "Release?")
+                .unwrap();
+
+            let answered = apply_card_answer_at(
+                &fixture.path,
+                &fixture.lock,
+                PROJECT,
+                &card(&id, &asked.item.id),
+                &sent(picked("Yes", None)),
+                T,
+            )
+            .unwrap();
+            assert!(answered.is_ok(), "{answered:?}");
+            assert!(answered_in(&fixture, PROJECT, &id));
+            for other in &others {
+                assert!(
+                    list_at(&fixture.path, other)[0].thread.is_empty(),
+                    "{other} never saw the question"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_answer_of_a_card_lands_in_its_own_project_when_replicas_hold_the_same_question() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+        // Both ends have the question (the sync caught up) and no name order is the card's.
+        replicate(&fixture, &id, &["/aaa-replica", "/zzz-replica"]);
+        let request = card(&id, &asked.item.id);
+
+        for (raised_for, others) in [
+            (PROJECT, ["/aaa-replica", "/zzz-replica"]),
+            ("/zzz-replica", [PROJECT, "/aaa-replica"]),
+        ] {
+            let fixture_copy = Fixture::new();
+            std::fs::copy(&fixture.path, &fixture_copy.path).unwrap();
+            apply_card_answer_at(
+                &fixture_copy.path,
+                &fixture_copy.lock,
+                raised_for,
+                &request,
+                &sent(picked("Yes", None)),
+                T,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(answered_in(&fixture_copy, raised_for, &id));
+            for other in others {
+                assert!(
+                    !answered_in(&fixture_copy, other, &id),
+                    "{other} is not the card's project"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_whose_project_no_longer_holds_the_question_finds_the_replica_that_does() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        // A replica that has the todo but never saw the question, and sorts before the one that has it.
+        replicate(&fixture, &id, &["/aaa-bare"]);
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+
+        // The project the card was raised for holds nothing now.
+        let result = sent(picked("Yes", None));
+        let answered = apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            "/moved-away",
+            &card(&id, &asked.item.id),
+            &result,
+            T,
+        )
+        .unwrap();
+        assert!(answered.is_ok(), "{answered:?}");
+        assert!(answered_in(&fixture, PROJECT, &id));
+        assert!(!answered_in(&fixture, "/aaa-bare", &id));
+
+        // A question no replica holds is told apart from a todo no replica holds.
+        let gone = |todo: &str, item: &str| {
+            apply_card_answer_at(
+                &fixture.path,
+                &fixture.lock,
+                "/moved-away",
+                &card(todo, item),
+                &result,
+                T,
+            )
+            .unwrap()
+            .unwrap_err()
+        };
+        assert_eq!(gone(&id, "no-such-item"), ThreadError::ItemNotFound);
+        assert_eq!(gone("no-such-todo", &asked.item.id), ThreadError::NotFound);
+    }
+
+    #[test]
+    fn a_todo_waits_until_its_last_question_is_answered_through_a_card() {
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let first = fixture
+            .ask(&id, &agent("cursor", "s1"), "Release?")
+            .unwrap();
+        let second = fixture.ask(&id, &agent("cursor", "s1"), "Tag it?").unwrap();
+        replicate(&fixture, &id, &["/aaa-replica"]);
+        let answer = |item: &str| {
+            apply_card_answer_at(
+                &fixture.path,
+                &fixture.lock,
+                PROJECT,
+                &card(&id, item),
+                &sent(picked("Yes", None)),
+                T,
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        assert!(answer(&first.item.id).pending);
+        assert!(fixture.entry(&id).waiting().is_some());
+        answer(&second.item.id);
+        assert!(fixture.entry(&id).waiting().is_none());
     }
 
     #[test]
@@ -1667,6 +1898,7 @@ mod tests {
         let answered = apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &card(&id, &asked.item.id),
             &sent(picked("Yes", None)),
             T,
@@ -1693,6 +1925,7 @@ mod tests {
         apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &card(&id, &asked.item.id),
             &sent(picked("Yes", Some(&long))),
             T,
@@ -1737,6 +1970,7 @@ mod tests {
         apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &card(&id, &asked.item.id),
             &sent(answer),
             T + 5,
@@ -1782,6 +2016,7 @@ mod tests {
         apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &card(&id, &asked.item.id),
             &sent(answer),
             T,
@@ -1801,6 +2036,7 @@ mod tests {
         let empty = apply_card_answer_at(
             &fixture.path,
             &fixture.lock,
+            PROJECT,
             &card(&id, &other.item.id),
             &sent(QuestionAnswer::default()),
             T,
