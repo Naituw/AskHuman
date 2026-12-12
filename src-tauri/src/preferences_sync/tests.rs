@@ -58,6 +58,31 @@ fn check(s: &mut State, cfg: &mut Value) {
     }
 }
 #[test]
+#[cfg(target_os = "macos")]
+fn cloud_preview_does_not_create_a_folder_or_replace_an_incomplete_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("AskHuman");
+    let unexpected = |_: &str| panic!("local fixtures must not request iCloud downloads");
+    icloud::prepare(&folder, &unexpected).unwrap();
+    let mut s = store::candidate(folder.clone()).unwrap();
+    assert!(store::load(&s).unwrap().heads.is_empty());
+    assert!(!folder.exists());
+    fs::create_dir(&folder).unwrap();
+    store::create(&mut s).unwrap();
+    icloud::prepare(&folder, &unexpected).unwrap();
+    assert_eq!(store::connect(&folder).unwrap().profile, s.profile);
+    let root = store::root(&folder);
+    fs::rename(root.join("profile.json"), root.join("pending")).unwrap();
+    assert_eq!(
+        icloud::prepare(&folder, &unexpected)
+            .unwrap_err()
+            .to_string(),
+        "icloud-download-pending"
+    );
+    assert!(!root.join("profile.json").exists());
+}
+
+#[test]
 fn allowlist_only_roundtrips_known_units() {
     assert_eq!(fields::STANDARD.len(), 36);
     assert_eq!(fields::OPTIONAL.len(), 14);

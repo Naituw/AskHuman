@@ -48,6 +48,7 @@ pub struct State {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub op: String,
+    pub icloud: bool,
     pub folder: Option<PathBuf>,
     pub alias: Option<String>,
     pub optional: Option<BTreeSet<String>>,

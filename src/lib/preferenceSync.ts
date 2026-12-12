@@ -101,6 +101,7 @@ export interface PreferenceRow {
   token: string;
 }
 export interface PreferencesRequest {
+  icloud?: boolean;
   op: "status" | "preview" | "apply" | "check" | "pause" | "resume" | "disconnect" | "retry";
   mode?: "" | "restore" | "undo";
   folder?: string;
@@ -112,6 +113,7 @@ export interface PreferencesRequest {
 }
 export interface SyncView {
   connected: boolean;
+  icloud?: boolean;
   folder?: string;
   alias?: string;
   profile?: string;

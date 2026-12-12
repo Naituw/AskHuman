@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "vue-i18n";
 import { open } from "@tauri-apps/plugin-dialog";
 import SGroup from "../shell/SGroup.vue";
@@ -10,7 +11,8 @@ import SSwitch from "../shell/SSwitch.vue";
 import SCallout from "../shell/SCallout.vue";
 import SAdvanced from "../shell/SAdvanced.vue";
 import { usePreferenceStatus } from "../usePreferenceStatus";
-import { preferenceSync } from "../../../lib/ipc";
+import { openPath, preferenceSync } from "../../../lib/ipc";
+import { isMac } from "../../../lib/platform";
 import {
   decisionImpact,
   destination,
@@ -43,6 +45,29 @@ const decisions = ref<Record<string, Decision>>({});
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
+const useCloud = ref(false);
+const downloading = ref("");
+if (isMac) {
+  const stop = listen<string>("preference-download", ({ payload }) => {
+    if (busy.value) downloading.value = payload;
+  });
+  onBeforeUnmount(() => void stop.then((unlisten) => unlisten()));
+}
+const progress = computed(() => {
+  if (downloading.value === "profile") return tr("正在从 iCloud 下载共享配置…", "Downloading the profile from iCloud…");
+  if (downloading.value === "device") return tr("正在从 iCloud 下载设备偏好…", "Downloading device preferences from iCloud…");
+  return tr("正在从 iCloud 下载同步文件夹…", "Downloading the sync folder from iCloud…");
+});
+function message(issue: string) {
+  if (issue === "icloud-unavailable")
+    return tr("无法访问 iCloud 云盘。请在系统设置中确认已开启 iCloud 云盘。", "Check that iCloud Drive is enabled in System Settings.");
+  if (issue === "icloud-download-pending" || issue === "waiting for iCloud download")
+    return tr(
+      "iCloud 文件还未下载完成。请检查网络，或在访达中对同步文件夹选择「现在下载」，然后再试。",
+      "iCloud files are not ready. Check your connection or choose Download Now in Finder, then try again.",
+    );
+  return issue;
+}
 const rows = computed(() => draft.value?.rows ?? []);
 const differences = computed(() => rows.value.filter((r) => r.action !== "same" || r.pending));
 const matching = computed(() => rows.value.filter((r) => r.action === "same" && !r.pending));
@@ -219,6 +244,7 @@ async function run(work: () => Promise<void>) {
   } catch (e) {
     error.value = String(e);
   } finally {
+    downloading.value = "";
     busy.value = false;
   }
 }
@@ -239,7 +265,8 @@ function request(): PreferencesRequest {
   return {
     op: "preview",
     mode: mode.value,
-    folder: draft.value?.connected ? undefined : draft.value?.folder,
+    icloud: useCloud.value || undefined,
+    folder: draft.value?.connected || useCloud.value ? undefined : draft.value?.folder,
     alias: alias.value,
     optional: optional.value,
   };
@@ -252,10 +279,11 @@ function compare(view: SyncView) {
   showMatching.value = false;
   stage.value = "compare";
 }
-function start(which: PreferencesRequest["mode"] = "", setup = false) {
+function start(which: PreferencesRequest["mode"] = "", target: "scope" | "icloud" | "default" = "default") {
   void run(async () => {
     let folder: string | undefined;
-    if (!status.value.connected) {
+    useCloud.value = target === "icloud";
+    if (!status.value.connected && !useCloud.value) {
       const path = await open({ directory: true, multiple: false });
       if (typeof path !== "string") return;
       folder = path;
@@ -264,13 +292,14 @@ function start(which: PreferencesRequest["mode"] = "", setup = false) {
     const view = await preferenceSync({
       op: "preview",
       folder,
+      icloud: useCloud.value || undefined,
       mode: which,
-      optional: folder ? optional.value : undefined,
+      optional: !status.value.connected ? optional.value : undefined,
     });
     draft.value = view;
     optional.value = view.optional ?? [];
     alias.value = view.alias ?? "";
-    if (setup) stage.value = "scope";
+    if (target === "scope") stage.value = "scope";
     else if (which || status.value.connected) compare(view);
     else stage.value = "setup";
   });
@@ -305,7 +334,7 @@ function setOptional(key: string, on: boolean) {
 }
 function scope() {
   if (!draft.value && status.value.connected) {
-    start("", true);
+    start("", "scope");
     return;
   }
   stage.value = "scope";
@@ -356,7 +385,8 @@ function isText(r: PreferenceRow) {
 <template>
   <div ref="page" :aria-busy="busy">
     <SPageHead :title="t('settings.preferenceSync')" />
-    <SCallout v-if="loadError || error" tone="err">{{ loadError || error }}</SCallout>
+    <SCallout v-if="loadError || error" tone="err">{{ message(loadError || error) }}</SCallout>
+    <SCallout v-if="downloading" tone="info">{{ progress }}</SCallout>
     <SCallout v-if="notice" tone="info">{{ notice }}</SCallout>
 
     <template v-if="stage === 'home'">
@@ -372,9 +402,14 @@ function isText(r: PreferenceRow) {
           :desc="status.folder"
         >
           <SPill v-if="status.connected" :tone="tone" dot flat>{{ stateLabel }}</SPill>
-          <button v-else class="btn" data-testid="choose-folder" :disabled="busy" @click="start()">
-            {{ tr("选择文件夹…", "Choose folder…") }}
-          </button>
+          <template v-else>
+            <button v-if="isMac" class="btn btn-primary" data-testid="use-icloud" :disabled="busy" @click="start('', 'icloud')">
+              {{ tr("使用 iCloud 云盘", "Use iCloud Drive") }}
+            </button>
+            <button class="btn" data-testid="choose-folder" :disabled="busy" @click="start()">
+              {{ tr("选择文件夹…", "Choose folder…") }}
+            </button>
+          </template>
         </SRow>
         <SRow link :title="tr('同步范围', 'Sync scope')" :disabled="busy || status.paused" @click="scope">
           <SPill dot flat>{{ scopeLabel }}</SPill>
@@ -393,9 +428,18 @@ function isText(r: PreferenceRow) {
       </SGroup>
       <template v-if="status.connected">
         <SCallout v-for="(issue, key) in status.issues" :key="key" tone="warn">
-          {{ key === "folder" ? tr("同步文件夹", "Sync folder") : key }} · {{ issue }}
+          {{ key === "folder" ? tr("同步文件夹", "Sync folder") : key }} · {{ message(issue) }}
         </SCallout>
         <SGroup>
+          <SRow
+            v-if="status.icloud && status.folder"
+            :title="tr('保留下载', 'Keep Downloaded')"
+            :desc="tr('在访达中右键点「AskHuman Preferences」，选择「保留下载」，避免系统回收本地副本。', 'In Finder, Control-click AskHuman Preferences and choose Keep Downloaded to keep a local copy.')"
+          >
+            <button class="btn" data-testid="show-sync-folder" :disabled="busy" @click="run(() => openPath(status.folder!))">
+              {{ tr("在访达中显示", "Show in Finder") }}
+            </button>
+          </SRow>
           <SRow
             :title="tr('最近检查', 'Last check')"
             :desc="date(status.checked)"
@@ -527,19 +571,23 @@ function isText(r: PreferenceRow) {
               : undefined
           "
         >
-          <SRow :title="tr('同步文件夹', 'Sync folder')" :desc="draft.folder" />
+          <SRow :title="tr('同步文件夹', 'Sync folder')" :desc="draft.folder">
+            <button v-if="draft.icloud && !draft.profile" class="btn" :disabled="busy" @click="run(async () => { draft = await preferenceSync(request()); })">
+              {{ tr("重新检查", "Check again") }}
+            </button>
+          </SRow>
           <SRow v-if="draft.profile" :title="tr('共享配置', 'Shared profile')" :desc="draft.devices?.join(' · ')">
             <span class="sx-value">{{ draft.profile.slice(0, 8) }}</span>
           </SRow>
           <SRow :title="tr('设备别名', 'Device alias')">
             <input class="input" maxlength="40" :aria-label="tr('设备别名', 'Device alias')" v-model="alias" />
           </SRow>
-          <SRow link :title="tr('同步范围', 'Sync scope')" @click="scope">
+          <SRow link :title="tr('同步范围', 'Sync scope')" :disabled="busy" @click="scope">
             <SPill dot flat>{{ scopeLabel }}</SPill>
           </SRow>
         </SGroup>
         <div class="sync-actions">
-          <button class="btn" @click="close">{{ tr("取消", "Cancel") }}</button>
+          <button class="btn" :disabled="busy" @click="close">{{ tr("取消", "Cancel") }}</button>
           <button
             class="btn btn-primary"
             :disabled="busy || !alias.trim()"

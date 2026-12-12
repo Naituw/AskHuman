@@ -71,7 +71,10 @@ pub fn connect(folder: &Path) -> Result<State> {
         folder.is_absolute() && folder.is_dir(),
         "select a local folder"
     );
-    let folder = folder.canonicalize()?;
+    candidate(folder.canonicalize()?)
+}
+
+pub fn candidate(folder: PathBuf) -> Result<State> {
     let id = uuid::Uuid::new_v4().to_string();
     let profile = profile(&root(&folder))?.unwrap_or_default();
     Ok(State {
