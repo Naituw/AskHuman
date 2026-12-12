@@ -267,6 +267,10 @@ public final class AppStore {
     /// The Todos tab: the todos of the Macs, shown and edited from here.
     public let todos: TodosStore
 
+    public func setTodoDetail(_ detail: TodoDetailStore, visible: Bool) {
+        todos.todoDetails[ObjectIdentifier(detail)] = visible ? detail : nil
+    }
+
     /// The developer mode: a floating button above every screen with shortcuts (quick-add of a todo).
     public let developer: DeveloperTools
 
