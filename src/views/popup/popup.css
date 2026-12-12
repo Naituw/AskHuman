@@ -43,7 +43,6 @@
 .attachment-preview-markdown pre { overflow: auto; padding: 12px; background: var(--bg-elevated); border-radius: 6px; }
 .attachment-preview-markdown code { font: .9em/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg-elevated); }
 .attachment-preview-markdown blockquote { margin-left: 0; padding-left: 14px; border-left: 3px solid var(--border); color: var(--text-secondary); }
-.attachment-preview-markdown th, .attachment-preview-markdown td { border: 1px solid var(--border); padding: 6px 10px; }
 .attachment-preview-markdown a { color: var(--accent); }
 .attachment-preview-markdown img { max-width: 100%; }
 .attachment-preview-notice { margin: 0; padding: 10px 14px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; }
