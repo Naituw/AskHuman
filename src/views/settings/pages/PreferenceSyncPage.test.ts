@@ -2,7 +2,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import { preferenceSync } from "../../../lib/ipc";
-import { preferenceSnapshot, refreshPreferences, wordingChanges, labels } from "../../../lib/preferenceSync";
+import { labels, optionalPreferences, preferenceSnapshot, refreshPreferences, wordingChanges } from "../../../lib/preferenceSync";
 import type { AppConfig } from "../../../lib/types";
 import PreferenceSyncPage from "./PreferenceSyncPage.vue";
 
@@ -66,6 +66,45 @@ describe("preference sync", () => {
     await wrapper.get(".sync-actions button").trigger("click");
     expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
     expect(sync.mock.calls[2][0].optional).toEqual([]);
+    wrapper.unmount();
+  });
+  it("selects all optional preferences and allows individual exceptions before choosing a folder", async () => {
+    const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
+    await flushPromises();
+    await wrapper.get(".sx-row.is-link").trigger("click");
+    const toggle = wrapper.get(".sx-group-act button");
+    const switches = wrapper.findAll<HTMLInputElement>(".switch input");
+    expect(switches).toHaveLength(13);
+    await toggle.trigger("click");
+    expect(switches.every((s) => s.element.checked)).toBe(true);
+    await switches[0].setValue(false);
+    await toggle.trigger("click");
+    expect(switches.every((s) => s.element.checked)).toBe(true);
+    await switches[1].setValue(false);
+    await wrapper.get(".btn-primary").trigger("click");
+    expect(sync).toHaveBeenCalledTimes(1);
+    await wrapper.get("[data-testid=choose-folder]").trigger("click");
+    await flushPromises();
+    expect(sync).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: "preview", optional: optionalPreferences.filter((_, i) => i !== 1) }),
+    );
+    wrapper.unmount();
+  });
+  it("deselects all on a connected device without applying until review", async () => {
+    const connected = { connected: true, alias: "Laptop", optional: [...optionalPreferences] };
+    sync.mockResolvedValueOnce(connected).mockResolvedValueOnce(connected);
+    const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
+    await flushPromises();
+    await wrapper.get(".sx-row.is-link").trigger("click");
+    await flushPromises();
+    await wrapper.get(".sx-group-act button").trigger("click");
+    expect(wrapper.findAll(".switch input:checked")).toHaveLength(0);
+    await wrapper.get(".btn-primary").trigger("click");
+    await wrapper.get(".btn-primary").trigger("click");
+    await flushPromises();
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
+    expect(sync.mock.calls[2][0].optional).toEqual([]);
+    expect(connected.optional).toEqual(optionalPreferences);
     wrapper.unmount();
   });
   it("requires a separate confirmation in review and resets it on a changed decision", async () => {
