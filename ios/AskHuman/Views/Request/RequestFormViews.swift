@@ -206,6 +206,7 @@ struct MessageCard: View {
     let macId: String
     /// Where notes on the message are kept and written; used when the Mac takes notes for this request.
     let notes: MessageNotes?
+    var inlineAssets: [InlineAssetRef] = []
     var showsNoteChip = true
     var allowsWeb = true
     var allowsAttachmentAnnotations = false
@@ -232,12 +233,18 @@ struct MessageCard: View {
                 }
                 if !text.isEmpty {
                     if ask.isMarkdown {
-                        if allowsWeb {
-                            WebMarkdownView(text: text, onSettled: onSettled, notes: notes)
-                        } else {
-                            MarkdownView(text: text)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        Group {
+                            if allowsWeb {
+                                WebMarkdownView(text: text, onSettled: onSettled, notes: notes)
+                            } else {
+                                MarkdownView(text: text)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
+                        .inlineFiles(
+                            macId: macId, refs: inlineAssets,
+                            composer: allowsAttachmentAnnotations ? notes?.composer : nil
+                        )
                     } else {
                         FindableText(text: text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }

@@ -91,6 +91,8 @@ final class TodoCollabE2ETests: E2ECase {
         let item = try await phone.request()
         let message = try unwrap(item.view?.ask?.message.text)
         XCTAssertTrue(message.contains("askhuman://todo/\(todoId)"), "the link stays a link for a phone that reads it: \(message)")
+        XCTAssertEqual(item.view?.ask?.questions.first?.text, "Shall I go on?")
+        XCTAssertEqual(item.view?.ask?.questions.first?.options.map(\.text), ["Yes", "No"])
         XCTAssertEqual(item.view?.refs, [RefView(id: todoId, state: "pending", project: projectId)])
         let caps = try unwrap(await phone.state().macs.first?.caps)
         XCTAssertTrue(caps.messageRefs, "the Mac announces that it serves links to todos")
@@ -130,10 +132,21 @@ final class TodoCollabE2ETests: E2ECase {
         XCTAssertTrue(waitingRow.waiting)
         XCTAssertEqual(waitingRow.thread, 2)
 
-        // The message that links to it now says "waiting" (the state is the Mac's, read when the page is loaded).
-        let again = try mac.ask(["See \(link) again.", "-q", "Anything else?", "-o", "No"], cwd: project)
-        let second = await phone.requests(2).first { $0.requestId != item.requestId }
-        XCTAssertEqual(second?.view?.refs, [RefView(id: todoId, state: "waiting", project: projectId)])
+        // ask-later delivers its own question card. Either it or the new message can arrive first.
+        let followUp = "See \(link) again."
+        let again = try mac.ask([followUp, "-q", "Anything else?", "-o", "No"], cwd: project)
+        let views = await phone.requests(3).compactMap(\.view)
+        let card = try unwrap(views.first { $0.ask?.questions.first?.text == "Which format?" })
+        XCTAssertTrue(try unwrap(card.ask).message.text.contains(opened.text))
+        XCTAssertEqual(card.ask?.questions.first?.options, [
+            OptionView(text: "Markdown", recommended: true), OptionView(text: "PDF", recommended: false),
+        ])
+        XCTAssertTrue(card.refs.isEmpty)
+
+        let second = try unwrap(views.first { $0.ask?.message.text == followUp })
+        XCTAssertEqual(second.ask?.questions.first?.text, "Anything else?")
+        XCTAssertEqual(second.ask?.questions.first?.options.map(\.text), ["No"])
+        XCTAssertEqual(second.refs, [RefView(id: todoId, state: "waiting", project: projectId)])
 
         // The person writes a note on the thread from the phone; the Mac's own `todo show` has it.
         try await write(projectId, "note", todoId: todoId, text: "Use Markdown, please.")

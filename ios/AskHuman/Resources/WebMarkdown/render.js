@@ -372,8 +372,10 @@
         var assetId = md.utils.escapeHtml(entry.assetId);
         var count = entry.annotationCount || 0;
         var badgeText = count > 0 ? String(count) : '';
-        var inner = entry.hasThumb
-          ? '<img class="md-inline-img" src="ah-inline://img/' + assetId + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
+        var thumb = entry.thumbnail ? 'data:image/jpeg;base64,' + md.utils.escapeHtml(entry.thumbnail)
+          : entry.hasThumb ? 'ah-inline://img/' + assetId : '';
+        var inner = thumb
+          ? '<img class="md-inline-img" src="' + thumb + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
           : '<span class="md-inline-img-placeholder" data-inline-asset="' + assetId + '">' + INLINE_ICONS.image + alt + '</span>';
         return '<span class="md-inline-figure" data-inline-ref="' + md.utils.escapeHtml(key) +
           '" data-inline-href="' + md.utils.escapeHtml(src) + '" data-inline-asset="' + assetId + '">' +
@@ -1432,6 +1434,7 @@
       event.stopPropagation();
       var rect = inlineTarget.getBoundingClientRect ? inlineTarget.getBoundingClientRect() : null;
       post('openInlineAsset', {
+        lease: activeLease, rev: activeRev,
         refKey: inlineTarget.getAttribute('data-inline-ref') || '',
         href: inlineTarget.getAttribute('data-inline-href') || '',
         rect: rect ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : null

@@ -2370,6 +2370,66 @@
         }
       }
     },
+    "Creating a session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在创建会话"
+          }
+        }
+      }
+    },
+    "Creating a session in Codex Desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Codex Desktop 中创建会话"
+          }
+        }
+      }
+    },
+    "Creating a session in Cursor’s Agents window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Cursor 的 Agents 窗口中创建会话"
+          }
+        }
+      }
+    },
+    "Creating a session in a terminal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在终端中创建会话"
+          }
+        }
+      }
+    },
+    "Creating a session in the Antigravity app" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Antigravity App 中创建会话"
+          }
+        }
+      }
+    },
+    "Creating a session in the connected DeepSeek Harness" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在已连接的 DeepSeek Harness 中创建会话"
+          }
+        }
+      }
+    },
     "Current request" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3030,6 +3090,16 @@
         }
       }
     },
+    "File not found on the Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Mac 上找不到这个文件。"
+          }
+        }
+      }
+    },
     "Find" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3096,6 +3166,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跟随离开模式"
+          }
+        }
+      }
+    },
+    "Folders cannot be previewed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂不支持预览文件夹。"
           }
         }
       }
@@ -4138,6 +4218,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无结果"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Check Codex Desktop on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。请在 Mac 上查看 Codex Desktop。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Check Cursor’s Agents window on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。请在 Mac 上查看 Cursor 的 Agents 窗口。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Check the Antigravity app on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。请在 Mac 上查看 Antigravity App。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Check the connected DeepSeek Harness on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。请在 Mac 上检查已连接的 DeepSeek Harness。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。请查看 Mac 上的终端窗口，Agent 可能在等待你输入。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Check whether the Agent started on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。请在 Mac 上检查 Agent 是否已启动。"
           }
         }
       }
@@ -6353,16 +6493,6 @@
         }
       }
     },
-    "Starting the Agent in a terminal" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在终端里启动 Agent"
-          }
-        }
-      }
-    },
     "Starting…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7367,16 +7497,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任务没有启动"
-          }
-        }
-      }
-    },
-    "The terminal was opened, but no session showed up within a minute. Look at the terminal window on your Mac. The Agent may be waiting for you there, or it did not start." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "终端已打开，但一分钟内没有出现会话。请看看 Mac 上的终端窗口：Agent 可能在那里等你，也可能没有启动成功。"
           }
         }
       }

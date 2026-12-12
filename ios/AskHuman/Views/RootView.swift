@@ -35,7 +35,10 @@ struct RootView: View {
     var body: some View {
         @Bindable var presentation = presentation
         @Bindable var wideBlocks = wideBlocks
-        tabsWithBanner
+        let inboxCount = store.inboxRowCount
+        // The first inbox snapshot and notification authorization can arrive in either order.
+        let appBadge = store.hasState && push.authorization == .authorized ? inboxCount : nil
+        tabs(inboxCount: inboxCount)
         .environment(links)
         .environment(wideBlocks)
         .fullScreenCover(item: $wideBlocks.item) {
@@ -45,7 +48,7 @@ struct RootView: View {
                 allowsHtmlAnnotations: wideBlocks.allowsHtmlAnnotations
             )
         }
-        .background { rootBackground }
+        .background { rootBackground(inboxCount: inboxCount) }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             if let id = UserDefaults.standard.string(forKey: "AHNoteEditorFixture"), let backend = store.backend as? MockBackend {
@@ -94,7 +97,9 @@ struct RootView: View {
         }
         // Keep the todo subscription in sync even when its hosted screen is offscreen.
         .onChange(of: store.tab, initial: true) { _, tab in store.todos.setVisible(tab == .todos) }
-        .onChange(of: store.pendingCount) { _, count in push.updateBadge(count) }
+        .onChange(of: appBadge, initial: true) { _, count in
+            if let count { push.updateBadge(count) }
+        }
         .onChange(of: store.pairingSlice?.stage) { _, stage in
             // A pairing started from a notification-less state (a deep link in the future) opens the sheet.
             if stage != nil, !presentation.showPairing { presentation.showPairing = true }
@@ -102,13 +107,13 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private var rootBackground: some View {
+    private func rootBackground(inboxCount: Int) -> some View {
         let arrivalAgentKinds = Dictionary(
             uniqueKeysWithValues: store.requestArrivals.compactMap { arrival in
                 store.item(id: arrival.id).map { (arrival.id, $0.summary.agent.kind) }
             }
         )
-        ArrivalSceneHost(arrivals: store.requestArrivals, agentKinds: arrivalAgentKinds, pendingCount: store.pendingCount,
+        ArrivalSceneHost(arrivals: store.requestArrivals, agentKinds: arrivalAgentKinds, pendingCount: inboxCount,
                          reduceMotion: reduceMotion || (launch.mock && launch.arrivalReducedMotion),
                          diagnostics: launch.mock && launch.arrivalMotionDiagnostics,
                          slowdown: launch.mock ? launch.arrivalMotionSlowdown : 1,
@@ -134,18 +139,9 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private var tabsWithBanner: some View {
+    private func tabs(inboxCount: Int) -> some View {
         if #available(iOS 27.1, *) {
-            tabs
-        } else {
-            tabs.overlay(alignment: .top) { rootBanner }
-        }
-    }
-
-    @ViewBuilder
-    private var tabs: some View {
-        if #available(iOS 27.1, *) {
-            AppTabs(selection: tabSelection, pendingCount: store.pendingCount,
+            AppTabs(selection: tabSelection, pendingCount: inboxCount,
                     isOverlayInteractive: store.banner != nil) { tab in
                 TabPage(tab: tab, presentation: presentation)
                     .environment(store)
@@ -164,9 +160,10 @@ struct RootView: View {
                     TabPage(tab: tab, presentation: presentation)
                         .tabItem { Label(tab.title, systemImage: tab.symbol) }
                         .tag(tab)
-                        .badge(tab == .inbox ? store.pendingCount : 0)
+                        .badge(tab == .inbox ? inboxCount : 0)
                 }
             }
+            .overlay(alignment: .top) { rootBanner }
         }
     }
 }

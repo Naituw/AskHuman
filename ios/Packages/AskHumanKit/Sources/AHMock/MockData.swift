@@ -714,6 +714,7 @@ public enum MockData {
 
     /// Bytes for a mock attachment: a chart for images, text for the rest.
     public static func contents(of asset: AssetRef) -> Data {
+        if asset.assetId == "asset-inline-code" { return Data(inlineLinksSampleSource.utf8) }
         if let data = findContents(of: asset) { return data }
         if let data = previewPictureContents(of: asset.assetId) { return data }
         if let index = galleryPictures.firstIndex(where: { $0.id == asset.assetId }) {

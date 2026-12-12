@@ -145,6 +145,16 @@ final class PreviewTextTests: XCTestCase {
         XCTAssertEqual(PreviewText.load(url: directory.appendingPathComponent("missing.txt"), kind: .text), .external)
     }
 
+    func testPreviewHighlightsOnlyTheRequestedLinesAndEscapesAllText() {
+        let text = "a&b\r\n中文 <script>\r\né\r\n</mark>"
+        XCTAssertEqual(
+            PreviewText.escapedForPre(text, highlighting: LineRange(start: 2, end: 3)),
+            "a&amp;b\r\n<mark>中文 &lt;script>\r\né</mark>\r\n&lt;/mark>"
+        )
+        XCTAssertEqual(PreviewText.escapedForPre("one", highlighting: LineRange(start: 1, end: 8)), "<mark>one</mark>")
+        XCTAssertEqual(PreviewText.escapedForPre("one", highlighting: LineRange(start: 2, end: 2)), "one")
+    }
+
     func testEscapingKeepsTextInertInsidePre() {
         XCTAssertEqual(PreviewText.escapedForPre("a < b && c</pre><script>"), "a &lt; b &amp;&amp; c&lt;/pre>&lt;script>")
         XCTAssertEqual(PreviewText.escapedForPre("中文\n\t<é>"), "中文\n\t&lt;é>")

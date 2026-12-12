@@ -200,9 +200,13 @@ extension PhoneEngine {
         // A stage never goes back: a late `accepted` must not undo `launched`.
         // A local connection failure is still awaiting the Mac's authoritative outcome.
         if !task.canRetry && (task.isFinal || Self.stageRank(status.stage) < Self.stageRank(task.stage)) { return }
+        let kind = taskBodies[status.clientMsgId]?.agentKind
         updateTask(status.clientMsgId) {
             $0.stage = status.stage
             $0.reason = status.reason
+            if let target = status.launchTarget, let kind {
+                $0.launchLocation = TaskLaunchLocation(target: target, agentKind: kind)
+            }
             if let key = status.agentKey { $0.agentKey = key }
         }
         if status.stage == "failed" || status.stage == "unmatched" || status.stage == "watching" {

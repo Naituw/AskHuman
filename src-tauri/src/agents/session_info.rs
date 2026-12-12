@@ -374,34 +374,17 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
         // the record.
         return info;
     }
-    let transcript = if kind == AgentKind::Codex {
-        let config = crate::config::AppConfig::load_without_secrets().codex_desktop;
-        let home = if !config.codex_home.trim().is_empty() {
-            PathBuf::from(config.codex_home.trim())
-        } else {
-            std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(paths::codex_dir)
-        };
-        title::find_file_recursive(&home.join("sessions"), &format!("-{sid}.jsonl"), 4)
-    } else {
-        title::transcript_path(kind, sid)
-    };
-    let Some(path) = transcript else {
-        if kind == AgentKind::Codex {
-            info.workspace = crate::codex_desktop::session_workspace(
-                &crate::config::AppConfig::load_without_secrets().codex_desktop,
-                sid,
-            );
-        }
+    if kind == AgentKind::Codex {
+        return codex_info(
+            &crate::config::AppConfig::load_without_secrets().codex_desktop,
+            sid,
+        );
+    }
+    let Some(path) = title::transcript_path(kind, sid) else {
         return info;
     };
     let head = records(&path, false);
     info.workspace = head.iter().find_map(|value| match kind {
-        AgentKind::Codex if value["type"] == "session_meta" => value
-            .pointer("/payload/cwd")
-            .and_then(Value::as_str)
-            .and_then(directory),
         AgentKind::Claude if value["sessionId"].as_str().is_none_or(|id| id == sid) => {
             value.get("cwd").and_then(Value::as_str).and_then(directory)
         }
@@ -412,7 +395,6 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
     });
     let tail = records(&path, true);
     match kind {
-        AgentKind::Codex => parse_codex(&tail, &mut info),
         AgentKind::Claude => {
             for value in &tail {
                 if value["type"] == "assistant" {
@@ -554,6 +536,38 @@ fn cursor_info(value: &Value) -> SessionInfo {
     info.reported_at = value["lastUpdatedAt"].as_u64().map(|n| n / 1000);
     info
 }
+fn codex_info(config: &crate::codex_desktop::Config, sid: &str) -> SessionInfo {
+    let home = if !config.codex_home.trim().is_empty() {
+        PathBuf::from(config.codex_home.trim())
+    } else {
+        std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(paths::codex_dir)
+    };
+    let mut info = SessionInfo::default();
+    if let Some(path) =
+        title::find_file_recursive(&home.join("sessions"), &format!("-{sid}.jsonl"), 4)
+    {
+        info.workspace = records(&path, false)
+            .iter()
+            .filter(|v| v["type"] == "session_meta")
+            .find_map(|v| directory(v.pointer("/payload/cwd")?.as_str()?));
+        parse_codex(&records(&path, true), &mut info);
+        info.reported_at = modified(&path);
+    } else {
+        info.workspace = crate::codex_desktop::session_workspace(config, sid);
+    }
+    // A long turn can push turn_context out of the bounded tail while token counts keep arriving.
+    // Never pair a model reported by the turn with an effort from a different selection.
+    if info.model.is_none() {
+        if let Some((model, effort)) = crate::codex_desktop::session_model(&home, sid) {
+            info.model = Some(model);
+            info.reasoning = info.reasoning.or(effort);
+        }
+    }
+    info
+}
+
 fn parse_codex(values: &[Value], info: &mut SessionInfo) {
     for value in values {
         let payload = &value["payload"];
@@ -707,6 +721,74 @@ pub fn report_cli(kind: AgentKind) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn codex_home() -> (tempfile::TempDir, crate::codex_desktop::Config) {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("sessions")).unwrap();
+        let config = crate::codex_desktop::Config {
+            codex_home: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        (root, config)
+    }
+
+    #[test]
+    fn codex_long_turn_recovers_only_the_matching_threads_model_without_losing_usage() {
+        let (root, config) = codex_home();
+        let db = rusqlite::Connection::open(root.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, model TEXT, reasoning_effort TEXT);
+             INSERT INTO threads VALUES ('other', 'unrelated', 'low'), ('long', 'current', 'xhigh');",
+        ).unwrap();
+        let path = root.path().join("sessions/rollout-long.jsonl");
+        let old = json!({"type":"turn_context","payload":{"model":"old","effort":"low"}});
+        let usage = json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":{"total_tokens":24000},"model_context_window":200000
+        }}});
+        fs::write(
+            &path,
+            format!("{old}\n{}\n{usage}\n", " ".repeat(LIMIT as usize)),
+        )
+        .unwrap();
+        let info = codex_info(&config, "long");
+        assert_eq!(info.model.as_deref(), Some("current"));
+        assert_eq!(info.reasoning.as_deref(), Some("xhigh"));
+        assert_eq!(info.context.unwrap().used_tokens, 24000);
+        assert!(codex_info(&config, "missing").model.is_none());
+
+        db.execute(
+            "UPDATE threads SET model='changed', reasoning_effort=NULL WHERE id='long'",
+            [],
+        )
+        .unwrap();
+        let changed = codex_info(&config, "long");
+        assert_eq!(changed.model.as_deref(), Some("changed"));
+        assert_eq!(changed.reasoning, None);
+    }
+
+    #[test]
+    fn codex_short_turn_uses_the_latest_report_and_never_borrows_another_models_effort() {
+        let (root, config) = codex_home();
+        let path = root.path().join("sessions/rollout-short.jsonl");
+        let first = json!({"type":"turn_context","payload":{"model":"first","effort":"high"}});
+        fs::write(&path, format!("{first}\n")).unwrap();
+        let initial = codex_info(&config, "short");
+        assert_eq!(initial.model.as_deref(), Some("first"));
+        assert_eq!(initial.reasoning.as_deref(), Some("high"));
+
+        let db = rusqlite::Connection::open(root.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, model TEXT, reasoning_effort TEXT);
+             INSERT INTO threads VALUES ('short', 'first', 'high');",
+        )
+        .unwrap();
+        let second = json!({"type":"turn_context","payload":{"model":"second"}});
+        fs::write(path, format!("{first}\n{second}\n")).unwrap();
+        let changed = codex_info(&config, "short");
+        assert_eq!(changed.model.as_deref(), Some("second"));
+        assert_eq!(changed.reasoning, None);
+    }
+
     #[test]
     fn codex_context_uses_latest_window_usage_not_cumulative_session_tokens() {
         let values = vec![

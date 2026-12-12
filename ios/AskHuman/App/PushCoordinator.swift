@@ -60,9 +60,9 @@ final class PushCoordinator {
         Task { await store.updatePushToken(nil) }
     }
 
-    /// The badge shows how many requests wait for an answer.
+    /// The app icon mirrors the Inbox tab.
     func updateBadge(_ count: Int) {
-        guard !simulated, authorization == .authorized else { return }
+        guard !simulated else { return }
         UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
     }
 }
