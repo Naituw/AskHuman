@@ -125,8 +125,9 @@ try {
   server.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const catalog = await call('tools/list', {});
   // The end-of-task handoff is a parameter of `ask`; the old `whats_next` tool is callable but not listed.
-  assert.equal(catalog.tools.length, 6);
-  assert.ok(!catalog.tools.some(tool => tool.name === 'dev_ask' || tool.name === 'whats_next'));
+  assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), [
+    'ask', 'set_session_title', 'show_last', 'todo_add', 'todo_complete', 'todo_list', 'todo_update',
+  ]);
   const todos = () => call('tools/call', { name: 'todo_list', arguments: {} });
   assert.match(JSON.stringify(await todos()), /formal-sentinel/);
   const manifestA = fs.readFileSync(path.join(a.root, '.askhuman-dev/workspace.json'));
@@ -252,7 +253,7 @@ try {
   assert.equal(fs.existsSync(legacy), false);
   assert.equal(fs.readFileSync(path.join(b.root, '.askhuman-dev/legacy-enabled.before'),'utf8'), 'legacy marker');
   assert.equal(json(['dev','target'], b.root).kind, 'system');
-  console.log('PASS: project-only prep; two worktrees; normal six tools plus project dev_ask; system/Dev/system; resume; stale builds; native profile isolation; legacy marker upgrade; globals preserved');
+  console.log('PASS: project-only prep; two worktrees; system tool catalog and project-only dev_ask; system/Dev/system; resume; stale builds; native profile isolation; legacy marker upgrade; globals preserved');
 
 } finally {
   server?.kill();
