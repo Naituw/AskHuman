@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Agents: the one place that sees all of them. What is out of date across every Agent (with an
-// "Update all"), the collaboration style that Agents without their own use, the list of Agents (each
-// opens its own page), and the prompt to paste into an Agent that is set up by hand.
+// "Update all"), the collaboration style that Agents without their own use, whether Agents name their
+// conversations, the list of Agents (each opens its own page), and the prompt to paste into an Agent
+// that is set up by hand.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentId } from "../../../lib/types";
@@ -10,6 +11,7 @@ import { agentTags } from "../agentCard";
 import CollaborationStyleEditor from "../CollaborationStyleEditor.vue";
 import { useSettingsContext } from "../context";
 import ManualPromptGroup from "../ManualPromptGroup.vue";
+import SessionTitleCard from "../SessionTitleCard.vue";
 import SCallout from "../shell/SCallout.vue";
 import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
@@ -93,6 +95,8 @@ const updateParts = computed(() => {
       @retry="retryCollaborationStyle"
     />
   </SGroup>
+
+  <SessionTitleCard />
 
   <SGroup id="agents-list" title="Agents">
     <div v-if="integrationLoading" class="settings-section-loading">

@@ -266,7 +266,40 @@ fn scan_recent() -> Vec<(PathBuf, AgentKind, u64)> {
             .into_iter()
             .map(|(path, used)| (path, AgentKind::Antigravity, used)),
     );
+    scan_dsh(&paths::dsh_dir(), &mut out);
     out
+}
+
+/// The projects DeepSeek Harness keeps in its own table (`storages/workspace.json`), with when
+/// each was last touched. Read-only, like every other scan here.
+fn scan_dsh(home: &Path, out: &mut Vec<(PathBuf, AgentKind, u64)>) {
+    use std::io::Read;
+    let Ok(file) = fs::File::open(home.join("storages").join("workspace.json")) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_reader::<_, Value>(file.take(4 * 1024 * 1024)) else {
+        return;
+    };
+    let Some(workspaces) = value
+        .pointer("/tables/workspaces")
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    for workspace in workspaces.values() {
+        let Some(path) = workspace.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        // `updatedAt` is in milliseconds.
+        let used = ["updatedAt", "createdAt"]
+            .into_iter()
+            .find_map(|key| workspace.get(key).and_then(Value::as_u64))
+            .map_or(0, |millis| millis / 1000);
+        out.push((PathBuf::from(path), AgentKind::Dsh, used));
+    }
 }
 
 fn scan_jsonl(
@@ -550,6 +583,54 @@ fn epoch_secs(value: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deepseek_harness_projects_come_from_its_own_workspace_table() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("storages")).unwrap();
+        fs::write(
+            home.path().join("storages").join("workspace.json"),
+            serde_json::json!({
+                "tables": {"workspaces": {
+                    "a": {"path": "/work/a", "title": "a", "createdAt": 1_700_000_000_000u64,
+                          "updatedAt": 1_700_000_500_000u64},
+                    "b": {"path": "/work/b", "createdAt": 1_700_000_100_000u64},
+                    "no-path": {"title": "x", "updatedAt": 5},
+                    "empty": {"path": "", "updatedAt": 5},
+                    "wrong": "not an object"
+                }}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        scan_dsh(home.path(), &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            out,
+            [
+                (PathBuf::from("/work/a"), AgentKind::Dsh, 1_700_000_500),
+                (PathBuf::from("/work/b"), AgentKind::Dsh, 1_700_000_100),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_deepseek_harness_table_adds_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        scan_dsh(home.path(), &mut out);
+        fs::create_dir_all(home.path().join("storages")).unwrap();
+        fs::write(home.path().join("storages").join("workspace.json"), "{").unwrap();
+        scan_dsh(home.path(), &mut out);
+        fs::write(
+            home.path().join("storages").join("workspace.json"),
+            r#"{"tables": {"workspaces": []}}"#,
+        )
+        .unwrap();
+        scan_dsh(home.path(), &mut out);
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn sort_prefers_pinned_then_recent() {

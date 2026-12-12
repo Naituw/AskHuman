@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The rules of an Agent card's header: which tags it wears, when it has details to fold, and when
 // it opens by itself.
 import { describe, expect, it } from "vitest";

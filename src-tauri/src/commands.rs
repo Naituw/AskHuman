@@ -4134,6 +4134,9 @@ pub async fn save_settings(
         config.general.collaboration_style = saved.collaboration_style;
         config.general.collaboration_style_custom_text = saved.collaboration_style_custom_text;
         config.general.agent_collaboration_styles = saved.agent_collaboration_styles;
+        // Session title settings have their own save, which also refreshes the Agents'
+        // instructions; a settings window opened before that must not write its copy back.
+        config.session_title = previous.session_title;
         config.save().map_err(|e| e.to_string())?;
         let edited_width = ((previous.channels.popup.width - config.channels.popup.width).abs()
             > f64::EPSILON)
@@ -4476,8 +4479,11 @@ pub async fn new_task_launch(
             crate::agents::AgentKind::Codex
                 | crate::agents::AgentKind::Cursor
                 | crate::agents::AgentKind::Antigravity
+                | crate::agents::AgentKind::Dsh
         ) {
-            return Err("Only Codex, Cursor and Antigravity support desktop tasks".into());
+            return Err(
+                "Only Codex, Cursor, Antigravity and DeepSeek Harness support desktop tasks".into(),
+            );
         }
         let id = operation_id.ok_or("Desktop tasks require a stable operation ID")?;
         uuid::Uuid::parse_str(&id).map_err(|_| "Invalid operation ID")?;
@@ -4549,6 +4555,29 @@ pub async fn new_task_launch(
                     model: choice.model,
                     title,
                     dry_run: false,
+                },
+            ))
+            .await?;
+        } else if parsed_kind == crate::agents::AgentKind::Dsh {
+            // A host that is already running creates it; an `Err` is the reason in the user's
+            // language.
+            crate::client::dsh_operation(crate::dsh_host::Operation::Create(
+                crate::dsh_host::NewTask {
+                    operation_id: id,
+                    directory: workspace,
+                    prompt: compose_task_prompt(
+                        parsed_kind,
+                        resolved,
+                        &skills,
+                        &task,
+                        &delivery.files,
+                        &[],
+                    ),
+                    title,
+                    model: choice.model,
+                    reasoning_effort: choice.effort,
+                    permission: (permission == "yolo")
+                        .then(|| crate::dsh_host::YOLO_PRESET.to_string()),
                 },
             ))
             .await?;
@@ -5027,6 +5056,78 @@ pub fn save_collaboration_style(
     })
 }
 
+/// What saving the session title settings did: the settings as saved, and how refreshing each
+/// affected Agent's instructions went (configuration is already saved when that begins).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTitleSaved {
+    pub session_title: crate::config::SessionTitleConfig,
+    pub results: Vec<CollaborationStyleApplyResult>,
+}
+
+/// The Agents whose managed instructions read differently under `after` than under `before`.
+pub fn session_title_rule_changes(
+    before: &crate::config::SessionTitleConfig,
+    after: &crate::config::SessionTitleConfig,
+) -> Vec<crate::agents::AgentKind> {
+    crate::agents::AgentKind::ALL
+        .into_iter()
+        .filter(|kind| before.rule_for(*kind) != after.rule_for(*kind))
+        .collect()
+}
+
+/// Re-render the instructions of the Agents whose title rule changed between two settings. A change
+/// made outside the settings window (`config set`) refreshes them the same way.
+pub fn refresh_session_title_instructions(
+    before: &crate::config::SessionTitleConfig,
+    after: &crate::config::SessionTitleConfig,
+) -> Vec<CollaborationStyleApplyResult> {
+    apply_collaboration_targets(&session_title_rule_changes(before, after))
+}
+
+/// Save the session title settings, then refresh the instructions of the Agents whose title rule
+/// they changed. `retry` refreshes every integrated Agent again after an earlier failure.
+#[tauri::command]
+pub fn save_session_title_settings(
+    settings: crate::config::SessionTitleConfig,
+    retry: Option<bool>,
+) -> Result<SessionTitleSaved, String> {
+    crate::development::routing::require_config_writes()?;
+    let (before, after) = {
+        let _integration_lock =
+            crate::integrations::mutation_lock::IntegrationMutationLock::acquire()
+                .map_err(|error| format!("{error:#}"))?;
+        let _config_lock = crate::file_lock::FileLock::exclusive(
+            &crate::paths::config_file().with_extension("lock"),
+        )
+        .map_err(|error| error.to_string())?;
+        let before = AppConfig::load_without_secrets();
+        let mut after = before.clone();
+        after.session_title = settings;
+        // This snapshot came directly from disk and already has the persisted secret representation.
+        after
+            .save_to(&crate::paths::config_file())
+            .map_err(|error| error.to_string())?;
+        (before, after)
+    };
+    let targets = if retry.unwrap_or(false) {
+        crate::agents::AgentKind::ALL.to_vec()
+    } else {
+        session_title_rule_changes(&before.session_title, &after.session_title)
+    };
+    Ok(SessionTitleSaved {
+        session_title: after.session_title,
+        results: apply_collaboration_targets(&targets),
+    })
+}
+
+/// Forget every recorded session title change (the title history) and return how many changes
+/// that was. The switch that stops new records is `sessionTitle.recordHistory`.
+#[tauri::command]
+pub fn clear_session_title_history() -> Result<usize, String> {
+    crate::agents::title_history::clear_all().map_err(|error| error.to_string())
+}
+
 /// 设置页「弹出测试窗口」：以独立子进程跑一个多问题示例，
 /// 完全复用真实弹窗流程并读取已保存的配置（含出现动画），便于快速预览效果。
 #[tauri::command]
@@ -5265,6 +5366,8 @@ pub struct AgentModeStatus {
     /// Un-enrolled directories discovered on disk (currently an external host's isolated
     /// Antigravity homes).
     discovered_profiles: Vec<agent_profiles::DiscoveredProfile>,
+    /// When this Agent's own interface shows a session title written to it.
+    title_native: crate::agents::native_title::Level,
 }
 
 #[tauri::command]
@@ -5323,10 +5426,12 @@ fn agent_mode_status_sync(agent: &str) -> Result<AgentModeStatus, String> {
             String::new()
         },
         mcp_config_installed: mcp_config::is_installed(a),
-        runtime_artifact_kind: if stop_kind == crate::agents::AgentKind::Pi {
-            "extension"
-        } else {
-            "hook"
+        // What the Agent's runtime file is called on its page: Pi's extension, DeepSeek Harness's
+        // plugin, and a hook everywhere else.
+        runtime_artifact_kind: match stop_kind {
+            crate::agents::AgentKind::Pi => "extension",
+            crate::agents::AgentKind::Dsh => "plugin",
+            _ => "hook",
         }
         .to_string(),
         // Version/CLI presence is owned by `agent_task_readiness`, never by this snapshot.
@@ -5339,6 +5444,7 @@ fn agent_mode_status_sync(agent: &str) -> Result<AgentModeStatus, String> {
             .map(|host| host.mcp_allowed),
         profiles,
         discovered_profiles,
+        title_native: crate::agents::native_title::level(stop_kind),
     })
 }
 
@@ -7124,6 +7230,99 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn session_title_settings_save_and_refresh_only_the_instructions_they_change() {
+        use crate::config::SessionTitleConfig;
+        use crate::integrations::agent_rules::{self, AgentTarget, Variant};
+        const CHILD: &str = "ASKHUMAN_TEST_SESSION_TITLE_SETTINGS_CHILD";
+        const RULE: &str = "name the conversation by ";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let root_path = root.path().canonicalize().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::tests::session_title_settings_save_and_refresh_only_the_instructions_they_change",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &root_path)
+                // The child's own sandbox replaces any inherited target, which would pin its
+                // paths to the real account.
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&root_path.join("state")),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        AppConfig::default()
+            .save_to(&crate::paths::config_file())
+            .unwrap();
+        agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Cli).unwrap();
+        crate::integrations::grok_skill::install().unwrap();
+        let cursor_file = crate::paths::cursor_rule_file();
+        let grok_file = crate::paths::grok_skill_md();
+        let has_rule =
+            |path: &std::path::Path| std::fs::read_to_string(path).unwrap().contains(RULE);
+        assert!(has_rule(&cursor_file) && has_rule(&grok_file));
+        let applied = |saved: &SessionTitleSaved| {
+            let mut agents: Vec<_> = saved
+                .results
+                .iter()
+                .filter(|result| result.applied)
+                .map(|result| result.agent.clone())
+                .collect();
+            agents.sort();
+            agents
+        };
+
+        // A save that changes nothing refreshes nothing.
+        let same = save_session_title_settings(SessionTitleConfig::default(), None).unwrap();
+        assert!(same.results.is_empty());
+
+        // The master switch off removes the rule from every integrated Agent and is stored.
+        let off = SessionTitleConfig {
+            enabled: false,
+            ..SessionTitleConfig::default()
+        };
+        let saved = save_session_title_settings(off, None).unwrap();
+        assert!(!saved.session_title.enabled);
+        assert_eq!(applied(&saved), ["cursor", "grok"]);
+        assert!(!has_rule(&cursor_file) && !has_rule(&grok_file));
+        assert!(!AppConfig::load_without_secrets().session_title.enabled);
+        assert!(!crate::prompts::cli_reference().contains(RULE));
+
+        // Back on with one Agent's row off: that Agent keeps no rule, the others get it again.
+        let mut one_off = SessionTitleConfig::default();
+        one_off.per_agent.cursor = false;
+        let saved = save_session_title_settings(one_off, None).unwrap();
+        assert_eq!(applied(&saved), ["grok"]);
+        assert!(!has_rule(&cursor_file));
+        assert!(has_rule(&grok_file));
+
+        // The other sync and history switches change no instructions.
+        let mut quiet = AppConfig::load_without_secrets().session_title;
+        quiet.sync_terminal = false;
+        quiet.record_history = false;
+        let saved = save_session_title_settings(quiet, None).unwrap();
+        assert!(saved.results.is_empty());
+        let stored = AppConfig::load_without_secrets().session_title;
+        assert!(!stored.sync_terminal && !stored.record_history && stored.sync_native);
+
+        // Retry refreshes every integrated Agent again.
+        let retried = save_session_title_settings(stored, Some(true)).unwrap();
+        assert_eq!(applied(&retried), ["cursor", "grok"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn collaboration_style_scopes_preserve_preferences_and_carriers() {
         use crate::config::CollaborationStyle;
         use crate::integrations::agent_rules::{self, AgentTarget, Variant};
@@ -7903,6 +8102,17 @@ pub async fn antigravity_launch_status(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Where a new DeepSeek Harness task would run now: a host that is already running, or
+/// `dsh web` in a terminal.
+#[tauri::command]
+pub async fn dsh_launch_status(
+    force: Option<bool>,
+) -> Result<crate::dsh_host::LaunchStatus, String> {
+    tokio::task::spawn_blocking(move || crate::dsh_host::launch_status(force.unwrap_or(false)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// What Settings does with the sidecars AskHuman keeps for the Antigravity App: list them, remove

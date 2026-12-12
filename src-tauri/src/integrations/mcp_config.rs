@@ -234,7 +234,7 @@ fn write_antigravity_text(path: &Path, text: &str, expected: &Option<String>) ->
             .set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o600))?;
     }
     staged.write_all(text.as_bytes())?;
-    staged.as_file().sync_all()?;
+    crate::durable_sync::sync_all(staged.as_file())?;
     let current = match std::fs::symlink_metadata(path) {
         Ok(meta) => Some(meta),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -397,6 +397,8 @@ fn format_of(target: AgentTarget) -> Format {
         AgentTarget::Codex | AgentTarget::Grok => Format::Toml,
         AgentTarget::Cursor | AgentTarget::ClaudeCode | AgentTarget::Antigravity => Format::Json,
         AgentTarget::Pi => Format::Json,
+        // Never read as JSON: the DeepSeek Harness entry is a row of the plugin's patch block.
+        AgentTarget::Dsh => Format::Json,
     }
 }
 
@@ -409,6 +411,7 @@ fn config_path(target: AgentTarget) -> PathBuf {
         AgentTarget::Grok => paths::grok_config_toml(),
         AgentTarget::Pi => paths::config_dir().join("unsupported-pi-mcp.json"),
         AgentTarget::Antigravity => paths::antigravity_mcp_config_json(),
+        AgentTarget::Dsh => paths::dsh_patch_file(),
     }
 }
 
@@ -423,6 +426,7 @@ pub fn display_path(target: AgentTarget) -> String {
         // The MCP server is declared inside the AskHuman plugin, not in the global configuration.
         return collapse_home(&paths::antigravity_plugin_mcp_config_json());
     }
+    // DeepSeek Harness declares the server as a row of the machine-local patch file.
     collapse_home(&config_path(target))
 }
 
@@ -434,6 +438,9 @@ pub fn is_installed(target: AgentTarget) -> bool {
     if target == AgentTarget::Antigravity {
         return super::agent_mode::antigravity_status()
             .is_ok_and(|(mode, _, _)| mode == super::agent_mode::Mode::Mcp);
+    }
+    if target == AgentTarget::Dsh {
+        return super::dsh_plugin::status().mcp;
     }
     let path = config_path(target);
     match format_of(target) {
@@ -455,6 +462,10 @@ pub fn needs_update(target: AgentTarget) -> bool {
     if target == AgentTarget::Antigravity {
         return super::agent_mode::antigravity_status()
             .is_ok_and(|(mode, updates, _)| mode == super::agent_mode::Mode::Mcp && updates.mcp);
+    }
+    if target == AgentTarget::Dsh {
+        let plugin = super::dsh_plugin::status();
+        return plugin.mcp && plugin.outdated;
     }
     if !is_installed(target) {
         return false;
@@ -507,6 +518,12 @@ pub fn uninstall(target: AgentTarget) -> Result<String> {
             crate::i18n::tr(crate::i18n::Lang::current(), "cmd.mcpConfigRemoved").to_string(),
         );
     }
+    if target == AgentTarget::Dsh {
+        super::dsh_plugin::set_mcp_enabled(false)?;
+        return Ok(
+            crate::i18n::tr(crate::i18n::Lang::current(), "cmd.mcpConfigRemoved").to_string(),
+        );
+    }
     if target == AgentTarget::Codex && matches!(path.try_exists(), Ok(false)) {
         clear_codex_ownership_without_config(&paths::integration_state_file())?;
     }
@@ -537,6 +554,10 @@ fn write_entry(
         return Err(anyhow!(
             "the Antigravity MCP server ships inside the AskHuman plugin"
         ));
+    }
+    if target == AgentTarget::Dsh {
+        // The `askhuman` client row belongs to the managed block of the patch file.
+        return super::dsh_plugin::set_mcp_enabled(true);
     }
     let exe = current_exe_string()?;
     let path = config_path(target);

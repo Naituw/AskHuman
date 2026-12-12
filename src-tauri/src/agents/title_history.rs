@@ -68,6 +68,9 @@ pub(crate) struct TitleEvent {
     pub s: String,
     pub title: String,
     pub src: TitleSource,
+    /// A Desktop tool result can correct a name first seen through the native store.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_confirmed: bool,
     /// The session's project when the change was noticed, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p: Option<String>,
@@ -378,6 +381,7 @@ pub(crate) fn backfill_events(marks: &[RequestMark], explicit: &[StoredTitle]) -
             s: mark.session_id.clone(),
             title,
             src: TitleSource::Backfill,
+            codex_confirmed: false,
             p: Some(mark.project.trim().to_string()).filter(|project| !project.is_empty()),
         });
     }
@@ -391,6 +395,7 @@ pub(crate) fn backfill_events(marks: &[RequestMark], explicit: &[StoredTitle]) -
             s: stored.session_id.clone(),
             title,
             src: TitleSource::Agent,
+            codex_confirmed: false,
             p: None,
         });
     }
@@ -463,11 +468,13 @@ fn needs_compaction(total: usize, session_len: usize) -> bool {
 fn collapse(events: &[TitleEvent]) -> Vec<&TitleEvent> {
     let mut distinct: Vec<&TitleEvent> = Vec::new();
     for event in events {
-        if distinct
-            .last()
-            .is_none_or(|previous| previous.title != event.title)
-        {
-            distinct.push(event);
+        match distinct.last_mut() {
+            Some(previous) if previous.title == event.title => {
+                if event.codex_confirmed {
+                    *previous = event;
+                }
+            }
+            _ => distinct.push(event),
         }
     }
     let mut kept: Vec<&TitleEvent> = Vec::new();
@@ -493,15 +500,58 @@ fn collapse(events: &[TitleEvent]) -> Vec<&TitleEvent> {
     kept
 }
 
+/// Claude and Grok distinguish automatic titles from custom ones. Cursor's shared
+/// name field cannot tell us whether the opening title was chosen by the user.
+fn automatic_opening_name(event: &TitleEvent) -> bool {
+    if matches!(event.k.as_str(), "claude" | "grok") {
+        return event.src == TitleSource::Auto;
+    }
+    if event.k != "codex" || event.codex_confirmed {
+        return false;
+    }
+    if event.src == TitleSource::Auto {
+        return true;
+    }
+    if event.src != TitleSource::Manual {
+        return false;
+    }
+    // Older builds called every Codex name manual. Only reinterpret an unconfirmed
+    // first name observed at thread creation, using the Codex UUIDv7 timestamp.
+    let Some(stamp) = uuid::Uuid::parse_str(&event.s)
+        .ok()
+        .filter(|id| id.get_version_num() == 7)
+        .and_then(|id| id.get_timestamp())
+    else {
+        return false;
+    };
+    let (seconds, nanos) = stamp.to_unix();
+    let created = (seconds * 1000 + u64::from(nanos / 1_000_000)) as i64;
+    (0..=COLLAPSE_WINDOW_MS).contains(&(event.t - created))
+}
+
 /// The stretches of time the events divide a session's life into.
 pub(crate) fn periods_of(events: &[TitleEvent]) -> Vec<TitlePeriod> {
-    let kept = collapse(events);
+    let mut kept = collapse(events);
+    let mut initial = None;
+    if let [first, next, ..] = kept.as_slice() {
+        if automatic_opening_name(first)
+            && next.src == TitleSource::Agent
+            && next.t - first.t <= COLLAPSE_WINDOW_MS
+        {
+            initial = Some(first.t);
+            kept.remove(0);
+        }
+    }
     kept.iter()
         .enumerate()
         .map(|(index, event)| TitlePeriod {
             title: event.title.clone(),
             src: event.src,
-            from_ms: event.t,
+            from_ms: if index == 0 {
+                initial.unwrap_or(event.t)
+            } else {
+                event.t
+            },
             to_ms: kept.get(index + 1).map(|next| next.t),
             requests: None,
         })
@@ -601,7 +651,8 @@ fn observe_in(
     session_id: &str,
     title: &str,
     project: Option<&str>,
-    classify: impl FnOnce(&str) -> Option<TitleSource>,
+    confirmed: bool,
+    classify: impl FnOnce(&str, bool) -> Option<TitleSource>,
     now: i64,
     recording: impl FnOnce() -> bool,
     backfill: impl FnOnce() -> Vec<TitleEvent>,
@@ -611,24 +662,25 @@ fn observe_in(
         return false;
     };
     let key: SessionKey = (kind.as_str().to_string(), session_id.to_string());
-    {
+    let first = {
         let mut state = lock_state();
-        let known = fresh(&mut state, store)
-            .last(&key)
-            .is_some_and(|last| last.title == title);
-        if known
-            || state
-                .skipped
-                .get(&key)
-                .is_some_and(|skipped| *skipped == title)
+        let last = fresh(&mut state, store).last(&key);
+        let first = last.is_none();
+        if !confirmed
+            && (last.is_some_and(|last| last.title == title)
+                || state
+                    .skipped
+                    .get(&key)
+                    .is_some_and(|skipped| *skipped == title))
         {
             return false;
         }
-    }
+        first
+    };
     if !recording() {
         return false;
     }
-    let Some(src) = classify(&title) else {
+    let Some(src) = classify(&title, first) else {
         let mut state = lock_state();
         if state.skipped.len() >= MAX_SKIPPED {
             state.skipped.clear();
@@ -644,17 +696,25 @@ fn observe_in(
     if !snapshot.writable() || !seed_locked(store, snapshot, now, backfill) {
         return false;
     }
-    if snapshot.last(&key).is_some_and(|last| last.title == title) {
-        return false;
-    }
-    // Keep each session's events in time order even if the clock stepped back.
-    let t = now.max(snapshot.last(&key).map_or(i64::MIN, |last| last.t));
+    // Desktop can publish the name before the Agent reports success. Append a correction
+    // at the original time so the displayed period and its requests stay intact.
+    let t = match snapshot.last(&key) {
+        Some(last) if last.title == title => {
+            if !confirmed || last.src == src && last.codex_confirmed {
+                return false;
+            }
+            last.t
+        }
+        Some(last) => now.max(last.t),
+        None => now,
+    };
     let event = TitleEvent {
         t,
         k: key.0.clone(),
         s: key.1.clone(),
         title,
         src,
+        codex_confirmed: confirmed,
         p: project
             .map(str::trim)
             .filter(|project| !project.is_empty())
@@ -848,17 +908,34 @@ pub(crate) fn observe(
     src: TitleSource,
     project: Option<&str>,
 ) -> bool {
-    observe_lazy(kind, session_id, title, project, |_| Some(src))
+    observe_lazy(kind, session_id, title, project, false, |_, _| Some(src))
+}
+
+pub(crate) fn confirm_codex_title(
+    session_id: &str,
+    title: &str,
+    src: TitleSource,
+    project: Option<&str>,
+) -> bool {
+    observe_lazy(
+        AgentKind::Codex,
+        session_id,
+        title,
+        project,
+        true,
+        |_, _| Some(src),
+    )
 }
 
 /// [`observe`] where who made the change is worked out only if the title is new. `classify`
-/// gets the title as the history keeps it and returns `None` for a name that is not a title.
-pub(crate) fn observe_lazy(
+/// gets the canonical title and whether this is the first observation. It may decline.
+fn observe_lazy(
     kind: AgentKind,
     session_id: &str,
     title: &str,
     project: Option<&str>,
-    classify: impl FnOnce(&str) -> Option<TitleSource>,
+    confirmed: bool,
+    classify: impl FnOnce(&str, bool) -> Option<TitleSource>,
 ) -> bool {
     let Some(store) = active_store() else {
         return false;
@@ -869,6 +946,7 @@ pub(crate) fn observe_lazy(
         session_id,
         title,
         project,
+        confirmed,
         classify,
         now_ms(),
         recording_enabled,
@@ -916,17 +994,19 @@ pub(crate) fn observe_saved(
     project: Option<&str>,
     codex_config: impl FnOnce() -> crate::codex_desktop::Config,
 ) -> bool {
-    observe_lazy(
-        kind,
-        session_id,
-        title,
-        project,
-        |title| match super::title::saved_title_origin(kind, session_id, title, &codex_config()) {
+    observe_lazy(kind, session_id, title, project, false, |title, first| {
+        match super::title::saved_title_origin(kind, session_id, title, &codex_config()) {
+            SavedTitleOrigin::CodexName
+                if first && !super::session_titles::codex_title_protected(session_id) =>
+            {
+                Some(TitleSource::Auto)
+            }
+            SavedTitleOrigin::CodexName => Some(TitleSource::Manual),
             SavedTitleOrigin::Manual => Some(TitleSource::Manual),
             SavedTitleOrigin::Automatic => Some(TitleSource::Auto),
             SavedTitleOrigin::FirstPrompt => None,
-        },
-    )
+        }
+    })
 }
 
 /// [`super::title::resolve_popup_title`] that also files the title it resolved.
@@ -1043,6 +1123,7 @@ mod tests {
             s: session.into(),
             title: title.into(),
             src,
+            codex_confirmed: false,
             p: None,
         }
     }
@@ -1054,7 +1135,8 @@ mod tests {
             session,
             title,
             None,
-            |_| Some(src),
+            false,
+            |_, _| Some(src),
             now,
             || true,
             Vec::new,
@@ -1143,7 +1225,8 @@ mod tests {
             "s1",
             "Same",
             None,
-            |_| Some(TitleSource::Auto),
+            false,
+            |_, _| Some(TitleSource::Auto),
             3,
             || true,
             Vec::new,
@@ -1178,7 +1261,8 @@ mod tests {
             "s1",
             "New name",
             None,
-            |_| Some(TitleSource::Auto),
+            false,
+            |_, _| Some(TitleSource::Auto),
             1_000,
             || true,
             seed,
@@ -1189,7 +1273,8 @@ mod tests {
             "s1",
             "Newer name",
             None,
-            |_| Some(TitleSource::Auto),
+            false,
+            |_, _| Some(TitleSource::Auto),
             2_000,
             || true,
             || panic!("the store is already seeded"),
@@ -1233,7 +1318,8 @@ mod tests {
             "s1",
             "New name",
             None,
-            |_| Some(TitleSource::Auto),
+            false,
+            |_, _| Some(TitleSource::Auto),
             3_000,
             || true,
             || panic!("the store is already seeded"),
@@ -1273,7 +1359,8 @@ mod tests {
             "s1",
             "Known",
             None,
-            |_| Some(TitleSource::Auto),
+            false,
+            |_, _| Some(TitleSource::Auto),
             5_000,
             || true,
             || vec![event(10, "s1", "Known", TitleSource::Backfill)],
@@ -1291,7 +1378,8 @@ mod tests {
             "s1",
             "A title",
             None,
-            |_| Some(TitleSource::Agent),
+            false,
+            |_, _| Some(TitleSource::Agent),
             1,
             || false,
             || panic!("no seeding while recording is off"),
@@ -1311,7 +1399,8 @@ mod tests {
                 "s-declined",
                 "Please fix the login page",
                 None,
-                |_| {
+                false,
+                |_, _| {
                     asked.set(asked.get() + 1);
                     None
                 },
@@ -1334,7 +1423,8 @@ mod tests {
             "s1",
             "With project",
             Some(" /work/app "),
-            |_| Some(TitleSource::Agent),
+            false,
+            |_, _| Some(TitleSource::Agent),
             1,
             || true,
             Vec::new,
@@ -1419,6 +1509,107 @@ mod tests {
         assert_eq!(marks[0].session_id, "s1");
         assert_eq!(marks[0].title.as_deref(), Some("T"));
         assert_eq!(marks[0].project, "/p");
+    }
+
+    #[test]
+    fn title_history_keeps_the_first_request_in_the_initial_agent_period() {
+        let mut events = vec![
+            event(1000, "c", "Generated", TitleSource::Auto),
+            event(121_000, "c", "Task", TitleSource::Agent),
+            event(122_000, "c", "My name", TitleSource::Manual),
+            event(123_000, "c", "Another task", TitleSource::Agent),
+        ];
+        for kind in ["codex", "claude", "grok"] {
+            for event in &mut events {
+                event.k = kind.into();
+            }
+            let mut periods = periods_of(&events);
+            count_requests(&mut periods, &[1000, 10_000, 121_000, 122_000]);
+            assert_eq!(periods.len(), 3);
+            assert_eq!(periods[0].src, TitleSource::Agent);
+            assert_eq!(periods[0].title, "Task");
+            assert_eq!(periods[0].from_ms, 1000);
+            assert_eq!(periods[0].to_ms, Some(122_000));
+            assert_eq!(periods[0].requests, Some(3));
+            assert_eq!(periods[1].requests, Some(1));
+            events[1].t += 1;
+            assert_eq!(periods_of(&events).len(), 4);
+            events[1].t -= 1;
+            events[0].src = TitleSource::Manual;
+            assert_eq!(periods_of(&events).len(), 4);
+            events[0].src = TitleSource::Auto;
+        }
+        for kind in ["cursor", "pi", "antigravity", "dsh"] {
+            for event in &mut events {
+                event.k = kind.into();
+            }
+            assert_eq!(periods_of(&events).len(), 4, "{kind}");
+        }
+    }
+
+    #[test]
+    fn codex_title_history_folds_only_unconfirmed_legacy_names_near_creation() {
+        // The UUIDv7 encodes 1_700_000_000_000 ms.
+        let id = "018bcfe5-6800-7000-8000-000000000001";
+        let mut events = [
+            event(1_700_000_018_000, id, "First", TitleSource::Manual),
+            event(1_700_000_019_000, id, "Second", TitleSource::Agent),
+        ];
+        let periods = periods_of(&events);
+        assert_eq!(periods.len(), 1);
+        assert_eq!(periods[0].from_ms, events[0].t);
+        assert_eq!(periods[0].title, "Second");
+        events[0].codex_confirmed = true;
+        assert_eq!(periods_of(&events).len(), 2);
+        events[0].codex_confirmed = false;
+        for event in &mut events {
+            event.t += 180_000;
+        }
+        assert_eq!(periods_of(&events).len(), 2);
+    }
+
+    #[test]
+    fn codex_title_confirmation_corrects_a_native_observation_without_a_new_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT, name TEXT, title TEXT);
+            INSERT INTO threads VALUES ('cid', 'Generated', 'Request')",
+        )
+        .unwrap();
+        let config = crate::codex_desktop::Config {
+            codex_home: dir.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        with_test_store(dir.path(), true, || {
+            super::super::session_titles::with_test_file(&dir.path().join("titles.json"), || {
+                let saved =
+                    |title| observe_saved(AgentKind::Codex, "cid", title, None, || config.clone());
+                assert!(saved("Generated"));
+                assert_eq!(periods("codex", "cid")[0].src, TitleSource::Auto);
+                db.execute_batch("UPDATE threads SET name='Task'").unwrap();
+                assert!(saved("Task"));
+                assert!(confirm_codex_title("cid", "Task", TitleSource::Agent, None));
+                assert!(!confirm_codex_title(
+                    "cid",
+                    "Task",
+                    TitleSource::Agent,
+                    None
+                ));
+                let timeline = periods("codex", "cid");
+                assert_eq!(timeline.len(), 1);
+                assert_eq!(timeline[0].src, TitleSource::Agent);
+                assert_eq!(timeline[0].title, "Task");
+                assert_eq!(
+                    recorded_events(dir.path(), "codex", "cid")[0].title,
+                    "Generated"
+                );
+                db.execute_batch("UPDATE threads SET name='My name'")
+                    .unwrap();
+                assert!(saved("My name"));
+                assert_eq!(periods("codex", "cid")[1].src, TitleSource::Manual);
+            });
+        });
     }
 
     #[test]
@@ -1567,7 +1758,8 @@ mod tests {
             "s1",
             "Before",
             None,
-            |_| Some(TitleSource::Agent),
+            false,
+            |_, _| Some(TitleSource::Agent),
             1_000,
             || true,
             || vec![event(10, "s1", "Older", TitleSource::Backfill)],
@@ -1582,7 +1774,8 @@ mod tests {
             "s1",
             "After",
             None,
-            |_| Some(TitleSource::Agent),
+            false,
+            |_, _| Some(TitleSource::Agent),
             3_000,
             || true,
             || panic!("a cleared store is not seeded again"),
@@ -1860,7 +2053,8 @@ mod tests {
                     "recorded-claude",
                     "Explicit task",
                     None,
-                );
+                )
+                .unwrap();
                 assert_eq!(popup(None).as_deref(), Some("Explicit task"));
                 assert_eq!(popup(None).as_deref(), Some("Explicit task"));
                 // A rename by hand takes the title back, and stays the title when the explicit

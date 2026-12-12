@@ -1008,8 +1008,11 @@ impl RequestRegistry {
                 ));
             }
         }
-        if !matches!(task.agent_kind.as_str(), "claude" | "codex") {
-            return Err("confirm agent must be claude or codex".to_string());
+        // Only the agents whose approval requests reach AskHuman through the permission hook raise
+        // a confirmation: Claude Code, Codex and DeepSeek Harness (its plugin relays the
+        // harness's `approval/request` through the same adapter).
+        if !matches!(task.agent_kind.as_str(), "claude" | "codex" | "dsh") {
+            return Err("confirm agent must be claude, codex or dsh".to_string());
         }
         if task.agent_session_id.trim().is_empty() {
             return Err("confirm requires an agent session id".to_string());
@@ -2245,6 +2248,26 @@ mod tests {
         let error = registry.create_confirm(task, None).err().unwrap();
         assert!(error.contains("missing context: tool"));
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn a_dsh_permission_confirmation_is_accepted_and_other_agents_are_refused() {
+        let registry = RequestRegistry::new();
+
+        let mut dsh = confirm_task();
+        dsh.agent_kind = "dsh".into();
+        let (entry, _rx) = registry.create_confirm(dsh, None).unwrap();
+        assert_eq!(entry.show.agent_kind.as_deref(), Some("dsh"));
+
+        for agent in ["cursor", "grok", "pi", "antigravity"] {
+            let mut task = confirm_task();
+            task.agent_kind = agent.into();
+            let error = registry.create_confirm(task, None).err().unwrap();
+            assert!(
+                error.contains("confirm agent must be"),
+                "{agent} must not raise a permission confirmation: {error}"
+            );
+        }
     }
 
     #[test]

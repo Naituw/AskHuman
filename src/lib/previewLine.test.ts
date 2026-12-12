@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import fixtureFile from "../../ios/Fixtures/preview-line/cases.json";
 import { clipPreview, flattenMarkdown, PREVIEW_LINE_MAX, previewLine } from "./previewLine";

@@ -15,6 +15,7 @@ pub mod antigravity_rule;
 pub mod claude_hook;
 pub mod codex_protocol;
 pub mod cursor_hook;
+pub mod dsh_plugin;
 pub mod grok_skill;
 pub mod hook_edit;
 pub mod login_item;

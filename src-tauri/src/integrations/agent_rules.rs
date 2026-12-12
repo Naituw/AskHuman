@@ -8,6 +8,7 @@
 //!   Codex 的所有查询 / 安装 / 卸载 / 打开一律委托它；`~/.codex/AGENTS.md` 内的托管区块只是旧版遗留，
 //!   仅用于识别与迁移。
 //! - Pi：`~/.pi/agent/AGENTS.md` 内的托管区块。
+//! - DeepSeek Harness: a managed block in `$DSH_HOME/AGENTS.md` (default `~/.dsh/AGENTS.md`).
 //!
 //! Antigravity's rules are a file of the managed AskHuman plugin (`antigravity_plugin`), so every
 //! query goes through `agent_mode::antigravity_status`. The strict standalone rule writer of the
@@ -64,6 +65,7 @@ pub enum AgentTarget {
     Grok,
     Pi,
     Antigravity,
+    Dsh,
 }
 
 impl AgentTarget {
@@ -76,6 +78,7 @@ impl AgentTarget {
             "grok" => Some(AgentTarget::Grok),
             "pi" => Some(AgentTarget::Pi),
             "antigravity" => Some(AgentTarget::Antigravity),
+            "dsh" => Some(AgentTarget::Dsh),
             _ => None,
         }
     }
@@ -109,6 +112,7 @@ impl AgentTarget {
             AgentTarget::Codex => paths::codex_agents_md(),
             AgentTarget::Grok => paths::grok_skill_md(),
             AgentTarget::Pi => paths::pi_agents_md(),
+            AgentTarget::Dsh => paths::dsh_agents_md(),
             // The rules live inside the AskHuman plugin; the earlier standalone rule file is only
             // ever touched by the migration cleanup.
             AgentTarget::Antigravity => paths::antigravity_plugin_rules_file(),
@@ -128,6 +132,7 @@ impl AgentTarget {
             AgentTarget::Grok => crate::agents::AgentKind::Grok,
             AgentTarget::Pi => crate::agents::AgentKind::Pi,
             AgentTarget::Antigravity => crate::agents::AgentKind::Antigravity,
+            AgentTarget::Dsh => crate::agents::AgentKind::Dsh,
         }
     }
 }

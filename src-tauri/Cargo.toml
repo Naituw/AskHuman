@@ -132,6 +132,8 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 ah-preview = { path = "crates/ah-preview" }
 # Pattern matching for `--until <regex>` readiness checks in `cursor_bg`.
 regex = "1"
+# Search Claude title records in bounded chunks without decoding every message.
+memchr = "2"
 # HTTP/2 cleartext Connect-RPC client over Unix domain sockets for Cursor 3.33+ `agent-host-daemon`.
 bytes = "1"
 http = "1"

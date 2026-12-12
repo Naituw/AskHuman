@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { TodoSyncStatus } from "../../lib/types";
 import { ageOf, describeSync, pollDelayMs } from "./syncState";

@@ -672,11 +672,18 @@ describe("TasksPage: the switch and the rest of the page", () => {
       await flushPromises();
 
       const group = wrapper.get("#task-launch");
-      expect(group.findAll(".sx-row").map((row) => row.text())).toEqual(["Cursor", "Codex", "Antigravity"]);
+      expect(group.findAll(".sx-row").map((row) => row.text())).toEqual([
+        "Cursor",
+        "Codex",
+        "Antigravity",
+        "DeepSeek Harness",
+      ]);
       await wrapper.get('[data-testid="task-launch-cursor"]').trigger("click");
       expect(api.goTo).toHaveBeenLastCalledWith("agents/cursor#cursor-launch");
       await wrapper.get('[data-testid="task-launch-antigravity"]').trigger("click");
       expect(api.goTo).toHaveBeenLastCalledWith("agents/antigravity#antigravity-launch");
+      await wrapper.get('[data-testid="task-launch-dsh"]').trigger("click");
+      expect(api.goTo).toHaveBeenLastCalledWith("agents/dsh#dsh-launch");
     });
 
     it("leaves Codex out where it has no desktop app, and everything out in a read-only build", async () => {

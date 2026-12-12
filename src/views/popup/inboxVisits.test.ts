@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { emptyVisitRegistry, reconcileVisitKeys, type VisitRegistry } from "./inboxVisits";
 

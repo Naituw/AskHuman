@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The card's side of loading what an abandoned ask left behind (docs/specs/popup-draft-on-cancel.md D6/D7): what goes
 // into the form, what is never overwritten, and what the line under the navbar says.
 import { nextTick, ref } from "vue";

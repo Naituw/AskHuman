@@ -171,7 +171,8 @@ fn config_path(kind: AgentKind) -> Option<(&'static str, bool)> {
         AgentKind::Cursor => Some((".cursor/mcp.json", false)),
         AgentKind::Grok => Some((".grok/config.toml", true)),
         AgentKind::Antigravity => Some((".agents/mcp_config.json", false)),
-        AgentKind::Pi => None,
+        // Pi has no MCP client; DeepSeek Harness declares MCP servers in its machine-local patch.
+        AgentKind::Pi | AgentKind::Dsh => None,
     }
 }
 
@@ -227,10 +228,7 @@ fn publish(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8]) -> Res
             .set_permissions(permissions)
             .map_err(|error| error.to_string())?;
     }
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| error.to_string())?;
+    crate::durable_sync::sync_all(temporary.as_file()).map_err(|error| error.to_string())?;
     temporary.persist(path).map_err(|error| error.to_string())?;
     Ok(())
 }

@@ -33,6 +33,7 @@ export const AGENT_INSTALL_DOCS: Record<AgentKind, string> = {
   grok: "https://docs.x.ai/build/overview",
   pi: "https://github.com/earendil-works/pi",
   antigravity: "https://www.agy.dev/docs/",
+  dsh: "https://www.npmjs.com/package/@deepseek-ai/dsh",
 };
 
 export function useAgentTasks(core: SettingsCore, nav: Pick<SettingsNav, "navigate" | "gotoSettingsTarget">) {
@@ -206,6 +207,7 @@ export function useAgentTasks(core: SettingsCore, nav: Pick<SettingsNav, "naviga
       grok: "Grok",
       pi: "Pi",
       antigravity: "Antigravity",
+      dsh: "DeepSeek Harness",
     };
     return workspace.agents.map((kind) => labels[kind]).join(" · ");
   }

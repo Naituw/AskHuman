@@ -217,8 +217,10 @@ fn merge_runtime_report(
     runtime_report: bool,
 ) -> SessionInfo {
     info.workspace = info.workspace.or(saved.workspace);
-    if matches!(kind, AgentKind::Pi | AgentKind::Antigravity)
-        && runtime_report
+    if matches!(
+        kind,
+        AgentKind::Pi | AgentKind::Antigravity | AgentKind::Dsh
+    ) && runtime_report
         && saved.model.is_some()
         && (info.model.is_none() || saved.reported_at >= info.reported_at)
     {
@@ -366,8 +368,10 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
         }
         return info;
     }
-    if kind == AgentKind::Antigravity {
-        // Antigravity's transcript does not expose model metadata; hooks carry the runtime record.
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Dsh) {
+        // Antigravity's transcript does not expose model metadata, and the DeepSeek Harness
+        // transcript is AskHuman's own rendering of the session; in both the runtime report is
+        // the record.
         return info;
     }
     let transcript = if kind == AgentKind::Codex {
@@ -622,7 +626,7 @@ pub fn capture_hook(
         })
         .flatten();
     let runtime_report = kind == AgentKind::Antigravity
-        || (kind == AgentKind::Pi
+        || (matches!(kind, AgentKind::Pi | AgentKind::Dsh)
             && (input.get("native_context").is_some()
                 || saved(kind, &sid).is_some_and(|s| s.runtime_report)))
         || (kind == AgentKind::Cursor
@@ -639,7 +643,9 @@ pub fn capture_hook(
             AgentKind::Cursor => env.get("CURSOR_PROJECT_DIR").and_then(|s| directory(s)),
             AgentKind::Grok => env.get("GROK_WORKSPACE_ROOT").and_then(|s| directory(s)),
             AgentKind::Claude => env.get("CLAUDE_PROJECT_DIR").and_then(|s| directory(s)),
-            AgentKind::Pi => input.get("cwd").and_then(Value::as_str).and_then(directory),
+            AgentKind::Pi | AgentKind::Dsh => {
+                input.get("cwd").and_then(Value::as_str).and_then(directory)
+            }
             // One workspace root is the project; several roots name no single project.
             AgentKind::Antigravity => input
                 .get("workspacePaths")
@@ -666,7 +672,7 @@ pub fn capture_hook(
             info.reported_at = Some(crate::history::now_ms().max(0) as u64 / 1000);
         }
     }
-    if kind == AgentKind::Pi {
+    if matches!(kind, AgentKind::Pi | AgentKind::Dsh) {
         if let Some(report) = input.get("native_context") {
             info.model = text(report, "model");
             info.reasoning = text(report, "reasoning");

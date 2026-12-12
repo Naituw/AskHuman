@@ -60,12 +60,15 @@ fn mode(kind: AgentKind) -> Mode {
         AgentKind::Grok => crate::integrations::agent_rules::AgentTarget::Grok,
         AgentKind::Pi => crate::integrations::agent_rules::AgentTarget::Pi,
         AgentKind::Antigravity => crate::integrations::agent_rules::AgentTarget::Antigravity,
+        AgentKind::Dsh => crate::integrations::agent_rules::AgentTarget::Dsh,
     })
 }
 
 fn session_start_output(kind: AgentKind, mode: Mode, input: Option<&Value>) -> Option<String> {
     match kind {
-        AgentKind::Claude => compact_recovery_output(mode, input?),
+        // The DeepSeek Harness plugin reports a `compact` start through the same payload and
+        // injects the returned context itself.
+        AgentKind::Claude | AgentKind::Dsh => compact_recovery_output(mode, input?),
         AgentKind::Codex => codex_session_start(mode, input?, &CodexEnv::real()),
         _ => None,
     }
@@ -348,8 +351,9 @@ fn pre_tool_output_for_mode(
                 crate::context_binding::create_token(kind.as_str(), &session_id, tool_name)?;
             binding_output(kind, arguments, token)
         }
-        AgentKind::Grok => {
-            crate::context_binding::record_grok_pending(
+        AgentKind::Grok | AgentKind::Dsh => {
+            crate::context_binding::record_pending(
+                kind,
                 &session_id,
                 &raw_name,
                 tool_name,
@@ -396,6 +400,8 @@ fn askhuman_tool_name(kind: AgentKind, raw: &str) -> Option<&'static str> {
         AgentKind::Claude => "mcp__askhuman__",
         AgentKind::Cursor => "MCP:",
         AgentKind::Grok => "askhuman__",
+        // DeepSeek Harness qualifies MCP tools as `mcp__<server>__<tool>`.
+        AgentKind::Dsh => "mcp__askhuman__",
         AgentKind::Codex | AgentKind::Pi | AgentKind::Antigravity => return None,
     };
     let name = raw.strip_prefix(prefix)?;
@@ -408,6 +414,7 @@ fn askhuman_tool_name(kind: AgentKind, raw: &str) -> Option<&'static str> {
         "todo_list" => Some("todo_list"),
         "todo_update" => Some("todo_update"),
         "todo_complete" => Some("todo_complete"),
+        "set_session_title" => Some("set_session_title"),
         _ => None,
     }
 }
@@ -453,6 +460,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         "todo_list" => &[],
         "todo_update" => &["todoId", "addFiles", "removeAttachmentIds"],
         "todo_complete" => &["todoId"],
+        "set_session_title" => &["title", "clear", "codexResult"],
         _ => return false,
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -512,6 +520,9 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         }
         "todo_complete" => {
             serde_json::from_value::<crate::mcp::todo::TodoCompleteParams>(input.clone()).is_ok()
+        }
+        "set_session_title" => {
+            serde_json::from_value::<crate::mcp::ask::SetSessionTitleParams>(input.clone()).is_ok()
         }
         _ => false,
     }
@@ -588,6 +599,43 @@ mod tests {
         ));
         assert!(!input_shape_matches("todo_complete", &json!({})));
     }
+    #[test]
+    fn the_title_tool_shares_trusted_hook_binding() {
+        let input = json!({"title": "Fix auth flow"});
+        assert_eq!(
+            askhuman_tool_name(AgentKind::Claude, "mcp__askhuman__set_session_title"),
+            Some("set_session_title")
+        );
+        assert_eq!(
+            askhuman_tool_name(AgentKind::Grok, "askhuman__set_session_title"),
+            Some("set_session_title")
+        );
+        assert!(input_shape_matches("set_session_title", &input));
+        assert!(input_shape_matches(
+            "set_session_title",
+            &json!({"title": "T", "codexResult": "applied"})
+        ));
+        assert!(!input_shape_matches(
+            "set_session_title",
+            &json!({"title": "T", "codexResult": "unknown"})
+        ));
+        assert!(input_shape_matches(
+            "set_session_title",
+            &json!({"title": "x", "clear": true})
+        ));
+        assert!(crate::context_binding::canonical_tool_arguments_sha256(
+            "set_session_title",
+            &input
+        )
+        .is_some());
+        // A guessed identity, or a call without a title, is not a title call.
+        assert!(!input_shape_matches(
+            "set_session_title",
+            &json!({"title": "x", "session_id": "guessed"})
+        ));
+        assert!(!input_shape_matches("set_session_title", &json!({})));
+    }
+
     #[test]
     fn claude_compact_prompt_strictly_follows_selected_mode() {
         let input = json!({"source": "compact"});

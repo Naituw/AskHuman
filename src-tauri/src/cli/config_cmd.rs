@@ -92,6 +92,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
 
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
+    let prev_session_title = cfg.session_title.clone();
 
     if cfgio::is_secret_key(&key) {
         // 密钥：忽略任何位置参数值，仅从 env/file/stdin/隐藏输入取。
@@ -141,6 +142,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
+    refresh_session_title_instructions(&prev_session_title, &cfg.session_title);
     note_background_choice(&key);
     print_line(&cfgio::t(
         lang,
@@ -148,6 +150,25 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
         &format!("{key} 已更新"),
     ));
     Ok(())
+}
+
+/// A changed `sessionTitle` switch changes the rule in the Agents' instructions: bring the
+/// integrated Agents' copies in step, and say so on stderr for any that could not be refreshed.
+fn refresh_session_title_instructions(
+    before: &crate::config::SessionTitleConfig,
+    after: &crate::config::SessionTitleConfig,
+) {
+    if crate::dev_instance::is_dev_instance_context() {
+        return;
+    }
+    for result in crate::commands::refresh_session_title_instructions(before, after) {
+        if let Some(error) = result.error {
+            eprintln!(
+                "note: could not refresh the {} instructions: {error}",
+                result.agent
+            );
+        }
+    }
 }
 
 const MENU_BAR_ICON_KEY: &str = "general.menuBarIcon";
@@ -192,6 +213,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
+    let prev_session_title = cfg.session_title.clone();
     cfgio::set_path(&mut v, key, def)?;
     cfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
@@ -201,6 +223,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
+    refresh_session_title_instructions(&prev_session_title, &cfg.session_title);
     note_background_choice(key);
     print_line(&cfgio::t(
         lang,
@@ -295,7 +318,7 @@ fn help(lang: Lang) -> String {
   config unset <key>              Reset a key to its default (secret → cleared)\n\
   config path                     Print the config file path\n\
 \n\
-  Keys: general.* / channels.<name>.* / channels.autoActivation / experimental.enabled\n\
+  Keys: general.* / channels.<name>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
   Secret keys: channels.dingding.clientSecret, channels.feishu.appSecret,\n\
                channels.telegram.botToken, channels.slack.botToken, channels.slack.appToken,\n\
                channels.ios.password",
@@ -308,7 +331,7 @@ fn help(lang: Lang) -> String {
   config unset <键>               重置为默认（密钥 → 清除）\n\
   config path                     打印配置文件路径\n\
 \n\
-  键：general.* / channels.<渠道>.* / channels.autoActivation / experimental.enabled\n\
+  键：general.* / channels.<渠道>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
   密钥键：channels.dingding.clientSecret、channels.feishu.appSecret、\n\
           channels.telegram.botToken、channels.slack.botToken、channels.slack.appToken、\n\
           channels.ios.password",

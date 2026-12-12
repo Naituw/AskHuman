@@ -654,8 +654,25 @@ const SELF_CALL_WHATS_NEXT_FLAGS: &[&str] = &[
     "--stdin",
 ];
 
+/// Flags of `agents title` that ride the whitelist: the output switches and the literal
+/// terminator. Everything else after `title` must be a plain word of the title itself.
+const SELF_CALL_TITLE_FLAGS: &[&str] = &[
+    "-v",
+    "--verbose",
+    "--dry-run",
+    "--clear",
+    "--codex-applied",
+    "--codex-protected",
+    "--codex-unavailable",
+    "--history",
+    "--json",
+    "--",
+];
+
 /// Ask-style usages only (D49): free-form ask, `--whats-next`, `--agent-help`,
-/// `--show-last`, `todo add`. Config / daemon / dev subcommands never ride the whitelist.
+/// `--show-last`, `todo add`, and `agents title` (naming the conversation, which the interaction
+/// protocol asks agents to do on every new task). Config / daemon / dev subcommands never ride
+/// the whitelist.
 fn self_call_usage_allowed(args: &[String]) -> bool {
     fn flags_ok(args: &[String], allowed: &[&str]) -> bool {
         args.iter()
@@ -675,6 +692,11 @@ fn self_call_usage_allowed(args: &[String]) -> bool {
             args.get(1).map(String::as_str) == Some("add")
                 && args.len() >= 3
                 && args[2..].iter().all(|arg| !arg.starts_with('-'))
+        }
+        Some("agents") => {
+            args.get(1).map(String::as_str) == Some("title")
+                && args.len() >= 3
+                && flags_ok(&args[2..], SELF_CALL_TITLE_FLAGS)
         }
         Some("--whats-next") => flags_ok(&args[1..], SELF_CALL_WHATS_NEXT_FLAGS),
         Some(first) => {
@@ -772,13 +794,16 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// The AskHuman MCP tools whose calls are self-calls. `whats_next` and `todo_add` are tools that are
 /// not listed any more but that a session may still call, and must not be asked for approval either
-/// (docs/specs/ask-call-shapes.md D13). `todo` is one tool for several actions: `add` (what
-/// `todo_add` was), `claim` / `release` (advisory marks the person can undo at any time) and `note` /
-/// `ask_later` (they only write on a todo's thread, which the person reads and can clear) are
-/// self-calls; the others keep the normal approval flow.
+/// (docs/specs/ask-call-shapes.md D13); `set_session_title` only names the conversation. `todo` is
+/// one tool for several actions: `add` (what `todo_add` was), `claim` / `release` (advisory marks
+/// the person can undo at any time) and `note` / `ask_later` (they only write on a todo's thread,
+/// which the person reads and can clear) are self-calls; the others keep the normal approval flow.
 fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
     match tool_name {
-        "mcp__askhuman__ask" | "mcp__askhuman__whats_next" | "mcp__askhuman__todo_add" => true,
+        "mcp__askhuman__ask"
+        | "mcp__askhuman__whats_next"
+        | "mcp__askhuman__todo_add"
+        | "mcp__askhuman__set_session_title" => true,
         "mcp__askhuman__todo" => matches!(
             tool_input
                 .and_then(|input| input.get("action"))
@@ -2198,6 +2223,19 @@ mod tests {
         assert!(ok(&["原因已经找到，正在修复。", "--async"]));
         assert!(ok(&["--async", "Found the cause", "-f", "proof.md"]));
         assert!(ok(&["--async", "--stdin"]));
+        // Naming the conversation: a literal title, with only the output switches around it.
+        assert!(ok(&["agents", "title", "Fix auth flow"]));
+        assert!(ok(&["agents", "title", "-v", "--", "修复 登录 流程"]));
+        assert!(ok(&["agents", "title", "--dry-run", "Plan"]));
+        assert!(ok(&["agents", "title", "--clear"]));
+        assert!(ok(&["agents", "title", "--history", "--json"]));
+        for flag in [
+            "--codex-applied",
+            "--codex-protected",
+            "--codex-unavailable",
+        ] {
+            assert!(ok(&["agents", "title", flag, "--", "My title"]));
+        }
 
         assert!(!ok(&[]));
         assert!(!ok(&["--agent-help", "extra"]));
@@ -2211,6 +2249,12 @@ mod tests {
         assert!(!ok(&["daemon", "stop"]));
         assert!(!ok(&["config", "set", "x"]));
         assert!(!ok(&["-q", "x", "--unknown-flag"]));
+        // Only `agents title` is ask-style; the rest of `agents` changes configuration.
+        assert!(!ok(&["agents"]));
+        assert!(!ok(&["agents", "title"]));
+        assert!(!ok(&["agents", "mode", "claude", "none"]));
+        assert!(!ok(&["agents", "update"]));
+        assert!(!ok(&["agents", "title", "--bogus", "x"]));
     }
 
     #[test]
@@ -2354,6 +2398,13 @@ mod tests {
                 &exe
             ));
         }
+        assert!(mcp_self_call_at(
+            "mcp__askhuman__set_session_title",
+            &Value::Null,
+            &cwd,
+            &codex_home,
+            &exe
+        ));
         // Other tools of the server (none exist today) and other servers never match.
         assert!(!mcp_self_call_at(
             "mcp__askhuman__evil",
@@ -2534,6 +2585,12 @@ mod tests {
             let other = claude_input("mcp__askhuman__todo", json!({ "action": action }), &cwd);
             assert!(!claude_self_call_at(&other, &home, &exe, None), "{action}");
         }
+        let set_title = claude_input(
+            "mcp__askhuman__set_session_title",
+            json!({ "title": "Fix auth flow" }),
+            &cwd,
+        );
+        assert!(claude_self_call_at(&set_title, &home, &exe, None));
         // Other tools / servers never match.
         let other = claude_input("mcp__askhuman__evil", json!({}), &cwd);
         assert!(!claude_self_call_at(&other, &home, &exe, None));

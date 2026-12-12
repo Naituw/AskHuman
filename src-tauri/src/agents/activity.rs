@@ -382,7 +382,8 @@ pub(super) fn apply_todo_update(
 
 fn push_events(kind: AgentKind, v: &Value, out: &mut Vec<Ev>) {
     match kind {
-        AgentKind::Cursor | AgentKind::Claude => push_events_msg(v, out),
+        // The DeepSeek Harness plugin writes an AskHuman-owned transcript in Claude's line shape.
+        AgentKind::Cursor | AgentKind::Claude | AgentKind::Dsh => push_events_msg(v, out),
         AgentKind::Codex => push_events_codex(v, out),
         AgentKind::Grok => push_events_grok(v, out),
         AgentKind::Pi => push_events_pi(v, out),

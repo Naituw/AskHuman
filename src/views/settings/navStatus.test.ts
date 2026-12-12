@@ -1,3 +1,4 @@
+// @vitest-environment node
 // What the sidebar says besides the names: a count on the Agents row, an orange dot on a page with
 // something wrong inside, and a small state dot on each sub-page. Pure rules over the window's state.
 import { describe, expect, it } from "vitest";

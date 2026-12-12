@@ -1,3 +1,4 @@
+// @vitest-environment node
 // What the wizard's iOS tile shows follows the card in Settings (docs/specs/setup-ios-guidance.md §3.1):
 // the same facts, the same `deriveIosSetup`, the card's tags cut a little finer.
 import { describe, expect, it } from "vitest";

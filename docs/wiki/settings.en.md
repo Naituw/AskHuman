@@ -8,6 +8,19 @@ Run `AskHuman --settings` (or click the gear in the popup's top-right) to open t
 
 Choose the default collaboration style at the top of Settings → Agents. On an Agent's own page (for example Agents → Codex), choose Follow default, Aligned, Autonomous or Custom under Collaboration style, then click Save and apply. Each Agent keeps its own complete custom paragraph and retains its draft when you switch styles. The Agents list shows the style each Agent uses. To use a paragraph only with Codex, save it as Codex’s custom style and choose the default for the other Agents. Codex loads it on a subsequent session protocol injection. Open a new session for Agents using rule files.
 
+## Session titles
+
+An Agent can name a conversation for each new task with `AskHuman agents title -v -- "<title>"` or the MCP tool `set_session_title`. The name appears in AskHuman popups, History, the Agents console, the Agent’s terminal and supported conversation lists. No wrapper script is needed. Outside a session or with naming disabled, the command exits normally.
+
+Settings → Agents → **Session titles**:
+
+- **Let Agents update the session title** is the master switch, on by default. While it is on, each integrated Agent's instructions carry one short rule that tells it to name the conversation when a new task begins (not for follow-ups or tweaks). Turning it off removes the rule from every Agent's instructions and makes the command do nothing. An Agent's own page has a "Session title rule" row to keep the rule out of that one Agent. AskHuman never rewrites your Agents' files by itself after an upgrade, so after updating AskHuman press **Update** on each Agent (or run `AskHuman agents update`) once to bring the rule to instructions installed earlier.
+- **Show the title in the terminal** renames the Rex window, the tmux window or the Zellij tab the Agent runs in (the first of them that applies), and in any other terminal sets the title of the tab. Inside a multiplexer nothing but the multiplexer is renamed, so a title never ends up in the wrong place.
+- **Show the title in the Agent's own interface** updates supported conversation lists. Cursor, Antigravity and DeepSeek Harness show the title immediately. DeepSeek Harness requires a connected host. In Antigravity, AskHuman only replaces a custom name it can confirm it set previously. Both apps keep other names, including older ones with no confirmation. AskHuman skips duplicate writes and keeps the previous title if a read or rename fails. Claude Code shows it on the next message or session start. If you used `/rename` in Claude, both Claude and AskHuman keep your name. AskHuman tells the Agent to stop naming that conversation. Only requesting or applying a queued rename triggers a search for older custom names. Each search has a one-second budget. If it times out, AskHuman skips that rename. Grok and Pi show it only in AskHuman. Codex Desktop updates the current window through its built-in tool. When Desktop protects a name you chose, AskHuman keeps it and tells the Agent to stop naming the thread. The Codex CLI and sessions without the tool show changes when they reload the thread.
+- **Keep the title history** works independently. In Codex, Claude Code and Grok, if the Agent names a conversation within two minutes of its initial automatic title, the history shows the Agent’s title and counts requests from the earlier time. **Clear the title history** removes the records without changing current titles (see [Reply history](#reply-history)).
+
+On the command line, `AskHuman agents title --dry-run -v "<title>"` shows what a title would do in each place without changing anything, `AskHuman agents title --clear` drops the title set this way, and `AskHuman agents title --history` lists how the current session was named over time.
+
 ## General and the question window
 
 iCloud todo sync is under Labs (turn on the master switch at the top of that page first).
@@ -124,7 +137,7 @@ turns Max off by default when it creates a Cursor task ("Max mode" on the Agents
 **Settings → Remote control** gathers the ways to respond when you are away from the computer.
 
 - **Channels** — Multi-Device (iPhone and other Macs) and Feishu / Telegram / DingTalk / Slack each have a page, with their own switch at the top; several can be on at once. Setup steps are in each guide: [iOS](ios-setup.en.md), [Telegram](telegram-setup.en.md), [Feishu](feishu-setup.en.md), [DingTalk](dingtalk-setup.en.md), [Slack](slack-setup.en.md).
-- **Agent tasks** — "Allow creating Agent tasks from phone or IM" is one switch shared by the phone app and every IM channel; turning it on keeps the background service running and starting at login. The environment, permissions and safety, and the places where tasks may start are on that page; Cursor, Codex and Antigravity keep their own new-task options on their Agent pages.
+- **Agent tasks** — "Allow creating Agent tasks from phone or IM" is one switch shared by the phone app and every IM channel; turning it on keeps the background service running and starting at login. The environment, permissions and safety, and the places where tasks may start are on that page; Cursor, Codex, Antigravity and DeepSeek Harness keep their own new-task options on their Agent pages.
 - **IM delivery** (on the Remote control page) — "On-demand IM delivery" and "Auto-stop watches when the active channel switches".
 
 ## Codex MCP environment overrides

@@ -161,7 +161,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
         }
         let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        crate::durable_sync::sync_all(&file)?;
         drop(file);
         std::fs::rename(&temporary, &target)
     })();

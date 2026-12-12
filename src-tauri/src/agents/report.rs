@@ -146,6 +146,9 @@ pub fn run(args: &[String]) {
 
     // What the handback needs once `msg` has taken the session and the directory.
     let handback_context = cursor_pre_tool_protection.then(|| (session_id.clone(), cwd.clone()));
+    // A title that waits for Claude Code leaves in the answer to its next prompt or its next start.
+    let title_context = super::native_title::ClaudeHook::answering(intended, event)
+        .map(|hook| (hook, session_id.clone(), transcript_path.clone()));
     let msg = ClientMsg::AgentEvent {
         agent: intended.as_str().to_string(),
         event: event.as_str().to_string(),
@@ -194,6 +197,13 @@ pub fn run(args: &[String]) {
     } else {
         crate::client::report_agent_event(msg);
         if let Some(answer) = handback() {
+            println!("{answer}");
+        }
+    }
+    if let Some((hook, session_id, transcript)) = title_context {
+        let transcript = transcript.as_deref().map(std::path::Path::new);
+        if let Some(answer) = super::native_title::claude_hook_answer(hook, &session_id, transcript)
+        {
             println!("{answer}");
         }
     }
@@ -481,7 +491,9 @@ fn deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) -> Value 
     let reason = crate::prompts::interject_deny_reason(entries);
     match kind {
         AgentKind::Cursor => cursor_deny_value(&reason),
-        AgentKind::Pi => serde_json::json!({
+        // The extension (Pi) and the plugin (DeepSeek Harness) translate this into their own
+        // tool-block decision.
+        AgentKind::Pi | AgentKind::Dsh => serde_json::json!({
             "block": true,
             "reason": reason,
         }),

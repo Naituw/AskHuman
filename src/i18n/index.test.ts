@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createLocaleController, isPopupRoute, type LocaleLoaders } from "./index";
 

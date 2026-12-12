@@ -1,3 +1,4 @@
+// @vitest-environment node
 // createCore: what the settings window and the setup window share. Here, that a save that went through
 // is counted, so the window can tell the person it saved.
 import { beforeEach, describe, expect, it, vi } from "vitest";

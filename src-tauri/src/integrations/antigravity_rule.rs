@@ -298,7 +298,7 @@ mod platform {
             Ok(())
         }
         fn sync(&self) -> Result<()> {
-            self.file.sync_all().context("sync directory")
+            crate::durable_sync::sync_all(&self.file).context("sync directory")
         }
         fn create_dir(&self, component: &std::ffi::OsStr) -> Result<Self> {
             self.verify()?;
@@ -392,7 +392,7 @@ mod platform {
             let written = if let Some(role) = role {
                 let count = bytes.len() / 2;
                 file.write_all(&bytes[..count])?;
-                file.sync_all()?;
+                crate::durable_sync::sync_all(&file)?;
                 stage_checkpoint(role, "scratch-partial")?;
                 count
             } else {
@@ -401,7 +401,7 @@ mod platform {
             #[cfg(not(test))]
             let written = 0;
             file.write_all(&bytes[written..])?;
-            file.sync_all()?;
+            crate::durable_sync::sync_all(&file)?;
             let id = identity(&file.metadata()?);
             if id.mode & 0o777 != 0o600 {
                 bail!("private file mode is not 0600");

@@ -392,7 +392,7 @@ pub fn force_off(path: &Path, lock: &Path) -> Result<ForceOff, ForceOffError> {
             .suffix(".tmp")
             .tempfile_in(dir)?;
         temp.write_all(updated.as_bytes())?;
-        temp.as_file().sync_all()?;
+        crate::durable_sync::sync_all(temp.as_file())?;
         std::fs::set_permissions(temp.path(), before.permissions())?;
         let after = std::fs::metadata(&target)?;
         if after.len() != before.len() || after.modified()? != before.modified()? {

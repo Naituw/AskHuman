@@ -1,6 +1,14 @@
 // Fixtures shared by the Agent pages' tests: a fully integrated Agent that needs nothing, to which a
 // test adds only the one thing it is about.
-import type { AgentId, AgentMode, AgentModeStatus } from "../../lib/types";
+import { ref } from "vue";
+import { vi } from "vitest";
+import type {
+  AgentId,
+  AgentMode,
+  AgentModeStatus,
+  CollaborationStyleApplyResult,
+  SessionTitleConfig,
+} from "../../lib/types";
 
 /** What `useIntegration` knows about each Agent (its `AGENTS`), for the pages that list or show them. */
 export interface AgentDefinition {
@@ -80,6 +88,36 @@ export function modeStatus(overrides: Partial<AgentModeStatus> = {}): AgentModeS
     mcpGrant: null,
     profiles: [],
     discoveredProfiles: [],
+    titleNative: "live",
     ...overrides,
+  };
+}
+
+/** The session title settings with everything on, to which a test changes only what it is about. */
+export function sessionTitleSettings(overrides: Partial<SessionTitleConfig> = {}): SessionTitleConfig {
+  return {
+    enabled: true,
+    perAgent: { cursor: true, claude: true, codex: true, grok: true, pi: true, antigravity: true, dsh: true },
+    syncTerminal: true,
+    syncNative: true,
+    recordHistory: true,
+    ...overrides,
+  };
+}
+
+/** What the settings context offers the session title card and the Agent pages' title row. */
+export function sessionTitleContext(
+  overrides: Partial<SessionTitleConfig> = {},
+  state: { busy?: boolean; error?: string | null; message?: string; results?: CollaborationStyleApplyResult[] } = {},
+) {
+  return {
+    sessionTitle: ref(sessionTitleSettings(overrides)),
+    sessionTitleBusy: ref(state.busy ?? false),
+    sessionTitleError: ref<string | null>(state.error ?? null),
+    sessionTitleMessage: ref(state.message ?? ""),
+    sessionTitleResults: ref<CollaborationStyleApplyResult[]>(state.results ?? []),
+    saveSessionTitle: vi.fn(),
+    retrySessionTitle: vi.fn(),
+    clearSessionTitles: vi.fn(async () => 0),
   };
 }

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { flushPromises } from "@vue/test-utils";
 import { effectScope, ref } from "vue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";

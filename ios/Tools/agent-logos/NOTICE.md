@@ -2,7 +2,7 @@
 
 The marks of the Agents the iOS app shows next to their requests and sessions. They only identify
 the Agent a request comes from; the names and marks belong to their owners (Anthropic, Anysphere,
-OpenAI, xAI and the Pi project) and AskHuman is not affiliated with any of them.
+OpenAI, xAI, DeepSeek and the Pi project) and AskHuman is not affiliated with any of them.
 
 | File | Mark | Source |
 |---|---|---|
@@ -11,6 +11,7 @@ OpenAI, xAI and the Pi project) and AskHuman is not affiliated with any of them.
 | `codex.svg` | Codex | LobeHub Icons `codex` |
 | `grok.svg` | Grok | LobeHub Icons `grok` |
 | `pi.svg` | Pi | The official logo from https://pi.dev/logo-auto.svg, cropped to its bounds |
+| `dsh.svg` | DeepSeek Harness | LobeHub Icons `deepseek` |
 | `antigravity.svg` | Antigravity | The arch outline of LobeHub Icons `antigravity` (it matches the outline of Google's own icon, see its [press page](https://antigravity.google/press/), by eye); the colors are redrawn as plain gradients after Google's full-colour icon |
 
 `make-logos.sh` turns the sources into the vector assets in
