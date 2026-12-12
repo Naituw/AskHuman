@@ -9,12 +9,20 @@ use crate::integrations::agent_rules::AgentTarget;
 use crate::integrations::codex_protocol::{self, Delivery};
 use crate::integrations::{
     agent_delegated, agent_lifecycle, agent_mode, agent_permission, agent_profiles, agent_rules,
-    agent_stop, antigravity_plugin, claude_hook, cursor_hook, mcp_config,
+    agent_stop, antigravity_plugin, mcp_config,
 };
 use serde_json::Value;
 use std::process::exit;
 
-const AGENTS: [&str; 6] = ["cursor", "claude", "codex", "grok", "pi", "antigravity"];
+const AGENTS: [&str; AgentKind::ALL.len()] = [
+    "cursor",
+    "claude",
+    "codex",
+    "grok",
+    "pi",
+    "antigravity",
+    "dsh",
+];
 
 // Dedicated queries remain available and return an explicit unsupported-platform error.
 pub(super) fn aggregate_agents() -> Vec<&'static str> {
@@ -958,30 +966,9 @@ fn show(args: &[String], lang: Lang) -> Result<(), String> {
         }
 
         // Hook
-        let hook = match target {
-            AgentTarget::Cursor => hook_state(
-                cursor_hook::is_installed(),
-                cursor_hook::needs_update(),
-                &yes,
-                &no,
-                &upd,
-            ),
-            AgentTarget::ClaudeCode => hook_state(
-                claude_hook::is_installed(),
-                claude_hook::needs_update(),
-                &yes,
-                &no,
-                &upd,
-            ),
-            AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => na.clone(),
-            AgentTarget::Pi | AgentTarget::Dsh => hook_state(
-                agent_mode::timeout_hook_is_installed(target),
-                agent_mode::timeout_hook_needs_update(target),
-                &yes,
-                &no,
-                &upd,
-            ),
-        };
+        let hook = agent_mode::runtime_status(target)
+            .map(|(installed, outdated)| hook_state(installed, outdated, &yes, &no, &upd))
+            .unwrap_or_else(|| na.clone());
         let hook_label = if target == AgentTarget::Pi {
             cfgio::t(lang, "runtime extension", "运行时 Extension")
         } else if target == AgentTarget::Dsh {
@@ -1603,7 +1590,15 @@ mod antigravity_aggregate_tests {
         let targets = aggregate_agents();
         assert_eq!(&targets[..5], &["cursor", "claude", "codex", "grok", "pi"]);
         assert_eq!(targets.contains(&"antigravity"), cfg!(unix));
-        assert_eq!(targets.len(), if cfg!(unix) { 6 } else { 5 });
+        for kind in AgentKind::ALL {
+            if kind != AgentKind::Antigravity {
+                assert!(targets.contains(&kind.as_str()), "missing {kind:?}");
+            }
+        }
+        assert_eq!(
+            targets.len(),
+            AgentKind::ALL.len() - usize::from(!cfg!(unix))
+        );
         let cleanup = cleanup_targets();
         assert_eq!(cleanup.len(), targets.len());
         assert_eq!(
