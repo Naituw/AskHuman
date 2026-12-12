@@ -522,7 +522,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 - 数据：`ThreadItem`（Note / Question / Event），`Question` 复用 ask 的模型；线程项自成一条记录；O8 的体积与保留期数字在这一阶段定。
 - 动作：`note` / `ask_later`；`get` 返回线程与答案；`claim` 随待办交付答案；派生状态「等待人类回复」（I16）。
 - 到达与作答：弹窗置前 + 气泡 + 手机推送（D16）。**开头先读 daemon 的 owned 请求机制**（`daemon/runtime/notes.rs`、`cursor_reports.rs`），确认能不能让手机、IM 沿用现有提问卡片作答并把答案落回线程；能的话手机 / IM 作答随本阶段到，不能的话拆到 P5。
-- 同步：线程项是 todo-sync 的新记录类型（`absorb` 对未知类型本来就忽略，旧 Mac 不崩，R2）；认领与 `doneBy` 一并进。**新记录类型要由你在 CloudKit Dashboard 里部署到 Production**（和之前部署 Todo 一样：一次性、只增不减，todo-sync 设计里就是这样规定的）；开发环境会自动创建，不受影响。备选是把线程项放进已部署的 `Todo` 记录类型、靠 payload 里的 `kind` 区分，免部署，但老版本会把它当成待办来解析，要先确认老版本遇到未知 `kind` 时的行为。
+- 同步：线程项是 todo-sync 的新记录类型（`absorb` 对未知类型本来就忽略，旧 Mac 不崩，R2）；认领与 `doneBy` 一并进。**新记录类型要由你在 CloudKit Dashboard 里部署到 Production**（和之前部署 Todo 一样：一次性、只增不减，todo-sync 设计里就是这样规定的；`TodoItem` 已于 2026-12-12 部署，见 13.17）；开发环境会自动创建，不受影响。备选是把线程项放进已部署的 `Todo` 记录类型、靠 payload 里的 `kind` 区分，免部署，但老版本会把它当成待办来解析，要先确认老版本遇到未知 `kind` 时的行为。
 - 验证：同步仿真（`todo_sync/sim.rs`）加线程场景（多设备并发加线程项、答复的 LWW）；T11 新鲜度；两台真实 Mac 实测。
 
 **P4 在消息里引用待办**
@@ -542,7 +542,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 
 ### 12.5 需要用户配合的事
 
-1. P3 之前：在 CloudKit Dashboard 把新记录类型部署到 Production。
+1. P3 之前：在 CloudKit Dashboard 把新记录类型部署到 Production（已部署，见 13.17）。
 2. P5：测试 bot / iOS 配对，或选一个预设；iOS 发版（TestFlight）。
 3. 提示词、离开回复、`--agent-help` 的措辞稿审阅（P2、P6）。
 4. I1、I2、I3、I7、I9 这五个没被逐条点名的默认值（引用语法 `[标签](askhuman://todo/<id>)`；whats-next 里选中待办仍立即出队；旧工具名静默别名与 CLI 同时认序号和稳定 id；新鲜度 20 秒 / 1.5 秒；IM 引用预渲染纯文本）。
@@ -694,7 +694,7 @@ P3 按 12.4 拆成四步：a 数据与命令（线程、`note`、`ask_later`、�
 
 没法验证 / 没覆盖：
 - **真 iCloud**：同步的核心是在内存云（`mem::Cloud`）上做的多副本仿真；CloudKit 本身、`TodoItem` 记录类型在真实容器里的行为、两台真 Mac 的实测都没做。`scripts/todo-sync-e2e.py`（开发环境）和 `todo-sync-e2e-twomac.py`（生产）需要真 iCloud，也**还没加线程 / 认领的用例**（13.17 给开发环境那份加了 `thread` / `claim` / `finish`，还没在真 iCloud 里跑过）。
-- **需要你配合**：把记录类型 `TodoItem` 在 CloudKit Dashboard 里部署到 Production（和之前部署 `Todo` 一样，一次性、只增不减；字段只有加密的 `payload`）；开发环境会自动创建。部署前不要发版：按代码推断（没在真 Production 里试过），Production 里没有的记录类型保存会按条失败，待办本身照常同步，线程项则一直留在「待上传」里每个 tick 重试、状态栏总显示有未上传的改动。
+- **需要你配合**：把记录类型 `TodoItem` 在 CloudKit Dashboard 里部署到 Production（和之前部署 `Todo` 一样，一次性、只增不减；字段只有加密的 `payload`）；开发环境会自动创建。部署前不要发版：按代码推断（没在真 Production 里试过），Production 里没有的记录类型保存会按条失败，待办本身照常同步，线程项则一直留在「待上传」里每个 tick 重试、状态栏总显示有未上传的改动。**这一条已完成：`TodoItem` 于 2026-12-12 部署到 Production（13.17）。**
 
 自行定的细节与偏离（都不改设计，用户可否决）：
 1. 认领续期同步的 30 分钟阈值、「已过期的本机认领不写」——避免续租风暴，是我定的数字。
@@ -883,13 +883,13 @@ P5b 包含原先放在 P4 里的 P4d（手机的 `refs` 旁路）。
 - iOS 26.2 模拟器上 `AskHumanWebUITests` 有 8 个用例失败：WebContent 进程在 JavaScriptCore 的 DFG JIT 里 SIGBUS 崩溃（崩溃报告早于本次工作），与待办无关，是环境问题。在 iPhone Duo / iOS 27.1 上 Mermaid 相关用例通过，那里另有 6 个失败，在不含 `c90c799e` / `248108da` 的基线构建（`42099804`）上同样出现，不是本次引入。
 - 手工点一遍：AXe 的合成点击激活不了 SwiftUI 的文本链接（连普通 https 链接也不弹确认），这是工具限制；原生渲染器里的待办链接是用 XCUITest（点击会生效）验证的。
 - 超过 XXXL 的 Dynamic Type、横屏手机上的页面没有逐个看。
-- **CloudKit Production 里 `TodoItem` 记录类型还没部署**（见 13.5 与下面的 13.12）。
+- ~~**CloudKit Production 里 `TodoItem` 记录类型还没部署**（见 13.5 与下面的 13.12）。~~ 已于 2026-12-12 部署（见 13.17）。
 - TestFlight 发版留给你。
 
 ### 13.12 要你定的事与合并说明
 
 **要你配合 / 决定的事**
-1. **CloudKit**：在 CloudKit Dashboard 把记录类型 `TodoItem` 部署到 Production（一次性、只增不减；字段只有加密的 `payload`）。部署之前不要发版（理由见 13.5）。
+1. **CloudKit**：在 CloudKit Dashboard 把记录类型 `TodoItem` 部署到 Production（一次性、只增不减；字段只有加密的 `payload`）。部署之前不要发版（理由见 13.5）。**已部署（2026-12-12，见 13.17）。**
 2. **iOS 发版**走 TestFlight（项目里有 `ios-testflight` 技能），我没动。
 3. ~~**spec 要不要提交**~~ 已提交（第 9 轮 Q2「该提交的都提交」），`todo-ref` 在 `docs/message-elements.json` 里的 `specs` 也补上了。
 4. **措辞的事后确认**：前面各阶段「前 / 后」对照都留在 13.3 – 13.11；你没逐条看过。
@@ -1196,7 +1196,7 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 
 **没法验证 / 没做**
 
-- 两台真 Mac 之间的推送延迟（计划 E1）仍没测；这次是同一台 Mac 上的两个副本，没收到推送，靠轮询追上。CloudKit Production 里 `TodoItem` 记录类型仍没部署（见 13.5、13.12）。
+- 两台真 Mac 之间的推送延迟（计划 E1）仍没测；这次是同一台 Mac 上的两个副本，没收到推送，靠轮询追上。CloudKit Production 里 `TodoItem` 记录类型在写这一节时还没部署，随后已部署（见本节末尾的「CloudKit Production 部署」）。
 - iOS 详情页的自动刷新与滚动：没在真机或模拟器里看过。
 - 输入法组字时的 `@`（中文输入法）：只有单测，真输入法没试。
 - 真弹窗自己的「关闭」之后问题是否仍开着（13.4）：这一轮只点了面板的 Esc，没有点弹窗的关闭。
@@ -1211,6 +1211,8 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 
 **线程大小上限（O8）**：我第一次只丢了四个数字，你说没法决策（没讲它们有多大、对同步有多大影响）；补上之后你选了**保持不变**。体积：一条备注 / 问题 / 回答 4000 字符（英文约 4 KB，中文约 12 KB）；一个问题 12 个选项、每个 200 字符（最大的一个中文问题约 20 KB）；一个线程 50 条（全是写满的中文备注，理论最大约 0.6 MB）。同步影响几乎没有：每个线程项是 iCloud 里独立的一条记录、写入后不再改，给长线程再加一条只上传这一条；单条记录的硬上限是 1 MiB，我们最大的一条约 20 KB；手机取一条待办时线程装不下约半 MB 的单条消息，会丢掉最旧的、并标出没显示的条数（`ios/gateway/todos.rs` 的 `send_todo_detail`）；上限只管新写入，不删已有内容。这些体积是按存储格式算的上界，没有拿真 iCloud 实测「50 条全写满」的极端情形。上限的作用是防失控（Agent 在循环里写备注会在第 50 条被拒绝）；唯一现实的碰头情形是一个长任务每回合写一条进度备注、约 50 回合后被拒，真出现时可以只放宽条数。
 
+**CloudKit Production 部署（你要我推进，已完成）**：我之前把这一步当成「要你自己在 Dashboard 里点」，没有主动推进，你指出之后补做。2026-12-12，在 CloudKit Console（容器 `iCloud.com.naituw.humaninloop.todosync`，团队 `DMJXDB9H6Q`）里用你已登录的 Safari 把 Development 部署到 Production；用命令行走不通，因为 `cktool` 没有部署到 Production 的子命令，且要先在网页里生成管理令牌。点「Deploy」之前先核对了变更清单与 Diff：**只有新增记录类型 `TodoItem`**，结构与 `Todo` 完全相同（`payload` 加密字节；`_creator` 可写、`_icloud` 可创建、`_world` 可读），没有索引变化，`Device`、`Todo`、`Users` 都没变；清单里「Security Roles (3)」的 Modify 只是给 `_world` / `_icloud` / `_creator` 带上 `TodoItem` 的授权。部署前 Production 是 2026-10-27 的版本，Development 是 2026-12-12 10:27 的版本；部署后控制台提示「The schema is deployed to Production」，Production 的 Record Types 里有 `Device`、`Todo`、`TodoItem`、`Users`。这一步单向、不可撤回（只增不减）。**没做的**：没有在生产环境跑 e2e（`scripts/todo-sync-e2e-twomac.py` 会写真实的 iCloud 数据，要生产签名的 helper 和两台 Mac，要你另外同意），所以只确认了 Schema，没有在 Production 里实测过线程项的保存与同步。
+
 **这一轮里我自己的疏漏与更正**：我在 B① 的验证里为了模拟 Pi 的身份，在自己的 Shell 里 export 了 `PI_SESSION_ID=pi-b1-verify` 和 `AGENT_ENV`，没有清掉。AskHuman 识别 Agent 时 Pi 的标记排在最前，所以我这一整轮的提问都被登记成了一个叫 `pi-b1-verify` 的 Pi 会话（弹窗来源显示「Pi Agent」，你发现的）；它没有进程，闲置满 1 小时会被清扫自动移除。我还一度把全套测试里的一条失败（`child_environment_removes_stale_native_sessions_and_sets_only_binding`，它对整段 `env` 输出做子串断言，被 `AGENT_ENV` 的值误判）错说成宿主塞的变量；其实是我自己的残留，变量清掉之后全套 4974 通过 / 0 失败，测试本身没问题，「改成按变量名匹配」的打算已撤回。
 
-**提交**（分支 `fix/todo-collab-polish`，一条一个）：`4fc809e1`（B①）、`7fb9e09c`（认领释放）、`2a7a0a72`（B②）、`ee8d789b`（e2e 用例）、`27392b3b`（本节第一版）、`0ef784d2`（Antigravity CLI 认领绑定到活跃会话）、`ac70e4a7`（iOS 详情页订阅补充）、`4c625bb5`（三处帮助文字）、`f6224ace`（本节更新），合并进 main 的提交是 `2504c1f3`；O8 的确认另有一个随后的文档提交。
+**提交**（分支 `fix/todo-collab-polish`，一条一个）：`4fc809e1`（B①）、`7fb9e09c`（认领释放）、`2a7a0a72`（B②）、`ee8d789b`（e2e 用例）、`27392b3b`（本节第一版）、`0ef784d2`（Antigravity CLI 认领绑定到活跃会话）、`ac70e4a7`（iOS 详情页订阅补充）、`4c625bb5`（三处帮助文字）、`f6224ace`（本节更新），合并进 main 的提交是 `2504c1f3`；O8 的确认（`91472c5f`）与 CloudKit Production 部署的记录各是随后的一个文档提交。
