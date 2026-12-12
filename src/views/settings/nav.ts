@@ -35,7 +35,7 @@ export const PAGES: readonly Page[] = [
 export const OVERVIEW_ROUTE: SettingsRoute = { page: "overview", child: "" };
 
 /** The Agents sub-pages, in the order the sidebar lists them. */
-export const AGENT_IDS: readonly AgentId[] = ["cursor", "claude", "codex", "grok", "antigravity", "pi"];
+export const AGENT_IDS: readonly AgentId[] = ["cursor", "claude", "codex", "grok", "antigravity", "pi", "dsh"];
 
 /** The IM channels that share one page layout, in the order the sidebar lists them. */
 export const IM_CHANNEL_IDS = ["feishu", "telegram", "dingding", "slack"] as const;

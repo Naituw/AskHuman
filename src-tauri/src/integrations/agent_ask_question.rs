@@ -1,9 +1,12 @@
-//! Claude Code question takeover (spec `docs/specs/claude-ask-user-question.md`).
+//! Claude Code and DeepSeek Harness question takeover (spec `docs/specs/claude-ask-user-question.md`
+//! and `docs/specs/deepseek-harness-integration.md`).
 //!
 //! Claude's built-in `AskUserQuestion` asks the human a few multiple-choice questions. With this
 //! capability on, a `PreToolUse` hook scoped to that tool hands the questions to AskHuman instead,
-//! so they can be answered from the popup or any IM. The preference is stored independently, but
-//! like the other capabilities the hook only lives on disk while the integration mode is CLI or MCP.
+//! so they can be answered from the popup or any IM. DeepSeek Harness has no hooks: its generated
+//! plugin takes over the `user-questions/request` waterfall instead, which this capability turns
+//! on with a flag of the plugin. The preference is stored independently, but like the other
+//! capabilities the artifact only lives on disk while the integration mode is CLI or MCP.
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -33,16 +36,36 @@ pub struct AskQuestionStatus {
 struct Preferences {
     #[serde(default)]
     claude: Option<bool>,
+    #[serde(default)]
+    dsh: Option<bool>,
 }
 
-/// Only Claude Code has a built-in question tool to take over.
+impl Preferences {
+    fn get(&self, kind: AgentKind) -> Option<bool> {
+        match kind {
+            AgentKind::Claude => self.claude,
+            AgentKind::Dsh => self.dsh,
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, kind: AgentKind, value: bool) {
+        match kind {
+            AgentKind::Claude => self.claude = Some(value),
+            AgentKind::Dsh => self.dsh = Some(value),
+            _ => {}
+        }
+    }
+}
+
+/// Only Claude Code and DeepSeek Harness have a built-in question tool to take over.
 pub fn supported(kind: AgentKind) -> bool {
-    kind == AgentKind::Claude
+    matches!(kind, AgentKind::Claude | AgentKind::Dsh)
 }
 
-/// Defaults to on: answering Claude's own questions remotely is the point of AskHuman.
+/// Defaults to on: answering the agent's own questions remotely is the point of AskHuman.
 pub fn enabled(kind: AgentKind) -> bool {
-    supported(kind) && load_preferences().claude.unwrap_or(true)
+    supported(kind) && load_preferences().get(kind).unwrap_or(true)
 }
 
 pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
@@ -52,7 +75,7 @@ pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
     let _lock = super::mutation_lock::IntegrationMutationLock::acquire()?;
     let original = load_preferences();
     let mut preferences = original.clone();
-    preferences.claude = Some(value);
+    preferences.set(kind, value);
     save_preferences(&preferences)?;
     if let Err(error) = reconcile_current_mode_unlocked(kind) {
         let _ = save_preferences(&original);
@@ -90,6 +113,20 @@ pub fn status(kind: AgentKind) -> AskQuestionStatus {
         preference_enabled,
         super::agent_mode::current(target_for_kind(kind)),
     );
+    if kind == AgentKind::Dsh {
+        // The takeover is a flag of the generated plugin, not a hook entry.
+        let plugin = super::dsh_plugin::status();
+        return AskQuestionStatus {
+            supported: true,
+            enabled: preference_enabled,
+            installed: plugin.ask_question,
+            outdated: if desired {
+                !plugin.ask_question || plugin.outdated
+            } else {
+                plugin.ask_question
+            },
+        };
+    }
     let expected = hook_command().unwrap_or_default();
     let text = std::fs::read_to_string(hook_path(kind)).unwrap_or_else(|_| "{}".into());
     let (marker_count, exact_count) = inspect(&text, &expected);
@@ -160,13 +197,16 @@ pub(crate) fn reconcile_current_mode_unlocked(kind: AgentKind) -> Result<()> {
 
 pub fn migrate_outdated() -> Vec<AgentKind> {
     let mut migrated = Vec::new();
-    let kind = AgentKind::Claude;
-    if status(kind).outdated {
-        if let Ok(_lock) = super::mutation_lock::IntegrationMutationLock::acquire() {
-            if reconcile_current_mode_unlocked(kind).is_ok() {
-                migrated.push(kind);
+    for kind in [AgentKind::Claude, AgentKind::Dsh] {
+        if status(kind).outdated {
+            if let Ok(_lock) = super::mutation_lock::IntegrationMutationLock::acquire() {
+                if reconcile_current_mode_unlocked(kind).is_ok() {
+                    migrated.push(kind);
+                }
+                super::agent_profiles::reconcile_outdated_best_effort_unlocked(target_for_kind(
+                    kind,
+                ));
             }
-            super::agent_profiles::reconcile_outdated_best_effort_unlocked(target_for_kind(kind));
         }
     }
     migrated
@@ -180,6 +220,7 @@ fn target_for_kind(kind: AgentKind) -> super::agent_rules::AgentTarget {
         AgentKind::Grok => super::agent_rules::AgentTarget::Grok,
         AgentKind::Pi => super::agent_rules::AgentTarget::Pi,
         AgentKind::Antigravity => super::agent_rules::AgentTarget::Antigravity,
+        AgentKind::Dsh => super::agent_rules::AgentTarget::Dsh,
     }
 }
 
@@ -194,6 +235,9 @@ pub(crate) fn hook_command_for(exe: &str) -> String {
 }
 
 fn install(kind: AgentKind) -> Result<()> {
+    if kind == AgentKind::Dsh {
+        return super::dsh_plugin::set_ask_question_enabled(true);
+    }
     let path = hook_path(kind);
     let original = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
     let executable = crate::development::routing::program_path()
@@ -203,6 +247,9 @@ fn install(kind: AgentKind) -> Result<()> {
 }
 
 fn remove(kind: AgentKind) -> Result<()> {
+    if kind == AgentKind::Dsh {
+        return super::dsh_plugin::set_ask_question_enabled(false);
+    }
     let path = hook_path(kind);
     let Ok(original) = std::fs::read_to_string(&path) else {
         return Ok(());

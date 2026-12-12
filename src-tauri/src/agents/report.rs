@@ -491,7 +491,9 @@ fn deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) -> Value 
     let reason = crate::prompts::interject_deny_reason(entries);
     match kind {
         AgentKind::Cursor => cursor_deny_value(&reason),
-        AgentKind::Pi => serde_json::json!({
+        // The extension (Pi) and the plugin (DeepSeek Harness) translate this into their own
+        // tool-block decision.
+        AgentKind::Pi | AgentKind::Dsh => serde_json::json!({
             "block": true,
             "reason": reason,
         }),

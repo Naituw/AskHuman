@@ -63,7 +63,7 @@ pub fn timeout_hook_supported(target: AgentTarget) -> bool {
         AgentTarget::Cursor => cursor_hook::supported(),
         AgentTarget::ClaudeCode => claude_hook::supported(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => false,
-        AgentTarget::Pi => true,
+        AgentTarget::Pi | AgentTarget::Dsh => true,
     }
 }
 
@@ -74,6 +74,7 @@ pub fn timeout_hook_is_installed(target: AgentTarget) -> bool {
         AgentTarget::ClaudeCode => claude_hook::is_installed(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => false,
         AgentTarget::Pi => super::pi_extension::status().cli,
+        AgentTarget::Dsh => super::dsh_plugin::status().cli,
     }
 }
 
@@ -87,6 +88,10 @@ pub fn timeout_hook_needs_update(target: AgentTarget) -> bool {
             let status = super::pi_extension::status();
             status.cli && status.outdated
         }
+        AgentTarget::Dsh => {
+            let status = super::dsh_plugin::status();
+            status.cli && status.outdated
+        }
     }
 }
 
@@ -96,6 +101,7 @@ fn timeout_hook_install(target: AgentTarget) -> Result<()> {
         AgentTarget::ClaudeCode => claude_hook::install().map(|_| ()),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => Ok(()),
         AgentTarget::Pi => super::pi_extension::set_cli_enabled(true),
+        AgentTarget::Dsh => super::dsh_plugin::set_cli_enabled(true),
     }
 }
 
@@ -105,6 +111,7 @@ fn timeout_hook_uninstall(target: AgentTarget) -> Result<()> {
         AgentTarget::ClaudeCode => claude_hook::uninstall().map(|_| ()),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => Ok(()),
         AgentTarget::Pi => super::pi_extension::set_cli_enabled(false),
+        AgentTarget::Dsh => super::dsh_plugin::set_cli_enabled(false),
     }
 }
 
@@ -115,6 +122,7 @@ pub fn timeout_hook_reveal(target: AgentTarget) {
         AgentTarget::ClaudeCode => claude_hook::reveal(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => {}
         AgentTarget::Pi => super::pi_extension::reveal(),
+        AgentTarget::Dsh => super::dsh_plugin::reveal(),
     }
 }
 
@@ -125,6 +133,7 @@ pub fn timeout_hook_open(target: AgentTarget) {
         AgentTarget::ClaudeCode => claude_hook::open(),
         AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => {}
         AgentTarget::Pi => super::pi_extension::open(),
+        AgentTarget::Dsh => super::dsh_plugin::open(),
     }
 }
 
@@ -634,6 +643,7 @@ pub(crate) fn kind_for_target(target: AgentTarget) -> crate::agents::AgentKind {
         AgentTarget::Grok => crate::agents::AgentKind::Grok,
         AgentTarget::Pi => crate::agents::AgentKind::Pi,
         AgentTarget::Antigravity => crate::agents::AgentKind::Antigravity,
+        AgentTarget::Dsh => crate::agents::AgentKind::Dsh,
     }
 }
 

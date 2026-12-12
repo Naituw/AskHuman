@@ -97,7 +97,7 @@ export function modeStatus(overrides: Partial<AgentModeStatus> = {}): AgentModeS
 export function sessionTitleSettings(overrides: Partial<SessionTitleConfig> = {}): SessionTitleConfig {
   return {
     enabled: true,
-    perAgent: { cursor: true, claude: true, codex: true, grok: true, pi: true, antigravity: true },
+    perAgent: { cursor: true, claude: true, codex: true, grok: true, pi: true, antigravity: true, dsh: true },
     syncTerminal: true,
     syncNative: true,
     recordHistory: true,

@@ -33,7 +33,7 @@ describe("the sidebar map", () => {
 
 describe("childrenOf", () => {
   it("gives the Agents page one sub-page per Agent, in the sidebar's order", () => {
-    expect(childrenOf("agents")).toEqual(["cursor", "claude", "codex", "grok", "antigravity", "pi"]);
+    expect(childrenOf("agents")).toEqual(["cursor", "claude", "codex", "grok", "antigravity", "pi", "dsh"]);
     expect(childrenOf("agents")).toEqual(AGENT_IDS);
   });
 

@@ -1,7 +1,9 @@
-//! Hidden Claude Code / Codex PermissionRequest adapter.
+//! Hidden Claude Code / Codex / DeepSeek Harness PermissionRequest adapter.
 //!
 //! The raw suggestion ledger stays in this short-lived hook process. The daemon and every surface
 //! see only stable action ids; a terminal id can select only a validated suggestion from this run.
+//! DeepSeek Harness has no hook files: its AskHuman plugin spawns this adapter from the
+//! `approval/request` waterfall with a Claude-shaped payload and reads the same decision output.
 
 use crate::confirm::ActionRole;
 use crate::ipc::ConfirmTask;
@@ -24,6 +26,7 @@ const MAX_RULE_CHARS: usize = 2_000;
 enum Agent {
     Claude,
     Codex,
+    Dsh,
 }
 
 impl Agent {
@@ -31,6 +34,7 @@ impl Agent {
         match value? {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "dsh" => Some(Self::Dsh),
             _ => None,
         }
     }
@@ -39,6 +43,7 @@ impl Agent {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Dsh => "dsh",
         }
     }
 
@@ -46,6 +51,15 @@ impl Agent {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::Dsh => "DeepSeek Harness",
+        }
+    }
+
+    fn kind(self) -> crate::agents::AgentKind {
+        match self {
+            Self::Claude => crate::agents::AgentKind::Claude,
+            Self::Codex => crate::agents::AgentKind::Codex,
+            Self::Dsh => crate::agents::AgentKind::Dsh,
         }
     }
 }
@@ -74,11 +88,8 @@ pub fn run(agent: Option<&str>) -> Option<String> {
         return None;
     }
     let input: Value = serde_json::from_slice(&bytes).ok()?;
-    // Silence an external host's delegated child sessions for both Claude and Codex (spec L3, P6).
-    let host_kind = match agent {
-        Agent::Claude => crate::agents::AgentKind::Claude,
-        Agent::Codex => crate::agents::AgentKind::Codex,
-    };
+    // Silence an external host's delegated child sessions for every agent (spec L3, P6).
+    let host_kind = agent.kind();
     let perm_sid = crate::agents::delegated::session_id_of(&input).unwrap_or_default();
     if let Some(reason) =
         crate::agents::external_host::classify_and_record_hook(host_kind, &perm_sid)
@@ -201,7 +212,19 @@ fn parse_permission(agent: Agent, input: &Value) -> Option<ParseOutcome> {
         return None;
     }
 
-    let (summary, body) = summarize_tool(&tool_name, &tool_input);
+    let (summary, mut body) = summarize_tool(&tool_name, &tool_input);
+    if agent == Agent::Dsh {
+        // The harness states why it asks (for example the sandbox escalation and the model's own
+        // justification); the approval card shows that line above the command.
+        if let Some(reason) = object
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|value| !value.is_empty())
+        {
+            body = format!("> {}\n\n{body}", truncate_chars(&reason, 600));
+        }
+    }
     let popup_edit = match normalize_permission_edit(agent.id(), &tool_name, &tool_input, &cwd) {
         AdapterOutcome::Intent(intent) => Some(intent),
         AdapterOutcome::NotNativeEdit => None,
@@ -447,7 +470,7 @@ fn summarize_tool(tool: &str, input: &Value) -> (String, String) {
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| match tool {
-            "Bash" => "Run a shell command".into(),
+            "Bash" | "bash" | "pwsh" => "Run a shell command".into(),
             "apply_patch" | "Edit" | "Write" | "NotebookEdit" => "Modify files".into(),
             value if value.starts_with("mcp__") => "Call an MCP tool".into(),
             _ => format!("Use {tool}"),
@@ -681,6 +704,54 @@ mod tests {
         });
         // Not even an auto-allow: we stay out of the way entirely (spec D2).
         assert!(parse_permission(Agent::Claude, &value).is_none());
+    }
+
+    #[test]
+    fn a_dsh_card_leads_with_the_harnesss_reason_and_offers_allow_or_deny() {
+        let mut value = input(Agent::Dsh);
+        value["tool_name"] = json!("bash");
+        value["tool_input"] = json!({ "command": "curl example.com" });
+        value["reason"] = json!("  The sandbox\nblocks the   network.  ");
+        let parsed = parse_popup(Agent::Dsh, &value).unwrap();
+        assert_eq!(parsed.task.agent_kind, "dsh");
+        assert_eq!(parsed.task.source, "DeepSeek Harness");
+        assert_eq!(parsed.task.spec.detail.summary, "Run a shell command");
+        let body = &parsed.task.spec.detail.body_md;
+        assert!(
+            body.starts_with("> The sandbox blocks the network.\n\n"),
+            "{body}"
+        );
+        assert!(body.contains("curl example.com"), "{body}");
+        let choices: Vec<&str> = parsed
+            .task
+            .spec
+            .choices
+            .iter()
+            .map(|choice| choice.id.as_str())
+            .collect();
+        assert_eq!(choices, ["approve_once", "deny"]);
+        let allow = decision_output(&parsed, &result("approve_once", None)).unwrap();
+        assert_eq!(allow["hookSpecificOutput"]["decision"]["behavior"], "allow");
+        let deny = decision_output(&parsed, &result("deny", Some("not now"))).unwrap();
+        assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        // Only Claude has permission updates to replay.
+        assert!(decision_output(&parsed, &result("permission_suggestion_0", None)).is_none());
+    }
+
+    #[test]
+    fn a_dsh_reason_is_optional_and_bounded() {
+        let mut value = input(Agent::Dsh);
+        let plain = parse_popup(Agent::Dsh, &value).unwrap();
+        assert!(!plain.task.spec.detail.body_md.starts_with('>'));
+        value["reason"] = json!("x".repeat(5000));
+        let parsed = parse_popup(Agent::Dsh, &value).unwrap();
+        let first = parsed.task.spec.detail.body_md.lines().next().unwrap();
+        assert!(first.chars().count() <= 602, "{first}");
+        // The other hosts never read a reason, whatever the payload carries.
+        let mut claude = input(Agent::Claude);
+        claude["reason"] = json!("ignored");
+        let parsed = parse_popup(Agent::Claude, &claude).unwrap();
+        assert!(!parsed.task.spec.detail.body_md.contains("ignored"));
     }
 
     fn parse_popup(agent: Agent, input: &Value) -> Option<ParsedPermission> {

@@ -42,7 +42,7 @@ const textarea = ref<HTMLTextAreaElement | null>(null);
 const attachments = useInterjectAttachments();
 
 function kindLabel(k: string): string {
-  const known: AgentKind[] = ["claude", "codex", "cursor", "grok", "pi", "antigravity"];
+  const known: AgentKind[] = ["claude", "codex", "cursor", "grok", "pi", "antigravity", "dsh"];
   return known.includes(k as AgentKind) ? t(`agents.kind.${k}`) : k;
 }
 

@@ -53,6 +53,7 @@ fn group_for(command: &str) -> Group {
         || command == "codex_launch_status"
         || command == "cursor_launch_status"
         || command == "antigravity_launch_status"
+        || command == "dsh_launch_status"
         || command.starts_with("new_task_")
         || command.starts_with("fork_task_")
         || matches!(
@@ -408,6 +409,7 @@ fn task(invoke: Invoke<Wry>) -> bool {
         crate::commands::codex_launch_status,
         crate::commands::cursor_launch_status,
         crate::commands::antigravity_launch_status,
+        crate::commands::dsh_launch_status,
         crate::commands::codex_desktop_attachments,
         crate::commands::fork_task_init,
         crate::commands::fork_task_launch,
@@ -446,6 +448,7 @@ mod tests {
         assert_eq!(group_for("cursor_desktop_status"), Group::Integration);
         assert_eq!(group_for("antigravity_desktop"), Group::Integration);
         assert_eq!(group_for("antigravity_launch_status"), Group::Task);
+        assert_eq!(group_for("dsh_launch_status"), Group::Task);
     }
 
     #[test]

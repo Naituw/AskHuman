@@ -213,6 +213,79 @@ async fn start_antigravity_desktop(
     .map_err(StartError::Message)
 }
 
+/// What a task on a DeepSeek Harness host that is already running needs.
+struct DshHostTask {
+    workspace: String,
+    /// The task with its attachments named in it, as the terminal path words them.
+    text: String,
+    /// `agent-default` or `yolo`.
+    permission: &'static str,
+    id: String,
+    choice: ModelChoice,
+    title: Option<String>,
+}
+
+/// Creates the task on a running host. The answer carries the session id as `sessionId` and the
+/// host's process as `hostPid`, so the asker can be paired with the session at once.
+async fn start_dsh_host(task: DshHostTask) -> Result<serde_json::Value, StartError> {
+    start_dsh_host_with(crate::dsh_host::manager(), task).await
+}
+
+async fn start_dsh_host_with(
+    manager: &crate::dsh_host::Manager,
+    task: DshHostTask,
+) -> Result<serde_json::Value, StartError> {
+    let created = crate::dsh_host::create(
+        manager,
+        crate::dsh_host::NewTask {
+            operation_id: task.id,
+            directory: task.workspace,
+            prompt: task.text,
+            title: task.title,
+            model: task.choice.model,
+            reasoning_effort: task.choice.effort,
+            permission: (task.permission == "yolo")
+                .then(|| crate::dsh_host::YOLO_PRESET.to_string()),
+        },
+    )
+    .await
+    .map_err(StartError::Message)?;
+    Ok(serde_json::json!({
+        "sessionId": created.session_id,
+        "hostPid": created.host_pid,
+    }))
+}
+
+/// Registers a session a DeepSeek Harness host just created, under its own id and the host's
+/// process, so a watch can start before the first hook arrives and a message finds the host that
+/// holds it; the hooks then find the record and carry on from it.
+///
+/// A session that is already tracked is left alone. The host's own reports can get here before
+/// the answer to the create command does, and a retried create is answered with the session the
+/// first one made: starting a turn on a record that has already moved on would leave it working
+/// with nothing left to end the turn.
+pub(super) fn register_dsh_session(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    workspace: &str,
+    host_pid: Option<u32>,
+) {
+    if state.agents.knows_session(AgentKind::Dsh, session_id) {
+        return;
+    }
+    if state.agents.apply_event(
+        AgentKind::Dsh,
+        LifecycleEvent::TurnStart,
+        session_id,
+        host_pid,
+        Some(workspace.to_string()),
+        0,
+    ) {
+        state.agents.persist();
+        broadcast_agents_state(state);
+    }
+}
+
 /// Registers a conversation the Antigravity App just created, under its own id, so a watch can
 /// start before the first hook arrives; the hooks then find the record and carry on from it.
 pub(super) fn register_app_session(state: &Arc<ServerState>, session_id: &str, workspace: &str) {
@@ -338,6 +411,29 @@ pub(super) async fn start_task(
             take_todo();
             return Ok(Started::Desktop(answer));
         }
+        if kind == AgentKind::Dsh {
+            let answer = start_dsh_host(DshHostTask {
+                workspace: workspace.clone(),
+                text: compose_task_prompt(kind, target, &skills, &task, &delivery.files, &[]),
+                permission,
+                id: delivery_request_id.clone(),
+                choice,
+                title,
+            })
+            .await?;
+            if let Some(session_id) = answer["sessionId"].as_str() {
+                register_dsh_session(
+                    state,
+                    session_id,
+                    &workspace,
+                    answer["hostPid"]
+                        .as_u64()
+                        .and_then(|pid| u32::try_from(pid).ok()),
+                );
+            }
+            take_todo();
+            return Ok(Started::Desktop(answer));
+        }
         if kind == AgentKind::Cursor {
             let answer = start_cursor_desktop(CursorDesktopTask {
                 workspace,
@@ -417,6 +513,10 @@ pub(super) async fn start_task(
         }
         Err(error) => {
             crate::todo_attachments::cleanup_delivery(&delivery_request_id);
+            if kind == AgentKind::Dsh {
+                // The task was written down for the host that was about to start.
+                crate::dsh_host::unstage(&record.id);
+            }
             state
                 .pending_launches
                 .lock()
@@ -461,5 +561,162 @@ mod tests {
         assert_eq!(task_gate(true, true, true, false), Ok(()));
         // The Codex App alone is enough: it needs no terminal.
         assert_eq!(task_gate(true, true, false, true), Ok(()));
+    }
+
+    fn dsh_task() -> DshHostTask {
+        DshHostTask {
+            workspace: crate::dsh_host::TEST_PROJECT_DIR.into(),
+            text: "Fix the build".into(),
+            permission: "yolo",
+            id: "op-1".into(),
+            choice: ModelChoice {
+                model: Some("deepseek/chat".into()),
+                effort: Some("high".into()),
+                speed: None,
+            },
+            title: Some("Fix the build".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_on_a_running_host_answers_with_its_session_and_the_host_process() {
+        use crate::dsh_host::{Abilities, CheckIn, Command, Down, Manager, Outcome, LINK_VERSION};
+        let manager = Arc::new(Manager::new());
+        let (generation, mut receiver) = manager
+            .attach(
+                &CheckIn {
+                    id: "host-1".into(),
+                    link_version: LINK_VERSION,
+                    version: "1.0.0".into(),
+                    pid: 4242,
+                    bridge_pid: 4243,
+                    profile: None,
+                    dsh_version: None,
+                    home: None,
+                    launch_id: None,
+                    abilities: Abilities {
+                        send: true,
+                        create: true,
+                        catalog: true,
+                        title: true,
+                        missing: Vec::new(),
+                    },
+                },
+                1,
+            )
+            .unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        {
+            let (manager, asked) = (manager.clone(), asked.clone());
+            tokio::spawn(async move {
+                while let Some(outbound) = receiver.recv().await {
+                    if let Some(written) = outbound.written {
+                        let _ = written.send(true);
+                    }
+                    if let Down::Run {
+                        command_id,
+                        command,
+                    } = outbound.frame
+                    {
+                        asked.lock().unwrap().push(command);
+                        manager.complete(
+                            "host-1",
+                            generation,
+                            &command_id,
+                            Outcome::success(serde_json::json!({"sessionId": "session-9"})),
+                        );
+                    }
+                }
+            });
+        }
+
+        let answer = match start_dsh_host_with(&manager, dsh_task()).await {
+            Ok(answer) => answer,
+            Err(_) => panic!("the host should have taken the task"),
+        };
+        assert_eq!(
+            answer,
+            serde_json::json!({"sessionId": "session-9", "hostPid": 4242})
+        );
+        let asked = asked.lock().unwrap();
+        match &asked[..] {
+            [Command::Create(task)] => {
+                assert_eq!(task.operation_id, "op-1");
+                assert_eq!(task.directory, crate::dsh_host::TEST_PROJECT_DIR);
+                assert_eq!(task.prompt, "Fix the build");
+                assert_eq!(task.title.as_deref(), Some("Fix the build"));
+                assert_eq!(task.model.as_deref(), Some("deepseek/chat"));
+                assert_eq!(task.reasoning_effort.as_deref(), Some("high"));
+                // YOLO is the host's full-access preset; the Agent default names none.
+                assert_eq!(
+                    task.permission.as_deref(),
+                    Some(crate::dsh_host::YOLO_PRESET)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn dsh_state_of(state: &Arc<ServerState>, session_id: &str) -> Option<String> {
+        state
+            .agents
+            .snapshot()
+            .as_array()?
+            .iter()
+            .find(|record| record["kind"] == "dsh" && record["sessionId"] == session_id)
+            .and_then(|record| record["state"].as_str().map(str::to_string))
+    }
+
+    #[test]
+    fn a_created_session_the_host_already_reported_is_not_started_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        let workspace = "/work/project";
+
+        // Nobody has heard of the session: it is registered as working, ready to be watched.
+        register_dsh_session(&state, "session-new", workspace, Some(4242));
+        assert_eq!(
+            dsh_state_of(&state, "session-new").as_deref(),
+            Some("working")
+        );
+
+        // The host's own reports got here first and the turn is over: the answer to the create
+        // command (or a retry of it) must not start a turn that nothing will end.
+        let agents = &state.agents;
+        agents.apply_event(
+            AgentKind::Dsh,
+            LifecycleEvent::TurnStart,
+            "session-done",
+            Some(4242),
+            Some(workspace.to_string()),
+            0,
+        );
+        agents.apply_event(
+            AgentKind::Dsh,
+            LifecycleEvent::TurnEnd,
+            "session-done",
+            Some(4242),
+            None,
+            0,
+        );
+        assert_eq!(
+            dsh_state_of(&state, "session-done").as_deref(),
+            Some("idle")
+        );
+        register_dsh_session(&state, "session-done", workspace, Some(4242));
+        assert_eq!(
+            dsh_state_of(&state, "session-done").as_deref(),
+            Some("idle")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_task_with_no_host_to_take_it_says_so_instead_of_starting_anything() {
+        let manager = crate::dsh_host::Manager::new();
+        match start_dsh_host_with(&manager, dsh_task()).await {
+            Err(StartError::Message(text)) => assert!(text.contains("DeepSeek Harness"), "{text}"),
+            Err(_) => panic!("the reason should be a message for the user"),
+            Ok(answer) => panic!("a task was created: {answer}"),
+        }
     }
 }

@@ -926,8 +926,8 @@ pub fn set_session_title(
     })
 }
 
-/// Best-effort Grok side-channel pending report from the short-lived recovery hook.
-pub fn report_grok_binding_pending(msg: ClientMsg) {
+/// Best-effort side-channel pending report from the short-lived recovery hook.
+pub fn report_side_channel_pending(msg: ClientMsg) {
     report_agent_event(msg);
 }
 
@@ -955,14 +955,16 @@ pub async fn register_mcp_instance(
     }
 }
 
-/// Claim a unique Grok hook candidate. A short bounded retry covers hook/handler scheduling.
-pub async fn claim_grok_binding(
+/// Claim a unique hook candidate of a side-channel agent (Grok, DeepSeek Harness). A short
+/// bounded retry covers hook/handler scheduling. The kind defaults to Grok for a daemon that
+/// predates the DeepSeek Harness integration.
+pub async fn claim_side_channel_binding(
     mcp_instance_id: String,
     project: String,
     tool_name: String,
     arguments_sha256: String,
     server_pid: u32,
-) -> Option<String> {
+) -> Option<(String, String)> {
     for attempt in 0..3 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -990,10 +992,12 @@ pub async fn claim_grok_binding(
             ipc::read_msg::<_, ServerMsg>(&mut reader),
         )
         .await;
-        if let Ok(Ok(Some(ServerMsg::GrokBindingClaim { agent_session_id }))) = response {
-            if agent_session_id.is_some() {
-                return agent_session_id;
-            }
+        if let Ok(Ok(Some(ServerMsg::GrokBindingClaim {
+            agent_session_id: Some(session_id),
+            agent_kind,
+        }))) = response
+        {
+            return Some((agent_kind.unwrap_or_else(|| "grok".into()), session_id));
         }
     }
     None
@@ -1560,6 +1564,18 @@ pub async fn antigravity_desktop(
             _ => None,
         },
     )
+    .await
+}
+
+/// Ask the daemon, which holds the connections of the DeepSeek Harness hosts, to create a task on
+/// one or to list what one offers.
+pub async fn dsh_operation(
+    operation: crate::dsh_host::Operation,
+) -> Result<serde_json::Value, String> {
+    desktop_round_trip(ClientMsg::DshOperation { operation }, |msg| match msg {
+        ServerMsg::DshOperation { result } => Some(result),
+        _ => None,
+    })
     .await
 }
 
