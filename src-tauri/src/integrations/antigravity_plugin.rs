@@ -956,7 +956,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file =
         create_private_file(path).with_context(|| format!("cannot create {}", path.display()))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| crate::durable_sync::sync_all(&file))
         .with_context(|| format!("cannot write {}", path.display()))
 }
 

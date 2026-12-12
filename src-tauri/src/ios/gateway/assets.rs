@@ -182,7 +182,7 @@ impl Uploads {
     pub fn snapshot(&self) -> anyhow::Result<serde_json::Value> {
         for upload in self.by_id.values() {
             if let Some(file) = &upload.file {
-                file.sync_all()?;
+                crate::durable_sync::sync_all(file)?;
             }
         }
         Ok(serde_json::to_value(self)?)
@@ -730,7 +730,7 @@ impl Actor {
                 return self.fail_upload(phone_id, &id, "checksum");
             }
             if let Some(file) = upload.file.take() {
-                let _ = file.sync_all();
+                let _ = crate::durable_sync::sync_all(&file);
             }
             upload.complete = true;
             self.upload_ack(phone_id, &id, next, "complete", None);
