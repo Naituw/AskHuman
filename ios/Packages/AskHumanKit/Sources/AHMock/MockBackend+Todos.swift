@@ -1,6 +1,9 @@
 import Foundation
 import AHProtocol
 import AHCore
+#if DEBUG && targetEnvironment(simulator)
+import notify
+#endif
 
 // Todos of the mock Macs. The Home MacBook Pro syncs through iCloud (`mode: icloud`), the Office iMac
 // does not. Writes behave like the real Mac's: they are idempotent by `clientMsgId`, refuse empty and
@@ -89,6 +92,9 @@ extension MockBackend {
             throw BackendError.rejected("unsupported")
         }
         let asked = detailSnapshot(macId: macId, todoId: todoId)
+        #if DEBUG && targetEnvironment(simulator)
+        if let channel = todoDetailTestChannel { notify_post(channel + ".read") }
+        #endif
         #if DEBUG
         if holdNextTodoDetail {
             holdNextTodoDetail = false
@@ -385,3 +391,42 @@ extension MockBackend {
         publish()
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension MockBackend {
+    /// One channel per UI-test launch. Only the mock Mac gets commands, so the phone
+    /// must subscribe to todo.changed and fetch the new detail through its usual path.
+    func startTodoDetailTest(_ channel: String) {
+        todoDetailTestChannel = channel
+        let count = UserDefaults.standard.bool(forKey: "AHLongThread") ? 20 : 1
+        todoCollab[MockData.todoCollabClaimed]?.thread = (1...count).map { index in
+            TodoThreadEntry(
+                id: "update-\(index)", atMs: UInt64(now().timeIntervalSince1970 - Double(count - index + 1) * 60) * 1000,
+                by: "Claude Code", kind: "note", text: "Draft revision \(index) is ready for review."
+            )
+        }
+        for command in ["note", "resume", "unclaim"] {
+            var token: Int32 = 0
+            notify_register_dispatch(channel + "." + command, &token, .main) { [weak self] _ in
+                Task { await self?.runTodoDetailCommand(command) }
+            }
+        }
+    }
+
+    private func runTodoDetailCommand(_ command: String) {
+        let mac = MockData.homeMacId
+        let todo = MockData.todoCollabClaimed
+        switch command {
+        case "note":
+            holdNextTodoDetailRead()
+            simulateThreadEntry(macId: mac, todoId: todo, TodoThreadEntry(
+                id: "incoming", atMs: UInt64(now().timeIntervalSince1970 * 1000),
+                by: "Claude Code", kind: "note", text: "The wiki now includes the sync delay."
+            ))
+        case "resume": releaseTodoDetailRead()
+        case "unclaim": simulateClaim(macId: mac, todoId: todo, by: nil)
+        default: break
+        }
+    }
+}
+#endif
