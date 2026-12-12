@@ -1,12 +1,14 @@
 # Cursor 前台 Shell 超时「透明交还」（B2）规格
 
-> 状态：**实现完成，真机 A/B 实验与正式安装包验证已通过**（静态判定、改写生成器、差分夹具、等待器与 `__bg` 兼容、hook 接入与设置说明已落地并通过测试；2026-12-11 在 Cursor Desktop 3.34.8 上做了「改写 vs 原生」对照实验，见 §10 L6：改写组在 T 准点以退出码 0 返回、不进入 Cursor 后台登记表、作业跑完、**没有唤醒回合**；对照组被收编并多出 1 个唤醒回合。随后又用本分支的正式安装包 + 用户级 hook 在同一台机器上跑了 6 个场景（任务 C）与「交还后立即结束回合」（任务 D），表现全部符合设计：交还后 agent 用 `__bg wait / status / stop` 跟进正常，回合结束时仍在跑的作业被清理且不唤醒。尚未实测：非 Run Everything 的权限模式与沙箱，见 §9）· 日期：2026-12-11 · 分支：`feat/cursor-shell-handback`（独立 Dev Worktree `../HumanInLoop-handback`）· 关联项目待办 #5
+> 2026-12-12 更新：现行时间规则见 D11 和 §5.1。下文 12 月 11 日的实验记录保留首版阈值。
+
+> 首版状态：**实现完成，真机 A/B 实验与正式安装包验证已通过**（静态判定、改写生成器、差分夹具、等待器与 `__bg` 兼容、hook 接入与设置说明已落地并通过测试；2026-12-11 在 Cursor Desktop 3.34.8 上做了「改写 vs 原生」对照实验，见 §10 L6：改写组在 T 准点以退出码 0 返回、不进入 Cursor 后台登记表、作业跑完、**没有唤醒回合**；对照组被收编并多出 1 个唤醒回合。随后又用本分支的正式安装包 + 用户级 hook 在同一台机器上跑了 6 个场景（任务 C）与「交还后立即结束回合」（任务 D），表现全部符合设计：交还后 agent 用 `__bg wait / status / stop` 跟进正常，回合结束时仍在跑的作业被清理且不唤醒。尚未实测：非 Run Everything 的权限模式与沙箱，见 §9）· 日期：2026-12-11 · 分支：`feat/cursor-shell-handback`（独立 Dev Worktree `../HumanInLoop-handback`）· 关联项目待办 #5
 > 适用：Cursor Desktop 3.33.x–3.34.x（源码核对于 3.33.23 的 `agent-host-daemon`，真机实验于 3.34.8）· macOS · zsh。其他平台 / 其他 Shell 不改写（特性自动关闭）。
 > 标记：✅ 已验证（源码 / 本机实测）· 🔶 推断（有源码依据但未端到端验证）· ❓ 未验证（实现阶段由测试或真机实验覆盖）
 
 ## 0. 一句话
 
-对 Cursor 前台 `Shell` 调用中「声明 `timeout` > 30 s 且没有状态副作用的**纯命令**」，在 `preToolUse` hook 里把命令改写成：**原命令逐字**放进 Cursor 自己那个 zsh 的子 shell 里后台运行，由 `AskHuman __bg handback await` 在前台转发输出、返回原退出码；到达声明时限 T 时，等待器把**仍在运行**的作业「交还」给 `__bg` 登记表并正常返回。于是这次调用**从不进入 Cursor 的后台登记表**，作业结束时 Cursor 不会再发起那一轮**计费的唤醒**。
+对 Cursor 前台 `Shell` 调用中「声明 `timeout` > 10 s 且没有状态副作用的**纯命令**」，在 `preToolUse` hook 里把命令改写成：**原命令逐字**放进 Cursor 自己那个 zsh 的子 shell 里后台运行，由 `AskHuman __bg handback await` 在前台转发输出、返回原退出码；到达声明时限 T 时，等待器把**仍在运行**的作业「交还」给 `__bg` 登记表并正常返回。于是这次调用**从不进入 Cursor 的后台登记表**，作业结束时 Cursor 不会再发起那一轮**计费的唤醒**。
 
 ## 1. 背景
 
@@ -48,15 +50,15 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 **目标**
 
 1. 被接管的命令**不再进入** Cursor 后台登记表 → 作业结束不触发计费唤醒。
-2. **不延长等待时间**：agent 在它声明的 T 准点拿回控制权，不改变 agent 的意图与「卡住自愈」能力。
+2. 接管时按模型声明的 T 交还。短命令与不能独立执行的命令按 §5.1 只调整外层超时。
 3. **尽量不改变命令行为**：别名、函数、环境、选项、cwd、退出码、输出、行号一致；做不到的地方显式列在 §7。
 4. 任何异常一律**回退到原命令**（fail-open），宁可不保护也不能让命令跑不起来或语义变化。
 
 **非目标**
 
-- 不接管 `timeout` ≤ 30 s 的调用（首版；先验证再扩）。
+- 不接管 `timeout` ≤ 10 s 的调用，也不拆分复合命令。
 - 不接管有状态副作用的命令（`cd` 非开头位置、`export`、`source`、`alias`、函数定义、赋值链等）。
-- 不接管 AskHuman 自身命令（它们由既有 `askhuman-timeout` hook 拉满 24 h）。
+- 不包装 AskHuman 自身命令。人工问答保留专用等待机制，`__bg` 调用按 §5.1 处理。
 - 不处理「用户在 UI 手动点 Move to background / 运行中插话 Steer」产生的收编，它们由既有 B1+ 兜底护栏处理。
 - 不做 Linux / Windows（首版）。
 
@@ -74,6 +76,7 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 | D8 | **开关**：跟随既有「后台完成防护」开关（`cursorDesktop.suppressBackgroundCompletionFollowUp`，默认关），**不单设子开关** | 2026-12-11 用户 |
 | D9 | **形态**：采用 §5.3 的 exec + trap 形态，**开放给所有权限模式**；接受非 Run Everything 用户的权限审批变多（含 §6 的风险）；**在设置说明里写明会导致审批变多即可** | 2026-12-11 用户 |
 | D10 | 备选「权限中性形态」（管道 + 仅新增 AskHuman，见附录 A）**未采用**，保留作为审批代价不可接受时的后手 | 2026-12-11 用户 |
+| D11 | 更新 D1、D2、D4。安全命令 T > 10 秒时按原 T 接管，短命令只延时。不能接管的前台命令只调整超时，保留整行、调用次数和控制流。 | 2026-12-12 用户 |
 
 ## 4. Cursor 原生实现事实
 
@@ -97,13 +100,13 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 ### 4.2 超时、收编与唤醒 ✅
 
 - 前台调用的等待上限是 agent 声明的 `block_until_ms`（缺省 30 s）。`BackgroundableIterator` 的计时器到点 → `backgroundShellManager.adopt` → 模型看到「Command exceeded block_until_ms and was moved to background … Shell ID … PID … Output will continue to be written to <path>」。
-- 工具调用级执行守卫（取 agent 声明的 `block_until_ms`）：`max(tierHeadroom, blockMs + 30 s)`。⇒ **改写后设置的 Cursor 侧 `timeout` 必须 ≤ T + 30 s**，本规格取 **T + 15 s**，只作 fail-safe（等待器出问题时退回原生收编）。
+- 工具调用级执行守卫（取 agent 声明的 `block_until_ms`）：`max(tierHeadroom, blockMs + 30 s)`。接管时使用 **T + 15 s** 作为兜底。仅延时的调用按 D11 请求新上限，Cursor 自己的工具总时限仍可能先到。
 - 被收编的命令一旦退出 ⇒ 同步 `startTurn` 唤醒（§1.2）。本特性的全部意义就是让命令**不进入**这条路径。
 
 ### 4.3 Hook 契约 ✅
 
 - `ShellExecutorWithHooks.applyUpdatedInput` 只落地 `args.command` / `args.workingDirectory` / `args.timeout`；**之后**才进入 `LocalShellStreamExecutor.run` 的 tree-sitter 解析、管理员黑名单和权限判定。⇒ **权限判定看到的是改写后的命令文本**（🔶 审批弹窗显示的文本也是它）。
-- 多个 hook 同时返回 `updated_input` 时，**第一个**非空者生效；各 hook 看到的都是**原始**输入（互不串联）。既有 `askhuman-timeout` hook 只对含 AskHuman 的原命令生效，与本特性互不重叠。
+- 多个 hook 同时返回 `updated_input` 时，**第一个**非空者生效；各 hook 看到的都是**原始**输入（互不串联）。既有 `askhuman-timeout` hook 负责人工问答，跳过 `__bg`。同一行包含两者时保留人工问答的等待时间。
 - hook 输入**没有**权限模式 / 沙箱标志字段。
 
 ### 4.4 权限判定（`shouldBlockShellCommand`）✅
@@ -127,20 +130,26 @@ Cursor 的前台 `Shell` 调用在超过 `block_until_ms`（agent 声明的 `tim
 
 ## 5. 设计（B2）
 
-### 5.1 适用门槛（hook 侧，任何一条不满足 ⇒ 不改写）
+### 5.1 前台等待时间和接管范围
 
-1. 开关打开（跟随 `cursorDesktop.suppressBackgroundCompletionFollowUp`）且为 macOS。Dev 实例与正式实例走同一份代码，不做区分。
-2. Cursor 的 `preToolUse`、`tool_name == "Shell"`、非子代理事件、`toolInputTruncated != true`。
-3. `tool_input.timeout` 存在且 **> 30 000 ms**（首版范围，D4）。hook 看到的 `timeout` 对普通前台命令总是已填好（agent 未声明时为缺省 30 000），所以 ≤ 30 s 的调用不改写；`timeout` 缺失 = 显式原生后台（来源②），由既有 `pre_tool_use_shell_denial` 处理。该 deny 判定**先于**本特性（给出 deny 时不再改写）。
-4. 命令里没有**运行 AskHuman** 的命令（避免与 `askhuman-timeout` hook 的 24 h 超时、`__bg` 自身冲突）。按 AST 判定，口径与 `askhuman-timeout` hook 一致：任一 `command` 节点的命令名（取路径最后一段，忽略大小写与引号，含 `.exe`）是 `AskHuman`，包括经 `env` / `command` / `builtin` / `exec` / `nohup` / `time` / `nice` 包装的，以及 `sh` / `bash` / `zsh -c '…'` 脚本里嵌套的（最多 3 层）。只是**提到**这个词（`echo AskHuman`、`grep AskHuman log`、参数里的字符串）不算。含 `__bg` 等内部子命令的调用同样不接管：它们本来就自带等待上限。这类调用**不打日志**，原样放行。
-5. 命令通过 §5.2 的「纯命令」判定，长度 ≤ 64 KB（因为 §5.3 会复制一份，留足 256 KB 解析上限余量）。
-6. 作业目录创建成功（§5.5）；AskHuman 可执行文件的绝对路径可解析。
+启用 `cursorDesktop.suppressBackgroundCompletionFollowUp` 的 macOS 实例处理完整的 Cursor 主代理 `preToolUse` Shell 输入。原生后台请求、未等待的后台操作、人工插话和回合结束守卫仍优先。模型省略等待时间时，普通前台调用在 hook 收到的 `tool_input.timeout` 为 30,000 毫秒。缺失或非正超时仍走原生后台拦截。
+
+T 为模型给的正等待时间。按语法树识别真实的 AskHuman 调用，包括包装命令和至多三层 `sh -c`。仅在参数中提到 AskHuman 不算调用。人工问答与 `__bg` 同行时，人工问答的专用超时优先。
+
+| 输入 | 处理 |
+|---|---|
+| 纯命令，T > 10 秒 | 原 T 交还，Cursor 使用 T 加 15 秒兜底。保留原先已覆盖的长命令行为。 |
+| 纯命令，0 < T ≤ 10 秒 | 仅将 Cursor 超时设为 20 秒。 |
+| 无法安全放进子进程的普通命令，含单独或复合的 `AskHuman __bg` | T ≤ 20 秒时给 20 秒，T > 20 秒时给 T 加 min(T, 30 分钟)。正好 20 秒无需改动。 |
+| 其他 AskHuman 调用、空输入、过大、解析失败或后台语法 | 不改动。 |
+
+仅延时时只输出 `updated_input.timeout`，不重复发送命令、不创建作业目录，也不要求模型拆开执行。保留原有目录、导出变量、条件与管道。新上限不是固定等待时间，命令提前结束就直接返回。延时无法保证防止所有唤醒。比如原 T 为 8 秒，实际跑了 22.599 秒，提升到 20 秒后仍可能被 Cursor 收编。
 
 任何一步出错（解析、IO、序列化）⇒ **不输出任何 `updated_input`**（fail-open），命令原样执行。
 
 **顺序**：门槛判定与作业目录的创建发生在**所有 deny 之后**——既有的 B1+ 护栏 deny、人工插话（interjection）deny 优先，只有「没人拒绝」的调用才会走到这里，所以被拒绝的调用不会留下作业目录。
 
-**日志**：进入第 5 步（纯命令判定）的候选，每个在 daemon 日志里留一行（`component=handback`，动作 `skipped` / `rewritten`；`skipped` 的原因只用固定标签，如 `stateful_builtin` / `background` / `dynamic_command_name` / `job_directory` / `render`，`rewritten` 带作业 ID 与 Cursor 侧超时）。**不含任何命令文本**。用来在真实使用里看出判定过严或过松。第 1–4 步放过的调用不打日志。
+**日志**。守护进程以 `component=handback` 记录 `rewritten`（交还包装）、`extended`（仅延时）或 `skipped`（跳过）。仅记录动作、固定原因标签、作业标识或新超时，不记录命令内容。
 
 ### 5.2 「纯命令」静态判定（AST，tree-sitter-bash `=0.25.1`，复用 `shell_safety.rs`）
 
@@ -246,7 +255,7 @@ fi
 
 | 情形 | 处理 |
 |---|---|
-| hook 侧：开关关 / 非 macOS / 门槛不满足 / 解析失败 / 目录创建失败 / 找不到 AskHuman | 不改写，原命令原样 |
+| hook 侧：开关关 / 非 macOS / 非前台输入 / 解析失败 / 目录创建失败 / 找不到 AskHuman | 不改写，原命令原样 |
 | 运行时：`CURSOR_SANDBOX` 非空 / 非 zsh / AskHuman 不可执行 | `else` 分支，原命令原样（原生行为） |
 | 运行时：命中函数 / 别名守卫 | `else` 分支，原命令原样 |
 | `exec` 重定向失败（磁盘满 / 目录被删） | 作业以 126 退出，等待器报告失败并以 126 退出；**响亮失败**，不静默跳过 |
@@ -256,7 +265,7 @@ fi
 ### 5.7 配置与文案
 
 - **无新增配置项**（D8）：随 `cursorDesktop.suppressBackgroundCompletionFollowUp` 开关一起生效；该开关本身默认关，所以只影响主动开启防护的用户。
-- **设置说明**（`CursorDesktopSettings`，中英文）追加一句：开启后，对声明了较长超时的纯命令，AskHuman 会接管等待；**在「Run Everything」之外的权限模式下，这类命令可能多出权限审批**（命令文本会被包装，并包含 `exec` / `trap` 与 AskHuman）。（D9）
+- **设置说明**（`CursorDesktopSettings`，中英文）追加一句：开启后，对声明超过 10 秒的纯命令，AskHuman 会接管等待，短命令和不能接管的普通命令按 §5.1 调整等待上限；**在「Run Everything」之外的权限模式下，这类命令可能多出权限审批**（命令文本会被包装，并包含 `exec` / `trap` 与 AskHuman）。（D9）
 - **rules**（`prompts.rs` 的 `cursor_bg_protocol_rule`）基本不变：交还提示自带 `__bg wait/status/stop` 用法，且开启防护时规则里本来就教了 `__bg`。
 
 ## 6. 权限审批影响（已被接受的代价，D9）
@@ -286,7 +295,7 @@ fi
 | tty | 非 tty | 非 tty | 一致 |
 | `$$` | 主 zsh pid | 同（子 shell 内 `$$` 不变） | 一致 |
 | 进程树 | `zsh → 命令` | `zsh → ( 子 shell ) → 命令`，外加 AskHuman 等待器 | 差异（`pkill -f` 之类按命令行匹配时，原生同样会匹配到 zsh -c 的命令行） |
-| 耗时 | 118 ms 下限 | +≈ 25–50 ms（一次 AskHuman 启动）+ 退出时的文件读取 | 可接受（只影响约 12% 的调用，且这些调用本来就声明了 > 30 s） |
+| 耗时 | 118 ms 下限 | +≈ 25–50 ms（一次 AskHuman 启动）+ 退出时的文件读取 | 新版 140 对隔离实测，新增开销中位数 10.45 ms，P90 为 14.40 ms |
 | 超时到点 | Cursor 收编并提示 Shell ID | 交还并提示 `__bg` job id | 语义等价（命令仍在跑，agent 稍后查询）；**区别**：不再触发唤醒轮 |
 | 回合结束时作业仍在跑 | 留在 Cursor 登记表里继续跑，退出时唤醒下一回合（计费） | 回合结束时 `clean_session` 整组清理，不唤醒 | **差异（有意，与 `__bg start` 的任务附着语义一致）**：agent 想让作业跑完，就要在回合内 `__bg wait`。真机任务 D 实测：最终回复落库后的第一次采样（间隔 3 s）里，作业与子 shell 已全部消失、会话目录已删，之后 190 s 没有任何新回合 |
 | 用户点「Move to background」/ Steer | Cursor 收编等待器这次调用 | 同：等待器连同作业被收编 | 与原生等价（由 B1+ 兜底） |
@@ -346,7 +355,7 @@ fi
 交还专项：T 到点的交还内容与登记；**孤儿存活**（zsh 退出后作业继续跑）；夹具模拟 Cursor 的「stdio 5 s 内必须全部关闭」检查并断言**不会**触发进程组 SIGKILL；交还后 `__bg status / wait / stop / kill / clean` 全流程；回合结束 `clean_session` 杀组；`kill -9` 等待器 → 作业完成 + Cursor 侧 `T+15 s` 回退；作业恰在 T 退出 / 恰在交还写 `meta.json` 时退出（竞态）；24 个并发改写调用；输出洪泛。
 
 ### L3 · Hook 集成
-`__agent-hook cursor activity` 的 stdin JSON → stdout JSON：开关关 ⇒ 无输出；子代理事件 / 非 Shell / `toolInputTruncated` / `timeout` 缺失或 ≤ 30 s / AskHuman 命令 ⇒ 无输出；与 deny / interjection 的优先级（deny 优先）；`updated_input` 形状；任何内部错误 ⇒ 无输出（fail-open）；与既有 `askhuman-timeout` hook 并存。
+`__agent-hook cursor activity` 的 stdin JSON → stdout JSON：开关关 ⇒ 无输出；子代理事件 / 非 Shell / `toolInputTruncated` / `timeout` 缺失 / 人工问答 ⇒ 无输出。验证 10 秒与 20 秒两端、30 分钟增量上限、默认 30 秒、`__bg` 复合命令只返回超时；与 deny / interjection 的优先级（deny 优先）；`updated_input` 形状；任何内部错误 ⇒ 无输出（fail-open）；与既有 `askhuman-timeout` hook 并存。
 
 ### L4 · `__bg` 集成
 `handback` 作业的 list / status / wait（≤ 20 s 上限）/ stop / kill / clean；输出游标；`stderr_file`；pid / pgid 复用安全（指纹校验）；与 B1+ 回合结束后唤醒判定的交互。
