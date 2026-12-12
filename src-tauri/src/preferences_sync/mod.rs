@@ -1,6 +1,8 @@
 //! Folder-backed preferences, kept separate from the user's config and todo transport.
 mod engine;
 mod fields;
+#[cfg(target_os = "macos")]
+mod icloud;
 mod store;
 mod watch;
 
@@ -89,7 +91,11 @@ fn status(s: Option<&State>) -> Value {
     match s {
         None => json!({"connected":false}),
         Some(s) => {
-            json!({"connected":true,"folder":s.folder,"profile":s.profile,"alias":s.alias,"optional":s.optional,
+            #[cfg(target_os = "macos")]
+            let cloud = icloud::contains(&s.folder);
+            #[cfg(not(target_os = "macos"))]
+            let cloud = false;
+            json!({"connected":true,"icloud":cloud,"folder":s.folder,"profile":s.profile,"alias":s.alias,"optional":s.optional,
             "paused":s.paused,"pins":s.pins,"pending":s.pending,"checked":s.checked,"written":s.written,
             "applied":s.applied,"issues":s.issues,"canUndo":!s.undo.is_empty()})
         }
@@ -174,7 +180,7 @@ fn refresh(s: &mut State, before: &AppConfig, after: &AppConfig, retry: bool) {
     }
 }
 
-fn handle(req: Request, background: bool) -> Result<Value> {
+fn handle(req: Request, background: bool, _progress: impl Fn(&str)) -> Result<Value> {
     let op = req.op.as_str();
     if op == "status" {
         return Ok(status(state()?.as_ref()));
@@ -191,6 +197,31 @@ fn handle(req: Request, background: bool) -> Result<Value> {
         "invalid preferences mode"
     );
     crate::development::routing::require_config_writes().map_err(anyhow::Error::msg)?;
+    let folder = if req.icloud {
+        #[cfg(target_os = "macos")]
+        {
+            Some(icloud::default_folder()?)
+        }
+        #[cfg(not(target_os = "macos"))]
+        bail!("icloud-unavailable")
+    } else {
+        req.folder.clone()
+    };
+    // A provider may take seconds to supply the contents. Let pause and disconnect proceed
+    // during the download, then re-read the binding under the lock before applying anything.
+    #[cfg(target_os = "macos")]
+    if (preview || auto || op == "apply") && req.mode != "restore" {
+        let binding = state()?;
+        if let Some(dir) = binding
+            .as_ref()
+            .filter(|s| !s.paused || op == "resume" || preview)
+            .map(|s| &s.folder)
+            .or(folder.as_ref())
+            .filter(|p| icloud::contains(p))
+        {
+            icloud::prepare(dir, &_progress)?;
+        }
+    }
     let _sync = if preview {
         None
     } else {
@@ -202,14 +233,19 @@ fn handle(req: Request, background: bool) -> Result<Value> {
         return Ok(status(current.as_ref()));
     }
     let mut s = if let Some(state) = current {
-        ensure!(req.folder.is_none(), "already connected");
+        ensure!(folder.is_none(), "already connected");
         state
     } else {
         ensure!(
             (preview || op == "apply") && req.mode.is_empty(),
             "not connected"
         );
-        store::connect(req.folder.as_deref().context("select a folder")?)?
+        let dir = folder.context("select a folder")?;
+        if req.icloud && !dir.try_exists()? {
+            store::candidate(dir)?
+        } else {
+            store::connect(&dir)?
+        }
     };
     if op == "disconnect" {
         fs::remove_file(path())?;
@@ -270,6 +306,10 @@ fn handle(req: Request, background: bool) -> Result<Value> {
     } else {
         store::load(&s)?
     };
+    #[cfg(target_os = "macos")]
+    if joining && !s.profile.is_empty() && icloud::contains(&s.folder) {
+        ensure!(!shared.devices.is_empty(), "icloud-download-pending");
+    }
     let integration = if !preview && !crate::dev_instance::is_dev_instance_context() {
         Some(crate::integrations::mutation_lock::IntegrationMutationLock::acquire()?)
     } else {
@@ -305,6 +345,9 @@ fn handle(req: Request, background: bool) -> Result<Value> {
     }
     let now = crate::history::now_ms();
     if req.create && joining {
+        if req.icloud && !s.folder.try_exists()? {
+            fs::create_dir(&s.folder)?;
+        }
         store::create(&mut s)?;
     }
     if !restore && (joining || plan.published || renamed) {
@@ -337,16 +380,23 @@ fn handle(req: Request, background: bool) -> Result<Value> {
     Ok(view)
 }
 
-pub async fn dispatch(request: Request) -> Result<Value, String> {
+async fn dispatch(request: Request, window: Option<tauri::WebviewWindow>) -> Result<Value, String> {
     if matches!(request.op.as_str(), "apply" | "resume" | "check") && request.mode != "restore" {
         crate::client::ensure_running()
             .await
             .map_err(|e| e.to_string())?;
     }
-    tokio::task::spawn_blocking(move || handle(request, false))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:#}"))
+    tokio::task::spawn_blocking(move || {
+        handle(request, false, |kind| {
+            use tauri::Emitter;
+            if let Some(window) = &window {
+                let _ = window.emit_to("settings", "preference-download", kind);
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -357,12 +407,12 @@ pub async fn preference_sync(
     if window.label() != "settings" {
         return Err("only available in Settings".into());
     }
-    dispatch(request).await
+    dispatch(request, Some(window)).await
 }
 
 pub fn cli() -> Result<Value, String> {
     let request: Request = serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
-    crate::cli::cfgio::block_on(dispatch(request))
+    crate::cli::cfgio::block_on(dispatch(request, None))
 }
 
 #[cfg(test)]

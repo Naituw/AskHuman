@@ -95,6 +95,7 @@ fn check() {
             ..Request::default()
         },
         true,
+        |_| {},
     ) {
         let _ = record_failure(format!("{error:#}"));
     }
