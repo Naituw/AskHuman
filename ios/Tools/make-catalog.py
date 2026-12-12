@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Builds ios/AskHuman/Resources/Localizable.xcstrings (en source, zh-Hans) and InfoPlist.xcstrings.
 
-Keys come from the compiler (.stringsdata in DerivedData) so they always match the source: build the
-app first (`xcodebuild build -derivedDataPath build/DerivedData ...`), then run this script. A key
-without a Chinese translation below fails the run; a translation without a key is reported too.
+After a Debug simulator build in ios/build/DerivedData, run this script to regenerate both catalogs
+or pass --check to compare them without writing. For full Swift package extraction, build from ios/:
+    xcodebuild -scheme AskHuman -destination 'generic/platform=iOS Simulator' \
+        -derivedDataPath build/DerivedData SWIFT_EMIT_LOC_STRINGS=YES build
 """
-import glob, json, os, sys
+import argparse
+import json
+from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DERIVED = ROOT + "/build/DerivedData/Build/Intermediates.noindex/AskHuman.build/Debug-iphonesimulator/AskHuman.build/Objects-normal/arm64"
+ROOT = Path(__file__).resolve().parents[1]
+DERIVED = ROOT / "build/DerivedData/Build/Intermediates.noindex"
 
-# Keys that are only format placeholders or punctuation: nothing to translate.
-NO_TRANSLATE = {"%lld", "%llu", "%lld/%lld", "%lld / %lld", "%lld.", "•", "·", " ", "", "ahpair1.…"}
+# Format-only strings, punctuation and invariant names.
+NO_TRANSLATE = {
+    "%lld", "%llu", "%lld/%lld", "%lld / %lld", "%lld.", "•", "·", " ", "", "ahpair1.…",
+    "HTML", "“%@”", "%@ (%lld)",
+}
 
 # Plural keys: English needs one/other. Chinese has a single form.
 PLURAL_EN = {
@@ -54,10 +60,71 @@ PLURAL_EN = {
     ),
 }
 
-# Context-specific keys whose English label is shared with other controls.
-EN = {"note.received": "Received", "mermaid.source": "Source"}
+# Entries shipped with an explicit English translation identical to the source key.
+EXPLICIT_EN = {
+    "A selected skill is no longer available on your Mac. Refresh the skill list and check your selection.": "Mac 上有一项已选技能已不可用。请刷新技能列表并检查选择。",
+    "Add Skill": "添加技能",
+    "Built-in": "内置",
+    "Could not load skills": "无法加载技能",
+    "Loading skills…": "正在加载技能…",
+    "No matching skills": "没有匹配的技能",
+    "No skills available": "没有可用技能",
+    "Plugin": "插件",
+    "Preview": "预览",
+    "Project": "项目",
+    "Refresh skills": "刷新技能",
+    "Remove /%@": "移除 /%@",
+    "Remove /%@, checking availability": "移除 /%@，正在检查可用性",
+    "Remove /%@, unavailable": "移除 /%@，技能不可用",
+    "Remove unavailable skills before starting the task.": "请先移除不可用的技能，再启动任务。",
+    "Search skills": "搜索技能",
+    "Show all": "查看全部",
+    "Skills": "技能",
+    "The Agent expands the first skill and receives reading instructions for the rest.": "Agent 会展开第一个技能，其余技能会附上简短的读取提示。",
+    "The Agent receives reading instructions for the selected skills.": "所选技能会附上简短的读取提示，供 Agent 读取。",
+    "The Mac could only send part of the skill list.": "Mac 只能发送部分技能列表。",
+    "User": "用户",
+    "You can select up to %lld skills per task.": "每个任务最多可选择 %lld 项技能。",
+}
+
+# Labels provided only by AHCore. A plain app build does not emit Swift package strings.
+AHCORE_ZH = {
+    "Away report · no reply needed": "离开汇报 · 无需回复",
+    "Note · no reply needed": "留言 · 无需回复",
+}
+
+EN = {
+    **{key: key for key in EXPLICIT_EN},
+    "asset.annotate.existing": "Existing notes",
+    "asset.annotate.linePlaceholder": "Line number (optional, e.g. 42 or 42-45)",
+    "asset.annotate.passage": "Passage",
+    "asset.annotate.quotePlaceholder": "Quoted text…",
+    "asset.view.mode": "View",
+    "asset.view.rendered": "Rendered",
+    "asset.view.source": "Source",
+    "html.annotate.hintButton": "Text drag restricted on this control.",
+    "html.annotate.hintCanvas": "No selectable text here. Use Element or Area.",
+    "html.annotate.noNote": "No note (marked on page)",
+    "html.annotate.optionalPlaceholder": "Optional note…",
+    "html.annotate.tool.area": "Area",
+    "html.annotate.tool.browse": "Browse",
+    "html.annotate.tool.element": "Element",
+    "html.annotate.tool.text": "Text",
+    "html.annotate.useLabel": "Annotate",
+    "image.annotate.arrow": "Arrow",
+    "image.annotate.box": "Box",
+    "image.annotate.browse": "Browse",
+    "image.annotate.deleteMark": "Delete mark",
+    "image.annotate.notePlaceholder": "Optional note…",
+    "image.annotate.pin": "Pin",
+    "image.annotate.undo": "Undo",
+    "mermaid.source": "Source",
+    "note.received": "Received",
+}
 
 ZH = {
+    **EXPLICIT_EN,
+    **AHCORE_ZH,
     "%lld questions will be cancelled.": "将取消 %lld 个提问。",
     "%lld notes will be marked as received.": "将把 %lld 条留言标为已收到。",
     "Also discard %@.": "同时丢弃%@。",
@@ -78,9 +145,7 @@ ZH = {
     "+%lld notes": "+%lld 留言",
     "%lld notes": "共 %lld 条留言",
     "Unread": "未读",
-    "Note · no reply needed": "留言 · 无需回复",
     "Away report": "离开汇报",
-    "Away report · no reply needed": "离开汇报 · 无需回复",
     "Away reports ×%lld": "离开汇报 ×%lld",
     "+%lld away reports": "+%lld 离开汇报",
     "Reply to this note": "回复这条留言",
@@ -729,7 +794,6 @@ ZH = {
     "Open request": "打开请求",
     "Open latest": "打开最新请求",
     "Show list": "显示列表",
-    "Show all": "查看全部",
     "%lld pending requests hidden by the current filter.": "当前筛选隐藏了 %lld 条待处理请求。",
     # Project todos in the answer form (docs/specs/special-replies.md D28/D29)
     "%lld selected": "已选 %lld",
@@ -850,6 +914,67 @@ ZH = {
     "You": "你",
     "You answered": "你已回答",
     "Todo details": "待办详情",
+    # Session details, search, and attachment controls.
+    "%lld found": "找到 %lld 处",
+    "%lld%% left": "剩余 %lld%%",
+    "Auto-preview limit reached; tap Preview to render": "已达自动预览上限。轻点「预览」即可查看。",
+    "Automatic title": "自动标题",
+    "Context": "上下文",
+    "Copied": "已复制",
+    "Estimated": "估算",
+    "Fast": "快速",
+    "Find": "查找",
+    "Find options": "查找选项",
+    "Former name: %@": "曾用名：%@",
+    "HTML preview": "HTML 预览",
+    "HTML preview exceeds the 256 KB safety limit; showing source": "HTML 超过 256 KB 的预览上限，已显示源码。",
+    "Mark %lld": "标注 %lld",
+    "Match Case": "区分大小写",
+    "Max Mode": "Max 模式",
+    "Message": "消息正文",
+    "Next match": "下一个匹配",
+    "No note (marked on image)": "仅在图片上标注，未填写附注",
+    "No results": "无结果",
+    "Now": "当前",
+    "Preview HTML": "预览 HTML",
+    "Previous match": "上一个匹配",
+    "Reasoning": "推理强度",
+    "Renamed by you": "你改的",
+    "Reported %@": "上报于 %@",
+    "Session ID": "会话 ID",
+    "Session Info": "会话信息",
+    "Set by the Agent": "Agent 设置",
+    "Show HTML preview": "显示 HTML 预览",
+    "Show HTML source": "显示 HTML 源码",
+    "Show all %lld titles": "查看全部 %lld 个标题",
+    "Speed": "速度",
+    "Standard": "标准",
+    "TODO": "待办",
+    "Title History": "标题历史",
+    "View Live Agent": "查看 Agent 实时状态",
+    "asset.annotate.existing": "已有附注",
+    "asset.annotate.linePlaceholder": "行号（可选，如 42 或 42-45）",
+    "asset.annotate.passage": "引用片段",
+    "asset.annotate.quotePlaceholder": "引用原文…",
+    "asset.view.mode": "视图",
+    "asset.view.rendered": "渲染",
+    "asset.view.source": "源码",
+    "html.annotate.hintButton": "该控件限制文字拖选。",
+    "html.annotate.hintCanvas": "此处无可选文字，请改用「元素」或「框选」。",
+    "html.annotate.noNote": "无文字说明（已在页面标出）",
+    "html.annotate.optionalPlaceholder": "可选说明…",
+    "html.annotate.tool.area": "框选",
+    "html.annotate.tool.browse": "浏览",
+    "html.annotate.tool.element": "元素",
+    "html.annotate.tool.text": "划字",
+    "html.annotate.useLabel": "标注",
+    "image.annotate.arrow": "箭头",
+    "image.annotate.box": "框选",
+    "image.annotate.browse": "浏览",
+    "image.annotate.deleteMark": "删除标注",
+    "image.annotate.notePlaceholder": "选填批注（可留空）…",
+    "image.annotate.pin": "点标",
+    "image.annotate.undo": "撤销",
 }
 
 # Shown by iOS itself when a push cannot be decrypted by the notification extension.
@@ -872,6 +997,10 @@ INFO_PLIST = {
         "Confirm that it is you before a new Agent task is started on your Mac.",
         "在 Mac 上新建 Agent 任务之前，确认是你本人操作。",
     ),
+    "NSPhotoLibraryAddUsageDescription": (
+        "Save image attachments from AskHuman to your photo library.",
+        "将 AskHuman 中的图片附件保存到你的相册。",
+    ),
 }
 
 
@@ -879,14 +1008,13 @@ def unit(value):
     return {"stringUnit": {"state": "translated", "value": value}}
 
 
-def extracted_keys():
+def extracted_keys(project, target):
     keys = {}
-    paths = glob.glob(DERIVED + "/*.stringsdata") + glob.glob(DERIVED.replace("/AskHuman.build/Objects-normal/", "/AskHumanNotification.build/Objects-normal/") + "/*.stringsdata")
-    for path in sorted(paths):
-        data = json.load(open(path))
-        for _table, items in data.get("tables", {}).items():
-            for item in items:
-                keys[item["key"]] = os.path.basename(data["source"])
+    folder = DERIVED / f"{project}.build/Debug-iphonesimulator"
+    for path in sorted(folder.glob(f"{target}.build/Objects-normal/arm64/*.stringsdata")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for item in data.get("tables", {}).get("Localizable", []):
+            keys[item["key"]] = Path(data["source"]).name
     return keys
 
 
@@ -903,7 +1031,7 @@ def conflicting_translations():
     import ast
 
     clashes = []
-    for node in ast.walk(ast.parse(open(__file__).read())):
+    for node in ast.walk(ast.parse(Path(__file__).read_text(encoding="utf-8"))):
         if not isinstance(node, ast.Dict):
             continue
         seen = {}
@@ -916,18 +1044,46 @@ def conflicting_translations():
     return clashes
 
 
+def catalog(strings):
+    return {"sourceLanguage": "en", "strings": strings, "version": "1.0"}
+
+
+def lost_translations(path, existing, generated):
+    for key, entry in existing["strings"].items():
+        if key not in generated["strings"]:
+            yield f"{path.name} would lose {key!r}"
+            continue
+        languages = generated["strings"][key].get("localizations", {})
+        for lang in entry.get("localizations", {}):
+            if lang not in languages:
+                yield f"{path.name} would lose {key!r} ({lang})"
+
+
 def main():
-    keys = extracted_keys()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare both catalogs without writing")
+    args = parser.parse_args()
+    keys = extracted_keys("AskHuman", "AskHuman")
+    if not keys:
+        raise SystemExit(f"No app strings in {DERIVED}. Build the Debug simulator app first.")
+    keys.update(extracted_keys("AskHuman", "AskHumanNotification"))
+    package = extracted_keys("AskHumanKit", "AH*-t")
+    keys.update(package)
+    # Retain this bilingual entry even though the current image toolbar does not reference it.
+    retained = {"image.annotate.deleteMark"}
+    if not package:
+        retained.update(AHCORE_ZH)
+    wanted = keys.keys() | retained
     problems = conflicting_translations()
     strings = {}
-    for key in sorted(keys):
+    for key in sorted(wanted):
         if key in NO_TRANSLATE:
             if key:
                 strings[key] = {"shouldTranslate": False}
             continue
         zh = ZH.get(key)
         if zh is None:
-            problems.append("missing zh-Hans: %r (%s)" % (key, keys[key]))
+            problems.append("missing zh-Hans: %r (%s)" % (key, keys.get(key, "retained")))
             continue
         loc = {"zh-Hans": unit(zh)}
         if key in EN:
@@ -936,20 +1092,29 @@ def main():
             one, other = PLURAL_EN[key]
             loc["en"] = {"variations": {"plural": {"one": unit(one), "other": unit(other)}}}
         strings[key] = {"localizations": loc}
-    for key in ZH:
-        if key not in keys:
-            problems.append("translation without a source key: %r" % key)
+    for key in sorted(ZH.keys() - wanted):
+        problems.append("translation without a source key: %r" % key)
     for key, (en, zh) in PUSH.items():
         strings[key] = {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}}
+    info = {k: {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}} for k, (en, zh) in INFO_PLIST.items()}
+    out = ROOT / "AskHuman/Resources"
+    outputs = {out / "Localizable.xcstrings": catalog(strings), out / "InfoPlist.xcstrings": catalog(info)}
+    # Check both files before writing either. A catalog-only addition must be reconciled first.
+    for path, generated in outputs.items():
+        existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        if args.check and existing != generated:
+            problems.append(f"{path.name} differs from the generated catalog")
+        if existing is not None:
+            problems.extend(lost_translations(path, existing, generated))
     if problems:
         print("\n".join(problems))
-        sys.exit(1)
-    out = ROOT + "/AskHuman/Resources"
-    os.makedirs(out, exist_ok=True)
-    open(out + "/Localizable.xcstrings", "w").write(dump({"sourceLanguage": "en", "strings": strings, "version": "1.0"}))
-    info = {k: {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}} for k, (en, zh) in INFO_PLIST.items()}
-    open(out + "/InfoPlist.xcstrings", "w").write(dump({"sourceLanguage": "en", "strings": info, "version": "1.0"}))
-    print("wrote %d strings" % len(strings))
+        raise SystemExit(1)
+    if not args.check:
+        out.mkdir(parents=True, exist_ok=True)
+        for path, generated in outputs.items():
+            path.write_text(dump(generated), encoding="utf-8")
+    print("checked" if args.check else "wrote", len(strings), "strings")
 
 
-main()
+if __name__ == "__main__":
+    main()
