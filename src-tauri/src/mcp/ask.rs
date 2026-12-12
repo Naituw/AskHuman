@@ -1255,6 +1255,7 @@ fn apply_session_title(
     locals.antigravity = antigravity_for_call(locals.antigravity.take(), binding.as_ref());
     let caller = title_sync::Caller {
         codex_result,
+        mcp_codex_result: true,
         agent_kind: binding
             .as_ref()
             .map(|binding| binding.agent_kind.clone())

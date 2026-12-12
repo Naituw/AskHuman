@@ -784,6 +784,7 @@ pub struct Caller {
     pub session_candidate: Option<String>,
     pub hint_pid: Option<u32>,
     pub codex_result: Option<CodexTitleResult>,
+    pub mcp_codex_result: bool,
 }
 
 /// The daemon's answer to a set-title request as the AskHuman layer of a report. A reply that
@@ -819,16 +820,7 @@ pub fn ask_daemon(caller: &Caller, request: Publication<'_>) -> Layer {
             (Some(name), Some(NativeTitleResult::AntigravityProtected))
         }
     };
-    let clear = title.is_none();
-    askhuman_layer(crate::client::set_session_title(
-        caller.agent_kind.clone(),
-        caller.session_id.clone(),
-        caller.session_candidate.clone(),
-        caller.hint_pid,
-        result,
-        title,
-        clear,
-    ))
+    askhuman_layer(crate::client::set_session_title(caller, result, title))
 }
 
 /// The outcome of one `agents title` run.

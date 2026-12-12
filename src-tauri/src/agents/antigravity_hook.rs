@@ -250,6 +250,7 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
         title: None,
         clear_title: false,
         session_candidate: None,
+        mcp_codex_result: false,
     }
 }
 

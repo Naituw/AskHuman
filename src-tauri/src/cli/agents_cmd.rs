@@ -358,6 +358,7 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let context = super::caller_context();
     let caller = title_sync::Caller {
         codex_result,
+        mcp_codex_result: false,
         agent_kind: context.agent_kind,
         session_id: context.agent_session_id,
         session_candidate: context.agent_session_candidate,

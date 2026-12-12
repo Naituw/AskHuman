@@ -43,7 +43,9 @@
 
 **Desktop 实时通道。** 在 26.1209.22210（运行时 0.177.1）上，独立进程改名后，列表接口、索引和数据库都能读到新名，用户看到的窗口仍保留旧名。在同一窗口用内置工具写入相同的新名后，用户确认立即更新。临时目录内的两个 app-server 也复现了区别，只有执行改名的进程收到 `thread/name/updated`。
 
-总开关和原生同步开启时，daemon 认出 Desktop 线程就返回调用说明，暂不发布候选名。当前 Agent 通过 `mcp__codex_app__set_thread_title` 命名当前线程，再用 `set_session_title` 的 `codexResult` 或 `agents title --codex-<结果> -- "<标题>"` 报告一次结果。
+总开关和原生同步开启时，daemon 认出 Desktop 线程就返回调用说明，暂不发布候选名。当前 Agent 通过 `mcp__codex_app__set_thread_title` 命名当前线程，再按说明报告一次结果。
+
+升级 AskHuman 后，已打开的会话可能仍在使用旧 MCP 进程。旧进程会丢弃不认识的 `codexResult` 字段，把成功回报当作新的改名请求，导致历史只留下疑似手动改名的记录。daemon 根据本次 `set-title` 请求选择回报方式。带有 `mcp_codex_result: true` 的 MCP 使用 `set_session_title` 的 `codexResult`，其余调用方使用已安装的 `AskHuman agents title --codex-<结果> -- "<标题>"`。
 
 - `applied` 带回工具返回的标题。核对原生名字相同后再更新 AskHuman、历史和同步基线，不再另起进程写一次。
 - `protected` 表示 Desktop 明确拒绝修改用户手动选择的名字。撤下显式标题，保留原生名，告诉 Agent 停止在这个线程自动命名。保护标记沿用显式标题库的期限和容量，不参与历史回填。

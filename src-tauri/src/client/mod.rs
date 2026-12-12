@@ -831,6 +831,7 @@ pub fn agent_control_request(
         title: None,
         clear_title: false,
         session_candidate: None,
+        mcp_codex_result: false,
     };
     rt.block_on(async {
         let (mut reader, mut writer) = connect_split().await.ok()?;
@@ -866,13 +867,9 @@ pub enum SetSessionTitleOutcome {
 /// Send an explicit session title update (or clear) to an already-running daemon.
 /// Never spawns a stopped daemon and never keeps an idle daemon alive.
 pub fn set_session_title(
-    agent_kind: Option<String>,
-    session_id: Option<String>,
-    session_candidate: Option<String>,
-    hint_pid: Option<u32>,
+    caller: &crate::agents::title_sync::Caller,
     native_result: Option<crate::agents::title_sync::NativeTitleResult>,
     title: Option<String>,
-    clear_title: bool,
 ) -> SetSessionTitleOutcome {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -882,17 +879,17 @@ pub fn set_session_title(
     };
     // Preserve the normal IPC allowance even if the transcript search needs its entire budget.
     let mut reply_timeout = Duration::from_millis(500);
-    if !clear_title && matches!(agent_kind.as_deref(), Some("claude" | "pi")) {
+    if title.is_some() && matches!(caller.agent_kind.as_deref(), Some("claude" | "pi")) {
         reply_timeout += crate::agents::title::RENAME_LOOKUP_BUDGET;
     }
     let msg = ClientMsg::AgentEvent {
-        agent: agent_kind.unwrap_or_default(),
+        agent: caller.agent_kind.clone().unwrap_or_default(),
         event: native_result
             .map_or("set-title", |result| result.event())
             .into(),
-        session_id: session_id.unwrap_or_default(),
+        session_id: caller.session_id.clone().unwrap_or_default(),
         pid: None,
-        hint_pid,
+        hint_pid: caller.hint_pid,
         cwd: None,
         transcript_path: None,
         launch_id: None,
@@ -903,9 +900,10 @@ pub fn set_session_title(
         failed: false,
         observation: None,
         stop_gate: false,
+        clear_title: title.is_none(),
         title,
-        clear_title,
-        session_candidate,
+        session_candidate: caller.session_candidate.clone(),
+        mcp_codex_result: caller.mcp_codex_result,
     };
     rt.block_on(async {
         use tokio::io::AsyncWriteExt;
