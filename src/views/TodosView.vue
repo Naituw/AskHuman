@@ -368,6 +368,14 @@ function openNextWaiting(): void {
   void nextTick(() => focusTodoRow(next.id));
 }
 
+/** After opening on a project: show the preselected todo's thread while it is still open, else focus the add box. */
+function focusPreselection(todo?: string | null): Promise<void> {
+  if (todo && entries.value.some((entry) => entry.id === todo)) {
+    return openThreadIn(selected.value, todo);
+  }
+  return focusAddInput();
+}
+
 /** From the "All todos" aggregate: go to the project, then open the thread. */
 async function openThreadIn(key: string, id: string): Promise<void> {
   await openProject(key, id);
@@ -1444,7 +1452,8 @@ onMounted(async () => {
   } catch {
     /* 读取失败：保持兜底外观 */
   }
-  const preselect = new URLSearchParams(window.location.search).get("project");
+  const params = new URLSearchParams(window.location.search);
+  const preselect = params.get("project");
   if (preselect) selected.value = preselect;
   // 设置变更实时生效（主题/语言/提交快捷键与设置窗口同宿主进程广播）。
   unlistenSettings = await listen<{
@@ -1461,16 +1470,19 @@ onMounted(async () => {
     void reloadAll();
   });
   // 窗口已开时再次带预选项目打开（托盘 agent「添加待办」/ Agent 卡片入口）→ 切换选中项目。
-  unlistenGoto = await listen<string>("todos-goto-project", async (e) => {
-    if (typeof e.payload === "string" && e.payload) {
-      selected.value = e.payload;
+  unlistenGoto = await listen<string | { project: string; todo: string }>(
+    "todos-goto-project",
+    async ({ payload }) => {
+      const { project, todo } = typeof payload === "string" ? { project: payload } : payload;
+      if (!project) return;
+      selected.value = project;
       showAll.value = false;
       drawerOpen.value = false;
       resetViewState();
       await reloadAll();
-      await focusAddInput();
-    }
-  });
+      await focusPreselection(todo);
+    },
+  );
   unlistenPreviewIndex = await listen<number>("preview-index", (event) => {
     const context = todoPreviewContext.value;
     if (!context) return;
@@ -1515,7 +1527,7 @@ onMounted(async () => {
       startSyncStatus();
     })
   );
-  if (preselect) await focusAddInput();
+  if (preselect) await focusPreselection(params.get("todo"));
 });
 
 onBeforeUnmount(() => {

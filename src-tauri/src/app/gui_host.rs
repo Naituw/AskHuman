@@ -2405,7 +2405,7 @@ pub(crate) fn finish_hosted_window_open(
 /// 设置窗口 = 初始定位 tab（如 "channel"，None 用默认 tab）；待办/新建任务窗口 = 预选项目 key；
 /// 安装向导窗口 = 目标页（`agents` | `remote` | `done`，None 用第一页）。
 /// `target.session` 用于 Agent 窗口预选或插话窗口唯一键；`target.agent/cwd` 仅插话窗口使用；
-/// `todo` 仅新建任务窗口使用。
+/// `todo` preselects a todo in Todos or NewTask.
 pub(crate) fn open_window(
     app: &AppHandle,
     kind: WindowKind,
@@ -2447,9 +2447,13 @@ pub(crate) fn open_window(
             None => return, // session 缺失：无法定位目标 agent，忽略。
         },
         // `param` 槽位在待办窗口语义下是「预选项目 key」（spec todo-whats-next D9）。
-        WindowKind::Todos => {
-            crate::app::create_todos_window(app, &cfg, param.as_deref(), pin_above_popup)
-        }
+        WindowKind::Todos => crate::app::create_todos_window(
+            app,
+            &cfg,
+            param.as_deref(),
+            todo.as_deref(),
+            pin_above_popup,
+        ),
         // `param` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
         WindowKind::NewTask => crate::app::create_new_task_window(
             app,

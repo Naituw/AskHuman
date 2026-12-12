@@ -251,7 +251,7 @@ describe("TodoRefPanel", () => {
       expect(wrapper.find(".td-item-remove").exists()).toBe(false);
       // The way to the todo's own project stays.
       await wrapper.get(".todo-ref-open").trigger("click");
-      expect(ipc.openTodos).toHaveBeenCalledWith("/project");
+      expect(ipc.openTodos).toHaveBeenCalledWith("/project", "t1");
       for (const write of writes()) expect(write).not.toHaveBeenCalled();
     });
 
@@ -294,10 +294,10 @@ describe("TodoRefPanel", () => {
     expect(wrapper.find("textarea").exists()).toBe(false);
   });
 
-  it("opens the todo window on the project", async () => {
+  it("opens the todo window on the referenced todo", async () => {
     const wrapper = await render(pending());
     await wrapper.get(".todo-ref-open").trigger("click");
-    expect(ipc.openTodos).toHaveBeenCalledWith("/project");
+    expect(ipc.openTodos).toHaveBeenCalledWith("/project", "t1");
   });
 
   it("keeps a paste in the note box away from the popup", async () => {

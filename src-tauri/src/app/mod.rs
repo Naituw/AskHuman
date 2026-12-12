@@ -1478,7 +1478,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     // 预选项目在 AppState.project（CLI 探测的 cwd git 根）。
                     let project = app.state::<AppState>().project.clone();
                     let preselect = (!project.is_empty()).then_some(project.as_str());
-                    let _ = create_todos_window(app, &config, preselect, popup_pin(app, &config))?;
+                    let _ =
+                        create_todos_window(app, &config, preselect, None, popup_pin(app, &config))?;
                 }
                 View::GuiHost => {
                     let config = AppConfig::load_without_secrets();
@@ -2646,6 +2647,7 @@ pub(crate) fn create_todos_window<R, M>(
     manager: &M,
     config: &AppConfig,
     project_override: Option<&str>,
+    todo: Option<&str>,
     pin_above_popup: bool,
 ) -> tauri::Result<bool>
 where
@@ -2657,7 +2659,11 @@ where
         // 已开窗时带新预选项目 → 通知前端切换（与设置窗口 goto-tab 同模式）。
         if let Some(key) = project_override {
             use tauri::Emitter;
-            let _ = w.emit("todos-goto-project", key.to_string());
+            let payload = match todo {
+                Some(id) => serde_json::json!({ "project": key, "todo": id }),
+                None => serde_json::json!(key),
+            };
+            let _ = w.emit("todos-goto-project", payload);
         }
         return Ok(false);
     }
@@ -2668,6 +2674,10 @@ where
     if let Some(key) = project_override {
         url.push_str("&project=");
         url.push_str(&urlencode(key));
+        if let Some(id) = todo {
+            url.push_str("&todo=");
+            url.push_str(&urlencode(id));
+        }
     }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
