@@ -119,7 +119,9 @@ pub fn parse_bool(s: &str) -> Result<bool, String> {
 
 /// 取「不含密钥真值」的配置 `Value`，并把各密钥键替换为 `●●●`（已设）/ 空串（未设）。
 pub fn redacted_value() -> Value {
-    redact(&AppConfig::load_without_secrets(), secret_is_set)
+    let mut cfg = AppConfig::load_without_secrets();
+    cfg.session_title = cfg.session_title.for_display();
+    redact(&cfg, secret_is_set)
 }
 
 /// `cfg` as JSON with every secret key replaced by the marker. A key that is not a real config

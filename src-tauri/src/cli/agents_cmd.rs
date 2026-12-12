@@ -340,7 +340,7 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
         }
     };
     let cfg = crate::config::AppConfig::load_without_secrets().session_title;
-    if !cfg.enabled {
+    if !cfg.enabled() {
         if verbose {
             print_line("skipped: disabled");
         }

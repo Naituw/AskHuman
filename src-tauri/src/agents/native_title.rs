@@ -398,7 +398,7 @@ pub fn claude_hook_answer(
     let dir = crate::paths::native_title_outbox_dir();
     // A title queued while the switches were on is not applied once they are off.
     let cfg = crate::config::AppConfig::load_without_secrets().session_title;
-    if !cfg.enabled || !cfg.sync_native {
+    if !cfg.enabled() || !cfg.sync_native {
         discard_in(&dir, AgentKind::Claude, session_id);
         return None;
     }

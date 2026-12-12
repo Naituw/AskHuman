@@ -820,9 +820,9 @@ impl SessionTitleAgents {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionTitleConfig {
-    /// "Allow Agents to update the session title" (default on). Off: the managed protocols
-    /// carry no title rule and `AskHuman agents title` does nothing (`skipped: disabled`).
-    pub enabled: bool,
+    /// Only a saved choice pins the switch. Other saves must keep following the release default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Which Agents' protocols carry the rule. The command itself follows `enabled` alone.
     pub per_agent: SessionTitleAgents,
     /// Rename the outer terminal or multiplexer (Rex, tmux, Zellij, the terminal tab).
@@ -837,7 +837,7 @@ pub struct SessionTitleConfig {
 impl Default for SessionTitleConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: None,
             per_agent: SessionTitleAgents::default(),
             sync_terminal: true,
             sync_native: true,
@@ -847,9 +847,19 @@ impl Default for SessionTitleConfig {
 }
 
 impl SessionTitleConfig {
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    /// The UI and CLI show a concrete switch even when there is no stored preference.
+    pub fn for_display(mut self) -> Self {
+        self.enabled = Some(self.enabled());
+        self
+    }
+
     /// Whether `kind`'s managed protocol carries the title rule.
     pub fn rule_for(&self, kind: crate::agents::AgentKind) -> bool {
-        self.enabled && self.per_agent.get(kind)
+        self.enabled() && self.per_agent.get(kind)
     }
 }
 
@@ -1100,22 +1110,25 @@ mod tests {
     }
 
     #[test]
-    fn session_title_defaults_to_everything_on() {
+    fn session_title_defaults_off_without_changing_the_subordinate_switches() {
         let cfg = AppConfig::default().session_title;
-        assert!(cfg.enabled && cfg.sync_terminal && cfg.sync_native && cfg.record_history);
+        assert!(cfg.enabled.is_none() && !cfg.enabled());
+        assert!(cfg.sync_terminal && cfg.sync_native && cfg.record_history);
         for kind in crate::agents::AgentKind::ALL {
             assert!(cfg.per_agent.get(kind), "{kind:?}");
-            assert!(cfg.rule_for(kind), "{kind:?}");
+            assert!(!cfg.rule_for(kind), "{kind:?}");
         }
     }
 
     #[test]
-    fn an_old_session_title_section_keeps_the_new_switches_on() {
-        // P1 shipped only `recordHistory`; upgrading must not switch anything else off.
+    fn an_old_session_title_section_keeps_following_the_release_default() {
         let old: AppConfig =
             serde_json::from_str(r#"{"sessionTitle":{"recordHistory":false}}"#).unwrap();
         assert!(!old.session_title.record_history);
-        assert!(old.session_title.enabled);
+        assert!(!old.session_title.enabled());
+        assert!(serde_json::to_value(&old).unwrap()["sessionTitle"]
+            .get("enabled")
+            .is_none());
         assert!(old.session_title.sync_terminal && old.session_title.sync_native);
         assert!(old.session_title.per_agent.claude);
 
@@ -1132,7 +1145,7 @@ mod tests {
     #[test]
     fn session_title_round_trips_in_camel_case() {
         let mut cfg = AppConfig::default();
-        cfg.session_title.enabled = false;
+        cfg.session_title.enabled = Some(false);
         cfg.session_title.per_agent.pi = false;
         cfg.session_title.sync_terminal = false;
         let json = serde_json::to_value(&cfg).unwrap();
@@ -1147,11 +1160,14 @@ mod tests {
     #[test]
     fn the_title_rule_needs_the_master_switch_and_the_agents_row() {
         use crate::agents::AgentKind;
-        let mut cfg = SessionTitleConfig::default();
+        let mut cfg = SessionTitleConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
         cfg.per_agent.grok = false;
         assert!(cfg.rule_for(AgentKind::Claude));
         assert!(!cfg.rule_for(AgentKind::Grok));
-        cfg.enabled = false;
+        cfg.enabled = Some(false);
         assert!(!cfg.rule_for(AgentKind::Claude));
     }
 

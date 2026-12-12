@@ -125,7 +125,7 @@ fn session_title_rule_enabled(agent: Option<AgentKind>) -> bool {
     let cfg = AppConfig::load_without_secrets().session_title;
     match agent {
         Some(kind) => cfg.rule_for(kind),
-        None => cfg.enabled,
+        None => cfg.enabled(),
     }
 }
 

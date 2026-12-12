@@ -13,7 +13,7 @@
 | D2 | 命令入口 | `AskHuman agents title` 是唯一入口；dotfiles 的 `agent-title` **直接删除，不留 shim**（只有两台电脑在用，升级后同一步清理，见 §10） |
 | D3 | 功能归属 | Rex / tmux / Zellij / OSC 2 容器同步、Antigravity 原生标题全部**搬进 AskHuman**；这是面向所有用户的产品功能，不再有「每人一个 Agent Title 封装」 |
 | D4 | 策略归属 | AskHuman 托管协议里加「会话标题」一节（覆盖 Cursor / Claude / Codex / Grok / Pi / Antigravity / DeepSeek Harness，含 MCP 变体），取代 my-skills 的 `auto-session-title` |
-| D5 | 默认状态 | 「允许 Agent 更新会话标题」**默认开启**（新装与升级后都开启并自动刷新协议；升级说明写明；一键可关） |
+| D5 | 默认状态 | 「允许 Agent 更新会话标题」暂时默认关闭。新装和缺少总开关的旧配置跟随版本默认值，已保存的开关继续有效。 |
 | D6 | 设置结构 | 总开关 + 每个 Agent 一行能力行 + 两个同步范围子开关（终端标题 / Agent 原生界面）+ 独立的「记录会话标题历史」开关 |
 | D7 | 原生回写 | 每个宿主 spike 通过 §5.2 的 4 条「有效性门槛」即落地，不再逐宿主二次确认；L1 也算有效；**不得为实测创建 Cursor 任务** |
 | D8 | 历史范围 | 记录所有「有效展示标题」的变化（Agent 显式 / 你手动改名 / 宿主自动生成；不记首条提示词占位）；永久保留，全局 5 万事件上限；清空历史时一并清除；首次启动回填 |
@@ -106,7 +106,7 @@ AskHuman 界面的展示优先级不变：显式（或被手动改名取代）> 
 }
 ```
 
-- `enabled` = 「允许 Agent 更新会话标题」。关闭：协议里不再有该节 + 命令 `skipped: disabled`。
+- 上例是手动开启后的配置。缺少 `enabled` 时，使用当前版本的默认值（关闭）。保存其他偏好时保留缺省状态。显式设置 `true` 或 `false` 后，即使版本默认值变化也继续沿用，执行 `AskHuman config unset sessionTitle.enabled` 可恢复跟随默认值。关闭时生成的协议不含命名规则，MCP 新连接不提供命名工具，旧连接与 CLI 调用返回 `skipped: disabled`。
 - `perAgent` 只控制该 Agent 的协议里是否带这一节（命令本身是否生效仍由 `enabled` 决定）。
 - `syncTerminal` 控制 (1)；`syncNative` 控制 (2)(4)；(3) 永远随 `enabled`。
 - `recordHistory` 只控制标题历史的**记录**（见 §6.5）；不影响命令。
@@ -300,8 +300,8 @@ Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字
   - 编排器与各层在 `agents/title_sync.rs`，CLI 与 MCP 共用：终端层（Rex → tmux → Zellij → OSC 2，首个命中即止，命中后失败也不再落到下一个）、Antigravity 层（只连回环地址，token 不出本机；MCP 调用必须绑定到环境里的那个会话才走这一层）、AskHuman 层（daemon IPC，MCP 里放进 `spawn_blocking`）；终端与会话命名并发。Antigravity 核对原生结果后才向 daemon 发布。Rex / tmux / Zellij 的命令都带 `--`，以 `-` 开头的标题仍是标题。标题进入任何一层之前统一清洗并截到 64 字，去掉控制字符与双向标记。
   - 命令增加 `--dry-run`（只打印每层会做什么，永不动真实终端与宿主；沿用 `agent-title` 的同名选项）与 `-v`（每层一行 `✓ / – / ✗`）；除用法错误外退出码恒为 0。`--clear` 只触达 AskHuman 层。
   - MCP 工具 `set_session_title { title, clear?, codexResult? }` 已加入工具目录、Grok 侧信道绑定、Claude / Cursor 的 hook 绑定与权限白名单；总开关关闭时 MCP 服务把该工具撤掉。Codex / Claude 的权限白名单同时放行 `agents title`（`--history` / `--clear` / `--dry-run` / `-v` 与 `--` 之后的字面标题），否则每次命名都会弹权限确认。
-  - 设置：`AppConfig.sessionTitle`（总开关、`perAgent`、`syncTerminal`、`syncNative`、`recordHistory`，缺省全开）；Agents 页新增「会话标题」一组（含「清除标题历史」），各 Agent 页在已接入时多一行「会话标题规则」。保存走 `save_session_title_settings`，只重渲染规则真正变化的 Agent，并返回逐 Agent 的结果（失败可重试）；`AskHuman config set/unset sessionTitle.*` 同样重渲染。没有新增 `AgentModeStatus.title`：行状态由配置 + 现有 `ruleNeedsUpdate` 得出，原生等级标注（L0 / L1 / L2）随 P3 各宿主结论一起加，见下文 `AgentModeStatus.titleNative`。
-  - 与 D5 的差异：升级 AskHuman 后**不会**静默改写你的 Agent 规则文件（这是全项目的托管产物约定：升级只显示「有更新」，由你点「更新」或运行 `AskHuman agents update`）。所以「默认开启」对新装与已装用户都成立，但已装用户要点一次「更新」规则才会带上这一节；发布说明里写明这一步。
+  - 设置：`AppConfig.sessionTitle`（总开关、`perAgent`、`syncTerminal`、`syncNative`、`recordHistory`，总开关默认关闭，其余偏好默认开启）；Agents 页新增「会话标题」一组（含「清除标题历史」），各 Agent 页在已接入时多一行「会话标题规则」。保存走 `save_session_title_settings`，只重渲染规则真正变化的 Agent，并返回逐 Agent 的结果（失败可重试）；`AskHuman config set/unset sessionTitle.*` 同样重渲染。没有新增 `AgentModeStatus.title`：行状态由配置 + 现有 `ruleNeedsUpdate` 得出，原生等级标注（L0 / L1 / L2）随 P3 各宿主结论一起加，见下文 `AgentModeStatus.titleNative`。
+  - 升级不会静默改写 Agent 规则文件。在设置中手动切换总开关时刷新已接入的 Agent。升级前的旧规则可通过「更新」或 `AskHuman agents update` 刷新。
 
 ### P3 逐宿主原生回写
 
@@ -344,7 +344,7 @@ Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字
 | TUI 刷新终端标题覆盖 OSC 2 | Rex / tmux / Zellij 优先；OSC 2 视为尽力而为 |
 | 终端转义注入 | 统一 sanitize 后再写任何 TTY |
 | 写回被误判为手动改名 | §3.3 的 baseline 推进 + `nativeSyncedTitle` |
-| 默认开启改变所有升级用户的 Agent 行为 | 升级说明写明；设置一键关；子开关可单独关终端 / 原生同步 |
+| 老版本已把默认开启写进配置 | 已写入的值与用户主动选择无法区分，升级时保留。用户可以手动关闭或重置。 |
 | 多进程并发追加 / 压缩 | `FileLock` + 原子重写；读取容忍坏行；重复事件在读取时折叠 |
 | 标题历史含敏感信息 | 仅本机，`0600`；`recordHistory` 可关；清空历史联动；iOS 只传有限条数 |
 | 第一次升级后协议刷新失败 | 沿用现有「更新」按钮与状态胶囊；失败不影响命令本身 |

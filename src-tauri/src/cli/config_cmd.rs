@@ -75,6 +75,8 @@ fn get(args: &[String], lang: Lang) -> Result<(), String> {
     }
 }
 
+const TITLE_SWITCH: &str = "sessionTitle.enabled";
+
 fn set(args: &[String], lang: Lang) -> Result<(), String> {
     crate::development::routing::require_config_writes()?;
     let key = args
@@ -116,6 +118,10 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
             "用法: config set <键> <值>",
         )
     })?;
+    // Only materialize the optional scalar on a direct edit, never on unrelated writes.
+    if key == TITLE_SWITCH {
+        cfg.session_title = cfg.session_title.for_display();
+    }
     let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
     let existing = cfgio::get_path(&v, &key)
         .ok_or_else(|| {
@@ -199,23 +205,27 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
         return Ok(());
     }
     // 非密钥：重置为默认值。
-    let defaults = serde_json::to_value(AppConfig::default()).unwrap_or(Value::Null);
-    let def = cfgio::get_path(&defaults, key)
-        .ok_or_else(|| {
-            cfgio::t(
-                lang,
-                &format!("unknown config key: {key}"),
-                &format!("未知配置键: {key}"),
-            )
-        })?
-        .clone();
     let mut cfg = AppConfig::load_without_secrets();
-    let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
-    cfgio::set_path(&mut v, key, def)?;
-    cfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    if key == TITLE_SWITCH {
+        cfg.session_title.enabled = None;
+    } else {
+        let defaults = serde_json::to_value(AppConfig::default()).unwrap_or(Value::Null);
+        let def = cfgio::get_path(&defaults, key)
+            .ok_or_else(|| {
+                cfgio::t(
+                    lang,
+                    &format!("unknown config key: {key}"),
+                    &format!("未知配置键: {key}"),
+                )
+            })?
+            .clone();
+        let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
+        cfgio::set_path(&mut v, key, def)?;
+        cfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    }
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }

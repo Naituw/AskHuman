@@ -55,9 +55,9 @@ beforeEach(() => {
 });
 
 describe("the session title settings", () => {
-  it("show everything on when the configuration has no such section yet", () => {
+  it("keep the master switch off when the configuration has no such section yet", () => {
     const { api } = mountIntegration();
-    expect(api.sessionTitle.value).toEqual(sessionTitleSettings());
+    expect(api.sessionTitle.value).toEqual(sessionTitleSettings({ enabled: false }));
   });
 
   it("show what the configuration holds, filling an Agent it does not name", () => {
@@ -81,7 +81,7 @@ describe("the session title settings", () => {
 
 describe("saving them", () => {
   it("sends the changed copy, and keeps what shows until the save is back", async () => {
-    const { api, config } = mountIntegration();
+    const { api, config } = mountIntegration(sessionTitleSettings());
     let finish!: (saved: unknown) => void;
     ipc.saveSessionTitleSettings.mockReturnValue(new Promise((resolve) => (finish = resolve)));
 

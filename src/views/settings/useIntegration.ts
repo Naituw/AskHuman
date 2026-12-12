@@ -706,12 +706,12 @@ export function useIntegration(
   const sessionTitleResults = ref<CollaborationStyleApplyResult[]>([]);
   const sessionTitleMessage = ref("");
 
-  /** The settings as the window holds them; everything on until a save says otherwise. */
+  /** The backend resolves the master switch. Keep it off until the settings arrive. */
   const sessionTitle = computed<SessionTitleConfig>(() => {
     const saved = config.value?.sessionTitle;
     const on = Object.fromEntries(AGENTS.map((agent) => [agent.id, true])) as Record<AgentId, boolean>;
     return {
-      enabled: saved?.enabled ?? true,
+      enabled: saved?.enabled ?? false,
       perAgent: { ...on, ...saved?.perAgent },
       syncTerminal: saved?.syncTerminal ?? true,
       syncNative: saved?.syncNative ?? true,
