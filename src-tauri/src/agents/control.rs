@@ -24,6 +24,23 @@ pub struct ControlSignal {
     pub status: Option<String>,
     #[serde(default)]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename: Option<PiTitleSignal>,
+}
+
+/// A title result is separate from delivery of a message and never starts a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum PiTitleSignal {
+    Ready,
+    Applied { title: String },
+    Protected { title: String, name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiRename {
+    pub title: String,
+    pub previous: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +55,8 @@ pub struct ControlCommand {
 pub struct ControlReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<ControlCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename: Option<PiRename>,
 }
 
 /// A native continuation typed in the Mac console for an idle or ended session.
@@ -434,6 +453,14 @@ impl ControlStore {
                 seen: Instant::now(),
             },
         );
+        // An acknowledgement can arrive while a phone message is queued.
+        // Only the regular control request can receive that message.
+        if matches!(
+            signal.rename,
+            Some(PiTitleSignal::Applied { .. } | PiTitleSignal::Protected { .. })
+        ) {
+            return Ok(ControlReply::default());
+        }
         if let Some(id) = signal.operation_id.as_ref() {
             let Some(operation) = inner.operations.get_mut(id) else {
                 bail!("unknown control acknowledgment");
@@ -483,6 +510,7 @@ impl ControlStore {
         operation.status = "dispatched".into();
         self.persist(operation)?;
         Ok(ControlReply {
+            rename: None,
             operation: Some(ControlCommand {
                 id: operation.id.clone(),
                 text: operation.text.clone(),
@@ -587,6 +615,7 @@ mod tests {
             operation_id: None,
             status: None,
             turn_id: None,
+            rename: None,
         };
         store.poll("s", &signal).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
@@ -618,10 +647,16 @@ mod tests {
             operation_id: None,
             status: None,
             turn_id: None,
+            rename: None,
         };
         store.poll("s", &signal).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         store.begin(operation(id.clone(), &generation)).unwrap();
+        signal.rename = Some(PiTitleSignal::Applied {
+            title: "Test".into(),
+        });
+        assert!(store.poll("s", &signal).unwrap().operation.is_none());
+        signal.rename = Some(PiTitleSignal::Ready);
         assert_eq!(store.poll("s", &signal).unwrap().operation.unwrap().id, id);
         assert!(store.poll("s", &signal).unwrap().operation.is_none());
         store
@@ -710,6 +745,7 @@ mod tests {
             operation_id: None,
             status: None,
             turn_id: None,
+            rename: None,
         };
         store.poll("s", &signal).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
@@ -732,6 +768,7 @@ mod tests {
             operation_id: None,
             status: None,
             turn_id: None,
+            rename: None,
         };
         store.poll("s", &signal).unwrap();
         let id = uuid::Uuid::new_v4().to_string();

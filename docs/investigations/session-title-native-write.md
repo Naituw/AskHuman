@@ -18,7 +18,7 @@
 | Antigravity | 命令进程先读 `GetConversation`，必要时调用 `UpdateConversation` | **L2 实时** | 沿用既有通道 | 以原生回复为准 | 只连回环地址 | 保留无法确认来源的自定义名 | CLI 内置接口说明及隔离回环测试（§6） |
 | DeepSeek Harness（`dsh`，预览版） | 宿主的 `sessionController.rename`（AskHuman 插件在宿主里，守护进程经宿主长连接下发） | **L2 实时**（需要有已连接的宿主） | 真机实测：`dsh web` 侧栏不刷新页面就换成新标题 | 真机实测：重启 `dsh web` 后会话列表仍是该标题 | 宿主的公开服务（dsh 文档里供界面远程调用的 `rename`），不碰 dsh 的私有文件 | 真机实测：在 dsh 里手动改名后 AskHuman 跟随、守护进程不回写，之后的显式标题再次生效 | 真实 `@deepseek-ai/dsh@0.2.2-rc.5` + 隔离实例 + mock 模型，CLI 与 MCP 两种模式，见 §8 |
 | Grok CLI（统一版，Unix） | 会话所属进程的 `SetSessionTitle` | **L2 实时** | 当前窗口、状态栏、恢复列表 | 重启后保留 | 只用该会话所属的本地接口 | 保留手动名 | 2.0.15 隔离实测，见 §4 |
-| Pi | 无法在本机验证 | **L0** | — | — | — | — | 本机未装 Pi，见 §5 |
+| Pi | 托管扩展调用 `pi.setSessionName()` | **L2 实时** | 窗口标题和底栏 | 重启后保留 | 已有控制通道 | 保护手动名，不发送消息 | 1.10.0 隔离实测，见 §5 |
 | Cursor 旧版 / cursor-agent | 标题在私有 `state.vscdb` / `store.db` | **L0** | — | — | 无安全通道 | — | 放弃 |
 
 等级以 `native_title::level` 为唯一来源；设置页（Agents → 各 Agent →「会话标题规则」）从后端读取同一张表并如实标注。
@@ -91,7 +91,13 @@ hook 取出标题时核对当前显式标题和转录中的自定义名，忽略
 
 ## 5. Pi
 
-候选通道是托管扩展里的 `pi.setSessionName()`（走现有 `__agent-control` 通道，会话文件的 `session_info{name}` 是其落盘形式）。本机未安装 Pi，无法验证可见、持久、延迟。→ **L0**，已记入项目待办（需要在装有 Pi 的环境里确认）。
+2026-12-12 在 macOS 上用 Pi 1.10.0、临时 HOME、离线会话和测试扩展验证了[官方扩展接口](https://docs.pi.dev/latest/extensions#pisetsessionnamename)。已有用户消息的测试会话在调用 `pi.setSessionName()` 后，窗口标题与底栏立即更新，Pi 自己追加 `session_info`，重新打开仍显示新名。通过已有控制通道投递，三次测试从请求到显示用时约 0.2 到 1.5 秒。
+
+用安装后的 AskHuman 在临时目录通过 `agents mode pi cli` 生成正式扩展，在 Pi 本身的终端命令中触发改名。三次更新用时约 0.75 到 1.2 秒，同名未重复写入。排队后立即用 `/name` 手动命名，Pi 和 AskHuman 都保留了手动名。
+
+开启会话追踪或结束确认后，扩展会主动联系 AskHuman。复用原来的 `__agent-control` 通道，不增加定时器。普通的控制请求可以同时接收消息和标题，标题回执不会取走排队中的消息。外部 RPC 宿主和未更新的旧扩展不会接收改名请求。
+
+`/name` 和扩展改名使用同一字段。请求时最多用一秒向前查找最近的名字。只有上次已确认写入的自定义名可以被替换。应用时再检查 `pi.getSessionName()`，用户已改名则保留。仅在 Pi 确认新名且请求仍有效时记录成功。关闭同步、清空、过期和已被替换的请求不再应用。
 
 ## 6. Antigravity 与容器层
 

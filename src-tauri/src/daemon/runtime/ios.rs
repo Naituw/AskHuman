@@ -1109,6 +1109,7 @@ mod tests {
                     operation_id: None,
                     status: None,
                     turn_id: None,
+                    rename: None,
                 },
             )
             .unwrap();

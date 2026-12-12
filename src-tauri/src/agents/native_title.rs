@@ -14,7 +14,7 @@
 //! | Antigravity | language-server call the command makes itself (`title_sync`) | at once |
 //! | DeepSeek Harness | the host's session controller `rename`, through the host link | at once |
 //! | Grok CLI (unified, Unix) | SetSessionTitle on the session lease owner | at once |
-//! | Pi | none verified | never |
+//! | Pi | managed extension on the existing control channel | at once |
 //!
 //! The daemon calls [`Writer::write`] after the explicit title is stored, off the reply path, and
 //! marks the title as written (`session_titles::mark_native_synced`) when the host took it.
@@ -47,7 +47,8 @@ pub fn level(kind: AgentKind) -> Level {
         }
         AgentKind::Claude => Level::Later,
         AgentKind::Grok if cfg!(unix) => Level::Live,
-        AgentKind::Grok | AgentKind::Pi => Level::None,
+        AgentKind::Grok => Level::None,
+        AgentKind::Pi => Level::Live,
     }
 }
 
@@ -100,11 +101,10 @@ impl Writer for SystemWriter {
         match request.kind {
             AgentKind::Cursor => cursor(&request).await,
             AgentKind::Codex => codex(request).await,
-            AgentKind::Claude => claude(request).await,
+            AgentKind::Claude | AgentKind::Pi => queue_for_agent(request).await,
             AgentKind::Dsh => dsh(crate::dsh_host::manager(), &request).await,
             AgentKind::Antigravity => Outcome::Skipped("the command writes it itself".into()),
             AgentKind::Grok => super::grok_title::write(request).await,
-            AgentKind::Pi => Outcome::Skipped("the Agent has no channel for it".into()),
         }
     }
 
@@ -210,16 +210,23 @@ async fn codex(request: Request) -> Outcome {
     }
 }
 
-async fn claude(request: Request) -> Outcome {
+async fn queue_for_agent(request: Request) -> Outcome {
     let queued = tokio::task::spawn_blocking(move || {
-        // The title leaves in the answer of Claude's `UserPromptSubmit` hook: without the
-        // lifecycle hooks nothing would ever take it from the outbox.
-        if !crate::integrations::agent_lifecycle::tracking_installed(AgentKind::Claude) {
-            return Outcome::Skipped("Claude Code's lifecycle hooks are not installed".into());
+        let active = if request.kind == AgentKind::Pi {
+            let extension = crate::integrations::pi_extension::status();
+            extension.lifecycle || extension.stop
+        } else {
+            crate::integrations::agent_lifecycle::tracking_installed(AgentKind::Claude)
+        };
+        if !active {
+            return Outcome::Skipped(format!(
+                "{} has no active title receiver",
+                request.kind.label()
+            ));
         }
         match queue_in(
             &crate::paths::native_title_outbox_dir(),
-            AgentKind::Claude,
+            request.kind,
             &request.session_id,
             &request.title,
             now_ms(),
@@ -322,6 +329,35 @@ fn discard_in(dir: &Path, kind: AgentKind, session_id: &str) {
     }
 }
 
+/// Only a regular poll from a title-aware Pi extension can take a queued name.
+pub(crate) fn take_pi_title(session_id: &str, enabled: bool) -> Option<super::control::PiRename> {
+    let dir = crate::paths::native_title_outbox_dir();
+    take_pi_title_in(&dir, session_id, enabled, now_ms())
+}
+
+fn take_pi_title_in(
+    dir: &Path,
+    session_id: &str,
+    enabled: bool,
+    now: u64,
+) -> Option<super::control::PiRename> {
+    let kind = AgentKind::Pi;
+    // Most control messages have nothing to do with naming. Avoid a rename syscall
+    // and reading the title store when there is no queued title.
+    if !outbox_file(dir, kind, session_id)?.is_file() {
+        return None;
+    }
+    let queued = take_in(dir, kind, session_id, now)?;
+    if !enabled {
+        return None;
+    }
+    let entry = super::session_titles::get_entry(kind, session_id)?;
+    (queued.title == entry.title).then_some(super::control::PiRename {
+        title: queued.title,
+        previous: entry.native_synced_title,
+    })
+}
+
 /// The Claude Code hook events whose answer can name the conversation. Claude Code applies
 /// `sessionTitle` from these two only (investigated: `PreToolUse`, `PostToolUse` and `Stop` ignore
 /// it), so a title written in the middle of a turn waits for the next prompt or the next start.
@@ -420,7 +456,7 @@ mod tests {
             level(AgentKind::Grok),
             if cfg!(unix) { Level::Live } else { Level::None }
         );
-        assert_eq!(level(AgentKind::Pi), Level::None);
+        assert_eq!(level(AgentKind::Pi), Level::Live);
         // The daemon writes for every Agent that has a channel, except the one only the Agent's
         // own process can reach.
         let mut writes: Vec<_> = AgentKind::ALL
@@ -433,7 +469,40 @@ mod tests {
         if cfg!(unix) {
             expected.push("grok");
         }
+        expected.push("pi");
         assert_eq!(writes, expected);
+    }
+
+    #[test]
+    fn pi_rename_is_consumed_once_only_for_the_current_enabled_title() {
+        use super::super::{control::PiRename, session_titles};
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000;
+        let kind = AgentKind::Pi;
+        let queue = |name| queue_in(dir.path(), kind, SESSION, name, now).unwrap();
+        let take = |enabled| take_pi_title_in(dir.path(), SESSION, enabled, now);
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            session_titles::set_with_baseline(kind, SESSION, "First", None).unwrap();
+            session_titles::mark_native_synced(kind, SESSION, "First");
+            session_titles::set_with_baseline(kind, SESSION, "Next", Some("First")).unwrap();
+            queue("First");
+            assert_eq!(take(true), None);
+            queue("Next");
+            assert_eq!(take(false), None);
+            assert_eq!(take(true), None);
+            queue("Next");
+            assert_eq!(
+                take(true),
+                Some(PiRename {
+                    title: "Next".into(),
+                    previous: Some("First".into())
+                })
+            );
+            assert_eq!(take(true), None);
+            queue("Next");
+            session_titles::clear(kind, SESSION);
+            assert_eq!(take(true), None);
+        });
     }
 
     #[test]
@@ -590,7 +659,7 @@ mod tests {
             codex: crate::codex_desktop::Config::default(),
             host_pid: None,
         };
-        for kind in [AgentKind::Grok, AgentKind::Pi, AgentKind::Antigravity] {
+        for kind in [AgentKind::Grok, AgentKind::Antigravity] {
             assert!(
                 matches!(SystemWriter.write(request(kind)).await, Outcome::Skipped(_)),
                 "{kind:?}"
