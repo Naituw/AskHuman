@@ -15,7 +15,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::AgentKind;
+use super::{grok_title as grok_host, AgentKind};
 
 /// 标题最大展示长度（字符）。
 const MAX_TITLE_CHARS: usize = 80;
@@ -91,7 +91,7 @@ pub(crate) fn manual_native_title(
     let raw = match kind {
         AgentKind::Codex => crate::codex_desktop::session_manual_title(codex_config, session_id),
         AgentKind::Claude => claude_session_file(session_id).and_then(|p| claude_manual_title(&p)),
-        AgentKind::Grok => grok_session_dir(session_id).and_then(|d| grok_manual_title(&d)),
+        AgentKind::Grok => grok_manual_before_update(session_id).ok().flatten(),
         AgentKind::Pi => pi_session_file(session_id)
             .and_then(|p| pi_session_name(&p))
             .flatten(),
@@ -314,9 +314,7 @@ pub(crate) fn resolve_popup_title_tiered(
         AgentKind::Claude => claude_session_file(session_id)
             .and_then(|path| claude_session_name(&path))
             .map(Some),
-        AgentKind::Grok => grok_session_dir(session_id)
-            .and_then(|path| grok_session_name(&path))
-            .map(Some),
+        AgentKind::Grok => grok_saved_title(session_id).map(Some),
         AgentKind::Pi => pi_session_file(session_id).and_then(|path| pi_session_name(&path)),
         AgentKind::Dsh => dsh_session_file(session_id)
             .and_then(|path| claude_session_name(&path))
@@ -639,8 +637,25 @@ fn dsh_title(session_id: &str) -> Option<String> {
 /// 开头的块（`<user_info>`/`<git_status>` 等）才是注入上下文；故回退需先**解包** `<user_query>`，
 /// 不能直接套用 [`first_user_message`]（它会把所有以 `<` 开头的文本当注入块跳过）。
 fn grok_title(session_id: &str) -> Option<String> {
-    let dir = grok_session_dir(session_id)?;
-    grok_session_name(&dir).or_else(|| grok_first_query(&dir.join("chat_history.jsonl")))
+    grok_saved_title(session_id)
+        .or_else(|| grok_first_query(&grok_session_dir(session_id)?.join("chat_history.jsonl")))
+}
+
+fn grok_saved_title(session_id: &str) -> Option<String> {
+    if let Some(host) = grok_host::Session::find(session_id) {
+        return host.title().ok().flatten();
+    }
+    grok_session_name(&grok_session_dir(session_id)?)
+}
+
+pub(crate) fn grok_manual_before_update(session_id: &str) -> std::io::Result<Option<String>> {
+    if let Some(host) = grok_host::Session::find(session_id) {
+        return host.manual();
+    }
+    if let Some(name) = development_manual_title(AgentKind::Grok, session_id) {
+        return Ok(name);
+    }
+    Ok(grok_session_dir(session_id).and_then(|dir| grok_manual_title(&dir)))
 }
 
 pub(super) fn grok_session_dir(session_id: &str) -> Option<PathBuf> {

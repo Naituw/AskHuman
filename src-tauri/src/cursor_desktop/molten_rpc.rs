@@ -799,8 +799,18 @@ async fn set_session_title_in(
     else {
         return Ok(SessionTitleWrite::NotHosted);
     };
+    write_host_title(&endpoint.socket_path, sid, title, timeout).await
+}
+
+/// Cursor and Grok select their hosts differently but speak the same Connect RPC.
+pub(crate) async fn write_host_title(
+    socket: &Path,
+    sid: &str,
+    title: &str,
+    timeout: Duration,
+) -> Result<SessionTitleWrite, String> {
     call_json(
-        &endpoint.socket_path,
+        socket,
         "SetSessionTitle",
         &json!({ "sessionId": sid, "title": title }),
         timeout,

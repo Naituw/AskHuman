@@ -13,7 +13,8 @@
 //! | Claude Code | `sessionTitle` in the answer of the next `UserPromptSubmit` / `SessionStart` hook | from the next message or start |
 //! | Antigravity | language-server call the command makes itself (`title_sync`) | at once |
 //! | DeepSeek Harness | the host's session controller `rename`, through the host link | at once |
-//! | Grok, Pi | none verified | never |
+//! | Grok CLI (unified, Unix) | SetSessionTitle on the session lease owner | at once |
+//! | Pi | none verified | never |
 //!
 //! The daemon calls [`Writer::write`] after the explicit title is stored, off the reply path, and
 //! marks the title as written (`session_titles::mark_native_synced`) when the host took it.
@@ -45,6 +46,7 @@ pub fn level(kind: AgentKind) -> Level {
             Level::Live
         }
         AgentKind::Claude => Level::Later,
+        AgentKind::Grok if cfg!(unix) => Level::Live,
         AgentKind::Grok | AgentKind::Pi => Level::None,
     }
 }
@@ -101,9 +103,8 @@ impl Writer for SystemWriter {
             AgentKind::Claude => claude(request).await,
             AgentKind::Dsh => dsh(crate::dsh_host::manager(), &request).await,
             AgentKind::Antigravity => Outcome::Skipped("the command writes it itself".into()),
-            AgentKind::Grok | AgentKind::Pi => {
-                Outcome::Skipped("the Agent has no channel for it".into())
-            }
+            AgentKind::Grok => super::grok_title::write(request).await,
+            AgentKind::Pi => Outcome::Skipped("the Agent has no channel for it".into()),
         }
     }
 
@@ -415,7 +416,10 @@ mod tests {
         assert_eq!(level(AgentKind::Codex), Level::Live);
         assert_eq!(level(AgentKind::Dsh), Level::Live);
         assert_eq!(level(AgentKind::Claude), Level::Later);
-        assert_eq!(level(AgentKind::Grok), Level::None);
+        assert_eq!(
+            level(AgentKind::Grok),
+            if cfg!(unix) { Level::Live } else { Level::None }
+        );
         assert_eq!(level(AgentKind::Pi), Level::None);
         // The daemon writes for every Agent that has a channel, except the one only the Agent's
         // own process can reach.
@@ -425,7 +429,11 @@ mod tests {
             .map(AgentKind::as_str)
             .collect();
         writes.sort_unstable();
-        assert_eq!(writes, ["claude", "codex", "cursor", "dsh"]);
+        let mut expected = vec!["claude", "codex", "cursor", "dsh"];
+        if cfg!(unix) {
+            expected.push("grok");
+        }
+        assert_eq!(writes, expected);
     }
 
     #[test]
