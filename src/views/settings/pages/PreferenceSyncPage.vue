@@ -37,6 +37,7 @@ const draft = ref<SyncView>();
 const mode = ref<PreferencesRequest["mode"]>("");
 const stage = ref<"home" | "setup" | "scope" | "compare" | "review" | "leave">("home");
 const optional = ref<string[]>([]);
+const allOptionalSelected = computed(() => optionalPreferences.every((key) => optional.value.includes(key)));
 const alias = ref("");
 const decisions = ref<Record<string, Decision>>({});
 const busy = ref(false);
@@ -499,6 +500,11 @@ function isText(r: PreferenceRow) {
           )
         "
       >
+        <template #action>
+          <button class="btn" type="button" @click="optional = allOptionalSelected ? [] : [...optionalPreferences]">
+            {{ allOptionalSelected ? tr("取消全选", "Deselect all") : tr("全选", "Select all") }}
+          </button>
+        </template>
         <SRow v-for="key in optionalPreferences" :key="key" :title="label(key)">
           <SSwitch :label="label(key)" :model-value="optional.includes(key)" @change="setOptional(key, $event)" />
         </SRow>
