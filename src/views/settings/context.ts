@@ -5,6 +5,7 @@
 import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { saveSettings } from "../../lib/ipc";
+import { preferenceSnapshot, refreshPreferences } from "../../lib/preferenceSync";
 import type {
   AppConfig,
   SecretAction,
@@ -51,6 +52,13 @@ type ClearedKey =
 // settings window does.
 export function createCore() {
   const config = ref<AppConfig | null>(null);
+  let baseline: Record<string, string> = {};
+  watch(config, value => {
+    if (value) baseline = preferenceSnapshot(value);
+  }, { flush: "sync" });
+  function acceptPreferences(values: Record<string, unknown>) {
+    if (config.value) refreshPreferences(config.value, baseline, values);
+  }
   // Set from `get_settings`: true when this window must not change the everyday Agent integration
   // (a Dev instance), in which case the Agents page does not exist.
   const everydayIntegrationsReadOnly = ref(false);
@@ -110,7 +118,10 @@ export function createCore() {
         secretCleared.value.iosBroker
       ),
     };
-    await saveSettings(config.value, actions);
+    const snapshot = preferenceSnapshot(config.value);
+    const changed = Object.keys(snapshot).filter(key => snapshot[key] !== baseline[key]);
+    await saveSettings(config.value, actions, changed);
+    for (const key of changed) baseline[key] = snapshot[key];
     savedTick.value += 1;
     // Reflect the saved state: a set secret becomes a "Saved" placeholder, a cleared one becomes
     // empty. Wipe the field so the secret is never re-sent on subsequent saves.
@@ -159,6 +170,7 @@ export function createCore() {
 
   return {
     config,
+    acceptPreferences,
     everydayIntegrationsReadOnly,
     secretsPresent,
     SECRET_PLACEHOLDER,

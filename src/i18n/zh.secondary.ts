@@ -1,6 +1,7 @@
 // Split from zh.ts so popup windows only parse popup-facing messages on startup.
 export default {
   settings: {
+    preferenceSync: "偏好同步",
     search: {
       empty: "无匹配的设置项",
       close: "退出搜索",

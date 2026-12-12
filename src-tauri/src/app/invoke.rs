@@ -227,6 +227,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::get_settings,
         crate::commands::quick_reply_defaults,
         crate::commands::save_settings,
+        crate::preferences_sync::preference_sync,
         crate::commands::get_prompt,
         crate::commands::open_test_popup,
         crate::commands::popup_sound_support,

@@ -86,6 +86,7 @@ mod permission_rules;
 mod permission_shell;
 mod permissions;
 mod popup_drop;
+mod preferences_sync;
 mod preview_line;
 mod project;
 mod project_info;

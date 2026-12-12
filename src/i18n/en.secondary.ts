@@ -1,6 +1,7 @@
 // Split from en.ts so popup windows only parse popup-facing messages on startup.
 export default {
   settings: {
+    preferenceSync: "Preference sync",
     search: {
       empty: "No matching settings",
       close: "Exit search",

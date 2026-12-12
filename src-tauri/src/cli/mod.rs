@@ -156,6 +156,7 @@ fn is_settings_place(arg: &str) -> bool {
         None => SETTINGS_PAGES.contains(&place) || SETTINGS_OLD_TABS.contains(&place),
         Some(("agents", child)) => SETTINGS_AGENT_PAGES.contains(&child),
         Some(("remote", child)) => SETTINGS_REMOTE_PAGES.contains(&child),
+        Some(("general", "preference-sync")) => true,
         Some(_) => false,
     }
 }
@@ -1238,6 +1239,7 @@ mod tests {
             "about",
             "agents/claude",
             "agents/antigravity",
+            "general/preference-sync",
             "remote/ios",
             "remote/tasks",
             "remote/telegram#channel-telegram",

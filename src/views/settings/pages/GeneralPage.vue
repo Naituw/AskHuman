@@ -7,6 +7,8 @@ import { useI18n } from "vue-i18n";
 import type { DaemonLifecycleMode, MenuBarIconMode, ThemeMode, UiLanguage } from "../../../lib/types";
 import { useSettingsContext } from "../context";
 import LoginItemRow from "../LoginItemRow.vue";
+import SPill from "../shell/SPill.vue";
+import { usePreferenceStatus } from "../usePreferenceStatus";
 import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
 import SRow from "../shell/SRow.vue";
@@ -14,6 +16,7 @@ import SSeg from "../shell/SSeg.vue";
 
 const { t } = useI18n();
 const ctx = useSettingsContext();
+const { stateLabel, tone } = usePreferenceStatus();
 const {
   changeTheme,
   changeLanguage,
@@ -129,6 +132,12 @@ const lifecycleModes = computed<{ value: DaemonLifecycleMode; label: string; dis
         :aria-label="t('settings.history.todoLimit')"
         @change="changeTodoHistoryLimit(Number(($event.target as HTMLInputElement).value))"
       />
+    </SRow>
+  </SGroup>
+
+  <SGroup id="preference-sync">
+    <SRow link :title="t('settings.preferenceSync')" @click="ctx.navigate({page: 'general', child: 'preference-sync'})">
+      <SPill :tone="tone" dot flat>{{ stateLabel }}</SPill>
     </SRow>
   </SGroup>
 </template>

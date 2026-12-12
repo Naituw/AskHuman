@@ -1436,6 +1436,7 @@ async fn serve(
                 // 每轮读一次配置（load_without_secrets：仅读 config.json，不碰钥匙串，开销可忽略）。
                 let config = crate::config::AppConfig::load_without_secrets();
                 if config.general.daemon_lifecycle == crate::config::DaemonLifecycleMode::KeepAlive
+                    || crate::preferences_sync::active()
                     || crate::codex_desktop::available(&config.codex_desktop)
                     || crate::cursor_desktop::active(&config.cursor_desktop)
                     || crate::cursor_desktop::needs_cleanup()
@@ -1454,6 +1455,7 @@ async fn serve(
     // 配置实时生效（A12）：监听 config.json 变更 → 重载 + 失效改动的 Router + 通知活动 GUI。
     {
         let state = state.clone();
+        background_tasks.push(crate::preferences_sync::spawn());
         let mut rx = config_watch::spawn();
         background_tasks.push(tokio::spawn(async move {
             while rx.recv().await.is_some() {

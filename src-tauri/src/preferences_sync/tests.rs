@@ -1,0 +1,275 @@
+use super::*;
+use engine::{Clock, Plan, Record};
+use fields::{REPLIES, TITLE};
+const THEME: &str = "general.theme";
+const GUARD: &str = "cursorDesktop.suppressBackgroundCompletionFollowUp";
+
+fn plan(s: &mut State, cfg: &Value, req: Request) -> Plan {
+    let shared = store::load(s).unwrap();
+    s.plan(
+        &req,
+        &serde_json::from_value(cfg.clone()).unwrap(),
+        cfg,
+        &shared.heads,
+        req.op == "check",
+    )
+    .unwrap()
+}
+fn preview(s: &mut State, cfg: &Value) -> Plan {
+    plan(
+        s,
+        cfg,
+        Request {
+            op: "preview".into(),
+            ..Request::default()
+        },
+    )
+}
+fn decisions(view: &Plan) -> Request {
+    let mut choices = json!({});
+    for r in &view.rows {
+        choices[&r.key] = json!({"token":r.token,"action":r.action});
+    }
+    serde_json::from_value(json!({"op":"apply","choices":choices})).unwrap()
+}
+fn join(folder: &Path, cfg: &mut Value) -> State {
+    let mut s = store::connect(folder).unwrap();
+    let p = preview(&mut s, cfg);
+    assert_eq!(p.rows.len(), 36);
+    *cfg = plan(&mut s, cfg, decisions(&p)).config;
+    if s.profile.is_empty() {
+        store::create(&mut s).unwrap();
+    }
+    store::publish(&s).unwrap();
+    s
+}
+fn check(s: &mut State, cfg: &mut Value) {
+    let result = plan(
+        s,
+        cfg,
+        Request {
+            op: "check".into(),
+            ..Request::default()
+        },
+    );
+    *cfg = result.config;
+    if result.published {
+        store::publish(s).unwrap()
+    }
+}
+#[test]
+fn allowlist_only_roundtrips_known_units() {
+    assert_eq!(fields::STANDARD.len(), 36);
+    assert_eq!(fields::OPTIONAL.len(), 14);
+    let keys = fields::keys(&fields::OPTIONAL.iter().map(|k| k.to_string()).collect());
+    assert_eq!(keys.len(), 55);
+    let cfg = json!(AppConfig::default());
+    for key in keys {
+        let v = fields::get(&cfg, &key);
+        assert!(fields::supported(&key, &v), "{key}: {v}");
+        assert!(
+            !v.is_null() || key == TITLE || key == REPLIES || key.starts_with(fields::STYLES),
+            "{key}"
+        );
+    }
+    assert!(!fields::supported(THEME, &json!("future")));
+    assert!(!fields::supported(REPLIES, &json!([" "])));
+    assert!(!fields::supported(
+        fields::STYLE,
+        &json!({"style":"custom","customText":"text","secret":"leak"})
+    ));
+}
+#[test]
+fn preview_is_read_only_and_optional_text_never_leaks() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut cfg = json!({"sessionTitle":{"enabled":false},"channels":{"telegram":{"botToken":"PRIVATE"}},"general":{"quickReplies":["PRIVATE"],"collaborationStyleCustomText":"PRIVATE"}});
+    let mut s = store::connect(folder.path()).unwrap();
+    let view = preview(&mut s, &cfg);
+    assert!(fs::read_dir(folder.path()).unwrap().next().is_none());
+    assert!(s.base.is_empty());
+    assert!(!json!(view.rows).to_string().contains("PRIVATE"));
+    let mut a = join(folder.path(), &mut cfg);
+    assert_eq!(a.published.len(), 1);
+    assert_eq!(a.published[TITLE].value, false);
+    let mut other = json!({});
+    let mut b = join(folder.path(), &mut other);
+    assert!(b.published.is_empty());
+    assert_eq!(other["sessionTitle"]["enabled"], false);
+    cfg["sessionTitle"]
+        .as_object_mut()
+        .unwrap()
+        .remove("enabled");
+    check(&mut a, &mut cfg);
+    check(&mut b, &mut other);
+    assert!(other["sessionTitle"].get("enabled").is_none());
+}
+#[test]
+fn different_keys_merge_and_same_key_conflicts_resolve_once() {
+    let f = tempfile::tempdir().unwrap();
+    let (mut x, mut y) = (json!({}), json!({}));
+    let (mut a, mut b) = (join(f.path(), &mut x), join(f.path(), &mut y));
+    x["general"]["theme"] = json!("dark");
+    y["sessionTitle"]["enabled"] = json!(true);
+    check(&mut a, &mut x);
+    check(&mut b, &mut y);
+    check(&mut a, &mut x);
+    assert_eq!(x, y);
+    x["general"]["theme"] = json!("light");
+    y["general"]["theme"] = json!("system");
+    check(&mut a, &mut x);
+    check(&mut b, &mut y);
+    assert!(b.pending.contains(THEME));
+    assert_eq!(y["general"]["theme"], "system");
+    let p = preview(&mut b, &y);
+    let mut r = decisions(&p);
+    r.choices.get_mut(THEME).unwrap().action = "send".into();
+    assert!(plan(&mut b, &y, r).published);
+    store::publish(&b).unwrap();
+    check(&mut a, &mut x);
+    assert_eq!(x, y);
+    assert!(a.pending.is_empty());
+    assert_eq!(b.published[THEME].clock.len(), 2);
+}
+#[test]
+fn a_protection_downgrade_needs_fresh_confirmation_and_pins_stay_local() {
+    let f = tempfile::tempdir().unwrap();
+    let mut x = json!({"cursorDesktop":{"suppressBackgroundCompletionFollowUp":true}});
+    let mut y = json!({});
+    let mut a = join(f.path(), &mut x);
+    let mut b = join(f.path(), &mut y);
+    x["cursorDesktop"]["suppressBackgroundCompletionFollowUp"] = json!(false);
+    x["general"]["theme"] = json!("dark");
+    check(&mut a, &mut x);
+    check(&mut b, &mut y);
+    assert_eq!(y["general"]["theme"], "dark");
+    assert_eq!(fields::get(&y, GUARD), true);
+    assert!(b.pending.contains(GUARD));
+    let p = preview(&mut b, &y);
+    let mut r = decisions(&p);
+    r.choices.get_mut(GUARD).unwrap().action = "take".into();
+    r.choices.get_mut(THEME).unwrap().action = "pin".into();
+    assert!(!plan(&mut b, &y, r).updates.contains_key(GUARD));
+    y["general"]["theme"] = json!("light");
+    check(&mut b, &mut y);
+    assert!(b.published.is_empty());
+    let view = preview(&mut b, &y);
+    let mut r = decisions(&view);
+    let guard = r.choices.get_mut(GUARD).unwrap();
+    guard.action = "take".into();
+    guard.confirm = true;
+    x["cursorDesktop"]["suppressBackgroundCompletionFollowUp"] = json!(true);
+    check(&mut a, &mut x);
+    let result = plan(&mut b, &y, r);
+    assert_eq!(result.stale, vec![GUARD]);
+    assert_eq!(fields::get(&result.config, GUARD), true);
+}
+#[test]
+fn concurrent_heads_survive_in_any_order_and_ignore_obsolete_copies() {
+    let rev = |entries: &[(&str, u64)], value: &str| Record {
+        author: "Mac".into(),
+        at: 0,
+        value: json!(value),
+        clock: entries
+            .iter()
+            .map(|(k, n)| (k.to_string(), *n))
+            .collect::<Clock>(),
+    };
+    let a = rev(&[("a", 2)], "dark");
+    let b = rev(&[("b", 1)], "light");
+    let c = rev(&[("c", 1)], "system");
+    let resolved = rev(&[("a", 3), ("b", 1), ("c", 1)], "light");
+    let mut heads = vec![];
+    for x in [a.clone(), c, b.clone(), a.clone()] {
+        engine::insert(&mut heads, x).unwrap();
+    }
+    assert_eq!(heads.len(), 3);
+    for x in [resolved.clone(), b, a] {
+        engine::insert(&mut heads, x).unwrap();
+    }
+    assert_eq!(heads, vec![resolved]);
+}
+
+#[test]
+fn styles_require_opt_in_and_never_cross_agent_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = json!({"general":{
+        "collaborationStyle":"custom","collaborationStyleCustomText":"global PRIVATE",
+        "agentCollaborationStyles":{
+            "codex":{"style":"custom","customText":"only Codex"},
+            "future":{"customText":"future PRIVATE"}
+        }
+    }});
+    let mut state = join(dir.path(), &mut cfg);
+    assert!(state.published.is_empty());
+    state.optional.insert(fields::STYLES.into());
+    let view = preview(&mut state, &cfg);
+    assert_eq!(view.rows.len(), 43);
+    let p = plan(&mut state, &cfg, decisions(&view));
+    assert!(p.published);
+    assert_eq!(state.published.len(), 1);
+    let style = &state.published["general.agentCollaborationStyles.codex"];
+    assert_eq!(
+        style.value,
+        json!({"style":"custom","customText":"only Codex"})
+    );
+    assert!(!json!(state.published).to_string().contains("PRIVATE"));
+    state.optional.insert(fields::STYLE.into());
+    let p = preview(&mut state, &cfg);
+    assert!(plan(&mut state, &cfg, decisions(&p)).published);
+    assert_eq!(
+        state.published[fields::STYLE].value,
+        json!({"style":"custom","customText":"global PRIVATE"})
+    );
+}
+
+#[test]
+fn only_supported_popup_shortcuts_and_safe_values_roundtrip() {
+    for spec in ["", "cmd+d", "cmd+shift+v", "ctrl+/", "cmd+alt+space"] {
+        assert!(fields::supported("general.speechShortcut", &json!(spec)));
+    }
+    for spec in [
+        "cmd+v",
+        "cmd+w",
+        "cmd+enter",
+        "cmd+garbage",
+        "/Users/someone",
+    ] {
+        assert!(!fields::supported("general.speechShortcut", &json!(spec)));
+    }
+    assert!(!fields::supported(
+        "general.popupSound",
+        &json!("/tmp/demo")
+    ));
+    assert!(!fields::supported(
+        "agentTasks.cursorMax.policy",
+        &json!("future")
+    ));
+}
+
+#[test]
+fn a_new_revision_on_one_key_does_not_discard_other_reviewed_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = json!({"general":{"theme":"dark"},"sessionTitle":{"enabled":true}});
+    let mut a = join(dir.path(), &mut first);
+    let mut b = store::connect(dir.path()).unwrap();
+    let second = json!({});
+    let request = decisions(&preview(&mut b, &second));
+    first["general"]["theme"] = json!("light");
+    check(&mut a, &mut first);
+    let p = plan(&mut b, &second, request);
+    assert_eq!(p.stale, vec![THEME]);
+    assert_eq!(fields::get(&p.config, TITLE), true);
+    assert_eq!(fields::get(&p.config, THEME), "system");
+    assert!(b.pending.contains(THEME));
+}
+
+#[test]
+fn restoring_defaults_must_not_overwrite_a_local_extension_or_pin_the_title() {
+    let mut raw = json!({"sessionTitle":{"enabled":true,"future":1},"general":{"futureKey":true}});
+    fields::put(&mut raw, TITLE, &Value::Null);
+    fields::put(&mut raw, THEME, &json!("light"));
+    assert_eq!(
+        raw,
+        json!({"sessionTitle":{"future":1},"general":{"futureKey":true,"theme":"light"}})
+    );
+}

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PreferencesRequest, SyncView } from "./preferenceSync";
 import type {
   AgentsInit,
   AppConfig,
@@ -293,8 +294,10 @@ export const iosConnectionImport = (text: string) =>
   invoke<IosConnectionFields>("ios_connection_import", { text });
 export const iosPairQr = (text: string) => invoke<string>("ios_pair_qr", { text });
 
-export const saveSettings = (config: AppConfig, secretActions: SecretActions) =>
-  invoke<void>("save_settings", { config, secretActions });
+export const saveSettings = (config: AppConfig, secretActions: SecretActions, changedPreferences?: string[]) =>
+  invoke<void>("save_settings", { config, secretActions, changedPreferences });
+export const preferenceSync = (request: PreferencesRequest) =>
+  invoke<SyncView>("preference_sync", { request });
 
 export const agentTaskWorkspaces = (refresh = false) =>
   invoke<AgentTaskWorkspace[]>("agent_task_workspaces", { refresh });

@@ -49,7 +49,7 @@ describe("childrenOf", () => {
     expect(childrenOf("agents", readOnly)).toEqual([]);
   });
 
-  it("gives every other page no sub-pages", () => {
+  it("keeps all other sidebar entries flat", () => {
     for (const page of PAGES.filter((p) => p !== "agents" && p !== "remote")) {
       expect(childrenOf(page)).toEqual([]);
     }
@@ -57,6 +57,12 @@ describe("childrenOf", () => {
 });
 
 describe("isValidRoute and limitRoute", () => {
+  it("opens preference sync under General without adding a sidebar group", () => {
+    const route = {page:"general",child:"preference-sync"} as const;
+    expect(resolveSettingsTarget("general/preference-sync")?.route).toEqual(route);
+    expect(limitRoute(route, readOnly)).toEqual(route);
+    expect(childrenOf("general")).toEqual([]);
+  });
   it("accepts a page and a sub-page it has", () => {
     expect(isValidRoute({ page: "general", child: "" })).toBe(true);
     expect(isValidRoute({ page: "agents", child: "claude" })).toBe(true);

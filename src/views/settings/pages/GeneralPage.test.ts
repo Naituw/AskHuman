@@ -9,11 +9,14 @@ import GeneralPage from "./GeneralPage.vue";
 const useSettingsContext = vi.hoisted(() => vi.fn());
 
 vi.mock("../context", () => ({ useSettingsContext }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("../../../lib/ipc", () => ({ preferenceSync: async () => ({connected:false}) }));
 
 const t = (key: string, params?: Record<string, unknown>) => i18n.global.t(key, params ?? {});
 
 describe("GeneralPage", () => {
   const actions = {
+    navigate: vi.fn(),
     changeTheme: vi.fn(),
     changeLanguage: vi.fn(),
     changeMenuBarIcon: vi.fn(),
@@ -61,13 +64,19 @@ describe("GeneralPage", () => {
     expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
   });
 
-  it("has the look, the menu bar and background, and the history, in that order", () => {
+  it("keeps the three groups in place with just a link to sync at the end", async () => {
     const { wrapper } = setup();
     expect(wrapper.findAll(".sx-group").map((group) => group.attributes("id"))).toEqual([
       "appearance",
       "background",
       "history",
+      "preference-sync",
     ]);
+    expect(wrapper.findAll("#preference-sync .sx-row")).toHaveLength(1);
+    expect(wrapper.find("#preference-sync .sx-row.is-link").exists()).toBe(true);
+    expect(wrapper.find("#preference-sync .sx-group-title, #preference-sync button, #preference-sync p").exists()).toBe(false);
+    await wrapper.get("#preference-sync .sx-row").trigger("click");
+    expect(actions.navigate).toHaveBeenCalledWith({page:"general",child:"preference-sync"});
   });
 
   describe("the look", () => {

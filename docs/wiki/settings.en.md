@@ -4,6 +4,17 @@
 
 Run `AskHuman --settings` (or click the gear in the popup's top-right) to open the settings UI. The list on the left has **Overview**; **General**, **Question window** and **Away mode** for this Mac; **Agents** (with a page per Agent) and **Remote control** (with Multi-Device, each IM channel and Agent tasks) for connections; and **Labs** and **About & updates**. The search at the top (⌘F / Ctrl+F) jumps to a setting by name or description, and `AskHuman --settings <page>` opens one page directly, for example `agents/cursor`, `remote/ios` or `remote/telegram`. This page covers the preferences on these pages. Agent integration is in Settings → Agents (or run `AskHuman setup` again), and each channel has its own guide, linked from the [README](../../README.md#documentation).
 
+## Preference sync
+
+Open **Settings → General → Preference sync** and choose a private folder. Preview and create a profile on the first Mac. On other computers, select the same folder, check the profile ID and device aliases, and review the differences before joining. iCloud Drive and other providers with local folders work independently of todo sync. A Git repository still needs commits and pulls. If a profile you already created is missing, wait for its files to download.
+
+Sync includes 36 standard settings and 14 optional settings. Collaboration styles travel with their custom text. Credentials, connections, integration permissions, window dimensions, history and todos stay local. Shared files are readable by anyone with access to the folder, including any quick replies and custom instructions you opt into. Development instances use a separate folder.
+
+- **Use shared** applies the chosen value here. **Share mine** publishes it for other devices. If conflicting versions were both published, resolving the conflict publishes a common decision.
+- **This device only** stops sending and receiving that preference. Compare it again in **Manage sync** to rejoin. **Decide later** keeps differences pending while other preferences sync.
+- Confirm locally before relaxing Cursor protection, reducing limits that would trim history, or adding login items. A zero limit stops new entries. A missing application leaves your current choice in place. Choose **Check now** after installing or connecting it.
+- The folder provider transfers files. A write time confirms local storage only. Pause to make independent edits and resume to compare. Undo publishes a new change and cannot recover deleted history. Disconnect to keep your current preferences or preview your original ones. Published files remain in the folder.
+
 ## Agent collaboration styles
 
 Choose the default collaboration style at the top of Settings → Agents. On an Agent's own page (for example Agents → Codex), choose Follow default, Aligned, Autonomous or Custom under Collaboration style, then click Save and apply. Each Agent keeps its own complete custom paragraph and retains its draft when you switch styles. The Agents list shows the style each Agent uses. To use a paragraph only with Codex, save it as Codex’s custom style and choose the default for the other Agents. Codex loads it on a subsequent session protocol injection. Open a new session for Agents using rule files.

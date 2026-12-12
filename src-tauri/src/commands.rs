@@ -4069,6 +4069,7 @@ pub async fn save_settings(
     app: AppHandle,
     mut config: AppConfig,
     secret_actions: SecretActions,
+    changed_preferences: Option<Vec<String>>,
 ) -> Result<(), String> {
     crate::development::routing::require_config_writes()?;
     // The menu holds a handful of one-line replies: what the settings page sent is cut to that.
@@ -4127,6 +4128,9 @@ pub async fn save_settings(
         )
         .map_err(|error| error.to_string())?;
         let previous = AppConfig::load_without_secrets();
+        if let Some(changed) = changed_preferences {
+            crate::preferences_sync::keep_unedited(&mut config, &previous, &changed)?;
+        }
         let cursor_bg_changed = previous
             .cursor_desktop
             .suppress_background_completion_follow_up
@@ -4937,7 +4941,7 @@ fn apply_collaboration_target(kind: crate::agents::AgentKind) -> Result<bool, St
     Ok(true)
 }
 
-fn apply_collaboration_targets(
+pub(crate) fn apply_collaboration_targets(
     kinds: &[crate::agents::AgentKind],
 ) -> Vec<CollaborationStyleApplyResult> {
     kinds
