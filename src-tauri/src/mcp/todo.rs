@@ -63,7 +63,7 @@ pub struct TodoParams {
     /// `update`: ids of attachments to remove from the todo; only attachments an agent added can be removed.
     #[serde(default)]
     pub remove_attachment_ids: Option<Vec<String>>,
-    /// `help`: a topic to explain (`attachments`, `claims`, `threads`); omit it for the overview of the actions.
+    /// `help`: a topic to explain (`attachments`, `claims`, `threads`, `refs`); omit it for the overview of the actions.
     #[serde(default)]
     pub topic: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
