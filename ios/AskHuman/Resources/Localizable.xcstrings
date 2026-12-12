@@ -21,6 +21,16 @@
         }
       }
     },
+    "%@ answered" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 已回答"
+          }
+        }
+      }
+    },
     "%@ did not answer. Try again." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1278,6 +1288,16 @@
         }
       }
     },
+    "Agents will not claim or complete it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 不会认领或完成它。"
+          }
+        }
+      }
+    },
     "All" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2060,6 +2080,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已完成"
+          }
+        }
+      }
+    },
+    "Completed by %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 完成"
           }
         }
       }
@@ -3220,6 +3250,26 @@
         }
       }
     },
+    "In progress" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中"
+          }
+        }
+      }
+    },
+    "In progress · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中 · %@"
+          }
+        }
+      }
+    },
     "Inbox" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3356,6 +3406,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已忽略。"
+          }
+        }
+      }
+    },
+    "It was removed, or it has not reached %@ yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它已被删除，或还没同步到 %@。"
           }
         }
       }
@@ -3946,6 +4006,16 @@
         }
       }
     },
+    "No answer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未回答"
+          }
+        }
+      }
+    },
     "No app can open this link" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4158,6 +4228,16 @@
         }
       }
     },
+    "Not on this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在这台 Mac 上"
+          }
+        }
+      }
+    },
     "Not sent — tap to retry" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4258,12 +4338,32 @@
         }
       }
     },
+    "Notes can be written when the Mac is reachable." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 可连接时才能写入内容。"
+          }
+        }
+      }
+    },
     "Notes ×%lld" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "留言 ×%lld"
+          }
+        }
+      }
+    },
+    "Nothing here yet. Write a note: an Agent that works on this todo reads it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里还没有内容。写点什么，处理这条待办的 Agent 会读到。"
           }
         }
       }
@@ -5371,6 +5471,16 @@
         }
       }
     },
+    "Release the claim" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "释放认领"
+          }
+        }
+      }
+    },
     "Release to load earlier records" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5387,6 +5497,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "松手查看此会话的历史"
+          }
+        }
+      }
+    },
+    "Reminder only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅提醒我"
           }
         }
       }
@@ -6103,6 +6223,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示 %lld / %llu 条。"
+          }
+        }
+      }
+    },
+    "Showing the latest %lld of %llu." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示最新的 %lld / %llu 条。"
           }
         }
       }
@@ -7251,6 +7381,16 @@
         }
       }
     },
+    "The todo goes back to the queue for any Agent to take." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条待办会回到队列，任何 Agent 都可以重新认领。"
+          }
+        }
+      }
+    },
     "The video could not be compressed. Try a shorter video." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7619,6 +7759,16 @@
         }
       }
     },
+    "Thread" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "线程"
+          }
+        }
+      }
+    },
     "Title History" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7645,6 +7795,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "待办内容"
+          }
+        }
+      }
+    },
+    "Todo details" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待办详情"
           }
         }
       }
@@ -8105,6 +8265,16 @@
         }
       }
     },
+    "Waiting for your reply" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等你回复"
+          }
+        }
+      }
+    },
     "Wake" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8225,6 +8395,16 @@
         }
       }
     },
+    "Write a note on this todo…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "给这条待办写点什么…"
+          }
+        }
+      }
+    },
     "Write your question or comment…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8241,6 +8421,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "是"
+          }
+        }
+      }
+    },
+    "You" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你"
+          }
+        }
+      }
+    },
+    "You answered" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你已回答"
           }
         }
       }

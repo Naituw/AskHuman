@@ -56,6 +56,7 @@ struct HistoryDetailScreen: View {
             .pageMargins()
             .padding(.vertical)
         }
+        .todoLinks(macId: entry.macId, refs: exchange?.refs ?? entry.request.refs)
         .background(Color(.systemGroupedBackground))
         .findable(find)
         .navigationTitle(entry.request.agent.label)

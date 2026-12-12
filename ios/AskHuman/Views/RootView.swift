@@ -75,6 +75,11 @@ struct RootView: View {
             links.onUnopened = { [store] url in
                 store.show(Banner(kind: .warning, title: String(localized: "No app can open this link"), subtitle: url.absoluteString))
             }
+            // A link to a todo opens the todo's page over whatever is in front (docs/specs/todo-collaboration.md D7).
+            links.onTodo = { [store, launch, weak links] macId, todoId in
+                guard let links else { return }
+                TodoRefPresenter.show(macId: macId, todoId: todoId, store: store, links: links, launch: launch)
+            }
         }
         .alert("Pairings from a previous install", isPresented: $askAboutLeftovers) {
             Button("Keep them") {}

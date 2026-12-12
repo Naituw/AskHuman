@@ -39,7 +39,7 @@ enum LinkPrompt {
     }
 
     /// The controller that is in front of the person: the last of the chain of presented ones.
-    private static func top() -> UIViewController? {
+    static func top() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
         var top = window?.rootViewController

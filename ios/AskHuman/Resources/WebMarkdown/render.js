@@ -144,6 +144,25 @@
   var inlineLinkStack = [];
   var requestedInlineImages = {};
 
+  // Links to a todo, `[label](askhuman://todo/<id>)` (docs/specs/todo-collaboration.md D7, D8): drawn as a chip whose
+  // look follows the todo's state, which the app passes in the render options. The page never opens the todo itself:
+  // a tap is an ordinary link activation that the app routes (it is never handed to the system). The rules of the
+  // target are those of src-tauri/src/todo_refs.rs, checked against ios/Fixtures/wire-v1/todo_refs.json.
+  var TODO_REF_PREFIX = 'askhuman://todo/';
+  var TODO_STATES = { pending: 1, claimed: 1, waiting: 1, done: 1, gone: 1 };
+  var todoRefs = {};
+  function todoRefId(href) {
+    var value = String(href || '').trim();
+    if (value.length <= TODO_REF_PREFIX.length) return null;
+    // Only the ASCII letters fold: the scheme and host match without regard to case, and nothing else does.
+    var head = value.slice(0, TODO_REF_PREFIX.length).replace(/[A-Z]/g, function (c) {
+      return String.fromCharCode(c.charCodeAt(0) + 32);
+    });
+    if (head !== TODO_REF_PREFIX) return null;
+    var id = value.slice(TODO_REF_PREFIX.length);
+    return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+  }
+
   var INLINE_ICONS = {
     code: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
     doc: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
@@ -176,7 +195,9 @@
     showHtmlSource: 'Show HTML source',
     showHtmlPreview: 'Show HTML preview',
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
-    htmlTooMany: 'Auto-preview limit reached; tap Preview to render'
+    htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
+    todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
+    todoDone: 'Done', todoGone: 'Not on this Mac'
   };
   var strings = DEFAULT_STRINGS;
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }
@@ -286,6 +307,18 @@
   };
   md.renderer.rules.link_open = function (tokens, idx, options, env, self) {
     var href = tokens[idx].attrGet('href') || '';
+    var todoId = todoRefId(href);
+    if (todoId) {
+      tokens[idx].attrJoin('class', 'md-todo-ref');
+      tokens[idx].attrSet('data-todo-ref', todoId);
+      var todoState = Object.prototype.hasOwnProperty.call(todoRefs, todoId) ? todoRefs[todoId] : null;
+      if (todoState && Object.prototype.hasOwnProperty.call(TODO_STATES, todoState)) {
+        tokens[idx].attrJoin('class', 'is-' + todoState);
+        tokens[idx].attrSet('title', word('todo' + todoState.charAt(0).toUpperCase() + todoState.slice(1)));
+      }
+      inlineLinkStack.push(null);
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    }
     var key = inlineRefKey(href);
     var entry = key ? inlineMap[key] : null;
     if (entry) {
@@ -1233,6 +1266,7 @@
           : {};
         inlineMap = (options.inlineMap && typeof options.inlineMap === 'object') ? options.inlineMap : {};
         inlineAutoUpgrade = !!options.inlineAutoUpgrade;
+        todoRefs = (options.todoRefs && typeof options.todoRefs === 'object') ? options.todoRefs : {};
         lastOptions = {
           strings: options.strings,
           blockLimit: options.blockLimit,
@@ -1241,7 +1275,8 @@
           allowsHtmlAnnotations: allowsHtmlAnnotations,
           htmlAnnotationCounts: htmlAnnotationCounts,
           inlineMap: inlineMap,
-          inlineAutoUpgrade: inlineAutoUpgrade
+          inlineAutoUpgrade: inlineAutoUpgrade,
+          todoRefs: todoRefs
         };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
@@ -1325,6 +1360,7 @@
       return 1;
     },
     _inlineRefKey: inlineRefKey,
+    _todoRefId: todoRefId,
     mountHtml: function (token) {
       var frame = pendingHtmlFrames[token];
       if (!frame) return 0;
@@ -1356,6 +1392,7 @@
       clearInlineImages();
       inlineMap = {};
       inlineAutoUpgrade = false;
+      todoRefs = {};
       content = document.getElementById('content');
       if (content) content.innerHTML = '';
       if ((window.scrollX || window.scrollY) && typeof window.scrollTo === 'function') window.scrollTo(0, 0);

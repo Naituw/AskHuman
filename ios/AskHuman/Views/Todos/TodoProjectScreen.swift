@@ -10,6 +10,8 @@ struct TodoProjectScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(\.editMode) private var editMode
     @State private var editing: TodoItem?
+    /// A finished todo whose page is open.
+    @State private var viewing: TodoDetailTarget?
     @State private var historyOpen = false
     /// The user has just added a todo: the list follows it to the end of the queue.
     @State private var revealEnd = false
@@ -24,6 +26,9 @@ struct TodoProjectScreen: View {
                     revealEnd = false
                     withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
+        }
+        .sheet(item: $viewing) { target in
+            TodoDetailSheet(macId: target.macId, todoId: target.todoId)
         }
     }
 
@@ -144,6 +149,12 @@ struct TodoProjectScreen: View {
                             .contextMenu {
                                 Button { UIPasteboard.general.string = done.text } label: { Label("Copy", systemImage: "doc.on.doc") }
                             }
+                            // A finished todo opens its page, for the thread it left (when the Mac has pages of todos).
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let macId = todos.detailMacId { viewing = TodoDetailTarget(macId: macId, todoId: done.id) }
+                            }
+                            .accessibilityAddTraits(todos.detailMacId == nil ? [] : .isButton)
                             .accessibilityIdentifier("todo-done-" + done.id)
                     }
                     if list.historyTotal > UInt64(list.history.count) {
@@ -248,15 +259,32 @@ private struct TodoItemRow: View {
     }
 
     private var hasMeta: Bool {
-        item.att > 0 || item.attOn != nil || item.by != nil || item.agent != nil
+        item.att > 0 || item.attOn != nil || item.by != nil || item.agent != nil || item.hasCollaboration
     }
 
     private var meta: some View {
         FlowLayout(spacing: 6) {
+            status
             if item.att > 0 { Chip(verbatim: "\(item.att)", systemImage: "paperclip") }
             if let hint = item.attOn { Chip(verbatim: "\(hint.n) · \(hint.dev)", systemImage: "paperclip") }
             if let by = item.by { Chip(verbatim: by, systemImage: "desktopcomputer") }
             if let agent = item.agent { Chip(verbatim: TodoAgentName.label(agent), systemImage: "sparkles") }
+            if item.thread > 0 { Chip(verbatim: "\(item.thread)", systemImage: "text.bubble") }
+        }
+    }
+
+    /// Who is on the todo, or what it waits for (docs/specs/todo-collaboration.md D3, D17).
+    @ViewBuilder
+    private var status: some View {
+        switch item.status {
+        case .plain:
+            EmptyView()
+        case .reminder:
+            Chip(text: "Reminder only", systemImage: "bell")
+        case .waiting:
+            Chip(text: "Waiting for your reply", systemImage: "bubble.left.and.exclamationmark.bubble.right", tint: .orange)
+        case .working(let by):
+            Chip(text: "In progress · \(TodoAgentName.label(by))", systemImage: "sparkles", tint: .accentColor)
         }
     }
 }
@@ -275,7 +303,14 @@ private struct TodoDoneRow: View {
                 if item.doneAtMs > 0 {
                     RelativeTimeText(date: Date(timeIntervalSince1970: Double(item.doneAtMs) / 1000))
                 }
+                if let agent = item.doneBy {
+                    Text("·")
+                    Text("Completed by \(TodoAgentName.label(agent))")
+                }
                 if let device = item.doneOn { Text("· on \(device)") }
+                if item.thread > 0 {
+                    Label("\(item.thread)", systemImage: "text.bubble").labelStyle(.titleAndIcon).imageScale(.small)
+                }
             }
             .font(.caption)
             .foregroundStyle(.tertiary)

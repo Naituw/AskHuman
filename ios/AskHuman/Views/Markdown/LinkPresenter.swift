@@ -1,4 +1,5 @@
 import SwiftUI
+import AHCore
 import AHMarkdown
 
 /// Links in messages: what happens when one is tapped, whichever renderer drew it. `LinkPolicy` decides, so that the
@@ -8,13 +9,20 @@ import AHMarkdown
 final class LinkPresenter {
     /// Called when a link was handed to the system and no app took it. (Set by `RootView`, which can tell the person.)
     @ObservationIgnored var onUnopened: ((URL) -> Void)?
+    /// Called to open the page of a todo a message links to: the Mac it is on, and its id. (Set by `RootView`, which has
+    /// the store the page is made of.)
+    @ObservationIgnored var onTodo: ((_ macId: String, _ todoId: String) -> Void)?
 
-    /// Called by the native renderer: SwiftUI asks what to do with a link of its text.
-    func request(_ url: URL) -> OpenURLAction.Result {
+    /// Called by the native renderer: SwiftUI asks what to do with a link of its text. `todoRefs` is what the message
+    /// being drawn knows of the todos it links to.
+    func request(_ url: URL, todoRefs: TodoRefs? = nil) -> OpenURLAction.Result {
         switch LinkPolicy.action(for: url) {
         case .system:
             return .systemAction
         case .ignore:
+            return .handled
+        case .todo(let id):
+            openTodo(id, in: todoRefs)
             return .handled
         case .browser, .app:
             ask(url)
@@ -23,12 +31,20 @@ final class LinkPresenter {
     }
 
     /// Called by the web page's coordinator: a link was tapped on a body it drew.
-    func tapped(_ url: URL) {
+    func tapped(_ url: URL, todoRefs: TodoRefs? = nil) {
         switch LinkPolicy.action(for: url) {
         case .system: UIApplication.shared.open(url)
+        case .todo(let id): openTodo(id, in: todoRefs)
         case .browser, .app: ask(url)
         case .ignore: break
         }
+    }
+
+    /// A todo opens inside the app, on the Mac the message came from. A link seen where no Mac is known (it is never
+    /// handed to the system: no other app is meant to open it) does nothing.
+    private func openTodo(_ id: String, in refs: TodoRefs?) {
+        guard let refs else { return }
+        onTodo?(refs.macId, id)
     }
 
     /// Shows what the link is, and where it goes, before it is followed.
