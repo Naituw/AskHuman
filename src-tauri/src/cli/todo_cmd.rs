@@ -381,7 +381,8 @@ fn status_tag(
 ) -> Option<String> {
     use todo_command::TodoStatus;
     match todo_command::status_of(entry, viewer, now_ms) {
-        TodoStatus::Pending => None,
+        TodoStatus::Pending => todo_command::person_replied(entry, viewer, now_ms)
+            .then(|| i18n::tr(lang, "todo.tagReplied").to_string()),
         TodoStatus::ReminderOnly => Some(i18n::tr(lang, "todo.tagReminder").to_string()),
         TodoStatus::WaitingForHuman(_) => Some(i18n::tr(lang, "todo.tagWaiting").to_string()),
         TodoStatus::ClaimedByYou(_) => Some(i18n::tr(lang, "todo.tagClaimedByYou").to_string()),
@@ -936,5 +937,52 @@ mod tests {
                 assert!(!text.contains('{'), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn the_list_tags_a_todo_the_human_replied_on_for_an_agent_only() {
+        use crate::todos::{Note, ThreadBody, ThreadItem, TodoEntry};
+        let agent = Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: Some("s1".into()),
+        };
+        let note = |at_ms: u64, by: &Actor| ThreadItem {
+            id: format!("note-{at_ms}"),
+            at_ms,
+            by: by.clone(),
+            body: ThreadBody::Note(Note {
+                text: "progress".into(),
+                files: Vec::new(),
+            }),
+            remote: false,
+        };
+        let mut entry = TodoEntry {
+            id: "todo-1".into(),
+            text: "ship it".into(),
+            thread: vec![note(1_000, &agent)],
+            ..Default::default()
+        };
+        let tag =
+            |entry: &TodoEntry, viewer: &Actor, lang: Lang| status_tag(entry, viewer, 5_000, lang);
+
+        // Only an Agent has written, so nobody has replied.
+        assert_eq!(tag(&entry, &agent, Lang::En), None);
+
+        // The person writes back: an Agent reading the list is told, in its own language.
+        entry.thread.push(note(2_000, &Actor::Human));
+        let english = tag(&entry, &agent, Lang::En).unwrap();
+        assert!(
+            english.contains("the human replied") && english.contains("`todo show`"),
+            "{english}"
+        );
+        assert!(tag(&entry, &agent, Lang::Zh)
+            .unwrap()
+            .contains("人类在上一条 Agent 留言之后回复了"));
+        // A person reading the list is not told what an Agent is told.
+        assert_eq!(tag(&entry, &Actor::Human, Lang::En), None);
+
+        // An Agent's newer note has taken the reply up: nobody waits any more.
+        entry.thread.push(note(3_000, &agent));
+        assert_eq!(tag(&entry, &agent, Lang::En), None);
     }
 }

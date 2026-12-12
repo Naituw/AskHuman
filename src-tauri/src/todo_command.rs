@@ -1090,6 +1090,28 @@ answer (`get` shows the thread)",
     }
 }
 
+/// Whether a list should tell `viewer` that the person has written back on `entry`: the viewer is an
+/// Agent, nobody holds the todo, and the person wrote on its thread after an Agent last did. The reply
+/// hint of an away reply no longer counts such todos, so the list is where an Agent sees which of them
+/// someone waits on (docs/specs/todo-collaboration.md D26). `get` and `claim` show the thread itself,
+/// so the status they print stays as it is.
+pub fn person_replied(entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> bool {
+    viewer.is_agent()
+        && matches!(status_of(entry, viewer, now_ms), TodoStatus::Pending)
+        && entry.has_new_reply()
+}
+
+/// The status a list line shows: [`status_text`], with a note that the person replied when
+/// [`person_replied`] says so.
+fn list_status_text(entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> String {
+    let status = status_text(entry, viewer, now_ms);
+    if person_replied(entry, viewer, now_ms) {
+        format!("{status}, the human replied after the last Agent note (`get` shows the thread)")
+    } else {
+        status
+    }
+}
+
 fn attachment_ids_summary(attachments: &[TodoAttachment]) -> String {
     if attachments.is_empty() {
         return String::new();
@@ -1118,7 +1140,7 @@ fn render_list(entries: &[TodoEntry], viewer: &Actor, now_ms: u64) -> String {
             position + 1,
             entry.text,
             entry.id,
-            status_text(entry, viewer, now_ms)
+            list_status_text(entry, viewer, now_ms)
         ));
         lines.push(format!(
             "   ref: {}",
@@ -1500,7 +1522,8 @@ a result or a thought for whoever reads the todo next (`files` are attached to t
 note); `ask_later` leaves the human a question (`text`, with optional `options`; mark the one you \
 recommend with `recommended: true`) and does not wait for the answer. A todo with an unanswered question \
 is waiting for the human's reply: `list` shows it, and it cannot be claimed until they answer, so carry on \
-with something else. The answer is in the thread when you or another agent `get` or `claim` the todo. Use \
+with something else. A pending todo the human has written on since the last agent note is marked in `list` \
+too. The answer is in the thread when you or another agent `get` or `claim` the todo. Use \
 `ask_later` also when you are stuck on something only the human can do (\"authorize this on your Mac\"), \
 with options like \"done\" and \"cannot do it\". To get an answer right now, use `ask` instead. A note, \
 question or answer holds at most 4000 characters, a question at most 12 options, a thread at most 50 \
@@ -1511,7 +1534,8 @@ another agent holds."
             "线程：每条待办都有一个线程，按时间记录写在它上面的内容。`note` 写进度、结果或给下一个读这条待办的人的话\
 （`files` 会作为附件挂到待办上，并在留言里写出名字）；`ask_later` 给人留一个问题（`text`，可带 `options`；推荐项标 \
 `recommended: true`），不等回答。有未回答问题的待办处于「等待人类回复」：`list` 会标出，在人回答之前不能认领，\
-你先去做别的。答案在线程里，你或别的 Agent `get` 或 `claim` 这条待办时就能看到。卡在只有人才能做的事上\
+你先去做别的。尚未被认领、而人在上一条 Agent 留言之后写过内容的待办，`list` 也会标出。\
+答案在线程里，你或别的 Agent `get` 或 `claim` 这条待办时就能看到。卡在只有人才能做的事上\
 （比如「请在你的 Mac 上授权」）时也用 `ask_later`，选项写成「已完成」「做不到」。要当场拿答案，请改用 `ask`。\
 一条留言、问题或回答最多 4000 个字符，一个问题最多 12 个选项，一个线程最多 50 条；更长的内容请放进文件。\
 「仅提醒我」的待办和别的 Agent 认领着的待办，你不能往上面写。"
@@ -2521,6 +2545,62 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("waiting for the human"), "{text}");
+    }
+
+    #[test]
+    fn a_todo_the_human_wrote_back_on_says_so_in_the_list_an_agent_reads() {
+        const MARK: &str = "the human replied after the last Agent note (`get` shows the thread)";
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        let other = as_actor(&caller, other_agent());
+        let listing = |viewer: &Actor| {
+            let Ok(TodoOutcome::Listed { entries, now_ms }) =
+                execute_in(&store, &other, &TodoRequest::new(TodoAction::List))
+            else {
+                panic!("list");
+            };
+            render_text(&TodoOutcome::Listed { entries, now_ms }, viewer)
+        };
+
+        // Nobody has written anything, and a question the person has not answered is not a reply.
+        assert!(listing(&other_agent()).contains("status: pending)"));
+        execute_in(&store, &caller, &ask_with_options(&id, "Release now?")).unwrap();
+        assert!(!listing(&other_agent()).contains(MARK));
+
+        // The person answers: the todo can be claimed again and the list says someone waits on it.
+        let item = the_thread(&store, &caller)[0].id.clone();
+        todos::answer_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &id,
+            &item,
+            &Actor::Human,
+            &todos::Reply {
+                selected: vec!["Yes".into()],
+                text: None,
+            },
+            T0 + 1000,
+        )
+        .unwrap();
+        let text = listing(&other_agent());
+        assert!(text.contains(&format!("status: pending, {MARK}")), "{text}");
+        // A person reading the list is not told what an Agent is, and `get` shows the thread itself.
+        assert!(!listing(&Actor::Human).contains(MARK));
+        let got = render_text(
+            &execute_in(&store, &other, &by_id(TodoAction::Get, &id)).unwrap(),
+            &other_agent(),
+        );
+        assert!(
+            got.contains("Status: pending\n") && !got.contains(MARK),
+            "{got}"
+        );
+
+        // An Agent that writes on it has taken the reply up: nobody waits any more.
+        let later = Store::at(&store.path, &store.lock, 50).at_time(T0 + 2000);
+        execute_in(&later, &other, &with_text(TodoAction::Note, &id, "on it")).unwrap();
+        assert!(!listing(&other_agent()).contains(MARK));
     }
 
     #[test]
