@@ -315,13 +315,15 @@ Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字
   - 设置：`AgentModeStatus.titleNative`（`live | later | none`）；各 Agent 页「会话标题规则」一行下面按等级写明何时显示，Claude 在没装生命周期追踪时提示标题只在 AskHuman 和终端里显示。
   - `agents title --dry-run` 的终端层现在打印与真实运行完全相同的命令行（含 `--autostart=false` 与 `--`，按 shell 规则引号）。
 
-## 10. Cutover（dotfiles / my-skills 清理）
+## 10. 两台 Mac 的旧规则和脚本清理
 
-顺序不可颠倒：
+2026-12-12 已完成。Mac mini 和 Mac Studio 都从源码安装了含 P2 的 AskHuman，沿用各自的集成模式。本次没有发布新正式版。源码构建仍显示 `v0.20.1`，单看版本号无法判断是否支持新命令。
 
-1. 发布 P2；两台电脑都升级 AskHuman，各自对每个 Agent 点一次「更新」（或运行 `AskHuman agents update`），再实测 `AskHuman agents title -v` 与协议刷新（Cursor / Claude / Codex / Grok / Pi / Antigravity 的托管协议里出现「会话标题」一节；Codex 在下个会话开始时生效）。
-2. 同一步清理：删除 dotfiles 的 `private_dot_local/private_bin/executable_agent-title` 与 README「跨环境会话标题工具」一节；删除 my-skills 的 `rules/global/auto-session-title.md` 并 `skills-sync link`；两台电脑 `chezmoi apply` 确认旧命令消失。
-3. 清理前不要提前删，否则旧规则会调用不存在的命令（只会报错，不会阻塞 Agent，但会有噪音）。
+1. 两台都先更新已接入的 Agent。用 `AskHuman agents mode <agent>` 核对模式和更新状态，在隔离会话实测 `AskHuman agents title -v -- "<标题>"`。核对 CLI 规则中的 `agents title`、MCP 规则中的 `set_session_title` 和 Codex 的 SessionStart 输出。已有会话可能保留启动时的旧指令。
+2. 从 my-skills 删除 `rules/global/auto-session-title.md`（`ce5edcb`）。两台分别运行 `skills-sync link --global`，确认 Codex 全局规则、Claude Code 和 Antigravity 规则里已没有旧命令。省略 `--global` 只会处理当前项目。
+3. 从 dotfiles 删除 `private_dot_local/private_bin/executable_agent-title` 和 README 的「跨环境会话标题工具」条目（`b0af10b`）。只删源文件再运行 `chezmoi apply` 会留下已安装的副本。两台都将 `~/.local/bin/agent-title` 与删除前的原件逐字节比对，一致后移除。确认 `command -v agent-title` 无结果，`skills-sync link --global --dry-run` 无待处理变更。
+
+未接入 AskHuman 的 Agent 不再从全局规则获得自动命名。Mac mini 的 Claude Code 和两台的 Pi 都保持未集成。
 
 ## 11. 测试与验证
 
