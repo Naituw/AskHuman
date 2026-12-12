@@ -56,10 +56,12 @@ it("defaults off with nothing under the switch, and keeps the global Desktop sco
 
 it("says behind the \"i\" that taking over long commands may add permission approvals, in both languages", async () => {
   const row = await mountRow();
+  expect(shown(row)).toContain("timeout over 10 seconds");
   expect(shown(row)).toContain("AskHuman takes over the wait");
   expect(shown(row)).toContain("outside Run Everything mode it may add permission approvals");
   i18n.global.locale.value = "zh";
   await flushPromises();
+  expect(shown(row)).toContain("等待时间超过 10 秒");
   expect(shown(row)).toContain("AskHuman 会接管等待");
   expect(shown(row)).toContain("「Run Everything」以外的权限模式下可能增加权限审批");
 });

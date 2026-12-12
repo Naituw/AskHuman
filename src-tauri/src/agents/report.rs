@@ -1567,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn every_other_call_is_left_as_the_agent_wrote_it() {
+    fn timeout_only_and_unmodified_calls_create_no_job() {
         let dir = tempfile::tempdir().unwrap();
         let exe = std::path::Path::new("/Applications/AskHuman.app/Contents/MacOS/AskHuman");
         let answer = |call: Option<&Value>| {
@@ -1580,17 +1580,25 @@ mod tests {
             let call = handback_call(tool, "cargo test", Some(45_000));
             assert!(answer(Some(&call)).is_none(), "{tool}");
         }
-        // No declared wait (a native background shell), or one that is not longer than the default.
-        for timeout in [None, Some(0), Some(10_000), Some(30_000)] {
+        // Native background shell.
+        for timeout in [None, Some(0)] {
             let call = handback_call("Shell", "cargo test", timeout);
             assert!(answer(Some(&call)).is_none(), "{timeout:?}");
         }
-        // Commands that must run exactly as written.
-        for command in [
-            "export CI=1; cargo test",
-            "cargo test &",
-            "AskHuman ask question",
+        // The shell must receive only a new timeout, preserving all other input fields.
+        #[cfg(target_os = "macos")]
+        for (command, ms, new_ms) in [
+            ("cargo test", 10_000, 20_000),
+            ("check && AskHuman __bg start -- make", 3_000, 20_000),
+            ("export CI=1; cargo test", 45_000, 90_000),
         ] {
+            let call = handback_call("Shell", command, Some(ms));
+            assert_eq!(
+                answer(Some(&call)),
+                Some(json!({"updated_input":{"timeout":new_ms}}))
+            );
+        }
+        for command in ["cargo test &", "AskHuman ask question"] {
             let call = handback_call("Shell", command, Some(45_000));
             assert!(answer(Some(&call)).is_none(), "{command}");
         }
