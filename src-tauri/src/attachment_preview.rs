@@ -100,8 +100,8 @@ pub struct Loaded {
 fn unavailable(reason: &'static str) -> Content {
     Content::Unavailable { reason }
 }
-fn text(bytes: &[u8], utf16: bool) -> Result<String, &'static str> {
-    let text = if utf16 && (bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])) {
+fn decode_text(bytes: &[u8], utf16: bool) -> Result<String, &'static str> {
+    if utf16 && (bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])) {
         let little = bytes[0] == 0xff;
         let bytes = &bytes[2..];
         if !bytes.len().is_multiple_of(2) {
@@ -119,27 +119,20 @@ fn text(bytes: &[u8], utf16: bool) -> Result<String, &'static str> {
                 }
             })
             .collect();
-        String::from_utf16(&units).map_err(|_| "encoding")?
+        String::from_utf16(&units).map_err(|_| "encoding")
     } else {
-        if bytes
-            .iter()
-            .any(|b| *b < 0x20 && !matches!(*b, b'\n' | b'\r' | b'\t'))
-        {
-            return Err("unsupported");
-        }
-        std::str::from_utf8(bytes)
-            .map_err(|_| "encoding")?
-            .strip_prefix('\u{feff}')
-            .unwrap_or(std::str::from_utf8(bytes).unwrap())
-            .to_owned()
-    };
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
-        return Err("unsupported");
+        let source = std::str::from_utf8(bytes).map_err(|_| {
+            if bytes
+                .iter()
+                .any(|b| *b < 0x20 && !matches!(*b, b'\n' | b'\r' | b'\t'))
+            {
+                "unsupported"
+            } else {
+                "encoding"
+            }
+        })?;
+        Ok(source.strip_prefix('\u{feff}').unwrap_or(source).to_owned())
     }
-    Ok(text)
 }
 fn ext(path: &Path) -> String {
     path.extension()
@@ -377,32 +370,23 @@ fn load_with(path: &str, render: &ImageRenderer<'_>, degrade: bool) -> Content {
             return image_content_with(bytes, &extension, render);
         }
         let name = path.to_str().unwrap_or("");
-        let diff = crate::attachment_diff::supports(name);
-        let html = html_extension(&extension);
-        let markdown = crate::attachment_markdown::supports(name);
-        let source = match text(&bytes, !diff) {
-            Ok(text) => text,
-            Err(reason)
-                if cfg!(target_os = "macos")
-                    && !diff
-                    && !html
-                    && !markdown
-                    && matches!(reason, "unsupported" | "encoding") =>
-            {
-                return native_content(path)
-            }
-            Err(reason) => return Err(reason),
-        };
-        let kind = if diff {
+        let kind = if crate::attachment_diff::supports(name) {
             limits::Kind::Diff
-        } else if html {
+        } else if html_extension(&extension) {
             limits::Kind::Html
-        } else if markdown {
+        } else if crate::attachment_markdown::supports(name) {
             limits::Kind::Markdown
         } else {
             limits::Kind::Text
         };
-        text_content(kind, source, degrade)
+        match text_content(kind, &bytes, degrade) {
+            Err("unsupported" | "encoding")
+                if cfg!(target_os = "macos") && kind == limits::Kind::Text =>
+            {
+                native_content(path)
+            }
+            result => result,
+        }
     })();
     result.unwrap_or_else(unavailable)
 }
@@ -415,12 +399,22 @@ enum Rich {
 
 /// Picks the format's renderer or, when the shared limits (or a renderer's own safety valve) rule
 /// it out, the complete source. A prefix of the file is never returned.
-fn text_content(
-    kind: limits::Kind,
-    source: String,
-    degrade: bool,
-) -> Result<Content, &'static str> {
-    let tier = limits::decide(kind, &limits::Measure::of(kind, &source));
+fn text_content(kind: limits::Kind, bytes: &[u8], degrade: bool) -> Result<Content, &'static str> {
+    let source = decode_text(bytes, kind != limits::Kind::Diff)?;
+    let measure = limits::Measure::of(kind, &source);
+    // Bundled JavaScript can store lookup tables as literal control characters.
+    // Only allow them in HTML with markup, and never accept an embedded NUL.
+    let binary = if kind == limits::Kind::Html && measure.elements > 0 {
+        source.contains('\0')
+    } else {
+        source
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    };
+    if binary {
+        return Err("unsupported");
+    }
+    let tier = limits::decide(kind, &measure);
     let rich = match (tier, kind) {
         (limits::Tier::External, _) => return Err("limit"),
         (limits::Tier::Rich, limits::Kind::Diff) => {
@@ -818,14 +812,23 @@ mod tests {
     }
     #[test]
     fn reliable_text_encoding_and_binary_detection() {
-        assert_eq!(text(b"\xef\xbb\xbfhello", true).unwrap(), "hello");
-        assert_eq!(text(&[0xff, 0xfe, 0x2d, 0x4e], true).unwrap(), "中");
-        assert_eq!(text(&[0xfe, 0xff, 0x4e, 0x2d], true).unwrap(), "中");
-        assert!(text(&[0xff, 0xfe, 0x00, 0xd8], true).is_err());
-        assert_eq!(text(b"a\0b", true).unwrap_err(), "unsupported");
-        assert_eq!(text(&[0xff, 0, 1], true).unwrap_err(), "unsupported");
-        assert!(text(&[0xff, 0xfe, 1], true).is_err());
-        assert!(text(&[0xff, 0xfe, 1, 0], false).is_err());
+        use limits::Kind;
+        let plain = |bytes: &[u8]| decode_text(bytes, true);
+        assert_eq!(plain(b"\xef\xbb\xbfhello").unwrap(), "hello");
+        assert_eq!(plain(&[0xff, 0xfe, 0x2d, 0x4e]).unwrap(), "中");
+        assert_eq!(plain(&[0xfe, 0xff, 0x4e, 0x2d]).unwrap(), "中");
+        assert!(plain(&[0xff, 0xfe, 0x00, 0xd8]).is_err());
+        assert_eq!(plain(&[0xff, 0, 1]).unwrap_err(), "unsupported");
+        assert!(plain(&[0xff, 0xfe, 1]).is_err());
+        assert!(decode_text(&[0xff, 0xfe, 1, 0], false).is_err());
+        for kind in [Kind::Text, Kind::Markdown, Kind::Diff] {
+            for bytes in [&b"a\0b"[..], b"<i>\x15</i>", b"<i>\xc2\x85</i>"] {
+                assert!(matches!(
+                    text_content(kind, bytes, true),
+                    Err("unsupported")
+                ));
+            }
+        }
     }
     #[test]
     fn bounded_reads_and_shared_diff_model() {
@@ -851,6 +854,39 @@ mod tests {
     }
     fn panel(path: &std::path::Path) -> Content {
         load_with(path.to_str().unwrap(), &data_image, true)
+    }
+
+    #[test]
+    fn html_preserves_control_characters_in_bundled_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        for code in ['\u{15}', '\u{7f}', '\u{85}'] {
+            let source = format!("<script>const table = `a{code}b`;</script>");
+            let path = dir.path().join("bundle.html");
+            std::fs::write(&path, &source).unwrap();
+            assert!(matches!(panel(&path), Content::Html { text } if text == source));
+
+            let path = dir.path().join("bundle.HTM");
+            let bytes: Vec<_> = std::iter::once(0xfeff)
+                .chain(source.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            std::fs::write(&path, bytes).unwrap();
+            assert!(matches!(panel(&path), Content::Html { text } if text == source));
+        }
+    }
+
+    #[test]
+    fn html_still_rejects_binary_and_invalid_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid.html");
+        for (bytes, expected) in [
+            (&b"<script>\0</script>"[..], "unsupported"),
+            (b"\x01\x02\x03", "unsupported"),
+            (b"<html>\xff</html>", "encoding"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(matches!(panel(&path), Content::Unavailable { reason } if reason == expected));
+        }
     }
 
     #[test]
