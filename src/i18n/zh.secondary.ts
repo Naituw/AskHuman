@@ -954,6 +954,7 @@ export default {
       agentMasterOff: "已在 Agents 页对所有 Agent 关闭。",
       native: {
         live: "标题会立即写进该 Agent 自己的会话列表。",
+        livePi: "Pi 通过 AskHuman 扩展更新打开的会话，需开启会话追踪或结束确认。你用 /name 取的名字会保留。",
         liveDsh:
           "DeepSeek Harness 通过已连接的宿主接收标题并立即显示；没有已连接的宿主时，标题只在 AskHuman 和终端里显示。",
         later: "该 Agent 下次读取标题时，会在它自己的界面里显示。",

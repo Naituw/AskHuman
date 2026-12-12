@@ -7,6 +7,7 @@ import type { AgentId, NativeTitleLevel } from "../../lib/types";
 export type NativeTitleNote =
   | "live"
   | "liveDsh"
+  | "livePi"
   | "later"
   | "codex"
   | "laterClaude"
@@ -27,6 +28,7 @@ export function nativeTitleNote(
   if (!options.syncNative) return null;
   if (level === "none") return "none";
   if (agent === "codex") return "codex";
+  if (agent === "pi" && level === "live") return "livePi";
   if (level === "live") return agent === "dsh" ? "liveDsh" : "live";
   if (agent === "claude") return options.tracking ? "laterClaude" : "claudeNeedsTracking";
   return "later";

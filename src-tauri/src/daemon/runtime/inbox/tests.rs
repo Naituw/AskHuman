@@ -1000,6 +1000,7 @@ async fn focused_note_refreshes_the_mode_and_returns_exact_rejection_codes() {
                         operation_id: None,
                         status: None,
                         turn_id: None,
+                        rename: None,
                     },
                 )
                 .unwrap();
