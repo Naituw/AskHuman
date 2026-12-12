@@ -12,6 +12,7 @@
 //! person's housekeeping and still act on the store directly.
 
 use super::print_line;
+use crate::agents::AgentKind;
 use crate::i18n::{self, Lang};
 use crate::todo_command::{
     self, AttachmentRef, Caller, TodoAction, TodoError, TodoOutcome, TodoRef, TodoRequest,
@@ -113,10 +114,9 @@ fn guard_delegated_todo(tool: &'static str) {
 fn caller(project: &str) -> Caller {
     let origin = super::caller_agent_hint().or_else(crate::agents::detect::detect_invoking_agent);
     let actor = if let Some(kind) = origin {
-        Actor::Agent {
-            agent_kind: kind.as_str().to_string(),
-            session_id: super::caller_context().agent_session_id,
-        }
+        agent_actor(kind, super::caller_context(), || {
+            super::cfgio::block_on(crate::client::agents_snapshot_if_running())
+        })
     } else if crate::agents::detect::has_any_agent_ancestor_from_self() {
         Actor::Agent {
             agent_kind: "unknown".to_string(),
@@ -130,6 +130,26 @@ fn caller(project: &str) -> Caller {
         actor,
         origin,
         cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    }
+}
+
+fn agent_actor(
+    kind: AgentKind,
+    context: super::CallerContext,
+    snapshot: impl FnOnce() -> Option<serde_json::Value>,
+) -> Actor {
+    let session_id = context.agent_session_id.or_else(|| {
+        let candidate = context.agent_session_candidate?;
+        let active = snapshot()?.as_array()?.iter().any(|record| {
+            record["kind"] == kind.as_str()
+                && record["sessionId"] == candidate
+                && matches!(record["state"].as_str(), Some("working" | "idle"))
+        });
+        active.then_some(candidate)
+    });
+    Actor::Agent {
+        agent_kind: kind.as_str().to_string(),
+        session_id,
     }
 }
 
@@ -813,6 +833,88 @@ fn confirm_clear(count: usize, lang: Lang) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    const CHAT: &str = "ab123456-1234-4321-8123-123456789012";
+    const OTHER: &str = "bc123456-1234-4321-8123-123456789012";
+
+    fn antigravity(id: &str, snapshot: Option<serde_json::Value>) -> Actor {
+        let context = super::super::caller_context_from_env(&std::collections::HashMap::from([(
+            "ANTIGRAVITY_CONVERSATION_ID".into(),
+            id.into(),
+        )]));
+        agent_actor(AgentKind::Antigravity, context, || snapshot)
+    }
+
+    #[test]
+    fn only_a_live_antigravity_match_confirms_the_environment_candidate() {
+        for state in ["working", "idle"] {
+            let snapshot = json!([{"kind":"antigravity", "sessionId":CHAT, "state":state}]);
+            assert_eq!(
+                antigravity(&CHAT.to_uppercase(), Some(snapshot)),
+                Actor::Agent {
+                    agent_kind: "antigravity".into(),
+                    session_id: Some(CHAT.into()),
+                }
+            );
+        }
+        let misses = json!([
+            {"kind":"antigravity", "sessionId":CHAT, "state":"ended"},
+            {"kind":"codex", "sessionId":CHAT, "state":"working"},
+            {"kind":"antigravity", "sessionId":OTHER, "state":"idle"}
+        ]);
+        for snapshot in [None, Some(misses)] {
+            assert_eq!(
+                antigravity(CHAT, snapshot),
+                Actor::Agent {
+                    agent_kind: "antigravity".into(),
+                    session_id: None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_authoritative_session_needs_no_snapshot() {
+        let context = super::super::CallerContext {
+            agent_session_id: Some(CHAT.into()),
+            ..Default::default()
+        };
+        let actor = agent_actor(AgentKind::Antigravity, context, || panic!("unexpected IPC"));
+        assert_eq!(
+            actor,
+            Actor::Agent {
+                agent_kind: "antigravity".into(),
+                session_id: Some(CHAT.into()),
+            }
+        );
+    }
+
+    #[test]
+    fn another_active_antigravity_session_cannot_renew_or_release_a_claim() {
+        use crate::todos;
+        let snapshot = json!([
+            {"kind":"antigravity", "sessionId":CHAT, "state":"working"},
+            {"kind":"antigravity", "sessionId":OTHER, "state":"working"}
+        ]);
+        let owner = antigravity(CHAT, Some(snapshot.clone()));
+        let other = antigravity(OTHER, Some(snapshot));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("todos.json");
+        let lock = dir.path().join("todos.lock");
+        let id = todos::add_at(&path, &lock, "p", "task").unwrap().id;
+        let claim = todos::claim_at(&path, &lock, "p", &id, &owner, 100, 1000)
+            .unwrap()
+            .claim;
+        assert_eq!(
+            todos::claim_at(&path, &lock, "p", &id, &other, 200, 1000),
+            Err(todos::ClaimError::Taken(claim.clone()))
+        );
+        assert_eq!(
+            todos::release_at(&path, &lock, "p", &id, &other, 200),
+            Err(todos::ReleaseError::HeldByOther(claim))
+        );
+    }
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
