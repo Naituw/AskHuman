@@ -72,6 +72,7 @@ struct NoteVisitCard: View {
                 ask: ask, macId: item.macId,
                 notes: item.noteMode != .off && store.noteAllowsAnnotations(item) && !busy && !ended
                     ? MessageNotes(composer: composer, host: host) : nil,
+                inlineAssets: item.view?.inlineAssets ?? [],
                 showsNoteChip: !grouped, allowsWeb: allowsWeb, onSettled: settled
             )
             .endedDimming(ended)

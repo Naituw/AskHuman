@@ -269,7 +269,10 @@ private struct SessionExchangeCard: View {
 
     @ViewBuilder
     private var message: some View {
-        if expanded {
+        if expanded, exchange.markdown, !exchange.inlineAssets.isEmpty {
+            WebMarkdownView(text: exchange.message)
+                .inlineFiles(macId: macId, refs: exchange.inlineAssets)
+        } else if expanded {
             messageBody(exchange.message)
         } else if exchange.markdown {
             let shown = Self.folded(exchange.message)

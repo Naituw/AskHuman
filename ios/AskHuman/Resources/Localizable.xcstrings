@@ -3030,6 +3030,16 @@
         }
       }
     },
+    "File not found on the Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Mac 上找不到这个文件。"
+          }
+        }
+      }
+    },
     "Find" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3096,6 +3106,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跟随离开模式"
+          }
+        }
+      }
+    },
+    "Folders cannot be previewed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂不支持预览文件夹。"
           }
         }
       }

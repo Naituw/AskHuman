@@ -25,6 +25,26 @@ public enum PreviewText {
         return .text(String(decoding: body, as: UTF8.self), tier: tier)
     }
 
+    /// Mark a one-based inclusive line range, preserving the exact text and escaping every part.
+    public static func escapedForPre(_ text: String, highlighting lines: LineRange?) -> String {
+        guard let lines else { return escapedForPre(text) }
+        var start: String.Index?
+        var end = text.endIndex
+        var number = 0
+        text.enumerateSubstrings(in: text.startIndex..., options: [.byLines, .substringNotRequired]) { _, range, _, stop in
+            number += 1
+            if number == lines.start { start = range.lowerBound }
+            if number == lines.end {
+                end = range.upperBound
+                stop = true
+            }
+        }
+        guard let start else { return escapedForPre(text) }
+        return escapedForPre(String(text[..<start]))
+            + "<mark>" + escapedForPre(String(text[start..<end])) + "</mark>"
+            + escapedForPre(String(text[end...]))
+    }
+
     /// `text` made safe to place inside `<pre>`, where only `&` and `<` are special.
     public static func escapedForPre(_ text: String) -> String {
         var output = [UInt8]()

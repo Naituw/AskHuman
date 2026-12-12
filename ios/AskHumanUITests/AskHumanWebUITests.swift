@@ -116,6 +116,27 @@ final class AskHumanWebUITests: XCTestCase {
         XCTAssertTrue(element("next-button").exists)
     }
 
+    func testInlineFileOpensTheSourceViewerAndMissingLinksExplainWhy() {
+        launch("inlineAssets", extra: ["-AHOpen", "req-inline-assets"])
+        let code = link("inline_links.rs#L45-L51")
+        XCTAssertTrue(code.waitForExistence(timeout: 30))
+        code.tap()
+        XCTAssertTrue(app.navigationBars["inline_links.rs"].waitForExistence(timeout: 10))
+        XCTAssertTrue(labelled("compute_ref_key").waitForExistence(timeout: 10))
+        requireElement("asset-close").tap()
+        link("does-not-exist.rs").tap()
+        XCTAssertTrue(app.staticTexts["File not found on the Mac."].waitForExistence(timeout: 5))
+    }
+
+    func testInlinePictureOpensTheNativeGallery() {
+        launch("inlineAssets", extra: ["-AHOpen", "req-inline-assets"])
+        let picture = app.images["架构预览图"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        picture.tap()
+        XCTAssertTrue(requireElement("image-gallery").exists)
+        XCTAssertTrue(labelled("diagram.png").waitForExistence(timeout: 10))
+    }
+
     func testALinkOnThePageAsksBeforeItOpens() {
         launch()
         openShowcase()

@@ -42,6 +42,7 @@ struct QuestionRequestCard: View {
             MessageCard(
                 ask: ask, macId: item.macId,
                 notes: ask.annotatable ? MessageNotes(composer: composer, host: annotations) : nil,
+                inlineAssets: item.view?.inlineAssets ?? [],
                 allowsWeb: allowsWeb,
                 allowsAttachmentAnnotations: allowsAttachmentAnnotations,
                 onSettled: onSettled
