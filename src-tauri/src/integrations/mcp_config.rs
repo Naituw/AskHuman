@@ -234,7 +234,7 @@ fn write_antigravity_text(path: &Path, text: &str, expected: &Option<String>) ->
             .set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o600))?;
     }
     staged.write_all(text.as_bytes())?;
-    staged.as_file().sync_all()?;
+    crate::durable_sync::sync_all(staged.as_file())?;
     let current = match std::fs::symlink_metadata(path) {
         Ok(meta) => Some(meta),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

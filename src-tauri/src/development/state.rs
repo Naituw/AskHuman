@@ -29,7 +29,7 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut staged, value).map_err(|e| e.to_string())?;
     staged.write_all(b"\n").map_err(|e| e.to_string())?;
-    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    crate::durable_sync::sync_all(staged.as_file()).map_err(|e| e.to_string())?;
     staged.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
