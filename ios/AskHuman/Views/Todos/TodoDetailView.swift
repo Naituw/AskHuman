@@ -26,11 +26,13 @@ struct TodoDetailView: View {
                 .navigationTitle("Todo details")
                 .navigationBarTitleDisplayMode(.inline)
                 .accessibilityIdentifier("todo-detail")
+                .onAppear { store.setTodoDetail(model, visible: true) }
+                .onDisappear { store.setTodoDetail(model, visible: false) }
                 .task { await model.load() }
                 .refreshable { await model.load() }
                 // A note just written is the end of the thread: the page follows it.
-                .onChange(of: model.entries.last?.id) { old, new in
-                    guard old != nil, let new else { return }
+                .onChange(of: model.lastSentNoteID) { _, new in
+                    guard let new else { return }
                     withAnimation { proxy.scrollTo(new, anchor: .bottom) }
                 }
                 .actionBar(forList: true) { TodoNoteBar(model: model, canWrite: canWrite) }
