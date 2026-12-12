@@ -3863,12 +3863,19 @@ async fn handle_submit_recoverable(
         Some(runtime) => Some(runtime.admit().await),
         None => None,
     };
-    if let Err(error) = crate::development::verification::validate_task(&mut task).and_then(|()| {
-        crate::daemon::away::validate_escalation_reason(
-            task.escalation_reason.as_deref(),
-            Lang::resolve(&task.lang),
-        )
-    }) {
+    let from_the_daemon = || {
+        recovery
+            .as_ref()
+            .is_some_and(|context| context.is_daemon_owned())
+    };
+    if let Err(error) = crate::development::verification::validate_task(&mut task, from_the_daemon)
+        .and_then(|()| {
+            crate::daemon::away::validate_escalation_reason(
+                task.escalation_reason.as_deref(),
+                Lang::resolve(&task.lang),
+            )
+        })
+    {
         let _ = ipc::write_msg(&mut w, &ServerMsg::Warn { text: error }).await;
         let _ = ipc::write_msg(
             &mut w,

@@ -103,6 +103,18 @@ impl Store {
         read(&self.connection.lock().unwrap(), key)
     }
 
+    /// Whether the daemon made `call_id` itself, for a card it keeps (a todo's question, a note, a
+    /// report), as its own durable record says. The `daemon_owned` flag a call carries is what its
+    /// caller wrote and proves nothing; only the record the daemon saved can tell.
+    pub fn is_owned_call(&self, call_id: &str) -> Result<bool> {
+        Ok(self.connection.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata
+                WHERE key GLOB 'owned/*' AND json_extract(payload, '$.call.id') = ?1)",
+            [call_id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Includes retained cards that have not created a request or saved a show yet.
     pub fn max_pending_sequence(&self) -> Result<Option<u64>> {
         Ok(self.connection.lock().unwrap().query_row(
@@ -318,6 +330,71 @@ mod tests {
             serde_json::to_value(restored.task).unwrap(),
             serde_json::to_value(first.task).unwrap()
         );
+    }
+
+    #[test]
+    fn only_the_daemons_own_record_says_a_call_is_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+        let kept = store
+            .owned("todo-question/todo/item", &task("kept"), None)
+            .unwrap();
+        assert!(store.is_owned_call(&kept.call.id).unwrap());
+
+        // A caller that writes `daemon_owned` into its call is making a claim, and the daemon has no
+        // record of it.
+        let mut claimed = Call::new();
+        claimed.daemon_owned = true;
+        accept(
+            &store,
+            &OwnedCall {
+                call: claimed.clone(),
+                sequence: None,
+                task: Some(task("claimed")),
+                effect: OwnedEffect::Waiting,
+                touched_ms: 1,
+            },
+        );
+        assert!(!store.is_owned_call(&claimed.id).unwrap());
+        assert!(!store.is_owned_call("no such call").unwrap());
+    }
+
+    #[test]
+    fn a_renewed_card_call_is_the_daemons_own_and_the_one_it_replaced_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+        let first = store
+            .owned("todo-question/todo/item", &task("kept"), None)
+            .unwrap();
+        let request = Request {
+            id: first.call.id.clone(),
+            task: first.task.clone().unwrap(),
+            show: None,
+            created_at_ms: 1,
+        };
+        store.accept(&request, &first.call, "task").unwrap();
+        store
+            .finish(
+                &request.id,
+                &Outcome::Ask(crate::app::RenderOutcome {
+                    stdout: String::new(),
+                    stderr: Some("could not be shown".into()),
+                    exit_code: 1,
+                }),
+            )
+            .unwrap();
+
+        store
+            .retry_owned("todo-question/todo/item", &first.call.id)
+            .unwrap();
+
+        let renewed = store
+            .owned_call("todo-question/todo/item")
+            .unwrap()
+            .unwrap();
+        assert_ne!(renewed.call.id, first.call.id);
+        assert!(store.is_owned_call(&renewed.call.id).unwrap());
+        assert!(!store.is_owned_call(&first.call.id).unwrap());
     }
 
     #[test]

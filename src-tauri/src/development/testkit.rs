@@ -71,6 +71,29 @@ pub fn unpin_target() -> TargetGuard {
     TargetGuard::replace(None)
 }
 
+/// Pins the Dev instance of a project for this process: a Dev target whose worktree carries the
+/// `workspace.json` that makes it a project, created under `worktree` here. Hold
+/// [`process_env_lock`] first.
+pub fn pin_project_dev_target(worktree: &Path) -> TargetGuard {
+    let marker = super::workspace::path(worktree);
+    std::fs::create_dir_all(marker.parent().expect("the marker sits in a directory"))
+        .expect("the marker's directory is created");
+    std::fs::write(&marker, "{}").expect("the marker is written");
+    let target = Target {
+        version: 1,
+        kind: TargetKind::Dev,
+        binary: std::env::current_exe().expect("the test binary has a path"),
+        home: crate::dev_instance::instance_home(worktree),
+        worktree: Some(worktree.to_path_buf()),
+        reason: "unit test project dev instance".into(),
+        no_keychain: true,
+        fixture: None,
+    };
+    TargetGuard::replace(Some(
+        serde_json::to_string(&target).expect("a target serializes"),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -451,9 +451,16 @@ pub fn clear_native_context(command: &mut Command) {
     }
 }
 
-pub fn validate_task(task: &mut crate::ipc::TaskRequest) -> Result<(), String> {
+/// Checks a question against the rules of Dev verification. A project Dev instance takes bare
+/// questions from nobody but the daemon itself: `from_the_daemon` says whether the question is a card
+/// the daemon keeps for its own reasons (a todo's question, a note, a report). It is asked only where
+/// the answer matters, so other instances never look it up.
+pub fn validate_task(
+    task: &mut crate::ipc::TaskRequest,
+    from_the_daemon: impl FnOnce() -> bool,
+) -> Result<(), String> {
     let Some(info) = task.message.development.as_ref() else {
-        if super::session::requires_test_profile() {
+        if super::session::requires_test_profile() && !from_the_daemon() {
             return Err("Dev questions require dev ask or an isolated test profile".into());
         }
         return Ok(());
@@ -1041,5 +1048,41 @@ mod tests {
         std::fs::create_dir_all(root.join(crate::dev_instance::DEV_DIR)).unwrap();
         std::fs::write(super::super::workspace::path(root), "{}").unwrap();
         assert_eq!(preferences(root).unwrap().delivery, Delivery::Local);
+    }
+
+    fn bare_question() -> crate::ipc::TaskRequest {
+        serde_json::from_value(serde_json::json!({
+            "message": {"text": "a question"}, "questions": [], "isMarkdown": true,
+            "source": "Codex App", "lang": "en", "project": "/project"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_project_dev_instance_takes_a_bare_question_only_from_the_daemon() {
+        let _env = crate::development::testkit::process_env_lock();
+        let worktree = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_project_dev_target(worktree.path());
+
+        // An Agent asking without `dev ask` is turned away, whatever it says about itself.
+        assert_eq!(
+            validate_task(&mut bare_question(), || false),
+            Err("Dev questions require dev ask or an isolated test profile".into())
+        );
+        // A card the daemon keeps for itself is not an Agent's question.
+        assert_eq!(validate_task(&mut bare_question(), || true), Ok(()));
+    }
+
+    #[test]
+    fn only_a_project_dev_instance_asks_whether_a_question_is_the_daemons() {
+        let _env = crate::development::testkit::process_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let unreachable = || -> bool { panic!("the question's origin was looked up") };
+        {
+            let _isolated = crate::development::testkit::pin_isolated_target(home.path());
+            assert_eq!(validate_task(&mut bare_question(), unreachable), Ok(()));
+        }
+        let _unpinned = crate::development::testkit::unpin_target();
+        assert_eq!(validate_task(&mut bare_question(), unreachable), Ok(()));
     }
 }
