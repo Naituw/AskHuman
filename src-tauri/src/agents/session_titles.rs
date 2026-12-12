@@ -367,7 +367,7 @@ fn get_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<St
 #[derive(Debug, PartialEq, Eq)]
 pub enum SetError {
     Empty,
-    ClaudeManual(String),
+    Manual(String),
 }
 
 /// Store an explicit title override together with the current native manual title baseline.
@@ -408,14 +408,23 @@ fn set_at(
         .entries
         .get(&entry_key)
         .filter(|entry| in_force(entry, now));
-    let native_synced = if kind == AgentKind::Claude {
+    let native_synced = if kind == AgentKind::Grok {
+        // Both /rename and our RPC set the manual name. Only a confirmed write
+        // authorizes replacing it, even if the proposal happens to match it.
+        if let Some(name) = &baseline {
+            if previous.and_then(|e| e.native_synced_title.as_ref()) != Some(name) {
+                return Err(SetError::Manual(name.clone()));
+            }
+        }
+        baseline.clone()
+    } else if kind == AgentKind::Claude {
         // Claude writes hook titles and /rename into the same field. A matching explicit
         // title confirms the hook ran. Keep that evidence across further queued changes.
         if let Some(name) = &baseline {
             if !previous.is_some_and(|entry| {
                 entry.title == *name || entry.native_synced_title.as_ref() == Some(name)
             }) {
-                return Err(SetError::ClaudeManual(name.clone()));
+                return Err(SetError::Manual(name.clone()));
             }
         }
         baseline.clone()
