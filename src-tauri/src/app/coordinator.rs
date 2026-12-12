@@ -483,9 +483,11 @@ impl Coordinator {
             return false;
         }
         // A question an Agent left on a todo has no caller waiting: whichever surface the answer came
-        // from, it goes onto the todo's thread. A restored decision comes by here again, and an answer
-        // that was written already (or a question that went away meanwhile) is nothing to report.
-        if let Some(Err(error)) = crate::todos::apply_card_answer(&request, &result) {
+        // from, it goes onto the todo's thread, in the project the card was raised for. A restored
+        // decision comes by here again, and an answer that was written already (or a question that went
+        // away meanwhile) is nothing to report.
+        if let Some(Err(error)) = crate::todos::apply_card_answer(&self.project, &request, &result)
+        {
             use crate::todos::ThreadError;
             if !matches!(
                 error,
