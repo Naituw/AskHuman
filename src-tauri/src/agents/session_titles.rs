@@ -360,13 +360,19 @@ fn get_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<St
     get_entry_at(path, kind, session_id, now).map(|entry| entry.title)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetError {
+    Empty,
+    ClaudeManual(String),
+}
+
 /// Store an explicit title override together with the current native manual title baseline.
 pub fn set_with_baseline(
     kind: AgentKind,
     session_id: &str,
     raw_title: &str,
     baseline_native_title: Option<&str>,
-) -> Option<ExplicitTitle> {
+) -> Result<ExplicitTitle, SetError> {
     set_at(
         &store_path(),
         kind,
@@ -384,22 +390,36 @@ fn set_at(
     raw_title: &str,
     baseline_native_title: Option<&str>,
     now: u64,
-) -> Option<ExplicitTitle> {
+) -> Result<ExplicitTitle, SetError> {
     if session_id.trim().is_empty() {
-        return None;
+        return Err(SetError::Empty);
     }
-    let title = sanitize(raw_title)?;
+    let title = sanitize(raw_title).ok_or(SetError::Empty)?;
     let baseline = baseline_native_title.and_then(normalize_native);
     let _guard = write_lock().lock().unwrap();
     let mut persisted = read_persisted(path);
     persisted.version = VERSION;
     let entry_key = key(kind, session_id);
-    // Naming a session again with the title its Agent already shows keeps that fact.
-    let native_synced = persisted
+    let previous = persisted
         .entries
         .get(&entry_key)
-        .and_then(|previous| previous.native_synced_title.clone())
-        .filter(|synced| *synced == title);
+        .filter(|entry| in_force(entry, now));
+    let native_synced = if kind == AgentKind::Claude {
+        // Claude writes hook titles and /rename into the same field. A matching explicit
+        // title confirms the hook ran. Keep that evidence across further queued changes.
+        if let Some(name) = &baseline {
+            if !previous.is_some_and(|entry| {
+                entry.title == *name || entry.native_synced_title.as_ref() == Some(name)
+            }) {
+                return Err(SetError::ClaudeManual(name.clone()));
+            }
+        }
+        baseline.clone()
+    } else {
+        previous
+            .and_then(|entry| entry.native_synced_title.clone())
+            .filter(|synced| *synced == title)
+    };
     persisted.entries.insert(
         entry_key,
         Entry {
@@ -414,7 +434,7 @@ fn set_at(
     if write_persisted(path, &persisted).is_ok() {
         refresh_cache(path, &persisted.entries);
     }
-    Some(ExplicitTitle {
+    Ok(ExplicitTitle {
         title,
         baseline_native_title: baseline,
         native_synced_title: native_synced,
@@ -537,8 +557,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("session-titles.json");
         let now = 1_700_000_000_000u64;
-        set_at(&file, AgentKind::Codex, "s1", "First task", None, now);
-        set_at(&file, AgentKind::Claude, "s2", "Second task", None, now + 5);
+        set_at(&file, AgentKind::Codex, "s1", "First task", None, now).unwrap();
+        set_at(&file, AgentKind::Claude, "s2", "Second task", None, now + 5).unwrap();
         let mut stored = entries_snapshot_at(&file, now + 10);
         stored.sort_by_key(|entry| entry.updated_at_ms);
         assert_eq!(
@@ -578,7 +598,7 @@ mod tests {
                 Some("  Original   Name "),
                 now
             ),
-            Some(ExplicitTitle {
+            Ok(ExplicitTitle {
                 title: "Refactor IPC".into(),
                 baseline_native_title: Some("Original Name".into()),
                 native_synced_title: None,
@@ -605,7 +625,7 @@ mod tests {
                 None,
                 now + 10
             ),
-            Some(ExplicitTitle {
+            Ok(ExplicitTitle {
                 title: "Ship release".into(),
                 baseline_native_title: None,
                 native_synced_title: None,
@@ -716,21 +736,22 @@ mod tests {
         let now = 1_700_000_000_000u64;
         set_at(
             &file,
-            AgentKind::Claude,
+            AgentKind::Cursor,
             "s1",
             "Fix the build",
             Some("Old name"),
             now,
-        );
+        )
+        .unwrap();
 
         assert!(mark_native_synced_at(
             &file,
-            AgentKind::Claude,
+            AgentKind::Cursor,
             "s1",
             "Fix the build",
             now + 1
         ));
-        let entry = get_entry_at(&file, AgentKind::Claude, "s1", now + 1).unwrap();
+        let entry = get_entry_at(&file, AgentKind::Cursor, "s1", now + 1).unwrap();
         assert_eq!(entry.native_synced_title.as_deref(), Some("Fix the build"));
         assert_eq!(
             entry.baseline_native_title.as_deref(),
@@ -741,7 +762,7 @@ mod tests {
         // Naming the session with the same title again keeps the record, so it is not written twice.
         let again = set_at(
             &file,
-            AgentKind::Claude,
+            AgentKind::Cursor,
             "s1",
             "Fix the build",
             Some("Fix the build"),
@@ -753,7 +774,7 @@ mod tests {
         // A different title starts unsynced.
         let next = set_at(
             &file,
-            AgentKind::Claude,
+            AgentKind::Cursor,
             "s1",
             "Ship the release",
             Some("Fix the build"),
@@ -768,8 +789,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("session-titles.json");
         let now = 1_700_000_000_000u64;
-        set_at(&file, AgentKind::Codex, "s1", "First", None, now);
-        set_at(&file, AgentKind::Codex, "s1", "Second", None, now + 1);
+        set_at(&file, AgentKind::Codex, "s1", "First", None, now).unwrap();
+        set_at(&file, AgentKind::Codex, "s1", "Second", None, now + 1).unwrap();
         assert!(!mark_native_synced_at(
             &file,
             AgentKind::Codex,
@@ -813,7 +834,7 @@ mod tests {
         let file = dir.path().join("session-titles.json");
         let base = 1_700_000_000_000u64;
 
-        assert!(set_at(&file, AgentKind::Codex, "old", "Expired", None, base).is_some());
+        assert!(set_at(&file, AgentKind::Codex, "old", "Expired", None, base).is_ok());
         let later = base + TTL_MS + 1;
         assert_eq!(get_at(&file, AgentKind::Codex, "old", later), None);
 

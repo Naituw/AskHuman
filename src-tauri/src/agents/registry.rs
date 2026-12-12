@@ -1449,7 +1449,8 @@ impl AgentRegistry {
 
     /// Set or clear an explicit external title on any tracked record for `(kind, session_id)`.
     /// Stores `baseline_native_title` alongside the title so a later manual rename in the native
-    /// Agent supersedes it (last-writer-wins). Returns `true` when at least one record changed.
+    /// Agent supersedes it (last-writer-wins). On clear, a known native name replaces the
+    /// override immediately. Returns `true` when at least one record changed.
     pub fn set_explicit_title(
         &self,
         kind: AgentKind,
@@ -1470,7 +1471,10 @@ impl AgentRegistry {
         let next_baseline = next_explicit
             .as_ref()
             .and_then(|_| baseline_native_title.and_then(super::session_titles::normalize_native));
-        let next_list = next_explicit.as_deref().map(clean_title);
+        let next_list = next_explicit
+            .as_deref()
+            .or(baseline_native_title)
+            .map(clean_title);
         let mut inner = self.inner.lock().unwrap();
         let Inner {
             active,
@@ -1496,10 +1500,13 @@ impl AgentRegistry {
                     }
                 }
                 _ => {
-                    if record.explicit_title.is_some() || record.explicit_title_baseline.is_some() {
+                    if record.explicit_title.is_some()
+                        || record.explicit_title_baseline.is_some()
+                        || (next_list.is_some() && record.title != next_list)
+                    {
                         record.explicit_title = None;
                         record.explicit_title_baseline = None;
-                        record.title = None;
+                        record.title = next_list.clone();
                         title_checks.remove(&(kind, session_id.to_string()));
                         changed = true;
                     }
@@ -4233,7 +4240,8 @@ mod tests {
                 "codex-d",
                 "Agent Task 1",
                 None,
-            );
+            )
+            .unwrap();
             assert!(r.set_explicit_title(AgentKind::Codex, "codex-d", Some("Agent Task 1"), None));
 
             // Desktop push without a manual name (threads.name IS NULL) keeps explicit title.
@@ -4263,7 +4271,8 @@ mod tests {
                 "codex-d",
                 "Agent Task 2",
                 Some("User Renamed"),
-            );
+            )
+            .unwrap();
             assert!(r.set_explicit_title(
                 AgentKind::Codex,
                 "codex-d",
@@ -4312,7 +4321,8 @@ mod tests {
                 "codex-h",
                 "Agent Task",
                 None,
-            );
+            )
+            .unwrap();
             assert!(r.set_explicit_title(AgentKind::Codex, "codex-h", Some("Agent Task"), None));
             super::super::title_history::with_test_store(&history, true, || {
                 // A rename in the Codex App takes the title over from the Agent's.
@@ -4331,7 +4341,8 @@ mod tests {
                     "codex-h",
                     "Agent Task 2",
                     Some("Renamed in the app"),
-                );
+                )
+                .unwrap();
                 assert!(r.set_explicit_title(
                     AgentKind::Codex,
                     "codex-h",

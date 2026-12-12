@@ -3470,6 +3470,7 @@ async fn resolve_set_title_target(
     state.agents.active_session_by_pid(Some(walked.0), walked.1)
 }
 
+const CLAUDE_TITLE_PROTECTED: &str = "skipped: Claude Code is preserving a manually chosen title. Stop automatic naming for this conversation, including future tasks. Do not call set_session_title, agents title or agent-title again.";
 const CODEX_TITLE_PROTECTED: &str = "skipped: Codex is preserving a manually chosen title. Stop automatic naming for this thread, including future tasks. Do not call set_session_title, set_thread_title, agents title or agent-title again.";
 const CODEX_TITLE_HANDOFF: &str = "Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via set_session_title with codexResult (CLI: agents title --codex-<result> -- <title>). Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.";
 
@@ -3516,17 +3517,7 @@ async fn handle_set_session_title(
         } else {
             crate::agents::session_titles::clear(kind, &sid)
         };
-        let reg_changed = state.agents.set_explicit_title(kind, &sid, None, None);
-        if reg_changed {
-            state.agents.persist();
-            broadcast_agents_state(state);
-        }
-        return if store_changed || reg_changed {
-            state.watch.notify.notify_one();
-            inbox::notify_session_title_changed(state, kind, &sid, None);
-            if let Some(gateway) = ios_gateway(state) {
-                gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
-            }
+        return if publish_session_title(state, kind, &sid, None, None, store_changed) {
             if protected {
                 return CODEX_TITLE_PROTECTED.into();
             }
@@ -3541,17 +3532,27 @@ async fn handle_set_session_title(
     if kind == AgentKind::Codex && crate::agents::session_titles::codex_title_protected(&sid) {
         return CODEX_TITLE_PROTECTED.into();
     }
-    let (baseline, desktop) = {
+    let lookup = {
         let sid_owned = sid.clone();
         let codex_config = state.config.lock().unwrap().codex_desktop.clone();
         tokio::task::spawn_blocking(move || {
-            let name = crate::agents::title::manual_native_title(kind, &sid_owned, &codex_config);
+            let name = if kind == AgentKind::Claude {
+                crate::agents::title::claude_title_before_update(&sid_owned, None)
+            } else {
+                Ok(crate::agents::title::manual_native_title(
+                    kind,
+                    &sid_owned,
+                    &codex_config,
+                ))
+            };
             let desktop = kind == AgentKind::Codex
                 && crate::codex_desktop::is_desktop_thread(&codex_config, &sid_owned);
             (name, desktop)
         })
         .await
-        .unwrap_or_default()
+    };
+    let Ok((Ok(baseline), desktop)) = lookup else {
+        return "skipped: could not verify the existing name. Leave it unchanged and do not retry this update.".into();
     };
     let applied = codex_result == Some(CodexTitleResult::Applied);
     if applied && baseline.as_deref() != Some(raw) {
@@ -3571,10 +3572,22 @@ async fn handle_set_session_title(
             return CODEX_TITLE_HANDOFF.into();
         }
     }
-    let Some(entry) =
-        crate::agents::session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref())
-    else {
-        return "skipped: empty title".into();
+    use crate::agents::session_titles::{self, SetError};
+    let entry = match session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref()) {
+        Ok(entry) => entry,
+        Err(SetError::Empty) => return "skipped: empty title".into(),
+        Err(SetError::ClaudeManual(name)) => {
+            state.native_titles.withdraw(kind, &sid);
+            session_titles::clear(kind, &sid);
+            publish_session_title(state, kind, &sid, None, Some(&name), true);
+            let project = state.agents.cwd_of(kind, &sid);
+            let _ = tokio::task::spawn_blocking(move || {
+                use crate::agents::title_history::{self, TitleSource};
+                title_history::observe(kind, &sid, &name, TitleSource::Manual, project.as_deref())
+            })
+            .await;
+            return CLAUDE_TITLE_PROTECTED.into();
+        }
     };
     let clean = entry.title;
     // File the change in the title history. Disk work, so off the async threads.
@@ -3596,21 +3609,14 @@ async fn handle_set_session_title(
         })
         .await;
     }
-    let reg_changed = state.agents.set_explicit_title(
+    publish_session_title(
+        state,
         kind,
         &sid,
         Some(&clean),
         entry.baseline_native_title.as_deref(),
+        true,
     );
-    if reg_changed {
-        state.agents.persist();
-        broadcast_agents_state(state);
-    }
-    state.watch.notify.notify_one();
-    inbox::notify_session_title_changed(state, kind, &sid, Some(&clean));
-    if let Some(gateway) = ios_gateway(state) {
-        gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
-    }
     if applied {
         crate::agents::session_titles::mark_native_synced(kind, &sid, &clean);
         return format!("updated codex:{short}: {clean} (confirmed by Desktop)");
@@ -3620,7 +3626,6 @@ async fn handle_set_session_title(
         kind,
         &sid,
         &clean,
-        baseline,
         entry.native_synced_title.as_deref() == Some(clean.as_str()),
     );
     format!(
@@ -3634,6 +3639,29 @@ async fn handle_set_session_title(
     )
 }
 
+/// A cleared override can reveal a known native title immediately, including in open popups.
+fn publish_session_title(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    explicit: Option<&str>,
+    native: Option<&str>,
+    store_changed: bool,
+) -> bool {
+    if state.agents.set_explicit_title(kind, sid, explicit, native) {
+        state.agents.persist();
+        broadcast_agents_state(state);
+    } else if !store_changed {
+        return false;
+    }
+    state.watch.notify.notify_one();
+    inbox::notify_session_title_changed(state, kind, sid, explicit.or(native));
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.refresh_agents_now(ios_agents::agent_key(kind, sid));
+    }
+    true
+}
+
 /// Write a title into the Agent's own interface, off the reply path: the Agent's channel may take
 /// a while (Codex starts a process) and the Agent that named its conversation does not wait for
 /// it. Returns whether a write was started: the switches allow it, the Agent has a channel, and
@@ -3643,7 +3671,6 @@ fn start_native_write(
     kind: AgentKind,
     session_id: &str,
     title: &str,
-    baseline: Option<String>,
     already_written: bool,
 ) -> bool {
     use crate::agents::native_title;
@@ -3659,7 +3686,6 @@ fn start_native_write(
         kind,
         session_id: session_id.to_string(),
         title: title.to_string(),
-        baseline,
         codex: config.codex_desktop,
         host_pid: state.agents.pid_of(kind, session_id),
     };
@@ -7633,6 +7659,77 @@ mod tests {
                     crate::agents::session_titles::get_entry(AgentKind::Claude, sid).unwrap();
                 assert_eq!(entry.native_synced_title, None);
             }
+        });
+    }
+
+    #[test]
+    fn claude_titles_follow_agent_changes_but_yield_to_manual_names_before_and_after_queueing() {
+        use crate::agents::{native_title::Outcome, session_paths, session_titles, LifecycleEvent};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = native_recording(Outcome::Queued);
+        let state = super::test_state_with_native(dir.path(), writer.clone());
+        let kind = AgentKind::Claude;
+        let sid = "claude-title-protection";
+        let path = dir.path().join(format!("{sid}.jsonl"));
+        let rename = |name: &str| {
+            std::fs::write(
+                &path,
+                serde_json::json!({"type":"custom-title", "customTitle":name}).to_string(),
+            )
+            .unwrap();
+        };
+        rename("Long-running project");
+        session_paths::register(kind, sid, &path.to_string_lossy(), None).unwrap();
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 100);
+        let set = |name| {
+            let reply = rt.block_on(super::handle_set_session_title(
+                &state,
+                "claude",
+                sid,
+                None,
+                None,
+                Some(name),
+                None,
+            ));
+            settle(&rt);
+            reply
+        };
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            let protected = set("First task");
+            assert!(protected.contains("Stop automatic naming"));
+            assert_eq!(set("Long-running project"), protected);
+            assert!(session_titles::get_entry(kind, sid).is_none());
+            assert_eq!(
+                state.agents.cached_session_title(kind, sid).as_deref(),
+                Some("Long-running project")
+            );
+            assert!(writer.requests.lock().unwrap().is_empty());
+
+            std::fs::write(&path, r#"{"type":"ai-title","aiTitle":"Generated"}"#).unwrap();
+            assert!(set("First task").contains("native write started"));
+            rename("First task");
+            assert!(!set("First task").contains("native write started"));
+            for name in ["Next task", "Latest task"] {
+                assert!(set(name).contains("native write started"));
+                let entry = session_titles::get_entry(kind, sid).unwrap();
+                assert_eq!(entry.title, name);
+                assert_eq!(entry.native_synced_title.as_deref(), Some("First task"));
+            }
+            rename("Personal name");
+            assert_eq!(set("Another task"), protected);
+            assert!(session_titles::get_entry(kind, sid).is_none());
+            assert_eq!(
+                state.agents.cached_session_title(kind, sid).as_deref(),
+                Some("Personal name")
+            );
+            assert_eq!(writer.requests.lock().unwrap().len(), 3);
+            assert_eq!(writer.withdrawn.lock().unwrap().len(), 3);
         });
     }
 

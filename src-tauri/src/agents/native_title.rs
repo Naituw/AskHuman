@@ -61,9 +61,6 @@ pub struct Request {
     pub kind: AgentKind,
     pub session_id: String,
     pub title: String,
-    /// The name the person gave the session in the Agent when the title was set. A title that
-    /// waits for the Agent is dropped when the person has renamed the session since.
-    pub baseline: Option<String>,
     pub codex: crate::codex_desktop::Config,
     /// The process that reported the session; for DeepSeek Harness, the host that is asked first.
     pub host_pid: Option<u32>,
@@ -224,7 +221,6 @@ async fn claude(request: Request) -> Outcome {
             AgentKind::Claude,
             &request.session_id,
             &request.title,
-            request.baseline.as_deref(),
             now_ms(),
         ) {
             Ok(()) => Outcome::Queued,
@@ -244,8 +240,6 @@ const OUTBOX_TTL_MS: u64 = 24 * 3600 * 1000;
 #[serde(rename_all = "camelCase")]
 struct Queued {
     title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    baseline: Option<String>,
     queued_at_ms: u64,
 }
 
@@ -275,7 +269,6 @@ fn queue_in(
     kind: AgentKind,
     session_id: &str,
     title: &str,
-    baseline: Option<&str>,
     now: u64,
 ) -> std::io::Result<()> {
     use std::io::Write;
@@ -288,7 +281,6 @@ fn queue_in(
     std::fs::create_dir_all(dir)?;
     let entry = Queued {
         title: title.to_string(),
-        baseline: baseline.map(str::to_string),
         queued_at_ms: now,
     };
     let json = serde_json::to_vec(&entry)
@@ -383,20 +375,17 @@ fn claude_hook_answer_in(
     transcript: Option<&Path>,
     now: u64,
 ) -> Option<String> {
-    use super::session_titles::normalize_native;
+    use super::session_titles;
     let queued = take_in(dir, AgentKind::Claude, session_id, now)?;
-    let wanted = normalize_native(&queued.title)?;
-    if let Some(transcript) = transcript {
-        let current = super::title::claude_manual_title(transcript)
-            .as_deref()
-            .and_then(normalize_native);
-        if current.as_deref() == Some(wanted.as_str()) {
-            return None;
-        }
-        let baseline = queued.baseline.as_deref().and_then(normalize_native);
-        if current != baseline {
-            return None;
-        }
+    // The old outbox baseline could be a user's name. Only replace a custom title
+    // the daemon recognized as ours, and only while the queued request is current.
+    let entry = session_titles::get_entry(AgentKind::Claude, session_id)?;
+    if entry.title != queued.title {
+        return None;
+    }
+    let current = super::title::claude_title_before_update(session_id, transcript).ok()?;
+    if current != entry.native_synced_title || current.as_deref() == Some(&queued.title) {
+        return None;
     }
     Some(
         json!({"hookSpecificOutput": {
@@ -443,19 +432,10 @@ mod tests {
     fn a_queued_title_is_taken_once_and_newer_ones_replace_older_ones() {
         let dir = tempfile::tempdir().unwrap();
         let now = 1_700_000_000_000u64;
-        queue_in(dir.path(), AgentKind::Claude, SESSION, "First", None, now).unwrap();
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Second",
-            Some("Old"),
-            now + 1,
-        )
-        .unwrap();
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "First", now).unwrap();
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "Second", now + 1).unwrap();
         let taken = take_in(dir.path(), AgentKind::Claude, SESSION, now + 2).unwrap();
         assert_eq!(taken.title, "Second");
-        assert_eq!(taken.baseline.as_deref(), Some("Old"));
         assert!(take_in(dir.path(), AgentKind::Claude, SESSION, now + 3).is_none());
         let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
@@ -465,7 +445,7 @@ mod tests {
     fn a_title_that_waited_too_long_or_belongs_elsewhere_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let now = 1_700_000_000_000u64;
-        queue_in(dir.path(), AgentKind::Claude, SESSION, "Stale", None, now).unwrap();
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "Stale", now).unwrap();
         assert!(take_in(
             dir.path(),
             AgentKind::Claude,
@@ -474,7 +454,7 @@ mod tests {
         )
         .is_none());
 
-        queue_in(dir.path(), AgentKind::Claude, SESSION, "Mine", None, now).unwrap();
+        queue_in(dir.path(), AgentKind::Claude, SESSION, "Mine", now).unwrap();
         assert!(take_in(dir.path(), AgentKind::Claude, "another-session", now).is_none());
         assert!(take_in(dir.path(), AgentKind::Codex, SESSION, now).is_none());
         discard_in(dir.path(), AgentKind::Claude, SESSION);
@@ -486,7 +466,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for id in ["", "..", "a/b", "a\\b", "x y", &"a".repeat(200)] {
             assert!(
-                queue_in(dir.path(), AgentKind::Claude, id, "T", None, 1).is_err(),
+                queue_in(dir.path(), AgentKind::Claude, id, "T", 1).is_err(),
                 "{id:?}"
             );
             assert!(take_in(dir.path(), AgentKind::Claude, id, 1).is_none());
@@ -495,43 +475,27 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_answer_names_the_conversation_the_way_claude_code_expects() {
+    fn each_claude_hook_answers_once_in_its_own_words() {
+        use super::super::session_titles;
         let dir = tempfile::tempdir().unwrap();
         let now = 1_700_000_000_000u64;
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Fix the build",
-            None,
-            now,
-        )
-        .unwrap();
-        let answer = claude_hook_answer_in(
-            dir.path(),
-            ClaudeHook::UserPromptSubmit,
-            SESSION,
-            None,
-            now + 1,
-        )
-        .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(
-            value,
-            json!({"hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "sessionTitle": "Fix the build"
-            }})
-        );
-        // One title is answered once.
-        assert!(claude_hook_answer_in(
-            dir.path(),
-            ClaudeHook::UserPromptSubmit,
-            SESSION,
-            None,
-            now + 2
-        )
-        .is_none());
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            session_titles::set_with_baseline(AgentKind::Claude, SESSION, "Fix the build", None)
+                .unwrap();
+            for hook in [ClaudeHook::SessionStart, ClaudeHook::UserPromptSubmit] {
+                queue_in(dir.path(), AgentKind::Claude, SESSION, "Fix the build", now).unwrap();
+                let answer = || claude_hook_answer_in(dir.path(), hook, SESSION, None, now + 1);
+                let value: serde_json::Value = serde_json::from_str(&answer().unwrap()).unwrap();
+                assert_eq!(
+                    value,
+                    json!({"hookSpecificOutput": {
+                        "hookEventName": hook.event_name(),
+                        "sessionTitle": "Fix the build"
+                    }})
+                );
+                assert!(answer().is_none());
+            }
+        });
     }
 
     #[test]
@@ -560,116 +524,53 @@ mod tests {
     }
 
     #[test]
-    fn a_session_start_is_answered_in_its_own_words() {
+    fn claude_hook_only_replaces_a_known_agent_title_for_the_current_request() {
+        use super::super::session_titles;
         let dir = tempfile::tempdir().unwrap();
         let now = 1_700_000_000_000u64;
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Fix the build",
-            None,
-            now,
-        )
-        .unwrap();
-        let answer =
-            claude_hook_answer_in(dir.path(), ClaudeHook::SessionStart, SESSION, None, now + 1)
-                .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "SessionStart");
-        assert_eq!(value["hookSpecificOutput"]["sessionTitle"], "Fix the build");
-    }
+        let kind = AgentKind::Claude;
+        let check = |name: &str| {
+            let line = json!({"type":"custom-title","customTitle":name}).to_string();
+            let path = transcript(dir.path(), &[&line]);
+            claude_hook_answer_in(
+                dir.path(),
+                ClaudeHook::UserPromptSubmit,
+                SESSION,
+                Some(&path),
+                now + 1,
+            )
+        };
+        let queue = |title| queue_in(dir.path(), kind, SESSION, title, now).unwrap();
+        let set = |title, current| {
+            session_titles::set_with_baseline(kind, SESSION, title, current).unwrap()
+        };
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            set("First", None);
+            // Older versions queued pre-existing manual names as replacement candidates.
+            let old = json!({"title":"First", "baseline":"My own name", "queuedAtMs":now});
+            std::fs::write(
+                outbox_file(dir.path(), kind, SESSION).unwrap(),
+                old.to_string(),
+            )
+            .unwrap();
+            assert!(check("My own name").is_none());
+            queue("First");
+            assert!(check("First").is_none());
 
-    #[test]
-    fn the_hook_answer_gives_way_to_a_rename_the_person_made_since() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = 1_700_000_000_000u64;
-        let rename = r#"{"type":"custom-title","customTitle":"My own name","sessionId":"s"}"#;
-
-        // The person renamed the conversation after the title was queued: theirs stays.
-        let path = transcript(dir.path(), &[rename]);
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Fix the build",
-            None,
-            now,
-        )
-        .unwrap();
-        assert!(claude_hook_answer_in(
-            dir.path(),
-            ClaudeHook::UserPromptSubmit,
-            SESSION,
-            Some(&path),
-            now + 1
-        )
-        .is_none());
-
-        // The name they gave before the title was queued is the baseline, and is replaced.
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Fix the build",
-            Some("My own name"),
-            now,
-        )
-        .unwrap();
-        assert!(claude_hook_answer_in(
-            dir.path(),
-            ClaudeHook::UserPromptSubmit,
-            SESSION,
-            Some(&path),
-            now + 1
-        )
-        .is_some());
-
-        // A conversation that already carries the title is not told again.
-        let named = transcript(
-            dir.path(),
-            &[r#"{"type":"custom-title","customTitle":"Fix the build","sessionId":"s"}"#],
-        );
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Fix the build",
-            Some("Older name"),
-            now,
-        )
-        .unwrap();
-        assert!(claude_hook_answer_in(
-            dir.path(),
-            ClaudeHook::UserPromptSubmit,
-            SESSION,
-            Some(&named),
-            now + 1
-        )
-        .is_none());
-
-        // No name at all on either side is the ordinary first naming.
-        let unnamed = transcript(
-            dir.path(),
-            &[r#"{"type":"user","message":{"content":"hi"}}"#],
-        );
-        queue_in(
-            dir.path(),
-            AgentKind::Claude,
-            SESSION,
-            "Fix the build",
-            None,
-            now,
-        )
-        .unwrap();
-        assert!(claude_hook_answer_in(
-            dir.path(),
-            ClaudeHook::UserPromptSubmit,
-            SESSION,
-            Some(&unnamed),
-            now + 1
-        )
-        .is_some());
+            set("Next", Some("First"));
+            queue("Next");
+            assert!(check("First").is_some());
+            queue("Next");
+            assert!(check("Renamed since").is_none());
+            queue("Next");
+            set("Latest", Some("First"));
+            assert!(check("First").is_none());
+            queue("Latest");
+            assert!(check("First").is_some());
+            queue("Latest");
+            session_titles::clear(kind, SESSION);
+            assert!(check("First").is_none());
+        });
     }
 
     #[tokio::test]
@@ -678,7 +579,6 @@ mod tests {
             kind,
             session_id: SESSION.into(),
             title: "Anything".into(),
-            baseline: None,
             codex: crate::codex_desktop::Config::default(),
             host_pid: None,
         };
@@ -752,7 +652,6 @@ mod tests {
             kind: AgentKind::Dsh,
             session_id: "019e0000-0000-7000-8000-000000000001".into(),
             title: "Fix the login".into(),
-            baseline: None,
             codex: crate::codex_desktop::Config::default(),
             host_pid,
         }
