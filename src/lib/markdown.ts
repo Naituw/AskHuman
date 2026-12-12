@@ -6,6 +6,12 @@ import type { InlineAssetRef } from "./types";
 import { shouldDefaultWrap } from "./wideBlocks";
 import { parseHtmlFenceMode } from "./htmlSandbox";
 
+// Only a resolved destination decides the icon. Never infer a file from the label of a web or app link.
+function fileIcon(path: string): string {
+  if (/[\\/]$/.test(path)) return "folder";
+  return /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? "file";
+}
+
 // R4 bundle 瘦身：markdown-it（连带 entities/linkify-it 等依赖约 170KB）不进主 chunk，
 // 模块加载时立刻发起动态 import（与主 chunk 剩余执行并行）。渲染器就绪前 renderMarkdown
 // 退回「转义 + 保留换行」的纯文本；就绪时 mdRef 变化会让所有依赖它的 computed 自动重算，
@@ -61,19 +67,23 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         const path = localFileTarget(resolveMarkdownLink(token.attrGet("href") ?? "", settings.baseDirectory));
         if (path) {
           token.attrSet("data-local-file", path);
+          token.attrSet("data-md-file", fileIcon(path));
           if (!token.attrGet("title")) token.attrSet("title", path);
         }
       } else if (settings.remoteInlineAssets) {
         const token = tokens[idx];
         const href = token.attrGet("href") ?? "";
         const norm = normalizeInlineHref(href);
-        const match = norm ? settings.remoteInlineAssets.get(norm.refKey) : undefined;
-        if (match) {
+        const match = norm && settings.remoteInlineAssets.get(norm.refKey);
+        if (norm && match) {
+          token.attrSet("data-md-file", match.status === "directory" ? "folder"
+            : fileIcon(match.asset?.name ?? match.name ?? norm.canonical));
           if (match.status === "file" && match.asset) {
             token.attrSet("data-local-file", href);
             if (!token.attrGet("title")) token.attrSet("title", match.asset.name);
           } else {
             token.attrJoin("class", "md-inline-unavailable");
+            token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;
           }
         }
       }

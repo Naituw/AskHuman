@@ -29,6 +29,7 @@ const force = process.argv.includes("--force");
 const inputPaths = [
   "src",
   "public",
+  "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
   "scripts/build-frontend-if-needed.mjs",
   "scripts/package-command.mjs",
   "scripts/vite-mermaid.ts",

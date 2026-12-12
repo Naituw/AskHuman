@@ -145,18 +145,13 @@
   var requestedInlineImages = {};
 
   var INLINE_ICONS = {
-    code: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-    doc: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
     image: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
-    folder: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
-    file: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>'
   };
 
   var defaultValidateLink = md.validateLink.bind(md);
   md.validateLink = function (url) {
-    if (defaultValidateLink(url)) return true;
-    var key = inlineRefKey(url);
-    return !!(key && inlineMap[key]);
+    // Parse file citations as labels. Only the sidecar can give them a native action.
+    return defaultValidateLink(url) || /^file:/i.test(url);
   };
 
   // Words the page shows itself. The app passes them in the phone's language; these are the fallback.
@@ -212,9 +207,11 @@
     '\u31EF-\u321E\u3220-\u3247\u3250-\uA48C\uA490-\uA4C6\uA960-\uA97C\uAC00-\uD7A3\uF880-\uF881' +
     '\uF8A1-\uF8D6\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE52\uFE54-\uFE66\uFE68-\uFE6B\uFF01-\uFF60' +
     '\uFFE0-\uFFE6]', 'g');
+  function isTextLanguage(lang) {
+    return !lang || /^(text|txt|plain|plaintext|markdown|md|log|output|prompt|quote|note|doc)$/.test(lang);
+  }
   function shouldDefaultWrap(language, text) {
-    var lang = (language || '').trim().toLowerCase().split(/\s+/, 1)[0];
-    if (lang && !/^(text|txt|plain|plaintext|markdown|md|log|output|prompt|quote|note|doc)$/.test(lang)) return false;
+    if (!isTextLanguage(language)) return false;
     if (/[\u2500-\u257f]/.test(text)) return false;
     var counts = {};
     var borders = 0;
@@ -276,6 +273,13 @@
     return wrapCodeBlock(defaultCodeBlock(tokens, idx, options, env, self), '', tokens[idx].content, null);
   };
 
+  function fileIcon(href, entry) {
+    var path = pctDecodeLossy(href.split(/[?#]/, 1)[0]).replace(/:\d+(?::\d+|-\d+)?$/, '');
+    if ((entry && entry.status === 'directory') || /[\\/]$/.test(path)) return 'folder';
+    var ext = /\.([a-z0-9]+)$/i.exec(path);
+    return ext ? ext[1].toLowerCase() : 'file';
+  }
+
   // Inline local links matched against the Mac-provided sidecar map render with a subtle file-type icon
   // and optional purple annotation count badge, opening the native previewer directly on tap.
   var defaultLinkOpen = md.renderer.rules.link_open || function (tokens, idx, options, env, self) {
@@ -294,8 +298,15 @@
       tokens[idx].attrSet('data-inline-ref', key);
       tokens[idx].attrSet('data-inline-href', href);
       inlineLinkStack.push(entry.status === 'file' ? { key: key, count: entry.annotationCount || 0 } : null);
-      var icon = INLINE_ICONS[entry.kind] || INLINE_ICONS.file;
-      return defaultLinkOpen(tokens, idx, options, env, self) + icon + '\u2060';
+      tokens[idx].attrSet('data-md-file', fileIcon(href, entry));
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    }
+    // A local path without a sidecar has no phone target. Keep its label selectable
+    // without exposing the WebView's resource origin as a navigable destination.
+    if (/^file:/i.test(href) || /^[a-z]:(?:[\\/]|%5c)/i.test(href) ||
+        (href && !/^(?:[a-z][a-z\d+.-]*:|\/\/|[?#])/i.test(href))) {
+      tokens[idx].attrs = tokens[idx].attrs.filter(function (pair) { return pair[0] !== 'href'; });
+      tokens[idx].attrSet('data-md-file', fileIcon(href));
     }
     inlineLinkStack.push(null);
     return defaultLinkOpen(tokens, idx, options, env, self);
@@ -442,7 +453,7 @@
       });
       copyBarButton(bar, function () { return pre.textContent; });
       pre.addEventListener('scroll', edges, {passive: true});
-      codes.push({block: block, pre: pre, edges: edges, alwaysBar: isManualHtml});
+      codes.push({block: block, pre: pre, edges: edges, alwaysBar: lang !== 'mermaid' && !isTextLanguage(lang)});
     }
     var allHtmlBlocks = Array.prototype.slice.call(content.querySelectorAll('[data-html-preview]'));
     allHtmlBlocks.forEach(function (el, idx) {
@@ -466,15 +477,15 @@
       block.dataset.rows = rows;
       var size = word('tableSize').replace('%lld', headers.length).replace('%lld', rows);
       var bar = blockBar(block, size);
+      var item = {block: block, table: table, scroll: scroll, cols: headers.length, manual: false};
       if (rows > 0) {
         // Keep the Cards icon constant so aria-pressed="true" highlights Card mode unambiguously.
         var toggle = iconButton(bar, word('card'), CARDS_ICON, function () {
-          var card = block.classList.toggle('is-card');
-          toggle.setAttribute('aria-label', word(card ? 'table' : 'card'));
-          toggle.setAttribute('aria-pressed', card);
+          item.manual = true;
+          block.classList.toggle('is-card');
           measureWide();
         });
-        toggle.setAttribute('aria-pressed', false);
+        item.toggle = toggle;
       }
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
         var payload = {kind: 'table', title: word('table'), cols: headers.length, rows: rows,
@@ -492,7 +503,7 @@
       scroll.addEventListener('scroll', function () {
         block.classList.toggle('scrolled', scroll.scrollLeft > 1);
       }, {passive: true});
-      tables.push({block: block, table: table, scroll: scroll, cols: headers.length});
+      tables.push(item);
     });
 
     var TABLE_COLGROUP_ATTR = 'data-ah-table-cols';
@@ -515,7 +526,7 @@
       }
       if (/em$/.test(raw)) {
         var em = parseFloat(raw);
-        var fontSize = parseFloat(style.fontSize) || 16;
+        var fontSize = /px$/.test(style.fontSize) ? parseFloat(style.fontSize) : 16;
         if (em > 0) return em * fontSize;
       }
       return 256;
@@ -665,6 +676,8 @@
     // Read natural widths in one layout pass, including blocks already displaying soft wraps.
     function measureWide() {
       tables.forEach(function (t) {
+        // Measure the table, not a previous automatic card layout. A manual choice survives resize.
+        if (!t.manual) t.block.classList.remove('is-card');
         t.block.classList.remove('is-fit-table', 'is-measuring-uncapped');
         removeTableFitColgroup(t.table);
       });
@@ -674,6 +687,10 @@
         var card = t.block.classList.contains('is-card');
         var containerWidth = t.scroll.clientWidth;
         var overflow = !card && t.scroll.scrollWidth > containerWidth + 1;
+        if (!t.manual && t.toggle && t.cols >= 4 && containerWidth > 0 && overflow) {
+          var bodySize = parseFloat(window.getComputedStyle(t.block).fontSize) || 17;
+          card = containerWidth <= 30 * bodySize;
+        }
         var fits = !card && !overflow && containerWidth > 0;
         var cells = t.table.tHead && t.table.tHead.rows[0] ? t.table.tHead.rows[0].cells : null;
         var fitCols = null;
@@ -700,6 +717,7 @@
           fitCols = computeFitTableColumnWidths(colWidths, containerWidth, cellCap, uncappedWidths);
         }
         return {
+          card: card,
           bar: card || overflow,
           fits: fits,
           fitCols: fitCols,
@@ -710,6 +728,12 @@
       content.classList.remove('measure-unwrapped');
       codes.forEach(function (c, i) { c.block.classList.toggle('has-bar', c.alwaysBar || wide[i]); });
       tables.forEach(function (t, i) {
+        var card = dimensions[i].card;
+        t.block.classList.toggle('is-card', card);
+        if (t.toggle) {
+          t.toggle.setAttribute('aria-label', word(card ? 'table' : 'card'));
+          t.toggle.setAttribute('aria-pressed', card);
+        }
         t.block.classList.toggle('has-bar', dimensions[i].bar);
         t.block.classList.toggle('has-sticky-col', dimensions[i].sticky);
         t.block.classList.toggle('is-fit-table', dimensions[i].fits);
