@@ -723,7 +723,9 @@ const ATTACHMENTS_ONLY: &str = "📎";
 ///
 /// A card cannot tell the person that their answer was refused, and the card is gone once they sent it,
 /// so nothing they sent is dropped: words beyond the limit are cut where the limit is, and pasted
-/// images and attached files go onto the todo in a note of the person's after the answer.
+/// images and attached files go onto the todo in a note of the person's after the answer. Files that
+/// the todo cannot take (it holds as many attachments as it may) are the one thing that cannot be kept:
+/// a note says which, so that neither the person nor the next Agent takes the answer for complete.
 pub fn apply_card_answer_at(
     path: &Path,
     lock: &Path,
@@ -783,10 +785,51 @@ pub fn apply_card_answer_at(
                 eprintln!(
                     "askhuman: cannot attach what came with a todo question's answer: {error}"
                 );
+                // A thread too full for this note leaves only the log.
+                let _ = write_note_at(
+                    path,
+                    lock,
+                    &project,
+                    &card.todo_id,
+                    &Actor::Human,
+                    &files_not_kept(given, &error),
+                    &[],
+                    Path::new("/"),
+                    now_ms,
+                );
             }
         }
     }
     Some(answered)
+}
+
+/// What the thread says when the files that came with a card's answer could not be put on the todo.
+fn files_not_kept(given: &QuestionAnswer, reason: &ThreadError) -> String {
+    const NAMED: usize = 5;
+    let mut names: Vec<String> = given
+        .files
+        .iter()
+        .map(|file| {
+            Path::new(file)
+                .file_name()
+                .map_or_else(|| file.clone(), |name| name.to_string_lossy().into_owned())
+        })
+        .chain(given.images.iter().map(|image| {
+            image
+                .filename
+                .clone()
+                .unwrap_or_else(|| "image".to_string())
+        }))
+        .collect();
+    let more = names.len().saturating_sub(NAMED);
+    names.truncate(NAMED);
+    let mut named = names.join(", ");
+    if more > 0 {
+        named.push_str(&format!(" (+{more})"));
+    }
+    crate::i18n::tr(crate::i18n::Lang::current(), "todo.answerFilesNotKept")
+        .replace("{names}", &named)
+        .replace("{reason}", &reason.to_string())
 }
 
 /// Puts the pasted images and attached files that came with a card's answer on the todo, in a note of
@@ -814,7 +857,7 @@ fn keep_attachments(
     }
     // The images staged above stay in the temp directory the daemon's temp collection clears: a file
     // too big to be copied is only referenced by the todo, and must still be there to be read.
-    write_note_at(
+    match write_note_at(
         path,
         lock,
         project,
@@ -824,8 +867,24 @@ fn keep_attachments(
         &files,
         Path::new("/"),
         now_ms,
-    )
-    .map(drop)
+    ) {
+        // The note that points at the files takes a place on the thread, and the files do not: a thread
+        // that is full still takes what the person sent.
+        Err(ThreadError::Full { .. }) => super::update_attachment_ids_at(
+            path,
+            lock,
+            project,
+            todo_id,
+            &files,
+            &[],
+            None,
+            now_ms,
+            Path::new("/"),
+        )
+        .map(drop)
+        .map_err(on_thread),
+        done => done.map(drop),
+    }
 }
 
 // ===== On the account's queue =====
@@ -2044,5 +2103,148 @@ mod tests {
         .unwrap();
         assert_eq!(empty.unwrap_err(), ThreadError::NothingChosen);
         assert!(fixture.entry(&id).waiting().is_some());
+    }
+
+    fn answer_with_a_file(path: &Path) -> QuestionAnswer {
+        QuestionAnswer {
+            files: vec![path.to_string_lossy().into_owned()],
+            ..QuestionAnswer::default()
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_card_answer_stay_on_the_todo_when_its_thread_is_full() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Which design?")
+            .unwrap();
+        for n in 1..MAX_ITEMS {
+            fixture
+                .note(&id, &agent("cursor", "s1"), &format!("step {n}"))
+                .unwrap();
+        }
+        assert_eq!(fixture.entry(&id).thread.len(), MAX_ITEMS);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("design.md");
+        std::fs::write(&file, "# design").unwrap();
+
+        apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            &card(&id, &asked.item.id),
+            &sent(answer_with_a_file(&file)),
+            T,
+        )
+        .unwrap()
+        .unwrap();
+
+        // There is no room for the note that points at the file; the file is on the todo all the same.
+        let entry = fixture.entry(&id);
+        assert_eq!(entry.thread.len(), MAX_ITEMS);
+        let given = entry.thread[0].asked().unwrap().answer.clone().unwrap();
+        assert_eq!(given.text.as_deref(), Some(ATTACHMENTS_ONLY));
+        let names: Vec<_> = entry.attachments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["design.md"]);
+        assert!(entry.attachments[0].available());
+        assert!(entry.attachments[0].added_by.is_none());
+    }
+
+    #[test]
+    fn a_card_answer_that_comes_again_does_not_attach_its_files_again() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Which design?")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("design.md");
+        std::fs::write(&file, "# design").unwrap();
+        let request = card(&id, &asked.item.id);
+        let result = sent(answer_with_a_file(&file));
+
+        // A decision that was saved comes by again when the daemon restarts.
+        apply_card_answer_at(&fixture.path, &fixture.lock, PROJECT, &request, &result, T)
+            .unwrap()
+            .unwrap();
+        let again =
+            apply_card_answer_at(&fixture.path, &fixture.lock, PROJECT, &request, &result, T)
+                .unwrap();
+        assert_eq!(again.unwrap_err(), ThreadError::AlreadyAnswered);
+
+        let entry = fixture.entry(&id);
+        assert_eq!(entry.attachments.len(), 1);
+        assert_eq!(entry.thread.len(), 2);
+    }
+
+    #[test]
+    fn a_todo_that_holds_all_the_attachments_it_may_still_gets_the_answer() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let fixture = Fixture::new();
+        let id = fixture.todo("ship it");
+        let asked = fixture
+            .ask(&id, &agent("cursor", "s1"), "Which design?")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let held: Vec<String> = (0..crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO)
+            .map(|n| {
+                let file = dir.path().join(format!("held-{n}.txt"));
+                std::fs::write(&file, "held").unwrap();
+                file.to_string_lossy().into_owned()
+            })
+            .collect();
+        super::super::update_attachment_ids_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            &id,
+            &held,
+            &[],
+            None,
+            T,
+            dir.path(),
+        )
+        .unwrap();
+        let file = dir.path().join("one-too-many.md");
+        std::fs::write(&file, "# design").unwrap();
+
+        // The limit of a todo's attachments is a limit: the file does not go on and the answer does,
+        // with a note that says which file was left out and why.
+        apply_card_answer_at(
+            &fixture.path,
+            &fixture.lock,
+            PROJECT,
+            &card(&id, &asked.item.id),
+            &sent(answer_with_a_file(&file)),
+            T,
+        )
+        .unwrap()
+        .unwrap();
+        let entry = fixture.entry(&id);
+        assert_eq!(
+            entry.attachments.len(),
+            crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+        );
+        assert!(entry.thread[0].asked().unwrap().answer.is_some());
+        assert_eq!(entry.thread.len(), 2);
+        let ThreadBody::Note(note) = &entry.thread[1].body else {
+            panic!("{:?}", entry.thread[1]);
+        };
+        assert!(
+            note.text.contains("one-too-many.md") && note.text.contains("at most 20 attachments"),
+            "{}",
+            note.text
+        );
+        assert_eq!(entry.thread[1].by, Actor::Human);
+        assert!(note.files.is_empty());
     }
 }
