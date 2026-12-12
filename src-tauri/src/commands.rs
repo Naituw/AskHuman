@@ -4133,8 +4133,11 @@ pub async fn new_task_launch(
             crate::agents::AgentKind::Codex
                 | crate::agents::AgentKind::Cursor
                 | crate::agents::AgentKind::Antigravity
+                | crate::agents::AgentKind::Dsh
         ) {
-            return Err("Only Codex, Cursor and Antigravity support desktop tasks".into());
+            return Err(
+                "Only Codex, Cursor, Antigravity and DeepSeek Harness support desktop tasks".into(),
+            );
         }
         let id = operation_id.ok_or("Desktop tasks require a stable operation ID")?;
         uuid::Uuid::parse_str(&id).map_err(|_| "Invalid operation ID")?;
@@ -4206,6 +4209,29 @@ pub async fn new_task_launch(
                     model: choice.model,
                     title,
                     dry_run: false,
+                },
+            ))
+            .await?;
+        } else if parsed_kind == crate::agents::AgentKind::Dsh {
+            // A host that is already running creates it; an `Err` is the reason in the user's
+            // language.
+            crate::client::dsh_operation(crate::dsh_host::Operation::Create(
+                crate::dsh_host::NewTask {
+                    operation_id: id,
+                    directory: workspace,
+                    prompt: compose_task_prompt(
+                        parsed_kind,
+                        resolved,
+                        &skills,
+                        &task,
+                        &delivery.files,
+                        &[],
+                    ),
+                    title,
+                    model: choice.model,
+                    reasoning_effort: choice.effort,
+                    permission: (permission == "yolo")
+                        .then(|| crate::dsh_host::YOLO_PRESET.to_string()),
                 },
             ))
             .await?;
@@ -5054,10 +5080,12 @@ fn agent_mode_status_sync(agent: &str) -> Result<AgentModeStatus, String> {
             String::new()
         },
         mcp_config_installed: mcp_config::is_installed(a),
-        runtime_artifact_kind: if stop_kind == crate::agents::AgentKind::Pi {
-            "extension"
-        } else {
-            "hook"
+        // What the Agent's runtime file is called on its page: Pi's extension, DeepSeek Harness's
+        // plugin, and a hook everywhere else.
+        runtime_artifact_kind: match stop_kind {
+            crate::agents::AgentKind::Pi => "extension",
+            crate::agents::AgentKind::Dsh => "plugin",
+            _ => "hook",
         }
         .to_string(),
         // Version/CLI presence is owned by `agent_task_readiness`, never by this snapshot.
@@ -7596,6 +7624,17 @@ pub async fn antigravity_launch_status(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Where a new DeepSeek Harness task would run now: a host that is already running, or
+/// `dsh web` in a terminal.
+#[tauri::command]
+pub async fn dsh_launch_status(
+    force: Option<bool>,
+) -> Result<crate::dsh_host::LaunchStatus, String> {
+    tokio::task::spawn_blocking(move || crate::dsh_host::launch_status(force.unwrap_or(false)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// What Settings does with the sidecars AskHuman keeps for the Antigravity App: list them, remove

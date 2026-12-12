@@ -1448,6 +1448,7 @@ describe("setup wizard", () => {
         "tasks-agent-grok",
         "tasks-agent-antigravity",
         "tasks-agent-pi",
+        "tasks-agent-dsh",
       ]);
       expect(lit(w, "tasks-agent-claude")).toBe(true);
       expect(lit(w, "tasks-agent-codex")).toBe(true);
@@ -1455,6 +1456,7 @@ describe("setup wizard", () => {
       expect(lit(w, "tasks-agent-grok")).toBe(false);
       expect(lit(w, "tasks-agent-antigravity")).toBe(true);
       expect(lit(w, "tasks-agent-pi")).toBe(false);
+      expect(lit(w, "tasks-agent-dsh")).toBe(false);
       // What is greyed out gets one line saying it works once it is set up.
       expect(text(w, "tasks-dim-note")).toBe(message("setup.tasks.dimNote"));
     });

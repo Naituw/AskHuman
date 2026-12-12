@@ -73,6 +73,22 @@ fn antigravity_status(ready: bool) -> crate::antigravity_desktop::LaunchStatus {
     }
 }
 
+/// DeepSeek Harness's route as a running host gives it: it can start exactly when `ready` says
+/// so, whatever its CLI is.
+fn dsh_status(ready: bool) -> crate::dsh_host::LaunchStatus {
+    let target = ready.then_some(LaunchTarget::Desktop);
+    crate::dsh_host::LaunchStatus {
+        preference: LaunchTarget::Desktop,
+        target,
+        desktop_available: ready,
+        terminal_available: false,
+        integrated: true,
+        desktop_reason: None,
+        terminal_reason: None,
+        hosts: Vec::new(),
+    }
+}
+
 fn runtime() -> Option<(PathBuf, PathBuf)> {
     Some((PathBuf::from("/app/codex"), PathBuf::from("/data/codex")))
 }
@@ -107,12 +123,18 @@ fn probes_of(readiness: Vec<AgentReadiness>, target: Option<LaunchTarget>) -> Ag
             .iter()
             .any(|item| item.kind == AgentKind::Antigravity && item.ready),
     );
+    let dsh = dsh_status(
+        readiness
+            .iter()
+            .any(|item| item.kind == AgentKind::Dsh && item.ready),
+    );
     AgentProbes {
         readiness,
         statuses: LaunchStatuses {
             codex: codex_status(target),
             cursor,
             antigravity,
+            dsh,
         },
         codex_runtime: target.and(runtime()),
     }
@@ -220,6 +242,74 @@ fn an_antigravity_that_cannot_start_says_why_from_its_own_routes() {
     // The CLI's diagnostics are not the reason: the routes are.
     assert_ne!(antigravity.reason.as_deref(), Some("not installed"));
     assert!(antigravity.reason.is_some());
+}
+
+#[test]
+fn deepseek_harness_lists_models_through_a_host_and_needs_no_executable() {
+    let with_cli = catalog_source(AgentKind::Dsh, Some("/bin/dsh"), None).unwrap();
+    let without = catalog_source(AgentKind::Dsh, None, None).unwrap();
+    // Nothing is run for the list, so the CLI makes no difference to where it is read from.
+    assert_eq!(without.executable, "");
+    assert_eq!(with_cli.executable, "");
+    assert_eq!(without.kind, AgentKind::Dsh);
+    assert_eq!(with_cli.cache_key(), without.cache_key());
+}
+
+#[test]
+fn deepseek_harness_is_listed_when_a_host_can_start_it_whatever_its_cli_says() {
+    let probes = probes_of(
+        vec![
+            readiness(AgentKind::Dsh, true, None),
+            readiness(AgentKind::Claude, true, Some("/bin/claude")),
+        ],
+        None,
+    );
+    let kinds: Vec<AgentKind> = catalog_sources(&probes).iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [AgentKind::Dsh, AgentKind::Claude]);
+    // And not when neither route can, whatever its CLI says.
+    let probes = probes_of(
+        vec![readiness(AgentKind::Dsh, false, Some("/bin/dsh"))],
+        None,
+    );
+    assert!(catalog_sources(&probes).is_empty());
+}
+
+#[test]
+fn deepseek_harness_offers_its_hosts_models_and_the_permission_choice() {
+    let probes = probes_of(vec![readiness(AgentKind::Dsh, true, None)], None);
+    let mut found = HashMap::new();
+    found.insert(
+        AgentKind::Dsh,
+        Arc::new(catalog(vec![entry(
+            "deepseek/deepseek-v4-pro",
+            &["low", "high"],
+            Some("high"),
+        )])),
+    );
+    let options = agent_options(&probes, "ask", Lang::En, &found);
+    let dsh = options.iter().find(|o| o.kind == "dsh").unwrap();
+    assert!(dsh.ready);
+    let models = dsh.models.as_ref().unwrap();
+    assert_eq!(models[0].id, "deepseek/deepseek-v4-pro");
+    assert_eq!(
+        models[0].efforts.as_deref(),
+        Some(&["low".to_string(), "high".to_string()][..])
+    );
+    // The host has permission presets, and YOLO maps to its full-access one.
+    assert!(dsh.permission_selectable);
+}
+
+#[test]
+fn a_deepseek_harness_that_cannot_start_says_why_from_its_own_routes() {
+    let probes = probes_of(
+        vec![readiness(AgentKind::Dsh, false, Some("/bin/dsh"))],
+        None,
+    );
+    let options = agent_options(&probes, "ask", Lang::En, &HashMap::new());
+    let dsh = &options[0];
+    assert!(!dsh.ready);
+    assert_ne!(dsh.reason.as_deref(), Some("not installed"));
+    assert!(dsh.reason.is_some());
 }
 
 #[test]

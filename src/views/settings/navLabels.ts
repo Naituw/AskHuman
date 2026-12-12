@@ -17,6 +17,7 @@ export const AGENT_TITLES: Readonly<Record<AgentId, string>> = {
   grok: "Grok",
   antigravity: "Antigravity",
   pi: "Pi",
+  dsh: "DeepSeek Harness",
 };
 
 /** The tile a page wears in the sidebar and in search results. */

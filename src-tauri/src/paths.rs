@@ -700,6 +700,54 @@ pub fn pi_sessions_dir() -> PathBuf {
     pi_agent_dir().join("sessions")
 }
 
+/// DeepSeek Harness home: `~/.dsh`, or the directory of the extra config profile being worked on
+/// (what `$DSH_HOME` names for a host that runs elsewhere). The environment variable itself is not
+/// read, like `CODEX_HOME` and the other homes.
+pub fn dsh_dir() -> PathBuf {
+    crate::development::session::directory_for(crate::agents::AgentKind::Dsh)
+        .or_else(|| active_agent_root(crate::agents::AgentKind::Dsh))
+        .unwrap_or_else(|| integration_home().join(".dsh"))
+}
+
+/// DeepSeek Harness global instructions file `$DSH_HOME/AGENTS.md`.
+pub fn dsh_agents_md() -> PathBuf {
+    dsh_dir().join("AGENTS.md")
+}
+
+/// The machine-local Cordis patch file `$DSH_HOME/cordis.patch.yml` shared by every profile; the
+/// AskHuman rows live in a marked block of it.
+pub fn dsh_patch_file() -> PathBuf {
+    dsh_dir().join("cordis.patch.yml")
+}
+
+/// AskHuman-owned directory below a DeepSeek Harness home.
+pub fn dsh_plugin_dir() -> PathBuf {
+    dsh_dir().join("askhuman")
+}
+
+/// AskHuman-owned Cordis plugin module, referenced by absolute path from the patch block.
+pub fn dsh_plugin_file() -> PathBuf {
+    dsh_plugin_dir().join("plugin.mjs")
+}
+
+/// Normalized DeepSeek Harness conversation logs written by the plugin and read by the daemon
+/// (`~/.askhuman/state/dsh/transcripts/<session_id>.jsonl`).
+pub fn dsh_transcripts_dir() -> PathBuf {
+    state_dir().join("dsh").join("transcripts")
+}
+
+/// The DeepSeek Harness hosts connected to the daemon, as the daemon last published them for the
+/// processes that cannot ask it (`~/.askhuman/state/dsh/hosts.json`).
+pub fn dsh_hosts_file() -> PathBuf {
+    state_dir().join("dsh").join("hosts.json")
+}
+
+/// Tasks waiting for the host AskHuman is starting for them, one private file per launch
+/// (`~/.askhuman/state/dsh/launches/<launch id>.json`).
+pub fn dsh_launches_dir() -> PathBuf {
+    state_dir().join("dsh").join("launches")
+}
+
 /// The standalone Antigravity rule file of the earlier design, below an explicit home directory.
 /// The plugin replaced it; only the migration cleanup still looks at it.
 pub fn antigravity_rule_file_in(home_dir: &Path) -> PathBuf {

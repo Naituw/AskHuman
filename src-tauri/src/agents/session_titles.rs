@@ -266,7 +266,7 @@ pub fn normalize_native(raw: &str) -> Option<String> {
 ///
 /// - A native title equal to the explicit title is no rename at all: it is what this side wrote
 ///   into the Agent (or what the person typed to match it), so nothing supersedes.
-/// - For Codex / Claude / Grok / Pi / Antigravity, a change to a named title wins.
+/// - For Codex / Claude / Grok / Pi / Antigravity / DeepSeek Harness, a change to a named title wins.
 ///   A Codex name alone cannot identify the author of the first title.
 /// - For Cursor, the native title field mixes automatic and manual titles; require a non-empty
 ///   `baseline` that changed so a turn-1 async automatic title does not clobber an explicit title.

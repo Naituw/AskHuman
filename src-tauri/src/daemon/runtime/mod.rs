@@ -44,6 +44,7 @@ mod away_ops;
 mod conn_slot;
 mod cursor_reports;
 mod detect;
+mod dsh_link;
 mod failure_confirmation;
 mod fork;
 mod inbound;
@@ -401,7 +402,7 @@ struct ServerState {
     /// writer of `state/away.json`.
     away: crate::daemon::away::AwayEngine,
     /// Short-lived Grok MCP session-binding candidates and process/instance partitions.
-    grok_bindings: crate::context_binding::GrokBindingRegistry,
+    side_bindings: crate::context_binding::SideChannelRegistry,
     /// 状态窗口订阅者的发送端列表（变化 / 心跳时推 `AgentsState`）。
     agent_subs: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<ServerMsg>>>,
     /// 菜单栏宿主订阅者的发送端列表（变化 / 心跳时推 `TrayState`）。
@@ -510,7 +511,7 @@ fn test_state_with_native(
         ),
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::in_memory(),
-        grok_bindings: Default::default(),
+        side_bindings: Default::default(),
         agent_subs: Default::default(),
         tray_subs: Default::default(),
         active_channel: Mutex::new(None),
@@ -1189,6 +1190,12 @@ async fn serve(
     sync_daemon_login_item();
     crate::integrations::agent_launch::cleanup_expired_records();
 
+    // The DeepSeek Harness hosts connect to this process: it answers what other processes ask
+    // about them, and the table they read starts empty (a daemon before this one cannot clear it).
+    crate::dsh_host::serve_here();
+    crate::dsh_host::manager().observe(crate::dsh_host::publish_hosts);
+    crate::dsh_host::publish_hosts(crate::dsh_host::manager());
+
     let failure_confirmations =
         failure_confirmation::Cards::persistent(crate::paths::failure_cards_file());
     let agents = Arc::new(AgentRegistry::load(
@@ -1250,7 +1257,7 @@ async fn serve(
         #[cfg(test)]
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::load(),
-        grok_bindings: crate::context_binding::GrokBindingRegistry::default(),
+        side_bindings: crate::context_binding::SideChannelRegistry::default(),
         agent_subs: Mutex::new(Vec::new()),
         tray_subs: Mutex::new(Vec::new()),
         active_channel: Mutex::new(crate::autochannel::load_active()),
@@ -1832,6 +1839,9 @@ enum Control {
     /// A sidecar process of the Antigravity App checked in: the connection stays and carries
     /// its commands and results (not a keepalive).
     AntigravitySidecar(crate::antigravity_desktop::CheckIn),
+    /// The resident child of a DeepSeek Harness host checked in: the connection stays and carries
+    /// its commands and results (not a keepalive).
+    DshHost(crate::dsh_host::CheckIn),
     /// 插话 composer 窗口连接：接管连接，登记「composer 打开」；断开＝关闭（非保活）。
     InterjectComposer {
         session_id: String,
@@ -2008,6 +2018,7 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
         Control::AntigravitySidecar(check_in) => {
             antigravity_link::handle_sidecar(reader, w, &state, check_in).await
         }
+        Control::DshHost(check_in) => dsh_link::handle_host(reader, w, &state, check_in).await,
         Control::InterjectComposer { session_id } => {
             handle_interject_composer(reader, w, &state, session_id).await
         }
@@ -2098,6 +2109,34 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 frame: crate::antigravity_desktop::Up::CheckIn(check_in),
             } => return Control::AntigravitySidecar(check_in),
             ClientMsg::AntigravitySidecar { .. } => {}
+            ClientMsg::DshOperation { operation } => {
+                // A task the New Task window creates is registered under its own session id like
+                // one the phone or IM creates, so it can be watched before its first hook.
+                let created_in = match &operation {
+                    crate::dsh_host::Operation::Create(task) => Some(task.directory.clone()),
+                    _ => None,
+                };
+                let result = crate::dsh_host::execute(operation).await;
+                if let (Some(cwd), Ok(answer)) = (created_in, &result) {
+                    if let Some(session_id) = answer["sessionId"].as_str() {
+                        task_launch::register_dsh_session(
+                            state,
+                            session_id,
+                            &cwd,
+                            answer["hostPid"]
+                                .as_u64()
+                                .and_then(|pid| u32::try_from(pid).ok()),
+                        );
+                    }
+                }
+                let _ = ipc::write_msg(w, &ServerMsg::DshOperation { result }).await;
+            }
+            // A bridge says who its host is first, and sends no Hello either: a bridge can be an
+            // older build than the daemon, and that must never make the daemon give way.
+            ClientMsg::DshHost {
+                frame: crate::dsh_host::Up::CheckIn(check_in),
+            } => return Control::DshHost(check_in),
+            ClientMsg::DshHost { .. } => {}
             ClientMsg::AgentMessage { message } => {
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
@@ -2659,7 +2698,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 parent_pid_hint,
             } => {
                 state
-                    .grok_bindings
+                    .side_bindings
                     .register(mcp_instance_id, project, server_pid, parent_pid_hint);
             }
             ClientMsg::GrokBindingPending {
@@ -2671,7 +2710,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 tool_use_id,
                 created_at_ms,
             } => {
-                state.grok_bindings.add_pending(
+                state.side_bindings.add_pending(
                     agent_session_id,
                     qualified_tool_name,
                     arguments_sha256,
@@ -2688,14 +2727,20 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 arguments_sha256,
                 server_pid,
             } => {
-                let agent_session_id = state.grok_bindings.claim(
+                let claimed = state.side_bindings.claim(
                     &mcp_instance_id,
                     &project,
                     &tool_name,
                     &arguments_sha256,
                     server_pid,
                 );
-                let _ = ipc::write_msg(w, &ServerMsg::GrokBindingClaim { agent_session_id }).await;
+                let reply = ServerMsg::GrokBindingClaim {
+                    agent_kind: claimed
+                        .as_ref()
+                        .map(|binding| binding.agent_kind.as_str().to_string()),
+                    agent_session_id: claimed.map(|binding| binding.session_id),
+                };
+                let _ = ipc::write_msg(w, &reply).await;
             }
             // 状态窗口订阅：接管连接持续推送。
             ClientMsg::AgentsSubscribe => return Control::AgentsSub,
@@ -3616,6 +3661,7 @@ fn start_native_write(
         title: title.to_string(),
         baseline,
         codex: config.codex_desktop,
+        host_pid: state.agents.pid_of(kind, session_id),
     };
     let state = Arc::clone(state);
     tokio::spawn(async move {
@@ -7474,6 +7520,67 @@ mod tests {
 
             state.config.lock().unwrap().session_title.enabled = true;
             assert!(set("cursor", "Now allowed").ends_with("(native write started)"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
+        use crate::agents::native_title::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recording = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), recording.clone());
+        let sid = "dsh-native-1";
+        state.agents.apply_event(
+            AgentKind::Dsh,
+            crate::agents::LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            Some("/repo".into()),
+            100,
+        );
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            let set = |title: &str| {
+                let reply = rt.block_on(super::handle_set_session_title(
+                    &state,
+                    "dsh",
+                    sid,
+                    None,
+                    None,
+                    Some(title),
+                    None,
+                ));
+                settle(&rt);
+                reply
+            };
+
+            let reply = set("Task 1");
+            assert!(reply.ends_with("(native write started)"), "{reply}");
+            {
+                let requests = recording.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].kind, AgentKind::Dsh);
+                assert_eq!(requests[0].session_id, sid);
+                assert_eq!(requests[0].title, "Task 1");
+                // The host that reported the session is the first one asked to take the title.
+                assert_eq!(requests[0].host_pid, Some(4242));
+            }
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Dsh, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("Task 1"));
+
+            // The session shows this title already: there is nothing more to write.
+            assert!(!set("Task 1").contains("native"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+
+            // The switch of the Agent's own interface holds the write back.
+            state.config.lock().unwrap().session_title.sync_native = false;
+            assert!(!set("Task 2").contains("native"));
             assert_eq!(recording.requests.lock().unwrap().len(), 1);
         });
     }

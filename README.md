@@ -36,7 +36,7 @@ Besides answering, the iPhone app and the chat apps show what your Agents are do
 
 ## Supported Agents
 
-Cursor · Claude Code · Codex · Grok · Pi · Antigravity
+Cursor · Claude Code · Codex · Grok · Pi · Antigravity · DeepSeek Harness
 
 ## Install
 
@@ -55,7 +55,7 @@ AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain dow
 - [Settings](docs/wiki/settings.en.md) · [Environment variables](docs/wiki/environment-variables.en.md)
 - iPhone app: [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Download](https://naituw.github.io/AskHuman/)
 - Chat apps: [Telegram](docs/wiki/telegram-setup.en.md) · [Slack](docs/wiki/slack-setup.en.md) · [DingTalk](docs/wiki/dingtalk-setup.en.md) · [Feishu / Lark](docs/wiki/feishu-setup.en.md)
-- Agents: [Antigravity](docs/wiki/antigravity-setup.en.md)
+- Agents: [Antigravity](docs/wiki/antigravity-setup.en.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.en.md)
 
 ## Advanced
 

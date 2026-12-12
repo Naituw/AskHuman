@@ -31,6 +31,7 @@ vi.mock("../../lib/ipc", () => ({
   codexLaunchStatus: vi.fn(async () => null),
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: api.route,
+  dshLaunchStatus: vi.fn(async () => null),
   newTaskOptions: api.options,
   newTaskInit: api.init,
   newTaskLaunch: api.launch,

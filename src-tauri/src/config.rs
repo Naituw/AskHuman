@@ -784,6 +784,7 @@ pub struct SessionTitleAgents {
     pub grok: bool,
     pub pi: bool,
     pub antigravity: bool,
+    pub dsh: bool,
 }
 
 impl Default for SessionTitleAgents {
@@ -795,6 +796,7 @@ impl Default for SessionTitleAgents {
             grok: true,
             pi: true,
             antigravity: true,
+            dsh: true,
         }
     }
 }
@@ -809,6 +811,7 @@ impl SessionTitleAgents {
             AgentKind::Grok => self.grok,
             AgentKind::Pi => self.pi,
             AgentKind::Antigravity => self.antigravity,
+            AgentKind::Dsh => self.dsh,
         }
     }
 }
@@ -856,6 +859,7 @@ pub struct AppConfig {
     pub codex_desktop: crate::codex_desktop::Config,
     pub cursor_desktop: crate::cursor_desktop::Config,
     pub antigravity_desktop: crate::antigravity_desktop::Config,
+    pub dsh_host: crate::dsh_host::Config,
     pub general: GeneralConfig,
     pub channels: ChannelsConfig,
     pub agent_tasks: AgentTasksConfig,

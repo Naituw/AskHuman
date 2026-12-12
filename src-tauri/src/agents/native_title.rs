@@ -12,6 +12,7 @@
 //! | Codex CLI, Desktop without the tool | independent app-server | on the next read |
 //! | Claude Code | `sessionTitle` in the answer of the next `UserPromptSubmit` / `SessionStart` hook | from the next message or start |
 //! | Antigravity | language-server call the command makes itself (`title_sync`) | at once |
+//! | DeepSeek Harness | the host's session controller `rename`, through the host link | at once |
 //! | Grok, Pi | none verified | never |
 //!
 //! The daemon calls [`Writer::write`] after the explicit title is stored, off the reply path, and
@@ -40,7 +41,9 @@ pub enum Level {
 /// How soon each Agent shows a title that was written to it.
 pub fn level(kind: AgentKind) -> Level {
     match kind {
-        AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Codex => Level::Live,
+        AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Codex | AgentKind::Dsh => {
+            Level::Live
+        }
         AgentKind::Claude => Level::Later,
         AgentKind::Grok | AgentKind::Pi => Level::None,
     }
@@ -62,6 +65,8 @@ pub struct Request {
     /// waits for the Agent is dropped when the person has renamed the session since.
     pub baseline: Option<String>,
     pub codex: crate::codex_desktop::Config,
+    /// The process that reported the session; for DeepSeek Harness, the host that is asked first.
+    pub host_pid: Option<u32>,
 }
 
 /// How a write ended.
@@ -97,6 +102,7 @@ impl Writer for SystemWriter {
             AgentKind::Cursor => cursor(&request).await,
             AgentKind::Codex => codex(request).await,
             AgentKind::Claude => claude(request).await,
+            AgentKind::Dsh => dsh(crate::dsh_host::manager(), &request).await,
             AgentKind::Antigravity => Outcome::Skipped("the command writes it itself".into()),
             AgentKind::Grok | AgentKind::Pi => {
                 Outcome::Skipped("the Agent has no channel for it".into())
@@ -153,6 +159,31 @@ async fn cursor(request: &Request) -> Outcome {
             Outcome::Skipped("no running Cursor agent host owns this session".into())
         }
         Err(reason) => Outcome::Failed(reason),
+    }
+}
+
+/// DeepSeek Harness: a host that runs AskHuman's plugin renames the session on its own session
+/// controller, which is what the person's rename in the host's screen does. The host shows the
+/// title at once and keeps it with the session.
+async fn dsh(manager: &crate::dsh_host::Manager, request: &Request) -> Outcome {
+    use crate::dsh_host::{rename, Rename, RENAME_TIMEOUT};
+    match rename(
+        manager,
+        &request.session_id,
+        &request.title,
+        request.host_pid,
+        RENAME_TIMEOUT,
+    )
+    .await
+    {
+        Rename::Written => Outcome::Written,
+        Rename::NoHost => {
+            Outcome::Skipped("no connected DeepSeek Harness host can rename a session".into())
+        }
+        Rename::NotHeld => {
+            Outcome::Skipped("no connected DeepSeek Harness host holds this session".into())
+        }
+        Rename::Failed(reason) => Outcome::Failed(reason),
     }
 }
 
@@ -393,26 +424,19 @@ mod tests {
         assert_eq!(level(AgentKind::Cursor), Level::Live);
         assert_eq!(level(AgentKind::Antigravity), Level::Live);
         assert_eq!(level(AgentKind::Codex), Level::Live);
+        assert_eq!(level(AgentKind::Dsh), Level::Live);
         assert_eq!(level(AgentKind::Claude), Level::Later);
         assert_eq!(level(AgentKind::Grok), Level::None);
         assert_eq!(level(AgentKind::Pi), Level::None);
         // The daemon writes for every Agent that has a channel, except the one only the Agent's
         // own process can reach.
-        let writes: Vec<_> = [
-            AgentKind::Cursor,
-            AgentKind::Codex,
-            AgentKind::Claude,
-            AgentKind::Grok,
-            AgentKind::Pi,
-            AgentKind::Antigravity,
-        ]
-        .into_iter()
-        .filter(|kind| daemon_writes(*kind))
-        .collect();
-        assert_eq!(
-            writes,
-            [AgentKind::Cursor, AgentKind::Codex, AgentKind::Claude]
-        );
+        let mut writes: Vec<_> = AgentKind::ALL
+            .into_iter()
+            .filter(|kind| daemon_writes(*kind))
+            .map(AgentKind::as_str)
+            .collect();
+        writes.sort_unstable();
+        assert_eq!(writes, ["claude", "codex", "cursor", "dsh"]);
     }
 
     #[test]
@@ -656,6 +680,7 @@ mod tests {
             title: "Anything".into(),
             baseline: None,
             codex: crate::codex_desktop::Config::default(),
+            host_pid: None,
         };
         for kind in [AgentKind::Grok, AgentKind::Pi, AgentKind::Antigravity] {
             assert!(
@@ -670,5 +695,147 @@ mod tests {
             SystemWriter.write(codex).await,
             Outcome::Skipped(_)
         ));
+    }
+
+    /// A connected DeepSeek Harness host that answers the title command with `outcome`, and the
+    /// commands it was asked.
+    fn dsh_host(
+        manager: &std::sync::Arc<crate::dsh_host::Manager>,
+        pid: u32,
+        title: bool,
+        outcome: crate::dsh_host::Outcome,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<crate::dsh_host::Command>>> {
+        use crate::dsh_host::{Abilities, CheckIn, Down, LINK_VERSION};
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let id = format!("host-{pid}");
+        let (generation, mut receiver) = manager
+            .attach(
+                &CheckIn {
+                    id: id.clone(),
+                    link_version: LINK_VERSION,
+                    version: "1.0.0".into(),
+                    pid,
+                    bridge_pid: pid + 1,
+                    profile: None,
+                    dsh_version: None,
+                    home: None,
+                    launch_id: None,
+                    abilities: Abilities {
+                        title,
+                        ..Abilities::default()
+                    },
+                },
+                u64::from(pid),
+            )
+            .unwrap();
+        let (manager, log) = (manager.clone(), asked.clone());
+        tokio::spawn(async move {
+            while let Some(outbound) = receiver.recv().await {
+                if let Some(written) = outbound.written {
+                    let _ = written.send(true);
+                }
+                if let Down::Run {
+                    command_id,
+                    command,
+                } = outbound.frame
+                {
+                    log.lock().unwrap().push(command);
+                    manager.complete(&id, generation, &command_id, outcome.clone());
+                }
+            }
+        });
+        asked
+    }
+
+    fn dsh_request(host_pid: Option<u32>) -> Request {
+        Request {
+            kind: AgentKind::Dsh,
+            session_id: "019e0000-0000-7000-8000-000000000001".into(),
+            title: "Fix the login".into(),
+            baseline: None,
+            codex: crate::codex_desktop::Config::default(),
+            host_pid,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
+        use crate::dsh_host::{Command, Manager, Outcome as Answer};
+        let manager = std::sync::Arc::new(Manager::new());
+        let other = dsh_host(
+            &manager,
+            100,
+            true,
+            Answer::success(serde_json::Value::Null),
+        );
+        let owner = dsh_host(
+            &manager,
+            200,
+            true,
+            Answer::success(serde_json::Value::Null),
+        );
+        assert_eq!(
+            dsh(&manager, &dsh_request(Some(200))).await,
+            Outcome::Written
+        );
+        assert!(other.lock().unwrap().is_empty());
+        assert_eq!(
+            owner.lock().unwrap().as_slice(),
+            [Command::Title {
+                session_id: "019e0000-0000-7000-8000-000000000001".into(),
+                title: "Fix the login".into(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dsh_title_without_a_host_that_can_take_it_is_skipped_not_failed() {
+        use crate::dsh_host::{Manager, Outcome as Answer};
+        let manager = std::sync::Arc::new(Manager::new());
+        // Nobody is connected.
+        assert!(matches!(
+            dsh(&manager, &dsh_request(None)).await,
+            Outcome::Skipped(_)
+        ));
+        // A host that cannot rename is not asked.
+        let mute = dsh_host(
+            &manager,
+            100,
+            false,
+            Answer::success(serde_json::Value::Null),
+        );
+        assert!(matches!(
+            dsh(&manager, &dsh_request(Some(100))).await,
+            Outcome::Skipped(_)
+        ));
+        assert!(mute.lock().unwrap().is_empty());
+        // A host that does not hold the session leaves the title waiting for nobody.
+        let other = std::sync::Arc::new(Manager::new());
+        dsh_host(
+            &other,
+            300,
+            true,
+            Answer::failure("sessionNotFound", "no such session"),
+        );
+        assert!(matches!(
+            dsh(&other, &dsh_request(Some(300))).await,
+            Outcome::Skipped(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_dsh_host_that_refuses_the_title_is_a_failure() {
+        use crate::dsh_host::{Manager, Outcome as Answer};
+        let manager = std::sync::Arc::new(Manager::new());
+        dsh_host(
+            &manager,
+            100,
+            true,
+            Answer::failure("failed", "the log is read-only"),
+        );
+        assert_eq!(
+            dsh(&manager, &dsh_request(Some(100))).await,
+            Outcome::Failed("failed: the log is read-only".into())
+        );
     }
 }

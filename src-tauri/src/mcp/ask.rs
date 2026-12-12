@@ -1442,7 +1442,7 @@ todo_list to refresh.",
         if let Some(binding) = resolve_direct_binding(meta, token, tool_name) {
             return Some(binding);
         }
-        let session_id = claim_grok_binding(
+        let (agent_kind, session_id) = claim_side_channel_binding(
             self.mcp_instance_id.clone(),
             self.project.clone(),
             tool_name.to_string(),
@@ -1451,13 +1451,13 @@ todo_list to refresh.",
         )
         .await?;
         Some(crate::context_binding::AgentBinding {
-            agent_kind: "grok".into(),
+            agent_kind,
             session_id,
         })
     }
 }
 
-/// Canonical public arguments used by the existing Grok binding side channel.
+/// Canonical public arguments used by the side-channel binding (Grok, DeepSeek Harness).
 pub(crate) fn todo_arguments_value(params: &impl Serialize) -> Value {
     let mut value = serde_json::to_value(params).expect("todo arguments are serializable");
     if let Some(object) = value.as_object_mut() {
@@ -1731,14 +1731,14 @@ async fn register_mcp_instance(mcp_instance_id: String, project: String, server_
         .await;
 }
 
-async fn claim_grok_binding(
+async fn claim_side_channel_binding(
     mcp_instance_id: String,
     project: String,
     tool_name: String,
     arguments_sha256: String,
     server_pid: u32,
-) -> Option<String> {
-    crate::client::claim_grok_binding(
+) -> Option<(String, String)> {
+    crate::client::claim_side_channel_binding(
         mcp_instance_id,
         project,
         tool_name,

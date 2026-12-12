@@ -676,6 +676,67 @@ pub(super) fn pi_default(models: &[ModelEntry], settings: &PiSettings) -> Defaul
     }
 }
 
+// ---------------------------------------------------------------- DeepSeek Harness
+
+/// The catalog a connected DeepSeek Harness host lists over the host link (`models` of its
+/// `catalog` command): providers with their models, each model with the efforts it can think at,
+/// and the model a new session starts with. A model is named `provider/model`, as the host's own
+/// `selectModel` takes it. Anything that is not in that shape is skipped.
+pub(super) fn dsh_catalog(data: &Value) -> AgentCatalog {
+    let models = &data["models"];
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let mut entries = Vec::new();
+    for group in models["groups"].as_array().into_iter().flatten() {
+        for model in group["models"].as_array().into_iter().flatten() {
+            let Some(id) = text(&model["id"]) else {
+                continue;
+            };
+            let efforts: Vec<String> = model["efforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|effort| text(&effort["id"]))
+                .collect();
+            entries.push(ModelEntry {
+                label: text(&model["name"]).unwrap_or_else(|| id.clone()),
+                note: text(&model["description"]).or_else(|| text(&group["name"])),
+                efforts,
+                default_effort: text(&model["defaultEffort"]),
+                ..ModelEntry::plain(&id, &id)
+            });
+        }
+    }
+    let listing = Listing::finish(entries, text(&models["default"]));
+    let default_entry = listing
+        .default_id
+        .as_deref()
+        .and_then(|id| listing.models.iter().find(|entry| entry.id == id));
+    let default = DefaultInfo {
+        label: default_entry.map(|entry| clean_text(&entry.label, MAX_LABEL_CHARS)),
+        efforts: default_entry
+            .map(|entry| entry.efforts.clone())
+            .unwrap_or_default(),
+        // The host names the effort the default model runs with; it counts only when that model
+        // can run at it.
+        default_effort: text(&models["defaultEffort"])
+            .filter(|effort| default_entry.is_some_and(|entry| entry.efforts.contains(effort)))
+            .or_else(|| default_entry.and_then(|entry| entry.default_effort.clone())),
+        configured_effort: None,
+    };
+    AgentCatalog {
+        speed: None,
+        default,
+        listed_default: listing.default_id,
+        models: listing.models,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1186,6 +1247,80 @@ mod tests {
             let catalog = claude_catalog(&parse_claude_settings(text), None);
             assert!(catalog.models.iter().all(|m| m.note.is_none()), "{text:?}");
             assert_eq!(catalog.default.label, None, "{text:?}");
+        }
+    }
+
+    const DSH_CATALOG: &str = include_str!("fixtures/dsh-catalog.json");
+
+    fn dsh() -> AgentCatalog {
+        dsh_catalog(&serde_json::from_str(DSH_CATALOG).unwrap())
+    }
+
+    #[test]
+    fn a_deepseek_harness_host_lists_provider_slash_model_ids_with_their_efforts() {
+        let catalog = dsh();
+        let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        // The entry without an id and the one that could pass for a flag are dropped.
+        assert_eq!(
+            ids,
+            [
+                "deepseek/deepseek-v4-pro",
+                "deepseek/deepseek-v4-flash",
+                "custom/local-model"
+            ]
+        );
+        let pro = catalog.model("deepseek/deepseek-v4-pro").unwrap();
+        assert_eq!(pro.label, "DeepSeek V4 Pro");
+        assert_eq!(pro.note.as_deref(), Some("The flagship model."));
+        assert_eq!(pro.efforts, ["low", "high", "max"]);
+        assert_eq!(pro.default_effort.as_deref(), Some("high"));
+        // No description: the provider's name stands in.
+        let flash = catalog.model("deepseek/deepseek-v4-flash").unwrap();
+        assert_eq!(flash.note.as_deref(), Some("DeepSeek"));
+        assert!(flash.efforts.is_empty());
+        // A blank name falls back to the id; an effort that is not a valid name is dropped.
+        let custom = catalog.model("custom/local-model").unwrap();
+        assert_eq!(custom.label, "custom/local-model");
+        assert!(custom.efforts.is_empty());
+        assert_eq!(custom.note.as_deref(), Some("My gateway"));
+    }
+
+    #[test]
+    fn what_default_stands_for_is_the_model_the_host_starts_a_session_with() {
+        let catalog = dsh();
+        assert_eq!(
+            catalog.listed_default.as_deref(),
+            Some("deepseek/deepseek-v4-pro")
+        );
+        assert_eq!(catalog.default.label.as_deref(), Some("DeepSeek V4 Pro"));
+        assert_eq!(catalog.default.efforts, ["low", "high", "max"]);
+        assert_eq!(catalog.default.default_effort.as_deref(), Some("high"));
+        assert_eq!(catalog.default.configured_effort, None);
+        assert!(catalog.speed.is_none());
+    }
+
+    #[test]
+    fn a_default_the_list_does_not_hold_names_nothing() {
+        let mut data: Value = serde_json::from_str(DSH_CATALOG).unwrap();
+        data["models"]["default"] = Value::String("deepseek/not-listed".into());
+        let catalog = dsh_catalog(&data);
+        assert_eq!(catalog.listed_default, None);
+        assert_eq!(catalog.default, DefaultInfo::default());
+        assert_eq!(catalog.models.len(), 3);
+    }
+
+    #[test]
+    fn a_catalog_of_the_wrong_shape_is_an_empty_one() {
+        for data in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!({"models": "no"}),
+            serde_json::json!({"models": {"groups": {"id": 1}}}),
+            serde_json::json!({"models": {"groups": [{"models": 3}]}}),
+        ] {
+            let catalog = dsh_catalog(&data);
+            assert!(catalog.models.is_empty(), "{data}");
+            assert_eq!(catalog.default, DefaultInfo::default(), "{data}");
         }
     }
 

@@ -11,6 +11,11 @@ describe("the line about an Agent's own interface", () => {
     expect(nativeTitleNote("pi", "none", on)).toBe("none");
   });
 
+  it("names the connected host as what DeepSeek Harness takes a title through", () => {
+    expect(nativeTitleNote("dsh", "live", on)).toBe("liveDsh");
+    expect(nativeTitleNote("dsh", "live", { syncNative: false, tracking: true })).toBeNull();
+  });
+
   it("tells when a title that is taken up later shows, per Agent", () => {
     expect(nativeTitleNote("codex", "live", on)).toBe("codex");
     expect(nativeTitleNote("claude", "later", on)).toBe("laterClaude");

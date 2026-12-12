@@ -71,7 +71,7 @@ describe("the session title settings", () => {
     expect(api.sessionTitle.value).toEqual(
       sessionTitleSettings({
         enabled: false,
-        perAgent: { cursor: true, claude: false, codex: true, grok: true, pi: true, antigravity: true },
+        perAgent: { cursor: true, claude: false, codex: true, grok: true, pi: true, antigravity: true, dsh: true },
         syncTerminal: false,
         recordHistory: false,
       }),
@@ -109,6 +109,7 @@ describe("saving them", () => {
       grok: true,
       pi: true,
       antigravity: true,
+      dsh: true,
     });
   });
 

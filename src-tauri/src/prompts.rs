@@ -200,6 +200,10 @@ fn cli_reference_with_agent(
     };
     let wait_rule = if antigravity {
         "- Start each request once and wait for the actual human result. If execution yields, keep retrieving the original request; do not relaunch or treat a task handle as an answer. When available, use run_command's TaskId with manage_task Action=status to retrieve complete stdout. If command execution is unavailable, report that the integration cannot run.".to_string()
+    } else if agent == Some(AgentKind::Dsh) {
+        // The bash tool of DeepSeek Harness names its per-call timeout `timeoutMs` and stops a
+        // call that omits it after the default; a call below the day-long value is refused.
+        format!("- When invoking `{program}` through the Shell/Bash tool, you MUST pass `timeoutMs: 86400000` (24 hours) in that bash call's arguments to give me enough time to respond. A call without it is stopped at the tool's default timeout.")
     } else {
         format!("- When invoking `{program}` through the Shell/Bash tool, you MUST set that tool call's timeout to 24 hours (86400000 ms) to give me enough time to respond.")
     };
@@ -524,7 +528,8 @@ pub fn stop_continue_prompt(kind: crate::agents::AgentKind, instruction: Option<
             // Cursor/Codex consume the text as a user message / user prompt — no meta wrapper.
             crate::agents::AgentKind::Cursor
             | crate::agents::AgentKind::Codex
-            | crate::agents::AgentKind::Pi => message.to_string(),
+            | crate::agents::AgentKind::Pi
+            | crate::agents::AgentKind::Dsh => message.to_string(),
             // Claude (and unsupported Grok fallback): reason = why stop was blocked.
             crate::agents::AgentKind::Claude
             | crate::agents::AgentKind::Grok

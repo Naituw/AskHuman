@@ -47,6 +47,7 @@ impl Source {
             AgentKind::Antigravity => configured_root(kind, "GEMINI_HOME", || home.join(".gemini")),
             AgentKind::Pi => configured_root(kind, "PI_CODING_AGENT_DIR", paths::pi_agent_dir),
             AgentKind::Grok => configured_root(kind, "GROK_HOME", paths::grok_dir),
+            AgentKind::Dsh => configured_root(kind, "DSH_HOME", paths::dsh_dir),
         };
         let root = if root.is_absolute() {
             root
@@ -220,6 +221,16 @@ impl Source {
                     scanner.scan(dir.join("skills"), User, RecursiveSkills);
                     scanner.scan(dir.join("commands"), User, Commands);
                 }
+            }
+            // DeepSeek Harness reads skill directories from the project's `.dsh` and `.agents`,
+            // then from `$DSH_HOME/skills` and the shared `~/.agents/skills`.
+            AgentKind::Dsh => {
+                for dir in projects() {
+                    scanner.scan(dir.join(".dsh/skills"), Project, Skills);
+                    scanner.scan(dir.join(".agents/skills"), Project, Skills);
+                }
+                scanner.scan(self.root.join("skills"), User, Skills);
+                scanner.scan(self.home.join(".agents/skills"), User, Skills);
             }
         }
         scanner.catalog

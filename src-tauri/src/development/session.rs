@@ -147,6 +147,7 @@ pub fn support(kind: AgentKind) -> Support {
     let reason = match kind {
         AgentKind::Cursor => Some("this Cursor adapter cannot isolate all global MCP and Hook sources; ordinary Dev verification remains available".to_string()),
         AgentKind::Antigravity => Some("Antigravity has no verified isolated native-session launcher; ordinary Dev verification remains available on supported platforms".to_string()),
+        AgentKind::Dsh => Some("DeepSeek Harness has no isolated native-session launcher: its plugin lives in the machine-wide DSH_HOME; ordinary Dev verification remains available".to_string()),
         _ if installed.is_none() => Some("Agent executable is not installed".into()),
         _ => None,
     };
@@ -171,6 +172,7 @@ fn client_environment(profile: &Profile) -> BTreeMap<String, String> {
         AgentKind::Grok => "GROK_HOME",
         AgentKind::Pi => "PI_CODING_AGENT_DIR",
         AgentKind::Cursor => "CURSOR_CONFIG_DIR",
+        AgentKind::Dsh => "DSH_HOME",
         AgentKind::Antigravity => "ASKHUMAN_UNSUPPORTED_PROFILE",
     };
     BTreeMap::from([

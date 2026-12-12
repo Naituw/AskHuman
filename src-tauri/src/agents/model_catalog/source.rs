@@ -12,10 +12,10 @@ use serde_json::Value;
 
 use super::parse::{
     antigravity_alias_catalog, antigravity_catalog, claude_catalog, claude_catalog_with,
-    codex_catalog, codex_default, cursor_catalog, cursor_default_with_molten, grok_catalog,
-    parse_antigravity_models, parse_claude_settings, parse_codex_config, parse_codex_models,
-    parse_cursor_config, parse_cursor_list, parse_cursor_molten_prefs_id, parse_grok_models,
-    parse_pi_list, parse_pi_settings, pi_catalog, pi_default,
+    codex_catalog, codex_default, cursor_catalog, cursor_default_with_molten, dsh_catalog,
+    grok_catalog, parse_antigravity_models, parse_claude_settings, parse_codex_config,
+    parse_codex_models, parse_cursor_config, parse_cursor_list, parse_cursor_molten_prefs_id,
+    parse_grok_models, parse_pi_list, parse_pi_settings, pi_catalog, pi_default,
 };
 use super::AgentCatalog;
 use crate::agents::AgentKind;
@@ -80,6 +80,11 @@ pub trait Probes {
     /// signed out while Cursor Desktop is running.
     fn cursor_molten_catalog(&self, _timeout: Duration) -> Result<AgentCatalog, String> {
         Err("Cursor Molten daemon catalog is unavailable".into())
+    }
+    /// What a connected DeepSeek Harness host answers to `catalog` (its `data`). There is no
+    /// command to run for it: a host that is not connected has nothing to say.
+    fn dsh_catalog(&self) -> Result<Value, String> {
+        Err("no DeepSeek Harness host is connected".into())
     }
 }
 
@@ -154,6 +159,9 @@ pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCat
             let catalog = pi_catalog(models, &parse_pi_settings(&config(ConfigFile::PiSettings)));
             non_empty(catalog)
         }
+        // A running DeepSeek Harness host lists its own models over the host link; with none
+        // connected there is nothing to ask, and the phone offers "Default" only.
+        AgentKind::Dsh => non_empty(dsh_catalog(&probes.dsh_catalog()?)),
     }
 }
 
@@ -209,6 +217,7 @@ pub fn refresh_default_with(
         // Its default comes from the listing alone.
         AgentKind::Grok => return catalog.clone(),
         AgentKind::Antigravity => return catalog.clone(),
+        AgentKind::Dsh => return catalog.clone(),
     };
     AgentCatalog {
         speed: catalog.speed.clone(),
@@ -247,6 +256,10 @@ impl Probes for System {
 
     fn cursor_molten_catalog(&self, timeout: Duration) -> Result<AgentCatalog, String> {
         crate::cursor_desktop::molten_rpc::load_molten_agent_catalog(timeout)
+    }
+
+    fn dsh_catalog(&self) -> Result<Value, String> {
+        crate::dsh_host::catalog_blocking()
     }
 }
 
@@ -300,6 +313,7 @@ mod tests {
         help: Option<String>,
         codex: Option<Result<Vec<Value>, String>>,
         molten: Option<Result<AgentCatalog, String>>,
+        dsh: Option<Result<Value, String>>,
         configs: Vec<(ConfigFile, &'static str)>,
         asked: RefCell<Vec<String>>,
     }
@@ -344,6 +358,13 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| Err("molten unavailable".into()))
         }
+
+        fn dsh_catalog(&self) -> Result<Value, String> {
+            self.asked.borrow_mut().push("dsh catalog".to_string());
+            self.dsh
+                .clone()
+                .unwrap_or_else(|| Err("no host is connected".into()))
+        }
     }
 
     fn source(kind: AgentKind) -> CatalogSource {
@@ -356,6 +377,42 @@ mod tests {
 
     fn ids(catalog: &AgentCatalog) -> Vec<&str> {
         catalog.models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn deepseek_harness_asks_a_connected_host_and_runs_no_command() {
+        let probes = Scripted {
+            dsh: Some(Ok(serde_json::from_str(include_str!(
+                "fixtures/dsh-catalog.json"
+            ))
+            .unwrap())),
+            ..Scripted::default()
+        };
+        // There is no executable to name: the source works with none.
+        let no_cli = CatalogSource {
+            executable: String::new(),
+            ..source(AgentKind::Dsh)
+        };
+        let catalog = load_with(&probes, &no_cli).unwrap();
+        assert_eq!(catalog.models.len(), 3);
+        assert_eq!(catalog.default.label.as_deref(), Some("DeepSeek V4 Pro"));
+        assert_eq!(*probes.asked.borrow(), ["dsh catalog"]);
+        // The default is whatever the host said when it listed; nothing is read from a file.
+        let refreshed = refresh_default_with(&probes, &no_cli, &catalog);
+        assert_eq!(refreshed, catalog);
+    }
+
+    #[test]
+    fn deepseek_harness_without_a_host_or_with_an_empty_answer_has_no_models() {
+        let silent = Scripted::default();
+        let error = load_with(&silent, &source(AgentKind::Dsh)).unwrap_err();
+        assert!(error.contains("no host is connected"), "{error}");
+        let empty = Scripted {
+            dsh: Some(Ok(serde_json::json!({"models": {"groups": []}}))),
+            ..Scripted::default()
+        };
+        let error = load_with(&empty, &source(AgentKind::Dsh)).unwrap_err();
+        assert!(error.contains("offered no usable models"), "{error}");
     }
 
     #[test]

@@ -70,7 +70,7 @@ struct AgentStyle {
     /// Width of the logo relative to the tile.
     let markScale: CGFloat
 
-    static let knownKinds: Set<String> = ["claude", "cursor", "codex", "grok", "pi", "antigravity"]
+    static let knownKinds: Set<String> = ["claude", "cursor", "codex", "grok", "pi", "antigravity", "dsh"]
 
     static func isKnownAgent(_ kind: String) -> Bool {
         knownKinds.contains(kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
@@ -91,6 +91,12 @@ struct AgentStyle {
             .init(color: Color(red: 234 / 255, green: 241 / 255, blue: 251 / 255), location: 1),
         ],
         startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+
+    /// DeepSeek's blue, lighter at the top, behind the white whale of DeepSeek Harness.
+    private static let deepSeekBlue = LinearGradient(
+        colors: [Color(red: 0.435, green: 0.533, blue: 1), Color(red: 0.302, green: 0.420, blue: 0.996)],
+        startPoint: .top, endPoint: .bottom
     )
 
     private static let night = LinearGradient(
@@ -127,6 +133,8 @@ struct AgentStyle {
             self.init(logo: "agent-grok", tile: Color(red: 0.03, green: 0.03, blue: 0.03).gradient, markScale: 0.52)
         case "pi":
             self.init(logo: "agent-pi", tile: Self.night, tintsLogo: false, markScale: 0.48)
+        case "dsh":
+            self.init(logo: "agent-dsh", tile: Self.deepSeekBlue, markScale: 0.6)
         case "antigravity":
             // A white tile with the arch in its own colors, like Google's icon.
             self.init(
@@ -226,6 +234,16 @@ struct AgentTileAppearance {
             tintsLogo = false
             markGradientColors = nil
             markScale = 0.48
+        case "dsh":
+            logo = "agent-dsh"
+            tileColors = [
+                UIColor(red: 0.435, green: 0.533, blue: 1, alpha: 1).cgColor,
+                UIColor(red: 0.302, green: 0.420, blue: 0.996, alpha: 1).cgColor,
+            ]
+            hairlineColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            tintsLogo = true
+            markGradientColors = nil
+            markScale = 0.6
         case "antigravity":
             logo = "agent-antigravity"
             tileColors = [UIColor.white.cgColor, UIColor.white.cgColor]

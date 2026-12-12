@@ -96,6 +96,7 @@ pub fn validate_path(
     match kind {
         AgentKind::Pi => validate_pi_file(&path, session_id, cwd).then_some(path),
         AgentKind::Antigravity => validate_antigravity_file(&path, session_id).then_some(path),
+        AgentKind::Dsh => validate_dsh_file(&path, session_id).then_some(path),
         AgentKind::Claude => {
             let expected = format!("{session_id}.jsonl");
             (path.file_name().and_then(|n| n.to_str()) == Some(expected.as_str())).then_some(path)
@@ -145,6 +146,19 @@ fn validate_pi_file(path: &Path, session_id: &str, cwd: Option<&str>) -> bool {
         }
     }
     true
+}
+
+/// The DeepSeek Harness plugin writes an AskHuman-owned transcript, one file per session, into
+/// AskHuman's own state directory; nothing outside that directory is a valid hint.
+fn validate_dsh_file(path: &Path, session_id: &str) -> bool {
+    let expected = format!("{session_id}.jsonl");
+    if path.file_name().and_then(|n| n.to_str()) != Some(expected.as_str()) {
+        return false;
+    }
+    let Ok(root) = std::fs::canonicalize(crate::paths::dsh_transcripts_dir()) else {
+        return false;
+    };
+    path.parent() == Some(root.as_path())
 }
 
 fn validate_antigravity_file(path: &Path, session_id: &str) -> bool {

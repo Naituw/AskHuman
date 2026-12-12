@@ -66,6 +66,13 @@ fn files_for(target: AgentTarget, mode: Mode) -> Vec<PathBuf> {
         (AgentTarget::Grok, Mode::Cli) => Vec::new(),
         (AgentTarget::Pi, Mode::Cli) => vec![paths::pi_agents_md(), paths::pi_extension_file()],
         (AgentTarget::Pi, Mode::Mcp) => Vec::new(),
+        // The rule block, the generated plugin and the patch file that loads it (and, in MCP
+        // mode, declares the server).
+        (AgentTarget::Dsh, Mode::Cli | Mode::Mcp) => vec![
+            paths::dsh_agents_md(),
+            paths::dsh_plugin_file(),
+            paths::dsh_patch_file(),
+        ],
         // One plugin carries the rules, the MCP declaration (MCP mode) and the lifecycle hooks
         // (on by default). Its ownership record lives in AskHuman's own state directory.
         (AgentTarget::Antigravity, Mode::Cli | Mode::Mcp) => {

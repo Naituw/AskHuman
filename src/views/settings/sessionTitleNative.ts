@@ -4,7 +4,14 @@
 import type { AgentId, NativeTitleLevel } from "../../lib/types";
 
 /** The key under `settings.sessionTitle.native` of the line to show, or null when there is nothing to say. */
-export type NativeTitleNote = "live" | "later" | "codex" | "laterClaude" | "claudeNeedsTracking" | "none";
+export type NativeTitleNote =
+  | "live"
+  | "liveDsh"
+  | "later"
+  | "codex"
+  | "laterClaude"
+  | "claudeNeedsTracking"
+  | "none";
 
 export function nativeTitleNote(
   agent: AgentId,
@@ -20,7 +27,7 @@ export function nativeTitleNote(
   if (!options.syncNative) return null;
   if (level === "none") return "none";
   if (agent === "codex") return "codex";
-  if (level === "live") return "live";
+  if (level === "live") return agent === "dsh" ? "liveDsh" : "live";
   if (agent === "claude") return options.tracking ? "laterClaude" : "claudeNeedsTracking";
   return "later";
 }

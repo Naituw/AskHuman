@@ -47,6 +47,8 @@ struct Preferences {
     grok: Option<bool>,
     #[serde(default)]
     antigravity: Option<bool>,
+    #[serde(default)]
+    dsh: Option<bool>,
 }
 
 pub fn supported(_kind: AgentKind) -> bool {
@@ -65,6 +67,7 @@ pub fn enabled(kind: AgentKind) -> bool {
         AgentKind::Grok => preferences.grok.unwrap_or(false),
         AgentKind::Antigravity => preferences.antigravity.unwrap_or(false),
         AgentKind::Pi => preferences.pi.unwrap_or(true),
+        AgentKind::Dsh => preferences.dsh.unwrap_or(false),
     }
 }
 
@@ -82,6 +85,7 @@ pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
         AgentKind::Grok => preferences.grok = Some(value),
         AgentKind::Antigravity => preferences.antigravity = Some(value),
         AgentKind::Pi => preferences.pi = Some(value),
+        AgentKind::Dsh => preferences.dsh = Some(value),
     }
     save_preferences(&preferences)?;
     if let Err(error) = reconcile_current_mode_unlocked(kind) {
@@ -135,6 +139,21 @@ pub fn status(kind: AgentKind) -> StopStatus {
             enabled: preference_enabled,
             installed: extension.stop,
             outdated: extension.stop != active || (active && extension.outdated),
+            other_handlers_detected: false,
+        };
+    }
+    if kind == AgentKind::Dsh {
+        let preference_enabled = enabled(kind);
+        let active = confirmation_active(
+            preference_enabled,
+            super::agent_mode::current(target_for_kind(kind)),
+        );
+        let plugin = super::dsh_plugin::status();
+        return StopStatus {
+            supported: true,
+            enabled: preference_enabled,
+            installed: plugin.stop,
+            outdated: plugin.stop != active || (active && plugin.outdated),
             other_handlers_detected: false,
         };
     }
@@ -264,6 +283,9 @@ pub(crate) fn reconcile_unlocked(kind: AgentKind, mode: super::agent_mode::Mode)
     if kind == AgentKind::Pi {
         return super::pi_extension::set_stop_enabled(active_in_mode(kind, mode));
     }
+    if kind == AgentKind::Dsh {
+        return super::dsh_plugin::set_stop_enabled(active_in_mode(kind, mode));
+    }
     if kind == AgentKind::Antigravity {
         return super::antigravity_plugin::set_stop(active_in_mode(kind, mode));
     }
@@ -290,6 +312,7 @@ pub fn migrate_outdated() -> Vec<AgentKind> {
         AgentKind::Cursor,
         AgentKind::Pi,
         AgentKind::Grok,
+        AgentKind::Dsh,
     ] {
         let state = status(kind);
         if state.outdated {
@@ -314,6 +337,7 @@ fn target_for_kind(kind: AgentKind) -> super::agent_rules::AgentTarget {
         AgentKind::Grok => super::agent_rules::AgentTarget::Grok,
         AgentKind::Pi => super::agent_rules::AgentTarget::Pi,
         AgentKind::Antigravity => super::agent_rules::AgentTarget::Antigravity,
+        AgentKind::Dsh => super::agent_rules::AgentTarget::Dsh,
     }
 }
 
@@ -495,7 +519,7 @@ fn apply_failure_sources(
     if !confirm
         || matches!(
             kind,
-            AgentKind::Cursor | AgentKind::Pi | AgentKind::Antigravity
+            AgentKind::Cursor | AgentKind::Pi | AgentKind::Antigravity | AgentKind::Dsh
         )
     {
         return Ok(updated);
@@ -572,6 +596,7 @@ fn hook_path(kind: AgentKind) -> std::path::PathBuf {
         AgentKind::Grok => crate::paths::grok_hooks_json(),
         AgentKind::Antigravity => crate::paths::config_dir().join("unsupported-stop-hooks.json"),
         AgentKind::Pi => crate::paths::pi_extension_file(),
+        AgentKind::Dsh => crate::paths::dsh_plugin_file(),
     }
 }
 
