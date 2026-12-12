@@ -408,8 +408,8 @@ fn set_at(
         .entries
         .get(&entry_key)
         .filter(|entry| in_force(entry, now));
-    let native_synced = if kind == AgentKind::Grok {
-        // Both /rename and our RPC set the manual name. Only a confirmed write
+    let native_synced = if matches!(kind, AgentKind::Grok | AgentKind::Pi) {
+        // Native commands and our adapters both set the manual name. Only a confirmed write
         // authorizes replacing it, even if the proposal happens to match it.
         if let Some(name) = &baseline {
             if previous.and_then(|e| e.native_synced_title.as_ref()) != Some(name) {

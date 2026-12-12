@@ -2424,10 +2424,13 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             AgentKind::Pi,
                             &session_id,
                         );
-                    let control = allowed
+                    let mut control = allowed
                         .then(|| state.agent_controls.poll(&session_id, signal).ok())
-                        .flatten()
-                        .unwrap_or_default();
+                        .flatten();
+                    if let (Some(reply), Some(rename)) = (&mut control, &signal.rename) {
+                        handle_pi_title_signal(state, &session_id, rename, reply).await;
+                    }
+                    let control = control.unwrap_or_default();
                     let _ = ipc::write_msg(
                         w,
                         &ServerMsg::InterjectDecision {
@@ -3473,6 +3476,33 @@ async fn resolve_set_title_target(
 const CODEX_TITLE_PROTECTED: &str = "skipped: Codex is preserving a manually chosen title. Stop automatic naming for this thread, including future tasks. Do not call set_session_title, set_thread_title, agents title or agent-title again.";
 const CODEX_TITLE_HANDOFF: &str = "Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via set_session_title with codexResult (CLI: agents title --codex-<result> -- <title>). Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.";
 
+async fn handle_pi_title_signal(
+    state: &Arc<ServerState>,
+    sid: &str,
+    signal: &crate::agents::control::PiTitleSignal,
+    reply: &mut crate::agents::control::ControlReply,
+) {
+    use crate::agents::{control::PiTitleSignal, native_title, session_titles};
+    let kind = AgentKind::Pi;
+    match signal {
+        PiTitleSignal::Ready => {
+            let cfg = &state.config.lock().unwrap().session_title;
+            reply.rename = native_title::take_pi_title(sid, cfg.enabled && cfg.sync_native);
+        }
+        PiTitleSignal::Applied { title } => {
+            confirm_native_title(state, kind, sid, title);
+        }
+        PiTitleSignal::Protected { title, name } => {
+            if session_titles::get(kind, sid).as_ref() == Some(title) {
+                if let Some(name) = session_titles::normalize_native(name) {
+                    session_titles::clear(kind, sid);
+                    publish_manual_title(state, kind, sid.to_owned(), name).await;
+                }
+            }
+        }
+    }
+}
+
 /// Apply an explicit session title update or clear across the store, registry, and all live surfaces.
 async fn handle_set_session_title(
     state: &Arc<ServerState>,
@@ -3551,6 +3581,8 @@ async fn handle_set_session_title(
         tokio::task::spawn_blocking(move || {
             let name = if kind == AgentKind::Claude {
                 crate::agents::title::claude_title_before_update(&sid_owned, None)
+            } else if kind == AgentKind::Pi {
+                crate::agents::title::pi_title_before_update(&sid_owned)
             } else if kind == AgentKind::Grok {
                 crate::agents::title::grok_manual_before_update(&sid_owned)
             } else {
@@ -3728,6 +3760,16 @@ fn start_native_write(
     true
 }
 
+fn confirm_native_title(state: &ServerState, kind: AgentKind, sid: &str, title: &str) {
+    if crate::agents::session_titles::mark_native_synced(kind, sid, title)
+        && state
+            .agents
+            .set_explicit_title(kind, sid, Some(title), Some(title))
+    {
+        state.agents.persist();
+    }
+}
+
 /// Record what the Agent made of a title written to it, in the daemon log and, when the Agent
 /// shows the title now, in the title store: the Agent's own name is then the explicit title, no
 /// rename of the person's.
@@ -3746,13 +3788,7 @@ fn finish_native_write(
     let line = |text: String| log(&format!("session title: {tag} {text}"));
     match outcome {
         Outcome::Written => {
-            if crate::agents::session_titles::mark_native_synced(kind, sid, title)
-                && state
-                    .agents
-                    .set_explicit_title(kind, sid, Some(title), Some(title))
-            {
-                state.agents.persist();
-            }
+            confirm_native_title(state, kind, sid, title);
             line("written into the Agent".into());
         }
         Outcome::Queued => line("queued for the Agent's next message".into()),
@@ -7560,16 +7596,14 @@ mod tests {
                 reply
             };
 
-            // Pi has no channel. Antigravity is written by the command itself.
-            for agent in ["pi", "antigravity"] {
-                let reply = set(agent, "Anything");
-                assert!(!reply.contains("native"), "{agent}: {reply}");
-            }
+            // Antigravity is written by the command itself.
+            assert!(!set("antigravity", "Anything").contains("native"));
             assert!(recording.requests.lock().unwrap().is_empty());
 
             // The native switch and the master switch each hold the write back.
             state.config.lock().unwrap().session_title.sync_native = false;
             assert!(!set("cursor", "Held back").contains("native"));
+            assert!(!set("pi", "Held back").contains("native"));
             state.config.lock().unwrap().session_title.sync_native = true;
             state.config.lock().unwrap().session_title.enabled = false;
             assert!(!set("cursor", "Held back too").contains("native"));

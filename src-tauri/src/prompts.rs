@@ -150,7 +150,7 @@ fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<Age
     let codex = agent == Some(AgentKind::Codex);
     let respects_custom_title = matches!(
         agent,
-        Some(AgentKind::Claude | AgentKind::Antigravity | AgentKind::Grok)
+        Some(AgentKind::Claude | AgentKind::Antigravity | AgentKind::Grok | AgentKind::Pi)
     );
     let how = if (codex || respects_custom_title) && !mcp {
         format!("running `{program} agents title -v -- \"<title>\"`")
@@ -1181,12 +1181,17 @@ mod session_title_prompt_tests {
                             | AgentKind::Claude
                             | AgentKind::Antigravity
                             | AgentKind::Grok
+                            | AgentKind::Pi
                     )
                 );
             }
             if matches!(
                 agent,
-                AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity | AgentKind::Grok
+                AgentKind::Codex
+                    | AgentKind::Claude
+                    | AgentKind::Antigravity
+                    | AgentKind::Grok
+                    | AgentKind::Pi
             ) {
                 assert!(rule(agent).contains("agents title -v --"));
             } else {

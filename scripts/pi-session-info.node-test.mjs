@@ -10,6 +10,8 @@ const template = fs.readFileSync(new URL("../src-tauri/resources/integrations/pi
 function fixture(flags, control = {}) {
   const calls = [], handlers = new Map(), sent = [], timers = new Map();
   let idle = true, nextOperation = control.operation, stopReply = control.stopReply;
+  let name = control.name, rename = control.rename;
+  const names = [];
   const timerSet = control.manual ? (fn, ms) => { const id = {}; timers.set(id, { fn, ms }); return id; } : setTimeout;
   const timerClear = control.manual ? id => timers.delete(id) : clearTimeout;
   const source = template.replace("__ASKHUMAN_CONFIG_JSON__", JSON.stringify({ executable: "/test/AskHuman", programName: "AskHuman", ...flags }));
@@ -24,7 +26,8 @@ function fixture(flags, control = {}) {
       queueMicrotask(() => {
         if (args[0] === "__agent-control" && !JSON.parse(raw).operationId) {
           if (control.busyBeforeDelivery) idle = false;
-          child.stdout.emit("data", JSON.stringify({ operation: nextOperation }));
+          child.stdout.emit("data", JSON.stringify({ operation: nextOperation, rename }));
+          rename = undefined;
           nextOperation = undefined;
         }
         if (args[0] === "__stop-hook") { child.stdout.emit("data", JSON.stringify(stopReply ?? {})); stopReply = undefined; }
@@ -41,9 +44,15 @@ function fixture(flags, control = {}) {
   let reasoning = "high", usage = { tokens: 12345, contextWindow: 200000, percent: 6.1725 };
   const ctx = { cwd: "/project/a", model: { id: "native-model", name: "Display name" }, sessionManager: { getSessionId: () => "exact-session", getSessionFile: () => "/sessions/exact.jsonl" }, getContextUsage: () => usage, isIdle: () => idle, hasPendingMessages: () => false };
   exports.default({ on: (event, handler) => handlers.set(event, handler), getThinkingLevel: () => reasoning,
+    getSessionName: () => name,
+    setSessionName(value) {
+      if (control.failRename) throw new Error("failed to write session");
+      names.push(value);
+      name = value;
+    },
     async sendUserMessage(text) { sent.push(text); await handlers.get("agent_start")?.({}, ctx); }
   });
-  return { calls, ctx, sent, timers, async poll() {
+  return { calls, ctx, sent, names, timers, async poll() {
     const entry = [...timers].find(([, value]) => value.ms === 250 || value.ms === 1500);
     assert.ok(entry, "idle control poll is scheduled"); timers.delete(entry[0]); entry[1].fn();
     await new Promise(setImmediate);
@@ -94,6 +103,37 @@ test("Pi idle control dispatches once and associates the actual new round with i
   await f.emit("agent_settled");
   const end = f.calls.findLast(call => call.args[2] === "turn-end");
   assert.equal(end.payload.stop_reason, "aborted"); assert.equal(end.payload.turn_id, start.payload.turn_id);
+  await f.emit("session_shutdown");
+});
+
+test("Pi title updates apply once, even during a turn, and preserve a new manual name", async () => {
+  for (const [current, previous, status, writes] of [
+    [undefined, null, "applied", ["Next"]],
+    ["First", "First", "applied", ["Next"]],
+    ["Next", "Next", "applied", []],
+    ["Personal", "First", "protected", []],
+    ["Next", null, "protected", []],
+  ]) {
+    const f = fixture({ lifecycle: true }, { manual: true, name: current, busyBeforeDelivery: true, rename: { title: "Next", previous } });
+    await f.emit("session_start");
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(f.names, writes);
+    assert.deepEqual(f.sent, []);
+    const reports = f.calls.map(call => call.payload.rename).filter(Boolean);
+    assert.deepEqual(reports.map(r => r.status), ["ready", status, "ready"]);
+    assert.equal(reports[1].title, "Next");
+    if (status === "protected") assert.equal(reports[1].name, current);
+    await f.emit("session_shutdown");
+  }
+});
+
+test("Pi never acknowledges a failed title update or drops a simultaneous phone message", async () => {
+  const f = fixture({ lifecycle: true }, { manual: true, failRename: true, rename: { title: "Next" }, operation: { id: "m", text: "Continue" } });
+  await f.emit("session_start");
+  await f.poll();
+  assert.deepEqual(f.sent, ["Continue"]);
+  assert.ok(!f.calls.some(call => call.payload.rename?.status === "applied"));
   await f.emit("session_shutdown");
 });
 
