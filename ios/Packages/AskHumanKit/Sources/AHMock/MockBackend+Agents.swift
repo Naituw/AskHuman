@@ -284,7 +284,8 @@ extension MockBackend {
                 return
             }
             try? await Task.sleep(for: .seconds(step))
-            await self?.advanceTask(id, stage: "launching")
+            let target = draft.agentKind == "codex" ? "desktop" : "terminal"
+            await self?.advanceTask(id, stage: "launching", location: TaskLaunchLocation(target: target, agentKind: draft.agentKind))
             try? await Task.sleep(for: .seconds(step))
             await self?.advanceTask(id, stage: "launched")
             try? await Task.sleep(for: .seconds(step))
@@ -292,10 +293,11 @@ extension MockBackend {
         }
     }
 
-    func advanceTask(_ id: String, stage: String, reason: String? = nil) {
+    func advanceTask(_ id: String, stage: String, reason: String? = nil, location: TaskLaunchLocation? = nil) {
         guard let index = state.tasks.firstIndex(where: { $0.id == id }) else { return }
         state.tasks[index].stage = stage
         state.tasks[index].reason = reason
+        if let location { state.tasks[index].launchLocation = location }
         publish()
     }
 

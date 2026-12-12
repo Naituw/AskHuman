@@ -274,7 +274,7 @@ pub trait Host: Send + Sync + 'static {
     ) -> TaskSkillsReply {
         TaskSkillsReply::failed()
     }
-    /// Starts the Agent in a new terminal window. `Err` carries a short reason for the phone.
+    /// Starts the Agent. `Err` carries a short reason for the phone.
     async fn task_create(&self, _launch: TaskLaunch) -> Result<(), String> {
         Err("unsupported".to_string())
     }
@@ -746,6 +746,24 @@ impl IosGateway {
         let (phone_id, agent_key) = (phone_id.to_string(), agent_key.to_string());
         let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
             actor.on_interject_consumed(&phone_id, &agent_key)
+        })));
+    }
+
+    /// The host has resolved the route it will pass to the launcher.
+    pub fn task_launching(
+        &self,
+        phone_id: &str,
+        client_msg_id: &str,
+        target: crate::codex_desktop::LaunchTarget,
+    ) {
+        let (phone_id, id) = (phone_id.to_owned(), client_msg_id.to_owned());
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
+            if let Some(status) = actor.live.task_inflight.get_mut(&id) {
+                status.stage = "launching".into();
+                status.launch_target = Some(target);
+                let status = status.clone();
+                actor.send(&phone_id, &status);
+            }
         })));
     }
 
