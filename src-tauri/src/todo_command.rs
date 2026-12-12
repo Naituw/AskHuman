@@ -453,6 +453,12 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
     }
     let entries = todos::list_at(&store.path, &caller.project);
     let (index, entry) = resolve(&entries, reference)?;
+    // Changing a todo's attachments is working on it: the rules of writing on it apply (the store
+    // checks again under the lock that writes). This comes first, so that an Agent learns why it may
+    // not touch the todo before it learns which attachments it may not remove.
+    if let Some(refusal) = entry.refusal_for(&caller.actor, store.now_ms()) {
+        return Err(refused(refusal, entry, TodoAction::Update));
+    }
     let remove_ids = attachment_ids(entry, &request.remove_attachments)?;
     authorize_removal(&caller.actor, entry, &remove_ids)?;
     let updated = todos::update_attachment_ids_at(
@@ -463,10 +469,12 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
         &request.files,
         &remove_ids,
         provenance(&caller.actor),
+        store.now_ms(),
         &caller.cwd,
     )
     .map_err(|error| match error {
         UpdateError::NotFound => TodoError::TodoNotFound(reference.describe()),
+        UpdateError::Refused(refusal) => refused(refusal, entry, TodoAction::Update),
         // The checks above found the attachments on the todo, so one that is gone now was removed by
         // somebody else in between.
         UpdateError::UnknownAttachment | UpdateError::Conflict => TodoError::Conflict,
@@ -496,6 +504,16 @@ fn keep_claim_alive(store: &Store, caller: &Caller, todo_id: &str) {
     }
 }
 
+/// A refusal of the rules about working on a todo, as the request's error.
+fn refused(refusal: Refusal, entry: &TodoEntry, action: TodoAction) -> TodoError {
+    match refusal {
+        Refusal::ReminderOnly => TodoError::ReminderOnly {
+            text: entry.text.clone(),
+        },
+        Refusal::ClaimedByOther(claim) => TodoError::ClaimedByOther { claim, action },
+    }
+}
+
 /// What went wrong on a thread, as the request's error.
 fn thread_error(
     error: ThreadError,
@@ -505,12 +523,7 @@ fn thread_error(
 ) -> TodoError {
     match error {
         ThreadError::NotFound => TodoError::TodoNotFound(reference.describe()),
-        ThreadError::Refused(Refusal::ReminderOnly) => TodoError::ReminderOnly {
-            text: entry.text.clone(),
-        },
-        ThreadError::Refused(Refusal::ClaimedByOther(claim)) => {
-            TodoError::ClaimedByOther { claim, action }
-        }
+        ThreadError::Refused(refusal) => refused(refusal, entry, action),
         ThreadError::Empty if action == TodoAction::AskLater => TodoError::MissingQuestion,
         ThreadError::Empty => TodoError::MissingNote,
         ThreadError::Attachment(message) => TodoError::Attachment(message),
@@ -680,13 +693,7 @@ fn done(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOut
         )
         .map_err(|error| match error {
             CompleteError::NotPending => TodoError::NotPending { index },
-            CompleteError::Refused(Refusal::ReminderOnly) => TodoError::ReminderOnly {
-                text: entry.text.clone(),
-            },
-            CompleteError::Refused(Refusal::ClaimedByOther(claim)) => TodoError::ClaimedByOther {
-                claim,
-                action: TodoAction::Done,
-            },
+            CompleteError::Refused(refusal) => refused(refusal, entry, TodoAction::Done),
             CompleteError::Persist => TodoError::Persist,
         })?
     } else {
@@ -1146,8 +1153,9 @@ fn render_list(entries: &[TodoEntry], viewer: &Actor, now_ms: u64) -> String {
             "   ref: {}",
             crate::todo_refs::link(&entry.text, &entry.id)
         ));
+        let may_change = entry.refusal_for(viewer, now_ms).is_none();
         for attachment in &entry.attachments {
-            lines.push(attachment_line(attachment, viewer));
+            lines.push(attachment_line(attachment, viewer, may_change));
         }
     }
     lines.join("\n")
@@ -1175,8 +1183,9 @@ fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) ->
         lines.push("Attachments: none".to_string());
     } else {
         lines.push("Attachments:".to_string());
+        let may_change = entry.refusal_for(viewer, now_ms).is_none();
         for attachment in &entry.attachments {
-            lines.push(attachment_line(attachment, viewer));
+            lines.push(attachment_line(attachment, viewer, may_change));
         }
     }
     if !entry.thread.is_empty() {
@@ -1186,7 +1195,9 @@ fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) ->
     lines.join("\n")
 }
 
-fn attachment_line(attachment: &TodoAttachment, viewer: &Actor) -> String {
+/// One attachment as an Agent reads it. `may_change` is whether the viewer may work on the todo at all
+/// (claimed by another conversation, or a reminder for the person, it may not).
+fn attachment_line(attachment: &TodoAttachment, viewer: &Actor, may_change: bool) -> String {
     let storage = match attachment.storage {
         TodoAttachmentStorage::Managed => "managed",
         TodoAttachmentStorage::Reference => "reference",
@@ -1196,7 +1207,7 @@ fn attachment_line(attachment: &TodoAttachment, viewer: &Actor) -> String {
     let removable = if viewer.is_agent() {
         format!(
             ", removable: {}",
-            attachment.added_by.as_ref().is_some_and(Actor::is_agent)
+            may_change && attachment.added_by.as_ref().is_some_and(Actor::is_agent)
         )
     } else {
         String::new()
@@ -1248,7 +1259,7 @@ works on a todo without claiming it."
         }
         TodoError::ReminderOnly { text } => format!(
             "Refused: \"{text}\" is a reminder the human set for themself, so no agent may claim, \
-complete or write on it. Leave it for them."
+complete, write on or change the attachments of it. Leave it for them."
         ),
         TodoError::MissingNote => "`note` requires non-empty `text`".to_string(),
         TodoError::MissingQuestion => {
@@ -1290,6 +1301,10 @@ that conversation, or the human, can release it."
                 TodoAction::Note | TodoAction::AskLater => format!(
                     "Refused: this todo is in progress, claimed by {who} since {since} (lease until \
 {until}), so you cannot write on it. Ask the human, or wait until it is released."
+                ),
+                TodoAction::Update => format!(
+                    "Refused: this todo is in progress, claimed by {who} since {since} (lease until \
+{until}), so you cannot change its attachments. Ask the human, or wait until it is released."
                 ),
                 _ => format!(
                     "Refused: this todo is in progress, claimed by {who} since {since} (lease until \
@@ -1484,13 +1499,15 @@ fn attachments_help(lang: Lang) -> &'static str {
             "Attachments: `add` and `update` copy local files into AskHuman's managed storage (up to 10 MiB \
 each, at most 20 per todo); larger files stay where they are and the todo keeps a reference to the path. \
 Paths may be absolute or relative to the working directory. An agent can remove only attachments an agent \
-added (`list` and `get` mark them `removable`); the human removes the rest. Removing an attachment never \
-deletes the original file."
+added (`list` and `get` mark them `removable`); the human removes the rest. It cannot change the \
+attachments of a todo another agent holds, or of a reminder meant for the human. Removing an attachment \
+never deletes the original file."
         }
         Lang::Zh => {
             "附件：`add` 与 `update` 会把本地文件复制进 AskHuman 的托管存储（单个最大 10 MiB，每条待办最多 20 个）；\
 更大的文件留在原处，待办只保存路径引用。路径可以是绝对路径，也可以相对于当前工作目录。Agent 只能移除 Agent \
-自己加的附件（`list` 与 `get` 会标出 `removable`），其余由人来移除。移除附件不会删除原文件。"
+自己加的附件（`list` 与 `get` 会标出 `removable`），其余由人来移除；别的 Agent 认领着的待办、给人本人的提醒，\
+Agent 都不能改它的附件。移除附件不会删除原文件。"
         }
     }
 }
@@ -2379,21 +2396,227 @@ mod tests {
         let attach = |actor: Actor, ms: u64| {
             let mut request = by_id(TodoAction::Update, &id);
             request.files = vec![file.to_string_lossy().into_owned()];
-            execute_in(&at(ms), &as_actor(&caller, actor), &request).unwrap();
+            execute_in(&at(ms), &as_actor(&caller, actor), &request)
         };
 
-        attach(other_agent(), T0 + 1_000);
+        // Another Agent may not touch the attachments of a todo that is held, so it is no sign of life.
+        let refused = attach(other_agent(), T0 + 1_000);
+        assert!(
+            matches!(
+                &refused,
+                Err(TodoError::ClaimedByOther {
+                    action: TodoAction::Update,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
         let lease = |entry: TodoEntry| entry.claim.unwrap().lease_until_ms;
         assert_eq!(
             lease(only_entry(&store, &caller)),
-            T0 + todos::DEFAULT_LEASE_MS,
-            "another Agent's update is no sign of life from the owner"
+            T0 + todos::DEFAULT_LEASE_MS
         );
-        attach(agent(), T0 + 60_000);
+        attach(agent(), T0 + 60_000).unwrap();
         assert_eq!(
             lease(only_entry(&store, &caller)),
             T0 + 60_000 + todos::DEFAULT_LEASE_MS
         );
+    }
+
+    // ===== Attachments follow the rules of working on a todo (docs/specs/todo-collaboration.md D3, D18) =====
+
+    /// A todo of the scratch store with one attachment that `adder` put on it, in a pinned sandbox.
+    /// Returns the todo's id and the attachment's id.
+    fn todo_with_an_attachment(
+        store: &Store,
+        caller: &Caller,
+        dir: &std::path::Path,
+        adder: &Actor,
+    ) -> (String, String) {
+        let id = one_todo(store, caller);
+        let file = dir.join("owner.txt");
+        std::fs::write(&file, "owner").unwrap();
+        let mut request = by_id(TodoAction::Update, &id);
+        request.files = vec![file.to_string_lossy().into_owned()];
+        execute_in(store, &as_actor(caller, adder.clone()), &request).unwrap();
+        let attachment = only_entry(store, caller).attachments[0].id.clone();
+        (id, attachment)
+    }
+
+    fn change_attachments(
+        store: &Store,
+        caller: &Caller,
+        actor: &Actor,
+        id: &str,
+        add: Option<&std::path::Path>,
+        remove: Option<&str>,
+    ) -> Result<TodoOutcome, TodoError> {
+        let mut request = by_id(TodoAction::Update, id);
+        request.files = add
+            .map(|file| vec![file.to_string_lossy().into_owned()])
+            .unwrap_or_default();
+        request.remove_attachments = remove
+            .map(|attachment| vec![AttachmentRef::Id(attachment.to_string())])
+            .unwrap_or_default();
+        execute_in(store, &as_actor(caller, actor.clone()), &request)
+    }
+
+    /// What is on the only todo, and whether each managed copy is still on disk.
+    fn what_is_attached(store: &Store, caller: &Caller) -> Vec<(String, bool)> {
+        only_entry(store, caller)
+            .attachments
+            .iter()
+            .map(|attachment| (attachment.name.clone(), attachment.available()))
+            .collect()
+    }
+
+    #[test]
+    fn another_agent_cannot_change_the_attachments_of_a_todo_that_is_held() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let (dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let (id, owned) = todo_with_an_attachment(&store, &caller, dir.path(), &agent());
+        execute_in(&store, &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+        let before = what_is_attached(&store, &caller);
+        let more = dir.path().join("other.txt");
+        std::fs::write(&more, "other").unwrap();
+
+        // Neither adding nor removing, and nothing is left behind by the refusal.
+        for (add, remove) in [(Some(more.as_path()), None), (None, Some(owned.as_str()))] {
+            let refused = change_attachments(&store, &caller, &other_agent(), &id, add, remove);
+            assert!(
+                matches!(&refused, Err(TodoError::ClaimedByOther { claim, action: TodoAction::Update })
+                    if claim.by == agent()),
+                "{refused:?}"
+            );
+            assert!(error_text(&refused.unwrap_err()).contains("cannot change its attachments"));
+        }
+        assert_eq!(what_is_attached(&store, &caller), before);
+        assert_eq!(before, [("owner.txt".to_string(), true)]);
+
+        // The one holding it, and a person, may.
+        change_attachments(&store, &caller, &agent(), &id, Some(&more), None).unwrap();
+        assert_eq!(what_is_attached(&store, &caller).len(), 2);
+        change_attachments(&store, &caller, &Actor::Human, &id, None, Some(&owned)).unwrap();
+        assert_eq!(
+            what_is_attached(&store, &caller),
+            [("other.txt".to_string(), true)]
+        );
+
+        // Once the claim has run out nobody holds it.
+        let after = Store::at(&store.path, &store.lock, 50).at_time(T0 + todos::DEFAULT_LEASE_MS);
+        let attached = only_entry(&after, &caller).attachments[0].id.clone();
+        change_attachments(&after, &caller, &other_agent(), &id, None, Some(&attached)).unwrap();
+        assert!(what_is_attached(&after, &caller).is_empty());
+    }
+
+    #[test]
+    fn no_agent_changes_the_attachments_of_a_reminder_for_the_person() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let (dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let (id, owned) = todo_with_an_attachment(&store, &caller, dir.path(), &agent());
+        todos::set_reminder_only_at(&store.path, &store.lock, &caller.project, &id, true).unwrap();
+        let before = what_is_attached(&store, &caller);
+        let more = dir.path().join("other.txt");
+        std::fs::write(&more, "other").unwrap();
+
+        // Not even the Agent that put the file there.
+        for actor in [agent(), other_agent()] {
+            for (add, remove) in [(Some(more.as_path()), None), (None, Some(owned.as_str()))] {
+                let refused = change_attachments(&store, &caller, &actor, &id, add, remove);
+                assert!(
+                    matches!(&refused, Err(TodoError::ReminderOnly { .. })),
+                    "{refused:?}"
+                );
+            }
+        }
+        assert_eq!(what_is_attached(&store, &caller), before);
+
+        change_attachments(
+            &store,
+            &caller,
+            &Actor::Human,
+            &id,
+            Some(&more),
+            Some(&owned),
+        )
+        .unwrap();
+        assert_eq!(
+            what_is_attached(&store, &caller),
+            [("other.txt".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn the_store_refuses_an_agent_that_lost_the_todo_between_the_check_and_the_write() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let (dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let (id, owned) = todo_with_an_attachment(&store, &caller, dir.path(), &other_agent());
+        execute_in(
+            &store,
+            &as_actor(&caller, other_agent()),
+            &by_id(TodoAction::Claim, &id),
+        )
+        .unwrap();
+
+        // The command layer's own check is skipped by going to the store, which checks under its lock.
+        let refused = todos::update_attachment_ids_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &id,
+            &[],
+            &[owned],
+            Some(&agent()),
+            T0,
+            dir.path(),
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(todos::UpdateError::Refused(todos::Refusal::ClaimedByOther(
+                    _
+                )))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            what_is_attached(&store, &caller),
+            [("owner.txt".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn an_agent_is_only_told_it_may_remove_an_attachment_when_it_may_work_on_the_todo() {
+        let listing = |todo: &TodoEntry, viewer: &Actor| {
+            render_text(
+                &TodoOutcome::Listed {
+                    entries: vec![todo.clone()],
+                    now_ms: T0 + 1,
+                },
+                viewer,
+            )
+        };
+        let mut todo = entry(ID_A, "held");
+        todo.attachments = vec![attachment("mine", Some(agent()))];
+        todo.claim = Some(Claim {
+            by: other_agent(),
+            at_ms: T0,
+            lease_until_ms: T0 + todos::DEFAULT_LEASE_MS,
+        });
+        // The one that added the file is not the one holding the todo: it may not work on it.
+        assert!(listing(&todo, &agent()).contains("removable: false"));
+        assert!(listing(&todo, &other_agent()).contains("removable: true"));
+        todo.claim = None;
+        assert!(listing(&todo, &agent()).contains("removable: true"));
     }
 
     #[test]
