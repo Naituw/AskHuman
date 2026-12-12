@@ -19,6 +19,7 @@ import AgentPage from "./settings/pages/AgentPage.vue";
 import AgentsHubPage from "./settings/pages/AgentsHubPage.vue";
 import AwayPage from "./settings/pages/AwayPage.vue";
 import GeneralPage from "./settings/pages/GeneralPage.vue";
+import PreferenceSyncPage from "./settings/pages/PreferenceSyncPage.vue";
 import ImChannelPage from "./settings/pages/ImChannelPage.vue";
 import IosPage from "./settings/pages/IosPage.vue";
 import LabsPage from "./settings/pages/LabsPage.vue";
@@ -47,7 +48,7 @@ const page = computed<Component>(() => {
     case "overview":
       return OverviewPage;
     case "general":
-      return GeneralPage;
+      return child ? PreferenceSyncPage : GeneralPage;
     case "popup":
       return PopupPage;
     case "away":
@@ -105,11 +106,13 @@ watch(savedTick, () => {
 
 // Another window changed the language or the theme: this one follows.
 let unlistenSettings: UnlistenFn | null = null;
+let unlistenPreferences: UnlistenFn | null = null;
 // A request to go somewhere while the window is open (`settings-goto-tab`, e.g. the tray's "channel
 // problem" row). A new window takes it from its URL instead (`?tab=`).
 let unlistenGoto: UnlistenFn | null = null;
 onBeforeUnmount(() => {
   unlistenSettings?.();
+  unlistenPreferences?.();
   unlistenGoto?.();
   window.clearTimeout(savedTimer);
 });
@@ -122,11 +125,17 @@ onMounted(async () => {
   secretsPresent.value = payload.secretsPresent;
   applyTheme(payload.config.general.theme);
   applyLanguage(payload.config.general.language);
+  unlistenPreferences = await listen<Record<string, unknown>>("preferences-updated", e => {
+    ctx.acceptPreferences(e.payload);
+  });
   unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage }>("settings-updated", (e) => {
-    if (e.payload.language) applyLanguage(e.payload.language);
+    if (e.payload.language) {
+      applyLanguage(e.payload.language);
+      ctx.acceptPreferences({ "general.language": e.payload.language });
+    }
     if (typeof e.payload.theme === "string") {
       applyTheme(e.payload.theme);
-      if (config.value) config.value.general.theme = e.payload.theme;
+      ctx.acceptPreferences({ "general.theme": e.payload.theme });
     }
   });
   unlistenGoto = await listen<string>("settings-goto-tab", (e) => {

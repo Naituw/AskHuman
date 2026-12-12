@@ -509,6 +509,7 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
     start_ipc_listener(handle.clone());
     start_status_subscription(handle.clone());
     start_config_watch(handle.clone());
+    crate::preferences_sync::watch_settings(handle.clone());
     start_binary_watch(handle.clone());
     crate::app::away_capsule::start_welcome_watch(&handle);
 

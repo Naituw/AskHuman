@@ -67,6 +67,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.appearance.themeDark"),
   ]);
   add(general, "language", t("settings.appearance.language"), [t("settings.appearance.languageSystem")]);
+  add(general, "preference-sync", t("settings.preferenceSync"), ["iCloud Drive", "Dropbox", "Syncthing", "偏好同步", "Preference sync"]);
   add(general, "background", t("settings.ui.general.background"), [
     t("settings.menuBar.title"),
     t("settings.menuBar.hint"),

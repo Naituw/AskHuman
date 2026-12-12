@@ -40,6 +40,7 @@ export function pageLabelKey(page: Page): string {
 // A sub-page's brand badge has the id of the sub-page itself: an Agent, a channel, `ios` or `tasks`.
 
 const CHILD_LABEL_KEYS: Readonly<Record<string, string>> = {
+  "preference-sync": "settings.preferenceSync",
   ios: "settings.ui.nav.ios",
   feishu: "settings.channels.feishuTitle",
   telegram: "settings.channels.telegramTitle",

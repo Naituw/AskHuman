@@ -16,6 +16,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
         "get" => get(rest, lang),
         "set" => set(rest, lang),
         "unset" => unset(rest, lang),
+        "sync" => crate::preferences_sync::cli().map(|result| print_line(&result.to_string())),
         "path" => {
             print_line(&crate::paths::config_file().display().to_string());
             Ok(())
@@ -77,6 +78,11 @@ fn get(args: &[String], lang: Lang) -> Result<(), String> {
 
 const TITLE_SWITCH: &str = "sessionTitle.enabled";
 
+fn config_lock() -> Result<crate::file_lock::FileLock, String> {
+    crate::file_lock::FileLock::exclusive(&crate::paths::config_file().with_extension("lock"))
+        .map_err(|e| e.to_string())
+}
+
 fn set(args: &[String], lang: Lang) -> Result<(), String> {
     crate::development::routing::require_config_writes()?;
     let key = args
@@ -90,16 +96,12 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
         })?
         .clone();
 
-    let mut cfg = AppConfig::load_without_secrets();
-
-    let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
-    let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
-    let prev_session_title = cfg.session_title.clone();
-
     if cfgio::is_secret_key(&key) {
         // 密钥：忽略任何位置参数值，仅从 env/file/stdin/隐藏输入取。
         let src = secret_source_from_flags(&args[1..], lang)?;
         let val = cfgio::read_secret(&src, lang)?;
+        let _lock = config_lock()?;
+        let mut cfg = AppConfig::load_without_secrets();
         assign_secret_field(&mut cfg, &key, val);
         cfg.save().map_err(|e| e.to_string())?;
         print_line(&cfgio::t(
@@ -118,6 +120,11 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
             "用法: config set <键> <值>",
         )
     })?;
+    let lock = config_lock()?;
+    let mut cfg = AppConfig::load_without_secrets();
+    let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
+    let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
+    let prev_session_title = cfg.session_title.clone();
     // Only materialize the optional scalar on a direct edit, never on unrelated writes.
     if key == TITLE_SWITCH {
         cfg.session_title = cfg.session_title.for_display();
@@ -145,6 +152,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
     cfg.save().map_err(|e| e.to_string())?;
+    drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
@@ -192,6 +200,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     let key = args
         .first()
         .ok_or_else(|| cfgio::t(lang, "usage: config unset <key>", "用法: config unset <键>"))?;
+    let lock = config_lock()?;
     if cfgio::is_secret_key(key) {
         let _ = secrets::delete(key);
         let mut cfg = AppConfig::load_without_secrets();
@@ -230,6 +239,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
     cfg.save().map_err(|e| e.to_string())?;
+    drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
@@ -327,6 +337,7 @@ fn help(lang: Lang) -> String {
   config set <key> --from-env <VAR>|--from-file <path>|--from-stdin   Set a secret key (→ keychain)\n\
   config unset <key>              Reset a key to its default (secret → cleared)\n\
   config path                     Print the config file path\n\
+  config sync                     Read a preference sync request as JSON on stdin\n\
 \n\
   Keys: general.* / channels.<name>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
   Secret keys: channels.dingding.clientSecret, channels.feishu.appSecret,\n\
@@ -340,6 +351,7 @@ fn help(lang: Lang) -> String {
   config set <键> --from-env <变量>|--from-file <路径>|--from-stdin   设置密钥键（→ 钥匙串）\n\
   config unset <键>               重置为默认（密钥 → 清除）\n\
   config path                     打印配置文件路径\n\
+  config sync                     从标准输入读取偏好同步 JSON 请求\n\
 \n\
   键：general.* / channels.<渠道>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
   密钥键：channels.dingding.clientSecret、channels.feishu.appSecret、\n\

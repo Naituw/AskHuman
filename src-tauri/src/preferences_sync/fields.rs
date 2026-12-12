@@ -1,0 +1,258 @@
+//! The export boundary. Never serialize AppConfig into a device file.
+use super::*;
+use crate::agents::AgentKind;
+
+pub const STANDARD: &[&str] = &[
+    "general.theme",
+    "general.language",
+    "general.alwaysOnTop",
+    "general.appearAnimation",
+    "general.windowEffect",
+    "general.popupSound",
+    "channels.popup.rememberSize",
+    "experimental.verticalQuestions",
+    "general.popupSubmitKey",
+    "general.speechLanguage",
+    "general.speechShortcut",
+    "sessionTitle.enabled",
+    "sessionTitle.perAgent.cursor",
+    "sessionTitle.perAgent.claude",
+    "sessionTitle.perAgent.codex",
+    "sessionTitle.perAgent.grok",
+    "sessionTitle.perAgent.pi",
+    "sessionTitle.perAgent.antigravity",
+    "sessionTitle.perAgent.dsh",
+    "sessionTitle.syncTerminal",
+    "sessionTitle.syncNative",
+    "sessionTitle.recordHistory",
+    "general.away.capsule",
+    "general.away.welcomeBack",
+    "general.away.pushAfterSecs",
+    "channels.ios.alertAfterSecs",
+    "channels.dingding.inlineSmallText",
+    "channels.dingding.convertTextToDocx",
+    "codexDesktop.launchPreference",
+    "cursorDesktop.launchPreference",
+    "antigravityDesktop.launchPreference",
+    "dshHost.launchPreference",
+    "agentTasks.terminal",
+    "agentTasks.rexSessionMode",
+    "cursorDesktop.suppressBackgroundCompletionFollowUp",
+    "agentTasks.cursorMax.policy",
+];
+pub const OPTIONAL: &[&str] = &[
+    "general.quickReplies",
+    "general.collaborationStyle",
+    "general.collaborationStyleCustomText",
+    "general.agentCollaborationStyles",
+    "experimental.enabled",
+    "experimental.agentNotes",
+    "general.menuBarIcon",
+    "general.popupPrewarm",
+    "general.daemonLifecycle",
+    "general.historyLimit",
+    "general.todoHistoryLimit",
+    "channels.autoActivation",
+    "channels.autoEndWatch",
+    "cursorDesktop.endEscalationsWhileAway",
+];
+pub const STYLES: &str = "general.agentCollaborationStyles";
+pub const STYLE: &str = "general.collaborationStyle";
+pub const TITLE: &str = "sessionTitle.enabled";
+pub const REPLIES: &str = "general.quickReplies";
+
+pub fn keys(optional: &BTreeSet<String>) -> Vec<String> {
+    let mut keys: Vec<_> = STANDARD.iter().map(|s| s.to_string()).collect();
+    for &key in OPTIONAL {
+        if !optional.contains(key) || key == "general.collaborationStyleCustomText" {
+            continue;
+        }
+        if key == STYLES {
+            keys.extend(AgentKind::ALL.map(|agent| format!("{STYLES}.{}", agent.as_str())));
+        } else {
+            keys.push(key.into());
+        }
+    }
+    keys
+}
+
+pub fn get(config: &Value, key: &str) -> Value {
+    if key == STYLE {
+        return json!({"style":config["general"]["collaborationStyle"],"customText":config["general"]["collaborationStyleCustomText"]});
+    }
+    key.split('.').fold(config, |v, part| &v[part]).clone()
+}
+
+pub fn put(config: &mut Value, key: &str, value: &Value) {
+    if key == STYLE {
+        config["general"]["collaborationStyle"] = value["style"].clone();
+        config["general"]["collaborationStyleCustomText"] = value["customText"].clone();
+        return;
+    }
+    let (prefix, name) = key.rsplit_once('.').unwrap();
+    if value.is_null() && (key == TITLE || prefix == STYLES) {
+        if let Some(map) = config
+            .pointer_mut(&format!("/{}", prefix.replace('.', "/")))
+            .and_then(Value::as_object_mut)
+        {
+            map.remove(name);
+        }
+        return;
+    }
+    let parent = prefix.split('.').fold(config, |v, part| &mut v[part]);
+    parent[name] = value.clone();
+}
+
+// Decode through the same enum/number types as Settings. Round-trip to reject unknown
+// object members, aliases that change meaning, and invalid combinations before writing.
+pub fn supported(key: &str, v: &Value) -> bool {
+    if v.is_null() {
+        return true;
+    }
+    let mut sample = json!({});
+    put(&mut sample, key, v);
+    let Ok(typed) = serde_json::from_value::<AppConfig>(sample) else {
+        return false;
+    };
+    match key {
+        "general.language" => matches!(v.as_str(), Some("zh" | "en" | "auto")),
+        "general.speechLanguage" => matches!(
+            v.as_str(),
+            Some("zh-CN" | "zh-TW" | "en-US" | "ko-KR" | "ja-JP" | "auto")
+        ),
+        "general.speechShortcut" => v.as_str().is_some_and(valid_shortcut),
+        "general.popupSound" => v
+            .as_str()
+            .is_some_and(|s| s.len() <= 100 && !s.contains(['/', '\\', '\n'])),
+        "general.away.pushAfterSecs" => {
+            typed.general.away.push_after_secs <= crate::config::AWAY_PUSH_AFTER_SECS_MAX
+        }
+        "channels.ios.alertAfterSecs" => {
+            typed.channels.ios.alert_after_secs <= crate::config::IOS_ALERT_AFTER_SECS_MAX
+        }
+        REPLIES => typed
+            .general
+            .quick_replies
+            .is_some_and(|list| crate::config::sanitize_quick_replies(&list) == list),
+        _ => get(&json!(typed), key) == *v,
+    }
+}
+
+// The same physical keys and reserved combinations as the popup shortcut recorder.
+fn valid_shortcut(spec: &str) -> bool {
+    if spec.is_empty() {
+        return true;
+    }
+    let mut tokens = spec.split('+').collect::<Vec<_>>();
+    let key = tokens.pop().unwrap();
+    let primary = tokens.contains(&"cmd") || tokens.contains(&"ctrl");
+    let modified = tokens.contains(&"alt") || tokens.contains(&"shift");
+    primary
+        && tokens
+            .iter()
+            .all(|m| matches!(*m, "cmd" | "ctrl" | "alt" | "shift"))
+        && (key == "space"
+            || (key.len() == 1
+                && (key.as_bytes()[0].is_ascii_lowercase() || "0,./\\;'=-\u{60}".contains(key))))
+        && key != "w"
+        && (modified || !matches!(key, "a" | "c" | "v" | "x" | "z" | "f" | "t" | "k"))
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Impact {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<&'static str>,
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<&'static str>,
+}
+
+pub fn impact(key: &str, old: &Value, new: &Value, cfg: &AppConfig) -> Result<Impact> {
+    let mut risk = Impact::default();
+    if old == new {
+        return Ok(risk);
+    }
+    match key {
+        "cursorDesktop.suppressBackgroundCompletionFollowUp" if new == false => {
+            risk.confirm = Some("background")
+        }
+        "agentTasks.cursorMax.policy" if new == "inherit" => risk.confirm = Some("max"),
+        "general.menuBarIcon"
+            if new == "always" && !crate::integrations::login_item::instance_has_login_item() =>
+        {
+            risk.confirm = Some("login")
+        }
+        "general.daemonLifecycle"
+            if new == "keepalive" && !crate::integrations::login_item::daemon_is_installed() =>
+        {
+            risk.confirm = Some("login")
+        }
+        "general.daemonLifecycle" if new == "activity" && cfg.agent_tasks.enabled => {
+            risk.blocked = Some("tasks")
+        }
+        "general.historyLimit" | "general.todoHistoryLimit" => {
+            let limit = new.as_u64().unwrap() as usize;
+            if limit > 0 {
+                risk.count = if key == "general.historyLimit" {
+                    crate::history::count().saturating_sub(limit)
+                } else {
+                    crate::todos::read_checked_at(&crate::paths::state_dir().join("todos.json"))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .history
+                        .values()
+                        .map(|v| v.len().saturating_sub(limit))
+                        .sum()
+                };
+                if risk.count > 0 {
+                    risk.confirm = Some("history")
+                }
+            }
+        }
+        "agentTasks.rexSessionMode" if !crate::integrations::rex::is_available() => {
+            risk.blocked = Some("rex")
+        }
+        "agentTasks.terminal" => {
+            let terminal = serde_json::from_value(new.clone())?;
+            if !crate::integrations::agent_launch::terminal_available_for(terminal) {
+                risk.blocked = Some(if new == "rex" { "rex" } else { "application" });
+            }
+        }
+        "general.popupSound"
+            if new != ""
+                && (crate::sound::support() == "none"
+                    || (crate::sound::support() == "named"
+                        && !crate::sound::names().iter().any(|name| new == name))) =>
+        {
+            risk.blocked = Some("application")
+        }
+        "general.speechShortcut" if new != "" && !cfg!(target_os = "macos") => {
+            risk.blocked = Some("shortcut")
+        }
+        _ if key.ends_with(".launchPreference") => {
+            let (desktop, terminal) = match key {
+                "cursorDesktop.launchPreference" => {
+                    let s = crate::cursor_desktop::launch_status(false);
+                    (s.desktop_available, s.terminal_available)
+                }
+                "codexDesktop.launchPreference" => {
+                    let s = crate::codex_desktop::launch_status(false);
+                    (s.desktop_available, s.terminal_available)
+                }
+                "dshHost.launchPreference" => {
+                    let s = crate::dsh_host::launch_status(false);
+                    (s.desktop_available, s.terminal_available)
+                }
+                _ => {
+                    let s = crate::antigravity_desktop::launch_status(false);
+                    (s.desktop_available, s.terminal_available)
+                }
+            };
+            if !(if new == "desktop" { desktop } else { terminal }) {
+                risk.blocked = Some("application")
+            }
+        }
+        _ => {}
+    }
+    Ok(risk)
+}
