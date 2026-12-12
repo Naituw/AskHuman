@@ -1,3 +1,5 @@
+@import "../../ios/AskHuman/Resources/WebMarkdown/link-icons.css";
+
 /* 通用控件：按钮、文本框、复选项、缩略图、Markdown 正文 */
 
 /* macOS 透明标题栏（毛玻璃统一外观）：tab 直接放进标题栏行，
@@ -330,50 +332,46 @@
 
 /* Markdown 正文 */
 .markdown-body {
-  color: var(--text-primary);
+  color: var(--md-body);
   font-size: 14px;
-  line-height: 1.6;
-  word-wrap: break-word;
+  line-height: 1.625;
+  overflow-wrap: anywhere;
 }
-.markdown-body > *:first-child {
-  margin-top: 0;
-}
-.markdown-body > *:last-child {
-  margin-bottom: 0;
-}
-.markdown-body h1,
-.markdown-body h2,
-.markdown-body h3 {
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body strong,
+.markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--md-heading);
   font-weight: 600;
+}
+.markdown-body :is(h1, h2, h3, h4, h5, h6) {
   line-height: 1.3;
-  margin: 16px 0 8px;
+  margin: 20px 0 8px;
 }
-.markdown-body h1 {
-  font-size: 19px;
-}
-.markdown-body h2 {
-  font-size: 17px;
-}
-.markdown-body h3 {
-  font-size: 15px;
-}
-.markdown-body p {
-  margin: 8px 0;
-}
-.markdown-body ul,
-.markdown-body ol {
-  margin: 8px 0;
-  padding-left: 22px;
-}
-.markdown-body li {
-  margin: 3px 0;
+.markdown-body h1 { font-size: 20px; }
+.markdown-body h2 { font-size: 18px; }
+.markdown-body h3 { font-size: 16px; }
+.markdown-body :is(h4, h5, h6) { font-size: 1em; }
+.markdown-body :is(p, ul, ol) { margin: 0 0 10px; }
+.markdown-body :is(ul, ol) { padding-inline-start: 20px; }
+.markdown-body ol:is([start], :has(> li:nth-child(10))) { padding-inline-start: 2.1em; }
+.markdown-body li + li { margin-top: 4px; }
+.markdown-body li > :is(ul, ol) { margin: 4px 0 0; }
+.markdown-body li > p { margin-bottom: 4px; }
+.markdown-body li::marker { color: var(--md-marker); }
+.markdown-body a.md-inline-unavailable {
+  cursor: text;
+  color: var(--text-secondary);
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
 }
 .markdown-body a {
   color: var(--md-link);
   text-decoration: none;
 }
-.markdown-body a:hover {
+.markdown-body a[href]:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 /* The file this link (or image) names is open in the attachment panel: selected like the attachment's own chip.
    A link that wraps draws the ring on every line it spans. */
@@ -418,13 +416,22 @@ button.markdown-image-error:focus-visible {
 button.markdown-image-error { cursor: pointer; }
 .markdown-body code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  padding: 1.5px 5px;
+  font-size: 12px;
+  padding: .095em .35em;
   border-radius: 4px;
   background: var(--md-code-bg);
 }
+.markdown-body :not(pre) > code {
+  display: inline-block;
+  vertical-align: baseline;
+  max-width: 100%;
+  box-sizing: border-box;
+  line-height: 1.35;
+  color: var(--md-heading);
+}
 .markdown-body pre {
-  background: var(--md-code-bg);
+  font: 13px/1.58 var(--font-mono);
+  background: var(--md-pre);
   padding: 12px;
   border-radius: var(--radius-md);
   overflow-x: auto;
@@ -433,7 +440,7 @@ button.markdown-image-error { cursor: pointer; }
 .markdown-body pre code {
   padding: 0;
   background: none;
-  font-size: 12.5px;
+  font: inherit;
 }
 /* Fenced/indented code block wrapper hosting a hover copy button (top-right).
    Generic (not scoped to .markdown-body) so it also applies to other markdown
@@ -608,11 +615,11 @@ button.markdown-image-error { cursor: pointer; }
   border-top: 1px solid var(--border);
 }
 .markdown-body blockquote {
-  margin: 10px 0;
-  padding: 2px 12px;
-  border-left: 3px solid var(--md-quote-border);
-  color: var(--md-quote-fg);
+  margin: .88em 0 1em;
+  padding-inline-start: .88em;
+  border-inline-start: 2px solid var(--md-quote-border);
 }
+.markdown-body blockquote > :last-child { margin-bottom: 0; }
 .markdown-body hr {
   border: none;
   border-top: var(--hairline) solid var(--md-hr);
@@ -640,10 +647,15 @@ button.markdown-image-error { cursor: pointer; }
   min-width: 56px;
   max-width: 240px;
   vertical-align: top;
-  border: var(--hairline) solid var(--md-table-border);
-  padding: 5px 10px;
+  border-bottom: var(--hairline) solid var(--md-table-border);
+  padding: .52em .76em;
+  line-height: 1.43;
+  font-variant-numeric: tabular-nums;
   text-align: left;
 }
+.table-block:not(.is-card) tr > :first-child { padding-left: 0; }
+.table-block:not(.is-card) tr > :last-child { padding-right: 0; }
+.markdown-body td:first-child { color: var(--md-heading); font-weight: 500; }
 .table-block.is-measuring table {
   width: max-content;
   min-width: 0;
@@ -668,7 +680,9 @@ button.markdown-image-error { cursor: pointer; }
   word-break: break-word;
 }
 .markdown-body thead th {
-  background: var(--md-thead-bg);
+  color: var(--md-heading);
+  font-weight: 600;
+  border-color: var(--border);
 }
 .table-block.has-sticky-col th:first-child,
 .table-block.has-sticky-col td:first-child {
@@ -714,11 +728,8 @@ button.markdown-image-error { cursor: pointer; }
 }
 .table-block.is-card tbody tr {
   display: block;
-  border: var(--hairline) solid var(--md-table-border);
-  border-radius: var(--radius-md);
-}
-.table-block.is-card tbody tr + tr {
-  margin-top: 6px;
+  border-bottom: var(--hairline) solid var(--md-table-border);
+  padding: .5em 0;
 }
 .table-block.is-card th,
 .table-block.is-card td {
@@ -729,14 +740,13 @@ button.markdown-image-error { cursor: pointer; }
 .table-block.is-card td {
   --label-width: clamp(4em, 20vw, 8em);
   display: flow-root;
-  padding: 5px 10px;
+  padding: .14em 0;
   border: 0;
   overflow-wrap: anywhere;
   /* Leave inline markup in one continuous value, including wrapped lines. */
-  padding-left: calc(var(--label-width) + 10px);
+  padding-left: var(--label-width);
   text-align: left !important; /* GFM column alignment is inline. */
 }
-.table-block.is-card td + td { border-top: var(--hairline) solid var(--md-table-border); }
 .table-block.is-card td::before {
   content: attr(data-col-label);
   float: left;
@@ -776,7 +786,7 @@ button.markdown-image-error { cursor: pointer; }
   user-select: none;
 }
 .code-block.has-bar > .blk-bar {
-  background: linear-gradient(var(--md-code-bg), var(--md-code-bg)), var(--surface-overlay);
+  background: var(--md-pre);
 }
 .code-block.has-bar .blk-caption {
   font-family: var(--font-mono);

@@ -8,7 +8,7 @@ import test from "node:test";
 test("checks test-only changes without rebuilding the frontend bundle", (t) => {
   const root = mkdtempSync(join(tmpdir(), "askhuman-frontend-cache-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const dir of ["bin", "public", "scripts", "src/public"]) {
+  for (const dir of ["bin", "public", "scripts", "src/public", "ios/AskHuman/Resources/WebMarkdown"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }
 
@@ -74,6 +74,7 @@ writeFileSync("dist/index.html", "bundle");
     "vite.attachment.config.ts",
     "scripts/vite-mermaid.ts",
     "public/attachment.css",
+    "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
     "src/public/example.test.js",
     "src/app.ts",
     "dist/index.html",

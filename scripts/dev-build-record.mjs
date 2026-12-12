@@ -9,6 +9,7 @@ export const sourceDirectories = [
   "src-tauri/swift", "src-tauri/icons", "src-tauri/capabilities", "src-tauri/vendor",
 ];
 export const sourceFiles = [
+  "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
   "package.json", "pnpm-lock.yaml", "vite.config.ts", "vite.attachment.config.ts",
   "tsconfig.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
   "src-tauri/tauri.conf.json", "src-tauri/build.rs", "src-tauri/Info.plist",
