@@ -266,10 +266,9 @@ public final class AppStore {
 
     /// The Todos tab: the todos of the Macs, shown and edited from here.
     public let todos: TodosStore
-    @ObservationIgnored private var todoDetails: [ObjectIdentifier: TodoDetailStore] = [:]
 
     public func setTodoDetail(_ detail: TodoDetailStore, visible: Bool) {
-        todoDetails[ObjectIdentifier(detail)] = visible ? detail : nil
+        todos.todoDetails[ObjectIdentifier(detail)] = visible ? detail : nil
     }
 
     /// The developer mode: a floating button above every screen with shortcuts (quick-add of a todo).
@@ -716,9 +715,6 @@ public final class AppStore {
             consumed[AgentItem.key(macId, agentKey)] = Date()
         case .todoChanged(let macId, let rev):
             todos.changed(macId: macId, rev: rev)
-            for detail in todoDetails.values where detail.macId == macId {
-                detail.enqueueLoad()
-            }
         }
     }
 

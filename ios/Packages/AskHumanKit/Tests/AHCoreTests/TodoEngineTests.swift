@@ -129,18 +129,17 @@ final class TodoEngineTests: XCTestCase {
         let page = TodoDetailStore(backend: h.engine, macId: macId, todoId: "t1")
         let other = TodoDetailStore(backend: h.engine, macId: "another", todoId: "t1")
         let closed = TodoDetailStore(backend: h.engine, macId: macId, todoId: "t2")
-        app.setTodoDetail(other, visible: true)
-        app.setTodoDetail(closed, visible: true)
-        app.setTodoDetail(closed, visible: false)
-        app.setTodoDetail(page, visible: true)
         await page.load()
         XCTAssertEqual(page.entries.map(\.text), ["Started"])
         XCTAssertEqual(h.mac.todoWatches, [])
 
         // The existing watch sends its current revision first.
         h.mac.todoDetails["t1"]?.rev = 7
-        await h.engine.todoWatch(macId: macId, on: true)
+        app.setTodoDetail(page, visible: true)
         await eventually { page.detail?.rev == 7 }
+        app.setTodoDetail(other, visible: true)
+        app.setTodoDetail(closed, visible: true)
+        app.setTodoDetail(closed, visible: false)
         h.mac.lock.withLock {
             h.mac.todoDetails["t1"] = TodoDetail(
                 todoId: "t1", rev: 8, state: "claimed", text: "Updated",
@@ -159,6 +158,8 @@ final class TodoEngineTests: XCTestCase {
         XCTAssertNil(closed.detail)
         XCTAssertEqual(h.mac.count(TodoListGet.type), 0)
         XCTAssertEqual(h.mac.todoWatches, [true])
+        app.setTodoDetail(page, visible: false)
+        await eventually { h.mac.todoWatches == [true, false] }
     }
 
     func testATodoTheMacDoesNotHaveIsAnAnswerNotAnError() async throws {
