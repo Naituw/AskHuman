@@ -1507,7 +1507,7 @@ fn apply_session_title(
         session_candidate: None,
         hint_pid: crate::agents::detect::parent_pid(std::process::id()),
     };
-    let ask = |request: &title_sync::Request| title_sync::ask_daemon(&caller, request);
+    let ask = |request: title_sync::Publication<'_>| title_sync::ask_daemon(&caller, request);
     let report = title_sync::apply(
         &request,
         &cfg,

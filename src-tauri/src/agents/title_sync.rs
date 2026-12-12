@@ -2,11 +2,11 @@
 //! renaming the container an Agent runs in and the Agent's own conversation where the host
 //! exposes a channel for it, next to recording the title in AskHuman.
 //!
-//! Layers, each independent and best effort (a failing layer never blocks another or the turn):
+//! Terminal updates are independent. Antigravity confirms the name before local publication.
 //!
 //! - **terminal**: the outer container, first match wins: Rex window, tmux window, Zellij tab,
 //!   then an OSC 2 write to the outermost controlling terminal of the process tree.
-//! - **antigravity**: the Antigravity language server's `UpdateConversation`.
+//! - **antigravity**: the Antigravity language server's `GetConversation` and `UpdateConversation`.
 //! - **askhuman**: the daemon's per-session title (the caller supplies this layer).
 //!
 //! Everything here is synchronous and bounded by short timeouts; the orchestrator runs the local
@@ -14,8 +14,8 @@
 
 use crate::config::SessionTitleConfig;
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::Write;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -572,69 +572,117 @@ fn loopback_address(address: &str) -> Result<SocketAddr, String> {
     resolved.ok_or_else(|| format!("{address} is not a loopback address"))
 }
 
-/// Update the conversation's title through the language server's Connect endpoint.
-pub fn set_antigravity_title(env: &AntigravityEnv, title: &str, dry_run: bool) -> Layer {
-    let path = "/product.v1.ConversationService/UpdateConversation";
-    if dry_run {
-        return Layer::done(
-            "antigravity",
-            format!("would POST http://{}{path} title={title:?}", env.address),
-        );
-    }
-    let address = match loopback_address(&env.address) {
-        Ok(address) => address,
-        Err(error) => return Layer::skipped("antigravity", error),
-    };
-    let body = serde_json::json!({
-        "conversationId": env.conversation_id,
-        "annotations": { "title": title },
-    })
-    .to_string();
-    match post_json(address, &env.address, path, &env.csrf_token, &body) {
-        Ok(status) if (200..300).contains(&status) => {
-            Layer::done("antigravity", "updated Antigravity conversation title")
-        }
-        Ok(status) => Layer::failed("antigravity", format!("HTTP {status}")),
-        Err(error) => Layer::failed("antigravity", error),
-    }
+/// What the language server actually shows, before AskHuman publishes anything.
+#[derive(Debug, PartialEq, Eq)]
+enum AntigravityTitle {
+    Applied,
+    Unchanged,
+    Summary,
+    Protected(String),
 }
 
-/// A minimal HTTP/1.1 POST; returns the response's status code. The server closes after the
-/// reply (`Connection: close`), so reading its status line is all that is needed.
-fn post_json(
+#[derive(serde::Deserialize)]
+struct Conversation {
+    id: String,
+    #[serde(default)]
+    annotations: Annotations,
+    #[serde(default)]
+    state: ConversationState,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct Annotations {
+    title: Option<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct ConversationState {
+    summary: Option<String>,
+}
+
+async fn sync_antigravity(
+    env: &AntigravityEnv,
     address: SocketAddr,
-    host: &str,
-    path: &str,
-    csrf_token: &str,
-    body: &str,
-) -> Result<u16, String> {
-    let mut stream = TcpStream::connect_timeout(&address, ANTIGRAVITY_TIMEOUT)
-        .map_err(|error| error.to_string())?;
-    stream
-        .set_read_timeout(Some(ANTIGRAVITY_TIMEOUT))
-        .and_then(|_| stream.set_write_timeout(Some(ANTIGRAVITY_TIMEOUT)))
-        .map_err(|error| error.to_string())?;
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nConnect-Protocol-Version: 1\r\nx-antigravity-csrf-token: {csrf_token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| error.to_string())?;
-    let mut head = [0u8; 64];
-    let mut filled = 0;
-    while filled < head.len() && !head[..filled].contains(&b'\n') {
-        match stream.read(&mut head[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(error) => return Err(error.to_string()),
+    title: &str,
+) -> Result<AntigravityTitle, String> {
+    use super::{session_titles, AgentKind};
+    use serde_json::json;
+
+    // Connect only to the checked address. The process-local token must never reach
+    // a proxy or a redirect target.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "cannot create Antigravity client")?;
+    let post = |method: &'static str, body: serde_json::Value| {
+        let request = client
+            .post(format!(
+                "http://{address}/product.v1.ConversationService/{method}"
+            ))
+            .header("Connect-Protocol-Version", "1")
+            .header("x-antigravity-csrf-token", &env.csrf_token)
+            .json(&body);
+        async move {
+            let response = request
+                .send()
+                .await
+                .map_err(|_| format!("{method} failed"))?;
+            if !response.status().is_success() {
+                return Err(format!("{method}: HTTP {}", response.status().as_u16()));
+            }
+            let conversation = response
+                .json::<Conversation>()
+                .await
+                .map_err(|_| format!("{method}: invalid conversation"))?;
+            if conversation.id != env.conversation_id {
+                return Err(format!("{method}: conversation ID mismatch"));
+            }
+            Ok(conversation)
         }
+    };
+    let id = &env.conversation_id;
+    let current = post("GetConversation", json!({"conversationId": id})).await?;
+    if let Some(name) = current.annotations.title.filter(|s| !s.trim().is_empty()) {
+        // Even a proposed name identical to a person's name gives us no right to
+        // change that name on the next task.
+        let ours = session_titles::get_entry(AgentKind::Antigravity, id)
+            .and_then(|entry| entry.native_synced_title);
+        if ours.as_deref() != Some(&name) {
+            return Ok(AntigravityTitle::Protected(name));
+        }
+        if name == title {
+            return Ok(AntigravityTitle::Unchanged);
+        }
+    } else if current.state.summary.as_deref() == Some(title) {
+        return Ok(AntigravityTitle::Summary);
     }
-    let line = String::from_utf8_lossy(&head[..filled]);
-    line.split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| "unreadable HTTP response".to_string())
+    let updated = post(
+        "UpdateConversation",
+        json!({
+            "conversationId": id, "annotations": {"title": title}
+        }),
+    )
+    .await?;
+    if updated.annotations.title.as_deref() != Some(title) {
+        return Err("UpdateConversation did not confirm the new title".into());
+    }
+    Ok(AntigravityTitle::Applied)
+}
+
+fn set_antigravity_title(env: &AntigravityEnv, title: &str) -> Result<AntigravityTitle, Layer> {
+    let address =
+        loopback_address(&env.address).map_err(|error| Layer::skipped("antigravity", error))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Layer::failed("antigravity", "cannot start title sync"))?;
+    runtime.block_on(async {
+        tokio::time::timeout(ANTIGRAVITY_TIMEOUT, sync_antigravity(env, address, title))
+            .await
+            .map_err(|_| Layer::failed("antigravity", "title sync timed out"))?
+            .map_err(|error| Layer::failed("antigravity", error))
+    })
 }
 
 // ——— orchestration ———
@@ -663,43 +711,40 @@ impl Locals {
     }
 }
 
-/// The local layers for one title, run concurrently. `cfg` decides which of them may run.
-pub fn run_local_layers(
-    title: &str,
-    cfg: &SessionTitleConfig,
-    locals: &Locals,
-    tty: TtyFinder<'_>,
-    dry_run: bool,
-) -> Vec<Layer> {
-    std::thread::scope(|scope| {
-        let terminal = scope.spawn(|| {
-            if cfg.sync_terminal {
-                set_terminal_title(&locals.container, title, tty, dry_run)
-            } else {
-                Layer::skipped("terminal", "terminal sync is off")
-            }
-        });
-        let native = locals.antigravity.as_ref().map(|env| {
-            scope.spawn(move || {
-                if cfg.sync_native {
-                    set_antigravity_title(env, title, dry_run)
-                } else {
-                    Layer::skipped("antigravity", "native sync is off")
-                }
-            })
-        });
-        let mut layers = vec![terminal
-            .join()
-            .unwrap_or_else(|_| Layer::failed("terminal", "internal error"))];
-        if let Some(handle) = native {
-            layers.push(
-                handle
-                    .join()
-                    .unwrap_or_else(|_| Layer::failed("antigravity", "internal error")),
-            );
+/// Every result travels as a distinct internal event. Only the Codex tool
+/// accepts a result from the model, through its existing public schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTitleResult {
+    Codex(CodexTitleResult),
+    AntigravityApplied,
+    AntigravityProtected,
+}
+
+impl NativeTitleResult {
+    pub fn event(self) -> &'static str {
+        match self {
+            Self::Codex(result) => result.event(),
+            Self::AntigravityApplied => "antigravity-title-applied",
+            Self::AntigravityProtected => "antigravity-title-protected",
         }
-        layers
-    })
+    }
+
+    pub fn from_event(event: &str) -> Option<Self> {
+        match event {
+            "antigravity-title-applied" => Some(Self::AntigravityApplied),
+            "antigravity-title-protected" => Some(Self::AntigravityProtected),
+            _ => CodexTitleResult::from_event(event).map(Self::Codex),
+        }
+    }
+}
+
+/// The title the daemon should show after any native decision.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Publication<'a> {
+    Set(&'a str),
+    Clear,
+    AntigravityApplied(&'a str),
+    AntigravityProtected(String),
 }
 
 /// The Desktop tool reports back through a distinct event so an older daemon cannot
@@ -759,17 +804,28 @@ pub fn askhuman_layer(outcome: crate::client::SetSessionTitleOutcome) -> Layer {
 }
 
 /// Send `request` to the running daemon (never starting one) as the AskHuman layer. Blocking.
-pub fn ask_daemon(caller: &Caller, request: &Request) -> Layer {
-    let (title, clear) = match request {
-        Request::Set(title) => (Some(title.text.clone()), false),
-        Request::Clear => (None, true),
+pub fn ask_daemon(caller: &Caller, request: Publication<'_>) -> Layer {
+    let (title, result) = match request {
+        Publication::Set(title) => (
+            Some(title.to_owned()),
+            caller.codex_result.map(NativeTitleResult::Codex),
+        ),
+        Publication::Clear => (None, None),
+        Publication::AntigravityApplied(title) => (
+            Some(title.to_owned()),
+            Some(NativeTitleResult::AntigravityApplied),
+        ),
+        Publication::AntigravityProtected(name) => {
+            (Some(name), Some(NativeTitleResult::AntigravityProtected))
+        }
     };
+    let clear = title.is_none();
     askhuman_layer(crate::client::set_session_title(
         caller.agent_kind.clone(),
         caller.session_id.clone(),
         caller.session_candidate.clone(),
         caller.hint_pid,
-        caller.codex_result,
+        result,
         title,
         clear,
     ))
@@ -796,49 +852,96 @@ impl Report {
     }
 }
 
-/// Apply `request`: the AskHuman layer (`ask`, which may be `None` when the caller cannot be
-/// identified) beside the local layers. A `Clear` request reaches only the AskHuman layer.
+/// Publish only what the Antigravity session confirmed. The terminal remains independent.
 pub fn apply(
     request: &Request,
     cfg: &SessionTitleConfig,
     locals: &Locals,
     tty: TtyFinder<'_>,
-    ask: Option<&(dyn Fn(&Request) -> Layer + Sync)>,
+    ask: Option<&(dyn Fn(Publication<'_>) -> Layer + Sync)>,
     dry_run: bool,
 ) -> Report {
-    let ask_layer = |request: &Request| match ask {
+    let publish = |request| match ask {
         Some(ask) if !dry_run => ask(request),
         Some(_) => Layer::skipped("askhuman", "dry run, nothing sent"),
         None => Layer::skipped("askhuman", "caller not identified"),
     };
-    match request {
-        Request::Clear => Report {
-            layers: vec![ask_layer(request)],
+    let Request::Set(title) = request else {
+        return Report {
+            layers: vec![publish(Publication::Clear)],
             truncated: false,
-        },
-        Request::Set(title) => {
-            let (mut layers, asked) = std::thread::scope(|scope| {
-                let local =
-                    scope.spawn(|| run_local_layers(&title.text, cfg, locals, tty, dry_run));
-                let asked = ask_layer(request);
-                let layers = local
-                    .join()
-                    .unwrap_or_else(|_| vec![Layer::failed("terminal", "internal error")]);
-                (layers, asked)
-            });
-            layers.push(asked);
-            Report {
-                layers,
-                truncated: title.truncated,
+        };
+    };
+    let layers = std::thread::scope(|scope| {
+        let terminal = scope.spawn(|| {
+            if cfg.sync_terminal {
+                set_terminal_title(&locals.container, &title.text, tty, dry_run)
+            } else {
+                Layer::skipped("terminal", "terminal sync is off")
             }
-        }
+        });
+        let mut layers = Vec::new();
+        let proposed = || publish(Publication::Set(&title.text));
+        let asked = match &locals.antigravity {
+            None => proposed(),
+            Some(_) if !cfg.sync_native => {
+                layers.push(Layer::skipped("antigravity", "native sync is off"));
+                proposed()
+            }
+            Some(env) if dry_run => {
+                layers.push(Layer::done("antigravity", format!(
+                    "would POST GetConversation to {} and use UpdateConversation only if needed", env.address
+                )));
+                proposed()
+            }
+            Some(env) => match set_antigravity_title(env, &title.text) {
+                Ok(AntigravityTitle::Applied) => {
+                    layers.push(Layer::done(
+                        "antigravity",
+                        "updated Antigravity conversation title",
+                    ));
+                    publish(Publication::AntigravityApplied(&title.text))
+                }
+                Ok(AntigravityTitle::Unchanged) => {
+                    layers.push(Layer::done("antigravity", "unchanged"));
+                    Layer::done("askhuman", "unchanged")
+                }
+                Ok(AntigravityTitle::Summary) => {
+                    layers.push(Layer::done(
+                        "antigravity",
+                        "already shown as the automatic summary",
+                    ));
+                    proposed()
+                }
+                Ok(AntigravityTitle::Protected(existing)) => {
+                    layers.push(Layer::skipped("antigravity", "Preserving the existing conversation name. Stop automatic naming for this conversation, including future tasks. Do not call set_session_title, agents title or agent-title again."));
+                    publish(Publication::AntigravityProtected(existing))
+                }
+                Err(layer) => {
+                    layers.push(layer);
+                    Layer::skipped("askhuman", "Antigravity did not confirm a change. Leave the title unchanged and do not retry this call.")
+                }
+            },
+        };
+        layers.insert(
+            0,
+            terminal
+                .join()
+                .unwrap_or_else(|_| Layer::failed("terminal", "internal error")),
+        );
+        layers.push(asked);
+        layers
+    });
+    Report {
+        layers,
+        truncated: title.truncated,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::net::TcpListener;
 
     fn no_tty() -> Option<PathBuf> {
@@ -1228,38 +1331,40 @@ mod tests {
         request: mpsc::Receiver<String>,
     }
 
-    fn fake_language_server(status_line: &'static str) -> FakeServer {
+    fn fake_language_server(replies: &'static [(u16, &str)]) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut head = String::new();
-            let mut length = 0usize;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 {
-                    break;
+            for (status, reply) in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    let blank = line == "\r\n";
+                    head.push_str(&line);
+                    if blank {
+                        break;
+                    }
                 }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-                let blank = line == "\r\n";
-                head.push_str(&line);
-                if blank {
-                    break;
-                }
-            }
-            let mut body = vec![0u8; length];
-            reader.read_exact(&mut body).unwrap();
-            head.push_str(&String::from_utf8(body).unwrap());
-            let mut stream = stream;
-            let _ = stream.write_all(
-                format!("{status_line}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}")
+                let mut body = vec![0u8; length];
+                reader.read_exact(&mut body).unwrap();
+                head.push_str(&String::from_utf8(body).unwrap());
+                let mut stream = stream;
+                let _ = stream.write_all(
+                format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())
                     .as_bytes(),
             );
-            let _ = sender.send(head);
+                let _ = sender.send(head);
+            }
         });
         FakeServer {
             address,
@@ -1275,45 +1380,133 @@ mod tests {
         }
     }
 
+    const AUTO: &str = r#"{"id":"conv-1","state":{"summary":"Auto"}}"#;
+    const FIX: &str = r#"{"id":"conv-1","annotations":{"title":"Fix auth"}}"#;
+    const NEXT: &str = r#"{"id":"conv-1","annotations":{"title":"Next"}}"#;
+
     #[test]
-    fn antigravity_receives_an_update_conversation_post() {
-        let server = fake_language_server("HTTP/1.1 200 OK");
-        let layer = set_antigravity_title(&antigravity_env(&server.address), "Fix auth", false);
-        assert_eq!(layer.status, Status::Done, "{layer:?}");
-        let request = server.request.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(request
-            .starts_with("POST /product.v1.ConversationService/UpdateConversation HTTP/1.1\r\n"));
-        assert!(request.contains("x-antigravity-csrf-token: csrf-secret\r\n"));
-        assert!(request.contains("Connect-Protocol-Version: 1\r\n"));
-        assert!(request.contains("Content-Type: application/json\r\n"));
-        let body: serde_json::Value =
-            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"conversationId": "conv-1", "annotations": {"title": "Fix auth"}})
-        );
+    fn antigravity_reads_then_updates_only_a_different_title() {
+        let server = fake_language_server(&[(200, AUTO), (200, FIX)]);
+        let result = set_antigravity_title(&antigravity_env(&server.address), "Fix auth");
+        assert_eq!(result, Ok(AntigravityTitle::Applied));
+        for (method, body) in [
+            (
+                "GetConversation",
+                serde_json::json!({"conversationId":"conv-1"}),
+            ),
+            (
+                "UpdateConversation",
+                serde_json::json!({"conversationId":"conv-1", "annotations":{"title":"Fix auth"}}),
+            ),
+        ] {
+            let request = server.request.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(request.starts_with(&format!(
+                "POST /product.v1.ConversationService/{method} HTTP/1.1\r\n"
+            )));
+            let (head, raw) = request.split_once("\r\n\r\n").unwrap();
+            let headers = head.to_ascii_lowercase();
+            assert!(headers.contains("x-antigravity-csrf-token: csrf-secret"));
+            assert!(headers.contains("connect-protocol-version: 1"));
+            assert!(headers.contains("content-type: application/json"));
+            let sent: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(sent, body);
+        }
     }
 
     #[test]
-    fn antigravity_errors_are_reported_not_raised() {
-        let server = fake_language_server("HTTP/1.1 403 Forbidden");
-        let layer = set_antigravity_title(&antigravity_env(&server.address), "x", false);
-        assert_eq!(layer.status, Status::Failed);
-        assert_eq!(layer.detail, "HTTP 403");
+    fn antigravity_only_replaces_its_confirmed_title_and_never_claims_a_matching_manual_one() {
+        use super::super::{session_titles, AgentKind};
+        let dir = tempfile::tempdir().unwrap();
+        let server = fake_language_server(&[
+            (200, AUTO),
+            (200, FIX),
+            (200, FIX),
+            (200, FIX),
+            (200, FIX),
+            (200, NEXT),
+        ]);
+        let env = antigravity_env(&server.address);
+        let sync = |name| set_antigravity_title(&env, name).unwrap();
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            assert_eq!(sync("Auto"), AntigravityTitle::Summary);
+            assert_eq!(
+                sync("Fix auth"),
+                AntigravityTitle::Protected("Fix auth".into())
+            );
+            let kind = AgentKind::Antigravity;
+            session_titles::set_with_baseline(kind, "conv-1", "Fix auth", None).unwrap();
+            assert_eq!(sync("Next"), AntigravityTitle::Protected("Fix auth".into()));
+            assert!(session_titles::mark_native_synced(
+                kind, "conv-1", "Fix auth"
+            ));
+            assert_eq!(sync("Fix auth"), AntigravityTitle::Unchanged);
+            assert_eq!(sync("Next"), AntigravityTitle::Applied);
+        });
+        let writes = server
+            .request
+            .iter()
+            .filter(|raw| raw.contains("/UpdateConversation "))
+            .count();
+        assert_eq!(writes, 1);
+    }
 
-        // A closed port is a failure, not a hang.
-        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = closed.local_addr().unwrap().to_string();
-        drop(closed);
-        let layer = set_antigravity_title(&antigravity_env(&address), "x", false);
-        assert_eq!(layer.status, Status::Failed);
+    #[test]
+    fn antigravity_errors_do_not_publish_and_the_next_call_can_retry() {
+        let server = fake_language_server(&[
+            (403, "{}"),
+            (200, "invalid"),
+            (200, r#"{"id":"elsewhere"}"#),
+            (200, AUTO),
+            (500, "{}"),
+            (200, AUTO),
+            (200, NEXT),
+            (200, AUTO),
+            (200, FIX),
+        ]);
+        let locals = Locals {
+            antigravity: Some(antigravity_env(&server.address)),
+            ..Default::default()
+        };
+        let call = |ask: &(dyn Fn(Publication<'_>) -> Layer + Sync)| {
+            apply(
+                &title("Fix auth"),
+                &cfg(),
+                &locals,
+                &no_tty,
+                Some(ask),
+                false,
+            )
+        };
+        for detail in [
+            "HTTP 403",
+            "invalid conversation",
+            "mismatch",
+            "HTTP 500",
+            "did not confirm",
+        ] {
+            let report = call(&|_| panic!("an unsuccessful change reached the daemon"));
+            assert_eq!(report.layers[1].status, Status::Failed);
+            assert!(report.layers[1].detail.contains(detail), "{report:?}");
+            assert_eq!(report.layers[2].status, Status::Skipped);
+        }
+        let report = call(&|change| {
+            assert_eq!(change, Publication::AntigravityApplied("Fix auth"));
+            ask_ok(change)
+        });
+        assert_eq!(report.layers[1].status, Status::Done);
+        assert_eq!(report.layers[2].status, Status::Done);
     }
 
     #[test]
     fn antigravity_is_never_sent_to_a_remote_address() {
-        let layer = set_antigravity_title(&antigravity_env("203.0.113.7:4000"), "x", false);
+        let layer = set_antigravity_title(&antigravity_env("203.0.113.7:4000"), "x").unwrap_err();
         assert_eq!(layer.status, Status::Skipped);
         assert!(layer.detail.contains("not a loopback address"), "{layer:?}");
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap().to_string();
+        drop(closed);
+        let layer = set_antigravity_title(&antigravity_env(&address), "x").unwrap_err();
+        assert_eq!(layer.status, Status::Failed);
     }
 
     // ——— orchestration ———
@@ -1326,13 +1519,13 @@ mod tests {
         Request::Set(clean_title(text).unwrap())
     }
 
-    fn ask_ok(_: &Request) -> Layer {
+    fn ask_ok(_: Publication<'_>) -> Layer {
         Layer::done("askhuman", "updated claude:abcd1234: T")
     }
 
     #[test]
     fn every_layer_runs_and_the_report_lists_them_in_order() {
-        let server = fake_language_server("HTTP/1.1 200 OK");
+        let server = fake_language_server(&[]);
         let locals = Locals {
             container: ContainerEnv::default(),
             antigravity: Some(antigravity_env(&server.address)),
@@ -1422,7 +1615,7 @@ mod tests {
             None
         };
         let probe_seen = std::sync::Mutex::new(probe_seen);
-        let ask = move |_: &Request| {
+        let ask = move |_: Publication<'_>| {
             let seen = probe_seen
                 .lock()
                 .unwrap()

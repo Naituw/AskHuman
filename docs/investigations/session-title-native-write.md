@@ -15,7 +15,7 @@
 | Codex Desktop | 会话里的 `set_thread_title` | **L2 实时** | 已打开的窗口立即更新 | 回传成功后核对 `threads.name` | 宿主保护手动命名 | 见 §2 | 本机窗口对照及隔离协议测试 |
 | Codex CLI / 缺少内置工具 | 独立 `codex app-server` 的 `thread/name/set` | **L1 稍后** | 协议级实测：写入后 `thread/read` 即得新名；已持有该线程的另一个 server **不收推送** | 实测：写入 `threads.name` 与 `session_index.jsonl` | 官方协议；对未持久化线程返回错误而不是创建 | 见 §2 | 隔离环境实测（Codex 自带运行时） |
 | Claude Code | `UserPromptSubmit` / `SessionStart` hook 输出 `hookSpecificOutput.sessionTitle` | **L1 稍后**（下一条消息，或下次启动 / 恢复） | 实测：效果等同 `/rename`，转录文件追加 `custom-title` 与 `agent-name` | 落在转录文件里，与 `/rename` 的落盘形式相同（未单独实测 resume） | 官方 hook 协议；不写 Claude 的私有文件 | 见 §3 | 隔离配置目录实测（真实二进制，未调用模型） |
-| Antigravity | LS `UpdateConversation`（由命令进程自己调用） | **L2 实时** | 既有，P2 搬迁时沿用 | 既有 | 只连回环地址 | 既有 | 已长期使用 |
+| Antigravity | 命令进程先读 `GetConversation`，必要时调用 `UpdateConversation` | **L2 实时** | 沿用既有通道 | 以原生回复为准 | 只连回环地址 | 保留无法确认来源的自定义名 | CLI 内置接口说明及隔离回环测试（§6） |
 | DeepSeek Harness（`dsh`，预览版） | 宿主的 `sessionController.rename`（AskHuman 插件在宿主里，守护进程经宿主长连接下发） | **L2 实时**（需要有已连接的宿主） | 真机实测：`dsh web` 侧栏不刷新页面就换成新标题 | 真机实测：重启 `dsh web` 后会话列表仍是该标题 | 宿主的公开服务（dsh 文档里供界面远程调用的 `rename`），不碰 dsh 的私有文件 | 真机实测：在 dsh 里手动改名后 AskHuman 跟随、守护进程不回写，之后的显式标题再次生效 | 真实 `@deepseek-ai/dsh@0.2.2-rc.5` + 隔离实例 + mock 模型，CLI 与 MCP 两种模式，见 §8 |
 | Grok CLI | 无已验证的通道 | **L0** | — | — | — | — | 发现候选，见 §4 |
 | Pi | 无法在本机验证 | **L0** | — | — | — | — | 本机未装 Pi，见 §5 |
@@ -92,6 +92,12 @@ hook 取出标题时核对当前显式标题和转录中的自定义名，忽略
 候选通道是托管扩展里的 `pi.setSessionName()`（走现有 `__agent-control` 通道，会话文件的 `session_info{name}` 是其落盘形式）。本机未安装 Pi，无法验证可见、持久、延迟。→ **L0**，已记入项目待办（需要在装有 Pi 的环境里确认）。
 
 ## 6. Antigravity 与容器层
+
+`agy 1.5.28` 内置的 ConversationService 说明区分了 `annotations.title`（自定义名）和 `state.summary`（没有自定义名时使用的自动摘要）。前者未记录作者。旧版在原生写入和 AskHuman 更新之间没有传回结果。模拟服务收到三次相同标题写入，AskHuman 历史只有一条。模拟原生写入失败时，AskHuman 仍会显示未生效的新名字。
+
+现在每次改名先读当前会话。已有自定义名只有和最近确认写入的 `nativeSyncedTitle` 相同才允许替换。其他自定义名按手动名展示，通知 Agent 停止命名。旧版本没有记录写入结果，所以旧名字也受保护。若同名，只读一次。自动摘要同名也不写入自定义名。
+
+更新响应必须确认同一会话和提议的名字。读取失败、更新失败或返回内容不符时不发布新名，下一次调用重新读取。原生请求共用 2.5 秒预算。测试使用本机隔离的回环服务，未改真实 Antigravity 会话。
 
 Antigravity 的 LS `UpdateConversation` 从 dotfiles 的 `agent-title` 搬进 AskHuman（P2），由命令进程自己调用（令牌只在 Agent 的进程环境里，且只连回环地址），所以不由 daemon 调用（`native_title::daemon_writes`）。终端容器（Rex / tmux / Zellij / OSC 2）属于容器层，不在本文范围。
 

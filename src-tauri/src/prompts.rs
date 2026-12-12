@@ -148,15 +148,15 @@ fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<Age
         )
     };
     let codex = agent == Some(AgentKind::Codex);
-    let claude = agent == Some(AgentKind::Claude);
-    let how = if (codex || claude) && !mcp {
+    let respects_custom_title = matches!(agent, Some(AgentKind::Claude | AgentKind::Antigravity));
+    let how = if (codex || respects_custom_title) && !mcp {
         format!("running `{program} agents title -v -- \"<title>\"`")
     } else {
         how
     };
     let finish = if codex {
         "Read the result. Only if AskHuman requests a Codex Desktop rename, use the current thread's built-in `mcp__codex_app__set_thread_title` and report the result once as instructed. A protected title ends automatic naming for this thread, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
-    } else if claude {
+    } else if respects_custom_title {
         "Read the result. A protected title ends automatic naming for this conversation, including future tasks. Do not run a second title script, retry failures or mention naming in replies."
     } else {
         "Never wait on it, retry it, or mention it in your replies; ignore any failure."
@@ -1172,10 +1172,16 @@ mod session_title_prompt_tests {
                 );
                 assert_eq!(
                     prompt.contains("protected title ends automatic naming"),
-                    matches!(agent, AgentKind::Codex | AgentKind::Claude)
+                    matches!(
+                        agent,
+                        AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity
+                    )
                 );
             }
-            if matches!(agent, AgentKind::Codex | AgentKind::Claude) {
+            if matches!(
+                agent,
+                AgentKind::Codex | AgentKind::Claude | AgentKind::Antigravity
+            ) {
                 assert!(rule(agent).contains("agents title -v --"));
             } else {
                 assert_eq!(rule(agent), first, "{agent:?}");

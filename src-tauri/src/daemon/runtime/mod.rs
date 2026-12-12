@@ -8,7 +8,7 @@ use super::popup_focus::{PopupEffect, PopupFocusArbiter, ReadyMetadata};
 use super::request::{self, InteractionEntry, RequestEntry, RequestRegistry};
 use super::restart_guard;
 use crate::agents::registry::AgentRegistry;
-use crate::agents::title_sync::CodexTitleResult;
+use crate::agents::title_sync::{CodexTitleResult, NativeTitleResult};
 use crate::agents::{AgentKind, LifecycleEvent};
 use crate::app::confirm_coordinator::ConfirmOutcome;
 use crate::app::RenderOutcome;
@@ -2392,8 +2392,8 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 clear_title,
                 session_candidate,
             } => {
-                let codex_result = CodexTitleResult::from_event(&event);
-                if event == "set-title" || codex_result.is_some() {
+                let native_result = NativeTitleResult::from_event(&event);
+                if event == "set-title" || native_result.is_some() {
                     let status = handle_set_session_title(
                         state,
                         &agent,
@@ -2401,7 +2401,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         session_candidate.as_deref(),
                         hint_pid,
                         (!clear_title).then_some(title.as_deref().unwrap_or_default()),
-                        codex_result,
+                        native_result,
                     )
                     .await;
                     let _ = ipc::write_msg(
@@ -3482,7 +3482,7 @@ async fn handle_set_session_title(
     session_candidate: Option<&str>,
     hint_pid: Option<u32>,
     title: Option<&str>,
-    codex_result: Option<CodexTitleResult>,
+    native_result: Option<NativeTitleResult>,
 ) -> String {
     let Some((kind, sid)) =
         resolve_set_title_target(state, agent, session_id, session_candidate, hint_pid).await
@@ -3490,9 +3490,14 @@ async fn handle_set_session_title(
         return "skipped: no active session matched".into();
     };
     let short: String = sid.chars().take(8).collect();
-    if codex_result.is_some() && kind != AgentKind::Codex {
-        return "skipped: not a Codex thread".into();
-    }
+    let codex_result = match native_result {
+        Some(NativeTitleResult::Codex(result)) if kind == AgentKind::Codex => Some(result),
+        Some(NativeTitleResult::Codex(_)) => return "skipped: not a Codex thread".into(),
+        Some(_) if kind != AgentKind::Antigravity => {
+            return "skipped: not an Antigravity conversation".into()
+        }
+        _ => None,
+    };
     let protected = codex_result == Some(CodexTitleResult::Protected);
     let Some(raw) = title.filter(|_| !protected) else {
         // A title still waiting for the Agent must not appear after it was cleared.
@@ -3528,6 +3533,15 @@ async fn handle_set_session_title(
     };
     if raw.is_empty() {
         return "skipped: empty title".into();
+    }
+    if native_result == Some(NativeTitleResult::AntigravityProtected) {
+        use crate::agents::session_titles;
+        let Some(name) = session_titles::normalize_native(raw) else {
+            return "skipped: empty title".into();
+        };
+        session_titles::protect_antigravity_title(&sid, &name);
+        publish_manual_title(state, kind, sid, name).await;
+        return "skipped: kept the existing Antigravity name".into();
     }
     if kind == AgentKind::Codex && crate::agents::session_titles::codex_title_protected(&sid) {
         return CODEX_TITLE_PROTECTED.into();
@@ -3579,17 +3593,15 @@ async fn handle_set_session_title(
         Err(SetError::ClaudeManual(name)) => {
             state.native_titles.withdraw(kind, &sid);
             session_titles::clear(kind, &sid);
-            publish_session_title(state, kind, &sid, None, Some(&name), true);
-            let project = state.agents.cwd_of(kind, &sid);
-            let _ = tokio::task::spawn_blocking(move || {
-                use crate::agents::title_history::{self, TitleSource};
-                title_history::observe(kind, &sid, &name, TitleSource::Manual, project.as_deref())
-            })
-            .await;
+            publish_manual_title(state, kind, sid, name).await;
             return CLAUDE_TITLE_PROTECTED.into();
         }
     };
     let clean = entry.title;
+    let antigravity_applied = native_result == Some(NativeTitleResult::AntigravityApplied);
+    if antigravity_applied {
+        session_titles::mark_native_synced(kind, &sid, &clean);
+    }
     // File the change in the title history. Disk work, so off the async threads.
     {
         let project = state.agents.cwd_of(kind, &sid);
@@ -3617,6 +3629,9 @@ async fn handle_set_session_title(
         entry.baseline_native_title.as_deref(),
         true,
     );
+    if antigravity_applied {
+        return format!("updated antigravity:{short}: {clean} (confirmed by Antigravity)");
+    }
     if applied {
         crate::agents::session_titles::mark_native_synced(kind, &sid, &clean);
         return format!("updated codex:{short}: {clean} (confirmed by Desktop)");
@@ -3637,6 +3652,21 @@ async fn handle_set_session_title(
             ""
         }
     )
+}
+
+async fn publish_manual_title(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: String,
+    name: String,
+) {
+    publish_session_title(state, kind, &sid, None, Some(&name), true);
+    let project = state.agents.cwd_of(kind, &sid);
+    let _ = tokio::task::spawn_blocking(move || {
+        use crate::agents::title_history::{self, TitleSource};
+        title_history::observe(kind, &sid, &name, TitleSource::Manual, project.as_deref())
+    })
+    .await;
 }
 
 /// A cleared override can reveal a known native title immediately, including in open popups.
@@ -7663,6 +7693,52 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_title_publication_preserves_a_manual_name_without_claiming_it() {
+        use crate::agents::{
+            native_title::Outcome, session_titles, title, title_sync::NativeTitleResult,
+        };
+        use NativeTitleResult::{AntigravityApplied, AntigravityProtected};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), writer.clone());
+        let kind = AgentKind::Antigravity;
+        let sid = "antigravity-protection";
+        let set = |agent, name, result: NativeTitleResult| {
+            let report = NativeTitleResult::from_event(result.event());
+            assert_eq!(report, Some(result));
+            rt.block_on(super::handle_set_session_title(
+                &state,
+                agent,
+                sid,
+                None,
+                None,
+                Some(name),
+                report,
+            ))
+        };
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            assert!(set("claude", "Wrong", AntigravityApplied).starts_with("skipped:"));
+            assert!(set("antigravity", "First", AntigravityApplied).contains("confirmed"));
+            let entry = session_titles::get_entry(kind, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("First"));
+            assert!(set("antigravity", "By hand", AntigravityProtected).contains("kept"));
+            assert!(session_titles::get_entry(kind, sid).is_none());
+            assert!(session_titles::entries_snapshot().is_empty());
+            let resolved =
+                title::resolve_popup_title_tiered(kind, sid, None, &Default::default()).unwrap();
+            assert_eq!(resolved.title, "By hand");
+            assert_eq!(resolved.tier, title::TitleTier::ManualNative);
+            assert!(writer.requests.lock().unwrap().is_empty());
+            assert!(session_titles::clear(kind, sid));
+            assert!(session_titles::antigravity_manual_title(sid).is_none());
+        });
+    }
+
+    #[test]
     fn claude_titles_follow_agent_changes_but_yield_to_manual_names_before_and_after_queueing() {
         use crate::agents::{native_title::Outcome, session_paths, session_titles, LifecycleEvent};
         let dir = tempfile::tempdir().unwrap();
@@ -7750,7 +7826,7 @@ mod tests {
         state.config.lock().unwrap().codex_desktop.codex_home =
             dir.path().to_string_lossy().into_owned();
         let store = dir.path().join("titles.json");
-        let set = |sid: &str, title: &str, result| {
+        let set = |sid: &str, title: &str, result: Option<CodexTitleResult>| {
             let reply = rt.block_on(super::handle_set_session_title(
                 &state,
                 "codex",
@@ -7758,7 +7834,7 @@ mod tests {
                 None,
                 None,
                 Some(title),
-                result,
+                result.map(super::NativeTitleResult::Codex),
             ));
             settle(&rt);
             reply
