@@ -1210,7 +1210,7 @@ pub async fn todos_add(
                 .map_err(|error| match error {
                     crate::todos::AddError::EmptyInput => "todo text must not be empty".to_string(),
                     crate::todos::AddError::Persist => "failed to save todo".to_string(),
-                    crate::todos::AddError::Attachment(message) => message,
+                    crate::todos::AddError::Attachment(issue) => issue.to_string(),
                 })
         })();
         let _ = std::fs::remove_dir_all(paste_root);

@@ -292,7 +292,7 @@ pub enum ThreadError {
     /// An Agent may not write on this todo.
     Refused(Refusal),
     /// A file to attach could not be prepared.
-    Attachment(String),
+    Attachment(crate::todo_attachments::AttachmentIssue),
     Persist,
 }
 
@@ -310,7 +310,7 @@ impl std::fmt::Display for ThreadError {
             Self::UnknownOption(option) => write!(f, "`{option}` is not one of the options"),
             Self::NothingChosen => write!(f, "an answer needs a choice or some text"),
             Self::Refused(_) => write!(f, "refused"),
-            Self::Attachment(message) => f.write_str(message),
+            Self::Attachment(issue) => write!(f, "{issue}"),
             Self::Persist => write!(f, "failed to persist todos.json"),
         }
     }
@@ -407,7 +407,10 @@ fn on_thread(error: super::UpdateError) -> ThreadError {
         super::UpdateError::NotFound => ThreadError::NotFound,
         super::UpdateError::Persist => ThreadError::Persist,
         super::UpdateError::Refused(refusal) => ThreadError::Refused(refusal),
-        other => ThreadError::Attachment(other.to_string()),
+        super::UpdateError::Attachment(issue) => ThreadError::Attachment(issue),
+        other => ThreadError::Attachment(crate::todo_attachments::AttachmentIssue::other(
+            other.to_string(),
+        )),
     }
 }
 
@@ -792,7 +795,7 @@ pub fn apply_card_answer_at(
                     &project,
                     &card.todo_id,
                     &Actor::Human,
-                    &files_not_kept(given, &error),
+                    &files_not_kept(given, &error, crate::i18n::Lang::current()),
                     &[],
                     Path::new("/"),
                     now_ms,
@@ -803,8 +806,9 @@ pub fn apply_card_answer_at(
     Some(answered)
 }
 
-/// What the thread says when the files that came with a card's answer could not be put on the todo.
-fn files_not_kept(given: &QuestionAnswer, reason: &ThreadError) -> String {
+/// What the thread says, in `lang`, when the files that came with a card's answer could not be put on
+/// the todo. The reason is told to the person in their language; the log keeps it as it happened.
+fn files_not_kept(given: &QuestionAnswer, reason: &ThreadError, lang: crate::i18n::Lang) -> String {
     const NAMED: usize = 5;
     let mut names: Vec<String> = given
         .files
@@ -827,9 +831,13 @@ fn files_not_kept(given: &QuestionAnswer, reason: &ThreadError) -> String {
     if more > 0 {
         named.push_str(&format!(" (+{more})"));
     }
-    crate::i18n::tr(crate::i18n::Lang::current(), "todo.answerFilesNotKept")
+    let reason = match reason {
+        ThreadError::Attachment(issue) => issue.said_in(lang),
+        other => other.to_string(),
+    };
+    crate::i18n::tr(lang, "todo.answerFilesNotKept")
         .replace("{names}", &named)
-        .replace("{reason}", &reason.to_string())
+        .replace("{reason}", &reason)
 }
 
 /// Puts the pasted images and attached files that came with a card's answer on the todo, in a note of
@@ -852,7 +860,11 @@ fn keep_attachments(
                 0,
                 crate::i18n::Lang::current(),
             )
-            .map_err(|error| ThreadError::Attachment(error.to_string()))?,
+            .map_err(|error| {
+                ThreadError::Attachment(crate::todo_attachments::AttachmentIssue::other(
+                    error.to_string(),
+                ))
+            })?,
         );
     }
     // The images staged above stay in the temp directory the daemon's temp collection clears: a file
@@ -2184,11 +2196,23 @@ mod tests {
         assert_eq!(entry.thread.len(), 2);
     }
 
-    #[test]
-    fn a_todo_that_holds_all_the_attachments_it_may_still_gets_the_answer() {
+    /// Saves the interface language of the sandbox account; without one it follows the system's.
+    fn speak(language: &str) {
+        let mut config = crate::config::AppConfig::default();
+        config.general.language = language.into();
+        config.save_to(&crate::paths::config_file()).unwrap();
+    }
+
+    /// A card's answer comes with `file`, to a todo that holds all the attachments it may. What the
+    /// thread says about it, once the answer is on it.
+    fn note_on_a_full_todo_for(
+        language: &str,
+        file: impl FnOnce(&Path) -> std::path::PathBuf,
+    ) -> String {
         let _env = crate::development::testkit::process_env_lock();
         let sandbox = tempfile::tempdir().unwrap();
         let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        speak(language);
         let fixture = Fixture::new();
         let id = fixture.todo("ship it");
         let asked = fixture
@@ -2214,8 +2238,7 @@ mod tests {
             dir.path(),
         )
         .unwrap();
-        let file = dir.path().join("one-too-many.md");
-        std::fs::write(&file, "# design").unwrap();
+        let file = file(dir.path());
 
         // The limit of a todo's attachments is a limit: the file does not go on and the answer does,
         // with a note that says which file was left out and why.
@@ -2239,12 +2262,73 @@ mod tests {
         let ThreadBody::Note(note) = &entry.thread[1].body else {
             panic!("{:?}", entry.thread[1]);
         };
-        assert!(
-            note.text.contains("one-too-many.md") && note.text.contains("at most 20 attachments"),
-            "{}",
-            note.text
-        );
         assert_eq!(entry.thread[1].by, Actor::Human);
         assert!(note.files.is_empty());
+        note.text.clone()
+    }
+
+    fn a_file_that_exists(directory: &Path) -> std::path::PathBuf {
+        let file = directory.join("one-too-many.md");
+        std::fs::write(&file, "# design").unwrap();
+        file
+    }
+
+    #[test]
+    fn a_todo_that_holds_all_the_attachments_it_may_still_gets_the_answer() {
+        assert_eq!(
+            note_on_a_full_todo_for("en", a_file_that_exists),
+            "📎 Could not attach one-too-many.md: a todo can have at most 20 attachments"
+        );
+    }
+
+    #[test]
+    fn the_note_about_a_file_left_out_tells_a_chinese_reader_why_in_chinese() {
+        assert_eq!(
+            note_on_a_full_todo_for("zh", a_file_that_exists),
+            "📎 未能附上 one-too-many.md：每条待办最多 20 个附件"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_in_the_note_with_its_path() {
+        let ghost = |directory: &Path| directory.join("ghost.md");
+        let zh = note_on_a_full_todo_for("zh", ghost);
+        assert!(
+            zh.starts_with("📎 未能附上 ghost.md：文件不存在，或不是可读的普通文件：/")
+                && zh.ends_with("/ghost.md"),
+            "{zh}"
+        );
+        let en = note_on_a_full_todo_for("en", ghost);
+        assert!(
+            en.starts_with(
+                "📎 Could not attach ghost.md: attachment does not exist or is not a readable \
+                 regular file: /"
+            ) && en.ends_with("/ghost.md"),
+            "{en}"
+        );
+    }
+
+    #[test]
+    fn a_chinese_note_leaves_the_raw_detail_of_an_unexpected_failure_to_the_log() {
+        use crate::i18n::Lang;
+        use crate::todo_attachments::AttachmentIssue;
+        let given = answer_with_a_file(Path::new("/tmp/a.png"));
+        let failed = ThreadError::Attachment(AttachmentIssue::other(
+            "failed to prepare attachment /tmp/a.png: Permission denied (os error 13)",
+        ));
+        assert_eq!(
+            files_not_kept(&given, &failed, Lang::Zh),
+            "📎 未能附上 a.png：处理文件时出错，详情见 AskHuman daemon logs"
+        );
+        assert_eq!(
+            files_not_kept(&given, &failed, Lang::En),
+            "📎 Could not attach a.png: failed to prepare attachment /tmp/a.png: Permission denied \
+             (os error 13)"
+        );
+        // A reason that is no trouble with the files is still said as it is.
+        assert_eq!(
+            files_not_kept(&given, &ThreadError::Persist, Lang::Zh),
+            "📎 未能附上 a.png：failed to persist todos.json"
+        );
     }
 }

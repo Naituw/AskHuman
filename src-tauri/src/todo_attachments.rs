@@ -84,6 +84,72 @@ pub enum AttachmentError {
     },
 }
 
+/// Why files could not go onto a todo, kept apart from the words so that a surface that tells a
+/// person can say it in their language ([`AttachmentIssue::said_in`]). Its `Display` is the English
+/// that Agents and logs get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentIssue {
+    kind: IssueKind,
+    english: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IssueKind {
+    /// The todo holds as many attachments as it may.
+    TooMany,
+    /// The file is not there, or is not a regular file that can be read.
+    Unreadable(String),
+    /// Anything else; what exactly happened is in the log.
+    Other,
+}
+
+impl AttachmentIssue {
+    /// A trouble that has no wording of its own besides the English it came with.
+    pub fn other(english: impl Into<String>) -> Self {
+        Self {
+            kind: IssueKind::Other,
+            english: english.into(),
+        }
+    }
+
+    /// The reason in `lang`, for the person whose files these are. English says what Agents and logs
+    /// are told; Chinese keeps the raw detail of an unexpected failure out of the sentence.
+    pub fn said_in(&self, lang: crate::i18n::Lang) -> String {
+        match &self.kind {
+            IssueKind::TooMany => crate::i18n::tr(lang, "todo.attachmentTooMany")
+                .replace("{limit}", &MAX_ATTACHMENTS_PER_TODO.to_string()),
+            IssueKind::Unreadable(path) => {
+                crate::i18n::tr(lang, "todo.attachmentUnreadable").replace("{path}", path)
+            }
+            IssueKind::Other => {
+                crate::i18n::tr(lang, "todo.attachmentOther").replace("{details}", &self.english)
+            }
+        }
+    }
+}
+
+impl From<&AttachmentError> for AttachmentIssue {
+    fn from(error: &AttachmentError) -> Self {
+        let kind = match error {
+            AttachmentError::TooMany => IssueKind::TooMany,
+            AttachmentError::NotAFile(path) => IssueKind::Unreadable(path.clone()),
+            AttachmentError::InvalidTodoId
+            | AttachmentError::InvalidPath(_)
+            | AttachmentError::Io { .. } => IssueKind::Other,
+        };
+        Self {
+            kind,
+            english: error.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for AttachmentIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.english)
+    }
+}
+
 #[derive(Debug)]
 pub struct StagedAttachmentBatch {
     pub attachments: Vec<TodoAttachment>,
@@ -992,5 +1058,51 @@ mod tests {
             )
             .is_none());
         }
+    }
+
+    #[test]
+    fn an_issue_tells_a_person_in_their_language_and_everyone_else_in_english() {
+        use crate::i18n::Lang;
+        let too_many = AttachmentIssue::from(&AttachmentError::TooMany);
+        assert_eq!(
+            too_many.to_string(),
+            "a todo can have at most 20 attachments"
+        );
+        assert_eq!(too_many.said_in(Lang::En), too_many.to_string());
+        assert_eq!(too_many.said_in(Lang::Zh), "每条待办最多 20 个附件");
+
+        let gone = AttachmentIssue::from(&AttachmentError::NotAFile("/tmp/gone.png".into()));
+        assert_eq!(
+            gone.to_string(),
+            "attachment does not exist or is not a readable regular file: /tmp/gone.png"
+        );
+        assert_eq!(gone.said_in(Lang::En), gone.to_string());
+        assert_eq!(
+            gone.said_in(Lang::Zh),
+            "文件不存在，或不是可读的普通文件：/tmp/gone.png"
+        );
+
+        // What goes wrong without a wording of its own: English keeps the detail, Chinese points to the log.
+        let others = [
+            AttachmentError::InvalidTodoId,
+            AttachmentError::InvalidPath("\u{7}x".into()),
+            AttachmentError::Io {
+                path: "/tmp/x".into(),
+                source: std::io::Error::other("disk on fire"),
+            },
+        ];
+        for error in &others {
+            let issue = AttachmentIssue::from(error);
+            assert_eq!(issue.to_string(), error.to_string());
+            assert_eq!(issue.said_in(Lang::En), error.to_string());
+            assert_eq!(
+                issue.said_in(Lang::Zh),
+                "处理文件时出错，详情见 AskHuman daemon logs"
+            );
+        }
+        assert_eq!(
+            AttachmentIssue::other("could not write").said_in(Lang::Zh),
+            "处理文件时出错，详情见 AskHuman daemon logs"
+        );
     }
 }
