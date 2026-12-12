@@ -363,7 +363,7 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
         session_candidate: context.agent_session_candidate,
         hint_pid: crate::agents::detect::parent_pid(std::process::id()),
     };
-    let ask = move |request: &Request| {
+    let ask = move |request: title_sync::Publication<'_>| {
         if unidentified {
             return title_sync::Layer::skipped("askhuman", "conflicting caller markers");
         }

@@ -209,6 +209,14 @@ pub(crate) fn effective_explicit_or_manual_tiered(
     {
         return None;
     }
+    if kind == AgentKind::Antigravity {
+        if let Some(title) = super::session_titles::antigravity_manual_title(session_id) {
+            return Some(TieredTitle {
+                title,
+                tier: TitleTier::ManualNative,
+            });
+        }
+    }
     let entry = super::session_titles::get_entry(kind, session_id)?;
     let manual = manual_native_title(kind, session_id, codex_config);
     if let Some(superseded) = super::session_titles::manual_title_supersedes(

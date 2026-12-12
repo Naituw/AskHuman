@@ -40,6 +40,10 @@ struct Entry {
     /// A refusal from Desktop belongs to this thread. It holds no title override.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     codex_protected: bool,
+    /// Only the calling process can read Antigravity, so keep the observed custom
+    /// name for the daemon and other readers without making it an Agent title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    antigravity_manual: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline_native_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,7 +142,7 @@ pub fn sanitize(raw: &str) -> Option<String> {
 
 /// Whether an entry still names its session: it has a title and has not outlived the time to live.
 fn in_force(entry: &Entry, now: u64) -> bool {
-    (entry.codex_protected || !entry.title.trim().is_empty())
+    (entry.codex_protected || entry.antigravity_manual.is_some() || !entry.title.trim().is_empty())
         && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
 }
 
@@ -323,7 +327,7 @@ pub(crate) fn entries_snapshot() -> Vec<StoredTitle> {
 fn entries_snapshot_at(path: &Path, now: u64) -> Vec<StoredTitle> {
     read_entries_cached(path, now)
         .into_iter()
-        .filter(|(_, entry)| !entry.codex_protected && in_force(entry, now))
+        .filter(|(_, entry)| !entry.title.is_empty() && in_force(entry, now))
         .filter_map(|(k, entry)| {
             let (kind, session_id) = k.split_once(':')?;
             Some(StoredTitle {
@@ -344,7 +348,7 @@ fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Opt
     let entries = read_entries_cached(path, now);
     entries
         .get(&k)
-        .filter(|entry| !entry.codex_protected && in_force(entry, now))
+        .filter(|entry| !entry.title.is_empty() && in_force(entry, now))
         .map(|entry| ExplicitTitle {
             title: entry.title.clone(),
             baseline_native_title: entry
@@ -425,6 +429,7 @@ fn set_at(
         Entry {
             title: title.clone(),
             codex_protected: false,
+            antigravity_manual: None,
             baseline_native_title: baseline.clone(),
             native_synced_title: native_synced.clone(),
             updated_at_ms: now,
@@ -484,16 +489,33 @@ fn mark_native_synced_at(
 /// Remember a confirmed manual name without copying it. Future reads follow Desktop,
 /// including subsequent manual edits. The marker has the same bounds as other entries.
 pub fn protect_codex_title(session_id: &str) {
+    protect_native_title(AgentKind::Codex, session_id, None);
+}
+
+pub fn protect_antigravity_title(session_id: &str, name: &str) {
+    protect_native_title(AgentKind::Antigravity, session_id, Some(name.to_owned()));
+}
+
+pub fn antigravity_manual_title(session_id: &str) -> Option<String> {
+    let now = now_ms();
+    read_entries_cached(&store_path(), now)
+        .get(&key(AgentKind::Antigravity, session_id))
+        .filter(|entry| in_force(entry, now))
+        .and_then(|entry| entry.antigravity_manual.clone())
+}
+
+fn protect_native_title(kind: AgentKind, session_id: &str, antigravity_manual: Option<String>) {
     let path = store_path();
     let _guard = write_lock().lock().unwrap();
     let mut persisted = read_persisted(&path);
     let now = now_ms();
     persisted.version = VERSION;
     persisted.entries.insert(
-        key(AgentKind::Codex, session_id),
+        key(kind, session_id),
         Entry {
             title: String::new(),
-            codex_protected: true,
+            codex_protected: kind == AgentKind::Codex,
+            antigravity_manual,
             baseline_native_title: None,
             native_synced_title: None,
             updated_at_ms: now,
@@ -845,6 +867,7 @@ mod tests {
                 Entry {
                     title: format!("Task {i}"),
                     codex_protected: false,
+                    antigravity_manual: None,
                     baseline_native_title: None,
                     native_synced_title: None,
                     updated_at_ms: later + i as u64,

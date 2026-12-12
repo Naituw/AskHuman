@@ -58,7 +58,7 @@ Agent:  AskHuman agents title "<标题>"
           |
           |-- CLI 进程（有 env / TTY）
           |     (1) 容器层   Rex / tmux / Zellij / OSC 2            <- 从 dotfiles 搬进 Rust（P2）
-          |     (2) Antigravity LS UpdateConversation               <- 需要 env token，只能在 CLI 进程做（P2）
+          |     (2) Antigravity LS GetConversation → 按需 UpdateConversation（CLI / MCP 进程）
           |
           '-- IPC set-title --> daemon（有身份 / 注册表 / 各宿主 socket）
                 (3) AskHuman 层  显式标题库 -> 弹窗/Console/托盘/IM/iOS 实时刷新        [已有]
@@ -145,7 +145,7 @@ MCP 变体把命令换成调用 AskHuman MCP 的 `set_session_title` 工具。�
 
 风险：Claude / Codex 的 TUI 自己也会刷终端标题，OSC 2 可能被覆盖；Rex / tmux 改的是容器，不受影响（spike 验证，见 §5.3）。
 
-Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.v1.ConversationService/UpdateConversation`，body `{"conversationId":…, "annotations":{"title":…}}`，头 `Connect-Protocol-Version: 1`、`x-antigravity-csrf-token`。
+Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字。保留无法确认由 AskHuman 写入的自定义名，同名跳过写入。读写共用 2.5 秒。仅需要更新时 POST `/product.v1.ConversationService/UpdateConversation`，body `{"conversationId":…, "annotations":{"title":…}}`，头 `Connect-Protocol-Version: 1`、`x-antigravity-csrf-token`。
 
 ### 5.2 宿主原生层（P3，daemon）与有效性门槛
 
@@ -159,7 +159,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 | Claude Code | hook 输出 `sessionTitle`（二进制内确认存在字段与 `Hook sessionTitle applied` 日志；等效 `/rename`）；需启用 AskHuman 的 Claude 生命周期 hook；另一候选：向 transcript 追加 `custom-title` | L1（下一条提示词提交时生效） | 哪些 hook 事件接受该字段；追加 `custom-title` 的并发安全 |
 | Grok | 无外部改名入口（`grok sessions` 仅 list/search/delete）；候选：写会话 `summary.json` 标题字段 | L1? / L0 | 重开 / `--resume <标题>` 是否看到；写入是否安全 |
 | Pi | 托管扩展内 `pi.setSessionName()`，走现有 `__agent-control` 通道（Pi 会话文件的 `session_info{name}` 条目即其落盘形式） | L2? | 本机未装 Pi，需在装有 Pi 的环境验证；通道延迟 |
-| Antigravity | LS `UpdateConversation`（现脚本已实测） | L2 | — |
+| Antigravity | LS `GetConversation` → 按需 `UpdateConversation` | L2 | 见原生写入调查 §6 |
 | DeepSeek Harness（后加入的第 7 个家族） | 宿主链路下发 `title`，插件在宿主里调用 `sessionController.rename`（`docs/specs/deepseek-harness-integration.md` §6.11，D20） | L2 | 会话列表是否显示、重启后是否保留、是否被我们自己的「手动改名胜出」误判 |
 
 各宿主 spike 的结论（门槛逐条、证据强度、没有验证的部分）写在 [`docs/investigations/session-title-native-write.md`](../investigations/session-title-native-write.md)；上表「预期等级」是开工前的假设，以那份结论为准。
@@ -297,7 +297,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 - `agents title` 编排器（§3.2）、容器层与 Antigravity 的 Rust 移植、配置 / 设置 UI / `AgentModeStatus`、协议段落与 MCP 工具、`skipped: disabled` 语义、`--agent-help`、cutover（§10）。
 - 验收：在 Rex / tmux / Zellij / 普通终端 / Antigravity 里各跑一次，标题同步；总开关关闭后命令 `skipped: disabled` 且协议里无该节；切换开关后各 Agent 协议被正确重渲染；Windows 仅 OSC 2 不报错。
 - 实现状态：已完成，与上文有以下落差（均不改变已定决策）：
-  - 编排器与各层在 `agents/title_sync.rs`，CLI 与 MCP 共用：终端层（Rex → tmux → Zellij → OSC 2，首个命中即止，命中后失败也不再落到下一个）、Antigravity 层（只连回环地址，token 不出本机；MCP 调用必须绑定到环境里的那个会话才走这一层）、AskHuman 层（daemon IPC，MCP 里放进 `spawn_blocking`）；本地层与 daemon 调用并发。Rex / tmux / Zellij 的命令都带 `--`，以 `-` 开头的标题仍是标题。标题进入任何一层之前统一清洗并截到 64 字，去掉控制字符与双向标记。
+  - 编排器与各层在 `agents/title_sync.rs`，CLI 与 MCP 共用：终端层（Rex → tmux → Zellij → OSC 2，首个命中即止，命中后失败也不再落到下一个）、Antigravity 层（只连回环地址，token 不出本机；MCP 调用必须绑定到环境里的那个会话才走这一层）、AskHuman 层（daemon IPC，MCP 里放进 `spawn_blocking`）；终端与会话命名并发。Antigravity 核对原生结果后才向 daemon 发布。Rex / tmux / Zellij 的命令都带 `--`，以 `-` 开头的标题仍是标题。标题进入任何一层之前统一清洗并截到 64 字，去掉控制字符与双向标记。
   - 命令增加 `--dry-run`（只打印每层会做什么，永不动真实终端与宿主；沿用 `agent-title` 的同名选项）与 `-v`（每层一行 `✓ / – / ✗`）；除用法错误外退出码恒为 0。`--clear` 只触达 AskHuman 层。
   - MCP 工具 `set_session_title { title, clear?, codexResult? }` 已加入工具目录、Grok 侧信道绑定、Claude / Cursor 的 hook 绑定与权限白名单；总开关关闭时 MCP 服务把该工具撤掉。Codex / Claude 的权限白名单同时放行 `agents title`（`--history` / `--clear` / `--dry-run` / `-v` 与 `--` 之后的字面标题），否则每次命名都会弹权限确认。
   - 设置：`AppConfig.sessionTitle`（总开关、`perAgent`、`syncTerminal`、`syncNative`、`recordHistory`，缺省全开）；Agents 页新增「会话标题」一组（含「清除标题历史」），各 Agent 页在已接入时多一行「会话标题规则」。保存走 `save_session_title_settings`，只重渲染规则真正变化的 Agent，并返回逐 Agent 的结果（失败可重试）；`AskHuman config set/unset sessionTitle.*` 同样重渲染。没有新增 `AgentModeStatus.title`：行状态由配置 + 现有 `ruleNeedsUpdate` 得出，原生等级标注（L0 / L1 / L2）随 P3 各宿主结论一起加，见下文 `AgentModeStatus.titleNative`。
