@@ -116,13 +116,13 @@ const SHELL_PROGRAMS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
 /// How deep nested `sh -c '...'` scripts are looked into.
 const MAX_SHELL_NESTING: usize = 3;
 
-/// Why a command is left alone.
+/// Why a command must not be moved into a subshell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Impurity {
-    /// The command runs AskHuman, which waits for a person on its own terms: a question can take
-    /// hours, and `__bg` jobs are already managed. Not the same kind of reason as the others, but
-    /// the outcome is the same.
+    /// The dedicated AskHuman timeout hook owns interactive calls.
     RunsAskHuman,
+    /// The inner job is managed, but the surrounding shell may still run preparation steps.
+    RunsBackgroundManager,
     /// No statement at all (blank text or only comments).
     Empty,
     TooLarge,
@@ -150,6 +150,7 @@ impl fmt::Display for Impurity {
             Self::RunsAskHuman => {
                 f.write_str("the command runs AskHuman, which manages its own wait")
             }
+            Self::RunsBackgroundManager => f.write_str("the command runs AskHuman __bg"),
             Self::Empty => f.write_str("the command is empty"),
             Self::TooLarge => write!(f, "the command is larger than {MAX_COMMAND_BYTES} bytes"),
             Self::SyntaxError => f.write_str("the command does not parse cleanly as shell syntax"),
@@ -175,6 +176,7 @@ impl Impurity {
     pub(crate) fn category(&self) -> &'static str {
         match self {
             Self::RunsAskHuman => "askhuman",
+            Self::RunsBackgroundManager => "askhuman_bg",
             Self::Empty => "empty",
             Self::TooLarge => "too_large",
             Self::SyntaxError => "syntax_error",
@@ -231,13 +233,16 @@ fn classify_inner(command: &str) -> Result<Plan, Impurity> {
         return Err(Impurity::SyntaxError);
     }
     let tree = parse(command).ok_or(Impurity::SyntaxError)?;
-    // Before the syntax check: a command that asks for AskHuman is that, whatever else is wrong
-    // with it, and the caller treats it differently from the rest.
-    if runs_askhuman(tree.root_node(), command, 0) {
+    // Preserve the dedicated interactive timeout even for partially parsed input.
+    let askhuman = askhuman_call(tree.root_node(), command, 0);
+    if askhuman == Some(Impurity::RunsAskHuman) {
         return Err(Impurity::RunsAskHuman);
     }
     if tree.root_node().has_error() {
         return Err(Impurity::SyntaxError);
+    }
+    if let Some(why) = askhuman {
+        return Err(why);
     }
     let split = leading_cd_split(tree.root_node(), command)?;
     if split == 0 {
@@ -551,11 +556,14 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// Whether the command that starts with `first` and `args` runs AskHuman: directly, behind a
-/// wrapper such as `env` or `nohup`, or in the `-c` script of a shell.
-fn word_runs_askhuman(first: &str, args: &[Option<String>], depth: usize) -> bool {
+/// Recognize AskHuman directly, behind a wrapper, or in the `-c` script of a shell.
+fn askhuman_word(first: &str, args: &[Option<String>], depth: usize) -> Option<Impurity> {
     if is_askhuman_program(first) {
-        return true;
+        return Some(if args.first().and_then(Option::as_deref) == Some("__bg") {
+            Impurity::RunsBackgroundManager
+        } else {
+            Impurity::RunsAskHuman
+        });
     }
     let program = first.rsplit('/').next().unwrap_or(first);
     if ASKHUMAN_WRAPPERS.contains(&program) {
@@ -571,10 +579,7 @@ fn word_runs_askhuman(first: &str, args: &[Option<String>], depth: usize) -> boo
                 break;
             }
         }
-        return match args.get(at) {
-            Some(Some(next)) => word_runs_askhuman(next, &args[at + 1..], depth),
-            _ => false,
-        };
+        return askhuman_word(args.get(at)?.as_deref()?, &args[at + 1..], depth);
     }
     if SHELL_PROGRAMS.contains(&program) && depth < MAX_SHELL_NESTING {
         for (at, arg) in args.iter().enumerate() {
@@ -583,23 +588,17 @@ fn word_runs_askhuman(first: &str, args: &[Option<String>], depth: usize) -> boo
                 break;
             }
             if arg[1..].contains('c') {
-                return match args.get(at + 1) {
-                    Some(Some(script)) => script_runs_askhuman(script, depth + 1),
-                    _ => false,
-                };
+                let script = args.get(at + 1)?.as_deref()?;
+                return askhuman_call(parse(script)?.root_node(), script, depth + 1);
             }
         }
     }
-    false
+    None
 }
 
-fn script_runs_askhuman(script: &str, depth: usize) -> bool {
-    parse(script).is_some_and(|tree| runs_askhuman(tree.root_node(), script, depth))
-}
-
-/// Whether any command in the tree runs AskHuman, at any depth (a subshell, a substitution and the
-/// script of an `sh -c` included).
-fn runs_askhuman(root: Node<'_>, src: &str, depth: usize) -> bool {
+/// An interactive call anywhere in the tree takes precedence over a managed background job.
+fn askhuman_call(root: Node<'_>, src: &str, depth: usize) -> Option<Impurity> {
+    let mut found = None;
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node.kind() == "command" {
@@ -608,8 +607,11 @@ fn runs_askhuman(root: Node<'_>, src: &str, depth: usize) -> bool {
                     CommandName::Plain(name) | CommandName::Path(name) => Some(name.as_str()),
                     CommandName::Dynamic => None,
                 };
-                if first.is_some_and(|first| word_runs_askhuman(first, &words.args, depth)) {
-                    return true;
+                if let Some(kind) = first.and_then(|word| askhuman_word(word, &words.args, depth)) {
+                    if kind == Impurity::RunsAskHuman {
+                        return Some(kind);
+                    }
+                    found = Some(kind);
                 }
             }
         }
@@ -618,7 +620,7 @@ fn runs_askhuman(root: Node<'_>, src: &str, depth: usize) -> bool {
             stack.push(child);
         }
     }
-    false
+    found
 }
 
 /// Walks the tree and returns the command names the runtime guard has to check, or the first
@@ -1228,7 +1230,8 @@ mod tests {
             "/usr/local/bin/AskHuman -q hi",
             "\"$HOME/bin/AskHuman\" ask",
             "AskHuman.exe ask",
-            "AskHuman __bg wait bg-1",
+            "AskHuman __bg wait bg-1 && AskHuman ask ok",
+            "AskHuman ask ok; sh -c 'AskHuman __bg start -- make'",
             "FOO=1 AskHuman ask",
             "env FOO=1 AskHuman ask",
             "env -i -- AskHuman ask",
@@ -1249,6 +1252,22 @@ mod tests {
             "export A=1; AskHuman ask",
         ] {
             assert_eq!(impure(command), Impurity::RunsAskHuman, "{command}");
+        }
+    }
+
+    #[test]
+    fn background_manager_calls_allow_extending_the_surrounding_shell_only() {
+        for command in [
+            "AskHuman __bg wait bg-1",
+            "cd /work && node check.js | head -2; AskHuman __bg start -- make",
+            "env FOO=1 /usr/local/bin/AskHuman '__bg' status bg-1",
+            "bash -lc 'AskHuman __bg start -- make'",
+        ] {
+            assert_eq!(
+                impure(command),
+                Impurity::RunsBackgroundManager,
+                "{command}"
+            );
         }
     }
 

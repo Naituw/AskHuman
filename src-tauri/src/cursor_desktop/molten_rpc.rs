@@ -24,6 +24,9 @@ use crate::agents::cursor_max::catalog::{
 };
 use crate::agents::model_catalog::{AgentCatalog, DefaultInfo, ModelEntry};
 
+mod stop_turn;
+pub(crate) use stop_turn::StopReply;
+
 #[cfg(unix)]
 const SERVICE_PREFIX: &str = "/agent.v1.AgentHostService";
 #[cfg(unix)]
@@ -431,18 +434,19 @@ pub fn read_session_requested_model(session_id: &str) -> Option<PersistedRequest
     read_session_requested_model_in(crate::paths::cursor_agent_host_dirs(), session_id)
 }
 
-/// Read the latest non-empty assistant prose message directly from Cursor 3.33+
-/// `sessions/<session_id>/session.sqlite` (`cursorDiskKV`: `agentHost:prompt:*` -> `agentKv:blob:<hex>`).
-///
-/// Unlike `<daemon-root>/projects/<slug>/agent-transcripts/<sid>/<sid>.jsonl` (which Molten's
-/// `engine.cjs` writes asynchronously *after* `Stop` completes and `turnEnded` fires),
-/// `session.sqlite` is checkpointed inside `agent-host-daemon` *before* `Stop` hooks run.
-pub fn read_session_last_assistant_text_in(
+/// Molten checkpoints the turn before Stop. Its prompt list can end at the last tool result,
+/// and the JSONL transcript can still be missing or belong to the preceding turn.
+fn stop_reply_in(
     daemon_roots: impl IntoIterator<Item = PathBuf>,
     session_id: &str,
-) -> Option<String> {
+    generation: Option<&str>,
+) -> Option<StopReply> {
     let db_path = find_session_sqlite_in(daemon_roots, session_id)?;
     let conn = open_session_sqlite_ro(&db_path)?;
+    if let Some(reply) = stop_turn::read(&conn, generation) {
+        return Some(reply);
+    }
+    // Older stores only expose the prompt list.
     let mut stmt = conn
         .prepare(
             "SELECT CAST(b.value AS BLOB)
@@ -460,19 +464,24 @@ pub fn read_session_last_assistant_text_in(
         let Ok(doc) = serde_json::from_slice::<Value>(&raw) else {
             continue;
         };
-        if doc.get("role").and_then(Value::as_str) != Some("assistant") {
-            continue;
+        match doc.get("role").and_then(Value::as_str) {
+            Some("user") => break,
+            Some("assistant") => {}
+            _ => continue,
         }
         if let Some(text) = extract_prompt_blob_text(&doc) {
-            return Some(text);
+            return Some(StopReply::Text(text));
         }
     }
     None
 }
 
-/// Production wrapper around [`read_session_last_assistant_text_in`].
-pub fn read_session_last_assistant_text(session_id: &str) -> Option<String> {
-    read_session_last_assistant_text_in(crate::paths::cursor_agent_host_dirs(), session_id)
+pub(crate) fn stop_reply(session_id: &str, generation: Option<&str>) -> Option<StopReply> {
+    stop_reply_in(
+        crate::paths::cursor_agent_host_dirs(),
+        session_id,
+        generation,
+    )
 }
 
 /// Read the maximum `agentHost:prompt:*` key currently committed in `sessions/<session_id>/session.sqlite`.
@@ -2923,8 +2932,10 @@ mod tests {
             Some("Initial task")
         );
         assert_eq!(
-            read_session_last_assistant_text_in(vec![dir.path().to_path_buf()], sid).as_deref(),
-            Some("All done!\n\n[user_confirmed_end_turn]")
+            stop_reply_in(vec![dir.path().to_path_buf()], sid, None),
+            Some(StopReply::Text(
+                "All done!\n\n[user_confirmed_end_turn]".into()
+            ))
         );
         let end_key =
             read_session_latest_prompt_key_in(vec![dir.path().to_path_buf()], sid).unwrap();
