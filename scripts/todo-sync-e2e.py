@@ -15,6 +15,7 @@ usage:
   todo-sync-e2e.py setup              copy the binaries, create replicas A and B, start the helper
   todo-sync-e2e.py reset              blank slate: clear the Development zone and both replicas
   todo-sync-e2e.py run [test ...]     run tests (default: the whole matrix, see TESTS)
+  todo-sync-e2e.py run thread claim finish   run just the collaboration cases
   todo-sync-e2e.py teardown           delete the Development zone, stop the helper, remove the scratch root
 
 environment:
@@ -102,10 +103,20 @@ def log(msg):
         f.write(line + "\n")
 
 
-def ah(r, *args, cwd="/tmp", timeout=300):
+def ah(r, *args, cwd="/tmp", timeout=300, as_agent=False):
     """Run AskHuman as replica r. Returns (rc, stdout, stderr, seconds)."""
+    env = env_for(r)
+    if as_agent:
+        # Pi and DSH take precedence over other inherited agent markers. Only the family syncs.
+        env["ASKHUMAN_FROM_MCP"] = "0"
+        if r == "A":
+            env["PI_SESSION_ID"] = f"A-{RUN}"
+        else:
+            for key in ("PI_CODING_AGENT", "PI_SESSION_ID", "PI_SESSION_FILE"):
+                env.pop(key, None)
+            env.update(DSH_SHELL="1", DSH_SESSION_ID=f"B-{RUN}")
     t0 = time.time()
-    p = subprocess.run([BIN, *fixture_args(r, *args)], cwd=cwd, env=env_for(r), capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run([BIN, *fixture_args(r, *args)], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     if p.returncode == 0:
         prefix = "ASKHUMAN_SYSTEM_FIXTURE_V2_ACTIVE "
         activation = next((json.loads(line[len(prefix):]) for line in p.stderr.splitlines() if line.startswith(prefix)), None)
@@ -915,6 +926,131 @@ def t_final_cleanup():
         ah(r, "todo-sync", "disable")
 
 
+def collaboration_todo(case):
+    text = f"{case} {uuid.uuid4().hex[:6]} {RUN}"
+    agent_todo("A", "add", "--", text)
+    entry = find(queue("A", "proj1"), text)
+    assert entry, f"{text!r} missing from A after add"
+    return entry["id"]
+
+
+def agent_todo(r, *args):
+    rc, out, err, _ = ah(r, "todo", *args, cwd=PDIR(r, "proj1"), as_agent=True)
+    assert rc == 0, f"{r} todo {' '.join(args)}: rc={rc} {out} {err}"
+    return out
+
+
+def pending(r, todo_id):
+    entry = next((e for e in queue(r, "proj1") if e["id"] == todo_id), None)
+    assert entry, f"todo {todo_id} missing from {r}/proj1 queue"
+    return entry
+
+
+def sync_steps(*replicas):
+    # converge() only compares titles. Each tick pulls before pushing, so concurrent writes need A-B-A.
+    for r in replicas:
+        rc, out, _ = tick(r)
+        assert rc == 0 and "pulled" in out and "unacked=0" in out, f"{r} tick: rc={rc} {out}"
+
+
+def t_thread():
+    log("T11 notes and an open question travel both ways; concurrent notes merge in order")
+    setup_replicas()
+    helper_auto(False)
+    try:
+        todo_id = collaboration_todo("thread")
+        note, question, reply = f"first note {RUN}", f"Ready {RUN}?", f"B note {RUN}"
+        agent_todo("A", "note", todo_id, note)
+        agent_todo("A", "ask-later", todo_id, "-q", question)
+        sync_steps("A", "B")
+        out = agent_todo("B", "show", todo_id)
+        lines = [line.strip() for line in out.splitlines()]
+        check("B shows A's note and question in the thread", note in lines and question in lines, out)
+        check("B is waiting for a human reply", "Status: waiting for the human's reply" in out or "状态：等待人类回复" in out, out)
+
+        def checked_thread(r, expected):
+            items = pending(r, todo_id).get("thread", [])
+            keys = [(i["atMs"], i["id"]) for i in items]
+            texts = [i["body"]["question"] if i["body"]["kind"] == "question" else i["body"]["text"] for i in items]
+            check(f"{r} has all {len(expected)} items exactly once in (at, id) order",
+                  sorted(texts) == sorted(expected) and len({i["id"] for i in items}) == len(items) and keys == sorted(keys),
+                  fmt(items))
+            return list(zip(keys, texts))
+
+        agent_todo("B", "note", todo_id, reply)
+        sync_steps("B", "A")
+        expected = [note, question, reply]
+        checked_thread("A", expected)
+        for r in ("A", "B"):
+            text = f"concurrent {r} {RUN}"
+            agent_todo(r, "note", todo_id, text)
+            expected.append(text)
+        sync_steps("A", "B", "A")
+        a, b = checked_thread("A", expected), checked_thread("B", expected)
+        check("both replicas show the same merged thread", a == b, f"A={a} B={b}")
+    finally:
+        helper_auto(True)
+
+
+def t_claim():
+    log("T12 claim, refusal, release and concurrent claims")
+    setup_replicas()
+    helper_auto(False)
+    try:
+        todo_id = collaboration_todo("claim")
+        agent_todo("A", "claim", todo_id)
+        sync_steps("A", "B")
+        out = agent_todo("B", "show", todo_id)
+        check("B shows A's claim by family", "claimed by pi since" in out or "由 pi 认领" in out, out)
+        rc, out, err, _ = ah("B", "todo", "claim", todo_id, cwd=PDIR("B", "proj1"), as_agent=True)
+        check("B cannot take A's live claim", rc == 1 and "Refused: this todo is already in progress, claimed by pi since" in err, f"rc={rc} {out} {err}")
+        agent_todo("A", "release", todo_id)
+        sync_steps("A", "B")
+        agent_todo("B", "claim", todo_id)
+        held = pending("B", todo_id).get("claim", {})
+        check("B can claim after A releases", held.get("by") == {"kind": "agent", "agentKind": "dsh", "sessionId": f"B-{RUN}"}, fmt(held))
+
+        agent_todo("B", "release", todo_id)
+        sync_steps("B", "A")
+
+        def live_claim(r):
+            claim = pending(r, todo_id).get("claim")
+            assert claim and claim["leaseUntilMs"] > now_ms(), f"{r} has no live claim on {todo_id}: {claim}"
+            return claim["by"]["agentKind"], claim["atMs"], claim["leaseUntilMs"]
+
+        agent_todo("A", "claim", todo_id)
+        agent_todo("B", "claim", todo_id)
+        contenders = [live_claim(r) for r in ("A", "B")]
+        check("each replica holds its own claim before sync", [c[0] for c in contenders] == ["pi", "dsh"], fmt(contenders))
+        sync_steps("A", "B", "A")
+        a, b = live_claim("A"), live_claim("B")
+        check("both replicas agree on one live claim", a == b and a in contenders, f"A={a} B={b} contenders={contenders}")
+    finally:
+        helper_auto(True)
+
+
+def t_finish():
+    log("T13 completing a claimed todo syncs the finisher and removes the claim")
+    setup_replicas()
+    helper_auto(False)
+    try:
+        todo_id = collaboration_todo("finish")
+        sync_steps("A", "B")
+        agent_todo("B", "claim", todo_id)
+        sync_steps("B", "A")
+        by = {"kind": "agent", "agentKind": "dsh"}
+        claim = pending("A", todo_id).get("claim", {})
+        check("A sees B's claim before completion", claim.get("by") == by, fmt(claim))
+        agent_todo("B", "done", todo_id)
+        sync_steps("B", "A")
+        done = next((e for e in hist("A", "proj1") if e["id"] == todo_id), None)
+        assert done, f"todo {todo_id} missing from A's history after B finished it"
+        check("A's history credits B's agent", done.get("doneBy") == by and done.get("doneHow") == "agent", fmt(done))
+        check("no claim or pending copy remains on A", "claim" not in done and not any(e["id"] == todo_id for e in queue("A", "proj1")), fmt(done))
+    finally:
+        helper_auto(True)
+
+
 TESTS = {
     "rpc": t_rpc,
     "basic": t_basic,
@@ -931,9 +1067,12 @@ TESTS = {
     "rebuild": t_rebuild,
     "clear": t_clear,
     "cleanup": t_final_cleanup,
+    "thread": t_thread,
+    "claim": t_claim,
+    "finish": t_finish,
 }
 
-DEFAULT_ORDER = ["rpc", "basic", "ops", "concurrent", "history", "virtual", "worktree", "offline", "account", "rebuild", "clear", "push", "kill"]
+DEFAULT_ORDER = ["rpc", "basic", "ops", "concurrent", "history", "virtual", "worktree", "offline", "account", "rebuild", "clear", "push", "kill", "thread", "claim", "finish"]
 
 if __name__ == "__main__":
     args = sys.argv[1:]
