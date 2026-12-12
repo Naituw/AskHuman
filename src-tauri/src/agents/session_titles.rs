@@ -37,6 +37,9 @@ pub struct ExplicitTitle {
 #[serde(rename_all = "camelCase")]
 struct Entry {
     title: String,
+    /// A refusal from Desktop belongs to this thread. It holds no title override.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline_native_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,7 +138,8 @@ pub fn sanitize(raw: &str) -> Option<String> {
 
 /// Whether an entry still names its session: it has a title and has not outlived the time to live.
 fn in_force(entry: &Entry, now: u64) -> bool {
-    !entry.title.trim().is_empty() && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
+    (entry.codex_protected || !entry.title.trim().is_empty())
+        && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
 }
 
 fn prune(entries: &mut BTreeMap<String, Entry>, now: u64) {
@@ -262,8 +266,8 @@ pub fn normalize_native(raw: &str) -> Option<String> {
 ///
 /// - A native title equal to the explicit title is no rename at all: it is what this side wrote
 ///   into the Agent (or what the person typed to match it), so nothing supersedes.
-/// - For Codex / Claude / Grok / Pi / Antigravity, `current_manual` only carries manual renames,
-///   so any non-empty value that differs from `baseline` supersedes the explicit title.
+/// - For Codex / Claude / Grok / Pi / Antigravity, a change to a named title wins.
+///   A Codex name alone cannot identify the author of the first title.
 /// - For Cursor, the native title field mixes automatic and manual titles; require a non-empty
 ///   `baseline` that changed so a turn-1 async automatic title does not clobber an explicit title.
 pub fn manual_title_supersedes(
@@ -319,7 +323,7 @@ pub(crate) fn entries_snapshot() -> Vec<StoredTitle> {
 fn entries_snapshot_at(path: &Path, now: u64) -> Vec<StoredTitle> {
     read_entries_cached(path, now)
         .into_iter()
-        .filter(|(_, entry)| in_force(entry, now))
+        .filter(|(_, entry)| !entry.codex_protected && in_force(entry, now))
         .filter_map(|(k, entry)| {
             let (kind, session_id) = k.split_once(':')?;
             Some(StoredTitle {
@@ -340,7 +344,7 @@ fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Opt
     let entries = read_entries_cached(path, now);
     entries
         .get(&k)
-        .filter(|entry| in_force(entry, now))
+        .filter(|entry| !entry.codex_protected && in_force(entry, now))
         .map(|entry| ExplicitTitle {
             title: entry.title.clone(),
             baseline_native_title: entry
@@ -400,6 +404,7 @@ fn set_at(
         entry_key,
         Entry {
             title: title.clone(),
+            codex_protected: false,
             baseline_native_title: baseline.clone(),
             native_synced_title: native_synced.clone(),
             updated_at_ms: now,
@@ -454,6 +459,37 @@ fn mark_native_synced_at(
         refresh_cache(path, &persisted.entries);
     }
     true
+}
+
+/// Remember a confirmed manual name without copying it. Future reads follow Desktop,
+/// including subsequent manual edits. The marker has the same bounds as other entries.
+pub fn protect_codex_title(session_id: &str) {
+    let path = store_path();
+    let _guard = write_lock().lock().unwrap();
+    let mut persisted = read_persisted(&path);
+    let now = now_ms();
+    persisted.version = VERSION;
+    persisted.entries.insert(
+        key(AgentKind::Codex, session_id),
+        Entry {
+            title: String::new(),
+            codex_protected: true,
+            baseline_native_title: None,
+            native_synced_title: None,
+            updated_at_ms: now,
+        },
+    );
+    prune(&mut persisted.entries, now);
+    if write_persisted(&path, &persisted).is_ok() {
+        refresh_cache(&path, &persisted.entries);
+    }
+}
+
+pub fn codex_title_protected(session_id: &str) -> bool {
+    let now = now_ms();
+    read_entries_cached(&store_path(), now)
+        .get(&key(AgentKind::Codex, session_id))
+        .is_some_and(|entry| entry.codex_protected && in_force(entry, now))
 }
 
 /// Remove an explicit title override for `(kind, session_id)`. Returns `true` if one existed.
@@ -787,6 +823,7 @@ mod tests {
                 format!("codex:s{i:03}"),
                 Entry {
                     title: format!("Task {i}"),
+                    codex_protected: false,
                     baseline_native_title: None,
                     native_synced_title: None,
                     updated_at_ms: later + i as u64,

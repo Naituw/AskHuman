@@ -186,6 +186,7 @@ enum TitleCommand {
     },
     Set {
         title: crate::agents::title_sync::CleanTitle,
+        codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
         verbose: bool,
         dry_run: bool,
     },
@@ -200,12 +201,14 @@ enum TitleCommand {
 fn title_usage(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "usage: agents title [--verbose] [--dry-run] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
-        "用法: agents title [--verbose] [--dry-run] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "usage: agents title [--verbose] [--dry-run | --codex-applied | --codex-protected | --codex-unavailable] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "用法: agents title [--verbose] [--dry-run | --codex-applied | --codex-protected | --codex-unavailable] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
     )
 }
 
 fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String> {
+    use crate::agents::title_sync::CodexTitleResult;
+    let mut codex_result = None;
     let mut clear = false;
     let mut history = false;
     let mut json = false;
@@ -221,6 +224,15 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         match arg.as_str() {
             "--" => literal = true,
             "--clear" => clear = true,
+            "--codex-applied" if codex_result.is_none() => {
+                codex_result = Some(CodexTitleResult::Applied)
+            }
+            "--codex-protected" if codex_result.is_none() => {
+                codex_result = Some(CodexTitleResult::Protected)
+            }
+            "--codex-unavailable" if codex_result.is_none() => {
+                codex_result = Some(CodexTitleResult::Unavailable)
+            }
             "--history" => history = true,
             "--json" => json = true,
             "--dry-run" => dry_run = true,
@@ -235,6 +247,9 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
             }
             word => words.push(word),
         }
+    }
+    if codex_result.is_some() && (clear || history || dry_run) {
+        return Err(title_usage(lang));
     }
     if history {
         if clear || dry_run || !words.is_empty() {
@@ -283,7 +298,8 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         // A dry run exists to be read, so it always prints.
         Some(title) => Ok(TitleCommand::Set {
             title,
-            verbose: verbose || dry_run,
+            codex_result,
+            verbose: verbose || dry_run || codex_result.is_some(),
             dry_run,
         }),
         None => Ok(TitleCommand::Empty { verbose }),
@@ -293,7 +309,7 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
 fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     use crate::agents::title_sync::{self, Request};
     let cmd = parse_title_args(args, lang)?;
-    let (request, verbose, dry_run) = match cmd {
+    let (request, verbose, dry_run, codex_result) = match cmd {
         TitleCommand::Help => {
             print_line(&title_usage(lang));
             return Ok(());
@@ -308,8 +324,9 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             title,
             verbose,
             dry_run,
-        } => (Request::Set(title), verbose, dry_run),
-        TitleCommand::Clear { verbose } => (Request::Clear, verbose, false),
+            codex_result,
+        } => (Request::Set(title), verbose, dry_run, codex_result),
+        TitleCommand::Clear { verbose } => (Request::Clear, verbose, false, None),
         TitleCommand::History { json } => {
             return super::title_history_cmd::history_cmd(json, lang);
         }
@@ -332,6 +349,7 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let unidentified = super::is_caller_unidentified();
     let context = super::caller_context();
     let caller = title_sync::Caller {
+        codex_result,
         agent_kind: context.agent_kind,
         session_id: context.agent_session_id,
         session_candidate: context.agent_session_candidate,
@@ -1636,6 +1654,7 @@ mod title_cmd_tests {
         assert_eq!(
             parse_title_args(&args(&["Fix", "auth", "flow"]), Lang::En),
             Ok(TitleCommand::Set {
+                codex_result: None,
                 title: clean("Fix auth flow"),
                 verbose: false,
                 dry_run: false
@@ -1644,6 +1663,7 @@ mod title_cmd_tests {
         assert_eq!(
             parse_title_args(&args(&["-v", "--", "-leading-dash"]), Lang::En),
             Ok(TitleCommand::Set {
+                codex_result: None,
                 title: clean("-leading-dash"),
                 verbose: true,
                 dry_run: false
@@ -1668,6 +1688,7 @@ mod title_cmd_tests {
         assert_eq!(
             parse_title_args(&args(&["--dry-run", "Plan"]), Lang::En),
             Ok(TitleCommand::Set {
+                codex_result: None,
                 title: clean("Plan"),
                 verbose: true,
                 dry_run: true
@@ -1685,6 +1706,30 @@ mod title_cmd_tests {
         assert!(title.truncated);
         assert!(title.text.chars().count() <= crate::agents::title_sync::MAX_TITLE_CHARS);
         assert!(!title.text.contains('\u{7}'));
+    }
+
+    #[test]
+    fn codex_title_results_only_apply_to_one_set_request() {
+        use crate::agents::title_sync::CodexTitleResult;
+        for (flag, result) in [
+            ("--codex-applied", CodexTitleResult::Applied),
+            ("--codex-unavailable", CodexTitleResult::Unavailable),
+            ("--codex-protected", CodexTitleResult::Protected),
+        ] {
+            assert_eq!(
+                parse_title_args(&args(&[flag, "--", "Test"]), Lang::En),
+                Ok(TitleCommand::Set {
+                    title: clean("Test"),
+                    codex_result: Some(result),
+                    verbose: true,
+                    dry_run: false
+                })
+            );
+            for conflict in ["--clear", "--history", "--dry-run", "--codex-unavailable"] {
+                assert!(parse_title_args(&args(&[flag, conflict, "Test"]), Lang::En).is_err());
+            }
+            assert_eq!(CodexTitleResult::from_event(result.event()), Some(result));
+        }
     }
 
     #[test]
@@ -1718,6 +1763,7 @@ mod title_cmd_tests {
         assert_eq!(
             parse_title_args(&args(&["--", "--history"]), Lang::En),
             Ok(TitleCommand::Set {
+                codex_result: None,
                 title: clean("--history"),
                 verbose: false,
                 dry_run: false

@@ -458,6 +458,10 @@ pub struct SetSessionTitleParams {
     /// When true, remove the title AskHuman holds for this conversation (`title` is then ignored).
     #[serde(default)]
     pub clear: Option<bool>,
+    /// Only when AskHuman requests a Codex Desktop rename. Report applied with the returned
+    /// title, protected for a manually named thread, or unavailable if the tool is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
     #[schemars(skip)]
     session_token: Option<String>,
@@ -1114,7 +1118,8 @@ task becomes clear and again for each new, independent task; never for follow-up
 title AskHuman shows for this conversation, the terminal tab or multiplexer window around the \
 agent, and the agent's own conversation list where that is supported. Best effort: it needs no \
 retry, and a result that starts with `skipped` is not an error. Set `clear` to true to remove the \
-title AskHuman holds.",
+title AskHuman holds. Follow a Codex Desktop handoff only when requested. If the title is \
+protected, stop automatically naming this conversation.",
         // Renaming is idempotent and touches only the human's own windows and records.
         annotations(destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
@@ -1125,6 +1130,12 @@ title AskHuman holds.",
     ) -> Result<CallToolResult, McpError> {
         if let Some(blocked) = codex_thread_guard(&context.meta, SET_SESSION_TITLE_TOOL) {
             return Ok(blocked);
+        }
+        if params.clear == Some(true) && params.codex_result.is_some() {
+            return Err(McpError::invalid_params(
+                "clear and codexResult are mutually exclusive",
+                None,
+            ));
         }
         let request = if params.clear == Some(true) {
             crate::agents::title_sync::Request::Clear
@@ -1150,11 +1161,13 @@ title AskHuman holds.",
         if let Some(blocked) = delegated_child_guard(binding.as_ref(), SET_SESSION_TITLE_TOOL) {
             return Ok(blocked);
         }
-        let text = tokio::task::spawn_blocking(move || apply_session_title(request, binding))
-            .await
-            .map_err(|error| {
-                McpError::internal_error(format!("set_session_title task failed: {error}"), None)
-            })?;
+        let text = tokio::task::spawn_blocking(move || {
+            apply_session_title(request, binding, params.codex_result)
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("set_session_title task failed: {error}"), None)
+        })?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
@@ -1473,6 +1486,7 @@ fn antigravity_for_call(
 fn apply_session_title(
     request: crate::agents::title_sync::Request,
     binding: Option<crate::context_binding::AgentBinding>,
+    codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
 ) -> String {
     use crate::agents::title_sync;
     let cfg = crate::config::AppConfig::load_without_secrets().session_title;
@@ -1482,6 +1496,7 @@ fn apply_session_title(
     let mut locals = title_sync::Locals::from_process();
     locals.antigravity = antigravity_for_call(locals.antigravity.take(), binding.as_ref());
     let caller = title_sync::Caller {
+        codex_result,
         agent_kind: binding
             .as_ref()
             .map(|binding| binding.agent_kind.clone())
@@ -3288,6 +3303,12 @@ mod tests {
             Some(&json!("string"))
         );
         assert!(schema.pointer("/properties/clear").is_some());
+        assert!(schema.pointer("/properties/codexResult").is_some());
+        for result in ["applied", "protected", "unavailable"] {
+            let input = json!({"title":"Title", "codexResult":result});
+            let parsed: SetSessionTitleParams = serde_json::from_value(input).unwrap();
+            assert_eq!(serde_json::to_value(parsed.codex_result).unwrap(), result);
+        }
         assert_eq!(schema.pointer("/required"), Some(&json!(["title"])));
         // The hidden binding token is never part of what the model sees.
         let public = schema["properties"].as_object().unwrap();

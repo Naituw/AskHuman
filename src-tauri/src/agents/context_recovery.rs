@@ -451,7 +451,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         "todo_list" => &[],
         "todo_update" => &["todoId", "addFiles", "removeAttachmentIds"],
         "todo_complete" => &["todoId"],
-        "set_session_title" => &["title", "clear"],
+        "set_session_title" => &["title", "clear", "codexResult"],
         _ => return false,
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -591,6 +591,14 @@ mod tests {
             Some("set_session_title")
         );
         assert!(input_shape_matches("set_session_title", &input));
+        assert!(input_shape_matches(
+            "set_session_title",
+            &json!({"title": "T", "codexResult": "applied"})
+        ));
+        assert!(!input_shape_matches(
+            "set_session_title",
+            &json!({"title": "T", "codexResult": "unknown"})
+        ));
         assert!(input_shape_matches(
             "set_session_title",
             &json!({"title": "x", "clear": true})

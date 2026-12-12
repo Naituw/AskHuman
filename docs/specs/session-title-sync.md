@@ -120,7 +120,7 @@ AskHuman 界面的展示优先级不变：显式（或被手动改名取代）> 
 
 ### 4.3 MCP 工具
 
-Grok 只能走 MCP（其 skill 禁止回退到 CLI），所以 `mcp/ask.rs` 新增工具 `set_session_title { title, clear? }`，通过现有 context binding 解析会话身份，内部等价于 `agents title`；delegated 调用中与其他工具一样隐藏。CLI 与 MCP 两种协议变体都渲染 §4.4。
+Grok 只能走 MCP（其 skill 禁止回退到 CLI），所以 `mcp/ask.rs` 新增工具 `set_session_title { title, clear?, codexResult? }`，通过现有 context binding 解析会话身份，内部等价于 `agents title`；delegated 调用中与其他工具一样隐藏。CLI 与 MCP 两种协议变体都渲染 §4.4。
 
 ### 4.4 协议段落草案（位置：`<mandatory_interaction_protocol>` 之外，与 todo 条目同级）
 
@@ -155,7 +155,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 |---|---|---|---|
 | Cursor Desktop 3.33+（Molten） | daemon.sock 的 `SetSessionTitle` RPC（`cursor_desktop::molten_rpc::call_json`，仓库已有同套 RPC） | L2? | 侧栏是否实时刷新；会不会被 Cursor 自动标题覆盖 |
 | Cursor 旧版 / cursor-agent | 标题在私有 `state.vscdb` / `store.db` | L0 | 是否存在安全通道（默认放弃） |
-| Codex（Desktop / CLI） | 公开协议 `thread/name/set`（已用于新建线程命名），落到 Codex 会话索引（`session_index.jsonl` / `threads.name`） | L1，L2? | 独立 app-server 写入后，Desktop 窗口 / TUI 是否即时刷新；是否需走 Desktop IPC |
+| Codex | Desktop 内置 `set_thread_title`，CLI 和缺少工具时走独立 `thread/name/set` | Desktop L2，回退 L1 | 窗口实测与回传规则见[调查报告](../investigations/session-title-native-write.md#2-codex) |
 | Claude Code | hook 输出 `sessionTitle`（二进制内确认存在字段与 `Hook sessionTitle applied` 日志；等效 `/rename`）；需启用 AskHuman 的 Claude 生命周期 hook；另一候选：向 transcript 追加 `custom-title` | L1（下一条提示词提交时生效） | 哪些 hook 事件接受该字段；追加 `custom-title` 的并发安全 |
 | Grok | 无外部改名入口（`grok sessions` 仅 list/search/delete）；候选：写会话 `summary.json` 标题字段 | L1? / L0 | 重开 / `--resume <标题>` 是否看到；写入是否安全 |
 | Pi | 托管扩展内 `pi.setSessionName()`，走现有 `__agent-control` 通道（Pi 会话文件的 `session_info{name}` 条目即其落盘形式） | L2? | 本机未装 Pi，需在装有 Pi 的环境验证；通道延迟 |
@@ -185,6 +185,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 - `src`：`agent`（显式设置）/ `manual`（用户在宿主里改名）/ `auto`（宿主自动生成）/ `backfill`（回填自 `history.jsonl`）。
 - 只记「有效展示标题」的**变化**；**不记**首条提示词占位。
 - 写入时丢弃与上一条完全相同的标题；读取 / 展示时把「同来源、间隔 ≤120 秒」的连续改写折叠为最后一次（防 Agent 抖动，也保证「时段」起点是最终标题的时间）。
+- Codex 的首个原生名字默认记为自动。展示时折叠开头相隔不超过 120 秒的自动名与 Agent 名，沿用自动名的开始时间、Agent 的名称与来源。保留原始记录，已确认的手动命名不参与折叠。旧版数据和来源修正见[调查报告](../investigations/session-title-native-write.md#2-codex)。
 - 一个事件的「时段」= 从 `t` 到同会话下一个事件的 `t`（最后一个到现在）。
 
 ### 6.2 来源分类需要的小重构
@@ -297,7 +298,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 - 实现状态：已完成，与上文有以下落差（均不改变已定决策）：
   - 编排器与各层在 `agents/title_sync.rs`，CLI 与 MCP 共用：终端层（Rex → tmux → Zellij → OSC 2，首个命中即止，命中后失败也不再落到下一个）、Antigravity 层（只连回环地址，token 不出本机；MCP 调用必须绑定到环境里的那个会话才走这一层）、AskHuman 层（daemon IPC，MCP 里放进 `spawn_blocking`）；本地层与 daemon 调用并发。Rex / tmux / Zellij 的命令都带 `--`，以 `-` 开头的标题仍是标题。标题进入任何一层之前统一清洗并截到 64 字，去掉控制字符与双向标记。
   - 命令增加 `--dry-run`（只打印每层会做什么，永不动真实终端与宿主；沿用 `agent-title` 的同名选项）与 `-v`（每层一行 `✓ / – / ✗`）；除用法错误外退出码恒为 0。`--clear` 只触达 AskHuman 层。
-  - MCP 工具 `set_session_title { title, clear? }` 已加入工具目录、Grok 侧信道绑定、Claude / Cursor 的 hook 绑定与权限白名单；总开关关闭时 MCP 服务把该工具撤掉。Codex / Claude 的权限白名单同时放行 `agents title`（`--history` / `--clear` / `--dry-run` / `-v` 与 `--` 之后的字面标题），否则每次命名都会弹权限确认。
+  - MCP 工具 `set_session_title { title, clear?, codexResult? }` 已加入工具目录、Grok 侧信道绑定、Claude / Cursor 的 hook 绑定与权限白名单；总开关关闭时 MCP 服务把该工具撤掉。Codex / Claude 的权限白名单同时放行 `agents title`（`--history` / `--clear` / `--dry-run` / `-v` 与 `--` 之后的字面标题），否则每次命名都会弹权限确认。
   - 设置：`AppConfig.sessionTitle`（总开关、`perAgent`、`syncTerminal`、`syncNative`、`recordHistory`，缺省全开）；Agents 页新增「会话标题」一组（含「清除标题历史」），各 Agent 页在已接入时多一行「会话标题规则」。保存走 `save_session_title_settings`，只重渲染规则真正变化的 Agent，并返回逐 Agent 的结果（失败可重试）；`AskHuman config set/unset sessionTitle.*` 同样重渲染。没有新增 `AgentModeStatus.title`：行状态由配置 + 现有 `ruleNeedsUpdate` 得出，原生等级标注（L0 / L1 / L2）随 P3 各宿主结论一起加，见下文 `AgentModeStatus.titleNative`。
   - 与 D5 的差异：升级 AskHuman 后**不会**静默改写你的 Agent 规则文件（这是全项目的托管产物约定：升级只显示「有更新」，由你点「更新」或运行 `AskHuman agents update`）。所以「默认开启」对新装与已装用户都成立，但已装用户要点一次「更新」规则才会带上这一节；发布说明里写明这一步。
 
@@ -306,10 +307,10 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 - 每个宿主：spike（§5.2 / §5.3）→ 结论文档 → 适配器 + 对假服务的自动化测试 → 设置里标注 L1 / L2；`nativeSyncedTitle` + baseline 推进（§3.3）。
 - 验收：通过门槛的宿主在真实会话上可见、持久、不自扰；未通过的宿主明确降级 L0 且设置里如实标注。
 - 实现状态：已完成，与上文有以下落差（均不改变已定决策）：
-  - 等级表是 `agents/native_title.rs::level`，设置页从后端读同一张表：Cursor / Antigravity L2，Codex / Claude L1，Grok / Pi L0；Cursor 旧版 / cursor-agent 没有安全通道，`SetSessionTitle` 找不到持有会话的 host 时记为 `Skipped`。Grok 与 Pi 暂为 L0 的原因与待办见调查报告：Grok CLI 2.0.15 的每进程 agent host 同样有 `SetSessionTitle`（候选通道，缺一个空闲真实会话来确认可见与不自扰）；Pi 本机未安装，无法验证。
+  - 等级表是 `agents/native_title.rs::level`，设置页从后端读同一张表：Cursor / Antigravity / Codex Desktop L2，Codex CLI / Claude L1，Grok / Pi L0；Cursor 旧版 / cursor-agent 没有安全通道，`SetSessionTitle` 找不到持有会话的 host 时记为 `Skipped`。Grok 与 Pi 暂为 L0 的原因与待办见调查报告：Grok CLI 2.0.15 的每进程 agent host 同样有 `SetSessionTitle`（候选通道，缺一个空闲真实会话来确认可见与不自扰）；Pi 本机未安装，无法验证。
   - 触发在 daemon：`handle_set_session_title` 存好显式标题后，如果总开关与「在 Agent 自身界面里显示标题」开启、该 Agent 有 daemon 可用的通道、`nativeSyncedTitle` 还不是这个标题，就在回复之外起一个任务调用 `Writer`（生产是 `SystemWriter`，测试是 `Recording`，所以 daemon 测试从不碰真实宿主）；命令不等待，回复多一个后缀「(native write started)」。Antigravity 的原生写入仍在命令进程里（令牌只在 Agent 的环境里）。
   - 只有 `Written` 才记 `nativeSyncedTitle` 并把登记表的基线推进到该标题；`Queued`（Claude 的 outbox）、`Skipped`、`Failed` 只写 daemon 日志。§3.3 的 `manual_title_supersedes` 增加一条：宿主里的名字等于显式标题就是已同步，不是你手动改名。
-  - Cursor：对持有该会话的 agent host 调 `SetSessionTitle`（1.5 秒）；持有者按「`sessions/<id>/meta.json` 在哪个 host 的目录里」确定，不向猜测的 host 写。Codex：独立 `codex app-server` 的 `thread/name/set`（12 秒预算，进程在 stdin 关闭后退出）。Claude：标题先入 outbox（`~/.askhuman/state/native-title-outbox/`，24 小时过期），由生命周期 hook 在下一次 `UserPromptSubmit` 或 `SessionStart` 时输出 `hookSpecificOutput.sessionTitle`（实测只有这两个事件应用该字段，`PreToolUse` / `PostToolUse` / `Stop` 不应用，所以一个不结束的长回合里 Claude 自己的界面不会实时变）；取出时已是该名字、或你在入队后手动改过名、或开关已关，则丢弃。`--clear` 撤回等待中的标题。
+  - Cursor：对持有该会话的 agent host 调 `SetSessionTitle`（1.5 秒）；持有者按「`sessions/<id>/meta.json` 在哪个 host 的目录里」确定，不向猜测的 host 写。Codex Desktop 先交给当前 Agent 的内置工具，核对结果后才发布。CLI 和缺少工具时使用独立 `codex app-server` 的 `thread/name/set`（12 秒预算，进程在 stdin 关闭后退出）。Claude：标题先入 outbox（`~/.askhuman/state/native-title-outbox/`，24 小时过期），由生命周期 hook 在下一次 `UserPromptSubmit` 或 `SessionStart` 时输出 `hookSpecificOutput.sessionTitle`（实测只有这两个事件应用该字段，`PreToolUse` / `PostToolUse` / `Stop` 不应用，所以一个不结束的长回合里 Claude 自己的界面不会实时变）；取出时已是该名字、或你在入队后手动改过名、或开关已关，则丢弃。`--clear` 撤回等待中的标题。
   - 设置：`AgentModeStatus.titleNative`（`live | later | none`）；各 Agent 页「会话标题规则」一行下面按等级写明何时显示，Claude 在没装生命周期追踪时提示标题只在 AskHuman 和终端里显示。
   - `agents title --dry-run` 的终端层现在打印与真实运行完全相同的命令行（含 `--autostart=false` 与 `--`，按 shell 规则引号）。
 

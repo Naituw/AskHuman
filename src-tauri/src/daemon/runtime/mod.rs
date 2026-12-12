@@ -8,6 +8,7 @@ use super::popup_focus::{PopupEffect, PopupFocusArbiter, ReadyMetadata};
 use super::request::{self, InteractionEntry, RequestEntry, RequestRegistry};
 use super::restart_guard;
 use crate::agents::registry::AgentRegistry;
+use crate::agents::title_sync::CodexTitleResult;
 use crate::agents::{AgentKind, LifecycleEvent};
 use crate::app::confirm_coordinator::ConfirmOutcome;
 use crate::app::RenderOutcome;
@@ -2352,15 +2353,16 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 clear_title,
                 session_candidate,
             } => {
-                if event == "set-title" {
+                let codex_result = CodexTitleResult::from_event(&event);
+                if event == "set-title" || codex_result.is_some() {
                     let status = handle_set_session_title(
                         state,
                         &agent,
                         &session_id,
                         session_candidate.as_deref(),
                         hint_pid,
-                        title.as_deref(),
-                        clear_title,
+                        (!clear_title).then_some(title.as_deref().unwrap_or_default()),
+                        codex_result,
                     )
                     .await;
                     let _ = ipc::write_msg(
@@ -3423,6 +3425,9 @@ async fn resolve_set_title_target(
     state.agents.active_session_by_pid(Some(walked.0), walked.1)
 }
 
+const CODEX_TITLE_PROTECTED: &str = "skipped: Codex is preserving a manually chosen title. Stop automatic naming for this thread, including future tasks. Do not call set_session_title, set_thread_title, agents title or agent-title again.";
+const CODEX_TITLE_HANDOFF: &str = "Codex Desktop: call mcp__codex_app__set_thread_title once for this current thread with the proposed title. Report the outcome once via set_session_title with codexResult (CLI: agents title --codex-<result> -- <title>). Use applied with the returned title, protected with the proposed title for a manual-name refusal (renamed=false), or unavailable only if the tool is absent. Never bypass a refusal or retry a failed write.";
+
 /// Apply an explicit session title update or clear across the store, registry, and all live surfaces.
 async fn handle_set_session_title(
     state: &Arc<ServerState>,
@@ -3431,7 +3436,7 @@ async fn handle_set_session_title(
     session_candidate: Option<&str>,
     hint_pid: Option<u32>,
     title: Option<&str>,
-    clear_title: bool,
+    codex_result: Option<CodexTitleResult>,
 ) -> String {
     let Some((kind, sid)) =
         resolve_set_title_target(state, agent, session_id, session_candidate, hint_pid).await
@@ -3439,93 +3444,149 @@ async fn handle_set_session_title(
         return "skipped: no active session matched".into();
     };
     let short: String = sid.chars().take(8).collect();
-    if clear_title {
+    if codex_result.is_some() && kind != AgentKind::Codex {
+        return "skipped: not a Codex thread".into();
+    }
+    let protected = codex_result == Some(CodexTitleResult::Protected);
+    let Some(raw) = title.filter(|_| !protected) else {
         // A title still waiting for the Agent must not appear after it was cleared.
         state.native_titles.withdraw(kind, &sid);
-        let store_changed = crate::agents::session_titles::clear(kind, &sid);
+        let store_changed = if protected {
+            crate::agents::session_titles::protect_codex_title(&sid);
+            let config = state.config.lock().unwrap().codex_desktop.clone();
+            let project = state.agents.cwd_of(kind, &sid);
+            let sid = sid.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(name) = crate::codex_desktop::session_manual_title(&config, &sid) {
+                    crate::agents::title_history::confirm_codex_title(
+                        &sid,
+                        &name,
+                        crate::agents::title_history::TitleSource::Manual,
+                        project.as_deref(),
+                    );
+                }
+            })
+            .await;
+            true
+        } else {
+            crate::agents::session_titles::clear(kind, &sid)
+        };
         let reg_changed = state.agents.set_explicit_title(kind, &sid, None, None);
         if reg_changed {
             state.agents.persist();
             broadcast_agents_state(state);
         }
-        if store_changed || reg_changed {
+        return if store_changed || reg_changed {
             state.watch.notify.notify_one();
             inbox::notify_session_title_changed(state, kind, &sid, None);
             if let Some(gateway) = ios_gateway(state) {
                 gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
             }
+            if protected {
+                return CODEX_TITLE_PROTECTED.into();
+            }
             format!("cleared {}:{short}", kind.as_str())
         } else {
             format!("unchanged {}:{short}", kind.as_str())
+        };
+    };
+    if raw.is_empty() {
+        return "skipped: empty title".into();
+    }
+    if kind == AgentKind::Codex && crate::agents::session_titles::codex_title_protected(&sid) {
+        return CODEX_TITLE_PROTECTED.into();
+    }
+    let (baseline, desktop) = {
+        let sid_owned = sid.clone();
+        let codex_config = state.config.lock().unwrap().codex_desktop.clone();
+        tokio::task::spawn_blocking(move || {
+            let name = crate::agents::title::manual_native_title(kind, &sid_owned, &codex_config);
+            let desktop = kind == AgentKind::Codex
+                && crate::codex_desktop::is_desktop_thread(&codex_config, &sid_owned);
+            (name, desktop)
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let applied = codex_result == Some(CodexTitleResult::Applied);
+    if applied && baseline.as_deref() != Some(raw) {
+        return "skipped: Desktop did not save this title or the name changed".into();
+    }
+    if desktop && codex_result.is_none() {
+        let cfg = &state.config.lock().unwrap().session_title;
+        if cfg.enabled && cfg.sync_native {
+            if baseline.as_deref() == Some(raw)
+                && crate::agents::session_titles::get_entry(kind, &sid)
+                    .is_some_and(|entry| entry.native_synced_title.as_deref() == Some(raw))
+            {
+                return format!("unchanged codex:{short}");
+            }
+            // Only the owner can update the open window and enforce manual naming.
+            // Do not publish a proposed title until Desktop has accepted it.
+            return CODEX_TITLE_HANDOFF.into();
         }
-    } else {
-        let Some(raw) = title else {
-            return "skipped: empty title".into();
-        };
-        let baseline = {
-            let sid_owned = sid.clone();
-            let codex_config = state.config.lock().unwrap().codex_desktop.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::agents::title::manual_native_title(kind, &sid_owned, &codex_config)
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        let Some(entry) =
-            crate::agents::session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref())
-        else {
-            return "skipped: empty title".into();
-        };
-        let clean = entry.title;
-        // File the change in the title history. Disk work, so off the async threads.
-        {
-            let project = state.agents.cwd_of(kind, &sid);
-            let (sid, clean) = (sid.clone(), clean.clone());
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::agents::title_history::observe(
-                    kind,
+    }
+    let Some(entry) =
+        crate::agents::session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref())
+    else {
+        return "skipped: empty title".into();
+    };
+    let clean = entry.title;
+    // File the change in the title history. Disk work, so off the async threads.
+    {
+        let project = state.agents.cwd_of(kind, &sid);
+        let (sid, clean) = (sid.clone(), clean.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            use crate::agents::title_history::{self, TitleSource};
+            if applied {
+                title_history::confirm_codex_title(
                     &sid,
                     &clean,
-                    crate::agents::title_history::TitleSource::Agent,
+                    TitleSource::Agent,
                     project.as_deref(),
                 )
-            })
-            .await;
-        }
-        let reg_changed = state.agents.set_explicit_title(
-            kind,
-            &sid,
-            Some(&clean),
-            entry.baseline_native_title.as_deref(),
-        );
-        if reg_changed {
-            state.agents.persist();
-            broadcast_agents_state(state);
-        }
-        state.watch.notify.notify_one();
-        inbox::notify_session_title_changed(state, kind, &sid, Some(&clean));
-        if let Some(gateway) = ios_gateway(state) {
-            gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
-        }
-        let native = start_native_write(
-            state,
-            kind,
-            &sid,
-            &clean,
-            baseline,
-            entry.native_synced_title.as_deref() == Some(clean.as_str()),
-        );
-        format!(
-            "updated {}:{short}: {clean}{}",
-            kind.as_str(),
-            if native {
-                " (native write started)"
             } else {
-                ""
+                title_history::observe(kind, &sid, &clean, TitleSource::Agent, project.as_deref())
             }
-        )
+        })
+        .await;
     }
+    let reg_changed = state.agents.set_explicit_title(
+        kind,
+        &sid,
+        Some(&clean),
+        entry.baseline_native_title.as_deref(),
+    );
+    if reg_changed {
+        state.agents.persist();
+        broadcast_agents_state(state);
+    }
+    state.watch.notify.notify_one();
+    inbox::notify_session_title_changed(state, kind, &sid, Some(&clean));
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
+    }
+    if applied {
+        crate::agents::session_titles::mark_native_synced(kind, &sid, &clean);
+        return format!("updated codex:{short}: {clean} (confirmed by Desktop)");
+    }
+    let native = start_native_write(
+        state,
+        kind,
+        &sid,
+        &clean,
+        baseline,
+        entry.native_synced_title.as_deref() == Some(clean.as_str()),
+    );
+    format!(
+        "updated {}:{short}: {clean}{}",
+        kind.as_str(),
+        if native {
+            " (native write started)"
+        } else {
+            ""
+        }
+    )
 }
 
 /// Write a title into the Agent's own interface, off the reply path: the Agent's channel may take
@@ -7188,7 +7249,7 @@ mod tests {
                 Some("00000000-0000-0000-0000-000000000001"),
                 None,
                 Some("Should be ignored"),
-                false,
+                None,
             ));
             assert_eq!(skipped, "skipped: no active session matched");
             assert_eq!(
@@ -7231,7 +7292,7 @@ mod tests {
                 Some(sid),
                 None,
                 Some("Task Two: Verify Title"),
-                false,
+                None,
             ));
             assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
             assert_eq!(
@@ -7260,7 +7321,7 @@ mod tests {
                 Some(sid),
                 None,
                 None,
-                true,
+                None,
             ));
             assert_eq!(cleared, "cleared antigravity:00000000");
             assert_eq!(
@@ -7318,7 +7379,7 @@ mod tests {
                     None,
                     None,
                     Some(title),
-                    false,
+                    None,
                 ));
                 settle(&rt);
                 reply
@@ -7350,7 +7411,7 @@ mod tests {
 
             // Clearing withdraws what may still wait for the Agent.
             rt.block_on(super::handle_set_session_title(
-                &state, "cursor", sid, None, None, None, true,
+                &state, "cursor", sid, None, None, None, None,
             ));
             assert_eq!(
                 *recording.withdrawn.lock().unwrap(),
@@ -7390,7 +7451,7 @@ mod tests {
                     None,
                     None,
                     Some(title),
-                    false,
+                    None,
                 ));
                 settle(&rt);
                 reply
@@ -7455,7 +7516,7 @@ mod tests {
                     None,
                     None,
                     Some("Task 1"),
-                    false,
+                    None,
                 ));
                 settle(&rt);
                 // Not shown yet, so the same title is offered to the Agent again.
@@ -7465,6 +7526,77 @@ mod tests {
                     crate::agents::session_titles::get_entry(AgentKind::Claude, sid).unwrap();
                 assert_eq!(entry.native_synced_title, None);
             }
+        });
+    }
+
+    #[test]
+    fn codex_desktop_title_waits_for_the_owner_and_preserves_its_manual_refusal() {
+        use crate::agents::{native_title::Outcome, session_titles, title_sync::CodexTitleResult};
+        let dir = tempfile::tempdir().unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT, title TEXT, name TEXT, archived INTEGER, source TEXT, originator TEXT);
+            INSERT INTO threads VALUES ('desktop', 'Request', 'Generated', 0, 'vscode', 'Codex Desktop'),
+            ('cli', 'Request', NULL, 0, 'cli', 'codex_cli_rs');").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), writer.clone());
+        state.config.lock().unwrap().codex_desktop.codex_home =
+            dir.path().to_string_lossy().into_owned();
+        let store = dir.path().join("titles.json");
+        let set = |sid: &str, title: &str, result| {
+            let reply = rt.block_on(super::handle_set_session_title(
+                &state,
+                "codex",
+                sid,
+                None,
+                None,
+                Some(title),
+                result,
+            ));
+            settle(&rt);
+            reply
+        };
+        session_titles::with_test_file(&store, || {
+            let entry = || session_titles::get_entry(AgentKind::Codex, "desktop");
+            assert!(set("desktop", "Task", None).contains("mcp__codex_app__set_thread_title"));
+            assert!(entry().is_none());
+            assert!(set("desktop", "Task", Some(CodexTitleResult::Applied)).starts_with("skipped:"));
+            db.execute_batch("UPDATE threads SET name='Task' WHERE id='desktop'")
+                .unwrap();
+            assert!(set("desktop", "Task", Some(CodexTitleResult::Applied)).contains("confirmed"));
+            assert_eq!(
+                entry().unwrap().native_synced_title.as_deref(),
+                Some("Task")
+            );
+            assert!(set("desktop", "Task", None).starts_with("unchanged"));
+            assert!(set("desktop", "New task", None).contains("codexResult"));
+            assert_eq!(entry().unwrap().title, "Task");
+            db.execute_batch("UPDATE threads SET name='My name' WHERE id='desktop'")
+                .unwrap();
+            let stop = set("desktop", "New task", Some(CodexTitleResult::Protected));
+            assert!(stop.contains("Do not call set_session_title"));
+            assert!(entry().is_none());
+            assert!(session_titles::entries_snapshot().is_empty());
+            assert_eq!(set("desktop", "Later", None), stop);
+            assert_eq!(
+                set("desktop", "Later", Some(CodexTitleResult::Unavailable)),
+                stop
+            );
+            assert!(writer.requests.lock().unwrap().is_empty());
+
+            assert!(set("cli", "CLI task", None).contains("native write started"));
+            session_titles::clear(AgentKind::Codex, "desktop");
+            assert!(
+                set("desktop", "Older app", Some(CodexTitleResult::Unavailable))
+                    .contains("native write started")
+            );
+            state.config.lock().unwrap().session_title.sync_native = false;
+            assert!(set("desktop", "Local only", None).starts_with("updated"));
+            assert_eq!(entry().unwrap().title, "Local only");
+            assert_eq!(writer.requests.lock().unwrap().len(), 2);
         });
     }
 
@@ -7514,7 +7646,7 @@ mod tests {
                 None,
                 None,
                 Some("Task 1"),
-                false,
+                None,
             ));
             assert!(res.contains("Task 1"));
             let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();
@@ -7570,7 +7702,7 @@ mod tests {
                 None,
                 None,
                 Some("Task 2"),
-                false,
+                None,
             ));
             assert!(res.contains("Task 2"));
             let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();

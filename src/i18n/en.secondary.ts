@@ -952,8 +952,8 @@ export default {
       native: {
         live: "The title is written into this Agent's own conversation list at once.",
         later: "This Agent shows the title in its own interface when it next reads it.",
-        laterCodex:
-          "Codex shows the title when it next reads the thread (for example after reopening the conversation). It needs the Codex desktop app on this Mac.",
+        codex:
+          "Codex Desktop updates the title immediately with its built-in tool and keeps names you choose. The CLI and sessions without the tool need the desktop app installed and show changes when they reload the thread.",
         laterClaude:
           "Claude Code takes the title only when you send your next message or start or resume the session; inside one long turn its own interface does not change.",
         claudeNeedsTracking:

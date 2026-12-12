@@ -943,7 +943,7 @@ export default {
       native: {
         live: "标题会立即写进该 Agent 自己的会话列表。",
         later: "该 Agent 下次读取标题时，会在它自己的界面里显示。",
-        laterCodex: "Codex 在下次读取该线程时才会显示这个标题（例如重开会话后）。需要本机装有 Codex 桌面版。",
+        codex: "Codex 桌面版可通过内置工具实时更新标题，并保留你手动取的名字。命令行或没有该工具时，需要本机装有桌面版，重新读取会话后可见。",
         laterClaude:
           "Claude Code 只在你发送下一条消息、或下次启动 / 恢复会话时采用这个标题；一个不结束的长回合里，它自己的界面不会实时变化。",
         claudeNeedsTracking:

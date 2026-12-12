@@ -1,9 +1,9 @@
 # 调查报告：把会话标题写进 Agent 自己的界面（P3 逐宿主结论）
 
-> 调查日期：2026-12-11
+> 调查日期：2026-12-11，Codex Desktop 复核于 2026-12-12
 > 对应规格：[`docs/specs/session-title-sync.md`](../specs/session-title-sync.md) §5.2 / §5.3
 > 实现：`src-tauri/src/agents/native_title.rs`（等级表与适配器）、`daemon/runtime/mod.rs`（`handle_set_session_title` 触发）
-> 调查方式：只读代码与本机文件、对隔离环境（临时 `CODEX_HOME`、临时 Claude 配置目录、假的 Molten socket）的协议级实测。**没有创建任何 Cursor 任务或会话，没有触碰真实会话数据。**
+> 调查方式：只读代码与本机文件、对隔离环境（临时 `CODEX_HOME`、临时 Claude 配置目录、假的 Molten socket）的协议级实测。没有创建任何 Cursor 任务或会话。复核时经用户同意，在当前 Codex 会话用内置工具重写同一个已保存的标题，核对窗口变化。
 
 ## 0. 结论一览
 
@@ -12,7 +12,8 @@
 | 宿主 | 通道 | 等级 | 可见 | 持久 | 安全 | 不自扰 | 证据强度 |
 |---|---|---|---|---|---|---|---|
 | Cursor Desktop 3.33+（Molten） | agent host 的 `SetSessionTitle` RPC | **L2 实时**（待一次真机确认） | 静态：写入后 host 发出 `sessionCatalogFieldsUpdated` 推送 | 静态：经 `sessionCatalog.setTitle` → `noteTitleChanged` 落盘 | 官方 RPC，Cursor 自己的重命名也走它 | 静态：首轮自动标题只在会话**没有标题**时才写，不会覆盖显式标题 | 静态分析 + 对假 host 的自动化测试；真机确认待你选定一个已存在的会话 |
-| Codex（Desktop / CLI） | 独立 `codex app-server` 的 `thread/name/set` | **L1 稍后** | 协议级实测：写入后 `thread/read` 即得新名；已持有该线程的另一个 server **不收推送** | 实测：写入 `threads.name` 与 `session_index.jsonl` | 官方协议；对未持久化线程返回错误而不是创建 | 见 §2 | 隔离环境实测（Codex 自带运行时） |
+| Codex Desktop | 会话里的 `set_thread_title` | **L2 实时** | 已打开的窗口立即更新 | 回传成功后核对 `threads.name` | 宿主保护手动命名 | 见 §2 | 本机窗口对照及隔离协议测试 |
+| Codex CLI / 缺少内置工具 | 独立 `codex app-server` 的 `thread/name/set` | **L1 稍后** | 协议级实测：写入后 `thread/read` 即得新名；已持有该线程的另一个 server **不收推送** | 实测：写入 `threads.name` 与 `session_index.jsonl` | 官方协议；对未持久化线程返回错误而不是创建 | 见 §2 | 隔离环境实测（Codex 自带运行时） |
 | Claude Code | `UserPromptSubmit` / `SessionStart` hook 输出 `hookSpecificOutput.sessionTitle` | **L1 稍后**（下一条消息，或下次启动 / 恢复） | 实测：效果等同 `/rename`，转录文件追加 `custom-title` 与 `agent-name` | 落在转录文件里，与 `/rename` 的落盘形式相同（未单独实测 resume） | 官方 hook 协议；不写 Claude 的私有文件 | 见 §3 | 隔离配置目录实测（真实二进制，未调用模型） |
 | Antigravity | LS `UpdateConversation`（由命令进程自己调用） | **L2 实时** | 既有，P2 搬迁时沿用 | 既有 | 只连回环地址 | 既有 | 已长期使用 |
 | Grok CLI | 无已验证的通道 | **L0** | — | — | — | — | 发现候选，见 §4 |
@@ -39,7 +40,15 @@
 
 ## 2. Codex
 
-**通道。** `codex app-server --listen stdio://`（独立进程，`CODEX_HOME` 指向真实数据目录）的 `thread/name/set { threadId, name }`。AskHuman 在新建线程命名时本就用这条协议；这里复用同一个运行时发现与启动代码（`codex_desktop::runtime::rename_thread`），一次调用后关闭 stdin 让进程退出。
+**Desktop 实时通道。** 在 26.1209.22210（运行时 0.177.1）上，独立进程改名后，列表接口、索引和数据库都能读到新名，用户看到的窗口仍保留旧名。在同一窗口用内置工具写入相同的新名后，用户确认立即更新。临时目录内的两个 app-server 也复现了区别，只有执行改名的进程收到 `thread/name/updated`。
+
+总开关和原生同步开启时，daemon 认出 Desktop 线程就返回调用说明，暂不发布候选名。当前 Agent 通过 `mcp__codex_app__set_thread_title` 命名当前线程，再用 `set_session_title` 的 `codexResult` 或 `agents title --codex-<结果> -- "<标题>"` 报告一次结果。
+
+- `applied` 带回工具返回的标题。核对原生名字相同后再更新 AskHuman、历史和同步基线，不再另起进程写一次。
+- `protected` 表示 Desktop 明确拒绝修改用户手动选择的名字。撤下显式标题，保留原生名，告诉 Agent 停止在这个线程自动命名。保护标记沿用显式标题库的期限和容量，不参与历史回填。
+- `unavailable` 仅限找不到工具。和 CLI 一样走下述独立进程。拒绝与调用失败均不走这条回退通道。
+
+**延后通道。** `codex app-server --listen stdio://`（独立进程，`CODEX_HOME` 指向真实数据目录）的 `thread/name/set { threadId, name }`。AskHuman 在新建线程命名时本就用这条协议；这里复用同一个运行时发现与启动代码（`codex_desktop::runtime::rename_thread`），一次调用后关闭 stdin 让进程退出。
 
 **实测（临时 `CODEX_HOME`、Codex 自带运行时）。**
 
@@ -49,7 +58,7 @@
 - 所以不能为了「实时」去连 Desktop 内部的 IPC；那是私有接口，需要你批准才会考虑。
 - **已知限制：** 运行时来自 Codex 桌面版自带的 `codex`（`codex_desktop::runtime::inspect`，仅 macOS）；只装了 CLI、或在 Windows / Linux 上，没有可用的运行时，写入记为 `Skipped`。让 CLI 用户也能用需要另找一个已验证的 `codex` 入口，不在本次范围。
 
-**不自扰。** 写入的名字落在 `threads.name`，和你在 Codex 里手动改名是同一个字段。靠 `nativeSyncedTitle` 区分：名字等于我们刚写的显式标题就是同步，不等于才是你手动改了（§3.3）。
+**标题来源。** Codex 自动起名和手动改名都写入 `threads.name`。首次观察到的名字默认标为自动。若桌面端先发布了标题，工具稍后确认来源，历史在原时刻追加来源修正。起始自动标题和 120 秒内的首个 Agent 标题合并显示，沿用最早时间并保留原始事件。旧版错标为手动的第一条，仅在 UUIDv7 表明它发生于会话创建后 120 秒内、没有工具确认且紧接着符合上述条件的 Agent 标题时参与合并。
 
 ## 3. Claude Code
 
@@ -83,7 +92,7 @@ Antigravity 的 LS `UpdateConversation` 从 dotfiles 的 `agent-title` 搬进 As
 
 ## 7. 触发与状态机（daemon）
 
-`handle_set_session_title` 写完显式标题后，如果同时满足「总开关与『在 Agent 自身界面里显示标题』开启」「该 Agent 有 daemon 可用的通道」「`nativeSyncedTitle` 还不等于这个标题」，就在回复之外起一个任务调用适配器，命令不等待它：
+除 §2 的 Desktop 内置工具通道外，`handle_set_session_title` 写完显式标题后，如果同时满足「总开关与『在 Agent 自身界面里显示标题』开启」「该 Agent 有 daemon 可用的通道」「`nativeSyncedTitle` 还不等于这个标题」，就在回复之外起一个任务调用适配器，命令不等待它：
 
 | 适配器结果 | 动作 |
 |---|---|

@@ -754,8 +754,8 @@ describe("AgentPage", () => {
       const said = (agent: AgentId, status: Partial<AgentModeStatus>) =>
         rowOf(mountAgent(agent, modeStatus(status)).wrapper).text();
       expect(said("cursor", { titleNative: "live" })).toContain(t("settings.sessionTitle.native.live"));
-      expect(said("codex", { mode: "mcp", titleNative: "later" })).toContain(
-        t("settings.sessionTitle.native.laterCodex"),
+      expect(said("codex", { mode: "mcp", titleNative: "live" })).toContain(
+        t("settings.sessionTitle.native.codex"),
       );
       expect(said("claude", { titleNative: "later" })).toContain(t("settings.sessionTitle.native.laterClaude"));
       expect(said("grok", { mode: "mcp", titleNative: "none" })).toContain(t("settings.sessionTitle.native.none"));

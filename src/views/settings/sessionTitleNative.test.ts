@@ -12,7 +12,7 @@ describe("the line about an Agent's own interface", () => {
   });
 
   it("tells when a title that is taken up later shows, per Agent", () => {
-    expect(nativeTitleNote("codex", "later", on)).toBe("laterCodex");
+    expect(nativeTitleNote("codex", "live", on)).toBe("codex");
     expect(nativeTitleNote("claude", "later", on)).toBe("laterClaude");
     expect(nativeTitleNote("cursor", "later", on)).toBe("later");
   });
@@ -20,7 +20,7 @@ describe("the line about an Agent's own interface", () => {
   it("warns that Claude Code needs lifecycle tracking, since its hook is how a title reaches it", () => {
     expect(nativeTitleNote("claude", "later", { syncNative: true, tracking: false })).toBe("claudeNeedsTracking");
     // Tracking is irrelevant to the Agents that do not take the title from a hook.
-    expect(nativeTitleNote("codex", "later", { syncNative: true, tracking: false })).toBe("laterCodex");
+    expect(nativeTitleNote("codex", "live", { syncNative: true, tracking: false })).toBe("codex");
     expect(nativeTitleNote("cursor", "live", { syncNative: true, tracking: false })).toBe("live");
   });
 

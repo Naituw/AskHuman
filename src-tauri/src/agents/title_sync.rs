@@ -705,6 +705,34 @@ pub fn run_local_layers(
     })
 }
 
+/// The Desktop tool reports back through a distinct event so an older daemon cannot
+/// mistake a protected title for a request to overwrite it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CodexTitleResult {
+    Applied,
+    Protected,
+    Unavailable,
+}
+
+impl CodexTitleResult {
+    pub fn event(self) -> &'static str {
+        match self {
+            Self::Applied => "codex-title-applied",
+            Self::Protected => "codex-title-protected",
+            Self::Unavailable => "codex-title-unavailable",
+        }
+    }
+
+    pub fn from_event(event: &str) -> Option<Self> {
+        [Self::Applied, Self::Protected, Self::Unavailable]
+            .into_iter()
+            .find(|result| result.event() == event)
+    }
+}
+
 /// Who is asking, as the daemon needs it to find the session.
 #[derive(Debug, Clone, Default)]
 pub struct Caller {
@@ -713,6 +741,7 @@ pub struct Caller {
     /// Antigravity only: the conversation the process environment names; the daemon verifies it.
     pub session_candidate: Option<String>,
     pub hint_pid: Option<u32>,
+    pub codex_result: Option<CodexTitleResult>,
 }
 
 /// The daemon's answer to a set-title request as the AskHuman layer of a report. A reply that
@@ -743,6 +772,7 @@ pub fn ask_daemon(caller: &Caller, request: &Request) -> Layer {
         caller.session_id.clone(),
         caller.session_candidate.clone(),
         caller.hint_pid,
+        caller.codex_result,
         title,
         clear,
     ))
