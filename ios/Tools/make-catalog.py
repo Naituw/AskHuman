@@ -324,6 +324,8 @@ ZH = {
     "Too large to render. The complete source is shown.": "文件较大，未做渲染，已完整显示源码。",
     "Too large": "文件过大",
     "Too large to download": "文件过大，无法下载",
+    "Folders cannot be previewed.": "暂不支持预览文件夹。",
+    "File not found on the Mac.": "在 Mac 上找不到这个文件。",
     # Confirm
     "Required": "必填",
     "Expires in %@": "%@后过期",

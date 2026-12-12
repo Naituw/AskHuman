@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import WebKit
 import AHCore
+import AHProtocol
 
 private let logger = Logger(subsystem: "com.naituw.humaninloop.ios", category: "web-markdown")
 
@@ -211,6 +212,7 @@ struct WebPage: UIViewRepresentable {
     @Environment(AppStore.self) var store: AppStore?
     /// The search of the screen the page is on, which it takes part in (see `Find/`).
     @Environment(\.findSession) var findSession
+    @Environment(\.inlineFiles) var inlineFiles
     /// Set for the message of a request that takes notes (see `notes.js`); `nil` is a page that only shows its text.
     var notes: MessageNotes?
     /// The notes the page draws, and the passage a note is being written on (read by `WebMarkdownView`, so that a
@@ -224,7 +226,7 @@ struct WebPage: UIViewRepresentable {
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
-        "ready", "height", "rendered", "copy", "expand", "openLink", "registerHtml", "failed", "log", "selection", "noteTap", "notes", "find",
+        "ready", "height", "rendered", "copy", "expand", "openLink", "openInlineAsset", "registerHtml", "failed", "log", "selection", "noteTap", "notes", "find",
     ]
 
     /// Passes the page's script errors and policy violations on to the log, from before any of its own
@@ -268,7 +270,7 @@ struct WebPage: UIViewRepresentable {
         private var page: WebPage?
         private var ready = false
         private var failed = false
-        private var drawn: (text: String, typeSize: DynamicTypeSize, todoRefs: [String: String])?
+        private var drawn: (text: String, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, todoRefs: [String: String])?
         /// How often the page was loaded again after its web content process ended.
         private var reloads = 0
         private var watchdog: Task<Void, Never>?
@@ -277,6 +279,7 @@ struct WebPage: UIViewRepresentable {
         private var sentNotes: [NotesPage.Note] = []
         private var sentPending: NotesPage.Anchor?
         private var sentAllowsHtmlAnnotations = false
+        private var sentInlineCounts: [String: Int] = [:]
         private var sentHtmlAnnotationCounts: [String: Int] = [:]
 
         private var webView: WKWebView? { entry?.webView }
@@ -364,8 +367,9 @@ struct WebPage: UIViewRepresentable {
 
         private func renderIfNeeded() {
             guard ready, let page, let webView else { return }
-            if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.todoRefs == page.todoRefs { return }
-            drawn = (page.text, page.typeSize, page.todoRefs)
+            if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.files == page.inlineFiles?.refs,
+               drawn.todoRefs == page.todoRefs { return }
+            drawn = (page.text, page.typeSize, page.inlineFiles?.refs, page.todoRefs)
             renderRevision &+= 1
             let rev = renderRevision
             let expectedLease = leaseID
@@ -374,12 +378,14 @@ struct WebPage: UIViewRepresentable {
             sentPending = page.pending
             sentAllowsHtmlAnnotations = page.allowsHtmlAnnotations
             sentHtmlAnnotationCounts = page.htmlAnnotationCounts
+            sentInlineCounts = page.inlineFiles?.counts ?? [:]
+            let filesJSON = WebStrings.jsonLiteral(page.inlineFiles?.webMap ?? [:], fallback: "{}")
             let notesJSON = WebStrings.jsonLiteral(page.noteList, fallback: "[]")
             let pendingJSON = page.pending.map { WebStrings.jsonLiteral($0, fallback: "null") } ?? "null"
             let htmlCountsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
             let todoRefsJSON = WebStrings.jsonLiteral(page.todoRefs, fallback: "{}")
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON)})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), inlineMap: \(filesJSON), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON)})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -392,6 +398,12 @@ struct WebPage: UIViewRepresentable {
         /// what it was told last. (Called with every update of the view, which happens far more often than they change.)
         private func pushNotes() {
             guard ready, let page, let webView else { return }
+            let counts = page.inlineFiles?.counts ?? [:]
+            if sentInlineCounts != counts {
+                sentInlineCounts = counts
+                let json = WebStrings.jsonLiteral(counts, fallback: "{}")
+                webView.evaluateJavaScript("AH.setInlineBadges(\(json))", completionHandler: nil)
+            }
             if sentNotes != page.noteList {
                 sentNotes = page.noteList
                 webView.evaluateJavaScript(NotesPage.setNotes(page.noteList), completionHandler: nil)
@@ -518,6 +530,16 @@ struct WebPage: UIViewRepresentable {
                     }()
                     page.onExpand(item, composer, allowsHtml)
                 }
+            case "openInlineAsset":
+                guard let dict = body as? [String: Any],
+                      (dict["lease"] as? NSNumber)?.uint64Value == leaseID,
+                      (dict["rev"] as? NSNumber)?.uint64Value == renderRevision,
+                      let href = dict["href"] as? String else { return }
+                let anchor = (dict["rect"] as? [String: CGFloat]).flatMap { rect -> CGRect? in
+                    guard let x = rect["x"], let y = rect["y"], let w = rect["width"], let h = rect["height"] else { return nil }
+                    return CGRect(x: x, y: y, width: w, height: h)
+                }
+                page?.inlineFiles?.open(href, anchor: anchor)
             case "openLink":
                 if let raw = body as? String,
                    let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -641,6 +663,7 @@ final class ScriptProxy: NSObject, WKScriptMessageHandler {
     var leaseID: UInt64 = 0
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "openInlineAsset", !message.frameInfo.isMainFrame { return }
         if message.name == "ready" {
             entry?.isReady = true
             entry?.isLoading = false
