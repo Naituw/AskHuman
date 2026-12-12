@@ -165,7 +165,7 @@ fn session_title_rule(enabled: bool, mcp: bool, program: &str, agent: Option<Age
         "Never wait on it, retry it, or mention it in your replies; ignore any failure."
     };
     format!(
-        "- When the first concrete task of this conversation becomes clear, and again whenever I give you a new, independent task in the same conversation (including one returned by {handoff}), name the conversation by {how}. Do not rename for follow-ups, confirmations or tweaks of the current task. The title is a short, plain label of the task (about 8-24 characters, or 3-7 words) in the language I use, without paths, secrets, quotation marks or trailing punctuation. {finish}\n"
+        "- When the first concrete task of this conversation becomes clear, name the conversation by {how}. Keep the title across steps toward the same goal, including those returned by {handoff}. Rename only when my overall goal changes. The title is a short, plain label of the task (about 8-24 characters, or 3-7 words) in the language I use, without paths, secrets, quotation marks or trailing punctuation. {finish}\n"
     )
 }
 

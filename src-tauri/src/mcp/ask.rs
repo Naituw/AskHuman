@@ -1114,7 +1114,7 @@ stable todo ID, 1-based index, stored text, and attachment IDs on success.",
         name = "set_session_title",
         description = "Name the current conversation with a short, plain label of its task (about \
 8-24 characters, in the human's language, no paths or secrets). Call it when the first concrete \
-task becomes clear and again for each new, independent task; never for follow-ups. It updates the \
+task becomes clear and again only when the user's overall goal changes, never for follow-ups. It updates the \
 title AskHuman shows for this conversation, the terminal tab or multiplexer window around the \
 agent, and the agent's own conversation list where that is supported. Best effort: it needs no \
 retry, and a result that starts with `skipped` is not an error. Set `clear` to true to remove the \
