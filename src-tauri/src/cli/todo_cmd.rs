@@ -288,6 +288,7 @@ fn list(project: &str, args: &[String], lang: Lang) -> ! {
     exit(0);
 }
 
+/// One attachment as `list` shows it, a summary; [`print_todo`] adds where the file is.
 fn attachment_line(number: usize, attachment: &crate::todo_attachments::TodoAttachment) -> String {
     let unavailable = if attachment.available() {
         ""
@@ -333,43 +334,59 @@ fn print_todo(
     now_ms: u64,
     lang: Lang,
 ) {
-    print_line(
-        &i18n::tr(lang, "todo.showHeader")
+    for line in todo_lines(index, entry, viewer, now_ms, lang) {
+        print_line(&line);
+    }
+}
+
+/// The lines of [`print_todo`].
+fn todo_lines(
+    index: usize,
+    entry: &crate::todos::TodoEntry,
+    viewer: &Actor,
+    now_ms: u64,
+    lang: Lang,
+) -> Vec<String> {
+    let mut lines = vec![
+        i18n::tr(lang, "todo.showHeader")
             .replace("{n}", &index.to_string())
             .replace("{id}", &entry.id),
-    );
-    print_line(&entry.text);
-    print_line(&status_line(entry, viewer, now_ms, lang));
-    print_line(
-        &i18n::tr(lang, "todo.showRef")
+        entry.text.clone(),
+        status_line(entry, viewer, now_ms, lang),
+        i18n::tr(lang, "todo.showRef")
             .replace("{ref}", &crate::todo_refs::link(&entry.text, &entry.id)),
-    );
+    ];
     if let Some(agent) = entry.agent_kind.as_deref() {
-        print_line(&i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
+        lines.push(i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
     }
     if let Some(stamp) = i64::try_from(entry.created_at_ms / 1000)
         .ok()
         .filter(|seconds| *seconds > 0)
         .and_then(crate::local_time::absolute)
     {
-        print_line(&i18n::tr(lang, "todo.showAdded").replace("{time}", &stamp));
+        lines.push(i18n::tr(lang, "todo.showAdded").replace("{time}", &stamp));
     }
     if entry.attachments.is_empty() {
-        print_line(i18n::tr(lang, "todo.showNoAttachments"));
+        lines.push(i18n::tr(lang, "todo.showNoAttachments").to_string());
     } else {
-        print_line(i18n::tr(lang, "todo.showAttachments"));
+        lines.push(i18n::tr(lang, "todo.showAttachments").to_string());
         for (attachment_index, attachment) in entry.attachments.iter().enumerate() {
-            print_line(&attachment_line(attachment_index + 1, attachment));
+            lines.push(attachment_line(attachment_index + 1, attachment));
+            // The one that took the todo reads its files: say where they are (a missing one says so on
+            // the line above).
+            lines.push(format!(
+                "          {}",
+                i18n::tr(lang, "todo.attachmentPath").replace("{path}", &attachment.path)
+            ));
         }
     }
     if !entry.thread.is_empty() {
-        print_line(
-            &i18n::tr(lang, "todo.showThread").replace("{n}", &entry.thread.len().to_string()),
+        lines.push(
+            i18n::tr(lang, "todo.showThread").replace("{n}", &entry.thread.len().to_string()),
         );
-        for line in todo_command::thread_lines(&entry.thread, lang) {
-            print_line(&line);
-        }
+        lines.extend(todo_command::thread_lines(&entry.thread, lang));
     }
+    lines
 }
 
 /// The short tag `list` puts after a todo that is not simply waiting.
@@ -984,5 +1001,61 @@ mod tests {
         // An Agent's newer note has taken the reply up: nobody waits any more.
         entry.thread.push(note(3_000, &agent));
         assert_eq!(tag(&entry, &agent, Lang::En), None);
+    }
+
+    #[test]
+    fn show_and_claim_say_where_the_files_are_and_list_stays_a_summary() {
+        use crate::todo_attachments::{TodoAttachment, TodoAttachmentStorage};
+        use crate::todos::TodoEntry;
+        let attachment = |name: &str, storage, path: &str| TodoAttachment {
+            id: format!("id-{name}"),
+            name: name.into(),
+            size: 12,
+            is_image: false,
+            source_path: "/somewhere/else.txt".into(),
+            path: path.into(),
+            storage,
+            thumbnail_path: None,
+            source_modified_ms: None,
+            added_by: None,
+        };
+        let entry = TodoEntry {
+            id: "todo-1".into(),
+            text: "read these".into(),
+            attachments: vec![
+                attachment(
+                    "info.txt",
+                    TodoAttachmentStorage::Managed,
+                    "/state/todo-attachments/t1/info.txt",
+                ),
+                attachment(
+                    "huge.bin",
+                    TodoAttachmentStorage::Reference,
+                    "/work/huge.bin",
+                ),
+            ],
+            ..Default::default()
+        };
+        let viewer = Actor::Agent {
+            agent_kind: "cursor".into(),
+            session_id: Some("s1".into()),
+        };
+
+        let english = todo_lines(1, &entry, &viewer, 5_000, Lang::En).join("\n");
+        // The managed copy is what an Agent reads, whether or not the original is still where it was;
+        // a file that is not there says so on its own line.
+        assert!(
+            english.contains("path: /state/todo-attachments/t1/info.txt")
+                && english.contains("path: /work/huge.bin"),
+            "{english}"
+        );
+        assert!(english.contains("huge.bin (12 bytes, reference) [missing]"));
+        assert!(!english.contains("/somewhere/else.txt"));
+        let chinese = todo_lines(1, &entry, &viewer, 5_000, Lang::Zh).join("\n");
+        assert!(chinese.contains("路径：/work/huge.bin"), "{chinese}");
+
+        // `list` prints the same attachments by `attachment_line` alone: no path.
+        let summary = attachment_line(1, &entry.attachments[0]);
+        assert!(!summary.contains("/state/"), "{summary}");
     }
 }

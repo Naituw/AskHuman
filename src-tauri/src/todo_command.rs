@@ -1153,9 +1153,10 @@ fn render_list(entries: &[TodoEntry], viewer: &Actor, now_ms: u64) -> String {
             "   ref: {}",
             crate::todo_refs::link(&entry.text, &entry.id)
         ));
+        // The list is a summary: where the files are, and what is in them, comes with `get`.
         let may_change = entry.refusal_for(viewer, now_ms).is_none();
         for attachment in &entry.attachments {
-            lines.push(attachment_line(attachment, viewer, may_change));
+            lines.push(attachment_line(attachment, viewer, may_change, false));
         }
     }
     lines.join("\n")
@@ -1185,7 +1186,7 @@ fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) ->
         lines.push("Attachments:".to_string());
         let may_change = entry.refusal_for(viewer, now_ms).is_none();
         for attachment in &entry.attachments {
-            lines.push(attachment_line(attachment, viewer, may_change));
+            lines.push(attachment_line(attachment, viewer, may_change, true));
         }
     }
     if !entry.thread.is_empty() {
@@ -1196,8 +1197,14 @@ fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) ->
 }
 
 /// One attachment as an Agent reads it. `may_change` is whether the viewer may work on the todo at all
-/// (claimed by another conversation, or a reminder for the person, it may not).
-fn attachment_line(attachment: &TodoAttachment, viewer: &Actor, may_change: bool) -> String {
+/// (claimed by another conversation, or a reminder for the person, it may not); `with_path` adds where
+/// the file is, for an Agent that took the todo and has to read it (I11).
+fn attachment_line(
+    attachment: &TodoAttachment,
+    viewer: &Actor,
+    may_change: bool,
+    with_path: bool,
+) -> String {
     let storage = match attachment.storage {
         TodoAttachmentStorage::Managed => "managed",
         TodoAttachmentStorage::Reference => "reference",
@@ -1212,7 +1219,7 @@ fn attachment_line(attachment: &TodoAttachment, viewer: &Actor, may_change: bool
     } else {
         String::new()
     };
-    format!(
+    let mut line = format!(
         "   - {} (attachment id: {}, {} bytes, storage: {}, available: {}{})",
         attachment.name,
         attachment.id,
@@ -1220,7 +1227,11 @@ fn attachment_line(attachment: &TodoAttachment, viewer: &Actor, may_change: bool
         storage,
         attachment.available(),
         removable
-    )
+    );
+    if with_path {
+        line.push_str(&format!("\n     path: {}", attachment.path));
+    }
+    line
 }
 
 /// The English text of an error, for MCP results and for the terminal where no translation exists.
@@ -1501,13 +1512,16 @@ each, at most 20 per todo); larger files stay where they are and the todo keeps 
 Paths may be absolute or relative to the working directory. An agent can remove only attachments an agent \
 added (`list` and `get` mark them `removable`); the human removes the rest. It cannot change the \
 attachments of a todo another agent holds, or of a reminder meant for the human. Removing an attachment \
-never deletes the original file."
+never deletes the original file. To read an attachment, `get` and `claim` (CLI: `show`, `claim`) give its \
+`path`; through MCP they also return images and small text files (up to 16 KiB each) in the result itself, \
+for hosts that cannot open the path."
         }
         Lang::Zh => {
             "附件：`add` 与 `update` 会把本地文件复制进 AskHuman 的托管存储（单个最大 10 MiB，每条待办最多 20 个）；\
 更大的文件留在原处，待办只保存路径引用。路径可以是绝对路径，也可以相对于当前工作目录。Agent 只能移除 Agent \
 自己加的附件（`list` 与 `get` 会标出 `removable`），其余由人来移除；别的 Agent 认领着的待办、给人本人的提醒，\
-Agent 都不能改它的附件。移除附件不会删除原文件。"
+Agent 都不能改它的附件。移除附件不会删除原文件。要读附件：`get` 与 `claim`（CLI：`show`、`claim`）会给出它的 \
+`path`；走 MCP 时，图片和小文本文件（每个最大 16 KiB）还会直接放在结果里，给打不开路径的宿主用。"
         }
     }
 }
@@ -2592,6 +2606,40 @@ mod tests {
             what_is_attached(&store, &caller),
             [("owner.txt".to_string(), true)]
         );
+    }
+
+    #[test]
+    fn get_and_claim_give_the_path_of_each_attachment_and_list_does_not() {
+        let mut todo = entry(ID_A, "read these");
+        todo.attachments = vec![attachment("one", None)];
+        let text = |outcome: TodoOutcome| render_text(&outcome, &agent());
+        let got = text(TodoOutcome::Got {
+            index: 1,
+            entry: todo.clone(),
+            now_ms: T0,
+        });
+        assert!(
+            got.contains("path: /nonexistent/askhuman-test/one.txt"),
+            "{got}"
+        );
+        let claimed = text(TodoOutcome::Claimed {
+            index: 1,
+            entry: todo.clone(),
+            claim: Claim {
+                by: agent(),
+                at_ms: T0,
+                lease_until_ms: T0 + todos::DEFAULT_LEASE_MS,
+            },
+            renewed: false,
+            now_ms: T0,
+        });
+        assert!(claimed.contains("path: /nonexistent/askhuman-test/one.txt"));
+        let listed = text(TodoOutcome::Listed {
+            entries: vec![todo],
+            now_ms: T0,
+        });
+        assert!(listed.contains("one.txt (attachment id: one"), "{listed}");
+        assert!(!listed.contains("path:"), "{listed}");
     }
 
     #[test]
