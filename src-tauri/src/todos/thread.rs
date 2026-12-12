@@ -2291,20 +2291,22 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_read_is_named_in_the_note_with_its_path() {
-        let ghost = |directory: &Path| directory.join("ghost.md");
-        let zh = note_on_a_full_todo_for("zh", ghost);
-        assert!(
-            zh.starts_with("📎 未能附上 ghost.md：文件不存在，或不是可读的普通文件：/")
-                && zh.ends_with("/ghost.md"),
-            "{zh}"
+        let dir = tempfile::tempdir().unwrap();
+        let ghost = dir.path().join("ghost.md");
+        assert_eq!(
+            note_on_a_full_todo_for("zh", |_| ghost.clone()),
+            format!(
+                "📎 未能附上 ghost.md：文件不存在，或不是可读的普通文件：{}",
+                ghost.display()
+            )
         );
-        let en = note_on_a_full_todo_for("en", ghost);
-        assert!(
-            en.starts_with(
+        assert_eq!(
+            note_on_a_full_todo_for("en", |_| ghost.clone()),
+            format!(
                 "📎 Could not attach ghost.md: attachment does not exist or is not a readable \
-                 regular file: /"
-            ) && en.ends_with("/ghost.md"),
-            "{en}"
+                 regular file: {}",
+                ghost.display()
+            )
         );
     }
 
