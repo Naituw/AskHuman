@@ -552,6 +552,8 @@ pub enum UpdateError {
     UnknownAttachment,
     Persist,
     Attachment(String),
+    /// The Agent changing the attachments may not work on this todo (see [`Refusal`]).
+    Refused(Refusal),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,6 +578,7 @@ impl std::fmt::Display for UpdateError {
             Self::UnknownAttachment => write!(f, "attachment does not belong to this todo"),
             Self::Persist => write!(f, "failed to persist todos.json"),
             Self::Attachment(message) => f.write_str(message),
+            Self::Refused(_) => write!(f, "this todo is not an agent's to change"),
         }
     }
 }
@@ -629,6 +632,7 @@ pub fn update_with_attachments(
         keep_attachment_ids,
         add_paths,
         None,
+        now_ms(),
         cwd,
     )
 }
@@ -650,12 +654,14 @@ pub fn update_attachment_ids(
         add_paths,
         remove_attachment_ids,
         None,
+        now_ms(),
         cwd,
     )
 }
 
-/// [`update_attachment_ids`] on the given store. `added_by` is recorded on every attachment this call
-/// stages (`None`: a person did it).
+/// [`update_attachment_ids`] on the given store. `added_by` is the Agent that does it, recorded on every
+/// attachment this call stages and held to the rules of working on a todo as of `now_ms` (`None`: a
+/// person did it, whom no rule restricts).
 #[allow(clippy::too_many_arguments)]
 pub fn update_attachment_ids_at(
     path: &Path,
@@ -665,6 +671,7 @@ pub fn update_attachment_ids_at(
     add_paths: &[String],
     remove_attachment_ids: &[String],
     added_by: Option<&Actor>,
+    now_ms: u64,
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
     let current = list_at(path, project)
@@ -703,6 +710,7 @@ pub fn update_attachment_ids_at(
         &keep_ids,
         add_paths,
         added_by,
+        now_ms,
         cwd,
     )
 }
@@ -1047,6 +1055,7 @@ fn update_with_attachments_at(
     keep_attachment_ids: &[String],
     add_paths: &[String],
     added_by: Option<&Actor>,
+    now_ms: u64,
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
     let text = text.trim().to_string();
@@ -1058,6 +1067,10 @@ fn update_with_attachments_at(
         .into_iter()
         .find(|entry| entry.id == id)
         .ok_or(UpdateError::NotFound)?;
+    // Refuse before copying any file; the check is repeated under the lock that writes.
+    if let Some(refusal) = added_by.and_then(|actor| snapshot.refusal_for(actor, now_ms)) {
+        return Err(UpdateError::Refused(refusal));
+    }
     let snapshot_ids: Vec<String> = snapshot
         .attachments
         .iter()
@@ -1099,6 +1112,9 @@ fn update_with_attachments_at(
         .get_mut(project.trim())
         .and_then(|entries| entries.iter_mut().find(|entry| entry.id == id))
         .ok_or(UpdateError::NotFound)?;
+    if let Some(refusal) = added_by.and_then(|actor| entry.refusal_for(actor, now_ms)) {
+        return Err(UpdateError::Refused(refusal));
+    }
     let current_ids: Vec<String> = entry
         .attachments
         .iter()

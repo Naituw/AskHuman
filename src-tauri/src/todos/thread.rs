@@ -401,6 +401,16 @@ fn append_at(
     Ok(Appended { entry, item })
 }
 
+/// What a failed change of a todo's attachments is for whoever wrote on its thread.
+fn on_thread(error: super::UpdateError) -> ThreadError {
+    match error {
+        super::UpdateError::NotFound => ThreadError::NotFound,
+        super::UpdateError::Persist => ThreadError::Persist,
+        super::UpdateError::Refused(refusal) => ThreadError::Refused(refusal),
+        other => ThreadError::Attachment(other.to_string()),
+    }
+}
+
 /// Writes a note on a todo. `raw_paths` are local files to attach to the todo and mention in the note
 /// (relative ones resolve against `cwd`); `by` is recorded as the one who attached them.
 #[allow(clippy::too_many_arguments)]
@@ -437,13 +447,10 @@ pub fn write_note_at(
             raw_paths,
             &[],
             by.is_agent().then_some(by),
+            now_ms,
             cwd,
         )
-        .map_err(|error| match error {
-            super::UpdateError::NotFound => ThreadError::NotFound,
-            super::UpdateError::Persist => ThreadError::Persist,
-            other => ThreadError::Attachment(other.to_string()),
-        })?;
+        .map_err(on_thread)?;
         files = updated
             .attachments
             .iter()
