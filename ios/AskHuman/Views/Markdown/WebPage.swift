@@ -219,6 +219,8 @@ struct WebPage: UIViewRepresentable {
     var pending: NotesPage.Anchor?
     var allowsHtmlAnnotations: Bool = false
     var htmlAnnotationCounts: [String: Int] = [:]
+    /// How the todos the text links to stand, by id (`TodoRefs.words`): the page draws each link as a chip of that look.
+    var todoRefs: [String: String] = [:]
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
@@ -266,7 +268,7 @@ struct WebPage: UIViewRepresentable {
         private var page: WebPage?
         private var ready = false
         private var failed = false
-        private var drawn: (text: String, typeSize: DynamicTypeSize)?
+        private var drawn: (text: String, typeSize: DynamicTypeSize, todoRefs: [String: String])?
         /// How often the page was loaded again after its web content process ended.
         private var reloads = 0
         private var watchdog: Task<Void, Never>?
@@ -362,8 +364,8 @@ struct WebPage: UIViewRepresentable {
 
         private func renderIfNeeded() {
             guard ready, let page, let webView else { return }
-            if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize { return }
-            drawn = (page.text, page.typeSize)
+            if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.todoRefs == page.todoRefs { return }
+            drawn = (page.text, page.typeSize, page.todoRefs)
             renderRevision &+= 1
             let rev = renderRevision
             let expectedLease = leaseID
@@ -375,8 +377,9 @@ struct WebPage: UIViewRepresentable {
             let notesJSON = WebStrings.jsonLiteral(page.noteList, fallback: "[]")
             let pendingJSON = page.pending.map { WebStrings.jsonLiteral($0, fallback: "null") } ?? "null"
             let htmlCountsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
+            let todoRefsJSON = WebStrings.jsonLiteral(page.todoRefs, fallback: "{}")
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON)})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON)})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -845,6 +848,11 @@ enum WebStrings {
             "showHtmlPreview": String(localized: "Show HTML preview"),
             "htmlTooLarge": String(localized: "HTML preview exceeds the 256 KB safety limit; showing source"),
             "htmlTooMany": String(localized: "Auto-preview limit reached; tap Preview to render"),
+            "todoPending": String(localized: "To do"),
+            "todoClaimed": String(localized: "In progress"),
+            "todoWaiting": String(localized: "Waiting for your reply"),
+            "todoDone": String(localized: "Done"),
+            "todoGone": String(localized: "Not on this Mac"),
         ]
         guard let data = try? JSONEncoder().encode(words), let text = String(data: data, encoding: .utf8) else { return "{}" }
         cachedLocalization = localization

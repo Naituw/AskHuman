@@ -1,4 +1,5 @@
 import SwiftUI
+import AHCore
 import AHMarkdown
 
 /// Renders Markdown as native SwiftUI blocks.
@@ -7,6 +8,7 @@ struct MarkdownView: View {
     var baseFont: Font = .body
 
     @Environment(LinkPresenter.self) private var links
+    @Environment(\.todoRefs) private var todoRefs
     /// The search of the screen, which the text takes part in (see `Find/`).
     @Environment(\.findSession) private var session
     @State private var find = TextFind()
@@ -21,7 +23,7 @@ struct MarkdownView: View {
         .environment(\.textFind, session == nil ? nil : find)
         .modifier(WideBlockPresentation())
         .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in links.request(url) })
+        .environment(\.openURL, OpenURLAction { url in links.request(url, todoRefs: todoRefs) })
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { syncFind() }
         .onChange(of: text) { syncFind() }

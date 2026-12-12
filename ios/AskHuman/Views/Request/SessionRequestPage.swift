@@ -255,6 +255,7 @@ struct SessionRequestPage: View {
                 inputTarget: { inputs.target(RequestInput(requestID: item.id, subquestion: $0)) },
                 annotations: host, onSettled: { settled(item) }
             )
+            .todoLinks(macId: item.macId, refs: item.view?.refs ?? [])
             .transition(cardTransition)
         } else {
             NoteVisitCard(
@@ -265,6 +266,7 @@ struct SessionRequestPage: View {
                 failure: failure(for: item), cancelFailed: cancelFailures.contains { $0.id == item.id }, focus: noteFocus(for: item.id),
                 receive: { send(item, action: .received) }, settled: { settled(item) }
             )
+            .todoLinks(macId: item.macId, refs: item.view?.refs ?? [])
             .transition(cardTransition)
             .onChange(of: item.noteReplyRejection) { _, rejection in
                 if rejection == .needsWake, visit.isLast, !store.notePageBusy, wake == nil {

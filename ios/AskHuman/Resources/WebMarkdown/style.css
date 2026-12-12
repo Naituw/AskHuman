@@ -15,6 +15,8 @@
   /* Notes written on the text (docs/specs/message-annotations.md D12): the system purple, which keeps them apart from
      the blue of a selection and of links. */
   --note: #af52de;
+  /* A todo that waits for the person (docs/specs/todo-collaboration.md D7): the system orange. */
+  --wait: #ff9500;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -30,6 +32,7 @@
     --quote-border: rgba(235, 235, 245, 0.3);
     --btn-bg: rgba(60, 60, 67, 0.85);
     --note: #bf5af2;
+    --wait: #ff9f0a;
   }
 }
 
@@ -434,6 +437,56 @@ span.md-inline-file.is-unavailable {
   text-decoration: underline dashed;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+/* Links to a todo (docs/specs/todo-collaboration.md D7): a chip with a mark of the todo's state before its label. The
+   mark is a ring that fills as the todo goes on (half: an agent is on it; solid orange: it waits for the person;
+   solid green: done); a todo the Mac no longer has is dashed and struck through. */
+a.md-todo-ref {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 0.6em 0 0.5em;
+  border-radius: 999px;
+  background: var(--code-bg);
+  color: var(--fg);
+  text-decoration: none;
+  line-height: 1.55;
+  vertical-align: baseline;
+}
+a.md-todo-ref::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.62em;
+  height: 0.62em;
+  margin-right: 0.4em;
+  border: 0.13em solid var(--fg2);
+  border-radius: 50%;
+  vertical-align: 0;
+}
+a.md-todo-ref.is-claimed::before {
+  border-color: var(--link);
+  background: linear-gradient(90deg, var(--link) 50%, transparent 50%);
+}
+a.md-todo-ref.is-waiting {
+  background: rgba(255, 149, 0, 0.18);
+}
+a.md-todo-ref.is-waiting::before {
+  border-color: var(--wait);
+  background: var(--wait);
+}
+a.md-todo-ref.is-done {
+  color: var(--fg2);
+}
+a.md-todo-ref.is-done::before {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+a.md-todo-ref.is-gone {
+  color: var(--fg2);
+  text-decoration: line-through;
+}
+a.md-todo-ref.is-gone::before {
+  border-style: dashed;
 }
 .md-inline-ico {
   display: inline-block;

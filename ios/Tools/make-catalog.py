@@ -817,6 +817,27 @@ ZH = {
     "Release to see this session's history": "松手查看此会话的历史",
     "Pull down to load earlier records": "下拉加载更早的记录",
     "Release to load earlier records": "松手加载更早的记录",
+    # Todos as a place Agents and the person work together (docs/specs/todo-collaboration.md); the words follow the desktop's todo window
+    "%@ answered": "%@ 已回答",
+    "Agents will not claim or complete it.": "Agent 不会认领或完成它。",
+    "Completed by %@": "%@ 完成",
+    "In progress": "进行中",
+    "In progress · %@": "进行中 · %@",
+    "It was removed, or it has not reached %@ yet.": "它已被删除，或还没同步到 %@。",
+    "No answer": "未回答",
+    "Not on this Mac": "不在这台 Mac 上",
+    "Notes can be written when the Mac is reachable.": "Mac 可连接时才能写入内容。",
+    "Nothing here yet. Write a note: an Agent that works on this todo reads it.": "这里还没有内容。写点什么，处理这条待办的 Agent 会读到。",
+    "Release the claim": "释放认领",
+    "Reminder only": "仅提醒我",
+    "Showing the latest %lld of %llu.": "显示最新的 %lld / %llu 条。",
+    "The todo goes back to the queue for any Agent to take.": "这条待办会回到队列，任何 Agent 都可以重新认领。",
+    "Thread": "线程",
+    "Waiting for your reply": "等你回复",
+    "Write a note on this todo…": "给这条待办写点什么…",
+    "You": "你",
+    "You answered": "你已回答",
+    "Todo details": "待办详情",
 }
 
 # Shown by iOS itself when a push cannot be decrypted by the notification extension.

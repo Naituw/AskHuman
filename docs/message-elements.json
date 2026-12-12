@@ -106,15 +106,15 @@
       },
       "phone": {
         "status": "shipped",
-        "behavior": "Written out as text for now (the label and a short id). A chip that opens a native todo page comes with the message_refs capability."
+        "behavior": "A chip in the web page whose ring follows the state of the todo (pending, in progress, waiting for the person, done, gone), and a plain link in the native renderer; either opens a native page of the todo: who is on it, its thread, and a field for a note on the thread (a finished todo is read only). A phone without the message_refs capability gets the label and a short id as text."
       },
       "im": {
         "status": "shipped",
         "behavior": "Written out as text, label and short id, before the message is sent. An askhuman: link never reaches an IM channel."
       },
       "text": "The label is the visible text; the state decoration is drawn beside it and is never part of the text, so search, copy and annotation are unaffected.",
-      "sidecar": "none today (the Mac resolves the id itself); the refs sidecar comes with the phone chip",
-      "capability": "message_refs (planned, for the phone)",
+      "sidecar": "refs on a request and on each exchange of the history (kind, id, state, project), for the phone that says message_refs; the page of one todo is pulled with todo.get when it is opened",
+      "capability": "message_refs (the phone says it in hello; without it the Mac writes the links out as text)",
       "legacy": "Plain text with the label readable.",
       "security": "Opens in the app only and is never handed to the system to open. The person may write on the thread of an open todo; a finished one is read only. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
       "specs": [],
@@ -131,7 +131,16 @@
         "src/views/popup/TodoMentionMenu.vue",
         "src-tauri/src/channels/conversation.rs",
         "src-tauri/src/ios/views.rs",
-        "src-tauri/src/ios/history_view.rs"
+        "src-tauri/src/ios/history_view.rs",
+        "src-tauri/src/ios/wire.rs",
+        "ios/Packages/AskHumanKit/Sources/AHProtocol/Messages.swift",
+        "ios/Packages/AskHumanKit/Sources/AHMarkdown/TodoRef.swift",
+        "ios/AskHuman/Resources/WebMarkdown/render.js",
+        "ios/AskHuman/Resources/WebMarkdown/style.css",
+        "ios/AskHuman/Views/Markdown/LinkPresenter.swift",
+        "ios/AskHuman/Views/Markdown/TodoRefsEnvironment.swift",
+        "ios/AskHuman/Views/Todos/TodoRefPresenter.swift",
+        "ios/AskHuman/Views/Todos/TodoDetailView.swift"
       ]
     },
     {

@@ -22,6 +22,7 @@ struct WebMarkdownView: View {
     @Environment(\.launchOptions) private var launch
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LinkPresenter.self) private var links
+    @Environment(\.todoRefs) private var todoRefs
     @Environment(AppStore.self) private var store: AppStore?
     @State private var height: CGFloat
     @State private var phase = WebPhase.loading
@@ -62,10 +63,11 @@ struct WebMarkdownView: View {
                 // (Read here, in the body, so that a note written or a passage chosen draws the view again.)
                 WebPage(
                     text: text, typeSize: typeSize, timeout: launch.webTimeout, height: $height, phase: $phase,
-                    onLink: { links.tapped($0) }, onSettled: settle,
+                    onLink: { [todoRefs] in links.tapped($0, todoRefs: todoRefs) }, onSettled: settle,
                     notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending,
                     allowsHtmlAnnotations: allowsInlineHtmlAnnotations,
-                    htmlAnnotationCounts: inlineHtmlAnnotationCounts
+                    htmlAnnotationCounts: inlineHtmlAnnotationCounts,
+                    todoRefs: todoRefs?.words ?? [:]
                 )
                 // Scope the fade to opacity alone so phase changes never animate the outer frame height.
                 .opacity(phase == .loading ? 0 : 1)

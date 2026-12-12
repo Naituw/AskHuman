@@ -385,6 +385,7 @@ private struct RequestPage: View {
             } else if let item = store.displayItem(id: id) {
                 if item.view?.confirm != nil {
                     ConfirmScreen(item: item, history: history)
+                        .todoLinks(macId: item.macId, refs: item.view?.refs ?? [])
                 } else {
                     LoadingRequest(item: item)
                 }
