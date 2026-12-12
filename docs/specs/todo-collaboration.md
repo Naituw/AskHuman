@@ -39,6 +39,7 @@
 | D24 | 工作区：**独立 Dev Worktree**（`HumanInLoop-todo-collab`，分支 `feat/todo-collaboration`，从 main 开），暂不挂渠道预设（P5 前再问） | ✅ | 第 8 轮 Q3 |
 | D25 | I1、I2、I3、I7、I9 一并定稿（随时能改） | ✅ | 第 8 轮 Q5 |
 | D26 | **Cursor 离开回执也带待办提示**：开了「离开时汇报后结束」的用户，Cursor 带理由升级得到的回执在项目里有 Agent 可认领的待办时多一段话——优先认领一条自己能自主完成的，做完照常走 AskHuman 交接，**没有可自主完成的了才结束本轮**；完成汇报与阻塞汇报一视同仁（不看是不是 whats_next）。没有可认领的待办时回执**一字不变**（中英各一份，有哈希钉着）；有待办的变体**只出英文**（回执只给 Agent 看）。这句话与离开自动回复里 D19 的那行**共用同一个措辞**，**不写数量、不写「新答复」数**（Agent 自己 `todo list` 就能看到），措辞带鼓励（「用户要求稍后完成、现在不在，请优先认领一条你能自主完成的」）。原来「M 条有新答复」的信号改由 `todo list` 在该待办的状态后标出（只对 Agent 读者、只对没人认领的待办）。Cursor 协议规则句与设置页提示同步改 | ✅ | 第 9 轮 Q3 + 设计两轮 |
+| D27 | **Codex 复核后的修复口径**（做法见 13.14）：① 卡片答案写进发问的那个项目，同步副本不再随机落点；② `update` 改附件与 `note` / `done` 同一条规则（别的 Agent 认领着的、「仅提醒我」的待办，Agent 不可改附件），D21 仍按类别（`added_by` 是不是 Agent）判断、不分会话；③ I11 落地：CLI 与 MCP 给路径，MCP 另附图片与小文本内容块（图片单个 ≤ 4 MiB、合计 ≤ 8 MiB；文本单个 ≤ 16 KiB、合计 ≤ 48 KiB）；④ 卡片答复带的文件：线程满时直接挂到待办上，挂不上时在线程留一条备注，不再只记日志；⑤ 跨项目引用的面板只读（按 I12 字面）。①–④ 与 Codex 在讨论里达成一致；⑤ 的读法（与 D7「可当场回复」的张力）等你确认 | 🔶 | Codex 复核 · 第 10 轮 |
 | I1 | 引用语法 `[标签](askhuman://todo/<id>)`；`ref` 由 `todo` 工具返回，Agent 原样粘贴，不手写 id | ✅ | §6 · 第 8 轮 Q5 |
 | I2 | whats-next 里「选中待办」保持现状（立即出队进历史）；只有显式认领才出现「进行中」 | ✅ | §5.5 · 第 8 轮 Q5 |
 | I3 | 旧工具名 `todo_add` / `todo_list` / `todo_update` / `todo_complete` 留作静默别名；CLI 同时接受序号与稳定 id（短前缀） | ✅ | §4 · 第 8 轮 Q5 |
@@ -370,7 +371,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 - **R3 跨机重复认领**：认领是建议性的（D13）：两台 Mac 上的 Agent 可能同时认领、做同一条待办，较早的认领胜出，另一个在下次写入时才知道。⚡ 下线后，没有「自动派发」会让两台 Mac 同时去做同一条；风险只剩两个 Agent 几乎同时认领。
 - **R4 线程会增长**（O8 ❓）：需要上限或折叠；完成后的待办线程保留多久、历史条数上限与 `todo_history_limit` 怎么配合，实现计划阶段定数字（原则见决定一览 O8）。
 - **R5 旧客户端看到 chip**：退化为普通链接，标签可读（§6.4）。
-- **R6 沙箱宿主读附件**（I11 🔶）：MCP 能回图片 / 小文本内容，CLI 只给路径；沙箱里的 Agent 能不能读路径取决于宿主。默认：`todo get` 在 MCP 下沿用 ask 读回用户文件的做法（图片回 `ImageContent`、小文本内联），其余给路径；CLI 给路径。读不到时 Agent 要换 MCP 模式，这是 §3 的同一条理由。
+- **R6 沙箱宿主读附件**（I11 🔶）：MCP 能回图片 / 小文本内容，CLI 只给路径；沙箱里的 Agent 能不能读路径取决于宿主。默认：`todo get` 在 MCP 下沿用 ask 读回用户文件的做法（图片回 `ImageContent`、小文本内联），其余给路径；CLI 给路径。读不到时 Agent 要换 MCP 模式，这是 §3 的同一条理由。 已落地，见 13.14。
 - **R7 Agent 长期占着不放**：靠租约到期 + 人工强制释放兜底。
 - **R8 范围膨胀**：这份设计横跨 todo 模型、MCP / CLI、消息元素、同步、手机、IM。实施要分阶段，每阶段独立可发布（建议顺序：命令层 + 单一工具 → 认领与完成者记录 → 线程 + 同步 → 引用与右侧面板 → 手机与 IM）。顺序还没和用户确认。
 - **R9 无人值守批处理的行为变了**（D15 的代价）：以前 ⚡ 待办在没开离开模式时也会被 `whats-next` 自动出队、不用人在场；下线后，没开离开模式时 `whats-next` 会一直等人回答，要批处理就得开离开模式，由离开回复里的一行提示让 Agent 自己 `todo list` / `todo claim`。这是用户明确想要的方向（「让 Agent 自主去决定后面的步骤」），风险是依赖 Agent 是否肯主动去看、去认领：那一行提示的措辞（D19）决定了效果，值得上线后观察。
@@ -556,7 +557,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 ## 13. 实现进度（滚动更新，记录实现过程中的发现与自行做的小决定）
 
 - 工作树：`/Users/wutian/Developer/HumanInLoop-todo-collab`，分支 `feat/todo-collaboration`（从 main 开）。
-- 状态：**P0（`94f1c380`）、P1（`fed28ffa`）、P2（`9015dffa`）、P3a（`9d9bd59f`）、P3b（`53184bdb`）、P3c（`14190bb3`）、P3d（`e60590f1`）、P4a（`f47e1e5a`）、P4b（`251a94da`，随带 CLI 修正 `0e2b05f0`）、P4c（`7f09560d`，随带标签修正 `6f92ee54`、输入法组字测试 `6a15aac7`）、P5a（`791ac6a3`）、P5b（`16a8f897` 线协议与 Mac 端，`42099804` 手机引擎）、P5c（`c90c799e` 链接识别与能力位，`248108da` 手机界面）、P6（`8a0b50cb`）全部完成并验证；另有 Mac ↔ 手机引擎的端到端测试（`da807533`）。P0–P6 到此做完；要你定的事与合并说明见 13.12。**
+- 状态：**P0（`94f1c380`）、P1（`fed28ffa`）、P2（`9015dffa`）、P3a（`9d9bd59f`）、P3b（`53184bdb`）、P3c（`14190bb3`）、P3d（`e60590f1`）、P4a（`f47e1e5a`）、P4b（`251a94da`，随带 CLI 修正 `0e2b05f0`）、P4c（`7f09560d`，随带标签修正 `6f92ee54`、输入法组字测试 `6a15aac7`）、P5a（`791ac6a3`）、P5b（`16a8f897` 线协议与 Mac 端，`42099804` 手机引擎）、P5c（`c90c799e` 链接识别与能力位，`248108da` 手机界面）、P6（`8a0b50cb`）全部完成并验证；另有 Mac ↔ 手机引擎的端到端测试（`da807533`）。P0–P6 到此做完；要你定的事与合并说明见 13.12；Codex 复核后的修复见 13.14。**
 
 ### 13.1 P0 ⚡ 下线（实现记录）
 
@@ -980,3 +981,76 @@ CLI 中文标签：[人类在上一条 Agent 留言之后回复了：用 `todo s
 - **真 Cursor Agent 拿到新回执后的实际行为**（会不会真的去认领、没有可做的时候会不会正确结束）：要新开 Cursor 会话，按你的规则默认禁止，没做。要验证的话，我会先通过 AskHuman 申请。
 - Cursor 规则文件里那句「授权结束」要等你装上带本次改动的 AskHuman 并刷新集成之后才会换成新句；在那之前，旧规则句（「…授权立即结束…」）与新回执并存，Agent 可能有一次摇摆。回执自己写明了授权条件，所以不会因此没法结束。
 - 没有重跑 iOS 构建与 `TodoCollabE2ETests`：这一轮没碰手机线协议或 iOS 代码；合进来的 main 提交也只涉及 Rust 与前端的会话标题。
+
+### 13.14 Codex 复核后的修复（实现记录；提交见本节末尾）
+
+**来由**：Codex 会话 `01a267a1-…` 复核本分支，给了 5 条（`待办协作修复清单.md` 与复现脚本 `todo-review.mjs`）。你让我先识别其中过度防御的、再把实际存在的修好，并用 Codex Worker 与那个会话讨论到一致，谈不拢才来找你。
+
+**分诊**
+
+| # | 复核结论 | 根因 | 修法 | 我顶回的过度要求 |
+|---|---|---|---|---|
+| 01 卡片显示已回复、线程却没有答案 | **真问题** | 卡片答复落点用的 `project_of` 取「第一个持有该待办 id 的项目」。同一仓库的多个检出是同一个云端项目，同步（`apply.rs::materialize`）把同一个待办写进每个本地项目键，所以 id 并不唯一；`HashMap` 的遍历顺序每次读回都不同，答案随机落进一份没有这道问题的副本。`TodoFile::locate` 早就按副本写了，唯独这里漏了 | 协调器把发问的项目传进来（卡片任务本来就带它，不动 IPC 协议）；`project_for_card`：发问项目还持有这道问题就写它；否则按名字序找「同时有该待办 id 与该问题 id」的副本；再不然（问题已消失）退到任一持有该待办的项目，保住 `ItemNotFound` 与 `NotFound` 的区分 | 「保存失败时应能恢复或重试」：决定先于写线程落盘（`decide_with_receipt`），重启会重放；`todos.json` 写不进去是磁盘级故障，所有待办操作同样失败，为卡片单做重试队列是过度防御 |
+| 02 别的会话能改认领者与「仅提醒我」的附件 | **真问题（一半）** | `update`（增删附件）绕过了 `note` / `done` 都在用的「不得处理」规则 | `update` 与它们同一条规则：别的 Agent 认领着的、「仅提醒我」的待办，Agent 不可改附件；入口先拒（免得先拷贝文件），写盘的锁内再核一次（`UpdateError::Refused`）；被拒时 `removable` 显示 false。认领者本人改附件仍续租，别人被拒不续租；人不受限 | 「按添加者的**会话**核对删除权限」（脚本里的 `02 other author`）：D21 是你定的「Agent 能删 Agent 加的、人加的要人来删」，保护的是人的附件，规格与 P1 汇报写的都是 `added_by` 是不是 Agent，没有会话这一层；没有认领的待办任何 Agent 都能处理（D13 认领只是建议性的）；会话级会让「新会话清理上个会话挂的附件」永远做不到。Codex 在第 1 轮撤回了这条要求 |
+| 03 接手待办时 Agent 只看到文件名，拿不到内容 | **真问题（我漏做了你已定稿的 I11）** | P1 没做 I11 | CLI `show` / `claim` 每个附件加 `path:`（`list` 保持摘要）；MCP `get` / `claim` 的文本里每个附件加 `path`，并追加内容块：图片回 `ImageContent`，小文本（可读、UTF-8、无 NUL）回独立文本块；总量封顶，超限、缺失、不是文本的只给路径。`path` 用记录里的路径（托管副本，或引用型附件的原路径），「原文件已删、托管副本仍在」照样能读 | 阈值是我拍的（图片单个 ≤ 4 MiB、合计 ≤ 8 MiB；文本单个 ≤ 16 KiB、合计 ≤ 48 KiB），规格只写了「小文本」；Codex 说 I11 没规定阈值，作初值可以 |
+| 04 仅用附件回答时只保存一个 📎 | **真问题（边角）** | 「指针备注」占线程名额而文件本身不占，线程满 50 项时文件被连带丢掉；附件已满 20 个时整批被拒，两种失败都只写日志，答复却已记成成功 | 线程满：文件直接挂到待办上，不写指针备注；挂不上（附件已满，或别的原因）：在线程上追加一条署名「你」的备注，说明哪几个文件没挂上、为什么，Agent 与本人读线程都看得到；两个上限同时满、备注也写不下时仍只记日志（接受的边界） | 「答案 + 附件 + 记录原子提交」「失败后可重试的通道」：要把 `answer_at` 与 `write_note_at` 重构成同锁事务，触发条件是线程恰好填满同时有一张带文件的卡被回答，代价与收益不成比例。「同一答复恢复重放不重复创建文件」本来就成立（重放时 `AlreadyAnswered`，只在答复成功后才挂文件），补了测试锁住 |
+| 05 跨项目引用面板可以直接修改别的项目 | **按 I12 字面是真问题；读法请你确认** | 面板不知道提问来自哪个项目，只按「是否已完成」决定只读 | `todos_get_ref(id, project)` 先取来源项目里的那份副本（同步副本场景下就是同项目、可写）；面板接收来源项目（弹窗 = 弹窗的项目，History = 条目的项目；host 拿不到就不限制）；跨项目：隐藏回复框、回答、删除，因此也没有对应快捷键，留一行提示，保留「在待办窗口打开」 | 「按同步 identity 比较项目」：副本场景已被「来源项目优先」覆盖，再引入 identity 是过度。**读法上的张力**：D7 写的是「点击在右侧面板打开待办（含线程，可当场回复）」，I12 写的是「跨项目引用：人点开不受限（只读面板）」，§6.5 写的是「点击只开只读面板（回复框是人主动输入）」。我与 Codex 都按 I12 字面读成「跨项目只读」；如果你的本意是「只读」只指打开本身没有副作用，把 `TodoRefPanel.vue` 里的 `elsewhere` 判断去掉即可恢复（一行）|
+
+**会话级删除之外，我没有采纳的别的要求**：无。Codex 第 1 轮的回答是 01、02、03、05 同意，04 的「超过 20 个附件只记日志」不同意（附件已满时整批被拒，`todo_attachments.rs` 里有测试，而答复却已记成成功）；我接受了他的最低要求（让用户知道附件没保存），做成上表里的那条备注，其余没做。
+
+**改动的文字（之前 → 之后）**
+
+1. 「仅提醒我」被拒时的错误（`error_text`）：
+   - 之前：`Refused: "…" is a reminder the human set for themself, so no agent may claim, complete or write on it. Leave it for them.`
+   - 之后：`Refused: "…" is a reminder the human set for themself, so no agent may claim, complete, write on or change the attachments of it. Leave it for them.`
+2. 别的 Agent 认领着的待办上改附件被拒（新增，`update` 以前不会被拒）：
+   - `Refused: this todo is in progress, claimed by <who> since <since> (lease until <until>), so you cannot change its attachments. Ask the human, or wait until it is released.`
+3. `get` / `claim`（MCP）与 `show` / `claim`（CLI）里每个附件多一行路径（`list` 不变）：
+   - MCP：`   - spec.md (attachment id: …, 12 bytes, storage: managed, available: true, removable: true)` 下一行 `     path: /…/spec.md`
+   - CLI（英文）`path: /…/spec.md`，（中文）`路径：/…/spec.md`
+4. MCP `get` / `claim` 结果后追加的内容块：文本 `Contents of attachment `spec.md` (attachment id: …):\n<内容>`；图片先一块 `Attachment `shot.png` (attachment id: …):` 再一块图片。
+5. `todo help attachments`（英文，句子中间新增两句）：
+   - 之前：`…the human removes the rest. Removing an attachment never deletes the original file.`
+   - 之后：`…the human removes the rest. It cannot change the attachments of a todo another agent holds, or of a reminder meant for the human. Removing an attachment never deletes the original file. To read an attachment, `get` and `claim` (CLI: `show`, `claim`) give its `path`; through MCP they also return images and small text files (up to 16 KiB each) in the result itself, for hosts that cannot open the path.`
+   - 中文：`…其余由人来移除。移除附件不会删除原文件。` → `…其余由人来移除；别的 Agent 认领着的待办、给人本人的提醒，Agent 都不能改它的附件。移除附件不会删除原文件。要读附件：`get` 与 `claim`（CLI：`show`、`claim`）会给出它的 `path`；走 MCP 时，图片和小文本文件（每个最大 16 KiB）还会直接放在结果里，给打不开路径的宿主用。`
+6. MCP `todo` 工具说明：`` `get` shows one todo in full, with its thread (`todoId`) `` → `` `get` shows one todo in full, with its thread and what its attachments hold (`todoId`) ``。
+7. 线程上的备注（新增，卡片答复的文件没挂上时，数据里写一份，按用户语言）：英文 `📎 Could not attach spec.md, shot.png: a todo can have at most 20 attachments`，中文 `📎 未能附上 spec.md, shot.png：a todo can have at most 20 attachments`（最多列 5 个名字，其余写成 `(+N)`；原因是原始错误，英文）。
+8. 弹窗里引用面板的提示（新增，跨项目时）：英文 `From the project <name>. Open it in the todo window to reply.`，中文 `来自项目 <name>，要回复请在待办窗口打开。`
+
+**验证（本轮实际跑过的）**
+
+- 复现脚本（你的 `todo-review.mjs`，私有账号夹具，不碰真实账号），同一份脚本、修复前（HEAD `2446fd11` 的二进制）与修复后（`./scripts/install.sh` 装的新二进制）：
+
+  | 项 | 修复前 | 修复后 |
+  |---|---|---|
+  | 01 control | PASS | PASS |
+  | 01 two replicas | FAIL（回复 8、落了 4） | PASS（回复 8、落了 8） |
+  | 02 held attachments | FAIL（attach 0、detach 0、属主的文件被删） | PASS（attach 1、detach 1、属主的文件在） |
+  | 02 other author | FAIL | FAIL（有意：D21 按类别，见上表；Codex 已撤回这条预期） |
+  | 02 reminder | FAIL（status 0） | PASS（status 1） |
+  | 03 CLI | FAIL | PASS |
+  | 03 MCP | FAIL（只有一块文本） | PASS（两块文本，含内联内容） |
+
+- 单测（都在沙箱账号里读写，没碰真实账号）：
+  - 01：8 个没见过这道问题的副本 × 6 轮（`HashMap` 读回顺序每次不同，按 id 找落对的概率只有 1/9，6 轮几乎必挂）、两个副本都有同一问题时按卡片的项目落、卡片的项目已不存在时落到仍持有该问题的副本（并保持「待办不存在」与「问题不存在」两种错误可分）、两道题要答完最后一道才解除等待。变异检查：把落点换回旧的「第一个持有该待办 id 的项目」，新增的 3 个测试都失败，还原后 `todos::thread` 30 条全过。
+  - 02：命令层（认领中的别的会话 / 仅提醒我的：增、删都被拒，文件没留下，认领者与人不被拒，认领到期后别人可以改；被拒的待办不续租）、存储层（命令层的检查被绕过时锁内仍拒）、`removable` 随能否处理而变。
+  - 03：CLI 的路径行（中英文，托管与引用型，`list` 不带路径）、渲染文本的路径行、MCP 内容块（小文本、图片、过大 / 二进制 / 非 UTF-8 / 缺失 / 目录不给、图片与文本各自的总量封顶、内容块跟在文本后面）。
+  - 04：线程满时文件直接挂上、附件已满时答复仍写入且线程上有备注、同一答复再来不重复挂文件。
+  - 05：`todos.rs` 里「来源项目的那份副本优先」（含历史、未知或空白项目不改变结果）；`TodoRefPanel.test.ts` 跨项目 / 同项目 / 已完成三种（跨项目无任何写入 IPC，同项目真发出 `todosNote` / `todosAnswer` / `todosThreadRemove`），另有来源项目变化时重判、host 不知道项目时保持原样；`AttachmentPreviewPanel.test.ts` 与 `useHistoryPreview.test.ts` 各一条，钉住两个 host 把项目交给面板。把 `elsewhere` 判断拿掉，3 个新测试会挂（试过）。
+- 全套：`cargo test` 4952 通过 / 0 失败（13 个本来就忽略）；`cargo clippy --all-targets -- -D warnings` 干净；`cargo fmt --check`；`pnpm run typecheck`；vitest 256 个文件、4089 条通过；node 404 条里 380 通过 / 24 跳过 / 0 失败。第一次整套跑时 `AttachmentPreviewPanel.test.ts` 里一条「HTML 预览里的查找」在负载下超时一次（5 秒），该文件单跑 3 次、整套重跑一次都过，与本轮改动无关。
+
+- 拆成 5 个提交后，把前 4 个中间提交逐个检出，`cargo fmt --check` 通过、`cargo test --bin AskHuman todo` 全过（495 / 501 / 505 / 508 条）；最后一个提交与拆分前的工作树逐字节相同，上面的整套结果就是它的。
+
+**没法验证 / 没做**
+
+- 没有在真 Tauri 窗口里点过跨项目面板（要开 Dev 实例弹窗并用计算机操作工具点击）：覆盖的是组件测试与 host 接线测试。
+- 没有跑卡片答复的端到端（带文件的卡片真被人回答）：覆盖的是 `apply_card_answer_at` 的单测。
+- 没有重跑 iOS 构建与 `TodoCollabE2ETests`；这一轮没碰手机线协议或 iOS 代码。iOS 侧 `ios_todos.rs` 也按 id 取待办，但它用的是 `TodoFile::locate`（按名字序，结果稳定），没有同样的随机落点，没改。
+- 没有碰生产 CloudKit，没有创建 Cursor 任务。
+
+**讨论记录（Codex Worker，会话 `01a267a1-…`）**
+
+- 第 1 轮：我发了分诊与计划，Codex 逐条回答：01 同意（撤回「专用重试队列」）；02 同意（撤回会话级删除，承认脚本里 `02 other author` 的预期有误，认领与「仅提醒我」的限制保留）；03 同意（阈值作初值）；04 **部分不同意**（不同意「超过 20 个附件只记日志」，同意线程满时直接挂文件、不做原子重构或重试队列，最低要求是让用户知道附件没保存）；05 同意（来源项目优先即可，无需同步 identity；History 的来源项目取 `owner.value?.project`）；没有别的必修项。
+- 第 2 轮：我把 04 改成线程备注、把 05 做完，连同修复前后的脚本对照一起发给 Codex 核对。Codex 回答「全部同意」：04 的备注方案满足最低要求，两个上限同时触发时只记日志可以接受，无需原子事务或重试队列；05 按 I12 实现跨项目只读合理，History 已传入来源项目；`02 other author` 维持第 1 轮结论、撤回原脚本预期；没有其他必须修改的意见（他还跑了 `git diff --check`）。两轮就达成一致，没有走到第 3 轮。
+
+**提交**（分支 `feat/todo-collaboration`，一条一个，顺序即依赖顺序）：`88a591bf`（02）、`6c140afb`（03）、`f360a2b5`（01）、`72fd1ed2`（04）、`20422f34`（05）。05 是唯一取决于 D7 / I12 读法的改动；如果你要的是「跨项目也能当场回复」，改 `TodoRefPanel.vue` 里的 `elsewhere`（让它恒为 false）即可，不必整条回退，因为同一提交里「同步副本取来源项目那一份」的读取修正仍然需要。
