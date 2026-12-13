@@ -5,7 +5,8 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { ConsoleHost } from "../../lib/desktopV7";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
-import { basename, displayProjectPath } from "./model";
+import { displayProjectPath } from "../../lib/projectPath";
+import { basename } from "./model";
 
 const { t } = useI18n();
 

@@ -3,6 +3,7 @@
 // (everything here is O(projects) string work) and is unit-testable without a DOM.
 // Keep the grouping in sync with src-tauri/src/ios/todos_view.rs.
 
+import { displayProjectPath } from "../../lib/projectPath";
 import type {
   TodoEntry,
   TodoGroup,
@@ -99,9 +100,10 @@ export function baseName(path: string): string {
 }
 
 /** `/Users/me/dev/app` → `~/dev/app` when `home` is `/Users/me`; other paths are unchanged. */
-export function abbreviateHome(path: string, home?: string): string {
+export function abbreviateHome(key: string, home?: string): string {
+  const path = displayProjectPath(key);
   if (!home) return path;
-  const base = home.replace(/[\\/]+$/, "");
+  const base = displayProjectPath(home).replace(/[\\/]+$/, "");
   if (!base) return path;
   if (path === base) return "~";
   const next = path.charAt(base.length);

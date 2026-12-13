@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { applyTheme, fileToDataUrl } from "../lib/theme";
+import { displayProjectPath } from "../lib/projectPath";
 import {
   desktopPlatform,
   isWindows,
@@ -182,7 +183,7 @@ const selectedLabel = computed(
     sidebarModel.value.labelOf.get(selected.value) ?? {
       name: baseName(selected.value),
       hint: "",
-      path: selected.value,
+      path: abbreviateHome(selected.value, home.value),
     }
 );
 const allModel = computed(() =>
@@ -657,7 +658,7 @@ const selectedDirectory = computed(() =>
 async function copyProjectPath(): Promise<void> {
   projectMenuOpen.value = false;
   try {
-    await navigator.clipboard.writeText(selectedDirectory.value);
+    await navigator.clipboard.writeText(displayProjectPath(selectedDirectory.value));
   } catch (err) {
     console.warn("copy project path failed", err);
   }
@@ -1608,7 +1609,7 @@ onBeforeUnmount(() => {
             <p
               class="td-path"
               data-tauri-drag-region
-              :title="selectedSync ? selectedSync.identity : selected"
+              :title="selectedSync ? selectedSync.identity : displayProjectPath(selected)"
             >
               {{ selectedSync ? selectedSync.identity : selectedLabel.path }}
             </p>

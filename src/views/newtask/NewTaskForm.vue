@@ -41,7 +41,8 @@ import {
   type RemoteTaskTodos,
 } from "../../lib/desktopV7";
 import { AGENT_INSTALL_DOCS } from "../settings/useAgentTasks";
-import { basename, displayProjectPath } from "../console/model";
+import { displayProjectPath } from "../../lib/projectPath";
+import { basename } from "../console/model";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
 import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { codexLaunchDescription } from "../../lib/codexLaunch";

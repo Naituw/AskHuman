@@ -547,6 +547,24 @@ describe("TodosView sidebar", () => {
     wrapper.unmount();
   });
 
+  it("shows and copies the Windows drive path while keeping the original todo project key", async () => {
+    const path = "F:\\工作区\\my app";
+    const key = "\\\\?\\" + path;
+    const projects = [{ key, name: "my app", count: 1, history: 0, section: "withTodos" }];
+    ipc.todosProjects.mockResolvedValue(projects);
+    ipc.todosProjectsEnriched.mockResolvedValue(projects);
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const wrapper = await open();
+    expect(ipc.todosList).toHaveBeenCalledWith(key);
+    expect(wrapper.get(".td-path").text()).toBe(path);
+    expect(wrapper.get(".td-path").attributes("title")).toBe(path);
+    await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
+    await wrapper.findAll(".td-menu-item")[0].trigger("click");
+    expect(writeText).toHaveBeenCalledWith(path);
+    wrapper.unmount();
+  });
+
   it("copies the project path and reveals the folder from the project menu", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

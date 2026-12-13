@@ -174,6 +174,47 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     wrappers.splice(0).forEach((w) => w.unmount());
   });
 
+  it("matches Windows workspace, session and todo paths without splitting the project", async () => {
+    const path = "F:\\工作区\\my app";
+    const key = "\\\\?\\" + path;
+    const invoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "new_task_projects" || cmd === "new_task_projects_refreshed") {
+        return [key, path].map((path) => ({ path, label: "my app", pinned: false, source: "workspace" }));
+      }
+      if (cmd === "todos_projects") return [{ key, count: 2 }];
+      return invoke(cmd);
+    });
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", []);
+    await flushPromises();
+    expect(w.findAll(".recent-name").map((name) => name.text())).toEqual(["my app"]);
+    const session = { kind: "codex", sessionId: "plain", cwd: path, startedAt: 1, lastActivity: 2, state: "idle" };
+    mocks.emitTauri("agents-updated", [session]);
+    await flushPromises();
+    expect(w.find(".recent-name").exists()).toBe(false);
+    expect(w.get(".badge-todo").text()).toContain("2");
+
+    mocks.emitTauri("agents-updated", [{ ...session, sessionId: "extended", cwd: key }, session]);
+    await flushPromises();
+    expect(w.findAll(".group")).toHaveLength(1);
+    expect(w.findAll(".sess")).toHaveLength(2);
+    expect(w.findAll(".badge-todo")).toHaveLength(1);
+    await w.findAll(".sess")[0].trigger("click");
+    await flushPromises();
+    expect(w.get(".dt-path").text()).toBe(path);
+
+    mocks.emitTauri("agents-updated", [
+      { ...session, cwd: path + "\\src" },
+      { ...session, sessionId: "neighbor", cwd: path + " copy" },
+    ]);
+    await flushPromises();
+    expect(w.findAll(".badge-todo")).toHaveLength(1);
+    expect(w.get(".badge-todo").element.closest(".group")?.textContent).toContain("src");
+  });
+
   it.each([
     ["\\\\?\\F:\\工作区\\my app", "F:\\工作区\\my app", "my app"],
     ["D:\\work\\repo\\", "D:\\work\\repo\\", "repo"],

@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { applyTheme } from "../lib/theme";
+import { displayProjectPath, isInProject } from "../lib/projectPath";
 import { applyLanguage } from "../i18n";
 import {
   agentForceIdle,
@@ -291,7 +292,7 @@ const groups = computed<ProjectGroup[]>(() => {
   for (const a of source) {
     const hostId = a.hostId ?? "local";
     const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
-    const groupKey = hostId === "local" ? rawKey : `${hostId}::${rawKey}`;
+    const groupKey = hostId === "local" ? displayProjectPath(rawKey) : `${hostId}::${rawKey}`;
     let entry = map.get(groupKey);
     if (!entry) {
       const remoteHost = hostId === "local" ? undefined : hostById.value.get(hostId);
@@ -349,8 +350,13 @@ const groups = computed<ProjectGroup[]>(() => {
 const recentAll = ref<{ path: string; label: string }[]>([]);
 const recent = computed(() => {
   if (hostFilter.value !== "all" && hostFilter.value !== "local") return [];
-  const used = new Set(agents.value.map((a) => a.cwd).filter(Boolean) as string[]);
-  return recentAll.value.filter((p) => !used.has(p.path)).slice(0, 8);
+  const used = new Set(agents.value.map((a) => displayProjectPath(a.cwd || "")));
+  return recentAll.value.filter((p) => {
+    const key = displayProjectPath(p.path);
+    if (used.has(key)) return false;
+    used.add(key);
+    return true;
+  }).slice(0, 8);
 });
 
 // 项目待办数徽标。
@@ -369,7 +375,7 @@ async function loadSidebarExtras(): Promise<void> {
     const infos = await todosProjects();
     const counts: Record<string, number> = {};
     for (const info of infos) {
-      if (info.count > 0) counts[info.key] = info.count;
+      if (info.count > 0) counts[displayProjectPath(info.key)] = info.count;
     }
     todoCounts.value = counts;
   } catch {
@@ -845,7 +851,7 @@ function onPlus(projectPath: string, hostId?: string): void {
 function onLaunched(targetHost?: string, agentKey?: string | null, launchOpId?: string | null): void {
   pendingLaunch = {
     hostId: targetHost || ntHost.value || "local",
-    path: ntProject.value,
+    path: displayProjectPath(ntProject.value),
     agentKey: agentKey ?? null,
     opId: launchOpId ?? null,
     sinceSecs: Math.floor(Date.now() / 1000),
@@ -884,7 +890,7 @@ function trySelectLaunched(): void {
       (a.hostId ?? "local") === p.hostId &&
       a.startedAt >= p.sinceSecs - 5 &&
       !!a.cwd &&
-      (a.cwd === p.path || a.cwd.startsWith(`${p.path}/`))
+      isInProject(displayProjectPath(a.cwd), p.path)
   );
   if (candidates.length === 0) return;
   candidates.sort((x, y) => y.startedAt - x.startedAt);
@@ -1378,7 +1384,7 @@ onBeforeUnmount(() => {
                 @set="onAwaySet"
               />
               <span class="spacer" />
-              <span v-if="sel.cwd" class="dt-path" :title="sel.cwd">{{ sel.projectName || sel.cwd }}</span>
+              <span v-if="sel.cwd" class="dt-path" :title="displayProjectPath(sel.cwd)">{{ sel.projectName || displayProjectPath(sel.cwd) }}</span>
             </div>
             <div v-if="isRemoteSel && !selHostOnline" class="remote-status-bar" role="status" data-testid="remote-host-offline-banner">
               {{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}

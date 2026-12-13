@@ -6,7 +6,8 @@ import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
-import { displayProjectPath, indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
+import { displayProjectPath, isInProject } from "../../lib/projectPath";
+import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
 
 const { t } = useI18n();
 
@@ -76,7 +77,7 @@ function visibleItems(g: ProjectGroup): AgentRecord[] {
 function todoCount(g: ProjectGroup): number {
   if (props.todoCounts[g.key] !== undefined) return props.todoCounts[g.key];
   for (const [key, count] of Object.entries(props.todoCounts)) {
-    if (g.key === key || g.key.startsWith(`${key}/`)) return count;
+    if (isInProject(g.key, key)) return count;
   }
   return 0;
 }
