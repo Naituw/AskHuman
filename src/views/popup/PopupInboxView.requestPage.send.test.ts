@@ -868,15 +868,39 @@ describe("mixed page sends from the real footer", () => {
     await expectBatch(host, first, received(2, "n2"), questionReply(3, "answer to Q"));
   });
 
-  it("counts Q options, but neither blank text nor annotations nor a note's reply", async () => {
+  it("sends a question body annotation alone after acknowledging the note", async () => {
     const host = holdSubmissions(rig);
     const q = askToSend("q", 2);
     form(q).annotatable = true;
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    await annotate("q", "Why?");
+    expect(button().element.disabled).toBe(false);
+    await send();
+    await expectBatch(host, received(1, "n1"), ipc(2, "q", {
+      answers: [answer()], directive: undefined, annotations: [{ quote: "Note q", note: "Why?" }],
+    }));
+  });
+
+  it("disables sending after removing the last question annotation even with an annotated note", async () => {
+    const q = askToSend("q", 2);
+    form(q).annotatable = true;
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    await annotate("n1", "On the note");
+    expect(button().element.disabled).toBe(true);
+    await annotate("q", "On the question");
+    expect(button().element.disabled).toBe(false);
+    await pane("q").get('[data-note-member="q"] .an-mark').trigger("click");
+    await pane("q").get(".an-delete").trigger("click");
+    expect(button().element.disabled).toBe(true);
+  });
+
+  it("counts Q options, but neither blank text nor a note's reply", async () => {
+    const host = holdSubmissions(rig);
+    const q = askToSend("q", 2);
     form(q).questions[0].predefinedOptions = [{ text: "Option", recommended: false }];
     await rig.mountInbox(noteToSend("n1", 1), q);
     await fill("n1", "note only");
     await qField().setValue("  ");
-    await annotate("q", "annotation only");
     expect(button().element.disabled).toBe(true);
     await send();
     expect(host.ids()).toEqual([]);

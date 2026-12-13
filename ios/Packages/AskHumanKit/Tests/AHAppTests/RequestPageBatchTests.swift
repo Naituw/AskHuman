@@ -1013,6 +1013,32 @@ final class RequestPageBatchTests: RequestPageTestCase {
         XCTAssertEqual(store.sentTick, 2)
     }
 
+    func testQuestionBodyAnnotationAloneSendsAfterTheNoteReceipt() async throws {
+        let n = note(1), q = questionCard()
+        await open([n, q], hold: false)
+        let f = form(q)
+        let annotation = try XCTUnwrap(f.addAnnotation(start: 0, end: 1, quote: "q", note: "Why?"))
+        XCTAssertEqual(f.answeredCount, 0)
+        XCTAssertNil(store.pageSendBlock(capture()))
+
+        try await store.send(f, item: q)
+        let sent = await backend.submissions
+        XCTAssertEqual(sent.map(\.requestId), ["n1", "q"])
+        XCTAssertEqual(sent.map(\.answers), [[AnswerItem(q: 0, sel: [0])], []])
+        XCTAssertEqual(sent.map(\.annotations), [[], [AnnotationItem(quote: annotation.quote, note: annotation.note)]])
+    }
+
+    func testOnlyTheQuestionsOwnBodyAnnotationEnablesSend() async throws {
+        let n = note(1), q = questionCard()
+        await open([n, q])
+        _ = try XCTUnwrap(form(n).addAnnotation(start: 0, end: 1, quote: "n", note: "On the note"))
+        XCTAssertEqual(store.pageSendBlock(capture()), .paused)
+        let annotation = try XCTUnwrap(form(q).addAnnotation(start: 0, end: 1, quote: "q", note: "On the question"))
+        XCTAssertNil(store.pageSendBlock(capture()))
+        form(q).removeAnnotation(id: annotation.id)
+        XCTAssertEqual(store.pageSendBlock(capture()), .paused)
+    }
+
     func testMixedPageS8Eligibility() async throws {
         struct Row {
             let name: String
@@ -1025,7 +1051,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
             }
         }
         let rows: [Row] = [
-            Row("empty", false), Row("spaces", false), Row("annotations", false),
+            Row("empty", false), Row("spaces", false), Row("annotations", true),
             Row("note only", false), Row("selection", true), Row("text", true),
             Row("image", true), Row("file", true), Row("strict incomplete", false),
             Row("strict armed incomplete", false), Row("strict complete", true),

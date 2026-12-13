@@ -34,10 +34,10 @@ final class AskHumanAnnotationUITests: XCTestCase {
 
     /// `webTimeout` is long because the simulator takes seconds to start web content the first time.
     @discardableResult
-    private func launch(language: String = "en", extra: [String] = []) -> XCUIApplication {
+    private func launch(language: String = "en", scenario: String = "annotations", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-AHMock", "YES", "-AHScenario", "annotations", "-AHLatency", "0.05", "-AHAutoAdvance", "NO", "-AHWebTimeout", "60",
+            "-AHMock", "YES", "-AHScenario", scenario, "-AHLatency", "0.05", "-AHAutoAdvance", "NO", "-AHWebTimeout", "60",
             "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
         ] + extra
         app.launch()
@@ -353,6 +353,22 @@ final class AskHumanAnnotationUITests: XCTestCase {
     }
 
     // MARK: sending
+
+    func testQuestionBodyAnnotationEnablesSendOnAMixedPage() {
+        launch(scenario: "sessionPageMixed", extra: ["-AHOpen", "req-session-question", "-AHWebMarkdown", "YES"])
+        XCTAssertTrue(word("Juniper").waitForExistence(timeout: 60))
+        XCTAssertTrue(word("Cedar").waitForExistence(timeout: 60))
+        let send = requireElement("send-button")
+        XCTAssertFalse(send.isEnabled)
+        writeNote(on: "Cedar", "Why this change?")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(requireElement("answered-count").label.contains("0/1"))
+        send.tap()
+        _ = requireElement("filter-menu")
+        app.tabBars.buttons["History"].tap()
+        requireElement("history-row-req-session-question").tap()
+        XCTAssertTrue(app.staticTexts["Why this change?"].waitForExistence(timeout: 10))
+    }
 
     func testTheNotesAreInTheHistoryOfTheAnsweredRequest() {
         launch()

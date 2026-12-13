@@ -42,7 +42,7 @@ final class AnnotationE2ETests: E2ECase {
         let ask = try mac.ask([message, "-q", "Which one?", "-o", "Redis", "-o", "Memcached"])
         let item = try await phone.request()
 
-        try await submit(item, answers: [AnswerItem(q: 0, sel: [])], annotations: [note])
+        try await submit(item, answers: [], annotations: [note])
         await assertFinishes(ask)
         XCTAssertTrue(ask.stdout.hasPrefix("[user_annotations]\n> Memcached\nWhy not this one?"), ask.stdout)
         XCTAssertFalse(ask.stdout.contains("[selected_options]"), "nothing was chosen: \(ask.stdout)")

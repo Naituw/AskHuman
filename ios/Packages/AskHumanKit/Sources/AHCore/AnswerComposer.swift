@@ -17,8 +17,7 @@ public final class AnswerComposer {
     public private(set) var todoIds: [String]
     /// Notes written on passages of the message (docs/specs/message-annotations.md), in reading order: the notes
     /// whose passage the page can show by their position in the message, then the ones it could not find (N3).
-    /// They are not an answer: they count as content of the form (N8), but answer no question and change nothing
-    /// about what Send requires.
+    /// They can be sent on their own, including on a mixed page, without filling any individual question.
     public private(set) var annotations: [DraftAnnotation]
     /// Notes and visual marks on attachments or reply images (docs/specs/attachment-annotations.md).
     public private(set) var attachmentAnnotations: [AttachmentAnnotationGroup]
@@ -139,12 +138,12 @@ public final class AnswerComposer {
 
     var readyForSubmission: Bool { !isSending && !isPreparingAttachments }
 
-    /// Whether the mixed page's proposed submission answers a question. Annotations travel with the
-    /// answer but do not supply one. Attachments count before they have acquired an upload ID.
+    /// A mixed page needs a response on the question card itself. Its body annotations qualify even
+    /// when no individual question is filled. Attachments count before they have acquired an upload ID.
     func wouldAnswer(_ intent: RequestPageIntent, takesTodos: Bool, offersDirectives: Bool) -> Bool {
         if case .preset(let text) = intent { return quickReplies.contains(text) && quickReplyTargets > 0 }
         if intent == .armed { return offersDirectives && directive != nil }
-        return (takesTodos && !todoIds.isEmpty) || answers.contains {
+        return !annotations.isEmpty || (takesTodos && !todoIds.isEmpty) || answers.contains {
             !$0.selected.isEmpty || !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
