@@ -1606,10 +1606,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
 
         // —— 菜单栏 / 托盘（GUI 宿主，spec D7）——
         // 状态区（只读）。
-        "tray.running" => pick(lang, "AskHuman — running", "AskHuman — 运行中"),
-        "tray.stopped" => pick(lang, "AskHuman — not running", "AskHuman — 未运行"),
-        "tray.version" => pick(lang, "Version {v}", "版本 {v}"),
-        "tray.uptime" => pick(lang, "Up {d}", "已运行 {d}"),
+        "tray.running" => pick(lang, "Background service v{v} · Up {d}", "后台服务 v{v} · 已运行 {d}"),
+        "tray.stopped" => pick(lang, "Background service stopped", "后台服务已停止"),
         "tray.draining" => pick(lang, "Finishing in-flight requests…", "正在完成在途请求…"),
         "tray.pendingQuestions" => pick(lang, "{n} pending question(s)", "{n} 个待答"),
         "tray.pendingUntitled" => pick(lang, "(no preview)", "（无预览）"),
@@ -1634,7 +1632,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "tray.justNow" => pick(lang, "just now", "刚刚"),
         "tray.minutesAgo" => pick(lang, "{n} min ago", "{n} 分钟前"),
         "tray.hoursAgo" => pick(lang, "{n} h ago", "{n} 小时前"),
-        "tray.updateAvailable" => pick(lang, "● Update available ({v})", "● 有可用更新（{v}）"),
         "tray.updateTargetFallback" => pick(lang, "New version", "新版本"),
         "tray.updatePendingWaiting" => pick(
             lang,
@@ -1691,8 +1688,9 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // Agent 子菜单「添加待办」：打开待办窗口并预选该 agent 的项目、聚焦新增输入框。
         "tray.agentAddTodo" => pick(lang, "Add Todo…", "添加待办…"),
         "tray.agentAskNow" => pick(lang, "Ask Me Now", "要求提问"),
-        // Away mode (docs/specs/special-replies.md D24): the group under the status rows, the
-        // tooltip, and the two per-session switches at the bottom of an Agent's submenu.
+        // Global and paired Mac actions share a submenu. Session switches stay with their Agent.
+        "tray.awayMode" => pick(lang, "Away Mode", "离开模式"),
+        "tray.awayActive" => pick(lang, "☾ Away Mode On", "☾ 离开模式已开启"),
         "tray.awayStart" => pick(lang, "Turn On Away Mode", "开启离开模式"),
         "tray.awayEnd" => pick(lang, "End Away Mode", "结束离开模式"),
         "tray.awayAllStart" => pick(

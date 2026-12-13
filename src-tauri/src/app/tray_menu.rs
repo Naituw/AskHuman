@@ -66,7 +66,7 @@ impl Node {
             children,
         }
     }
-    fn key(&self) -> &str {
+    pub(super) fn key(&self) -> &str {
         match self {
             Node::Separator { key } | Node::Item { key, .. } | Node::Submenu { key, .. } => key,
         }

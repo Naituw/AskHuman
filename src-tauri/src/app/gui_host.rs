@@ -1257,7 +1257,7 @@ fn parse_session_setting(name: &str) -> Option<crate::daemon::away::SessionSetti
     }
 }
 
-/// 生成「期望的托盘菜单节点列表」（声明式，spec D7）：状态区只读条目 + 操作区可点条目。
+/// Put the everyday destinations first and keep service status next to its controls.
 /// 每个节点带稳定 `key`（可点条目的 `key` 即事件路由 id）；由 `TrayMenu::apply` diff 应用——
 /// 文字变化只 `set_text`、结构变化才最小增删，绝不整段重建（整段重建会关掉已展开菜单）。
 #[allow(clippy::too_many_arguments)] // each argument is one independent input of the menu
@@ -1273,211 +1273,39 @@ fn build_specs(
 ) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
 
-    if crate::daemon::handoff::failed() {
+    // While the wizard's Agent question is open, offer the guide right above Settings.
+    if setup_pending {
         nodes.push(Node::item(
-            "st.handoff_failed",
-            match lang {
-                Lang::Zh => "自动重启失败，请手动启动后台服务",
-                Lang::En => "Automatic restart failed; start the background service manually",
-            }
-            .to_string(),
-            false,
+            "open_setup",
+            i18n::tr(lang, "tray.openSetup").to_string(),
+            true,
         ));
     }
-    // —— 状态区（只读）——
-    let title = if up {
-        i18n::tr(lang, "tray.running").to_string()
-    } else {
-        i18n::tr(lang, "tray.stopped").to_string()
-    };
-    nodes.push(Node::item("st.title", title, false));
-    if up {
+    nodes.push(Node::item(
+        "open_settings",
+        i18n::tr(lang, "tray.openSettings").to_string(),
+        true,
+    ));
+    nodes.push(Node::item(
+        "open_history",
+        i18n::tr(lang, "tray.openHistory").to_string(),
+        true,
+    ));
+    nodes.push(Node::item(
+        "open_todos",
+        i18n::tr(lang, "tray.openTodos").to_string(),
+        true,
+    ));
+    if lifecycle_on {
         nodes.push(Node::item(
-            "st.version",
-            i18n::tr(lang, "tray.version").replace("{v}", &data.version),
-            false,
-        ));
-    }
-    // Keep the running daemon version truthful, then explain directly underneath why it can still
-    // be old after the new binary was installed. The exact reason comes from daemon drain state.
-    if data.pending {
-        nodes.push(Node::item(
-            "st.update_pending",
-            pending_update_text(up, data, lang),
-            false,
-        ));
-    }
-    if up {
-        nodes.push(Node::item(
-            "st.uptime",
-            i18n::tr(lang, "tray.uptime").replace("{d}", &fmt_uptime(data.uptime_secs)),
-            false,
-        ));
-        // A pending update has a more specific drain explanation immediately below the version.
-        // Keep this generic row for manual stop/restart drains.
-        if data.draining && !data.pending {
-            nodes.push(Node::item(
-                "st.draining",
-                i18n::tr(lang, "tray.draining").to_string(),
-                false,
-            ));
-        }
-        // 忙闲数量不再单列只读行——已合并进操作区「Agent 状态」入口的标题（见下方 open_agents）。
-        if !data.im_connections.is_empty() {
-            nodes.push(Node::item(
-                "st.im",
-                i18n::tr(lang, "tray.imConnections")
-                    .replace("{list}", &data.im_connections.join(", ")),
-                false,
-            ));
-        }
-        // Channel fault warning (R7): one clickable row per channel; it opens that channel's settings page, which shows the error.
-        for issue in &data.channel_issues {
-            nodes.push(Node::item(
-                format!("chissue:{}", issue.channel),
-                i18n::tr(lang, "tray.channelIssue")
-                    .replace(
-                        "{ch}",
-                        &crate::autochannel::channel_label(&issue.channel, lang),
-                    )
-                    .replace("{t}", &fmt_ago(issue.at_ms, lang)),
-                true,
-            ));
-        }
-    }
-    if data.update_available {
-        nodes.push(Node::item(
-            "st.update_avail",
-            i18n::tr(lang, "tray.updateAvailable").replace("{v}", &data.update_latest),
-            false,
-        ));
-    }
-    if !integration_updates.is_empty() {
-        nodes.push(Node::item(
-            "integration_updates",
-            integration_updates_text(integration_updates, lang),
+            "open_agents",
+            i18n::tr(lang, "tray.openAgents").to_string(),
             true,
         ));
     }
 
-    // —— Away mode group (special-replies D24): one click turns it on for every Agent; while it is
-    // on there is a status row with the way out. Questions that are pending sit right below. ——
-    if up {
-        nodes.push(Node::separator("sep.away"));
-        // One status row for every Mac that is away (this one first), then a single way out that
-        // reaches all of them: ending away mode on one Mac and forgetting the others is what
-        // these rows are here to prevent. An away Mac that is offline only shows its row.
-        let local_global = data.away.as_ref().and_then(|a| a.global.as_ref());
-        if let Some(global) = local_global {
-            nodes.push(Node::item(
-                "st.away",
-                i18n::tr(lang, "tray.awayStatus")
-                    .replace("{d}", &fmt_away_for(global.since_ms, lang)),
-                false,
-            ));
-        }
-        for peer in data.mac_peers.iter().filter(|m| m.away) {
-            nodes.push(Node::item(
-                format!("st.away.mac:{}", peer.host_id),
-                away_mac_row(peer, lang),
-                false,
-            ));
-        }
-        if let Some(label) = away_end_label(data, lang) {
-            nodes.push(Node::item("away_end", label, true));
-        }
-        if local_global.is_none() {
-            nodes.push(Node::item(
-                "away_start",
-                i18n::tr(lang, "tray.awayStart").to_string(),
-                true,
-            ));
-        }
-        if !data.mac_peers.is_empty() {
-            let any_online_not_away =
-                !data.away_on() || data.mac_peers.iter().any(|m| m.online && !m.away);
-            if any_online_not_away {
-                nodes.push(Node::item(
-                    "away_all_start",
-                    i18n::tr(lang, "tray.awayAllStart").to_string(),
-                    true,
-                ));
-            }
-            let online_count = data.mac_peers.iter().filter(|m| m.online).count();
-            let total_count = data.mac_peers.len();
-            let mut mac_children: Vec<Node> = data
-                .mac_peers
-                .iter()
-                .map(|m| {
-                    let label_key = if !m.online {
-                        "tray.macOffline"
-                    } else if m.receive_paused {
-                        "tray.macPaused"
-                    } else {
-                        "tray.macOnline"
-                    };
-                    let label = i18n::tr(lang, label_key).replace("{name}", &m.name);
-                    let (pause_key, pause_label) = if m.receive_paused {
-                        (
-                            format!("mac_pause:off:{}", m.host_id),
-                            i18n::tr(lang, "tray.macResumeReceiving"),
-                        )
-                    } else {
-                        (
-                            format!("mac_pause:on:{}", m.host_id),
-                            i18n::tr(lang, "tray.macPauseReceiving"),
-                        )
-                    };
-                    let (away_key, away_label) = if m.away {
-                        (
-                            format!("mac_away:end:{}", m.host_id),
-                            i18n::tr(lang, "tray.awayEnd"),
-                        )
-                    } else {
-                        (
-                            format!("mac_away:start:{}", m.host_id),
-                            i18n::tr(lang, "tray.awayStart"),
-                        )
-                    };
-                    Node::submenu(
-                        format!("mac_peer:{}", m.host_id),
-                        label,
-                        true,
-                        vec![
-                            Node::item(pause_key, pause_label.to_string(), true),
-                            Node::item(away_key, away_label.to_string(), m.online),
-                        ],
-                    )
-                })
-                .collect();
-            mac_children.push(Node::separator("sep.mac_peers_bulk"));
-            let any_unpaused = data.mac_peers.iter().any(|m| !m.receive_paused);
-            let any_paused = data.mac_peers.iter().any(|m| m.receive_paused);
-            mac_children.push(Node::item(
-                "mac_pause_all",
-                i18n::tr(lang, "tray.macPauseAll").to_string(),
-                any_unpaused,
-            ));
-            mac_children.push(Node::item(
-                "mac_resume_all",
-                i18n::tr(lang, "tray.macResumeAll").to_string(),
-                any_paused,
-            ));
-            nodes.push(Node::submenu(
-                "mac_peers_menu",
-                i18n::tr(lang, "tray.macsMenu")
-                    .replace("{online}", &online_count.to_string())
-                    .replace("{total}", &total_count.to_string()),
-                true,
-                mac_children,
-            ));
-        }
-    }
-
-    // —— 操作区 ——
-    nodes.push(Node::separator("sep.actions"));
-    // 「待答」放在操作区最前、独立一段——它是唯一可点的状态项，混在上方一堆灰色只读行里显得乱。
     if up && data.active_requests > 0 {
+        nodes.push(Node::separator("sep.pending"));
         let title = i18n::tr(lang, "tray.pendingQuestions")
             .replace("{n}", &data.active_requests.to_string());
         // 有逐条摘要 → 子菜单（点击聚焦对应弹窗）；缺摘要（旧 daemon）→ 退回只读计数行。
@@ -1502,57 +1330,14 @@ fn build_specs(
                 .collect();
             nodes.push(Node::submenu("st.pending_menu", title, true, children));
         }
-        nodes.push(Node::separator("sep.pending"));
     }
-    // While the wizard's Agent question is open, offer the guide right above Settings.
-    if setup_pending {
-        nodes.push(Node::item(
-            "open_setup",
-            i18n::tr(lang, "tray.openSetup").to_string(),
-            true,
-        ));
-    }
-    nodes.push(Node::item(
-        "open_settings",
-        i18n::tr(lang, "tray.openSettings").to_string(),
-        true,
-    ));
-    nodes.push(Node::item(
-        "open_history",
-        i18n::tr(lang, "tray.openHistory").to_string(),
-        true,
-    ));
-    nodes.push(Node::item(
-        "open_todos",
-        i18n::tr(lang, "tray.openTodos").to_string(),
-        true,
-    ));
-    // Show New Agent Task when the current platform has a supported terminal. This does not
-    // require agentTasks to be enabled. With lifecycle tracking it moves into the Agent section,
-    // 用户定案 2026-07-25）；未开启（无 Agent 区）时留在窗口区兜底。
     let new_task_available = crate::integrations::agent_launch::terminal_available();
-    if new_task_available && !lifecycle_on {
-        nodes.push(Node::item(
-            "open_new_task",
-            i18n::tr(lang, "tray.newTask").to_string(),
-            true,
-        ));
-    }
-    // Agent 区仅在开启了生命周期追踪时显示——否则窗口必为空，徒增困惑。
-    // 独立成组（用户验收反馈，spec gui-agent-console 反馈记录）：分隔线 +
-    // 「打开 Agent 状态窗口」直达项 + 忙闲概览子菜单（标签即「工作中 w · 空闲 i」，
-    // 逐 agent：在控制台查看 / 发送消息 / 待办 / 聚焦终端；工作中在前）+
-    // 「新建 Agent 任务」末项。
-    if lifecycle_on {
+    let agents = if up { data.agents.as_slice() } else { &[] };
+    // Reserve a stable row for the first live Agent while the macOS menu tracks the pointer.
+    let overview_visible = lifecycle_on && (!agents.is_empty() || cfg!(target_os = "macos"));
+    if overview_visible || new_task_available {
         nodes.push(Node::separator("sep.agents_section"));
-        nodes.push(Node::item(
-            "open_agents",
-            i18n::tr(lang, "tray.openAgents").to_string(),
-            true,
-        ));
-        let agents = if up { data.agents.as_slice() } else { &[] };
-        // Reserve the macOS row so the first Agent can appear without shifting the root menu.
-        if !agents.is_empty() || cfg!(target_os = "macos") {
+        if overview_visible {
             let mut children: Vec<Node> = Vec::new();
             for a in agents {
                 // Agent 条目前缀用与 /watch 卡片一致的状态圆点，避免仅靠排序区分工作中/空闲。
@@ -1679,6 +1464,133 @@ fn build_specs(
             ));
         }
     }
+
+    if up {
+        nodes.push(Node::separator("sep.away"));
+        let mut actions = Vec::new();
+        // One status row for every Mac that is away (this one first), then a single way out that
+        // reaches all of them: ending away mode on one Mac and forgetting the others is what
+        // these rows are here to prevent. An away Mac that is offline only shows its row.
+        let local_global = data.away.as_ref().and_then(|a| a.global.as_ref());
+        if let Some(global) = local_global {
+            actions.push(Node::item(
+                "st.away",
+                i18n::tr(lang, "tray.awayStatus")
+                    .replace("{d}", &fmt_away_for(global.since_ms, lang)),
+                false,
+            ));
+        }
+        for peer in data.mac_peers.iter().filter(|m| m.away) {
+            actions.push(Node::item(
+                format!("st.away.mac:{}", peer.host_id),
+                away_mac_row(peer, lang),
+                false,
+            ));
+        }
+        if let Some(label) = away_end_label(data, lang) {
+            actions.push(Node::item("away_end", label, true));
+        }
+        if local_global.is_none() {
+            actions.push(Node::item(
+                "away_start",
+                i18n::tr(lang, "tray.awayStart").to_string(),
+                true,
+            ));
+        }
+        if !data.mac_peers.is_empty() {
+            let any_online_not_away =
+                !data.away_on() || data.mac_peers.iter().any(|m| m.online && !m.away);
+            if any_online_not_away {
+                actions.push(Node::item(
+                    "away_all_start",
+                    i18n::tr(lang, "tray.awayAllStart").to_string(),
+                    true,
+                ));
+            }
+        }
+        let label = if data.any_away() {
+            "tray.awayActive"
+        } else {
+            "tray.awayMode"
+        };
+        nodes.push(Node::submenu(
+            "away_menu",
+            i18n::tr(lang, label),
+            true,
+            actions,
+        ));
+        if !data.mac_peers.is_empty() {
+            let online_count = data.mac_peers.iter().filter(|m| m.online).count();
+            let total_count = data.mac_peers.len();
+            let mut mac_children: Vec<Node> = data
+                .mac_peers
+                .iter()
+                .map(|m| {
+                    let label_key = if !m.online {
+                        "tray.macOffline"
+                    } else if m.receive_paused {
+                        "tray.macPaused"
+                    } else {
+                        "tray.macOnline"
+                    };
+                    let label = i18n::tr(lang, label_key).replace("{name}", &m.name);
+                    let (pause_key, pause_label) = if m.receive_paused {
+                        (
+                            format!("mac_pause:off:{}", m.host_id),
+                            i18n::tr(lang, "tray.macResumeReceiving"),
+                        )
+                    } else {
+                        (
+                            format!("mac_pause:on:{}", m.host_id),
+                            i18n::tr(lang, "tray.macPauseReceiving"),
+                        )
+                    };
+                    let (away_key, away_label) = if m.away {
+                        (
+                            format!("mac_away:end:{}", m.host_id),
+                            i18n::tr(lang, "tray.awayEnd"),
+                        )
+                    } else {
+                        (
+                            format!("mac_away:start:{}", m.host_id),
+                            i18n::tr(lang, "tray.awayStart"),
+                        )
+                    };
+                    Node::submenu(
+                        format!("mac_peer:{}", m.host_id),
+                        label,
+                        true,
+                        vec![
+                            Node::item(pause_key, pause_label.to_string(), true),
+                            Node::item(away_key, away_label.to_string(), m.online),
+                        ],
+                    )
+                })
+                .collect();
+            mac_children.push(Node::separator("sep.mac_peers_bulk"));
+            let any_unpaused = data.mac_peers.iter().any(|m| !m.receive_paused);
+            let any_paused = data.mac_peers.iter().any(|m| m.receive_paused);
+            mac_children.push(Node::item(
+                "mac_pause_all",
+                i18n::tr(lang, "tray.macPauseAll").to_string(),
+                any_unpaused,
+            ));
+            mac_children.push(Node::item(
+                "mac_resume_all",
+                i18n::tr(lang, "tray.macResumeAll").to_string(),
+                any_paused,
+            ));
+            nodes.push(Node::submenu(
+                "mac_peers_menu",
+                i18n::tr(lang, "tray.macsMenu")
+                    .replace("{online}", &online_count.to_string())
+                    .replace("{total}", &total_count.to_string()),
+                true,
+                mac_children,
+            ));
+        }
+    }
+
     nodes.push(Node::separator("sep.update"));
     if let Some(text) = update_action_text(update_action, lang) {
         nodes.push(Node::item("st.update_action", text, false));
@@ -1709,8 +1621,72 @@ fn build_specs(
             true,
         ));
     }
+    if !integration_updates.is_empty() {
+        nodes.push(Node::item(
+            "integration_updates",
+            integration_updates_text(integration_updates, lang),
+            true,
+        ));
+    }
+
     nodes.push(Node::separator("sep.daemon"));
+    if crate::daemon::handoff::failed() {
+        nodes.push(Node::item(
+            "st.handoff_failed",
+            match lang {
+                Lang::Zh => "自动重启失败，请手动启动后台服务",
+                Lang::En => "Automatic restart failed; start the background service manually",
+            }
+            .to_string(),
+            false,
+        ));
+    }
+    let title = if up {
+        i18n::tr(lang, "tray.running")
+            .replace("{v}", &data.version)
+            .replace("{d}", &fmt_uptime(data.uptime_secs))
+    } else {
+        i18n::tr(lang, "tray.stopped").to_string()
+    };
+    nodes.push(Node::item("st.title", title, false));
+    if data.pending {
+        nodes.push(Node::item(
+            "st.update_pending",
+            pending_update_text(up, data, lang),
+            false,
+        ));
+    }
     if up {
+        // A pending update has a more specific drain explanation immediately below the version.
+        // Keep this generic row for manual stop/restart drains.
+        if data.draining && !data.pending {
+            nodes.push(Node::item(
+                "st.draining",
+                i18n::tr(lang, "tray.draining").to_string(),
+                false,
+            ));
+        }
+        if !data.im_connections.is_empty() {
+            nodes.push(Node::item(
+                "st.im",
+                i18n::tr(lang, "tray.imConnections")
+                    .replace("{list}", &data.im_connections.join(", ")),
+                false,
+            ));
+        }
+        // Channel fault warning (R7): one clickable row per channel; it opens that channel's settings page, which shows the error.
+        for issue in &data.channel_issues {
+            nodes.push(Node::item(
+                format!("chissue:{}", issue.channel),
+                i18n::tr(lang, "tray.channelIssue")
+                    .replace(
+                        "{ch}",
+                        &crate::autochannel::channel_label(&issue.channel, lang),
+                    )
+                    .replace("{t}", &fmt_ago(issue.at_ms, lang)),
+                true,
+            ));
+        }
         nodes.push(Node::item(
             "restart_daemon",
             i18n::tr(lang, "tray.restartDaemon").to_string(),
@@ -3661,7 +3637,10 @@ mod tests {
             false,
         );
 
-        assert_eq!(item(&nodes, "st.version"), ("Version 1.1.0", false));
+        assert_eq!(
+            item(&nodes, "st.title"),
+            ("Background service v1.1.0 · Up 0s", false)
+        );
         assert_eq!(
             item(&nodes, "st.update_pending"),
             (
@@ -3796,14 +3775,87 @@ mod tests {
         )
     }
 
+    fn away_items(nodes: &[Node]) -> &[Node] {
+        nodes
+            .iter()
+            .find_map(|n| match n {
+                Node::Submenu { key, children, .. } if key == "away_menu" => {
+                    Some(children.as_slice())
+                }
+                _ => None,
+            })
+            .expect("away submenu")
+    }
+
     #[test]
-    fn tray_menu_offers_to_turn_away_mode_on_when_it_is_off() {
+    fn tray_sections_start_with_navigation_and_end_with_the_service() {
         let nodes = menu_for(&TrayData {
+            active_requests: 1,
+            version: "1.2.3".into(),
+            agents: vec![ipc::TrayAgentInfo {
+                session_id: "one".into(),
+                seq: 1,
+                kind: "codex".into(),
+                title: "Test".into(),
+                forked_from_seq: None,
+                project_name: "App".into(),
+                cwd: None,
+                state: "idle".into(),
+                pending_interject: false,
+                focusable: false,
+                forkable: false,
+                pid: None,
+                launch_id: None,
+                mode: None,
+            }],
             ..Default::default()
         });
-        assert_eq!(item(&nodes, "away_start"), ("Turn On Away Mode", true));
-        assert!(!has_item(&nodes, "away_end"));
-        assert!(!has_item(&nodes, "st.away"));
+        let sections: Vec<Vec<_>> = nodes
+            .split(|n| matches!(n, Node::Separator { .. }))
+            .map(|s| s.iter().map(Node::key).collect())
+            .collect();
+        assert_eq!(sections.len(), 6);
+        assert_eq!(
+            sections[0],
+            ["open_settings", "open_history", "open_todos", "open_agents"]
+        );
+        assert_eq!(sections[1], ["st.pending_count"]);
+        assert_eq!(sections[2][0], AGENTS_MENU);
+        assert_eq!(sections[3], ["away_menu"]);
+        assert_eq!(sections[4], ["check_update"]);
+        assert!(sections[5].ends_with(&["st.title", "restart_daemon", "stop_daemon"]));
+        assert_eq!(
+            item(&nodes, "st.title"),
+            ("Background service v1.2.3 · Up 0s", false)
+        );
+
+        let stopped = build_specs(
+            false,
+            Lang::Zh,
+            &TrayData::default(),
+            &[],
+            false,
+            false,
+            &UpdateActionState::Idle,
+            false,
+        );
+        assert!(stopped
+            .split(|n| matches!(n, Node::Separator { .. }))
+            .all(|s| !s.is_empty()));
+        assert!(!stopped
+            .iter()
+            .any(|n| matches!(n.key(), "sep.pending" | "away_menu")));
+        assert_eq!(item(&stopped, "st.title"), ("后台服务已停止", false));
+        assert_eq!(stopped.last().unwrap().key(), "start_daemon");
+    }
+
+    #[test]
+    fn tray_menu_offers_to_turn_away_mode_on_when_it_is_off() {
+        let nodes = menu_for(&TrayData::default());
+        let nodes = away_items(&nodes);
+        assert_eq!(item(nodes, "away_start"), ("Turn On Away Mode", true));
+        assert!(!has_item(nodes, "away_end"));
+        assert!(!has_item(nodes, "st.away"));
     }
 
     fn menu_with_setup_question(lang: Lang, pending: bool) -> Vec<Node> {
@@ -3872,25 +3924,13 @@ mod tests {
             away: Some(away_snapshot(now - (83 * 60_000 + 5_000))),
             ..Default::default()
         });
+        let nodes = away_items(&nodes);
         assert_eq!(
-            item(&nodes, "st.away"),
+            item(nodes, "st.away"),
             ("☾ Away mode on · for 1 h 23 min", false)
         );
-        assert_eq!(item(&nodes, "away_end"), ("End Away Mode", true));
-        assert!(!has_item(&nodes, "away_start"));
-        // The group sits between the status rows and the actions: the way out comes before the
-        // pending-questions group and the windows.
-        let position = |key: &str| {
-            nodes
-                .iter()
-                .position(|node| match node {
-                    Node::Item { key: k, .. } | Node::Submenu { key: k, .. } => k == key,
-                    Node::Separator { .. } => false,
-                })
-                .unwrap_or_else(|| panic!("missing {key}"))
-        };
-        assert!(position("st.title") < position("st.away"));
-        assert!(position("away_end") < position("open_settings"));
+        assert_eq!(item(nodes, "away_end"), ("End Away Mode", true));
+        assert!(!has_item(nodes, "away_start"));
     }
 
     /// A paired Mac; `away_for_min` is how long its away mode has been on (`None` = not away).
@@ -3921,30 +3961,31 @@ mod tests {
             ],
             ..Default::default()
         });
+        let nodes = away_items(&nodes);
         assert_eq!(
-            item(&nodes, "st.away"),
+            item(nodes, "st.away"),
             ("☾ Away mode on · for 1 h 23 min", false)
         );
         assert_eq!(
-            item(&nodes, "st.away.mac:stu"),
+            item(nodes, "st.away.mac:stu"),
             ("☾ Studio · away mode on · for 1 h 5 min", false)
         );
         assert_eq!(
-            item(&nodes, "st.away.mac:lap"),
+            item(nodes, "st.away.mac:lap"),
             (
                 "☾ Laptop (offline) · away mode still on · for 3 h 10 min",
                 false
             )
         );
-        assert!(!has_item(&nodes, "st.away.mac:off"));
+        assert!(!has_item(nodes, "st.away.mac:off"));
         // One way out for this Mac and the online Mac that is away; the offline one cannot be
         // reached, so it is not named there and its row stays.
         assert_eq!(
-            item(&nodes, "away_end"),
+            item(nodes, "away_end"),
             ("End Away Mode (This Mac + Studio)", true)
         );
-        assert!(!has_item(&nodes, "away_all_end"));
-        assert!(!has_item(&nodes, "away_start"));
+        assert!(!has_item(nodes, "away_all_end"));
+        assert!(!has_item(nodes, "away_start"));
     }
 
     #[test]
@@ -3954,11 +3995,12 @@ mod tests {
             ..Default::default()
         };
         let nodes = menu_for(&studio_only);
-        assert!(!has_item(&nodes, "st.away"));
-        assert!(has_item(&nodes, "st.away.mac:stu"));
-        assert_eq!(item(&nodes, "away_end"), ("End Away Mode (Studio)", true));
+        let nodes = away_items(&nodes);
+        assert!(!has_item(nodes, "st.away"));
+        assert!(has_item(nodes, "st.away.mac:stu"));
+        assert_eq!(item(nodes, "away_end"), ("End Away Mode (Studio)", true));
         // This Mac is not away: it can still be turned on.
-        assert_eq!(item(&nodes, "away_start"), ("Turn On Away Mode", true));
+        assert_eq!(item(nodes, "away_start"), ("Turn On Away Mode", true));
         // The menu bar icon and the tooltip follow any Mac that is away, not only this one.
         assert!(studio_only.any_away() && !studio_only.away_on());
 
@@ -3969,8 +4011,9 @@ mod tests {
             ..Default::default()
         };
         let nodes = menu_for(&offline);
-        assert!(has_item(&nodes, "st.away.mac:stu"));
-        assert!(!has_item(&nodes, "away_end"));
+        let nodes = away_items(&nodes);
+        assert!(has_item(nodes, "st.away.mac:stu"));
+        assert!(!has_item(nodes, "away_end"));
         assert!(offline.any_away());
 
         let nobody = TrayData {
@@ -3978,7 +4021,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!nobody.any_away());
-        assert!(!has_item(&menu_for(&nobody), "away_end"));
+        assert!(!has_item(away_items(&menu_for(&nobody)), "away_end"));
     }
 
     #[test]
@@ -4535,12 +4578,13 @@ mod tests {
         ));
         // Mixed Away state (mac-a away, local not away): the bulk "turn on" stays, and the way out
         // is the single "End Away Mode" that names the Mac it reaches (no separate bulk end).
-        assert!(nodes_b
-            .iter()
-            .any(|n| matches!(n, Node::Item { key, .. } if key == "away_all_start")));
-        assert!(!has_item(&nodes_b, "away_all_end"));
+        let (title, actions) = find_sub(&nodes_b, "away_menu").expect("away submenu");
+        assert_eq!(title, "☾ Away Mode On");
+        assert!(has_item(&actions, "away_start"));
+        assert!(has_item(&actions, "away_all_start"));
+        assert!(!has_item(&actions, "away_all_end"));
         assert_eq!(
-            item(&nodes_b, "away_end"),
+            item(&actions, "away_end"),
             ("End Away Mode (Home Studio)", true)
         );
     }
