@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "vue-i18n";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -80,7 +80,7 @@ const matching = computed(() => rows.value.filter((r) => r.action === "same" && 
 const showMatching = ref(false);
 const joining = computed(() => !!draft.value && !draft.value.connected);
 const editingScope = computed(() => stage.value === "scope");
-const previousScope = ref<string[]>([]);
+const previousScope = ref<string[]>();
 const setupScope = computed(() => {
   const n = optional.value.length;
   if (n === optionalPreferences.length) return tr("全部偏好", "All preferences");
@@ -89,15 +89,9 @@ const setupScope = computed(() => {
     : tr("默认 36 项", "36 standard");
 });
 const visibleRows = computed(() => (showMatching.value ? matching.value : differences.value));
-const scopeLabel = computed(() =>
-  (draft.value || !status.value.connected ? optional.value : status.value.optional)?.length
-    ? tr("自定义", "Custom")
-    : tr("默认", "Default"),
-);
-const page = ref<HTMLElement>();
-watch([stage, showMatching], () => {
-  if (!joining.value) page.value?.closest(".sx-scroll")?.scrollTo?.({ top: 0 });
-});
+function scopeLabel(keys?: string[]) {
+  return keys?.length ? tr("自定义", "Custom") : tr("默认", "Default");
+}
 const groups = computed(() =>
   ["local", "folder", "both", "pin", "later"]
     .map((id) => ({
@@ -143,25 +137,25 @@ const affected = computed(() =>
     }),
   ),
 );
-const title = computed(() =>
-  mode.value === "restore"
-    ? tr("恢复接入前的偏好", "Restore original preferences")
-    : mode.value === "undo"
-      ? tr("撤销上次接收", "Undo last import")
-      : draft.value?.connected
-        ? tr("管理同步", "Manage sync")
-        : draft.value?.profile
-          ? tr("加入共享配置", "Join profile")
-          : tr("创建共享配置", "Create profile"),
-);
 const matchingTitle = computed(() =>
   joining.value && !draft.value?.profile
     ? tr("沿用默认值的偏好", "Preferences using defaults")
     : tr("相同的偏好", "Matching preferences"),
 );
 const sheetTitle = computed(() => {
+  if (stage.value === "leave") return tr("断开这台电脑", "Disconnect this computer");
   if (editingScope.value) return tr("同步范围", "Sync scope");
-  return showMatching.value ? matchingTitle.value : title.value;
+  if (stage.value === "setup") return tr("管理同步", "Manage sync");
+  if (showMatching.value) return matchingTitle.value;
+  if (stage.value === "review") {
+    if (mode.value === "restore") return tr("确认恢复并断开", "Confirm restore and disconnect");
+    if (mode.value === "undo") return tr("确认撤销上次接收", "Confirm undo");
+    return tr("确认所选改动", "Confirm changes");
+  }
+  if (mode.value === "restore") return tr("恢复接入前的偏好", "Restore original preferences");
+  if (mode.value === "undo") return tr("撤销上次接收", "Undo last import");
+  if (!joining.value) return tr("核对差异", "Review differences");
+  return draft.value?.profile ? tr("加入共享配置", "Join profile") : tr("创建共享配置", "Create profile");
 });
 const setupListTitle = computed(() => {
   if (showMatching.value || !differences.value.length) return undefined;
@@ -172,7 +166,8 @@ const setupListTitle = computed(() => {
 const sheetSubtitle = computed(() => {
   if (editingScope.value)
     return tr("默认同步 36 项，可按需添加其他偏好。", "36 preferences sync by default. Choose any extras below.");
-  const view = draft.value!;
+  const view = draft.value;
+  if (!view || stage.value === "setup") return;
   const path = useCloud.value ? tr("iCloud 云盘 / AskHuman", "iCloud Drive / AskHuman") : view.folder;
   const devices = view.devices?.join(tr("、", ", "));
   return devices ? path + tr("  ·  来自", "  ·  From ") + devices : path;
@@ -301,8 +296,10 @@ function close() {
   stage.value = "home";
   draft.value = undefined;
   optional.value = [];
+  previousScope.value = undefined;
   decisions.value = {};
   error.value = "";
+  notice.value = "";
 }
 function command(op: PreferencesRequest["op"]) {
   void run(async () => {
@@ -384,18 +381,22 @@ function setOptional(key: string, on: boolean) {
   optional.value = on ? [...optional.value, key] : optional.value.filter((k) => k !== key);
 }
 function scope() {
-  if (!draft.value && status.value.connected) {
+  if (stage.value === "home") {
     start("", "scope");
     return;
   }
   previousScope.value = optional.value;
   stage.value = "scope";
 }
+function finishScope() {
+  if (joining.value) refreshSetup();
+  else stage.value = "setup";
+}
 function dismiss() {
   if (showMatching.value) showMatching.value = false;
-  else if (editingScope.value) {
+  else if (editingScope.value && previousScope.value) {
     optional.value = previousScope.value;
-    stage.value = "compare";
+    stage.value = joining.value ? "compare" : "setup";
     error.value = "";
   } else close();
 }
@@ -449,177 +450,174 @@ function isText(r: PreferenceRow) {
 </script>
 
 <template>
-  <div ref="page" :aria-busy="busy">
+  <div :aria-busy="busy">
     <SPageHead :title="t('settings.preferenceSync')" />
-    <SCallout v-if="!joining && (loadError || error)" tone="err">{{ message(loadError || error) }}</SCallout>
-    <SCallout v-if="!joining && downloading" tone="info">{{ progress }}</SCallout>
-    <SCallout v-if="notice" tone="info">{{ notice }}</SCallout>
-
-    <template v-if="stage === 'home' || joining">
-      <SGroup
-        v-if="!status.connected"
-        :title="tr('选择同步位置', 'Choose a sync location')"
-        :footer="
-          tr(
-            '选好位置后可以先核对偏好。确认前不会开启同步。',
-            'Review your preferences first. Sync starts only when you confirm.',
-          )
-        "
-      >
-        <SRow
-          v-if="isMac"
-          link
-          data-testid="use-icloud"
-          :disabled="busy"
-          :title="tr('iCloud 云盘', 'iCloud Drive')"
-          :desc="tr('使用 iCloud 云盘中的 AskHuman 文件夹', 'Use the AskHuman folder in iCloud Drive')"
-          @click="start('', 'icloud')"
-        >
-          <template #lead><SIcon class="location-icon" name="cloud" /></template>
-        </SRow>
-        <SRow
-          link
-          data-testid="choose-folder"
-          :disabled="busy"
-          :title="isMac ? tr('其他文件夹', 'Other folder') : tr('选择文件夹', 'Choose a folder')"
-          :desc="tr('选择所有设备都能访问的文件夹', 'Choose a folder available on all your devices')"
-          @click="start()"
-        >
-          <template #lead><SIcon class="location-icon" name="folder" /></template>
-        </SRow>
-      </SGroup>
-      <SGroup v-else>
-        <SRow :title="tr('同步文件夹', 'Sync folder')" :desc="status.folder">
-          <SPill :tone="tone" dot flat>{{ stateLabel }}</SPill>
-        </SRow>
-        <SRow link :title="tr('同步范围', 'Sync scope')" :disabled="busy || status.paused" @click="scope">
-          <SPill dot flat>{{ scopeLabel }}</SPill>
-        </SRow>
-        <SRow
-          v-if="status.connected"
-          link
-          :disabled="busy || status.paused"
-          :title="tr('核对差异', 'Compare preferences')"
-          @click="start()"
-        >
-          <SPill :tone="waiting ? 'warn' : 'muted'" flat>{{
-            waiting ? waiting + tr(" 项待处理", " pending") : tr("查看", "View")
-          }}</SPill>
-        </SRow>
-      </SGroup>
-      <template v-if="status.connected">
-        <SCallout v-for="(issue, key) in status.issues" :key="key" tone="warn">
-          {{ key === "folder" ? tr("同步文件夹", "Sync folder") : key }} · {{ message(issue) }}
-        </SCallout>
-        <SGroup>
-          <SRow
-            v-if="status.icloud && status.folder"
-            :title="tr('保留下载', 'Keep Downloaded')"
-            :desc="
-              tr(
-                '在访达中右键点「AskHuman Preferences」，选择「保留下载」，避免系统回收本地副本。',
-                'In Finder, Control-click AskHuman Preferences and choose Keep Downloaded to keep a local copy.',
-              )
-            "
-          >
-            <button
-              class="btn"
-              data-testid="show-sync-folder"
-              :disabled="busy"
-              @click="run(() => openPath(status.folder!))"
-            >
-              {{ tr("在访达中显示", "Show in Finder") }}
-            </button>
-          </SRow>
-          <SRow
-            :title="tr('最近检查', 'Last check')"
-            :desc="date(status.checked)"
-            :tip="
-              tr(
-                '文件写入本机后，由同步服务送达其他设备。',
-                'Your folder provider transfers shared files after local writes.',
-              )
-            "
-          >
-            <button class="btn" :disabled="busy || status.paused" @click="command('check')">
-              {{ tr("立即检查", "Check now") }}
-            </button>
-          </SRow>
-          <SRow :title="tr('暂停同步', 'Pause sync')">
-            <SSwitch
-              :model-value="!!status.paused"
-              :disabled="busy"
-              :label="tr('暂停同步', 'Pause sync')"
-              @change="command($event ? 'pause' : 'resume')"
-            />
-          </SRow>
-          <SAdvanced>
-            <SRow :title="tr('写入文件夹', 'Written to folder')"
-              ><span class="sx-value">{{ date(status.written) }}</span></SRow
-            >
-            <SRow :title="tr('应用到本机', 'Applied here')"
-              ><span class="sx-value">{{ date(status.applied) }}</span></SRow
-            >
-            <SRow v-if="status.pins?.length" :title="name('pin')" :desc="status.pins.map(label).join(' · ')" />
-            <SRow
-              v-if="Object.keys(status.issues ?? {}).some((k) => k !== 'folder')"
-              link
-              :disabled="busy"
-              :title="tr('重新应用规则', 'Retry rules')"
-              @click="command('retry')"
-            />
-            <SRow
-              v-if="status.canUndo"
-              link
-              :disabled="busy || status.paused"
-              :title="tr('撤销上次接收', 'Undo last import')"
-              @click="start('undo')"
-            />
-            <SRow
-              link
-              :disabled="busy"
-              :title="tr('断开这台电脑', 'Disconnect this computer')"
-              @click="stage = 'leave'"
-            />
-          </SAdvanced>
-        </SGroup>
-      </template>
+    <template v-if="stage === 'home'">
+      <SCallout v-if="loadError || error" tone="err">{{ message(loadError || error) }}</SCallout>
+      <SCallout v-if="downloading" tone="info">{{ progress }}</SCallout>
+      <SCallout v-if="notice" tone="info">{{ notice }}</SCallout>
     </template>
 
-    <template v-else-if="stage === 'leave'">
-      <SGroup
-        :footer="
-          tr('共享文件仍会保留，已清理的历史无法恢复。', 'Shared files remain. Deleted history cannot be recovered.')
-        "
+    <SGroup
+      v-if="!status.connected"
+      :title="tr('选择同步位置', 'Choose a sync location')"
+      :footer="
+        tr(
+          '选好位置后可以先核对偏好。确认前不会开启同步。',
+          'Review your preferences first. Sync starts only when you confirm.',
+        )
+      "
+    >
+      <SRow
+        v-if="isMac"
+        link
+        data-testid="use-icloud"
+        :disabled="busy"
+        :title="tr('iCloud 云盘', 'iCloud Drive')"
+        :desc="tr('使用 iCloud 云盘中的 AskHuman 文件夹', 'Use the AskHuman folder in iCloud Drive')"
+        @click="start('', 'icloud')"
       >
+        <template #lead><SIcon class="location-icon" name="cloud" /></template>
+      </SRow>
+      <SRow
+        link
+        data-testid="choose-folder"
+        :disabled="busy"
+        :title="isMac ? tr('其他文件夹', 'Other folder') : tr('选择文件夹', 'Choose a folder')"
+        :desc="tr('选择所有设备都能访问的文件夹', 'Choose a folder available on all your devices')"
+        @click="start()"
+      >
+        <template #lead><SIcon class="location-icon" name="folder" /></template>
+      </SRow>
+    </SGroup>
+    <SGroup v-else>
+      <SRow :title="tr('同步文件夹', 'Sync folder')" :desc="status.folder">
+        <SPill :tone="tone" dot flat>{{ stateLabel }}</SPill>
+      </SRow>
+      <SRow link :title="tr('同步范围', 'Sync scope')" :disabled="busy || status.paused" @click="scope">
+        <SPill dot flat>{{ scopeLabel(status.optional) }}</SPill>
+      </SRow>
+      <SRow
+        link
+        :disabled="busy || status.paused"
+        :title="tr('核对差异', 'Compare preferences')"
+        @click="start()"
+      >
+        <SPill :tone="waiting ? 'warn' : 'muted'" flat>{{
+          waiting ? waiting + tr(" 项待处理", " pending") : tr("查看", "View")
+        }}</SPill>
+      </SRow>
+    </SGroup>
+    <template v-if="status.connected">
+      <SCallout v-for="(issue, key) in status.issues" :key="key" tone="warn">
+        {{ key === "folder" ? tr("同步文件夹", "Sync folder") : key }} · {{ message(issue) }}
+      </SCallout>
+      <SGroup>
         <SRow
-          link
-          :title="tr('预览恢复接入前的值', 'Preview original preferences')"
-          :disabled="busy"
-          @click="start('restore')"
-        />
-        <SRow :title="tr('保留当前值并断开', 'Keep current values')">
-          <button class="btn btn-danger" :disabled="busy" @click="command('disconnect')">
-            {{ tr("断开", "Disconnect") }}
+          v-if="status.icloud && status.folder"
+          :title="tr('保留下载', 'Keep Downloaded')"
+          :desc="
+            tr(
+              '在访达中右键点「AskHuman Preferences」，选择「保留下载」，避免系统回收本地副本。',
+              'In Finder, Control-click AskHuman Preferences and choose Keep Downloaded to keep a local copy.',
+            )
+          "
+        >
+          <button
+            class="btn"
+            data-testid="show-sync-folder"
+            :disabled="busy"
+            @click="run(() => openPath(status.folder!))"
+          >
+            {{ tr("在访达中显示", "Show in Finder") }}
           </button>
         </SRow>
+        <SRow
+          :title="tr('最近检查', 'Last check')"
+          :desc="date(status.checked)"
+          :tip="
+            tr(
+              '文件写入本机后，由同步服务送达其他设备。',
+              'Your folder provider transfers shared files after local writes.',
+            )
+          "
+        >
+          <button class="btn" :disabled="busy || status.paused" @click="command('check')">
+            {{ tr("立即检查", "Check now") }}
+          </button>
+        </SRow>
+        <SRow :title="tr('暂停同步', 'Pause sync')">
+          <SSwitch
+            :model-value="!!status.paused"
+            :disabled="busy"
+            :label="tr('暂停同步', 'Pause sync')"
+            @change="command($event ? 'pause' : 'resume')"
+          />
+        </SRow>
+        <SAdvanced>
+          <SRow :title="tr('写入文件夹', 'Written to folder')"
+            ><span class="sx-value">{{ date(status.written) }}</span></SRow
+          >
+          <SRow :title="tr('应用到本机', 'Applied here')"
+            ><span class="sx-value">{{ date(status.applied) }}</span></SRow
+          >
+          <SRow v-if="status.pins?.length" :title="name('pin')" :desc="status.pins.map(label).join(' · ')" />
+          <SRow
+            v-if="Object.keys(status.issues ?? {}).some((k) => k !== 'folder')"
+            link
+            :disabled="busy"
+            :title="tr('重新应用规则', 'Retry rules')"
+            @click="command('retry')"
+          />
+          <SRow
+            v-if="status.canUndo"
+            link
+            :disabled="busy || status.paused"
+            :title="tr('撤销上次接收', 'Undo last import')"
+            @click="start('undo')"
+          />
+          <SRow
+            link
+            :disabled="busy"
+            :title="tr('断开这台电脑', 'Disconnect this computer')"
+            @click="stage = 'leave'"
+          />
+        </SAdvanced>
       </SGroup>
-      <div class="sync-actions">
-        <button class="btn" @click="close">{{ tr("取消", "Cancel") }}</button>
-      </div>
     </template>
 
-    <component
-      :is="joining ? PreferenceSetupSheet : 'div'"
-      v-if="draft"
-      v-bind="joining ? { title: sheetTitle, subtitle: sheetSubtitle, busy } : {}"
+    <PreferenceSetupSheet
+      v-if="stage !== 'home'"
+      :title="sheetTitle"
+      :subtitle="sheetSubtitle"
+      :busy="busy"
       @dismiss="dismiss"
     >
-      <SCallout v-if="joining && error" tone="err">{{ message(error) }}</SCallout>
-      <SCallout v-if="joining && downloading" tone="info">{{ progress }}</SCallout>
-      <template v-if="editingScope">
+      <SCallout v-if="error" tone="err">{{ message(error) }}</SCallout>
+      <SCallout v-if="downloading" tone="info">{{ progress }}</SCallout>
+      <SCallout v-if="notice" tone="info">{{ notice }}</SCallout>
+
+      <template v-if="stage === 'leave'">
         <SGroup
-          :title="joining ? undefined : tr('同步范围', 'Sync scope')"
+          :footer="
+            tr('共享文件仍会保留，已清理的历史无法恢复。', 'Shared files remain. Deleted history cannot be recovered.')
+          "
+        >
+          <SRow
+            link
+            :title="tr('预览恢复接入前的值', 'Preview original preferences')"
+            :disabled="busy"
+            @click="start('restore')"
+          />
+          <SRow :title="tr('保留当前值并断开', 'Keep current values')">
+            <button class="btn btn-danger" :disabled="busy" @click="command('disconnect')">
+              {{ tr("断开", "Disconnect") }}
+            </button>
+          </SRow>
+        </SGroup>
+      </template>
+      <template v-else-if="editingScope">
+        <SGroup
           :footer="
             tr(
               '凭据、连接、授权、窗口尺寸和历史内容仅留在本机。',
@@ -649,31 +647,17 @@ function isText(r: PreferenceRow) {
             <SSwitch :label="label(key)" :model-value="optional.includes(key)" @change="setOptional(key, $event)" />
           </SRow>
         </SGroup>
-        <div v-if="!joining" class="sync-actions">
-          <button class="btn btn-primary" @click="stage = 'setup'">{{ tr("完成", "Done") }}</button>
-        </div>
       </template>
-
       <template v-else-if="stage === 'setup'">
-        <SGroup :title="title">
-          <SRow :title="tr('同步文件夹', 'Sync folder')" :desc="draft.folder" />
+        <SGroup>
+          <SRow :title="tr('同步文件夹', 'Sync folder')" :desc="draft?.folder" />
           <SRow :title="tr('设备别名', 'Device alias')">
-            <input class="input" maxlength="40" :aria-label="tr('设备别名', 'Device alias')" v-model="alias" />
+            <input class="input device-name" maxlength="40" :aria-label="tr('设备别名', 'Device alias')" v-model="alias" />
           </SRow>
           <SRow link :title="tr('同步范围', 'Sync scope')" :disabled="busy" @click="scope">
-            <SPill dot flat>{{ scopeLabel }}</SPill>
+            <SPill dot flat>{{ scopeLabel(optional) }}</SPill>
           </SRow>
         </SGroup>
-        <div class="sync-actions">
-          <button class="btn" :disabled="busy" @click="close">{{ tr("取消", "Cancel") }}</button>
-          <button
-            class="btn btn-primary"
-            :disabled="busy || !alias.trim()"
-            @click="run(async () => compare(await preferenceSync(request())))"
-          >
-            {{ tr("预览差异", "Preview") }}
-          </button>
-        </div>
       </template>
       <template v-else-if="stage === 'compare'">
         <SGroup v-if="joining && !showMatching">
@@ -690,32 +674,22 @@ function isText(r: PreferenceRow) {
             <span class="sx-value">{{ setupScope }}</span>
           </SRow>
         </SGroup>
-        <SCallout v-if="joining && !draft.profile && !showMatching" tone="info">
+        <SCallout v-if="joining && !draft?.profile && !showMatching" tone="info">
           {{
             tr(
               "将用本机偏好创建共享配置。若另一台 Mac 已创建，请先等文件同步完成。",
               "This Mac will create the profile. If another Mac created it, wait for its files to arrive.",
             )
           }}
-          <template v-if="draft.icloud" #action>
+          <template v-if="draft?.icloud" #action>
             <button class="btn" :disabled="busy" @click="refreshSetup">{{ tr("重新检查", "Check again") }}</button>
           </template>
         </SCallout>
-        <SGroup
-          :title="
-            joining
-              ? setupListTitle
-              : mode
-                ? title
-                : showMatching
-                  ? tr('相同的偏好', 'Matching preferences')
-                  : tr('核对差异', 'Review differences')
-          "
-        >
+        <SGroup :title="joining ? setupListTitle : undefined">
           <SRow
             v-if="!visibleRows.length"
             :title="
-              joining && !draft.profile
+              joining && !draft?.profile
                 ? tr('所有偏好均使用默认值', 'All preferences use defaults')
                 : tr('没有需要处理的差异', 'No differences to review')
             "
@@ -744,7 +718,7 @@ function isText(r: PreferenceRow) {
                 {{
                   r.pinned
                     ? tr("恢复同步", "Resume")
-                    : joining && !draft.profile
+                    : joining && !draft?.profile
                       ? tr("沿用默认值", "Use defaults")
                       : name("same")
                 }}
@@ -813,15 +787,6 @@ function isText(r: PreferenceRow) {
           {{ tr("可能需要刷新规则", "Rules may refresh") }} · {{ affected.join("、") }} ·
           {{ tr("MCP 工具变化在新连接生效", "MCP changes apply on reconnect") }}
         </p>
-        <div v-if="!joining" class="sync-actions">
-          <button class="btn" v-if="showMatching" @click="showMatching = false">{{ tr("返回", "Back") }}</button>
-          <template v-else>
-            <button class="btn" @click="close">{{ tr("取消", "Cancel") }}</button>
-            <button class="btn btn-primary" :disabled="busy" @click="stage = 'review'">
-              {{ tr("下一步", "Next") }}
-            </button>
-          </template>
-        </div>
       </template>
       <template v-else-if="stage === 'review'">
         <SGroup v-if="!groups.length">
@@ -860,18 +825,6 @@ function isText(r: PreferenceRow) {
           {{ tr("可能需要刷新规则", "Rules may refresh") }} · {{ affected.join("、") }} ·
           {{ tr("MCP 工具变化在新连接生效", "MCP changes apply on reconnect") }}
         </p>
-        <div class="sync-actions">
-          <button class="btn" :disabled="busy" @click="stage = 'compare'">{{ tr("返回", "Back") }}</button>
-          <button class="btn btn-primary" :disabled="busy || !allowed" @click="apply">
-            {{
-              mode === "restore"
-                ? tr("恢复并断开", "Restore and disconnect")
-                : !draft.connected
-                  ? title
-                  : tr("应用所选改动", "Apply changes")
-            }}
-          </button>
-        </div>
       </template>
       <p
         v-if="
@@ -883,13 +836,27 @@ function isText(r: PreferenceRow) {
       >
         {{ tr("请核对合并后的回复格式及待确认项目。", "Check merged replies and any pending approvals.") }}
       </p>
-      <template v-if="joining" #actions>
-        <template v-if="editingScope">
-          <span class="action-note">{{ tr("完成后自动更新差异", "Changes update automatically") }}</span>
-          <button class="btn btn-primary" :disabled="busy" @click="refreshSetup">{{ tr("完成", "Done") }}</button>
+      <template #actions>
+        <button v-if="stage === 'leave'" class="btn" :disabled="busy" @click="close">{{ tr("取消", "Cancel") }}</button>
+        <template v-else-if="editingScope">
+          <span v-if="joining" class="action-note">{{ tr("完成后自动更新差异", "Changes update automatically") }}</span>
+          <button v-else class="btn" :disabled="busy" @click="dismiss">{{ tr("取消", "Cancel") }}</button>
+          <button class="btn btn-primary" :disabled="busy" @click="finishScope">
+            {{ tr("完成", "Done") }}
+          </button>
         </template>
-        <button v-else-if="showMatching" class="btn" @click="dismiss">{{ tr("返回", "Back") }}</button>
-        <template v-else>
+        <template v-else-if="stage === 'setup'">
+          <button class="btn" :disabled="busy" @click="close">{{ tr("取消", "Cancel") }}</button>
+          <button
+            class="btn btn-primary"
+            :disabled="busy || !alias.trim()"
+            @click="run(async () => compare(await preferenceSync(request())))"
+          >
+            {{ tr("预览差异", "Preview") }}
+          </button>
+        </template>
+        <button v-else-if="showMatching" class="btn" :disabled="busy" @click="dismiss">{{ tr("返回", "Back") }}</button>
+        <template v-else-if="joining">
           <span class="action-note" aria-live="polite">
             {{
               busy
@@ -906,11 +873,23 @@ function isText(r: PreferenceRow) {
             :disabled="busy || !alias.trim() || !allowed"
             @click="apply"
           >
-            {{ draft.profile ? tr("加入并开启同步", "Join & Sync") : tr("创建并开启同步", "Create & Sync") }}
+            {{ draft?.profile ? tr("加入并开启同步", "Join & Sync") : tr("创建并开启同步", "Create & Sync") }}
+          </button>
+        </template>
+        <template v-else-if="stage === 'compare'">
+          <button class="btn" :disabled="busy" @click="close">{{ tr("取消", "Cancel") }}</button>
+          <button class="btn btn-primary" :disabled="busy" @click="stage = 'review'">
+            {{ tr("下一步", "Next") }}
+          </button>
+        </template>
+        <template v-else-if="stage === 'review'">
+          <button class="btn" :disabled="busy" @click="stage = 'compare'">{{ tr("返回", "Back") }}</button>
+          <button class="btn btn-primary" :disabled="busy || !allowed" @click="apply">
+            {{ mode === "restore" ? tr("恢复并断开", "Restore and disconnect") : tr("应用所选改动", "Apply changes") }}
           </button>
         </template>
       </template>
-    </component>
+    </PreferenceSetupSheet>
   </div>
 </template>
 
@@ -955,12 +934,6 @@ function isText(r: PreferenceRow) {
   min-width: 0;
 }
 
-.sync-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
-}
 .approval {
   display: flex;
   align-items: flex-start;

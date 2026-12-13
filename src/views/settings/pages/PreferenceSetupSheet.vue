@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useTip } from "../shell/useTip";
 
-defineProps<{ title: string; subtitle?: string; busy: boolean }>();
+const props = defineProps<{ title: string; subtitle?: string; busy: boolean }>();
 defineEmits<{ dismiss: [] }>();
-const dialog = ref<HTMLDialogElement>();
+const dialog = ref<HTMLDialogElement | null>(null);
+// A modal sits above the settings window's tooltip.
+const bubble = ref<HTMLElement | null>(null);
+const { tip, hide, onOver, onOut } = useTip(dialog, bubble);
+watch(() => props.title, hide);
 onMounted(() => dialog.value!.showModal());
+onBeforeUnmount(() => dialog.value?.close());
 </script>
 
 <template>
@@ -15,6 +21,11 @@ onMounted(() => dialog.value!.showModal());
     :aria-busy="busy"
     @cancel.prevent="!busy && $emit('dismiss')"
     @keydown.esc.stop
+    @mouseover.stop="onOver"
+    @mouseout.stop="onOut"
+    @focusin.stop="onOver"
+    @focusout.stop="onOut"
+    @scroll.capture="hide"
   >
     <header>
       <h2 id="pref-sheet-title" tabindex="-1" autofocus>{{ title }}</h2>
@@ -24,12 +35,22 @@ onMounted(() => dialog.value!.showModal());
       <slot />
     </div>
     <footer><slot name="actions" /></footer>
+    <div
+      ref="bubble"
+      class="sx-tip"
+      :class="{ on: tip.on }"
+      :style="{ left: tip.left + 'px', top: tip.top + 'px' }"
+      role="tooltip"
+      aria-hidden="true"
+    >{{ tip.text }}</div>
   </dialog>
 </template>
 
 <style scoped>
 .pref-sheet {
-  width: min(550px, calc(100% - 32px));
+  /* The embedded settings window can have an offscreen sidebar on its left. */
+  inset: 0 0 0 var(--inbox-visible-left, 0px);
+  width: min(550px, calc(var(--inbox-visible-width, 100%) - 32px));
   max-width: none;
   max-height: calc(100% - 48px);
   margin: auto;
@@ -88,6 +109,7 @@ p {
 }
 footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -97,10 +119,5 @@ footer {
 footer :slotted(.btn) {
   min-height: 28px;
   white-space: nowrap;
-}
-@media (max-width: 480px) {
-  footer {
-    flex-wrap: wrap;
-  }
 }
 </style>

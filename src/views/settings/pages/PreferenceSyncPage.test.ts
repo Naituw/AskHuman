@@ -9,6 +9,7 @@ import {
   refreshPreferences,
   wordingChanges,
 } from "../../../lib/preferenceSync";
+import type { PreferenceRow } from "../../../lib/preferenceSync";
 import type { AppConfig } from "../../../lib/types";
 import PreferenceSyncPage from "./PreferenceSyncPage.vue";
 
@@ -27,9 +28,36 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/sample" }));
 HTMLDialogElement.prototype.showModal = function () {
   this.open = true;
 };
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
 
 const key = "cursorDesktop.suppressBackgroundCompletionFollowUp";
 const sync = vi.mocked(preferenceSync);
+
+const changed: PreferenceRow = {
+  key,
+  action: "later",
+  saved: true,
+  pinned: false,
+  pending: false,
+  resolves: false,
+  reason: "confirm",
+  local: true,
+  common: null,
+  hasBase: false,
+  token: "v1",
+  defaultValue: false,
+  resetImpact: { count: 0, confirm: "background" },
+  candidates: [
+    {
+      effective: false,
+      item: { author: "Desktop", at: 1, value: false },
+      impact: { confirm: "background", count: 0 },
+    },
+  ],
+};
+const connected = { connected: true, profile: "test", alias: "Laptop", optional: [...optionalPreferences] };
 
 async function joinPreview() {
   const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
@@ -38,6 +66,18 @@ async function joinPreview() {
   await flushPromises();
   expect(wrapper.find("dialog[open]").exists()).toBe(true);
   return wrapper;
+}
+
+async function openConnected(entry: RegExp) {
+  sync
+    .mockResolvedValueOnce({ ...connected, canUndo: true, pending: [key] })
+    .mockResolvedValueOnce({ ...connected, rows: [{ ...changed, action: "take", pending: true }] });
+  const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
+  await flushPromises();
+  await wrapper.get("[data-testid=advanced-toggle]").trigger("click");
+  await wrapper.findAll(".sx-row.is-link").find((row) => entry.test(row.text()))!.trigger("click");
+  await flushPromises();
+  return { wrapper, sheet: wrapper.get("dialog[open]") };
 }
 
 describe("preference sync", () => {
@@ -50,30 +90,7 @@ describe("preference sync", () => {
             folder: "/sample",
             profile: "test",
             optional: [],
-            rows: [
-              {
-                key,
-                action: "later",
-                saved: true,
-                pinned: false,
-                pending: false,
-                resolves: false,
-                reason: "confirm",
-                local: true,
-                common: null,
-                hasBase: false,
-                token: "v1",
-                defaultValue: false,
-                resetImpact: { count: 0, confirm: "background" },
-                candidates: [
-                  {
-                    effective: false,
-                    item: { author: "Desktop", at: 1, value: false },
-                    impact: { confirm: "background", count: 0 },
-                  },
-                ],
-              },
-            ],
+            rows: [changed],
           }
         : { connected: req.op === "apply" },
     );
@@ -181,27 +198,9 @@ describe("preference sync", () => {
     wrapper.unmount();
   });
   it("returns from connected scope edits with populated rows and applies only after review", async () => {
-    const connected = { connected: true, profile: "test", alias: "Laptop", optional: [...optionalPreferences] };
     const preview = {
       ...connected,
-      rows: [
-        {
-          key,
-          action: "same" as const,
-          local: true,
-          defaultValue: false,
-          saved: true,
-          pinned: false,
-          pending: false,
-          resolves: false,
-          reason: "",
-          common: true,
-          hasBase: true,
-          token: "v1",
-          resetImpact: { count: 0 },
-          candidates: [],
-        },
-      ],
+      rows: [{ ...changed, action: "same" as const, reason: "", candidates: [] }],
     };
     sync
       .mockResolvedValueOnce(connected)
@@ -212,23 +211,113 @@ describe("preference sync", () => {
     await flushPromises();
     await wrapper.get(".sx-row.is-link").trigger("click");
     await flushPromises();
-    await wrapper.get(".sx-group-act button").trigger("click");
-    expect(wrapper.findAll(".switch input:checked")).toHaveLength(0);
-    await wrapper.get(".btn-primary").trigger("click");
-    expect(wrapper.get<HTMLInputElement>("input.input").element.value).toBe("Laptop");
-    expect(wrapper.get(".btn-primary").text()).toMatch(/预览差异|Preview/);
-    await wrapper.get(".btn-primary").trigger("click");
+    const sheet = wrapper.get("dialog[open]");
+    const primary = () => sheet.get("footer .btn-primary");
+    expect(sheet.get("h2").text()).toMatch(/同步范围|Sync scope/);
+    await sheet.get(".sx-group-act button").trigger("click");
+    expect(sheet.findAll(".switch input:checked")).toHaveLength(0);
+    expect(wrapper.get(".sx-row.is-link").text()).toMatch(/自定义|Custom/);
+    await primary().trigger("click");
+    expect(sheet.get<HTMLInputElement>("input.input").element.value).toBe("Laptop");
+    expect(primary().text()).toMatch(/预览差异|Preview/);
+    await sheet.get(".sx-row.is-link").trigger("click");
+    await sheet.get(".sx-group-act button").trigger("click");
+    await sheet.trigger("cancel");
+    expect(sheet.get(".sx-row.is-link").text()).toMatch(/默认|Default/);
+    await primary().trigger("click");
     await flushPromises();
-    expect(wrapper.get(".btn-primary").text()).toMatch(/下一步|Next/);
-    await wrapper.get(".btn-primary").trigger("click");
-    expect(wrapper.get(".btn-primary").text()).toMatch(/应用所选改动|Apply changes/);
+    expect(primary().text()).toMatch(/下一步|Next/);
+    await sheet.get(".sx-row.is-link").trigger("click");
+    expect(sheet.get("h2").text()).toMatch(/相同的偏好|Matching preferences/);
+    await sheet.trigger("cancel");
+    await primary().trigger("click");
+    expect(wrapper.get("dialog[open]").element).toBe(sheet.element);
+    expect(sheet.get("h2").text()).toMatch(/确认所选改动|Confirm changes/);
+    expect(primary().text()).toMatch(/应用所选改动|Apply changes/);
     expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
     expect(sync.mock.calls[2][0].optional).toEqual([]);
     expect(connected.optional).toEqual(optionalPreferences);
-    await wrapper.get(".btn-primary").trigger("click");
+    await primary().trigger("click");
     await flushPromises();
     expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ op: "apply", optional: [], create: false }));
+    expect(wrapper.find("dialog").exists()).toBe(false);
     expect(wrapper.get(".sx-row.is-link").text()).toMatch(/默认|Default/);
+    wrapper.unmount();
+  });
+  it("dismisses connected scope without jumping to an uninitialized comparison or changing the page", async () => {
+    const { wrapper, sheet } = await openConnected(/同步范围|Sync scope/);
+    await sheet.get(".sx-group-act button").trigger("click");
+    await sheet.trigger("cancel");
+    expect(wrapper.find("dialog").exists()).toBe(false);
+    expect(wrapper.get(".sx-row.is-link").text()).toMatch(/自定义|Custom/);
+    expect(wrapper.get("[data-testid=advanced-toggle]").attributes("aria-expanded")).toBe("true");
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview"]);
+    wrapper.unmount();
+  });
+  it("keeps pending choices and approvals inside the same sheet through review and revalidation", async () => {
+    const { wrapper, sheet } = await openConnected(/核对差异|Compare preferences/);
+    const primary = () => sheet.get("footer .btn-primary");
+    const warning = sheet.get("[data-tip]");
+    await warning.trigger("focusin");
+    await flushPromises();
+    expect(sheet.get(".sx-tip.on").text()).toBe(warning.attributes("data-tip"));
+    await primary().trigger("click");
+    expect(sheet.find(".sx-tip.on").exists()).toBe(false);
+    expect(primary().attributes("disabled")).toBeDefined();
+    await sheet.get("footer button").trigger("click");
+    expect(sheet.get<HTMLSelectElement>("select").element.value).toBe("take/0");
+    await primary().trigger("click");
+    await sheet.get(".approval input").setValue(true);
+    expect(primary().attributes("disabled")).toBeUndefined();
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview"]);
+    sync.mockResolvedValueOnce({ ...connected, stale: [key] }).mockResolvedValueOnce({ ...connected, rows: [changed] });
+    await primary().trigger("click");
+    await flushPromises();
+    expect(wrapper.get("dialog[open]").element).toBe(sheet.element);
+    expect(sheet.get(".sx-callout").text()).toMatch(/请重新核对|Review changed/);
+    expect(sheet.get<HTMLSelectElement>("select").element.value).toBe("later");
+    await sheet.get("footer button").trigger("click");
+    expect(wrapper.find("dialog, .sx-callout").exists()).toBe(false);
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "apply", "preview"]);
+    wrapper.unmount();
+  });
+  it.each(["undo", "restore"] as const)("reviews %s in one modal and waits for explicit approval", async (mode) => {
+    const restore = mode === "restore";
+    const { wrapper, sheet } = await openConnected(
+      restore ? /断开这台电脑|Disconnect this computer/ : /撤销上次接收|Undo last import/,
+    );
+    if (restore) {
+      expect(sheet.get(".btn-danger").text()).toMatch(/断开|Disconnect/);
+      expect(sync).toHaveBeenCalledTimes(1);
+      await sheet.get(".sx-row.is-link").trigger("click");
+      await flushPromises();
+    }
+    expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ op: "preview", mode }));
+    expect(sheet.find("select").exists()).toBe(false);
+    await sheet.get("footer .btn-primary").trigger("click");
+    expect(wrapper.get("dialog[open]").element).toBe(sheet.element);
+    expect(sheet.text()).toMatch(restore ? /只恢复本机|Restore here/ : /撤销会作为新修改共享|Undo publishes/);
+    const apply = sheet.get("footer .btn-primary");
+    expect(apply.text()).toMatch(restore ? /恢复并断开|Restore and disconnect/ : /应用所选改动|Apply changes/);
+    expect(apply.attributes("disabled")).toBeDefined();
+    await sheet.get(".approval input").setValue(true);
+    expect(sync).toHaveBeenCalledTimes(2);
+    sync.mockResolvedValueOnce({ connected: !restore });
+    await apply.trigger("click");
+    await flushPromises();
+    expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ op: "apply", mode }));
+    expect(wrapper.find("dialog").exists()).toBe(false);
+    wrapper.unmount();
+  });
+  it("keeps the disconnect options and errors in the sheet until cancelled", async () => {
+    const { wrapper, sheet } = await openConnected(/断开这台电脑|Disconnect this computer/);
+    sync.mockReset().mockRejectedValueOnce("disconnect failed");
+    await sheet.get(".btn-danger").trigger("click");
+    await flushPromises();
+    expect(sync).toHaveBeenCalledWith({ op: "disconnect" });
+    expect(sheet.get(".sx-callout").text()).toBe("disconnect failed");
+    await sheet.get("footer button").trigger("click");
+    expect(wrapper.find("dialog, .sx-callout").exists()).toBe(false);
     wrapper.unmount();
   });
   it("returns from scope with Escape without modifying or publishing the selection", async () => {
