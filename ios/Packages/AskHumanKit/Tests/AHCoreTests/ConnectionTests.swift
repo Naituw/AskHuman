@@ -109,7 +109,9 @@ final class ConnectionTests: XCTestCase {
 
         let started = h.clock.now()
         await h.engine.setInactive()
-        await h.advance(until: { h.presence(of: h.phoneId)?.o == 0 }, step: 1, limit: PhoneEngine.inactiveGrace + 5, "goodbye")
+        // The Mac can see offline presence before goodbye resumes to disconnect the broker.
+        await h.advance(until: { h.presence(of: h.phoneId)?.o == 0 && !h.phone.isConnected },
+                        step: 1, limit: PhoneEngine.inactiveGrace + 5, "goodbye and disconnect")
         XCTAssertGreaterThanOrEqual(h.clock.now().timeIntervalSince(started), PhoneEngine.inactiveGrace - 0.5)
         XCTAssertEqual(h.presence(of: h.phoneId)?.fg, 0)
         XCTAssertFalse(h.phone.isConnected)
