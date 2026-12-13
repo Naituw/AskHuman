@@ -1,7 +1,7 @@
 //! IM inbound listeners, message extraction, shared commands, and replies.
 
 use super::task_launch::{
-    resolve_task_input, start_task, task_gate_now, StartError, Started, TaskBlock, TaskSpec,
+    resolve_task_body, start_task, task_gate_now, StartError, Started, TaskBlock, TaskSpec,
 };
 use super::*;
 
@@ -997,7 +997,6 @@ pub(super) async fn continue_task_picker(
                 channel_id,
                 source.task,
                 source.permission,
-                source.project,
                 Vec::new(),
                 None,
                 None,
@@ -1018,7 +1017,6 @@ pub(super) async fn continue_task_picker(
             channel_id,
             source.task,
             source.permission,
-            source.project,
             Vec::new(),
             None,
             Some(todo),
@@ -1306,7 +1304,6 @@ pub(super) async fn start_task_input(
         let source = TaskInputSourcePayload {
             task: payload,
             permission,
-            project,
             todos,
             overflow_note,
         };
@@ -1332,7 +1329,6 @@ pub(super) async fn start_task_input(
         channel_id,
         payload,
         permission,
-        project,
         todos,
         overflow_note,
         None,
@@ -1348,7 +1344,6 @@ async fn start_task_input_form(
     channel_id: &str,
     payload: TaskPickerPayload,
     permission: crate::integrations::agent_launch::LaunchPermission,
-    todo_project: String,
     todos: Vec<crate::todos::TodoEntry>,
     overflow_note: Option<String>,
     selected_todo: Option<crate::todos::TodoEntry>,
@@ -1498,13 +1493,13 @@ async fn start_task_input_form(
                     .map(|todo| {
                         (
                             format!("{TASK_TODO_ACTION_PREFIX}{}", todo.id),
-                            todo.text.trim().chars().count(),
+                            crate::todo_refs::assignment(lang, &todo.text, &todo.id).chars().count(),
                         )
                     })
                     .chain(selected_todo.iter().map(|todo| {
                         (
                             TASK_MANUAL_ACTION_ID.to_string(),
-                            todo.text.trim().chars().count(),
+                            crate::todo_refs::assignment(lang, &todo.text, &todo.id).chars().count(),
                         )
                     }))
                     .collect(),
@@ -1613,7 +1608,7 @@ async fn start_task_input_form(
                 .strip_prefix(TASK_TODO_ACTION_PREFIX)
                 .and_then(|todo_id| todos.iter().find(|todo| todo.id == todo_id).cloned())
         });
-        let task = match resolve_task_input(todo.as_ref(), result.comment.as_deref()) {
+        let task = match resolve_task_body(lang, todo.as_ref(), result.comment.as_deref(), false) {
             Ok(task) => task,
             Err(error) => {
                 let _ = reply_channel_text(&channel, &config, &error).await;
@@ -1630,7 +1625,6 @@ async fn start_task_input_form(
             target: payload.target,
             task,
             skills: Vec::new(),
-            todo: todo.map(|todo| (todo_project, todo)),
             // IM `/new` has no model choice yet.
             choice: crate::agents::model_catalog::ModelChoice::default(),
             // ...and no switch for Cursor's Max mode: the default policy applies.
@@ -2978,19 +2972,26 @@ mod task_input_tests {
         }
     }
 
+    fn resolve_task_input(
+        todo: Option<&crate::todos::TodoEntry>,
+        input: Option<&str>,
+    ) -> Result<String, String> {
+        resolve_task_body(Lang::En, todo, input, false)
+    }
+
     #[test]
-    fn task_input_uses_manual_text_or_todo_snapshot_with_supplement() {
+    fn task_input_uses_manual_text_or_todo_link_with_supplement() {
         assert_eq!(
             resolve_task_input(None, Some("  do work  ")).unwrap(),
             "do work"
         );
         assert_eq!(
             resolve_task_input(Some(&todo("fix login")), None).unwrap(),
-            "fix login"
+            "Please work on [fix login](askhuman://todo/todo-1)."
         );
         assert_eq!(
             resolve_task_input(Some(&todo("fix login")), Some("  add regression test  ")).unwrap(),
-            "fix login\n\nadd regression test"
+            "Please work on [fix login](askhuman://todo/todo-1).\n\nadd regression test"
         );
     }
 
@@ -2999,7 +3000,9 @@ mod task_input_tests {
         assert!(resolve_task_input(None, Some("  ")).is_err());
         assert!(resolve_task_input(None, Some("bad\0task")).is_err());
         let long = "x".repeat(2999);
-        assert!(resolve_task_input(Some(&todo(&long)), Some("more")).is_err());
+        let task = resolve_task_input(Some(&todo(&long)), Some("more")).unwrap();
+        assert!(task.contains("…](askhuman://todo/todo-1).\n\nmore"));
+        assert!(resolve_task_input(Some(&todo("work")), Some(&long)).is_err());
     }
 
     #[test]

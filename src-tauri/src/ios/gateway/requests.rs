@@ -25,7 +25,6 @@ use crate::ios::wire::{
 };
 use crate::models::{
     AskRequest, ChannelAction, ChannelResult, ImageAttachment, QuestionAnswer, ReplyMode,
-    TodoSelection,
 };
 use crate::preview_line::preview_line;
 use base64::Engine;
@@ -625,20 +624,8 @@ fn resolve_wire_attachment_annotations(
         .collect()
 }
 
-/// Puts the picked todos into the answers the way the popup does (`collectAnswers` in
-/// `usePopupCore.ts`), so the Agent reads the same words whichever device answered, and fills the
-/// ids and attachment snapshots the Coordinator dequeues and delivers from.
-///
-/// A question: the todos go into the last one, after what the person wrote, each on a line of its
-/// own. What's next and a Stop confirmation of a project (`todo_queue`): the todos are the next
-/// tasks themselves, so their text leads and what the person wrote follows (the popup's handling of
-/// a todo of the refreshed queue).
-fn merge_todo_picks(
-    ask: &AskRequest,
-    answers: &mut [QuestionAnswer],
-    picks: Vec<TodoPick>,
-    merge_line: impl Fn(&str) -> String,
-) {
+/// Put the task links before any supplement on a live queue, or after the last answer otherwise.
+fn merge_todo_picks(ask: &AskRequest, answers: &mut [QuestionAnswer], picks: Vec<TodoPick>) {
     if picks.is_empty() {
         return;
     }
@@ -648,33 +635,13 @@ fn merge_todo_picks(
     let live_queue = ask.lists_todo_queue();
     let index = if live_queue { 0 } else { last };
     let answer = &mut answers[index];
-    let typed = answer.user_input.take();
-    let parts: Vec<String> = if live_queue {
-        picks
-            .iter()
-            .map(|pick| pick.text.clone())
-            .chain(typed)
-            .collect()
-    } else {
-        typed
-            .into_iter()
-            .chain(picks.iter().map(|pick| merge_line(&pick.text)))
-            .collect()
-    };
-    let merged = parts
-        .into_iter()
-        .filter(|part| !part.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    answer.user_input = Some(merged).filter(|text| !text.is_empty());
-    answer.todo_ids = picks.iter().map(|pick| pick.id.clone()).collect();
-    answer.todo_selections = picks
-        .into_iter()
-        .map(|pick| TodoSelection {
-            id: pick.id,
-            attachments: pick.attachments,
-        })
-        .collect();
+    let (ids, mut parts): (Vec<_>, Vec<_>) =
+        picks.into_iter().map(|p| (p.id, p.assignment)).unzip();
+    if let Some(typed) = answer.user_input.take() {
+        parts.insert(if live_queue { parts.len() } else { 0 }, typed);
+    }
+    answer.user_input = Some(parts.join("\n\n"));
+    answer.todo_ids = ids;
 }
 
 fn decide_hash(decide: &ConfirmDecide) -> String {
@@ -1728,9 +1695,7 @@ impl Actor {
             };
         }
         let picks = self.resolve_todo_picks(ask, project_key, submit, &answers)?;
-        merge_todo_picks(ask, &mut answers, picks, |text| {
-            self.host.todo_merge_line(text)
-        });
+        merge_todo_picks(ask, &mut answers, picks);
         // Uploads are consumed only once the whole answer is known to be valid, so a rejected
         // answer can be corrected and resubmitted without uploading again.
         let all_ids: Vec<String> = submit

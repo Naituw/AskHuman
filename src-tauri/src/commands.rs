@@ -4465,8 +4465,8 @@ pub async fn new_task_skills(
 }
 
 /// Start a task through the same private LaunchRecord and platform-terminal bridge used by IM.
-/// `task` 由前端拼装（选待办时 = 待办原文快照 + 空行 + 补充）；`todo_project`/`todo_id` 非空时
-/// Terminal 成功打开后 best-effort 出队（G7）。成功后 best-effort 把活跃槽切到 popup（G11）。
+/// Same-project tasks carry a link in `task`. Only snapshot launches supply a todo ID
+/// for attachment delivery and removal from the source project after a successful launch.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn new_task_launch(

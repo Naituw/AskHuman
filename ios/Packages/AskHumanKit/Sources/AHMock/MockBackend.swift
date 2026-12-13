@@ -662,7 +662,7 @@ public actor MockBackend: RemoteBackend {
         if action != "cancel", let directive { applyDirective(directive, macId: macId, request: state.inbox[index]) }
         // The Mac looks the picked todos up before it takes the answer: when one is gone it refuses all of it.
         let refused = action == "send" && !todoIds.isEmpty
-            && !takePickedTodos(macId: macId, projectKey: state.inbox[index].summary.project.key, ids: todoIds)
+            && !hasPickedTodos(macId: macId, projectKey: state.inbox[index].summary.project.key, ids: todoIds)
         return try await settle(
             index: index, outcome: action == "cancel" ? .cancelled : .answered, answers: answers, annotations: notes,
             attachmentAnnotations: attNotes,

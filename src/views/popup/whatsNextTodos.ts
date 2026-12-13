@@ -118,7 +118,6 @@ export interface SelectedWhatsNextTodo {
   id: string;
   text: string;
   optionText: string;
-  attachments: NonNullable<OptionItem["todoAttachments"]>;
 }
 
 /** Resolve a locally refreshed TODO selection without relying on the daemon's request snapshot. */
@@ -139,14 +138,6 @@ export function selectedWhatsNextTodos(
         id: option.todoId!,
         text: option.todoText ?? latest?.text ?? fallbackText,
         optionText: option.text,
-        attachments:
-          option.todoAttachments ?? latest?.attachments?.map((attachment) => ({
-            id: attachment.id,
-            name: attachment.name,
-            path: attachment.path,
-            sourcePath: attachment.sourcePath,
-            storage: attachment.storage,
-          })) ?? [],
       };
     });
 }

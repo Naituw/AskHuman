@@ -425,10 +425,7 @@ impl Coordinator {
         {
             for answer in &mut result.answers {
                 answer.todo_ids.clear();
-                answer.todo_selections.clear();
             }
-        } else if !persisted {
-            crate::todos::apply_todo_deliveries(&request, &mut result, &self.project);
         }
         // Notes on the message and attachments are cleaned once here for every source (popup,
         // phone): a cancellation and a request that never offered notes carry none.
@@ -507,15 +504,12 @@ impl Coordinator {
         } else {
             None
         };
-        let dequeue_ids = {
+        {
             let inner = self.inner.lock().unwrap();
             // 进入收尾：此后请求不再接受新的渠道或调用方。
             self.finalizing.store(true, Ordering::SeqCst);
             let source = result.source_channel_id.clone();
             let action = result.action;
-            // 首个终态回答＝「开始执行」时刻（spec todo-whats-next D2）：收集回答消耗的待办 id，
-            // 锁外 best-effort 出队（whats-next / Stop 卡 chip + 弹窗折叠待办区）。
-            let dequeue_ids = crate::todos::ids_to_dequeue(&inner.request, &result);
             *self.winner.lock().unwrap() = Some(source.clone());
             *self.winner_action.lock().unwrap() = Some(action);
             *self.result.lock().unwrap() = Some(AcceptedAnswer {
@@ -549,11 +543,6 @@ impl Coordinator {
             for ch in &losers {
                 ch.interrupt(&reason);
             }
-            dequeue_ids
-        };
-
-        if !dequeue_ids.is_empty() {
-            let _ = crate::todos::take(&self.project, &dequeue_ids);
         }
 
         // 收尾窗口：等落败端收尾完成（pending 归零）或 `FINALIZE_TIMEOUT` 超时后交付结果。
@@ -940,7 +929,6 @@ mod tests {
                 images: Vec::new(),
                 files: vec!["/tmp/file.txt".into()],
                 todo_ids: Vec::new(),
-                todo_selections: Vec::new(),
             }],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),

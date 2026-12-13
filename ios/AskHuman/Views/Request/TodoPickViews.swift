@@ -39,7 +39,7 @@ struct TodoPickCard: View {
                     TodoAddRow(picker: picker)
                 }
                 .animation(.snappy(duration: 0.25), value: picker.allRows.map(\.id))
-                Text("Picked todos are sent to the Agent with your answer and removed from the list. Swipe right to complete, left to delete.")
+                Text("Picked todos are sent as links with your answer and move to history when completed. Swipe right to complete, left to delete.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("todo-pick-footnote")

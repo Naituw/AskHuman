@@ -217,8 +217,7 @@ fn run_inner(args: &[String]) -> Option<Value> {
     }
     let lang = Lang::current();
     // Todo dispatch on the Stop card (spec todo-whats-next D5): the hook's cwd maps to the git
-    // root, whose pending todos become leading options. Dequeue happens centrally in the
-    // Coordinator (options carry todo_id), not here. Only the first MAX_OPTION_TODOS entries
+    // root, whose pending todos become leading options. Only the first MAX_OPTION_TODOS entries
     // become options (channel option-count limits, round 14); the overflow note goes into the
     // question text. `parse_ask_decision` gets the same truncated list (index math stays aligned).
     super::session_info::capture_hook(kind, &input, &env);
@@ -248,7 +247,7 @@ fn run_inner(args: &[String]) -> Option<Value> {
     let captured = crate::client::run_ask_capture(task, Duration::from_secs(HOOK_WAIT_SECS));
     let decision = captured
         .as_deref()
-        .map(|stdout| parse_ask_decision(stdout, &todos))
+        .map(|stdout| parse_ask_decision(lang, stdout, &todos))
         .unwrap_or(StopDecision::End);
 
     match decision {
@@ -668,8 +667,8 @@ pub(crate) fn build_task(
 /// Map the Ask JSON to a decision. Option order is fixed by `build_task`: todo chips occupy
 /// indices `0..todos.len()`, then "continue" and "end" (spec D5 mapping):
 /// end = end (text discarded) · todo (± text) = continue with that todo (+ supplement) ·
-/// continue / free text only = original semantics. Dequeue is not done here (Coordinator does it).
-fn parse_ask_decision(stdout: &str, todos: &[crate::todos::TodoEntry]) -> StopDecision {
+/// continue / free text only = original semantics. Picking a todo leaves it available for the agent.
+fn parse_ask_decision(lang: Lang, stdout: &str, todos: &[crate::todos::TodoEntry]) -> StopDecision {
     let Ok(value) = serde_json::from_str::<Value>(stdout) else {
         return StopDecision::End;
     };
@@ -710,10 +709,7 @@ fn parse_ask_decision(stdout: &str, todos: &[crate::todos::TodoEntry]) -> StopDe
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
-    // A todo picked from the live queue (`todo_queue`, docs/specs/todo-list-actions.md D10) comes as
-    // its text in `user_input` plus its id, with no snapshot index. It is a todo like a chip, not a
-    // typed instruction: the text goes in full (spec D11, no `MAX_INSTRUCTION_CHARS` cut) and the
-    // todo's attachments (already in `files`) go with it.
+    // A live queue already supplied the assignment and supplement. Preserve the whole link.
     let picked_from_queue = answer
         .get("todo_ids")
         .and_then(Value::as_array)
@@ -736,12 +732,11 @@ fn parse_ask_decision(stdout: &str, todos: &[crate::todos::TodoEntry]) -> StopDe
         .find(|index| *index < continue_index)
         .and_then(|index| todos.get(index as usize))
     {
-        // Todo text is always delivered in full (spec D11); the typed supplement follows after a
-        // blank line, same as whats-next.
-        let prompt = match &instruction {
-            Some(extra) => format!("{}\n\n{}", todo.text, extra),
-            None => todo.text.clone(),
-        };
+        let mut prompt = crate::todo_refs::assignment(lang, &todo.text, &todo.id);
+        if let Some(extra) = instruction {
+            prompt.push_str("\n\n");
+            prompt.push_str(&extra);
+        }
         return StopDecision::Continue(Some(
             crate::integrations::agent_launch::task_with_attachments(&prompt, &files, &[]),
         ));
@@ -1086,14 +1081,18 @@ mod tests {
 
     #[test]
     fn maps_ask_results_fail_open() {
-        assert_eq!(parse_ask_decision("not json", &[]), StopDecision::End);
-        assert_eq!(parse_ask_decision("{}", &[]), StopDecision::End);
         assert_eq!(
-            parse_ask_decision(r#"{"action":"cancel"}"#, &[]),
+            parse_ask_decision(Lang::Zh, "not json", &[]),
+            StopDecision::End
+        );
+        assert_eq!(parse_ask_decision(Lang::Zh, "{}", &[]), StopDecision::End);
+        assert_eq!(
+            parse_ask_decision(Lang::Zh, r#"{"action":"cancel"}"#, &[]),
             StopDecision::End
         );
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[1],"user_input":"ignored"}]}"#,
                 &[]
             ),
@@ -1101,6 +1100,7 @@ mod tests {
         );
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[0]}]}"#,
                 &[]
             ),
@@ -1108,6 +1108,7 @@ mod tests {
         );
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"user_input":"  next step  "}]}"#,
                 &[]
             ),
@@ -1115,6 +1116,7 @@ mod tests {
         );
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[],"user_input":""}]}"#,
                 &[]
             ),
@@ -1149,22 +1151,27 @@ mod tests {
         // 选待办 → 以该条为 continuation。
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[0]}]}"#,
                 &todos
             ),
-            StopDecision::Continue(Some("修复登录 bug".into()))
+            StopDecision::Continue(Some("请处理 [修复登录 bug](askhuman://todo/id-1)。".into()))
         );
         // 选待办 + 补充文字 → 按空行拼接。
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[1],"user_input":" 顺带更新截图 "}]}"#,
                 &todos
             ),
-            StopDecision::Continue(Some("写发布说明\n\n顺带更新截图".into()))
+            StopDecision::Continue(Some(
+                "请处理 [写发布说明](askhuman://todo/id-2)。\n\n顺带更新截图".into()
+            ))
         );
         // 「继续对话」（索引后移到 todos.len()）→ 原有语义。
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[2]}]}"#,
                 &todos
             ),
@@ -1173,6 +1180,7 @@ mod tests {
         // 「结束对话」（末位）→ 结束并丢弃文字。
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[3],"user_input":"ignored"}]}"#,
                 &todos
             ),
@@ -1181,6 +1189,7 @@ mod tests {
         // 只填文字 → 继续（文字为指令），不涉及待办。
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"user_input":"先跑测试"}]}"#,
                 &todos
             ),
@@ -1190,7 +1199,7 @@ mod tests {
 
     #[test]
     fn a_todo_picked_from_the_live_queue_is_delivered_like_a_chip() {
-        // The live queue sends the todo's text in `user_input` and its id in `todo_ids`, with no
+        // The live queue sends a todo link in `user_input` and its id in `todo_ids`, with no
         // snapshot index; a todo added after the card was made is picked this way too.
         let todos = two_todos();
         let live = |text: &str, files: &str| {
@@ -1200,13 +1209,17 @@ mod tests {
             )
         };
         assert_eq!(
-            parse_ask_decision(&live("新加的待办", "[]"), &todos),
-            StopDecision::Continue(Some("新加的待办".into()))
+            parse_ask_decision(
+                Lang::Zh,
+                &live("请处理 [新加的待办](askhuman://todo/id-9)。", "[]"),
+                &todos
+            ),
+            StopDecision::Continue(Some("请处理 [新加的待办](askhuman://todo/id-9)。".into()))
         );
         // Todo text goes in full (spec D11): the cut that keeps a typed instruction short does not apply.
         let long = "长".repeat(MAX_INSTRUCTION_CHARS + 500);
         assert_eq!(
-            parse_ask_decision(&live(&long, "[]"), &todos),
+            parse_ask_decision(Lang::Zh, &live(&long, "[]"), &todos),
             StopDecision::Continue(Some(long.clone()))
         );
         // The same cut still applies to what was only typed.
@@ -1214,11 +1227,11 @@ mod tests {
             r#"{{"action":"answer","answers":[{{"user_input":{}}}]}}"#,
             serde_json::to_string(&long).unwrap()
         );
-        match parse_ask_decision(&typed, &todos) {
+        match parse_ask_decision(Lang::Zh, &typed, &todos) {
             StopDecision::Continue(Some(text)) => assert!(text.ends_with("… [truncated]")),
             other => panic!("unexpected decision: {other:?}"),
         }
-        // The todo's attachments travel with it, the way a chip's do.
+        // Files the person attached to the answer still travel with the link.
         let file =
             std::env::temp_dir().join(format!("askhuman-stop-live-{}.txt", std::process::id()));
         std::fs::write(&file, "attachment").unwrap();
@@ -1227,7 +1240,7 @@ mod tests {
             "看一下附件",
             &serde_json::to_string(std::slice::from_ref(&path)).unwrap(),
         );
-        let decision = parse_ask_decision(&with_file, &todos);
+        let decision = parse_ask_decision(Lang::Zh, &with_file, &todos);
         let _ = std::fs::remove_file(&file);
         match decision {
             StopDecision::Continue(Some(text)) => {
@@ -1239,6 +1252,7 @@ mod tests {
         // Choosing "End conversation" still wins over anything else on the card.
         assert_eq!(
             parse_ask_decision(
+                Lang::Zh,
                 r#"{"action":"answer","answers":[{"selected_indices":[3],"user_input":"x","todo_ids":["id-9"]}]}"#,
                 &todos
             ),
@@ -1257,7 +1271,7 @@ mod tests {
 
         // Attachment-only reply continues instead of ending the turn.
         let file_only = format!(r#"{{"action":"answer","answers":[{{"files":{files_json}}}]}}"#);
-        match parse_ask_decision(&file_only, &[]) {
+        match parse_ask_decision(Lang::Zh, &file_only, &[]) {
             StopDecision::Continue(Some(text)) => {
                 assert!(text.starts_with("Attachments (local file paths):"));
                 assert!(text.contains(&quoted_path));
@@ -1269,7 +1283,7 @@ mod tests {
         let text_and_file = format!(
             r#"{{"action":"answer","answers":[{{"user_input":"检查这个文件","files":{files_json}}}]}}"#
         );
-        match parse_ask_decision(&text_and_file, &[]) {
+        match parse_ask_decision(Lang::Zh, &text_and_file, &[]) {
             StopDecision::Continue(Some(text)) => {
                 assert!(text.starts_with("检查这个文件\n\nAttachments (local file paths):"));
                 assert!(text.contains(&quoted_path));
@@ -1281,7 +1295,7 @@ mod tests {
         let continue_and_file = format!(
             r#"{{"action":"answer","answers":[{{"selected_indices":[0],"files":{files_json}}}]}}"#
         );
-        match parse_ask_decision(&continue_and_file, &[]) {
+        match parse_ask_decision(Lang::Zh, &continue_and_file, &[]) {
             StopDecision::Continue(Some(text)) => {
                 assert!(text.starts_with("Attachments (local file paths):"));
                 assert!(text.contains(&quoted_path));
@@ -1293,7 +1307,10 @@ mod tests {
         let end_and_file = format!(
             r#"{{"action":"answer","answers":[{{"selected_indices":[1],"files":{files_json}}}]}}"#
         );
-        assert_eq!(parse_ask_decision(&end_and_file, &[]), StopDecision::End);
+        assert_eq!(
+            parse_ask_decision(Lang::Zh, &end_and_file, &[]),
+            StopDecision::End
+        );
 
         let _ = std::fs::remove_file(&file);
     }
@@ -1442,7 +1459,7 @@ mod tests {
 
     #[test]
     fn stop_card_prepends_todo_chips_with_ids() {
-        // 待办 chip 前置（带 id，供 Coordinator 出队）+ 原「继续/结束」压后（spec D5）。
+        // Todo options come before Continue and End.
         let task = build_task(
             AgentKind::Codex,
             "s1",
@@ -1456,7 +1473,7 @@ mod tests {
         assert_eq!(options.len(), 4);
         assert!(!task.questions[0].message.contains("not listed"));
         assert_eq!(task.questions[0].omitted_todos, 0);
-        // 展示前缀「Run todo: 」（与 whats-next 一致）；continuation 仍按索引取待办原文。
+        // The display prefix is shared with the handoff.
         assert_eq!(options[0].text, "Run todo: 修复登录 bug");
         assert_eq!(options[0].todo_id.as_deref(), Some("id-1"));
         assert!(!options[0].recommended);

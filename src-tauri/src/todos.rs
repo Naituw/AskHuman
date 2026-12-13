@@ -94,7 +94,7 @@ impl Claim {
 pub enum DoneHow {
     /// An Agent reported it finished (`todo done`).
     Agent,
-    /// It was picked as the next task: chosen on the end-of-task handoff, or started as a new task.
+    /// A snapshot was dispatched, including handoffs recorded by older versions.
     Dispatched,
     /// A person ticked it in the window, in IM or on the phone.
     Checked,
@@ -752,10 +752,7 @@ pub fn clear_checked(project: &str) -> Result<usize, MutationError> {
     clear_checked_at(&todos_file(), &todos_lock(), project)
 }
 
-/// Dequeue entries by id (best-effort: missing ids are skipped, spec D11). Returns the
-/// entries actually removed. This is the "started executing → auto-clear" point, and the only
-/// path that records execution history (round 16; capped by the `todo_history_limit` setting,
-/// `0` = stop recording, existing history kept — same semantics as the reply history limit).
+/// Archive snapshot dispatches after launch. An assignment by link leaves the entry in the queue.
 pub fn take(project: &str, ids: &[String]) -> Vec<TodoEntry> {
     take_as(project, ids, &Completion::dispatched())
 }
@@ -796,67 +793,6 @@ pub fn clear_history_checked(project: &str) -> Result<usize, MutationError> {
 /// relative order after the listed ones. Returns whether the stored order changed.
 pub fn reorder(project: &str, ids: &[String]) -> bool {
     reorder_at(&todos_file(), &todos_lock(), project, ids)
-}
-
-/// Collect the todo ids a terminal answer consumed (pure function, spec D2/D5/D7).
-///
-/// Two sources, deduplicated:
-/// - options carrying a `todo_id` whose text was selected (whats-next / Stop-card chips;
-///   channels only report the option text, so ids are recovered from the request);
-/// - explicit `QuestionAnswer.todo_ids` (popup collapsible todo section).
-///
-/// The caller (Coordinator, at the first-terminal convergence point) passes the result to
-/// [`take`]; missing ids are skipped there (best-effort, spec D11).
-pub fn ids_to_dequeue(
-    request: &crate::models::AskRequest,
-    result: &crate::models::ChannelResult,
-) -> Vec<String> {
-    if result.action != crate::models::ChannelAction::Send {
-        return Vec::new();
-    }
-    let mut ids: Vec<String> = Vec::new();
-    for (i, answer) in result.answers.iter().enumerate() {
-        let options = request
-            .questions
-            .get(i)
-            .map(|q| q.predefined_options.as_slice())
-            .unwrap_or(&[]);
-        for sel in &answer.selected_options {
-            if let Some(id) = options
-                .iter()
-                .find(|o| &o.text == sel)
-                .and_then(|o| o.todo_id.clone())
-            {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-        }
-        for id in &answer.todo_ids {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
-        for selection in &answer.todo_selections {
-            if !ids.contains(&selection.id) {
-                ids.push(selection.id.clone());
-            }
-        }
-    }
-    ids
-}
-
-/// Resolve attachment snapshots selected by the winning answer into delivery paths before the
-/// corresponding todos are dequeued. Managed files are copied into the request's 24-hour temp
-/// area; references are passed through. Missing/removed attachments become explicit task warnings.
-pub fn apply_todo_deliveries(
-    request: &crate::models::AskRequest,
-    result: &mut crate::models::ChannelResult,
-    project: &str,
-) {
-    apply_todo_deliveries_with(request, result, |todo_id, expected| {
-        prepare_delivery_consistent(project, todo_id, expected, &request.id)
-    });
 }
 
 /// Prepare outside `todos.lock`, then briefly revalidate attachment membership under the lock.
@@ -907,85 +843,6 @@ pub fn prepare_delivery_consistent(
             })
             .collect(),
     }
-}
-
-fn apply_todo_deliveries_with(
-    request: &crate::models::AskRequest,
-    result: &mut crate::models::ChannelResult,
-    mut prepare: impl FnMut(
-        &str,
-        &[crate::todo_attachments::TodoAttachmentSnapshot],
-    ) -> crate::todo_attachments::TodoDelivery,
-) {
-    if result.action != crate::models::ChannelAction::Send {
-        return;
-    }
-    for (question_index, answer) in result.answers.iter_mut().enumerate() {
-        let options = request
-            .questions
-            .get(question_index)
-            .map(|question| question.predefined_options.as_slice())
-            .unwrap_or(&[]);
-        let mut selections: Vec<(String, Vec<crate::todo_attachments::TodoAttachmentSnapshot>)> =
-            Vec::new();
-
-        for selected in &mut answer.selected_options {
-            let Some(option) = options.iter().find(|option| option.text == *selected) else {
-                continue;
-            };
-            let Some(todo_id) = &option.todo_id else {
-                continue;
-            };
-            selections.push((todo_id.clone(), option.todo_attachments.clone()));
-        }
-        for selection in &answer.todo_selections {
-            if let Some(existing) = selections.iter_mut().find(|item| item.0 == selection.id) {
-                if existing.1.is_empty() {
-                    existing.1 = selection.attachments.clone();
-                }
-            } else {
-                selections.push((selection.id.clone(), selection.attachments.clone()));
-            }
-        }
-
-        let mut warnings = Vec::new();
-        for (todo_id, expected) in selections {
-            let delivery = prepare(&todo_id, &expected);
-            for file in delivery.files {
-                if !answer.files.contains(&file) {
-                    answer.files.push(file);
-                }
-            }
-            warnings.extend(delivery.warnings);
-        }
-        if let Some(block) = crate::todo_attachments::warning_block(&warnings) {
-            let input = answer.user_input.get_or_insert_with(String::new);
-            if !input.trim().is_empty() {
-                input.push_str("\n\n");
-            }
-            input.push_str(&block);
-        }
-    }
-}
-
-#[cfg(test)]
-fn apply_todo_deliveries_from_entries(
-    request: &crate::models::AskRequest,
-    result: &mut crate::models::ChannelResult,
-    current: &[TodoEntry],
-) {
-    apply_todo_deliveries_with(request, result, |todo_id, expected| {
-        let current_attachments = current
-            .iter()
-            .find(|entry| entry.id == todo_id)
-            .map(|entry| entry.attachments.as_slice());
-        crate::todo_attachments::prepare_delivery(
-            todo_id,
-            expected,
-            current_attachments,
-            &request.id,
-        )
-    });
 }
 
 // ===== Path-parameterized implementations (unit-testable without touching the real home) =====
@@ -2711,132 +2568,6 @@ mod tests {
         let hist = history_at(&t.file(), "/p");
         assert_eq!(hist.len(), 3);
         assert_eq!(hist[0].text, "t3");
-    }
-
-    #[test]
-    fn ids_to_dequeue_collects_selected_chips_and_explicit_ids() {
-        use crate::models::{
-            AskRequest, ChannelAction, ChannelResult, MessagePrompt, OptionItem, Question,
-            QuestionAnswer,
-        };
-        let request = AskRequest::new(
-            MessagePrompt::default(),
-            vec![Question::new(
-                "What should we do next?".into(),
-                vec![
-                    OptionItem::with_todo("修 bug", "id-1"),
-                    OptionItem::with_todo("写文档", "id-2"),
-                    OptionItem::new("End this turn", false),
-                ],
-            )],
-            true,
-        );
-        // 选中一条待办 chip + 弹窗折叠区显式 id（含重复）→ 去重合并；「结束」选项无 id。
-        let result = ChannelResult {
-            action: ChannelAction::Send,
-            answers: vec![QuestionAnswer {
-                selected_options: vec!["修 bug".into(), "End this turn".into()],
-                user_input: None,
-                images: Vec::new(),
-                files: Vec::new(),
-                todo_ids: vec!["id-1".into(), "id-3".into()],
-                todo_selections: Vec::new(),
-            }],
-            source_channel_id: "popup".into(),
-            annotations: Vec::new(),
-            attachment_annotations: Vec::new(),
-            interjections: Vec::new(),
-        };
-        assert_eq!(ids_to_dequeue(&request, &result), vec!["id-1", "id-3"]);
-        // 取消路径不出队。
-        assert!(ids_to_dequeue(&request, &ChannelResult::cancel("popup")).is_empty());
-        // 普通提问（无 todo 选项、无显式 id）不出队。
-        let plain = ChannelResult {
-            action: ChannelAction::Send,
-            answers: vec![QuestionAnswer {
-                selected_options: vec!["End this turn".into()],
-                ..Default::default()
-            }],
-            source_channel_id: "popup".into(),
-            annotations: Vec::new(),
-            attachment_annotations: Vec::new(),
-            interjections: Vec::new(),
-        };
-        assert!(ids_to_dequeue(&request, &plain).is_empty());
-    }
-
-    #[test]
-    fn selected_todo_delivers_snapshot_files_and_missing_warnings() {
-        use crate::models::{
-            AskRequest, ChannelAction, ChannelResult, MessagePrompt, OptionItem, Question,
-            QuestionAnswer,
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("brief.md");
-        std::fs::write(&file, b"brief").unwrap();
-        let attachment = crate::todo_attachments::TodoAttachment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: "brief.md".into(),
-            size: 5,
-            is_image: false,
-            source_path: file.to_string_lossy().into_owned(),
-            path: file.to_string_lossy().into_owned(),
-            storage: crate::todo_attachments::TodoAttachmentStorage::Reference,
-            thumbnail_path: None,
-            source_modified_ms: None,
-            added_by: None,
-        };
-        let entry = TodoEntry {
-            id: uuid::Uuid::new_v4().to_string(),
-            text: "review brief".into(),
-            created_at_ms: 1,
-            agent_kind: None,
-            attachments: vec![attachment],
-            ..Default::default()
-        };
-        let label = option_label(crate::i18n::Lang::En, &entry);
-        let request = AskRequest::new(
-            MessagePrompt::default(),
-            vec![Question::new(
-                "next?".into(),
-                vec![OptionItem::with_todo_entry(label.clone(), &entry)],
-            )],
-            true,
-        );
-        let mut result = ChannelResult {
-            action: ChannelAction::Send,
-            answers: vec![QuestionAnswer {
-                selected_options: vec![label.clone()],
-                ..Default::default()
-            }],
-            source_channel_id: "popup".into(),
-            annotations: Vec::new(),
-            attachment_annotations: Vec::new(),
-            interjections: Vec::new(),
-        };
-        apply_todo_deliveries_from_entries(&request, &mut result, std::slice::from_ref(&entry));
-        assert_eq!(result.answers[0].selected_options, vec![label]);
-        assert_eq!(result.answers[0].files, vec![file.to_string_lossy()]);
-        assert!(result.answers[0].user_input.is_none());
-
-        let mut missing = ChannelResult {
-            action: ChannelAction::Send,
-            answers: vec![QuestionAnswer {
-                selected_options: result.answers[0].selected_options.clone(),
-                ..Default::default()
-            }],
-            source_channel_id: "popup".into(),
-            annotations: Vec::new(),
-            attachment_annotations: Vec::new(),
-            interjections: Vec::new(),
-        };
-        apply_todo_deliveries_from_entries(&request, &mut missing, &[]);
-        assert!(missing.answers[0].files.is_empty());
-        assert!(missing.answers[0]
-            .user_input
-            .as_deref()
-            .unwrap_or_default()
-            .contains("unavailable"));
     }
 
     #[test]

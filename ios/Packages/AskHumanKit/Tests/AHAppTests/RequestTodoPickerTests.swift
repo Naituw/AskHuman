@@ -595,7 +595,7 @@ final class RequestTodoPickerTests: XCTestCase {
 
     // MARK: sending
 
-    func testSendingTakesThePickedTodosOffTheQueue() async throws {
+    func testSendingLeavesPickedTodosAvailableToClaim() async throws {
         await make()
         let picker = try await loaded("req-migration")
         let composer = try composer(of: "req-migration")
@@ -609,7 +609,9 @@ final class RequestTodoPickerTests: XCTestCase {
         XCTAssertEqual(sent?.todoIds, ["todo-pick-1", "todo-pick-4"])
         XCTAssertEqual(sent?.answers.last?.text, "because")
         let left = try await queue()
-        XCTAssertEqual(left, ["todo-pick-2", "todo-pick-3", "todo-pick-5", "todo-pick-6", "todo-pick-7"])
+        XCTAssertEqual(left, all)
+        let completed = try await history()
+        XCTAssertTrue(completed.isEmpty)
     }
 
     func testATodoAloneIsSentAsTheAnswer() async throws {

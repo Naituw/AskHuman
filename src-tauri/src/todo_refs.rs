@@ -105,6 +105,11 @@ pub fn link(text: &str, id: &str) -> String {
     format!("[{}]({})", label_for(text), href(id))
 }
 
+/// A picked todo asks the agent to work on it. A link typed by the user stays a plain reference.
+pub fn assignment(lang: crate::i18n::Lang, text: &str, id: &str) -> String {
+    crate::i18n::tr(lang, "todo.mergeLine").replace("{text}", &link(text, id))
+}
+
 /// A reference found in a text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {

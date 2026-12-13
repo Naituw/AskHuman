@@ -270,7 +270,7 @@ pub fn send_output(
 /// whats-next 提交的语义映射结果（spec todo-whats-next D2 表格五分支）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhatsNextReply {
-    /// 派活：任务文本（选中待办原文 ± 空行拼补充，或纯自由文本）→ `[user_input]`。
+    /// Selected todo links with an optional supplement, or a typed task.
     Task(String),
     /// Caller-suggested next tasks selected by the human. Keep ordinary Ask semantics:
     /// the options stay under `[selected_options]` and an optional supplement stays under
@@ -295,15 +295,19 @@ pub enum WhatsNextReply {
 
 /// whats-next 提交映射（纯函数，spec todo-whats-next D2/D3）。
 ///
-/// Todo choices become their raw task texts; caller suggestions preserve ordinary Ask option/input
+/// Todo choices become links to the tasks; caller suggestions preserve ordinary Ask option/input
 /// blocks. The final end option approves ending only when no task, free text, note, or attachment
 /// was submitted.
-/// 出队不在此处：赢家回答的待办 id 由 `todos::ids_to_dequeue` 统一收集、Coordinator 出队。
+/// A selected todo stays pending until an agent claims and completes it.
 ///
 /// Notes or attachments on a Send submission override an end approval or empty submission so the
 /// turn is not ended or treated as cancelled — having something to share means the turn is not done.
-pub fn whats_next_reply(request: &AskRequest, result: &ChannelResult) -> WhatsNextReply {
-    let reply = whats_next_task_or_end(request, result);
+pub fn whats_next_reply(
+    lang: Lang,
+    request: &AskRequest,
+    result: &ChannelResult,
+) -> WhatsNextReply {
+    let reply = whats_next_task_or_end(lang, request, result);
     let has_notes = result.action == ChannelAction::Send
         && (!result.annotations.is_empty()
             || !result.attachment_annotations.is_empty()
@@ -325,7 +329,11 @@ pub fn whats_next_reply(request: &AskRequest, result: &ChannelResult) -> WhatsNe
 }
 
 /// The submission mapping without notes: task, suggestion, end approval or cancellation.
-fn whats_next_task_or_end(request: &AskRequest, result: &ChannelResult) -> WhatsNextReply {
+fn whats_next_task_or_end(
+    lang: Lang,
+    request: &AskRequest,
+    result: &ChannelResult,
+) -> WhatsNextReply {
     if result.action == ChannelAction::Cancel {
         return WhatsNextReply::Cancelled;
     }
@@ -340,16 +348,19 @@ fn whats_next_task_or_end(request: &AskRequest, result: &ChannelResult) -> Whats
         .map(|q| q.predefined_options.as_slice())
         .unwrap_or(&[]);
     let selected = answer.map(|a| a.selected_options.as_slice()).unwrap_or(&[]);
-    // Preserve the displayed order, including every selected todo and its frozen text.
+    // Snapshot channels return the displayed option. Live queues already sent their links as input.
     let task_text = options
         .iter()
-        .filter(|option| option.todo_id.is_some() && selected.contains(&option.text))
-        .map(|todo| {
-            todo.todo_text
+        .filter(|option| selected.contains(&option.text))
+        .filter_map(|todo| {
+            let id = todo.todo_id.as_deref()?;
+            let text = todo
+                .todo_text
                 .as_deref()
-                .unwrap_or_else(|| strip_todo_prefix(&todo.text))
+                .unwrap_or_else(|| strip_todo_prefix(&todo.text));
+            Some(crate::todo_refs::assignment(lang, text, id))
         })
-        .chain(input)
+        .chain(input.map(str::to_owned))
         .collect::<Vec<_>>()
         .join("\n\n");
     let end_index = options.len().saturating_sub(1);
@@ -497,10 +508,7 @@ pub fn render_json_with_attachments(
         user_input: Option<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
-        /// The todos the answer picked from the live queue, whose text is in `user_input`. Only a
-        /// Stop confirmation of a project (`todo_queue`) says so, and only the Stop hook reads it:
-        /// it must deliver that text in full with the todos' attachments, like a snapshot chip,
-        /// instead of treating it as a typed instruction. Other questions' JSON is unchanged.
+        /// The Stop hook uses these IDs to distinguish task links from typed input.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         todo_ids: Vec<String>,
     }
@@ -813,7 +821,6 @@ mod tests {
             images: Vec::new(),
             files: files.iter().map(|x| x.to_string()).collect(),
             todo_ids: Vec::new(),
-            todo_selections: Vec::new(),
         }
     }
 
@@ -963,33 +970,47 @@ mod tests {
     }
 
     #[test]
-    fn whats_next_selected_todo_outputs_its_text_without_prefix() {
-        // 选项带「执行待办：」展示前缀（中/英），任务文本还原为待办原文。
-        let reply = whats_next_reply(&wn_request(), &wn_result(&["执行待办：修复登录 bug"], None));
-        assert_eq!(reply, WhatsNextReply::Task("修复登录 bug".into()));
+    fn whats_next_selected_todo_returns_an_assignment_link() {
+        let reply = whats_next_reply(
+            Lang::En,
+            &wn_request(),
+            &wn_result(&["执行待办：修复登录 bug"], None),
+        );
+        assert_eq!(
+            reply,
+            WhatsNextReply::Task("Please work on [修复登录 bug](askhuman://todo/id-1).".into())
+        );
     }
 
     #[test]
     fn whats_next_todo_with_supplement_joins_with_blank_line() {
         let reply = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result(&["Run todo: 写发布说明"], Some(" 顺带更新截图 ")),
         );
         assert_eq!(
             reply,
-            WhatsNextReply::Task("写发布说明\n\n顺带更新截图".into())
+            WhatsNextReply::Task(
+                "Please work on [写发布说明](askhuman://todo/id-2).\n\n顺带更新截图".into()
+            )
         );
     }
 
     #[test]
     fn whats_next_free_text_only_is_a_new_task() {
-        let reply = whats_next_reply(&wn_request(), &wn_result(&[], Some("先跑一遍测试")));
+        let reply = whats_next_reply(
+            Lang::En,
+            &wn_request(),
+            &wn_result(&[], Some("先跑一遍测试")),
+        );
         assert_eq!(reply, WhatsNextReply::Task("先跑一遍测试".into()));
     }
 
     #[test]
     fn whats_next_suggestion_keeps_ask_option_and_input_blocks() {
         let reply = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result(&["Add tests"], Some(" Cover the edge case ")),
         );
@@ -1009,6 +1030,7 @@ mod tests {
     #[test]
     fn whats_next_keeps_all_suggestions_todos_and_supplement() {
         let reply = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result(
                 &[
@@ -1025,28 +1047,30 @@ mod tests {
             reply,
             WhatsNextReply::Suggested {
                 options: vec!["Write docs".into(), "Add tests".into()],
-                user_input: Some("修复登录 bug\n\n写发布说明\n\nAlso check CI".into()),
+                user_input: Some("Please work on [修复登录 bug](askhuman://todo/id-1).\n\nPlease work on [写发布说明](askhuman://todo/id-2).\n\nAlso check CI".into()),
             }
         );
         assert_eq!(whats_next_output(&reply, &[], &[], &[], Lang::En),
-            "[selected_options]\nWrite docs, Add tests\n\n[user_input]\n修复登录 bug\n\n写发布说明\n\nAlso check CI");
+            "[selected_options]\nWrite docs, Add tests\n\n[user_input]\nPlease work on [修复登录 bug](askhuman://todo/id-1).\n\nPlease work on [写发布说明](askhuman://todo/id-2).\n\nAlso check CI");
     }
 
     #[test]
     fn whats_next_keeps_every_selected_todo() {
         let reply = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result(&["Run todo: 写发布说明", "执行待办：修复登录 bug"], None),
         );
         assert_eq!(
             reply,
-            WhatsNextReply::Task("修复登录 bug\n\n写发布说明".into())
+            WhatsNextReply::Task("Please work on [修复登录 bug](askhuman://todo/id-1).\n\nPlease work on [写发布说明](askhuman://todo/id-2).".into())
         );
     }
 
     #[test]
     fn whats_next_a_task_selection_prevents_an_end_approval() {
         let reply = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result(&["End this turn", "Add tests"], None),
         );
@@ -1062,7 +1086,11 @@ mod tests {
     #[test]
     fn whats_next_end_without_text_approves_ending() {
         // 第 19 轮定案：结束 → `[selected_options]` + 结束选项原文（复用 Ask 标准区块）。
-        let reply = whats_next_reply(&wn_request(), &wn_result(&["End this turn"], None));
+        let reply = whats_next_reply(
+            Lang::En,
+            &wn_request(),
+            &wn_result(&["End this turn"], None),
+        );
         assert_eq!(reply, WhatsNextReply::End("End this turn".into()));
         assert_eq!(
             whats_next_output(&reply, &[], &[], &[], Lang::En),
@@ -1074,6 +1102,7 @@ mod tests {
     fn whats_next_end_with_text_means_continue() {
         // 「结束＋文字」＝继续：文字是新指令（spec D2 表第 4 行）。
         let reply = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result(&["End this turn"], Some("还有个想法")),
         );
@@ -1084,12 +1113,12 @@ mod tests {
     fn whats_next_cancel_and_empty_submit_keep_asking() {
         let cancel = ChannelResult::cancel("popup");
         assert_eq!(
-            whats_next_reply(&wn_request(), &cancel),
+            whats_next_reply(Lang::En, &wn_request(), &cancel),
             WhatsNextReply::Cancelled
         );
         // 空提交（无选择无文本）同样视为未作答。
         assert_eq!(
-            whats_next_reply(&wn_request(), &wn_result(&[], None)),
+            whats_next_reply(Lang::En, &wn_request(), &wn_result(&[], None)),
             WhatsNextReply::Cancelled
         );
         assert!(
@@ -1387,7 +1416,7 @@ mod tests {
                 message: "One more thing".into(),
                 ..Default::default()
             });
-            let reply = whats_next_reply(&wn_request(), &result);
+            let reply = whats_next_reply(Lang::En, &wn_request(), &result);
             assert_eq!(reply, WhatsNextReply::NotesOnly);
             assert_eq!(
                 whats_next_output(&reply, &[], &[], &result.interjections, Lang::En),
@@ -1395,7 +1424,7 @@ mod tests {
             );
             result.action = ChannelAction::Cancel;
             assert_eq!(
-                whats_next_reply(&wn_request(), &result),
+                whats_next_reply(Lang::En, &wn_request(), &result),
                 WhatsNextReply::Cancelled
             );
             assert_eq!(
@@ -1414,11 +1443,12 @@ mod tests {
     #[test]
     fn whats_next_end_or_an_empty_submit_with_notes_does_not_approve_ending() {
         let end = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result_with_notes(&["End this turn"], None),
         );
         assert_eq!(end, WhatsNextReply::NotesOnly);
-        let empty = whats_next_reply(&wn_request(), &wn_result_with_notes(&[], None));
+        let empty = whats_next_reply(Lang::En, &wn_request(), &wn_result_with_notes(&[], None));
         assert_eq!(empty, WhatsNextReply::NotesOnly);
         // No "End this turn" line: only the notes, after the files when there are any.
         assert_eq!(
@@ -1434,6 +1464,7 @@ mod tests {
     #[test]
     fn whats_next_tasks_and_suggestions_keep_their_output_and_add_the_notes_last() {
         let task = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result_with_notes(&["End this turn"], Some("还有个想法")),
         );
@@ -1442,18 +1473,25 @@ mod tests {
             whats_next_output(&task, &s(&["/tmp/a.png"]), &two_notes(), &[], Lang::En),
             format!("[user_input]\n还有个想法\n\n[files]\n/tmp/a.png\n\n{TWO_NOTES_BLOCK}")
         );
-        let suggested =
-            whats_next_reply(&wn_request(), &wn_result_with_notes(&["Add tests"], None));
+        let suggested = whats_next_reply(
+            Lang::En,
+            &wn_request(),
+            &wn_result_with_notes(&["Add tests"], None),
+        );
         assert!(matches!(suggested, WhatsNextReply::Suggested { .. }));
         assert_eq!(
             whats_next_output(&suggested, &[], &two_notes(), &[], Lang::En),
             format!("[selected_options]\nAdd tests\n\n{TWO_NOTES_BLOCK}")
         );
         let todo = whats_next_reply(
+            Lang::En,
             &wn_request(),
             &wn_result_with_notes(&["执行待办：修复登录 bug"], None),
         );
-        assert_eq!(todo, WhatsNextReply::Task("修复登录 bug".into()));
+        assert_eq!(
+            todo,
+            WhatsNextReply::Task("Please work on [修复登录 bug](askhuman://todo/id-1).".into())
+        );
     }
 
     #[test]
@@ -1462,7 +1500,7 @@ mod tests {
             action: ChannelAction::Cancel,
             ..wn_result_with_notes(&[], None)
         };
-        let reply = whats_next_reply(&wn_request(), &cancelled);
+        let reply = whats_next_reply(Lang::En, &wn_request(), &cancelled);
         assert_eq!(reply, WhatsNextReply::Cancelled);
         assert!(
             whats_next_output(&reply, &[], &two_notes(), &[], Lang::En).starts_with("[status]\n")
@@ -1474,7 +1512,7 @@ mod tests {
         // File-only submission must deliver [files] instead of being treated as Cancelled.
         let mut files_only = wn_result(&[], None);
         files_only.answers[0].files = vec!["/Users/wutian/Downloads/Sample.app".into()];
-        let reply = whats_next_reply(&wn_request(), &files_only);
+        let reply = whats_next_reply(Lang::En, &wn_request(), &files_only);
         assert_eq!(reply, WhatsNextReply::FilesOnly);
         assert_eq!(
             whats_next_output(
@@ -1495,14 +1533,14 @@ mod tests {
             filename: Some("shot.png".into()),
         }];
         assert_eq!(
-            whats_next_reply(&wn_request(), &image_only),
+            whats_next_reply(Lang::En, &wn_request(), &image_only),
             WhatsNextReply::FilesOnly
         );
 
         // Selecting "End this turn" while attaching a file withholds end approval.
         let mut end_with_file = wn_result(&["End this turn"], None);
         end_with_file.answers[0].files = vec!["/tmp/report.pdf".into()];
-        let end_reply = whats_next_reply(&wn_request(), &end_with_file);
+        let end_reply = whats_next_reply(Lang::En, &wn_request(), &end_with_file);
         assert_eq!(end_reply, WhatsNextReply::FilesOnly);
         assert_eq!(
             whats_next_output(&end_reply, &s(&["/tmp/report.pdf"]), &[], &[], Lang::En),
@@ -1512,7 +1550,7 @@ mod tests {
         // Explicit cancel still discards files.
         let mut cancelled_with_file = files_only;
         cancelled_with_file.action = ChannelAction::Cancel;
-        let cancel_reply = whats_next_reply(&wn_request(), &cancelled_with_file);
+        let cancel_reply = whats_next_reply(Lang::En, &wn_request(), &cancelled_with_file);
         assert_eq!(cancel_reply, WhatsNextReply::Cancelled);
         assert_eq!(
             whats_next_output(

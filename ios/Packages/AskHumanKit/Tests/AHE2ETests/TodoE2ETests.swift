@@ -254,9 +254,8 @@ final class TodoE2ETests: E2ECase {
         return try await list(row.id).pending
     }
 
-    /// What the phone's answer form does with the todos it picks (docs/specs/special-replies.md D28): their ids ride
-    /// with `answer.submit`, and the Mac puts their text into the answer, takes them off the queue and delivers them.
-    func testTodosPickedWhileAnsweringJoinTheAnswerAndLeaveTheQueue() async throws {
+    /// The phone sends IDs and the Mac supplies links. Only the agent changes their state.
+    func testTodosPickedWhileAnsweringStayAvailableForTheAgent() async throws {
         try await pair()
         let project = try repository("theta")
         for text in ["Cover the rollback path", "Update the changelog", "Rename the helper"] {
@@ -277,17 +276,14 @@ final class TodoE2ETests: E2ECase {
         await assertFinishes(ask)
         XCTAssertTrue(ask.stdout.contains("Right"), ask.stdout)
         XCTAssertTrue(ask.stdout.contains("because"), ask.stdout)
-        let first = try XCTUnwrap(ask.stdout.range(of: "Cover the rollback path"), ask.stdout)
-        let second = try XCTUnwrap(ask.stdout.range(of: "Rename the helper"), ask.stdout)
+        let first = try XCTUnwrap(ask.stdout.range(of: "[Cover the rollback path](askhuman://todo/\(queue[0].id))"), ask.stdout)
+        let second = try XCTUnwrap(ask.stdout.range(of: "[Rename the helper](askhuman://todo/\(queue[2].id))"), ask.stdout)
         XCTAssertLessThan(first.lowerBound, second.lowerBound, "in the queue's order, as the popup merges them")
         XCTAssertFalse(ask.stdout.contains("Update the changelog"), "what was not picked is not in the answer")
 
-        await eventually("the picked todos to leave the queue") {
-            ((try? await self.pending(project))?.map(\.text)) == ["Update the changelog"]
-        }
-        let id = try await row(named: "theta").id
-        let history = try await list(id).history.map(\.text)
-        XCTAssertEqual(Set(history), ["Cover the rollback path", "Rename the helper"])
+        let after = try await list(TodoProjectId.of(key: item.summary.project.key))
+        XCTAssertEqual(after.pending.map(\.id), queue.map(\.id))
+        XCTAssertTrue(after.history.isEmpty)
     }
 
     /// A todo alone is an answer, and What's next takes it by id even when the question did not carry it: the Mac lists
@@ -309,10 +305,9 @@ final class TodoE2ETests: E2ECase {
             macId: item.macId, requestId: item.requestId, action: "send", answers: [], todoIds: [queue[11].id]
         )
         await assertFinishes(next)
-        XCTAssertTrue(next.stdout.contains("Task number 12"), next.stdout)
-        await eventually("the picked todo to leave the queue") {
-            ((try? await self.pending(project))?.count) == 11
-        }
+        XCTAssertTrue(next.stdout.contains("Please work on [Task number 12](askhuman://todo/\(queue[11].id))."), next.stdout)
+        let after = try await pending(project)
+        XCTAssertEqual(after.map(\.id), queue.map(\.id))
     }
 
     /// A pick that is gone by the time the Mac looks is refused as a whole; the request stays, and the same answer
@@ -351,7 +346,7 @@ final class TodoE2ETests: E2ECase {
         await assertFinishes(ask)
         XCTAssertTrue(ask.stdout.contains("Stays"), ask.stdout)
         let remaining = try await pending(project).map(\.text)
-        XCTAssertEqual(remaining, [])
+        XCTAssertEqual(remaining, ["Stays"])
     }
 
     /// A select-only question takes no todos: the Mac refuses an answer that names one.

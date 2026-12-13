@@ -246,6 +246,7 @@ fn cli_reference_with_agent(
 {cursor_bg_rule}{binding_rule}</mandatory_interaction_protocol>
 
 - When I ask for a project todo or defer a concrete task or suggestion until later, add it with `{program} todo add "<concise task>"`. Never use project todos for your own work plan or an unaccepted suggestion.
+- Read a todo with `{program} todo show <id>`. When you take one on, run `{program} todo claim <id>` before starting. Use `{program} todo done <id>` when you finish or `{program} todo release <id>` if you hand it back.
 {title_rule}{collab}"#,
         program = program,
         tool = tool,
@@ -314,6 +315,7 @@ fn mcp_reference_with_agent(
 {cursor_bg_rule}</mandatory_interaction_protocol>
 
 - When I ask for a project todo or defer a concrete task or suggestion until later, call the AskHuman MCP `todo` tool with `action: "add"` and the task text. Never use project todos for your own work plan or an unaccepted suggestion.
+- Use `get` to read a todo. When you take one on, `claim` it before starting. Use `done` when you finish or `release` if you hand it back.
 {title_rule}{collab}"#,
         end_marker = USER_CONFIRMED_END_TURN_MARKER,
         scope_rules = scope_rules,
@@ -850,6 +852,9 @@ mod tests {
         assert!(cli.contains("defer a concrete task or suggestion until later"));
         assert!(cli.contains("todo add \"<concise task>\""));
         assert!(cli.contains("own work plan or an unaccepted suggestion"));
+        assert!(cli.contains("todo claim <id>` before starting"));
+        assert!(cli.contains("todo done <id>` when you finish"));
+        assert!(cli.contains("todo release <id>"));
         assert!(!cli.contains("todo attach"));
         assert!(!cli.contains("todo detach"));
 
@@ -859,6 +864,8 @@ mod tests {
             assert!(prompt.contains("own work plan or an unaccepted suggestion"));
             // MCP path must not direct agents to shell todo add.
             assert!(!prompt.contains("AskHuman todo add"));
+            assert!(prompt.contains("`claim` it before starting"));
+            assert!(prompt.contains("`done` when you finish or `release`"));
             // The tools `todo` replaced are not named any more.
             for old in ["todo_add", "todo_list", "todo_update", "todo_complete"] {
                 assert!(!prompt.contains(old), "{old}");

@@ -320,11 +320,6 @@ pub trait Host: Send + Sync + 'static {
     fn todo_picks(&self, _project_key: &str, _ids: &[String]) -> Vec<TodoPick> {
         Vec::new()
     }
-    /// The line that carries a picked todo into the text of an answer. The popup calls it
-    /// `popup.todos.mergeLine`, in the language of the Mac's interface.
-    fn todo_merge_line(&self, text: &str) -> String {
-        format!("Also look into this todo task: {text}")
-    }
 
     /// The repository of the project `project_key` as todo sync names it (the normalized git remote, e.g.
     /// `github.com/acme/app`), or `None` while todo sync is off or the project has no usable remote. A Mac that

@@ -1761,7 +1761,7 @@ fn render_whats_next(
     Vec<Vec<String>>,
     Vec<crate::annotations::AttachmentAnnotationGroup>,
 ) {
-    let reply = output::whats_next_reply(request, result);
+    let reply = output::whats_next_reply(lang, request, result);
     // 落盘图片（仅 Send 路径有回答；取消路径 answers 为空，循环自然跳过）。
     let mut image_paths_per_q: Vec<Vec<String>> = Vec::with_capacity(result.answers.len());
     for (i, answer) in result.answers.iter().enumerate() {

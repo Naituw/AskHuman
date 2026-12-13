@@ -309,7 +309,7 @@ describe("addRowPosition", () => {
 });
 
 describe("selectedWhatsNextTodos", () => {
-  it("returns the frozen raw text, attachments, and stable id for submission", () => {
+  it("returns the frozen label and stable id without copying attachments", () => {
     const option: OptionItem = {
       text: "Run todo: old text 【1 attachment】",
       recommended: false,
@@ -336,7 +336,6 @@ describe("selectedWhatsNextTodos", () => {
       id: "todo-1",
       text: "old text",
       optionText: option.text,
-      attachments: option.todoAttachments,
     }]);
   });
 });

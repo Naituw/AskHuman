@@ -1903,8 +1903,7 @@ async fn revoking_a_phone_stops_deliveries_to_it() {
 fn pick(id: &str, text: &str) -> TodoPick {
     TodoPick {
         id: id.into(),
-        text: text.into(),
-        attachments: Vec::new(),
+        assignment: crate::todo_refs::assignment(crate::i18n::Lang::En, text, id),
     }
 }
 
@@ -1979,21 +1978,11 @@ fn deliver_whats_next_with_single(
 async fn todos_picked_on_the_phone_join_the_last_answer_like_in_the_popup() {
     let fx = Fixture::new().await;
     let mut phone = fx.live_phone().await;
-    let managed = crate::todo_attachments::TodoAttachmentSnapshot {
-        id: "att1".into(),
-        name: "log.txt".into(),
-        path: "/managed/log.txt".into(),
-        source_path: "/src/log.txt".into(),
-        storage: crate::todo_attachments::TodoAttachmentStorage::Managed,
-    };
     let sink = deliver_ask_with_todos(
         &fx,
         "req1",
         vec![
-            TodoPick {
-                attachments: vec![managed.clone()],
-                ..pick("t1", "Fix the flaky test")
-            },
+            pick("t1", "Fix the flaky test"),
             pick("t2", "Document escalate"),
             pick("t3", "Never picked"),
         ],
@@ -2023,14 +2012,11 @@ async fn todos_picked_on_the_phone_join_the_last_answer_like_in_the_popup() {
     assert_eq!(
         last.user_input.as_deref(),
         Some(
-            "because\n\nAlso look into this todo task: Fix the flaky test\n\nAlso look into this todo task: Document escalate"
+            "because\n\nPlease work on [Fix the flaky test](askhuman://todo/t1).\n\nPlease work on [Document escalate](askhuman://todo/t2)."
         )
     );
     assert_eq!(last.todo_ids, ["t1", "t2"]);
-    assert_eq!(last.todo_selections.len(), 2);
-    assert_eq!(last.todo_selections[0].id, "t1");
-    assert_eq!(last.todo_selections[0].attachments, vec![managed]);
-    assert!(last.todo_selections[1].attachments.is_empty());
+    assert!(last.files.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2050,7 +2036,7 @@ async fn a_todo_alone_is_a_complete_answer() {
     assert_eq!(results[0].answers[0].user_input, None);
     assert_eq!(
         results[0].answers[1].user_input.as_deref(),
-        Some("Also look into this todo task: Fix the flaky test")
+        Some("Please work on [Fix the flaky test](askhuman://todo/t1).")
     );
     assert_eq!(results[0].answers[1].todo_ids, ["t1"]);
 }
@@ -2169,10 +2155,10 @@ async fn a_todo_picked_for_whats_next_is_the_next_task() {
     let results = sink.results.lock().unwrap();
     let answer = &results[0].answers[0];
     assert!(answer.selected_options.is_empty());
-    // The stored text is the task: no "also look into" line, and the person's words follow.
+    // The task link comes before the person's supplement.
     assert_eq!(
         answer.user_input.as_deref(),
-        Some("Document escalate\n\nmind the CI")
+        Some("Please work on [Document escalate](askhuman://todo/t2).\n\nmind the CI")
     );
     assert_eq!(answer.todo_ids, ["t2"]);
 }
@@ -2228,7 +2214,7 @@ async fn a_todo_picked_on_a_stop_card_is_the_next_task_like_in_whats_next() {
     );
     phone.recv(t::REQUEST_NEW).await;
 
-    // One todo and what the person wrote: the todo text leads, with no "also look into" line.
+    // The todo link goes before the typed supplement.
     phone
         .send(&answer_with_todos(
             "c1",
@@ -2245,7 +2231,7 @@ async fn a_todo_picked_on_a_stop_card_is_the_next_task_like_in_whats_next() {
         assert!(answer.selected_options.is_empty());
         assert_eq!(
             answer.user_input.as_deref(),
-            Some("Document escalate\n\nmind the CI")
+            Some("Please work on [Document escalate](askhuman://todo/t2).\n\nmind the CI")
         );
         assert_eq!(answer.todo_ids, ["t2"]);
     }
@@ -2350,10 +2336,10 @@ async fn multi_choice_whats_next_keeps_suggestions_and_every_picked_todo() {
     assert_eq!(answer.selected_options, ["Tidy the docs"]);
     assert_eq!(
         answer.user_input.as_deref(),
-        Some("Fix the flaky test\n\nDocument escalate\n\nCheck CI")
+        Some("Please work on [Fix the flaky test](askhuman://todo/t1).\n\nPlease work on [Document escalate](askhuman://todo/t2).\n\nCheck CI")
     );
     assert_eq!(answer.todo_ids, ["t1", "t2"]);
-    assert_eq!(answer.todo_selections.len(), 2);
+    assert!(answer.files.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

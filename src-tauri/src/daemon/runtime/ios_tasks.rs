@@ -681,8 +681,13 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         ),
         None => None,
     };
-    let task = resolve_task_body(todo.as_ref(), Some(&launch.text), !skills.is_empty())
-        .map_err(|_| "invalid")?;
+    let task = resolve_task_body(
+        Lang::current(),
+        todo.as_ref(),
+        Some(&launch.text),
+        !skills.is_empty(),
+    )
+    .map_err(|_| "invalid")?;
     // The last check: it may wait for the Agent's own model list. The launch carries what that
     // list resolved the pick to, not what the phone wrote.
     if wanted.speed.is_some() {
@@ -724,7 +729,6 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         target: Some(route),
         task,
         skills,
-        todo: todo.map(|todo| (project, todo)),
         // Resolved against the Agent's model list above; a default pick stays default.
         choice,
         allow_max: launch.allow_max,
@@ -822,12 +826,18 @@ mod tests {
             assert_eq!(choice.text, entry.text);
             assert!(!choice.auto, "the retired ⚡ flag is never offered");
         }
-        // The id the phone selects still resolves to the complete stored task.
+        // The id the phone selects is the link target even outside the first ten choices.
         let selected = &choices.todos[14];
         let entry = entries.iter().find(|todo| todo.id == selected.id).unwrap();
-        let resolved = resolve_task_body(Some(entry), Some("also verify it"), false).unwrap();
-        assert!(resolved.contains("task 14"));
-        assert!(resolved.contains("also verify it"));
+        let resolved =
+            resolve_task_body(Lang::En, Some(entry), Some("also verify it"), false).unwrap();
+        assert_eq!(
+            resolved,
+            format!(
+                "Please work on [task 14](askhuman://todo/{}).\n\nalso verify it",
+                entry.id
+            )
+        );
     }
 
     #[test]

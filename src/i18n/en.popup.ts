@@ -397,7 +397,7 @@ export default {
       badge: "TODO",
       optionPrefix: "Run todo: ",
       picked: "{n} selected",
-      chipHint: "Select to send with your reply (removed from the list once picked up)",
+      chipHint: "Send a todo link with your reply. The todo moves to history when completed.",
       // Complete / delete on a todo row and the add row at the end of a list (docs/specs/todo-list-actions.md).
       complete: "Mark done",
       undo: "Undo",
@@ -410,7 +410,7 @@ export default {
       showAll: "Show all {n} todos",
       showLess: "Show less",
       // Line merged into the answer for each selected todo (blank-line separated).
-      mergeLine: "Also look into this todo task: {text}",
+      mergeLine: "Please work on {text}.",
     },
     // Notes on passages of the Agent's text: the button beside a selection, the editor, the footer chip and its list
     // (docs/specs/message-annotations.md D10–D16).

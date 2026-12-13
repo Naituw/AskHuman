@@ -481,22 +481,14 @@ impl Host for DaemonHost {
         // The local phase of a sync tick, like every other read of the project's todos.
         crate::todo_sync::service::before_read(project_key);
         let entries = crate::todos::list(project_key);
+        let lang = crate::i18n::Lang::current();
         ids.iter()
             .filter_map(|id| entries.iter().find(|entry| &entry.id == id))
             .map(|entry| TodoPick {
                 id: entry.id.clone(),
-                text: entry.text.clone(),
-                attachments: entry
-                    .attachments
-                    .iter()
-                    .map(|attachment| attachment.snapshot())
-                    .collect(),
+                assignment: crate::todo_refs::assignment(lang, &entry.text, &entry.id),
             })
             .collect()
-    }
-
-    fn todo_merge_line(&self, text: &str) -> String {
-        crate::i18n::tr(crate::i18n::Lang::current(), "todo.mergeLine").replace("{text}", text)
     }
 
     fn project_repo(&self, project_key: &str) -> Option<String> {

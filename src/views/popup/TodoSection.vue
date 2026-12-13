@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 待办下拉区（spec todo-whats-next D7，第 11 轮改版；docs/specs/todo-list-actions.md）：跟在最后一个问题后面。
-// 收起时只显示数量；展开后是与预选答案同构的可选行（选中＝提交时其文本加前缀并入最后一题回答、后端按 id 出队）
+// Selected todos go into the last answer as links.
 // + 行内完成 / 删除 + 末尾的「添加待办」行。项目没有待办时只显示一个「＋ 添加待办」入口。
 // whats-next / Stop 弹窗不渲染本区（待办已是问题选项本体，动作在选项行上）；严格选择下行不可选，动作照常。
 import { useI18n } from "vue-i18n";

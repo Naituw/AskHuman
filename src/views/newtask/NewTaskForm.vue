@@ -41,6 +41,7 @@ import {
   type RemoteTaskTodos,
 } from "../../lib/desktopV7";
 import { AGENT_INSTALL_DOCS } from "../settings/useAgentTasks";
+import { todoLink } from "../../lib/todoRefs";
 import { displayProjectPath } from "../../lib/projectPath";
 import { basename } from "../console/model";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
@@ -152,7 +153,7 @@ const locked = computed(() => !!props.lockProject);
 // ===== 项目 =====
 const projects = ref<NewTaskProject[]>([]);
 const selectedProject = ref("");
-/** 所选 workspace 的 git 根 project key（待办按此读取 / 出队）。 */
+/** The selected workspace’s project key, used to look up todos. */
 const projectKey = ref("");
 
 const projectsWorkspace = computed(() =>
@@ -708,11 +709,15 @@ async function pickSkill(name: string) {
 // ===== 任务拼装与校验（spec §3.3）=====
 const MAX_TASK_CHARS = 3000;
 
-/** 最终任务 = 待办原文 + 空行 + 补充（补充为空则仅原文）；直接输入 = 输入本身。 */
+// The new session can look up a pending todo only in its own project.
+const linkTodo = computed(() =>
+  !todoMissing.value && selectedTodo.value?.project === projectKey.value
+);
 const finalTask = computed(() => {
   const input = inputText.value.trim();
   if (selectedTodo.value) {
-    const base = selectedTodo.value.text.trim();
+    const { text, id } = selectedTodo.value;
+    const base = linkTodo.value ? t("popup.todos.mergeLine", { text: todoLink(text, id) }) : text.trim();
     return input ? `${base}\n\n${input}` : base;
   }
   return input;
@@ -845,6 +850,8 @@ async function launch(): Promise<void> {
         localStorage.setItem(pending.storageKey, JSON.stringify({ key: pending.key, id: operationId.value }));
         pendingVersion.value++;
       }
+      // Only snapshot launches need attachment delivery and consume the source todo.
+      const snapshot = linkTodo.value ? null : selectedTodo.value;
       await newTaskLaunch({
         operationId: operationId.value,
         workspace: selectedProject.value,
@@ -852,10 +859,10 @@ async function launch(): Promise<void> {
         permission: effectivePermission.value,
         task: finalTask.value,
         ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
-        todoProject: selectedTodo.value?.project ?? null,
-        todoId: selectedTodo.value?.id ?? null,
+        todoProject: snapshot?.project ?? null,
+        todoId: snapshot?.id ?? null,
         todoAttachments:
-          selectedTodo.value?.attachments.map((attachment) => ({
+          snapshot?.attachments.map((attachment) => ({
             id: attachment.id,
             name: attachment.name,
             path: attachment.path,

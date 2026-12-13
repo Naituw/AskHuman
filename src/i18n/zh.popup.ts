@@ -384,7 +384,7 @@ export default {
       badge: "待办",
       optionPrefix: "执行待办：",
       picked: "已选 {n} 条",
-      chipHint: "选中后随本次回复送达（Agent 开始执行即从列表移除）",
+      chipHint: "随回复发送待办链接，完成后移入历史",
       complete: "标记完成",
       undo: "撤销",
       delete: "删除",
@@ -395,7 +395,7 @@ export default {
       addFailed: "未能添加待办：{reason}",
       showAll: "显示全部 {n} 条待办",
       showLess: "收起",
-      mergeLine: "另外看一下这个待办任务：{text}",
+      mergeLine: "请处理 {text}。",
     },
     annotations: {
       add: "添加附注",

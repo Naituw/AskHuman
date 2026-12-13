@@ -143,10 +143,8 @@ pub struct TodoChoices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodoPick {
     pub id: String,
-    /// The task text as stored.
-    pub text: String,
-    /// What the Mac holds for the todo right now. The delivery re-checks it when the answer wins.
-    pub attachments: Vec<crate::todo_attachments::TodoAttachmentSnapshot>,
+    /// Localized assignment with a short label and the stable todo link.
+    pub assignment: String,
 }
 
 /// What the daemon did with a todo write (docs/specs/ios-todos.md §6.4).

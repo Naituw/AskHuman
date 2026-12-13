@@ -242,7 +242,7 @@ describe("the todo lists of a request page", () => {
       // Sending does not wait for the second: the todo is taken now, and only the other pick goes with the answer.
       expect(calls("todos_complete")).toEqual([expect.objectContaining({ id: "a" })]);
       expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
-        todoIds: ["b"], userInput: "Also look into this todo task: second",
+        todoIds: ["b"], userInput: "Please work on [second](askhuman://todo/b).",
       })] })]);
     });
 
@@ -620,14 +620,14 @@ describe("the todo lists of a request page", () => {
       await flushPromises();
       expect(liveTexts(wrapper)).toEqual(["task 1", "task 2", "task 3", "task 4", "task 5"]);
 
-      // Submitting a todo beyond the legacy ten-option cap delivers its raw text and id.
+      // Submitting a todo beyond the legacy ten-option cap delivers its link and id.
       await foldButton(wrapper).trigger("click");
       await flushPromises();
       await liveRow(wrapper, "t12").trigger("click");
       await footerButton(wrapper, "Send").trigger("click");
       await flushPromises();
       expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
-        selectedOptions: [], userInput: "task 12", todoIds: ["t12"],
+        selectedOptions: [], userInput: "Please work on [task 12](askhuman://todo/t12).", todoIds: ["t12"],
       })] })]);
     });
 
@@ -675,7 +675,7 @@ describe("the todo lists of a request page", () => {
       await footerButton(wrapper, "Send").trigger("click");
       await flushPromises();
       expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
-        selectedOptions: ["Add tests"], userInput: "first task\n\nsecond task", todoIds: ["first", "second"],
+        selectedOptions: ["Add tests"], userInput: "Please work on [first task](askhuman://todo/first).\n\nPlease work on [second task](askhuman://todo/second).", todoIds: ["first", "second"],
       })] })]);
     });
   });
@@ -718,14 +718,13 @@ describe("the todo lists of a request page", () => {
       expect(calls("submit_popup")).toEqual([]);
     });
 
-    it("sends a picked todo as its text with its id, and nothing of it once completed", async () => {
+    it("sends a picked todo as a link with its id, and nothing of it once completed", async () => {
       const { wrapper } = await mountRequest();
       await liveRow(wrapper, "b").trigger("click");
       await footerButton(wrapper, "Send").trigger("click");
       await flushPromises();
       expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
-        selectedOptions: [], userInput: "bump the version", todoIds: ["b"],
-        todoSelections: [{ id: "b", attachments: [] }],
+        selectedOptions: [], userInput: "Please work on [bump the version](askhuman://todo/b).", todoIds: ["b"],
       })] })]);
     });
 
@@ -758,7 +757,7 @@ describe("the todo lists of a request page", () => {
       await footerButton(wrapper, "Send").trigger("click");
       await flushPromises();
       expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
-        selectedOptions: [], userInput: "stop task 12", todoIds: ["s12"],
+        selectedOptions: [], userInput: "Please work on [stop task 12](askhuman://todo/s12).", todoIds: ["s12"],
       })] })]);
     });
   });

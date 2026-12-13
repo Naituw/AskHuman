@@ -113,7 +113,7 @@ pub struct AskRequest {
     /// request was made (`docs/specs/todo-list-actions.md` D10). What's next questions are live
     /// queues too and say so with `whats_next`; this marks a Stop confirmation that has a project.
     /// The popup and the phone then list the queue themselves, with its complete / delete / add
-    /// actions, and send a picked todo as its text plus id. Sent only when true, so a peer that
+    /// actions, and identify picks by ID. Sent only when true, so a peer that
     /// predates the field keeps showing the snapshot options.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub todo_queue: bool,
@@ -294,12 +294,10 @@ impl Question {
 pub struct OptionItem {
     pub text: String,
     pub recommended: bool,
-    /// 该选项承载的待办条目 id（spec todo-whats-next D2/D5）：whats-next / Stop 卡把项目待办
-    /// 渲染为选项时携带；赢家回答选中带此 id 的选项 → Coordinator 在终态汇聚点原子出队。
-    /// 普通选项恒 None（序列化省略，旧端零感知）。
+    /// Stable link target when a channel returns this todo option by its display text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
-    /// Raw task text used for Agent output; option labels may contain prefixes/count badges.
+    /// Raw task text for the link label; option labels may contain prefixes/count badges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_text: Option<String>,
     /// Attachment snapshot captured when the todo option was rendered.
@@ -425,21 +423,9 @@ pub struct QuestionAnswer {
     /// 用户随回复附带的本地文件绝对路径（非图片，直接透传不复制）。
     #[serde(default)]
     pub files: Vec<String>,
-    /// Popup 折叠待办区选中的待办条目 id（spec todo-whats-next D7）：其文本已由前端并入
-    /// `user_input` 送达；此字段只供 Coordinator 在终态汇聚点按 id 出队。恒为空时序列化省略。
+    /// Selected todo IDs for remote submissions and the Stop hook. Local answers carry links in user_input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todo_ids: Vec<String>,
-    /// Popup todo selections with the attachment snapshot visible when the user selected them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub todo_selections: Vec<TodoSelection>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TodoSelection {
-    pub id: String,
-    #[serde(default)]
-    pub attachments: Vec<crate::todo_attachments::TodoAttachmentSnapshot>,
 }
 
 impl QuestionAnswer {

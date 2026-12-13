@@ -105,6 +105,7 @@ import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
 import { memberFindPrefix, noteMemberOf, type PageMemberLink, type SendIntent, type SubmitResult } from "./pageMemberLink";
 import { noteCardTime, noteExcerpt } from "./noteCardText";
 import { todoPanelOwnsKey } from "./todoPanelKeys";
+import { todoLink } from "../../lib/todoRefs";
 import { useTodoMention } from "./useTodoMention";
 import {
   canComposerDock,
@@ -1079,7 +1080,7 @@ export function usePopupCore(scope?: PopupScope) {
     liveTodosExpanded.value = !liveTodosExpanded.value;
     applyTodos(todos.value);
   }
-  // 选中的待办条目 id（提交时文本并入回答、id 送后端出队）。
+  // Picks become links in the last answer.
   const todoChosenIds = ref<string[]>([]);
   const todoChosenSnapshots = ref<Record<string, TodoEntry>>({});
   // 点选作答在严格选择（禁自由文本）之外都启用；选中文本恒并入**最后一题**的回答。
@@ -2187,7 +2188,7 @@ export function usePopupCore(scope?: PopupScope) {
         files: (replyFilesByQ.value[i] ?? []).map((f) => f.path),
       };
       // The TODO options of a live queue (What's next, a Stop confirmation) refresh after the daemon snapshots its
-      // request. Submit a refreshed TODO as raw task text + stable id so output and dequeue semantics stay exact.
+      // request. Replace selected todo options with links to the items the user actually picked.
       const whatsNextTodos =
         i === 0 && liveTodoOptions.value
           ? selectedWhatsNextTodos(
@@ -2202,43 +2203,21 @@ export function usePopupCore(scope?: PopupScope) {
         answer.selectedOptions = answer.selectedOptions.filter(
           (text) => !todoOptions.has(text),
         );
-        // Origin's gateway merges picked todo text from todoIds; avoid double-merging on remote submissions.
-        if (!isRemote.value) {
-          answer.userInput = [...whatsNextTodos.map((todo) => todo.text), answer.userInput.trim()]
-            .filter((text) => text.trim())
-            .join("\n\n");
-        }
-        answer.todoIds = whatsNextTodos.map((todo) => todo.id);
-        answer.todoSelections = whatsNextTodos.map((todo) => ({ id: todo.id, attachments: todo.attachments }));
       }
-      // 待办下拉区选中的条目（恒归**最后一题**，spec D7 第 11 轮改版）：每条加「另外看一下
-      // 这个待办任务：」前缀并入 userInput（手输文本在前、待办在后，空行分隔），id 送后端出队。
-      if (
-        i === total.value - 1 &&
-        todoChipsEnabled.value &&
-        selectedTodos.value.length
-      ) {
+      const picked = whatsNextTodos.length
+        ? whatsNextTodos
+        : i === total.value - 1 && todoChipsEnabled.value ? selectedTodos.value : [];
+      if (picked.length) {
+        answer.todoIds = picked.map((todo) => todo.id);
+        // The origin Mac resolves remote picks and writes the links once.
         if (!isRemote.value) {
-          answer.userInput = [
-            answer.userInput,
-            ...selectedTodos.value.map((td) =>
-              t("popup.todos.mergeLine", { text: td.text })
-            ),
-          ]
-            .filter((s) => s.trim())
+          const tasks = picked.map((todo) =>
+            t("popup.todos.mergeLine", { text: todoLink(todo.text, todo.id) })
+          );
+          answer.userInput = (whatsNextTodos.length ? [...tasks, answer.userInput.trim()] : [answer.userInput, ...tasks])
+            .filter((part) => part.trim())
             .join("\n\n");
         }
-        answer.todoIds = selectedTodos.value.map((td) => td.id);
-        answer.todoSelections = selectedTodos.value.map((td) => ({
-          id: td.id,
-          attachments: (td.attachments ?? []).map((attachment) => ({
-            id: attachment.id,
-            name: attachment.name,
-            path: attachment.path,
-            sourcePath: attachment.sourcePath,
-            storage: attachment.storage,
-          })),
-        }));
       }
       return answer;
     });

@@ -27,7 +27,7 @@ export interface AskRequest {
   /**
    * The todo options of this question are the project's live queue, not a snapshot: a Stop confirmation of a project
    * (What's next says so with `whatsNext`). The popup lists the queue itself, with the complete / delete / add actions,
-   * and submits a picked todo as its text plus id (docs/specs/todo-list-actions.md D10). Absent = a snapshot.
+   * and submits a picked todo as a link plus id (docs/specs/todo-list-actions.md D10). Absent = a snapshot.
    */
   todoQueue?: boolean;
   /** Set when the question reached the user although away mode is on (docs/specs/special-replies.md D21). */
@@ -883,12 +883,8 @@ export interface QuestionAnswer {
   userInput: string;
   images: ImageAttachment[];
   files: string[];
-  /** 折叠待办区选中的待办条目 id（spec todo-whats-next D7）：文本已并入 userInput，id 供后端出队。 */
+  /** Stable IDs for the Stop hook and the Mac that resolves remote picks. */
   todoIds?: string[];
-  todoSelections?: Array<{
-    id: string;
-    attachments: TodoAttachmentSnapshot[];
-  }>;
 }
 
 /** A one-shot instruction that travels with an answer (the quick-reply menu; docs/specs/special-replies.md D19). */

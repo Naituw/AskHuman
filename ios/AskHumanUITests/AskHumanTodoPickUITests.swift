@@ -191,7 +191,7 @@ final class AskHumanTodoPickUITests: XCTestCase {
         XCTAssertEqual(requireElement("todo-pick-count").label, selected(1))
     }
 
-    func testATodoAloneIsAnAnswerAndLeavesTheQueueOnceSent() {
+    func testATodoAloneIsAnAnswerAndStaysInTheQueueOnceSent() {
         launch()
         openRequest("req-migration")
         XCTAssertTrue(reveal("todo-pick-header"))
@@ -205,12 +205,11 @@ final class AskHumanTodoPickUITests: XCTestCase {
         send.tap()
         XCTAssertTrue(gone("inbox-row-req-migration", timeout: 15))
 
-        // What's next of the same project: the two picked ones are not in the queue any more.
+        // The picks stay available, but the new request has its own selection.
         openRequest("req-next")
-        requireElement("todo-row-0")
-        XCTAssertTrue(element("todo-row-2").exists)
-        XCTAssertFalse(element("todo-row-5").exists, "seven less two")
-        XCTAssertFalse(element("todo-show-all").exists, "five fit without \"Show all\"")
+        XCTAssertFalse(requireElement("todo-row-0").isSelected)
+        XCTAssertFalse(requireElement("todo-row-3").isSelected)
+        XCTAssertEqual(requireElement("todo-show-all").label, localized("Show all 7 todos", "显示全部 7 条待办"))
         shot("todo-pick-3-after-send")
     }
 

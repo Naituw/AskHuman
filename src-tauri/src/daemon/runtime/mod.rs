@@ -918,7 +918,6 @@ struct ForkPickerPayload {
 struct TaskInputSourcePayload {
     task: TaskPickerPayload,
     permission: crate::integrations::agent_launch::LaunchPermission,
-    project: String,
     todos: Vec<crate::todos::TodoEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     overflow_note: Option<String>,

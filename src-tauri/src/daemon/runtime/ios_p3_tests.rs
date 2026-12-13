@@ -672,8 +672,11 @@ async fn suspended_gateway_replays_one_checkpointed_submission_when_origin_retur
         project.clone(),
         vec![crate::ios::gateway::TodoPick {
             id: local_todo.id.clone(),
-            text: "Origin todo".into(),
-            attachments: vec![],
+            assignment: crate::todo_refs::assignment(
+                crate::i18n::Lang::En,
+                "Origin todo",
+                &local_todo.id,
+            ),
         }],
     );
     let sink = testkit::FakeAsk::new();

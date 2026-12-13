@@ -797,7 +797,7 @@ ZH = {
     "%lld pending requests hidden by the current filter.": "当前筛选隐藏了 %lld 条待处理请求。",
     # Project todos in the answer form (docs/specs/special-replies.md D28/D29)
     "%lld selected": "已选 %lld",
-    "Picked todos are sent to the Agent with your answer and removed from the list. Swipe right to complete, left to delete.": "选中的待办会和你的回答一起发给 Agent，并从待办里移除。右滑完成，左滑删除。",
+    "Picked todos are sent as links with your answer and move to history when completed. Swipe right to complete, left to delete.": "随回复发送待办链接，完成后移入历史。右滑完成，左滑删除。",
     # Completing, deleting and adding todos in place (docs/specs/todo-list-actions.md)
     "Complete": "完成",
     "Completed “%@”": "已完成「%@」",

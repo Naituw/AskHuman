@@ -55,24 +55,23 @@ pub(super) fn task_gate_now(config: &AppConfig) -> Result<(), TaskBlock> {
     )
 }
 
-/// The text of a task: the TODO's own text followed by what the user added, or just what the user
-/// typed. Rejects empty, NUL-carrying and over-long text.
-pub(super) fn resolve_task_input(
-    todo: Option<&TodoEntry>,
-    input: Option<&str>,
-) -> Result<String, String> {
-    resolve_task_body(todo, input, false)
-}
-
+/// IM and iOS pick from the launch workspace's own queue. Send its link and the user's supplement.
 pub(super) fn resolve_task_body(
+    lang: crate::i18n::Lang,
     todo: Option<&TodoEntry>,
     input: Option<&str>,
     has_skills: bool,
 ) -> Result<String, String> {
     let input = input.unwrap_or_default().trim();
     let task = match todo {
-        Some(todo) if input.is_empty() => todo.text.trim().to_string(),
-        Some(todo) => format!("{}\n\n{input}", todo.text.trim()),
+        Some(todo) => {
+            let mut task = crate::todo_refs::assignment(lang, &todo.text, &todo.id);
+            if !input.is_empty() {
+                task.push_str("\n\n");
+                task.push_str(input);
+            }
+            task
+        }
         None => input.to_string(),
     };
     agent_launch::validate_task_body(&task, has_skills)?;
@@ -93,8 +92,6 @@ pub(super) struct TaskSpec {
     pub target: Option<LaunchTarget>,
     pub task: String,
     pub skills: Vec<SkillEntry>,
-    /// `(project key, entry)` of the TODO the task comes from; taken off the list once started.
-    pub todo: Option<(String, TodoEntry)>,
     /// The model and effort picked for the task; the default leaves both to the Agent. Callers
     /// pass values already matched against the Agent's catalog.
     pub choice: ModelChoice,
@@ -354,7 +351,6 @@ pub(super) async fn start_task(
         target,
         task,
         skills,
-        todo,
         choice,
         allow_max,
     } = spec;
@@ -363,23 +359,6 @@ pub(super) async fn start_task(
         target: source_target,
     };
     let delivery_request_id = uuid::Uuid::new_v4().to_string();
-    let mut delivery = if let Some((project, todo)) = todo.as_ref() {
-        let expected: Vec<_> = todo.attachments.iter().map(|a| a.snapshot()).collect();
-        crate::todos::prepare_delivery_consistent(
-            project,
-            &todo.id,
-            &expected,
-            &delivery_request_id,
-        )
-    } else {
-        crate::todo_attachments::TodoDelivery::default()
-    };
-    delivery.files.extend(files);
-    let take_todo = || {
-        if let Some((project, todo)) = todo.as_ref() {
-            let _ = crate::todos::take(project, std::slice::from_ref(&todo.id));
-        }
-    };
     let target = match target {
         Some(target) => target,
         None => crate::codex_desktop::resolve_launch(kind, Some(&delivery_request_id), None)
@@ -387,9 +366,6 @@ pub(super) async fn start_task(
     };
 
     if target == LaunchTarget::Desktop {
-        if !delivery.warnings.is_empty() {
-            return Err(StartError::Message(delivery.warnings.join("\n")));
-        }
         let permission = match permission {
             LaunchPermission::AgentDefault => "agent-default",
             LaunchPermission::Yolo => "yolo",
@@ -398,7 +374,7 @@ pub(super) async fn start_task(
         if kind == AgentKind::Antigravity {
             let answer = start_antigravity_desktop(AntigravityDesktopTask {
                 workspace: workspace.clone(),
-                text: compose_task_prompt(kind, target, &skills, &task, &delivery.files, &[]),
+                text: compose_task_prompt(kind, target, &skills, &task, &files, &[]),
                 permission,
                 id: delivery_request_id.clone(),
                 model: choice.model,
@@ -408,13 +384,12 @@ pub(super) async fn start_task(
             if let Some(session_id) = answer["sessionId"].as_str() {
                 register_app_session(state, session_id, &workspace);
             }
-            take_todo();
             return Ok(Started::Desktop(answer));
         }
         if kind == AgentKind::Dsh {
             let answer = start_dsh_host(DshHostTask {
                 workspace: workspace.clone(),
-                text: compose_task_prompt(kind, target, &skills, &task, &delivery.files, &[]),
+                text: compose_task_prompt(kind, target, &skills, &task, &files, &[]),
                 permission,
                 id: delivery_request_id.clone(),
                 choice,
@@ -431,13 +406,12 @@ pub(super) async fn start_task(
                         .and_then(|pid| u32::try_from(pid).ok()),
                 );
             }
-            take_todo();
             return Ok(Started::Desktop(answer));
         }
         if kind == AgentKind::Cursor {
             let answer = start_cursor_desktop(CursorDesktopTask {
                 workspace,
-                text: compose_task_prompt(kind, target, &skills, &task, &delivery.files, &[]),
+                text: compose_task_prompt(kind, target, &skills, &task, &files, &[]),
                 permission,
                 id: delivery_request_id.clone(),
                 model: choice.model,
@@ -445,14 +419,13 @@ pub(super) async fn start_task(
                 allow_max,
             })
             .await?;
-            take_todo();
             return Ok(Started::Desktop(answer));
         }
         let answer = crate::codex_desktop::shared()
             .execute(crate::codex_desktop::Operation::Create {
                 cwd: workspace,
                 text: compose_task_prompt(kind, target, &skills, &task, &[], &[]),
-                files: delivery.files,
+                files,
                 permission: permission.into(),
                 id: delivery_request_id.clone(),
                 model: choice.model,
@@ -476,10 +449,13 @@ pub(super) async fn start_task(
                     .update_desktop(sid, &meta.title, &meta.cwd, true);
             }
         }
-        take_todo();
         return Ok(Started::Desktop(answer));
     }
 
+    let mut delivery = crate::todo_attachments::TodoDelivery {
+        files,
+        warnings: Vec::new(),
+    };
     let prompt = compose_terminal_task(kind, &skills, task, &mut delivery);
     let record = match agent_launch::create_record_with_options(
         source,
@@ -494,7 +470,6 @@ pub(super) async fn start_task(
     ) {
         Ok(record) => record,
         Err(error) => {
-            crate::todo_attachments::cleanup_delivery(&delivery_request_id);
             return Err(match error.downcast::<agent_launch::MaxRequired>() {
                 Ok(required) => StartError::MaxRequired(required),
                 Err(error) => StartError::Terminal(error),
@@ -504,7 +479,6 @@ pub(super) async fn start_task(
     on_pending(&record);
     match agent_launch::open_terminal(&record) {
         Ok(()) => {
-            take_todo();
             // A launch that must keep Cursor's Max mode off is watched for a short while.
             if let Some(launch) = crate::agents::cursor_max::recheck::launch_of(&record) {
                 tokio::spawn(crate::agents::cursor_max::recheck::after_launch(launch));
@@ -512,7 +486,6 @@ pub(super) async fn start_task(
             Ok(Started::Terminal)
         }
         Err(error) => {
-            crate::todo_attachments::cleanup_delivery(&delivery_request_id);
             if kind == AgentKind::Dsh {
                 // The task was written down for the host that was about to start.
                 crate::dsh_host::unstage(&record.id);
@@ -533,15 +506,25 @@ mod tests {
 
     #[test]
     fn task_body_allows_skill_only_and_counts_unicode_scalars() {
-        assert_eq!(resolve_task_body(None, None, true).unwrap(), "");
-        assert!(resolve_task_body(None, Some(" "), false)
-            .unwrap_err()
-            .contains("empty"));
+        assert_eq!(
+            resolve_task_body(crate::i18n::Lang::En, None, None, true).unwrap(),
+            ""
+        );
+        assert!(
+            resolve_task_body(crate::i18n::Lang::En, None, Some(" "), false)
+                .unwrap_err()
+                .contains("empty")
+        );
         let body = "👋".repeat(3000);
-        assert_eq!(resolve_task_body(None, Some(&body), true).unwrap(), body);
-        assert!(resolve_task_body(None, Some(&(body + "a")), true)
-            .unwrap_err()
-            .contains("3000"));
+        assert_eq!(
+            resolve_task_body(crate::i18n::Lang::En, None, Some(&body), true).unwrap(),
+            body
+        );
+        assert!(
+            resolve_task_body(crate::i18n::Lang::En, None, Some(&(body + "a")), true)
+                .unwrap_err()
+                .contains("3000")
+        );
     }
 
     #[test]

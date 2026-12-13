@@ -2,8 +2,10 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NewTaskForm from "./NewTaskForm.vue";
 import { i18n } from "../../i18n";
-const api = vi.hoisted(() => ({launch:vi.fn(),status:vi.fn()}));
-vi.mock("@tauri-apps/api/event", () => ({listen: vi.fn(async () => vi.fn())}));
+const api = vi.hoisted(() => ({
+  launch: vi.fn(), status: vi.fn(), todos: vi.fn(), projectKey: vi.fn(), listen: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/event", () => ({listen: api.listen}));
 vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: vi.fn(async () => [
     {kind:"codex",label:"Codex",ready:false,binaryReady:false,integrationReady:true,lifecycleReady:false,integrationMode:"mcp",launchSupported:true},
@@ -18,11 +20,14 @@ vi.mock("../../lib/ipc", () => ({
   newTaskLaunch: api.launch,
   newTaskSkills: vi.fn(async () => ({ skills: [], deliveryMode: "nativeMulti", truncated: false })),
   newTaskProjects: vi.fn(async () => []), newTaskProjectsRefreshed:vi.fn(async () => []),
-  openPath:vi.fn(),openSettings:vi.fn(), projectKeyOf: vi.fn(async () => "/project"), todosList: vi.fn(async () => []),
+  openPath:vi.fn(),openSettings:vi.fn(), projectKeyOf: api.projectKey, todosList: api.todos,
 }));
 let wrapper: VueWrapper;
 beforeEach(() => {
   localStorage.clear();
+  api.listen.mockReset().mockResolvedValue(vi.fn());
+  api.projectKey.mockReset().mockResolvedValue("/project");
+  api.todos.mockReset().mockResolvedValue([]);
   api.status.mockReset().mockResolvedValue({preference:"desktop",target:"desktop",desktopAvailable:true,terminalAvailable:false,integrated:true});
   api.launch.mockReset().mockResolvedValue(undefined);
   i18n.global.locale.value = "en";
@@ -48,6 +53,35 @@ it("allows an App-only installation without a runtime selection step", async () 
   expect(api.launch).toHaveBeenCalledTimes(1);
   expect(api.launch.mock.calls[0][0]).toMatchObject({kind:"codex",workspace:"/project",task:"Task"});
   expect(api.launch.mock.calls[0][0].launchTarget).toBeUndefined();
+});
+it("launches a project todo by link with the supplement and leaves the todo for the agent to claim", async () => {
+  api.todos.mockResolvedValue([{ id: "t1", text: "Fix login", attachments: [{ name: "log.txt", path: "/tmp/log.txt" }] }]);
+  await form();
+  await wrapper.get(".nt-todo-tag").trigger("click");
+  await wrapper.get("textarea").setValue("Check the logs");
+  await wrapper.get(".nt-btn-launch").trigger("click");
+  await flushPromises();
+  expect(api.launch.mock.calls[0][0]).toMatchObject({
+    task: "Please work on [Fix login](askhuman://todo/t1).\n\nCheck the logs",
+    todoId: null, todoProject: null, todoAttachments: [],
+  });
+});
+it("keeps the text and attachment snapshot if the launch project no longer owns the todo", async () => {
+  const attachment = { id: "log", name: "log.txt", path: "/tmp/log.txt", sourcePath: "/tmp/log.txt", storage: "managed" };
+  api.todos.mockResolvedValue([{ id: "t1", text: "Fix login", attachments: [attachment] }]);
+  await form();
+  await wrapper.get(".nt-todo-tag").trigger("click");
+  await wrapper.get("textarea").setValue("Check the logs");
+  api.projectKey.mockResolvedValue("/other");
+  const refresh = api.listen.mock.calls.find(([event]) => event === "todos-updated")![1];
+  refresh();
+  await flushPromises();
+  await wrapper.get(".nt-btn-launch").trigger("click");
+  await flushPromises();
+  expect(api.launch.mock.calls[0][0]).toMatchObject({
+    task: "Fix login\n\nCheck the logs",
+    todoId: "t1", todoProject: "/project", todoAttachments: [attachment],
+  });
 });
 it("retains the operation ID across failed launches and a preference change", async () => {
   api.launch.mockRejectedValue(new Error("unknown outcome")); await form();

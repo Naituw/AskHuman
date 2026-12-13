@@ -29,14 +29,14 @@ todo or removes `removeAttachmentIds` from it (`todoId`); `claim` takes a todo y
 agent does (`todoId`); `release` gives a claimed todo back (`todoId`); `note` writes progress or a result on a todo's \
 thread (`todoId`, `text`, optional `files`); `ask_later` leaves the human a question on a todo without waiting for \
 the answer (`todoId`, `text`, optional `options`); `done` marks a todo complete (`todoId`); `help` explains the \
-actions and topics such as `threads` (optional `topic`). `todoId` is the id that `list` or `add` returned. Add a \
+actions and topics such as `threads` (optional `topic`). `todoId` accepts an ID or a todo link. Add a \
 todo only when the human asked to record a deferred task or accepted a concrete suggestion for later, and attach \
 files only when they asked for it; never use todos for your own work plan. Use `update` only when the human \
 explicitly asks to attach or remove files; you can remove only attachments an agent added. `claim` a todo before \
 you work on it and `done` it once you finished the work; never claim or complete a reminder meant for the human \
 (one marked `status: reminder for the human` is refused) or a todo another agent holds. A todo waiting for the \
 human's answer cannot be claimed; read its thread with `get`. Mention a todo to the human by pasting its `ref` \
-link (`[label](askhuman://todo/<id>)`); such a link from the human is a todo to `get`. A completed todo moves to the execution history, \
+link (`[label](askhuman://todo/<id>)`). Both `get` and `claim` return the details, thread and attachments. A completed todo moves to the execution history, \
 where the human can restore it. Uses the trusted native session's project when available, otherwise the MCP \
 server's cwd (git root).";
 
@@ -764,6 +764,7 @@ mod tests {
             "only attachments an agent added",
             "never claim or complete a reminder meant for the human",
             "or a todo another agent holds",
+            "`todoId` accepts an ID or a todo link",
             "askhuman://todo/<id>",
         ] {
             assert!(TODO_DESCRIPTION.contains(rule), "{rule}");

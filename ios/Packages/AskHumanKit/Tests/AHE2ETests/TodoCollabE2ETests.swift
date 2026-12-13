@@ -74,6 +74,38 @@ final class TodoCollabE2ETests: E2ECase {
         return ack
     }
 
+    func testPickingATodoSendsALinkAndLeavesCompletionToTheAgent() async throws {
+        try await pair()
+        let project = try repository("hand-off")
+        let file = project.appendingPathComponent("notes.txt")
+        try "Fixture".write(to: file, atomically: true, encoding: .utf8)
+        let text = "Write a migration guide for the internal database"
+        try await person(["add", "-f", file.path, text], in: project)
+        let projectId = try await projectId(named: "hand-off")
+        let id = try unwrap(try await pending(projectId).first?.id)
+        let ask = try mac.ask(["--whats-next"], cwd: project)
+        let item = try await phone.request()
+        _ = try await phone.engine.submitAnswer(
+            macId: item.macId, requestId: item.requestId, action: "send", answers: [], todoIds: [id]
+        )
+        await assertFinishes(ask)
+        let link = "[\(text.prefix(30))…](askhuman://todo/\(id))"
+        XCTAssertTrue(ask.stdout.contains(link), ask.stdout)
+        XCTAssertFalse(ask.stdout.contains(text))
+        XCTAssertFalse(ask.stdout.contains("[files]"))
+        var todo = try await detail(id)
+        XCTAssertEqual(todo.state, "pending")
+
+        let claimed = try await agent("worker", ["claim", link], in: project)
+        XCTAssertTrue(claimed.stdout.contains(text), claimed.stdout)
+        XCTAssertTrue(claimed.stdout.contains("notes.txt"), claimed.stdout)
+        todo = try await detail(id)
+        XCTAssertEqual(todo.state, "claimed")
+        try await agent("worker", ["done", link], in: project)
+        todo = try await detail(id)
+        XCTAssertEqual(todo.state, "done")
+    }
+
     // MARK: a link in a message
 
     /// A phone that reads todo links keeps them in the message and is told how each todo stands; the todo then opens by

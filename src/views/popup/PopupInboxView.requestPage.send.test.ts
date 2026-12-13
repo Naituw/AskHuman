@@ -996,8 +996,9 @@ describe("mixed page sends from the real footer", () => {
     await host.settle("n1");
     const submission = host.calls[1].args.submission;
     expect(JSON.parse(JSON.stringify(submission))).toEqual({
-      answers: [{ ...answer(kind === "live" ? "Read the report" : "Also look into this todo task: Read the report"),
-        todoIds: ["check"], todoSelections: [{ id: "check", attachments: [attachment] }],
+      answers: [{
+        ...answer("Please work on [Read the report](askhuman://todo/check)."),
+        todoIds: ["check"],
       }],
     });
     await host.settle("q", "test stop");
