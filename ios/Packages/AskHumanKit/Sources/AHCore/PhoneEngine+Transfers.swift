@@ -37,6 +37,7 @@ struct Download {
     /// The hash the request recorded for this file (`AssetRef.sha256`, when it is usable as a file name): what the bytes
     /// are kept under, next to the asset id, once they are known to be that file (§7.1, AT19).
     var contentHash: String?
+    var html: HtmlDownload?
 }
 
 /// Acknowledgements of one upload, queued until the sender asks for them.
@@ -230,6 +231,10 @@ extension PhoneEngine {
                     downloads[key] = Download(macId: macId, assetId: asset.assetId, contentHash: Self.contentHash(of: asset))
                     // The size of a preview is not known before its first chunk says it; the file's is.
                     if variant == .original { downloads[key]?.size = asset.size }
+                    if variant == .original, asset.mime == "text/html", asset.size > Wire.assetChunkBytes,
+                       macs[macId]?.takesBinary == true, macs[macId]?.caps?.htmlBlocks == true {
+                        downloads[key]?.html = HtmlDownload()
+                    }
                     Task { await self.requestWindow(key, from: 0) }
                 }
                 downloads[key]?.waiters[waiter] = cont
@@ -261,12 +266,16 @@ extension PhoneEngine {
         guard var download = downloads[key] else { return }
         download.windowStart = index
         downloads[key] = download
-        // Only a preview is asked for by name: nothing asks for the file but the plain request every Mac knows.
-        let variant = key.variant == .preview ? AssetVariant.preview.rawValue : nil
-        await send(
-            AssetGet(assetId: key.assetId, from: index, count: UInt64(Wire.maxAssetChunksPerGet), variant: variant),
-            to: download.macId
-        )
+        if let html = download.html, macs[download.macId]?.caps?.htmlBlocks == true, macs[download.macId]?.takesBinary == true {
+            await send(html.request(assetId: key.assetId), to: download.macId)
+        } else {
+            downloads[key]?.html = nil
+            let variant = key.variant == .preview ? AssetVariant.preview.rawValue : nil
+            await send(
+                AssetGet(assetId: key.assetId, from: index, count: UInt64(Wire.maxAssetChunksPerGet), variant: variant),
+                to: download.macId
+            )
+        }
         after(timerKey(key), Self.windowTimeout) { engine in await engine.windowTimedOut(key) }
     }
 
@@ -286,6 +295,40 @@ extension PhoneEngine {
         var next = download.windowStart
         while download.chunks[next] != nil { next += 1 }
         await requestWindow(key, from: next)
+    }
+
+    func onHtmlChunk(_ macId: String, _ chunk: HtmlChunk, data: Data) async {
+        let key = DownloadKey(assetId: chunk.assetId, variant: .original)
+        guard let download = downloads[key], download.macId == macId,
+              let html = download.html, html.ticket == chunk.ticket else { return }
+        let index = HtmlBlockIndex(directory: config.assetDirectory, macId: macId)
+        do {
+            switch try html.receive(chunk, data: data, index: index) {
+            case .waiting: return
+            case .more(let fraction):
+                for report in download.progress.values { report(fraction) }
+                cancelTimer(timerKey(key))
+                downloads[key]?.retried = false
+                await requestWindow(key, from: 0)
+            case .complete(let bytes):
+                downloads[key]?.size = UInt64(bytes.count)
+                downloads[key]?.sha256 = html.digest
+                downloads[key]?.total = 1
+                downloads[key]?.chunks = [0: bytes]
+                finishDownload(key)
+            }
+        } catch {
+            // A file may have changed between the manifest and a range read.
+            // Discard the partial reconstruction and use the ordinary verified file transfer.
+            await restartAsOriginal(key)
+        }
+    }
+
+    private func restartAsOriginal(_ key: DownloadKey) async {
+        downloads[key]?.html = nil
+        downloads[key]?.retried = false
+        cancelTimer(timerKey(key))
+        await requestWindow(key, from: 0)
     }
 
     /// One chunk of a download. Its bytes come raw in `blob` when it arrived as a blob frame, and in `chunk.data` as
@@ -363,7 +406,12 @@ extension PhoneEngine {
         return originalKey
     }
 
-    func onAssetError(_ macId: String, _ error: AssetError) {
+    func onAssetError(_ macId: String, _ error: AssetError) async {
+        let original = DownloadKey(assetId: error.assetId, variant: .original)
+        if error.reason == "changed", let download = downloads[original], download.macId == macId, download.html != nil {
+            await restartAsOriginal(original)
+            return
+        }
         // An error is about the asset, whichever of its variants was asked for.
         let reason = error.reason == "tooLarge" ? BackendError.tooLarge : BackendError.unavailable(error.reason)
         for (key, download) in downloads where key.assetId == error.assetId && download.macId == macId {
@@ -402,6 +450,9 @@ extension PhoneEngine {
         // the Mac makes one only from a file that still has the hash the request recorded, and says so by naming it.
         if let hash = download.contentHash, isPreview || actual == hash {
             keepByContent(url, as: hash, preview: isPreview, size: data.count)
+        }
+        if let html = download.html {
+            HtmlBlockIndex(directory: config.assetDirectory, macId: download.macId).record(assetId: key.assetId, map: html.map)
         }
         cancelTimer(timerKey(key))
         downloads[key] = nil

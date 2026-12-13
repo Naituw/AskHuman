@@ -58,6 +58,7 @@ public struct Caps: Codable, Equatable, Sendable {
     /// `AssetRef.preview` (docs/specs/ios-attachment-traffic.md §5.4). A phone asks for a preview only of a Mac that
     /// declares this; an older Mac would send the whole file anyway. Left out of the wire when false.
     @OmitFalse public var assetPreview: Bool
+    @OmitFalse public var htmlBlocks: Bool
     /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
     /// (`docs/specs/remote-inline-assets.md`). Left out of the wire when false.
     @OmitFalse public var inlineAssets: Bool
@@ -71,10 +72,11 @@ public struct Caps: Codable, Equatable, Sendable {
         away: Bool = false, annotations: Bool = false, attachmentAnnotations: Bool = false,
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
-        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false,
+        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, notes: Bool = false,
         taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false
     ) {
         self.assetPreview = assetPreview
+        self.htmlBlocks = htmlBlocks
         self.inlineAssets = inlineAssets
         self.messageRefs = messageRefs
         self.binary = binary
@@ -117,6 +119,7 @@ public struct Caps: Codable, Equatable, Sendable {
         historyPictures = try c.decodeIfPresent(Bool.self, forKey: .historyPictures) ?? false
         leanAgents = try c.decodeIfPresent(Bool.self, forKey: .leanAgents) ?? false
         binary = try c.decodeIfPresent(Bool.self, forKey: .binary) ?? false
+        htmlBlocks = try c.decodeIfPresent(Bool.self, forKey: .htmlBlocks) ?? false
         assetPreview = try c.decodeIfPresent(Bool.self, forKey: .assetPreview) ?? false
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
         messageRefs = try c.decodeIfPresent(Bool.self, forKey: .messageRefs) ?? false
@@ -2800,7 +2803,7 @@ public struct AssetChunk: WireMessage {
 public struct AssetError: WireMessage {
     public static let type = "asset.error"
     public var assetId: String
-    /// `notFound`, `tooLarge` or `internal`.
+    /// A missing, oversized or unreadable asset, or an HTML range that changed after the manifest.
     public var reason: String
 }
 
@@ -2887,7 +2890,7 @@ public enum MessageRegistry {
         AwayState.self, AwaySet.self, AwaySessionSet.self,
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
         TodoAck.self, TodoGet.self, TodoDetail.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
-        HistoryExchangeGet.self, HistoryExchange.self, AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
+        HistoryExchangeGet.self, HistoryExchange.self, HtmlGet.self, HtmlChunk.self, AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
         UploadAck.self, UploadCancel.self,
     ]
 

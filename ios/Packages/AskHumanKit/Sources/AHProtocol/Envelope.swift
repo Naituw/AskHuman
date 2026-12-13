@@ -20,7 +20,8 @@ import Foundation
 /// `binary` in `hello` / `hello.ack`; pairing messages and pushes stay JSON, and both formats are always accepted.
 ///
 /// Blob frame (§5.2): a message whose plaintext is `0x01 | header_len (u32 BE) | header | bytes`, where the header is
-/// the JSON of a `Plain` without the bytes it carries (`asset.chunk`, `upload.chunk`). Blobs are never compressed.
+/// the JSON of a `Plain` without the bytes it carries (`asset.chunk`, `asset.html.chunk`, `upload.chunk`).
+/// The envelope never compresses a blob. HTML windows may already carry deflated bytes.
 public struct Envelope: Codable, Equatable, Sendable {
     public var v: Int
     public var f: String
@@ -337,7 +338,7 @@ public enum AHEnvelope {
     /// Inflates raw DEFLATE (`COMPRESSION_ZLIB` of the Compression framework is the raw stream, without the zlib
     /// header), refusing a damaged or truncated stream and one that expands past `limit` bytes, so that a small
     /// message cannot be made to fill the memory. The output is never more than `limit` plus one chunk in memory.
-    static func inflate(_ data: Data, limit: Int) throws -> Data {
+    package static func inflate(_ data: Data, limit: Int) throws -> Data {
         let chunk = 64 * 1024
         let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: chunk)
         defer { scratch.deallocate() }

@@ -609,6 +609,7 @@ pub(super) fn desktop_caps() -> Caps {
         history_pictures: true,
         lean_agents: true,
         binary: true,
+        html_blocks: true,
         asset_preview: true,
         notes: true,
         inline_assets: true,

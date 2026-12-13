@@ -115,6 +115,33 @@ final class TransferTests: XCTestCase {
         XCTAssertFalse(h.phone.isConnected)
     }
 
+    func testChangedHtmlResumesWithTheVerifiedOriginalRequest() async throws {
+        let h = Harness()
+        h.mac.caps.htmlBlocks = true
+        await h.pair()
+        let data = Data(repeating: 17, count: Wire.assetChunkBytes + 1)
+        let ref = AssetRef(assetId: Bytes.newId(), name: "mockup.html", size: UInt64(data.count), mime: "text/html", isImage: false)
+        h.mac.register(asset: ref.assetId, data: data)
+        let task = Task { try await h.engine.download(macId: h.mac.macId, asset: ref) { _ in } }
+        await eventually("HTML manifest request") { h.mac.count(HtmlGet.type) == 1 }
+        await h.mac.sendDown(AssetError(assetId: ref.assetId, reason: "changed"), to: h.vault.phoneId())
+        let url = try await task.value
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        XCTAssertEqual(h.mac.count(AssetGet.type), 1)
+    }
+
+    func testAnOlderMacGetsTheOriginalRequestForLargeHtml() async throws {
+        let h = Harness()
+        await h.pair()
+        let data = Data(repeating: 33, count: Wire.assetChunkBytes + 1)
+        let ref = AssetRef(assetId: Bytes.newId(), name: "mockup.html", size: UInt64(data.count), mime: "text/html", isImage: false)
+        h.mac.register(asset: ref.assetId, data: data)
+        let url = try await h.engine.download(macId: h.mac.macId, asset: ref) { _ in }
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        XCTAssertEqual(h.mac.count(AssetGet.type), 1)
+        XCTAssertEqual(h.mac.count(HtmlGet.type), 0)
+    }
+
     func testASmallAssetIsFetchedInOneChunkAndCached() async throws {
         let h = Harness()
         await h.pair()

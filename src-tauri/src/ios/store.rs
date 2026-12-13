@@ -133,10 +133,9 @@ pub struct TrafficBreakdown {
     /// `YYYY-MM` the counters belong to.
     pub month: String,
     pub kinds: BTreeMap<String, KindCount>,
-    /// The attachment traffic told apart by what it was for (docs/specs/ios-attachment-traffic.md §6.6), under the keys of
-    /// [`AssetPart`]. It is a second view of messages `kinds` already counts, not more traffic: the `chunk.*` keys add up
-    /// to `kinds["out:asset.chunk"]`, every byte in exactly one of them, and the `get.*` keys count the `asset.get`
-    /// messages the gateway acted on. A state file written before this was counted loads with it empty.
+    /// A second view of the same traffic by attachment variant. The chunk counters include
+    /// both asset.chunk and asset.html.chunk. The get counters include the corresponding
+    /// requests the gateway served. Older state files load with this map empty.
     pub assets: BTreeMap<String, KindCount>,
 }
 

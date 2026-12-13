@@ -238,6 +238,8 @@ pub mod t {
     pub const HISTORY_EXCHANGE_GET: &str = "history.exchange.get";
     pub const HISTORY_EXCHANGE: &str = "history.exchange";
 
+    pub const HTML_GET: &str = "asset.html.get";
+    pub const HTML_CHUNK: &str = "asset.html.chunk";
     pub const ASSET_GET: &str = "asset.get";
     pub const ASSET_CHUNK: &str = "asset.chunk";
     pub const ASSET_ERROR: &str = "asset.error";
@@ -353,6 +355,9 @@ pub struct Caps {
     /// then asks for the original. Left out when false, like `binary`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub asset_preview: bool,
+    /// A phone may request a content-defined HTML manifest and compressed ranges.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub html_blocks: bool,
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
@@ -2326,6 +2331,36 @@ pub struct AssetGet {
 msg!(AssetGet, t::ASSET_GET);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HtmlRange {
+    pub start: u32,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlGet {
+    pub asset_id: String,
+    pub ticket: String,
+    /// Empty requests a manifest. Otherwise fetch these ordered ranges as a single window.
+    pub ranges: Vec<HtmlRange>,
+}
+msg!(HtmlGet, t::HTML_GET);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlChunk {
+    pub asset_id: String,
+    pub ticket: String,
+    pub index: u64,
+    pub total: u64,
+    pub deflated: bool,
+    /// Present only on the manifest, naming the original bytes of the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+msg!(HtmlChunk, t::HTML_CHUNK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetChunk {
     pub asset_id: String,
@@ -2355,7 +2390,7 @@ msg!(AssetChunk, t::ASSET_CHUNK);
 #[serde(rename_all = "camelCase")]
 pub struct AssetError {
     pub asset_id: String,
-    /// `notFound`, `tooLarge` or `internal`.
+    /// A missing, oversized or unreadable asset, or an HTML range that changed after the manifest.
     pub reason: String,
 }
 msg!(AssetError, t::ASSET_ERROR);
@@ -2506,6 +2541,8 @@ registry!(
     SessionHistory,
     HistoryExchangeGet,
     HistoryExchange,
+    HtmlGet,
+    HtmlChunk,
     AssetGet,
     AssetChunk,
     AssetError,
@@ -2765,6 +2802,7 @@ mod tests {
             lean_agents,
             binary: false,
             asset_preview: false,
+            html_blocks: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -2881,6 +2919,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview: false,
+            html_blocks: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3042,6 +3081,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview: false,
+            html_blocks: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3307,6 +3347,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview: false,
+            html_blocks: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3460,6 +3501,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview,
+            html_blocks: false,
             notes: false,
             inline_assets: false,
             message_refs: false,

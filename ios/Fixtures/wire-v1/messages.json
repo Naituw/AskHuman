@@ -306,6 +306,11 @@
     {"type": "todo.watch", "body": {"on": true}},
     {"type": "todo.changed", "body": {"rev": 4099}},
 
+    {"type": "hello.ack", "name": "html-blocks", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "htmlBlocks": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "asset.html.get", "name": "manifest", "body": {"assetId": "a1", "ticket": "t1", "ranges": []}},
+    {"type": "asset.html.get", "name": "missing", "body": {"assetId": "a1", "ticket": "t2", "ranges": [{"start": 25000, "size": 10240}]}},
+    {"type": "asset.html.chunk", "name": "manifest", "body": {"assetId": "a1", "ticket": "t1", "index": 0, "total": 1, "deflated": false, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}},
+    {"type": "asset.html.chunk", "name": "body", "body": {"assetId": "a1", "ticket": "t2", "index": 1, "total": 2, "deflated": true}},
     {"type": "asset.get", "body": {"assetId": "a1", "from": 0, "count": 4}},
     {"type": "asset.chunk", "name": "first", "body": {"assetId": "a1", "index": 0, "total": 3, "size": 196608, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "data": "AAEC"}},
     {"type": "asset.chunk", "name": "next", "body": {"assetId": "a1", "index": 1, "total": 3, "size": 100, "data": "AAEC"}},
