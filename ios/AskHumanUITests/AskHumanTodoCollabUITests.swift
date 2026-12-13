@@ -197,7 +197,9 @@ final class AskHumanTodoCollabUITests: XCTestCase {
         XCTAssertTrue(paragraph.waitForExistence(timeout: 30), "the paragraph did not show")
         paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.06)).tap()
         _ = requireElement("todo-detail")
-        _ = requireElement("todo-detail-state-waiting")
+        let status = requireElement("todo-detail-state-waiting")
+        XCTAssertTrue(status.label.contains("Cursor"), status.label)
+        XCTAssertTrue(app.staticTexts["Home MacBook Pro"].exists)
         _ = requireElement("todo-note-field")
         shot("todo-page-xxxl")
     }

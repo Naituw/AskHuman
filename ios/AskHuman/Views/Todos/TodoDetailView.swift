@@ -8,6 +8,7 @@ import AHProtocol
 struct TodoDetailView: View {
     @State private var model: TodoDetailStore
     @Environment(AppStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(macId: String, todoId: String, backend: RemoteBackend) {
         _model = State(initialValue: TodoDetailStore(backend: backend, macId: macId, todoId: todoId))
@@ -72,17 +73,39 @@ struct TodoDetailView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("todo-detail-text")
-                TodoStandingLine(detail: detail)
-                FlowLayout(spacing: 6) {
-                    if let project = detail.project { Chip(verbatim: project.name, systemImage: "folder") }
-                    Chip(verbatim: macName, systemImage: "desktopcomputer")
-                    if let agent = detail.agent { Chip(text: "Created by \(TodoAgentName.label(agent))") }
-                    if detail.att > 0 { Chip(verbatim: "\(detail.att)", systemImage: "paperclip") }
-                    if detail.reminderOnly { Chip(text: "Reminder only", systemImage: "bell") }
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TodoStandingLine(detail: detail, badgeSize: 32)
+                        Group {
+                            if let project = detail.project { Label(project.name, systemImage: "folder") }
+                            Label(macName, systemImage: "desktopcomputer")
+                            if let agent = detail.agent {
+                                Label("Created by \(TodoAgentName.label(agent))", systemImage: "person")
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .labelStyle(TodoDetailNameStyle())
+                    if detail.att > 0 || detail.reminderOnly { FlowLayout { flags(detail) } }
+                } else {
+                    TodoStandingLine(detail: detail)
+                    FlowLayout {
+                        if let project = detail.project { Chip(verbatim: project.name, systemImage: "folder") }
+                        Chip(verbatim: macName, systemImage: "desktopcomputer")
+                        if let agent = detail.agent { Chip(text: "Created by \(TodoAgentName.label(agent))") }
+                        flags(detail)
+                    }
                 }
             }
             .padding(.vertical, 2)
         }
+    }
+
+    @ViewBuilder
+    private func flags(_ detail: TodoDetail) -> some View {
+        if detail.att > 0 { Chip(verbatim: "\(detail.att)", systemImage: "paperclip") }
+        if detail.reminderOnly { Chip(text: "Reminder only", systemImage: "bell") }
     }
 
     // MARK: actions
@@ -147,9 +170,22 @@ struct TodoDetailView: View {
 
 // MARK: pieces
 
+/// At accessibility sizes, keep wrapped names aligned with their first line instead of the icon.
+private struct TodoDetailNameStyle: LabelStyle {
+    @ScaledMetric(relativeTo: .caption) private var lineHeight: CGFloat = 16
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            configuration.icon.imageScale(.small).frame(width: lineHeight * 0.8, height: lineHeight)
+            configuration.title.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// Where the todo stands, in a line: the state, who is on it or finished it.
 private struct TodoStandingLine: View {
     let detail: TodoDetail
+    var badgeSize: CGFloat = 20
 
     var body: some View {
         let words = self.words
@@ -161,7 +197,7 @@ private struct TodoStandingLine: View {
             }
         } icon: {
             if let agent = detail.claimedBy.flatMap(TodoAgentName.badge) {
-                AgentBadge(agent: agent, size: 20)
+                AgentBadge(agent: agent, size: badgeSize)
             } else {
                 Image(systemName: words.symbol).foregroundStyle(words.tint)
             }
