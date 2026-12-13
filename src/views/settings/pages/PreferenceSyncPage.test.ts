@@ -227,12 +227,17 @@ describe("preference sync", () => {
     await primary().trigger("click");
     await flushPromises();
     expect(primary().text()).toMatch(/下一步|Next/);
+    expect(sheet.text()).not.toMatch(/没有需要处理的差异|No differences to review/);
+    expect(sheet.text()).toMatch(/停止同步|Stop syncing/);
+    expect(sheet.text()).toMatch(/像提问一样提醒留言|Alert me to notes like questions/);
     await sheet.get(".sx-row.is-link").trigger("click");
     expect(sheet.get("h2").text()).toMatch(/相同的偏好|Matching preferences/);
+    expect(sheet.text()).not.toMatch(/停止同步|Stop syncing/);
     await sheet.trigger("cancel");
     await primary().trigger("click");
     expect(wrapper.get("dialog[open]").element).toBe(sheet.element);
     expect(sheet.get("h2").text()).toMatch(/确认所选改动|Confirm changes/);
+    expect(sheet.text()).toMatch(/停止同步|Stop syncing/);
     expect(primary().text()).toMatch(/应用所选改动|Apply changes/);
     expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
     expect(sync.mock.calls[2][0].optional).toEqual([]);
@@ -242,6 +247,32 @@ describe("preference sync", () => {
     expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ op: "apply", optional: [], create: false }));
     expect(wrapper.find("dialog").exists()).toBe(false);
     expect(wrapper.get(".sx-row.is-link").text()).toMatch(/默认|Default/);
+    wrapper.unmount();
+  });
+  it("shows a newly included default value in both preview and review", async () => {
+    const item = "experimental.noteAlert";
+    const initial = { ...connected, optional: [] };
+    sync.mockResolvedValueOnce(initial).mockResolvedValueOnce(initial).mockResolvedValueOnce({
+      ...initial,
+      optional: [item],
+      rows: [{ ...changed, key: item, action: "same", reason: "same", saved: false, local: false, candidates: [] }],
+    });
+    const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
+    await flushPromises();
+    await wrapper.get(".sx-row.is-link").trigger("click");
+    await flushPromises();
+    const sheet = wrapper.get("dialog[open]");
+    await sheet.findAll(".switch input")[optionalPreferences.indexOf(item)].setValue(true);
+    await sheet.get("footer .btn-primary").trigger("click");
+    await sheet.get("footer .btn-primary").trigger("click");
+    await flushPromises();
+    expect(sheet.text()).not.toMatch(/没有需要处理的差异|No differences to review/);
+    expect(sheet.text()).toMatch(/新增同步|Start syncing/);
+    expect(sheet.text()).toMatch(/像提问一样提醒留言|Alert me to notes like questions/);
+    await sheet.get("footer .btn-primary").trigger("click");
+    expect(sheet.text()).toMatch(/新增同步|Start syncing/);
+    expect(sheet.text()).toMatch(/像提问一样提醒留言|Alert me to notes like questions/);
+    expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
     wrapper.unmount();
   });
   it("dismisses connected scope without jumping to an uninitialized comparison or changing the page", async () => {

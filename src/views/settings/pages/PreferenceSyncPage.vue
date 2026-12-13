@@ -78,6 +78,11 @@ const rows = computed(() => draft.value?.rows ?? []);
 const differences = computed(() => rows.value.filter((r) => r.action !== "same" || r.pending));
 const matching = computed(() => rows.value.filter((r) => r.action === "same" && !r.pending));
 const showMatching = ref(false);
+const scopeChanges = computed(() => {
+  if (!draft.value?.connected || showMatching.value) return [];
+  const saved = status.value.optional ?? [];
+  return optionalPreferences.filter((key) => saved.includes(key) !== optional.value.includes(key));
+});
 const joining = computed(() => !!draft.value && !draft.value.connected);
 const editingScope = computed(() => stage.value === "scope");
 const previousScope = ref<string[]>();
@@ -597,6 +602,17 @@ function isText(r: PreferenceRow) {
       <SCallout v-if="downloading" tone="info">{{ progress }}</SCallout>
       <SCallout v-if="notice" tone="info">{{ notice }}</SCallout>
 
+      <SGroup
+        v-if="(stage === 'compare' || stage === 'review') && scopeChanges.length"
+        :title="tr('同步范围', 'Sync scope')"
+      >
+        <SRow v-for="key in scopeChanges" :key="key" :title="label(key)">
+          <span class="sx-value">
+            {{ optional.includes(key) ? tr("新增同步", "Start syncing") : tr("停止同步", "Stop syncing") }}
+          </span>
+        </SRow>
+      </SGroup>
+
       <template v-if="stage === 'leave'">
         <SGroup
           :footer="
@@ -685,7 +701,7 @@ function isText(r: PreferenceRow) {
             <button class="btn" :disabled="busy" @click="refreshSetup">{{ tr("重新检查", "Check again") }}</button>
           </template>
         </SCallout>
-        <SGroup :title="joining ? setupListTitle : undefined">
+        <SGroup v-if="visibleRows.length || !scopeChanges.length" :title="joining ? setupListTitle : undefined">
           <SRow
             v-if="!visibleRows.length"
             :title="
@@ -789,7 +805,7 @@ function isText(r: PreferenceRow) {
         </p>
       </template>
       <template v-else-if="stage === 'review'">
-        <SGroup v-if="!groups.length">
+        <SGroup v-if="!groups.length && !scopeChanges.length">
           <SRow :title="tr('偏好值已一致，只更新同步设置。', 'Preferences match. Only sync settings will change.')" />
         </SGroup>
         <SGroup v-for="g in groups" :key="g.id" :title="name(g.id) + ' · ' + g.rows.length">
