@@ -153,14 +153,17 @@ try {
   await until(async()=> (await status(formalHome)).info?.developmentVerificationVersion===2 || (await status(formalHome)).developmentVerificationVersion===2);
   await until(async()=> !!(await status(devHome)));
   const ordinaryBefore=fs.readFileSync(path.join(formalHome,"state/todos.json"));
+  const devBefore=fs.readFileSync(path.join(devHome,"state/todos.json"));
   await freshProjectAsk();
   const answer=await frame(devHome,askTask(interaction()),v=>v.type==="final");
   assert.equal(answer.at(-1).exit_code,0,JSON.stringify(answer));
   assert.match(answer.at(-1).stdout,/fixture work/);
   const stop=await frame(devHome,askTask(interaction(),true),v=>v.type==="final");
   assert.equal(stop.at(-1).exit_code,0,JSON.stringify(stop));
+  // The Stop hook uses the selected index to assign the todo. Only the agent completes it.
+  assert.deepEqual(JSON.parse(stop.at(-1).stdout).answers[0].selected_indices,[0]);
   assert.deepEqual(fs.readFileSync(path.join(formalHome,"state/todos.json")),ordinaryBefore);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(devHome,"state/todos.json"))).projects[root]?.length ?? 0,0);
+  assert.deepEqual(fs.readFileSync(path.join(devHome,"state/todos.json")),devBefore);
   const spec={title:"Dev permission",context:["agent","project","workspace","tool","permission_mode","created_at"].map(id=>({id,label:id,value:"fixture",kind:"text"})),
     detail:{summary:"fixture permission",bodyMd:""},choices:[{id:"remember_test",label:"Remember in Dev",description:"",role:"primary"},{id:"deny",label:"Deny",description:"",role:"destructive"}],
     presentation:{type:"singleSelectSubmit",input:null,submit_label:"Submit",default_action_id:null},dismissActionId:"deny"};
