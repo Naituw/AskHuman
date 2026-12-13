@@ -34,3 +34,22 @@ func observePopupActivation(_ native: UnsafeRawPointer, _ changed: @escaping Pop
     minimized(window.isMiniaturized ? 1 : 0)
     return NSApplication.shared.isActive ? 1 : 0
 }
+
+// A non-key WebView can miss pointer exit after AppKit tracks a window drag.
+// Track the mini's full content while it is visible, even when another app is active.
+private final class MiniHoverTracker: NSResponder {
+    var changed: (@convention(c) (Bool) -> Void)?
+    override func mouseEntered(with event: NSEvent) { changed?(true) }
+    override func mouseExited(with event: NSEvent) { changed?(false) }
+}
+
+private let miniHover = MiniHoverTracker()
+
+@_cdecl("ah_mini_hover")
+func observeMiniHover(_ window: UnsafeMutableRawPointer, _ changed: @escaping @convention(c) (Bool) -> Void) {
+    let mini = Unmanaged<NSWindow>.fromOpaque(window).takeUnretainedValue()
+    miniHover.changed = changed
+    mini.contentView?.addTrackingArea(NSTrackingArea(rect: .zero,
+        options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+        owner: miniHover, userInfo: nil))
+}

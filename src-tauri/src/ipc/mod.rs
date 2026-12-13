@@ -928,6 +928,9 @@ pub enum ClientMsg {
     /// daemon 找到该请求的弹窗连接转发 `FocusPopup`；无弹窗（如弹窗拉起失败）则静默忽略。
     FocusRequest {
         request_id: String,
+        /// Open settings in the persistent window. An empty address keeps its current page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings_tab: Option<String>,
     },
     /// 手动把某 agent 置为「空闲」（状态窗口→daemon，即发即走）：用户发现某 agent 因漏 hook
     /// （如 Claude 被打断）卡在「工作中」时，可在状态窗口手动纠正。仅改状态、不结束会话。
@@ -1248,6 +1251,9 @@ pub enum ServerMsg {
     /// 聚焦并闪烁某请求的弹窗（daemon→该请求的 GUI Helper）。弹窗进程据此 `set_focus` + 通知前端闪烁。
     FocusPopup {
         request_id: String,
+        /// Open settings in the persistent window. An empty address keeps its current page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings_tab: Option<String>,
     },
     /// 插话轮询裁决（D→hook；`AgentEvent.interject_poll=true` 的回帧，spec agent-interject D4）。
     /// 首帧 none/message/hold；hold 后二帧 message/release。`text` 仅 message 时有意义。
@@ -2446,6 +2452,25 @@ mod tests {
             }
         }
         variants
+    }
+
+    #[test]
+    fn plain_focus_stays_compatible_and_settings_targets_round_trip() {
+        let plain = serde_json::json!({"type":"focusRequest","request_id":"one"});
+        let request: ClientMsg = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), plain);
+        let plain = serde_json::json!({"type":"focusPopup","request_id":""});
+        let message: ServerMsg = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(message).unwrap(), plain);
+        for target in ["", "remote/ios#channel-ios#open"] {
+            let request = ClientMsg::FocusRequest {
+                request_id: String::new(),
+                settings_tab: Some(target.into()),
+            };
+            let wire = serde_json::to_value(request).unwrap();
+            assert!(matches!(serde_json::from_value::<ClientMsg>(wire).unwrap(),
+                ClientMsg::FocusRequest { settings_tab: Some(address), .. } if address == target));
+        }
     }
 
     /// Enforce PROTOCOL_VERSION wire compatibility automatically:

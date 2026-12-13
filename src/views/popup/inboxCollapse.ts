@@ -186,13 +186,9 @@ export function finish(state: InboxState, id: string, options: { engaged?: boole
   }
   const excluded = new Set([id, ...survivors.filter(r => r.secondary).map(r => r.requestId)]);
   const next = nextInboxRequest(before, id, excluded);
-  if (next !== null) {
-    const shown = show(removed, next);
-    return {
-      state: state.view === "collapsed" ? patch(shown, { view: "expanded" }) : shown,
-      effect: state.view === "collapsed" ? "expand" : "switch",
-      closed: false,
-    };
+  // A quiet note may be primary while the list is small. A remote finish must not open it.
+  if (next !== null && state.view === "expanded") {
+    return { state: show(removed, next), effect: "switch", closed: false };
   }
   if (state.view === "expanded" && options.engaged !== false) {
     // C22: only secondary requests remain; stay with the user and open the next one (the window stays expanded).

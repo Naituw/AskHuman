@@ -5271,6 +5271,13 @@ pub(crate) fn apply_theme_to_windows(app: &AppHandle, theme: &str) {
 /// `tab` is optional: the place to open at, such as `remote/telegram` (see `src/views/settings/nav.ts`).
 #[tauri::command]
 pub fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    if let Some(inbox) = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .filter(|inbox| inbox.persistent())
+    {
+        inbox.open_settings(&app, tab.unwrap_or_default());
+        return Ok(());
+    }
     // Route to the unified Host; fall back to an in-process window if Host startup fails.
     route_open_window(
         app,
@@ -5908,7 +5915,10 @@ pub fn agents_focus(session_id: Option<String>) {
 /// 「去回答」（C7）：请求 daemon 聚焦对应请求的弹窗（托盘「待答」子菜单同款链路，即发即走）。
 #[tauri::command]
 pub fn focus_request(request_id: String) {
-    crate::client::report_agent_event(crate::ipc::ClientMsg::FocusRequest { request_id });
+    crate::client::report_agent_event(crate::ipc::ClientMsg::FocusRequest {
+        request_id,
+        settings_tab: None,
+    });
 }
 
 /// 控制台输入框发消息（C3 追加语义，同 IM `/msg`）：不覆盖既有待送达队列，即发即走。
@@ -7040,7 +7050,9 @@ pub async fn update_apply(app: AppHandle) -> Result<(), String> {
     crate::update::state::set_pending(true);
     crate::client::notify_update_applied().await;
     #[cfg(windows)]
-    app.exit(0);
+    if app.try_state::<crate::app::popup_inbox::Inbox>().is_none() {
+        app.exit(0);
+    }
     Ok(())
 }
 

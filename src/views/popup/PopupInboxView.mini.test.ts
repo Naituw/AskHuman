@@ -144,22 +144,25 @@ describe("the small window and the body swap", () => {
       await tick(500);
       expect(attr("data-view")).toBe("expanded");
     });
-    it("shows the Note that arrives into a small window, and keeps it when the question there ends (C48)", async () => {
+    it.each([false, true])("only alerting notes expand a small window and remote completion keeps its form (alert %s)", async noteAlert => {
       noteIds = ["b"];
       await start("a");
       await later("a");
       expect(attr("data-view")).toBe("collapsed");
       mock.handlers.get("popup-inbox-show")!({ payload: request("b", {
-        async: true, replyMode: "interject", selectOnly: true, single: true, message: { text: "Note b", files: [] },
+        async: true, noteAlert, replyMode: "interject", selectOnly: true, single: true, message: { text: "Note b", files: [] },
         questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
       }) });
       await settle();
-      expect(attr("data-view")).toBe("expanded");
-      expect(visible("b")).toBe(true);
+      const form = noteAlert ? "expanded" : "collapsed";
+      expect(attr("data-view")).toBe(form);
+      if (noteAlert) expect(visible("b")).toBe(true);
+      else expect(wrapper.find('[data-inbox-request="b"]').exists()).toBe(false);
       mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "a", winner: "slack" } });
       await settle();
-      expect(attr("data-view")).toBe("expanded");
-      expect(visible("b")).toBe(true);
+      expect(attr("data-view")).toBe(form);
+      if (noteAlert) expect(visible("b")).toBe(true);
+      else expect(wrapper.find('[data-inbox-row="b"]').exists()).toBe(true);
     });
     it("shrinks with the collapse animation to a window as wide as the list", async () => {
       await start("a", "b");

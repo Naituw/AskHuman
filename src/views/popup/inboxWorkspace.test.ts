@@ -12,11 +12,12 @@ it("counts a mixed page once, groups later notes and keeps permission prompts se
   expect(list.rows.map(row => row.members)).toEqual([["a", "b", "q"], ["c", "d"], ["p"]]);
 });
 
-function fixture() {
+function fixture(area = "workspace-heading") {
   const root = document.createElement("div");
-  root.innerHTML = '<div class="workspace-heading"><button><strong>Title</strong></button></div><button>Answer</button>';
+  root.innerHTML = `<div class="${area}"><header><button><strong>Title</strong></button></header></div><button>Answer</button>`;
   const [title, answer] = root.querySelectorAll("button");
   title.setPointerCapture = vi.fn();
+  title.releasePointerCapture = vi.fn();
   const start = vi.fn(), click = vi.fn();
   root.addEventListener("pointerdown", workspaceTitleDrag(start));
   root.addEventListener("click", click);
@@ -40,14 +41,15 @@ describe("workspace title buttons", () => {
     expect(click).toHaveBeenCalledTimes(2);
   });
 
-  it("moves the window once and consumes only the click following the drag", () => {
-    const { title, start, click, pointer } = fixture();
+  it.each(["workspace-heading", "host-notice", "compact-inbox"])("moves once and consumes only the drag click in %s", area => {
+    const { title, start, click, pointer } = fixture(area);
     pointer(title.firstElementChild!, "pointerdown");
     pointer(title, "pointermove", 4);
     pointer(title, "pointermove", 10);
     pointer(title, "lostpointercapture");
     pointer(title, "click");
     expect(start).toHaveBeenCalledOnce();
+    expect(title.releasePointerCapture).toHaveBeenCalledOnce();
     expect(click).not.toHaveBeenCalled();
     pointer(title, "pointerdown");
     pointer(title, "click");

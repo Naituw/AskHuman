@@ -424,43 +424,43 @@
 /* ===== Narrow window: the sidebar folds into a rail of icons ===== */
 
 @media (max-width: 779px) {
-  .sx {
+  .sx:not(.sx-embedded) {
     --sx-sidebar-w: 64px;
   }
-  .sx-scroll {
+  :where(.sx:not(.sx-embedded)) .sx-scroll {
     padding-left: 24px;
     padding-right: 24px;
   }
-  .sx-search {
+  :where(.sx:not(.sx-embedded)) .sx-search {
     justify-content: center;
     padding: 0;
   }
-  .sx-search-label,
-  .sx-nav-label,
-  .sx-nav-sec,
-  .sx-nav-children,
-  .sx-nav-fold,
-  .sx-side-foot {
+  :where(.sx:not(.sx-embedded)) .sx-search-label,
+  :where(.sx:not(.sx-embedded)) .sx-nav-label,
+  :where(.sx:not(.sx-embedded)) .sx-nav-sec,
+  :where(.sx:not(.sx-embedded)) .sx-nav-children,
+  :where(.sx:not(.sx-embedded)) .sx-nav-fold,
+  :where(.sx:not(.sx-embedded)) .sx-side-foot {
     display: none;
   }
-  .sx-nav-rule {
+  :where(.sx:not(.sx-embedded)) .sx-nav-rule {
     display: block;
   }
-  .sx-nav-item,
-  .sx-nav-item.has-children {
+  :where(.sx:not(.sx-embedded)) .sx-nav-item,
+  :where(.sx:not(.sx-embedded)) .sx-nav-item.has-children {
     justify-content: center;
     height: 36px;
     padding: 0;
   }
-  .sx-tile {
+  :where(.sx:not(.sx-embedded)) .sx-tile {
     width: 26px;
     height: 26px;
   }
-  .sx-tile svg {
+  :where(.sx:not(.sx-embedded)) .sx-tile svg {
     width: 16px;
     height: 16px;
   }
-  .sx-nav-badge {
+  :where(.sx:not(.sx-embedded)) .sx-nav-badge {
     position: absolute;
     top: 3px;
     right: 8px;
@@ -470,13 +470,13 @@
     padding: 0;
     font-size: 0;
   }
-  .sx-nav-dot {
+  :where(.sx:not(.sx-embedded)) .sx-nav-dot {
     position: absolute;
     top: 4px;
     right: 9px;
   }
   /* Searching needs the text field: it keeps its width and covers the rail. */
-  .sx-search-field {
+  :where(.sx:not(.sx-embedded)) .sx-search-field {
     position: absolute;
     z-index: 5;
     top: 0;
@@ -1229,4 +1229,44 @@
   100% {
     background-color: transparent;
   }
+}
+
+/* The same pages in the inbox sheet. Its outer title strip owns the window controls. */
+.sx.sx-embedded { flex: 1; min-height: 0; height: auto; }
+.sx-embedded .sx-side-top { height: 16px; }
+.sx-embedded .sx-scroll { padding-top: 38px; }
+.sx-embedded .sx-bar { height: 38px; }
+.sx-embedded .sx-bar:has(.sx-bar-title:not(.always)) + .sx-scroll { padding-top: 14px; }
+.sx-embedded .sx-bar:not(.scrolled):has(.sx-bar-title:not(.always)) { pointer-events: none; }
+.sx-embedded .sx-bar-saved { display: none; }
+.sx-embedded .workspace-panel-backdrop { padding: 12px; }
+.sx-embedded :is(.workspace-panel, .confirm-dialog) { max-height: 100%; }
+.sx-embedded .confirm-dialog { overflow-y: auto; }
+@container settings (width < 780px) {
+  .sx.sx-embedded { --sx-sidebar-w: 196px; }
+  .sx-embedded .sx-scroll { padding-inline: 18px; }
+  .sx-embedded .sx-row-ctl { flex-wrap: wrap; justify-content: flex-end; }
+}
+@container settings (width < 680px) {
+  .sx.sx-embedded { flex-direction: column; --sx-sidebar-w: 100%; }
+  .sx-embedded .sx-side { border-right: 0; }
+  .sx-embedded .sx-main { min-height: 0; }
+  .sx-embedded.sx-detail .sx-side, .sx-embedded:not(.sx-detail,.sx-searching) .sx-main { display: none; }
+  .sx-embedded.sx-searching .sx-side { flex: none; background: transparent; }
+  .sx-embedded.sx-searching :is(.sx-nav > :not(.sx-search), .sx-side-foot, .sx-bar) { display: none; }
+  .sx-embedded.sx-searching .sx-nav { padding-bottom: 0; }
+  .sx-embedded.sx-searching .sx-scroll { padding-top: 4px; }
+  .sx-embedded .sx-row, .sx-embedded .sx-head-line { flex-wrap: wrap; }
+  .sx-embedded .sx-row-main { flex: 1 1 min(132px, 55%); }
+  .sx-embedded .sx-row-ctl { max-width: 100%; margin-left: auto; }
+  .sx-embedded .sx-row-ctl > * { min-width: 0; max-width: 100%; }
+  .sx-embedded :is(.sx-row-label, .sx-head-line h1, .sx-row-ctl .btn) { white-space: normal; overflow-wrap: anywhere; }
+}
+@container settings (width < 440px) {
+  .inbox-settings .settings-title { padding-inline: 10px; gap: 5px; }
+  .inbox-settings .settings-title .settings-done { min-width: 52px; padding-inline: 10px; }
+  .sx-embedded .sx-scroll { padding-inline: 12px; }
+  .sx-embedded .sx-bar { padding-inline: 12px; }
+  .sx-embedded .sx-row { padding-inline: 12px; gap: 8px; }
+  .sx-embedded .sx-row-ctl .segmented { flex-wrap: wrap; }
 }

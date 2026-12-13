@@ -19,7 +19,7 @@ import {
 } from "../../lib/markdown";
 import type { UpdateInfo } from "../../lib/types";
 
-export function useAboutUpdates() {
+export function useAboutUpdates(embedded?: { address: string; restart: () => void }) {
   const { t } = useI18n();
 
   const appVersion = ref("");
@@ -85,9 +85,7 @@ export function useAboutUpdates() {
       manualCommandCopied.value = false;
       if (
         info.available &&
-        new URLSearchParams(window.location.search)
-          .get("tab")
-          ?.endsWith("#manual-update")
+        (embedded?.address ?? new URLSearchParams(window.location.search).get("tab"))?.endsWith("#manual-update")
       ) {
         await nextTick();
         document
@@ -189,7 +187,8 @@ export function useAboutUpdates() {
 
   async function restartSettingsNow() {
     try {
-      await restartSettings();
+      if (embedded) embedded.restart();
+      else await restartSettings();
     } catch {
       /* ignore */
     }
@@ -219,13 +218,15 @@ export function useAboutUpdates() {
     return run;
   }
 
+  let disposed = false;
   let unlistenProgress: UnlistenFn | null = null;
   listen<{ percentage: number }>("update_download_progress", (e) => {
     updateProgress.value = Math.round(e.payload.percentage);
   }).then((un) => {
-    unlistenProgress = un;
+    if (disposed) un();
+    else unlistenProgress = un;
   });
-  onBeforeUnmount(() => unlistenProgress?.());
+  onBeforeUnmount(() => { disposed = true; unlistenProgress?.(); });
 
   return {
     appVersion,

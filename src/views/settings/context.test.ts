@@ -33,6 +33,26 @@ describe("createCore: saving", () => {
     expect(core.savedTick.value).toBe(2);
   });
 
+  it("waits through the final edit and only allows exit when the failed write has been retried", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    let finish!: () => void;
+    saveSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    saveSettings.mockRejectedValueOnce(new Error("disk full"));
+    const first = core.persist();
+    const last = core.persist();
+    const exit = core.flushSettings();
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+    finish();
+    await first;
+    await expect(last).rejects.toThrow("disk full");
+    expect(await exit).toBe(false);
+    expect(core.saveError.value).toContain("disk full");
+    await core.persist();
+    expect(await core.flushSettings()).toBe(true);
+    expect(core.saveError.value).toBe("");
+  });
+
   it("does not count a save that failed", async () => {
     const core = createCore();
     core.config.value = settings().config;

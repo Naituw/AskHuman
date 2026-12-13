@@ -40,6 +40,7 @@ export interface PageRow {
   faceId: string;
   face: PopupInboxRequest;
   faceTime: number;
+  latestSequence: number;
   sessionTitle: string;
   noteCount: number;
   /** How many of the notes are an Agent's away report (counted in `noteCount` too). */
@@ -114,6 +115,7 @@ export function groupPages(
       rowKey: JSON.stringify([ask ? "ask" : notes.length ? "notes" : "request", representative.requestId]),
       sessionKey, project: first.project, hostId, hostName, displayProject, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
       memberIds, noteIds, askId: ask?.requestId ?? null, representativeId: representative.requestId,
+      latestSequence: Math.max(...members.map(member => member.sequence)),
       faceId: face.requestId, face, faceTime: face.createdAtMs, sessionTitle, noteCount: noteIds.length,
       reportCount: notes.filter(isAwayReport).length,
       unread: memberIds.some(id => !marks.visited.has(id)), hasDraft, allLater: memberIds.every(id => marks.secondary.has(id)),

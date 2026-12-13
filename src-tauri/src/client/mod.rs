@@ -183,10 +183,39 @@ pub(crate) async fn open_inbox() -> Result<(), String> {
         &mut writer,
         &ClientMsg::FocusRequest {
             request_id: String::new(),
+            settings_tab: None,
         },
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Unlike a normal focus request, opening settings needs to know when to use
+/// the standalone window instead (including a peer without settings routing).
+pub(crate) async fn open_inbox_settings(tab: Option<&str>) -> std::io::Result<()> {
+    ensure_running().await?;
+    let (mut reader, mut writer) = connect_split().await?;
+    ipc::write_msg(
+        &mut writer,
+        &ClientMsg::FocusRequest {
+            request_id: String::new(),
+            settings_tab: Some(tab.unwrap_or_default().to_owned()),
+        },
+    )
+    .await?;
+    // An older peer ignores settings_tab. A status response then signals fallback
+    // without depending on half-close semantics on Windows named pipes.
+    ipc::write_msg(&mut writer, &ClientMsg::Status).await?;
+    match within(
+        HANDSHAKE_TIMEOUT * 2,
+        "Settings",
+        ipc::read_msg::<_, ServerMsg>(&mut reader),
+    )
+    .await?
+    {
+        Some(ServerMsg::Accepted { .. }) => Ok(()),
+        _ => Err(Error::other("workspace settings unavailable")),
+    }
 }
 
 async fn ensure_running_inner() -> std::io::Result<()> {

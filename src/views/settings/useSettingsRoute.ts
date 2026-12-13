@@ -23,6 +23,7 @@ export function initialRoute(search: string = window.location.search): SettingsR
 export function useSettingsRoute(
   everydayIntegrationsReadOnly: Ref<boolean>,
   initial: SettingsRoute = initialRoute(),
+  onNavigate?: () => void,
 ) {
   const requested = ref<SettingsRoute>(initial);
   const limits = computed<NavLimits>(() => ({
@@ -38,6 +39,7 @@ export function useSettingsRoute(
 
   function navigate(next: SettingsRoute) {
     route.value = next;
+    onNavigate?.();
   }
 
   /**

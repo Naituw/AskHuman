@@ -4,6 +4,16 @@ use fields::{REPLIES, TITLE};
 const THEME: &str = "general.theme";
 const GUARD: &str = "cursorDesktop.suppressBackgroundCompletionFollowUp";
 
+#[test]
+fn only_the_settings_window_or_an_open_settings_panel_can_sync() {
+    assert!(is_settings_window("settings", false));
+    assert!(is_settings_window("settings", true));
+    assert!(!is_settings_window("popup", false));
+    assert!(is_settings_window("popup", true));
+    assert!(!is_settings_window("popup-mini", true));
+    assert!(!is_settings_window("history", true));
+}
+
 fn plan(s: &mut State, cfg: &Value, req: Request) -> Plan {
     let shared = store::load(s).unwrap();
     s.plan(

@@ -2,19 +2,19 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { CompactList, WorkspaceAction } from "./inboxWorkspace";
+import type { MiniSnapshot, WorkspaceAction } from "./inboxWorkspace";
 import { DRAG } from "./inboxDrop";
 import InboxMiniView from "./InboxMiniView.vue";
 
 const native = vi.hoisted(() => ({
-  workspace: vi.fn(), emit: vi.fn(), play: vi.fn(),
-  events: new Map<string, () => void>(),
+  workspace: vi.fn(), emit: vi.fn(),
+  events: new Map<string, (event?: { payload: boolean }) => void>(),
   drag: vi.fn(),
 }));
-vi.mock("./inboxWorkspace", () => ({ workspace: native.workspace }));
+vi.mock(import("./inboxWorkspace"), async original => ({ ...await original(), workspace: native.workspace }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: native.emit,
-  listen: async (name: string, fn: () => void) => {
+  listen: async (name: string, fn: (event?: { payload: boolean }) => void) => {
     native.events.set(name, fn);
     return () => native.events.delete(name);
   },
@@ -27,10 +27,11 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 describe("persistent inbox notification", () => {
-  let list: CompactList;
+  let list: MiniSnapshot;
   let view: VueWrapper;
   let underPointer: Element;
   const actions = () => native.workspace.mock.calls.map(([action]) => action);
+  const flights = () => actions().filter(a => a.kind === "fly");
   const update = () => native.events.get("popup-mini-changed")!();
   const drag = (type: string) => native.drag({ payload: { type, position: { x: 20, y: 55 }, paths: ["/tmp/a.png"] } });
   const row = (id: string) => view.get(`[data-id="${id}"]`);
@@ -41,7 +42,9 @@ describe("persistent inbox notification", () => {
     vi.stubGlobal("CSS", { escape: (s: string) => s });
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => underPointer });
     HTMLElement.prototype.scrollIntoView = vi.fn();
-    list = { pending: 2, notes: 1, arrivals: ["n"], rows: ["a", "b"].map(id => ({
+    list = { style: "list", pending: 2, notes: 1, arrivals: ["n"], rows: ["a", "b"].map(id => ({
+      body: "Body " + id, question: "Which?", answers: ["Yes", "No"], arrived: Date.now(), agent: "Codex",
+      sequence: id === "a" ? 1 : 2,
       id, members: id === "a" ? ["a", "n"] : ["b"], title: id, badge: "codex", kind: "ask", session: "Editor",
       project: "Workspace", host: null, draft: id === "a", unread: true, droppable: id === "a",
     })) };
@@ -53,7 +56,7 @@ describe("persistent inbox notification", () => {
     });
     view = mount(InboxMiniView, { attachTo: document.body, global: {
       plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
-      stubs: { BrandBadge: true, InboxArrivalNotice: { template: "<div/>", methods: { play: native.play } } },
+      stubs: { BrandBadge: true },
     } });
     await flushPromises();
     underPointer = row("a").element;
@@ -66,15 +69,27 @@ describe("persistent inbox notification", () => {
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   });
 
+  it.each(["card", "line"] as const)("aims one burst at the %s icon and respects reduced motion", async style => {
+    list = { ...list, style, arrivals: ["a", "b"] };
+    update();
+    await flushPromises();
+    expect(flights().map(a => a.id)).toEqual(["n", "b"]);
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    list = { ...list, arrivals: ["a"] };
+    update();
+    await flushPromises();
+    expect(flights()).toHaveLength(2);
+  });
+
   it("presents real rows, lands on the owning row once and keeps unread after the highlight", async () => {
     expect(actions().slice(0, 2)).toEqual([{ kind: "read" }, { kind: "present" }]);
-    expect(native.play).toHaveBeenCalledWith("a", "codex");
+    expect(flights()).toEqual([{ kind: "fly", id: "n", x: 0, y: 0 }]);
     expect(row("a").classes()).toContain("hot");
     list = { ...list, arrivals: ["b"] };
     update();
     update();
     await flushPromises();
-    expect(native.play.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+    expect(flights().map(a => a.id)).toEqual(["n", "b"]);
     await vi.advanceTimersByTimeAsync(5001);
     expect(row("a").classes()).not.toContain("hot");
     expect(row("a").find(".unread").exists()).toBe(true);
@@ -82,6 +97,83 @@ describe("persistent inbox notification", () => {
     await view.get("header button:first-of-type").trigger("click");
     await view.get("header button:last-of-type").trigger("click");
     expect(actions().slice(-3)).toEqual([{ kind: "select", id: "b" }, { kind: "select", id: "" }, { kind: "hide" }]);
+  });
+
+  it.each(["card", "line"] as const)("cycles %s by arrival and freezes the displayed target on hover", async style => {
+    list = { ...list, style };
+    update();
+    await flushPromises();
+    const turn = () => view.get(".shine").trigger("animationiteration");
+    expect(row("b").text()).toContain("b");
+    await turn();
+    await view.get(".mini-message").trigger("pointerenter");
+    list = { ...list, pending: 3, arrivals: ["c"], rows: [
+      { ...list.rows[1], id: "c", title: "New", members: ["c"], sequence: 3 }, ...list.rows,
+    ] };
+    update();
+    await flushPromises();
+    await turn();
+    expect(view.get(".summary").classes()).toContain("more");
+    await row("a").trigger("click");
+    expect(actions().slice(-1)[0]).toEqual({ kind: "select", id: "a" });
+    await view.get(".mini-message").trigger("pointerleave");
+    expect(row("c").text()).toContain("New");
+    await view.get(".summary").trigger("click");
+    await view.get(".hide").trigger("click");
+    expect(actions().slice(-2)).toEqual([{ kind: "select", id: "" }, { kind: "hide" }]);
+    native.events.get("popup-mini-hidden")!();
+    await flushPromises();
+    expect(view.find(".mini-message").exists()).toBe(false);
+  });
+
+  it("resumes on native pointer exit after a non-key WebView misses pointerleave", async () => {
+    list = { ...list, style: "line" };
+    update();
+    await flushPromises();
+    const nativePointer = native.events.get("popup-mini-pointer")!;
+    await view.get(".mini-message").trigger("pointerenter");
+    await view.get(".shine").trigger("animationiteration");
+    expect(view.get(".hero").attributes("data-id")).toBe("b");
+    nativePointer({ payload: false });
+    await flushPromises();
+    await view.get(".shine").trigger("animationiteration");
+    expect(view.get(".hero").attributes("data-id")).toBe("a");
+    nativePointer({ payload: true });
+    await flushPromises();
+    expect(view.get(".mini-message").classes()).toContain("paused");
+  });
+
+  it("retires a remotely answered row while hovering without invoking any action", async () => {
+    list = { ...list, style: "line" };
+    update();
+    await flushPromises();
+    await view.get(".mini-message").trigger("pointerenter");
+    expect(row("b").text()).toContain("b");
+    list = { ...list, rows: [list.rows[0]], pending: 1, notes: 0 };
+    update();
+    await flushPromises();
+    expect(row("a").text()).toContain("Editor");
+    expect(actions().some(action => action.kind === "select")).toBe(false);
+  });
+
+  it.each(["card", "line"] as const)("keeps the same action on both single %s faces, including file drops", async style => {
+    list = { ...list, style, pending: 1, notes: 0, rows: [list.rows[0]] };
+    update();
+    await flushPromises();
+    expect(view.get(".headline").text()).toContain(style === "card" ? "Body a" : "Editor");
+    await view.get(".shine").trigger("animationiteration");
+    expect(view.get(".headline").text()).toContain(style === "card" ? "Yes / No" : "Body a");
+    expect(view.find(".summary").exists()).toBe(style === "card");
+    underPointer = row("a").element;
+    drag("enter");
+    await vi.advanceTimersByTimeAsync(DRAG.expandMs);
+    await view.get(".shine").trigger("animationiteration");
+    expect(native.emit).toHaveBeenCalledWith("popup-mini-hover", "a");
+    drag("drop");
+    expect(native.emit).toHaveBeenCalledWith("popup-mini-drop", { id: "a", paths: ["/tmp/a.png"] });
+    expect(actions().filter(a => a.kind === "select")).toHaveLength(0);
+    await row("a").trigger("click");
+    expect(actions().slice(-1)[0]).toEqual({ kind: "select", id: "a" });
   });
 
   it("offers dwell only on accepting rows and forwards the exact release target", async () => {

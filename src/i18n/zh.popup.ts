@@ -121,7 +121,13 @@ export default {
     },
   },
   popup: {
+    settingsPanel: {
+      done: "完成", back: "返回目录", arrivals: "{n} 条新消息", view: "查看",
+      saving: "保存中…", failed: "未能保存更改", retry: "重试", loadError: "未能载入设置",
+    },
     workspace: {
+      options: "选项", optionCount: "{n} 个选项",
+      asks: "待答",
       previousQuestion: "上一题",
       nextQuestion: "下一题",
       devices: "全部设备",
@@ -157,6 +163,9 @@ export default {
       reloaded: "弹窗已重新加载，当前草稿已保留。",
       // The short words of the window's title-strip notice; the sentences above are its hover text and what a screen reader hears.
       notice: {
+        updateReady: "新版本已就绪", pending: "等待后台更新", reloadingWindow: "正在换新…",
+        reloaded: "窗口已换新", reloadFailed: "换新未完成", retry: "重试",
+        keepDrafts: "保留当前草稿", reload: "换新",
         updating: "正在更新 AskHuman", updatingNote: "输入已保留",
         reloading: "正在保留草稿并重新加载…",
         outdated: "新版本已就绪",

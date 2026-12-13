@@ -31,7 +31,7 @@ async function bootstrap() {
   // The empty inbox and the notification do not have an active question to apply preferences.
   if (view === "popup-inbox" || view === "popup-mini") {
     const theme = params.get("theme");
-    if (theme === "light" || theme === "dark") applyTheme(theme);
+    applyTheme(theme === "light" || theme === "dark" ? theme : "system");
     void listen<{ theme?: ThemeMode; language?: string }>("settings-updated", ({ payload }) => {
       if (payload.theme) applyTheme(payload.theme);
       if (payload.language) applyLanguage(payload.language);

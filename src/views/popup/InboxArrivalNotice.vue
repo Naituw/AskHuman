@@ -38,7 +38,12 @@ function paint(id: string, state: ArrivalFrame) {
 }
 const animator = arrivalAnimator({ measure: id => props.measure(id), paint, settle });
 async function play(id: string, badgeId = "askhuman") {
-  if (disposed || notices.value.some(item => item.id === id)) return;
+  if (disposed) return;
+  const playing = notices.value.find(item => item.id === id);
+  if (playing) {
+    playing.badgeId = badgeId;
+    return;
+  }
   notices.value.push({ id, key: ++sequence, badgeId });
   if (reduced?.matches || document.hidden) { settle(id, "unavailable"); return; }
   await nextTick();

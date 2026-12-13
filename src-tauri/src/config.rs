@@ -615,6 +615,15 @@ impl Default for ChannelsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InboxMiniStyle {
+    List,
+    #[default]
+    Card,
+    Line,
+}
+
 /// 实验性高级功能（spec D15）：默认隐藏，需在「通用」Tab 底部的隐蔽开关里打开后才显示「实验」Tab。
 /// macOS、Linux 与 Windows 都暴露该设置；生命周期追踪由共享 daemon 承载。
 /// 各 Agent 的「追踪开启」真值以 lifecycle hook 是否已安装为准（实时查询），故此处只需保存「是否显露实验区」。
@@ -635,6 +644,8 @@ pub struct ExperimentalConfig {
     pub note_alert: bool,
     /// Keep the merged inbox accessible between requests. Independent of Labs visibility.
     pub persistent_inbox: bool,
+    pub inbox_mini_style: InboxMiniStyle,
+    pub inbox_raise_on_ask: bool,
 }
 
 impl Default for ExperimentalConfig {
@@ -646,6 +657,8 @@ impl Default for ExperimentalConfig {
             agent_notes: false,
             note_alert: false,
             persistent_inbox: false,
+            inbox_mini_style: InboxMiniStyle::default(),
+            inbox_raise_on_ask: false,
         }
     }
 }
@@ -1486,6 +1499,12 @@ mod tests {
     fn persistent_inbox_is_opt_in_and_independent_of_labs_visibility() {
         let old: ExperimentalConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(!old.persistent_inbox);
+        assert_eq!(old.inbox_mini_style, InboxMiniStyle::Card);
+        assert!(!old.inbox_raise_on_ask);
+        let line: ExperimentalConfig =
+            serde_json::from_str(r#"{"inboxMiniStyle":"line"}"#).unwrap();
+        assert_eq!(line.inbox_mini_style, InboxMiniStyle::Line);
+        assert!(!line.persistent_inbox);
         let new: ExperimentalConfig = serde_json::from_str(r#"{"persistentInbox":true}"#).unwrap();
         assert!(!new.enabled);
         assert!(new.persistent_inbox);

@@ -487,17 +487,6 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
             tauri::ActivationPolicy::Accessory
         };
         app.set_activation_policy(policy);
-
-        // tao launched() 在 setup hook 之前以 .regular + activateIgnoringOtherApps(true)
-        // 激活了应用。对无窗口的状态栏 app，这导致 macOS 在首次展开子菜单时隐式关闭菜单。
-        // 详见 docs/investigations/tray-menu-close-on-first-hover.md
-        if mode != MenuBarIconMode::Off {
-            let mtm = objc2_foundation::MainThreadMarker::new().unwrap();
-            let ns_app = objc2_app_kit::NSApp(mtm);
-            ns_app.deactivate();
-            #[allow(deprecated)]
-            ns_app.activateIgnoringOtherApps(false);
-        }
     }
 
     // 有图标且托盘可用 → 建托盘（初始 idle 图标，随后由状态订阅刷新）。
@@ -1823,7 +1812,14 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         tauri::async_runtime::spawn(async move {
             if let Ok(stream) = crate::client::connect_stream().await {
                 let (_r, mut w) = stream.into_split();
-                let _ = ipc::write_msg(&mut w, &ClientMsg::FocusRequest { request_id }).await;
+                let _ = ipc::write_msg(
+                    &mut w,
+                    &ClientMsg::FocusRequest {
+                        request_id,
+                        settings_tab: None,
+                    },
+                )
+                .await;
             }
         });
         return;
@@ -2422,6 +2418,27 @@ pub(crate) fn open_window(
         crate::perf::mark_env("todos.host.open");
     }
     let cfg = AppConfig::load_without_secrets();
+    if matches!(kind, WindowKind::Settings) && cfg.experimental.persistent_inbox {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if crate::client::open_inbox_settings(param.as_deref())
+                .await
+                .is_err()
+            {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let pin = should_pin_above_popup(&handle, &cfg);
+                    match crate::app::create_settings_window(&handle, &cfg, pin, param.as_deref()) {
+                        Ok(created) => {
+                            finish_hosted_window_open(&handle, &cfg, "settings", created, pin)
+                        }
+                        Err(_) => recount_windows(&handle),
+                    }
+                });
+            }
+        });
+        return;
+    }
     // The popup lives in a separate helper process; infer floating-popup presence from daemon
     // state so an auxiliary window opened/focused from it can order above the popup.
     let pin_above_popup = should_pin_above_popup(app, &cfg);

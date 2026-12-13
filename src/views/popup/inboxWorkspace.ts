@@ -1,5 +1,7 @@
 import { inject, ref, type InjectionKey, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import type { ExperimentalConfig, PopupInboxRequest } from "../../lib/types";
+import { flattenMarkdown, clipPreview, PREVIEW_LINE_MAX } from "../../lib/previewLine";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import { pageCounts, type ProjectRows } from "./requestPageProjection";
@@ -14,13 +16,16 @@ export function workspaceTitleDrag(start: () => void) {
   return (event: PointerEvent) => {
     if (event.button !== 0 || !(event.target instanceof Element)) return;
     const button = event.target.closest<HTMLButtonElement>(
-      ".workspace-heading button, .workspace-chrome > button, button.workspace-counts, button.workspace-toggle, .attachment-preview-toolbar button"
+      ".workspace-heading button, .workspace-chrome > button, button.workspace-counts, button.workspace-toggle, " +
+      ".attachment-preview-toolbar button, .host-notice button, .navbar .update-btn, .compact-inbox header button, .mini-message button"
     );
     if (!button || button.disabled) return;
     button.removeEventListener("click", suppress, true);
     const move = (next: PointerEvent) => {
       if (!(next.buttons & 1) || Math.hypot(next.screenX - event.screenX, next.screenY - event.screenY) < 4) return;
       button.removeEventListener("pointermove", move);
+      // The window manager consumes mouse-up. End the WebView's capture before handing it the drag.
+      button.releasePointerCapture(event.pointerId);
       button.addEventListener("click", suppress, { capture: true, once: true });
       start();
     };
@@ -35,11 +40,26 @@ export function workspaceTitleDrag(start: () => void) {
   }
 }
 
+function messageParts({ interaction, kind }: PopupInboxRequest) {
+  const req = interaction.type === "ask" ? interaction.request : null;
+  const first = req && !req.async && !req.whatsNext && kind !== "stop" ? req.questions[0] : undefined;
+  const plain = (s = "") => clipPreview(flattenMarkdown(s, PREVIEW_LINE_MAX));
+  return {
+    body: plain(req?.message.text),
+    question: plain(first?.message),
+    answers: first?.predefinedOptions.map(option => plain(option.text)).filter(Boolean) ?? [],
+  };
+}
+
 export function compactList(groups: readonly ProjectRows[], droppable: ReadonlySet<string>) {
   const rows = groups.flatMap(group => group.rows.map(row => ({
     id: row.representativeId,
     members: row.memberIds,
     title: inboxTitle(row.face),
+    ...messageParts(row.face),
+    sequence: row.latestSequence,
+    arrived: row.faceTime,
+    agent: row.face.source,
     badge: resolveAgentBadgeId(row.face.agentKind),
     kind: isAwayReport(row.face) ? "report" : inboxKind(row.face),
     session: row.sessionTitle,
@@ -53,10 +73,15 @@ export function compactList(groups: readonly ProjectRows[], droppable: ReadonlyS
 }
 
 export type CompactList = ReturnType<typeof compactList>;
+export type MiniSnapshot = CompactList & { style: ExperimentalConfig["inboxMiniStyle"] };
+export type Delivery = "mini" | "quiet" | "raise";
 export type WorkspaceAction =
-  | { kind: "read" | "present" | "reveal" | "close" | "foreground" | "hide" | "peek" }
+  | { kind: "settingsClosed" | "read" | "present" | "reveal" | "close" | "foreground" | "hide" | "peek" }
   | { kind: "endPeek"; minimized: boolean }
   | { kind: "resume"; open: boolean; minimized: boolean; mini: boolean }
+  | { kind: "fly"; id: string; x: number; y: number }
+  | { kind: "flightReady" }
+  | { kind: "flightEnded"; id: string }
   | { kind: "select"; id: string }
-  | { kind: "update"; list: CompactList; foreground: boolean; arrival: string | null };
-export const workspace = (action: WorkspaceAction) => invoke<CompactList | null>("popup_workspace", { action });
+  | { kind: "update"; list: CompactList; foreground: boolean; arrival: string | null; delivery?: Delivery };
+export const workspace = (action: WorkspaceAction) => invoke<MiniSnapshot | null>("popup_workspace", { action });

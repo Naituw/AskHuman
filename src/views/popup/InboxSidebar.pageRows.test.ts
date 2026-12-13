@@ -37,6 +37,7 @@ function question(id: string, sequence: number): PopupInboxRequest {
 }
 
 interface Options {
+  persistent?: boolean;
   requests?: PopupInboxRequest[];
   visited?: string[];
   drafts?: string[];
@@ -76,6 +77,7 @@ describe("a session's notes as one row of the Sidebar", () => {
       attachTo: root,
       props: {
         projects: projectsFor(requests, options),
+        persistent: options.persistent,
         selectedId: options.selectedId ?? null,
         arriving: new Set(options.arriving ?? []),
         flashed: new Set(options.flashed ?? []),
@@ -90,6 +92,82 @@ describe("a session's notes as one row of the Sidebar", () => {
   }
   const rows = (w: VueWrapper) => w.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"));
   const entry = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`).element.closest(".inbox-entry")!;
+
+  describe("persistent workspace rows", () => {
+    it.each([
+      ["en", "Asks 12", "Notes 3"],
+      ["zh", "待答 12", "留言 3"],
+    ] as const)("keeps both workspace counts in words in %s", (locale, asks, notes) => {
+      const requests = [
+        ...Array.from({ length: 12 }, (_, i) => question("q" + i, i)),
+        ...Array.from({ length: 3 }, (_, i) => request("n" + i, i + 12)),
+      ];
+      const w = sidebar({ persistent: true, locale, requests, grouped: false });
+      expect(w.findAll(".workspace-counts span").map(el => el.text())).toEqual([asks, notes]);
+      expect(w.find(".workspace-counts b").exists()).toBe(false);
+    });
+
+    it("adds and removes the draft pencil without changing the question's summary or inserting a tag row", async () => {
+      const requests = [{ ...question("q1", 1), agentSessionTitle: "Plan the release" }];
+      const w = sidebar({ persistent: true, requests, selectedId: "q1" });
+      const row = w.get(".inbox-row");
+      expect(row.get(".inbox-session-title").text()).toBe("Plan the release");
+      expect(row.get("time").text()).not.toBe("");
+      const summary = row.get(".inbox-summary").element;
+      for (const drafts of [[], ["q1"], []]) {
+        await w.setProps({ projects: projectsFor(requests, { drafts }) });
+        expect(row.get(".inbox-summary.two-lines").element).toBe(summary);
+        expect(summary.textContent).toBe("Question q1");
+        expect(row.find(".inbox-tags").exists()).toBe(false);
+        expect(row.find(".inbox-row-meta .inbox-draft").exists()).toBe(!!drafts.length);
+        if (drafts.length) expect(row.get(".inbox-draft").attributes("aria-label")).toBe("Draft");
+      }
+    });
+
+    it("keeps mixed counts in the header and uses the agent name when a session has no title", () => {
+      const requests = [report("r1", 0), ...mixedRequests()];
+      const w = sidebar({ persistent: true, requests, drafts: ["n1"] });
+      const row = w.get('[data-inbox-row="q1"]');
+      expect(row.get(".inbox-session-title").text()).toBe("Codex");
+      expect(row.get('.inbox-row-meta [data-kind="report"]').text()).toBe("1");
+      expect(row.get('.inbox-row-meta [data-kind="note"]').text()).toBe("2");
+      expect(row.get(".inbox-combined-count").text()).toBe("+3");
+      expect(row.get(".inbox-summary.two-lines").text()).toBe("Question q1");
+      expect(row.find(".inbox-tags").exists()).toBe(false);
+      expect(row.find(".inbox-draft").exists()).toBe(true);
+    });
+
+    it("keeps the same single-line preview and type tags as the group action gives way to a draft", async () => {
+      const requests = [request("n1", 1), report("r1", 2), request("n2", 3)];
+      const w = sidebar({ persistent: true, requests });
+      expect(w.find(".flag-ack").exists()).toBe(true);
+      const preview = w.get(".inbox-summary").element;
+      const tags = w.get(".inbox-tags").element;
+      expect(tags.textContent).toContain("Away report");
+      expect(w.get('.inbox-tag[data-kind="note"] b').text()).toBe("2");
+      await w.setProps({ projects: projectsFor(requests, { drafts: ["n1"] }) });
+      expect(w.find(".flag-ack").exists()).toBe(false);
+      expect(w.find(".inbox-draft").exists()).toBe(true);
+      expect(w.get(".inbox-summary:not(.two-lines)").element).toBe(preview);
+      expect(w.get(".inbox-tags").element).toBe(tags);
+    });
+
+    it.each(["permission", "stop"] as const)("labels %s requests separately from their summaries", kind => {
+      const w = sidebar({ persistent: true, requests: [{ ...question("q1", 1), kind }] });
+      expect(w.get(".inbox-tag").attributes("data-kind")).toBe(kind);
+      expect(w.get(".inbox-summary").classes()).not.toContain("two-lines");
+    });
+
+    it("keeps author punctuation and omits only the cut marker from the fading preview", () => {
+      const cut = "a".repeat(PREVIEW_LINE_MAX);
+      const w = sidebar({ persistent: true, grouped: false, requests: [
+        request("n1", 1, {}, cut + "more"), request("n2", 2, {}, "Wait…"),
+      ] });
+      expect(w.get('[data-inbox-row="n1"] .inbox-summary').text()).toBe(cut);
+      expect(w.get('[data-inbox-row="n1"]').attributes("title")).toBe(cut + "…");
+      expect(w.get('[data-inbox-row="n2"] .inbox-summary').text()).toBe("Wait…");
+    });
+  });
 
   describe("what the row shows", () => {
     it("is one row for the session, standing at its oldest note, next to the rows that are not notes", () => {

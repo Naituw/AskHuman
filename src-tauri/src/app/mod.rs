@@ -6,6 +6,7 @@ pub mod confirm_coordinator;
 pub mod coordinator;
 pub(crate) mod desktop_connection;
 pub mod gui_host;
+mod inbox_flight;
 pub mod inbox_window;
 mod invoke;
 pub mod linked_files;
@@ -938,6 +939,7 @@ pub fn run_gui_helper(_endpoint: String, token: String, warm: bool) -> ! {
 fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Result<()> {
     let theme = window_theme(&state.config);
     let popup_theme = state.config.general.theme;
+    let raise_on_ask = state.config.experimental.inbox_raise_on_ask;
     let lang = Lang::resolve(&state.config.general.language);
     let window_bg = background_for(resolved_theme(&state.config));
     let persistent = matches!(view, View::PopupInbox) && state.config.experimental.persistent_inbox;
@@ -947,10 +949,13 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         popup_size::restored_size_live(&state.config.channels.popup)
     };
     #[cfg(target_os = "macos")]
-    if persistent || (matches!(view, View::GuiHost) && state.config.experimental.persistent_inbox) {
+    // Both background hosts can launch before the first delivery is known. Only explicit
+    // user actions should activate them, independently of the popup's window level.
+    if matches!(view, View::PopupInbox | View::GuiHost) {
         tao::platform::macos::set_activate_on_launch(false);
     }
-    let always_on_top = state.config.general.always_on_top && !persistent;
+    let pin_preference = state.config.general.always_on_top;
+    let always_on_top = pin_preference && !persistent;
     let window_effect = state.config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     // 方案6 预热弹窗：建窗后隐藏待命、不带请求，由首条 `Show` 领用上屏（延后 show）。
@@ -1077,6 +1082,11 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     WindowEvent::Destroyed => attachment_owner::forget_history(window.app_handle()),
                     _ => {}
                 },
+                inbox_window::LABEL => {
+                    if let WindowEvent::Moved(position) = event {
+                        inbox_flight::moved(window.app_handle(), *position);
+                    }
+                }
                 // The away-mode capsule: remember where the user drags it.
                 away_capsule::LABEL => {
                     if matches!(event, WindowEvent::Moved(_)) {
@@ -1246,7 +1256,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
 
                     if matches!(view, View::PopupInbox) {
-                        popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"), persistent)?;
+                        popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"), persistent, raise_on_ask, pin_preference)?;
                     } else {
                         match popup_ipc {
                             // —— GUI Helper 模式：作答经 IPC 回 Daemon，无本地协调器 / 消息渠道 ——
@@ -2202,7 +2212,7 @@ pub(crate) fn apply_window_effect_to_all<R: tauri::Runtime>(
             background_for(resolved_theme(&config))
         };
         for (label, w) in app2.webview_windows() {
-            if label == inbox_window::LABEL {
+            if matches!(label.as_str(), inbox_window::LABEL | inbox_flight::LABEL) {
                 continue;
             }
             #[cfg(target_os = "macos")]
@@ -2223,7 +2233,7 @@ pub(crate) fn refresh_solid_window_backgrounds<R: tauri::Runtime>(
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
         for (label, window) in app2.webview_windows() {
-            if label == inbox_window::LABEL {
+            if matches!(label.as_str(), inbox_window::LABEL | inbox_flight::LABEL) {
                 continue;
             }
             if let Err(error) = window.set_background_color(Some(window_bg)) {

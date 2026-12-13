@@ -1344,6 +1344,16 @@ async fn writer_failure_ends_a_pending_read_without_hanging() {
 
 #[tokio::test]
 async fn prewarmed_idle_host_retires_after_drain_without_reconnecting() {
+    assert_idle_host_retires(false).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn prewarmed_host_retires_when_idle_after_window_mode_changes() {
+    assert_idle_host_retires(true).await;
+}
+
+async fn assert_idle_host_retires(change_window_mode: bool) {
     let state = state();
     state.draining.store(false, Ordering::SeqCst);
     state.config.lock().unwrap().general.popup_prewarm = true;
@@ -1366,7 +1376,16 @@ async fn prewarmed_idle_host_retires_after_drain_without_reconnecting() {
         ServerMsg::UpdateState { .. }
     ));
     for keep_warm in [true, false] {
-        state.draining.store(!keep_warm, Ordering::SeqCst);
+        if !keep_warm {
+            if change_window_mode {
+                // Suppress the real replacement process in this test.
+                state.closing.store(true, Ordering::SeqCst);
+                let mut config = state.config.lock().unwrap();
+                config.experimental.persistent_inbox = !config.experimental.persistent_inbox;
+            } else {
+                state.draining.store(true, Ordering::SeqCst);
+            }
+        }
         ipc::write_msg(&mut write, &ClientMsg::PopupHostIdle { generation })
             .await
             .unwrap();
@@ -1375,7 +1394,12 @@ async fn prewarmed_idle_host_retires_after_drain_without_reconnecting() {
         );
     }
     handler.await.unwrap();
-    assert!(state.popup_inbox.lock().unwrap().generation().is_none());
+    let host = state.popup_inbox.lock().unwrap();
+    if change_window_mode {
+        assert_ne!(host.generation(), Some(generation));
+    } else {
+        assert!(host.generation().is_none());
+    }
 }
 
 /// A host kept across a live update runs the previous image's windows. It outlives the update for

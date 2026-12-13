@@ -823,6 +823,9 @@ export type ReloadDraftPayload =
   | ({ kind: "confirm" } & ConfirmReloadState);
 
 export interface PopupInboxSnapshot {
+  pinPreference?: boolean;
+  raiseOnAsk?: boolean;
+  settingsTab?: string;
   persistent?: boolean;
   restoreFocus?: boolean;
   updating?: boolean;
@@ -1586,6 +1589,8 @@ export interface ExperimentalConfig {
   agentNotes: boolean;
   noteAlert: boolean;
   persistentInbox: boolean;
+  inboxMiniStyle: "list" | "card" | "line";
+  inboxRaiseOnAsk: boolean;
 }
 
 /** iCloud todo sync settings (the on/off switch is a marker file, not config; spec todo-sync §8). */

@@ -55,13 +55,17 @@ struct Terminal {
 struct Inner {
     persistent: bool,
     preferred_persistent: bool,
+    raise_on_ask: bool,
+    frontend_ready: bool,
+    settings_open: bool,
+    pending_settings: Option<String>,
     updating: bool,
     outdated: bool,
     reloading: Option<String>,
     reload_handoff: Option<super::popup_reload::LoadedHandoff>,
     reloaded_from_handoff: bool,
     reload_focus_pending: bool,
-    suppress_next_arrival_sound: bool,
+    pin_preference: bool,
     requests: HashMap<String, ShowPayload>,
     terminal: HashSet<String>,
     active: Option<String>,
@@ -77,6 +81,13 @@ struct Inner {
     arrival: u64,
     drafts: HashMap<String, PendingDraft>,
 }
+fn quiet_note(request: &ShowPayload) -> bool {
+    request
+        .interaction
+        .ask()
+        .is_some_and(|ask| ask.r#async && !ask.note_alert)
+}
+
 impl Inner {
     fn insert(&mut self, show: ShowPayload) -> bool {
         if self.terminal.contains(&show.request_id) {
@@ -213,6 +224,10 @@ impl Drop for Inbox {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     persistent: bool,
+    pin_preference: bool,
+    raise_on_ask: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings_tab: Option<String>,
     restore_focus: bool,
     updating: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -258,12 +273,12 @@ impl Inbox {
             state.reload_focus_pending = handoff.window.as_ref().is_some_and(|w| w.focused);
             state.reload_handoff = Some(handoff);
             state.reloaded_from_handoff = true;
-            state.suppress_next_arrival_sound = true;
         }
         self
     }
     pub fn snapshot(&self) -> Snapshot {
-        let state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap();
+        state.frontend_ready = true;
         let mut requests: Vec<_> = state.requests.values().cloned().collect();
         requests.sort_by(|a, b| {
             a.sequence
@@ -275,10 +290,13 @@ impl Inbox {
         let reload_view = state
             .reload_handoff
             .as_ref()
-            .filter(|_| !requests.is_empty())
+            .filter(|h| !requests.is_empty() || h.view.workspace.is_some())
             .map(|h| h.view.clone());
         Snapshot {
             persistent: state.persistent,
+            raise_on_ask: state.raise_on_ask,
+            pin_preference: state.pin_preference,
+            settings_tab: state.pending_settings.take(),
             restore_focus: state.reload_focus_pending,
             updating: state.updating,
             outdated: state.outdated,
@@ -403,6 +421,40 @@ impl Inbox {
     pub fn persistent(&self) -> bool {
         self.inner.lock().unwrap().persistent
     }
+    pub fn settings_closed(&self, app: &AppHandle) {
+        self.inner.lock().unwrap().settings_open = false;
+        if self.settle_mode(app) && !self.persistent() {
+            self.idle(app);
+        }
+    }
+    pub fn settings_open(&self) -> bool {
+        self.inner.lock().unwrap().settings_open
+    }
+    pub fn open_settings(&self, app: &AppHandle, tab: String) {
+        let mut state = self.inner.lock().unwrap();
+        if !state.persistent {
+            // A live round may still use the classic window after the preference changed.
+            drop(state);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let cfg = crate::config::AppConfig::load_without_secrets();
+                let _ = super::create_settings_window(
+                    &handle,
+                    &cfg,
+                    cfg.general.always_on_top,
+                    Some(&tab),
+                );
+            });
+            return;
+        }
+        state.settings_open = true;
+        if state.frontend_ready {
+            drop(state);
+            let _ = app.emit("popup-inbox-settings", tab);
+        } else if !tab.is_empty() || state.pending_settings.is_none() {
+            state.pending_settings = Some(tab);
+        }
+    }
     pub fn request_focus(&self, app: &AppHandle, id: String) {
         self.inner.lock().unwrap().focus = Some(id.clone());
         let _ = app.emit("popup-inbox-focus", id);
@@ -413,7 +465,10 @@ impl Inbox {
     /// Switch variants only between rounds. Never replace a live editor.
     fn settle_mode(&self, app: &AppHandle) -> bool {
         let mut state = self.inner.lock().unwrap();
-        if !state.requests.is_empty() || state.persistent == state.preferred_persistent {
+        if state.settings_open
+            || !state.requests.is_empty()
+            || state.persistent == state.preferred_persistent
+        {
             return false;
         }
         state.persistent = state.preferred_persistent;
@@ -498,7 +553,6 @@ impl Inbox {
         state.focus = None;
         state.reload_handoff = None;
         state.reloaded_from_handoff = false;
-        state.suppress_next_arrival_sound = false;
         state.presented = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
@@ -509,7 +563,7 @@ impl Inbox {
     }
     pub fn begin_idle(&self, app: &AppHandle) -> bool {
         let mut state = self.inner.lock().unwrap();
-        if !state.requests.is_empty() {
+        if state.settings_open || !state.requests.is_empty() {
             return false;
         }
         state.active = None;
@@ -518,7 +572,6 @@ impl Inbox {
         state.reload_handoff = None;
         state.reloaded_from_handoff = false;
         state.reload_focus_pending = false;
-        state.suppress_next_arrival_sound = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
         self.clear_all_remote_assets();
@@ -950,6 +1003,12 @@ impl Inbox {
                 }
                 let cycle = state.cycle;
                 let instant_reload = state.reloaded_from_handoff;
+                // A question in the opening batch takes precedence over quiet notes.
+                let quiet = state.requests.values().all(quiet_note);
+                let alert = !instant_reload && !(self.recovered && cycle == 0) && state.requests.values().any(|request| {
+                    !matches!(&request.origin, Some(crate::ipc::PopupOrigin::Remote(origin)) if origin.from_snapshot)
+                        && !quiet_note(request)
+                });
                 let restore_focus = std::mem::take(&mut state.reload_focus_pending);
                 drop(state);
                 let app = app.clone();
@@ -969,10 +1028,10 @@ impl Inbox {
                             });
                         }
                         let config = crate::config::AppConfig::load_without_secrets();
-                        let _ = window.set_always_on_top(config.general.always_on_top);
+                        let _ = window.set_always_on_top(config.general.always_on_top && !quiet);
                         #[cfg(target_os = "macos")]
                         {
-                            let behavior = if instant_reload {
+                            let behavior = if instant_reload || quiet {
                                 crate::config::PopupAnimation::None.ns_animation_behavior()
                             } else {
                                 config.general.appear_animation.ns_animation_behavior()
@@ -985,12 +1044,21 @@ impl Inbox {
                             let _ = window.set_focus();
                         }
                         let _ = app.emit("popup-inbox-presented", ());
-                        inbox.notify_arrival(&window);
+                        if alert {
+                            inbox.notify_arrival(&window);
+                        }
                     }
                 });
             }
-            ServerMsg::FocusPopup { request_id } => {
-                self.request_focus(app, request_id);
+            ServerMsg::FocusPopup {
+                request_id,
+                settings_tab,
+            } => {
+                if let Some(tab) = settings_tab {
+                    self.open_settings(app, tab);
+                } else {
+                    self.request_focus(app, request_id);
+                }
             }
             ServerMsg::AgentResolved {
                 request_id: Some(id),
@@ -1048,6 +1116,15 @@ impl Inbox {
                         self.idle(app);
                     }
                 }
+                if let Some(raise) = general.get("inboxRaiseOnAsk").and_then(|v| v.as_bool()) {
+                    self.inner.lock().unwrap().raise_on_ask = raise;
+                }
+                if let Some(style) = general
+                    .get("inboxMiniStyle")
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                {
+                    super::inbox_window::update_style(app, style);
+                }
                 // Native materials must follow the theme before the WebView updates its colors.
                 if let Some(theme) = general.get("theme").and_then(serde_json::Value::as_str) {
                     crate::commands::apply_theme_to_windows(app, theme);
@@ -1063,8 +1140,15 @@ impl Inbox {
                     .get("alwaysOnTop")
                     .and_then(serde_json::Value::as_bool)
                 {
-                    if let Some(window) = app.get_webview_window("popup") {
-                        let _ = window.set_always_on_top(always_on_top && !self.persistent());
+                    // Unrelated saves must not re-pin a quiet window or override a manual pin.
+                    let changed = {
+                        let mut state = self.inner.lock().unwrap();
+                        std::mem::replace(&mut state.pin_preference, always_on_top) != always_on_top
+                    };
+                    if changed {
+                        if let Some(window) = app.get_webview_window("popup") {
+                            let _ = window.set_always_on_top(always_on_top && !self.persistent());
+                        }
                     }
                     if !always_on_top {
                         for (label, window) in app.webview_windows() {
@@ -1084,15 +1168,11 @@ impl Inbox {
         (state.presented || state.persistent) && state.cycle == cycle && !state.requests.is_empty()
     }
     pub fn notify_arrival(&self, window: &tauri::WebviewWindow) {
-        let (cycle, arrival, suppressed) = {
+        let (cycle, arrival) = {
             let mut state = self.inner.lock().unwrap();
-            let suppressed = std::mem::take(&mut state.suppress_next_arrival_sound);
             state.arrival = state.arrival.wrapping_add(1);
-            (state.cycle, state.arrival, suppressed)
+            (state.cycle, state.arrival)
         };
-        if suppressed {
-            return;
-        }
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
             // A burst produces one sound after the final geometry transaction.
@@ -1111,6 +1191,8 @@ pub(super) fn setup(
     app: &mut tauri::App,
     ipc: super::PopupIpc,
     persistent: bool,
+    raise_on_ask: bool,
+    pin_preference: bool,
 ) -> tauri::Result<()> {
     let (generation, recovered) = ipc.host.expect("shared popup requires a host lease");
     app.manage(super::inbox_window::Mini::default());
@@ -1124,8 +1206,11 @@ pub(super) fn setup(
         let mut state = inbox.inner.lock().unwrap();
         state.persistent = persistent;
         state.preferred_persistent = persistent;
+        state.raise_on_ask = raise_on_ask;
+        state.pin_preference = pin_preference;
     }
     let app = app.handle().clone();
+    crate::preferences_sync::watch_settings(app.clone());
     tauri::async_runtime::spawn(async move {
         let mut reader = ipc.reader;
         loop {
@@ -1180,6 +1265,39 @@ mod tests {
         show.draft_key = Some(key(session));
         show
     }
+    #[test]
+    fn a_quiet_opening_batch_yields_to_a_question_or_an_alerting_note() {
+        let mut queue = Inner::default();
+        let mut note = show("n");
+        let crate::models::InteractionRequest::Ask(ask) = &mut note.interaction else {
+            unreachable!()
+        };
+        ask.r#async = true;
+        queue.insert(note.clone());
+        assert!(queue.requests.values().all(quiet_note));
+        queue.insert(show("q"));
+        assert!(!queue.requests.values().all(quiet_note));
+        queue.finish("q", "popup");
+        let crate::models::InteractionRequest::Ask(ask) = &mut note.interaction else {
+            unreachable!()
+        };
+        ask.note_alert = true;
+        queue.insert(note);
+        assert!(!queue.requests.values().all(quiet_note));
+    }
+    #[test]
+    fn settings_destination_is_consumed_by_the_first_snapshot_only() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        inbox.inner.lock().unwrap().pending_settings = Some("popup#speech".into());
+        assert_eq!(
+            inbox.snapshot().settings_tab.as_deref(),
+            Some("popup#speech")
+        );
+        assert!(inbox.inner.lock().unwrap().frontend_ready);
+        assert!(inbox.snapshot().settings_tab.is_none());
+    }
+
     #[test]
     fn a_reopened_notice_requires_a_pending_request() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();

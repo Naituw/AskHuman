@@ -8,12 +8,12 @@ import { arrivalTiming } from "./inboxArrival";
 
 const landedAt = arrivalTiming.appear + arrivalTiming.first + arrivalTiming.second + arrivalTiming.fly;
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), focus: vi.fn(), handlers: new Map<string, (e: { payload: unknown }) => void>() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), focus: vi.fn(), pin: vi.fn(), handlers: new Map<string, (e: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: (e: { payload: unknown }) => void) => {
   mocks.handlers.set(name, fn); return () => mocks.handlers.delete(name);
 } }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: mocks.focus }) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: mocks.focus, setAlwaysOnTop: mocks.pin }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock("./PopupMember.vue", () => ({ default: fakePopupMember(scope => {
   onMounted(() => scope.ready(scope.requestId));
@@ -28,6 +28,11 @@ function request(id: string, sequence: number): PopupInboxRequest {
   return { requestId: id, sequence, project: "/project", source: "Codex", lang: "en", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
       message: { text: id, files: [] }, questions: [] } } };
+}
+function noteRequest(id: string, sequence: number, noteAlert = false) {
+  const note = request(id, sequence);
+  if (note.interaction.type === "ask") Object.assign(note.interaction.request, { async: true, noteAlert });
+  return note;
 }
 function rect(left: number, top: number, width: number, height: number) {
   return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect;
@@ -70,9 +75,19 @@ describe("inbox arrival lifecycle", () => {
     });
   });
   afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+  const flushSettings = vi.fn(async () => true);
   async function open() {
     wrapper = mount(PopupInboxView, { attachTo: document.body, global: {
-      plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })], stubs: { UnreadRipple: true },
+      plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+      stubs: {
+        UnreadRipple: true,
+        teleport: true,
+        SettingsView: {
+          props: ["embedded"],
+          template: '<div class="config-page">{{ embedded.address }}</div>',
+          methods: { flushSettings },
+        },
+      },
     } });
     await flushPromises(); return wrapper;
   }
@@ -81,11 +96,79 @@ describe("inbox arrival lifecycle", () => {
     now = time; const batch = [...frames.values()]; frames.clear(); batch.forEach(cb => cb(time)); await nextTick();
   }
   const actions = () => mocks.invoke.mock.calls.filter(([name]) => name === "popup_workspace").map(([, args]) => args.action);
+  describe("settings in the workspace", () => {
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+      HTMLDialogElement.prototype.close = function () { this.open = false; };
+    });
+    it("opens the cold destination only once, retargets and closes before the empty window", async () => {
+      snapshot = { persistent: true, requests: [], recovered: false, settingsTab: "remote/telegram" };
+      const view = await open();
+      expect(actions()).toContainEqual({ kind: "reveal" });
+      expect(view.get(".config-page").text()).toBe("remote/telegram");
+      await emit("popup-inbox-settings", "popup#speech");
+      await emit("popup-inbox-settings", "");
+      expect(view.findAll(".inbox-settings")).toHaveLength(1);
+      expect(view.get(".config-page").text()).toBe("popup#speech");
+      expect(view.get(".settings-drag").attributes("data-tauri-drag-region")).toBeDefined();
+      expect(view.get(".settings-title").attributes("data-tauri-drag-region")).toBeDefined();
+      await emit("popup-inbox-close");
+      expect(view.find("dialog").exists()).toBe(false);
+      expect(actions()).not.toContainEqual({ kind: "close" });
+      await emit("popup-inbox-close");
+      expect(actions()).toContainEqual({ kind: "close" });
+    });
+    it("keeps the same settings page on failure and refuses an unsafe reload", async () => {
+      snapshot = { persistent: true, requests: [], recovered: false, settingsTab: "popup" };
+      const view = await open();
+      flushSettings.mockResolvedValueOnce(false);
+      await emit("popup-host-reload", { handoffId: "edit" });
+      expect(mocks.invoke).toHaveBeenCalledWith("popup_inbox_reload_commit", { handoffId: "edit", snapshot: null });
+      expect(view.get(".config-page").text()).toBe("popup");
+      expect(actions()).not.toContainEqual({ kind: "settingsClosed" });
+      await view.get(".settings-done").trigger("click");
+      await flushPromises();
+      expect(actions()).toContainEqual({ kind: "settingsClosed" });
+    });
+    it("preserves the selection, leaves new mail unread and jumps only on View", async () => {
+      snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+      const view = await open();
+      await emit("popup-app-active", true);
+      const editor = view.get<HTMLTextAreaElement>("[data-editor=a]").element;
+      editor.value = "saved draft";
+      editor.focus();
+      editor.setSelectionRange(1, 3);
+      await emit("popup-inbox-settings", "");
+      await emit("settings-updated", { inboxRaiseOnAsk: true });
+      await emit("popup-app-active", false);
+      expect(view.get(".inbox-root").attributes("inert")).toBeDefined();
+      await emit("popup-inbox-show", request("b", 2));
+      expect(actions().some(a => a.delivery === "raise")).toBe(false);
+      await emit("popup-app-active", true);
+      expect(view.get(".settings-arrivals").text()).toContain("1 new message");
+      expect(view.get('[data-inbox-row="b"]').classes()).toContain("unread");
+      await view.get(".settings-done").trigger("click");
+      await flushPromises();
+      expect(document.activeElement).toBe(editor);
+      expect([editor.value, editor.selectionStart, editor.selectionEnd]).toEqual(["saved draft", 1, 3]);
+      expect(view.get('[data-inbox-row="a"]').classes()).toContain("selected");
+      expect(view.get('[data-inbox-row="b"]').classes()).toContain("unread");
+      await emit("popup-inbox-settings", "");
+      await emit("popup-inbox-show", request("c", 3));
+      await view.get(".settings-arrivals button").trigger("click");
+      await flushPromises();
+      expect(view.find("dialog").exists()).toBe(false);
+      expect(view.get('[data-inbox-row="c"]').classes()).toContain("selected");
+    });
+  });
+
   it("opens the empty workspace, keeps its tools after a round and never submits on close", async () => {
     snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
     const view = await open();
     expect(actions()).toContainEqual({ kind: "reveal" });
     expect(view.get(".workspace-empty").text()).toContain("All caught up");
+    expect(view.get(".workspace-empty").attributes("data-tauri-drag-region")).toBe("deep");
+    expect(view.get(".inbox-body").attributes("data-tauri-drag-region")).toBe("");
     for (const tool of view.findAll(".workspace-tools button")) await tool.trigger("click");
     await flushPromises();
     expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd.startsWith("open_")).map(([cmd]) => cmd))
@@ -135,15 +218,86 @@ describe("inbox arrival lifecycle", () => {
     expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: true }));
   });
   it("notifies about each new member of a cold mixed page only on first delivery", async () => {
-    const note = { ...request("n", 1), agentSessionId: "same" };
+    const session = { agentKind: "codex", agentSessionId: "same" };
+    const note = { ...request("n", 1), ...session };
     if (note.interaction.type === "ask") note.interaction.request.async = true;
-    snapshot = { persistent: true, requests: [note, { ...request("q", 2), agentSessionId: "same" }], recovered: false };
-    await open();
-    expect(actions().filter(a => a.arrival).map(a => a.arrival)).toEqual(["n", "q"]);
+    snapshot = { persistent: true, requests: [note, { ...request("q", 2), ...session }], recovered: false };
+    const view = await open();
+    await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
+    expect(view.get(".workspace-toggle").text()).toBe("1");
+    expect(actions().filter(a => a.arrival).map(a => [a.arrival, a.delivery])).toEqual([["n", "quiet"], ["q", "mini"]]);
     expect(actions().some(a => a.kind === "reveal")).toBe(false);
     wrapper?.unmount();
     mocks.invoke.mockClear();
     snapshot.reloaded = true;
+    await open();
+    expect(actions().some(a => a.arrival)).toBe(false);
+  });
+  it("retains the draft, raises a new question without focus and leaves the new page unread", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    const editor = view.get<HTMLTextAreaElement>("[data-editor=a]").element;
+    editor.value = "work in progress";
+    await emit("settings-updated", { inboxRaiseOnAsk: true });
+    await emit("popup-app-active", false);
+    await emit("popup-inbox-minimized", true);
+    await emit("popup-inbox-show", request("b", 2));
+    await emit("popup-inbox-presented");
+    expect(actions().filter(a => a.arrival).map(a => a.delivery)).toEqual(["raise"]);
+    expect(view.get('[data-inbox-row="b"]').classes()).toEqual(expect.arrayContaining(["selected", "unread"]));
+    expect(view.findAll(".inbox-arrival-floater")).toHaveLength(1);
+    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(1);
+    expect(mocks.focus).not.toHaveBeenCalled();
+    await emit("popup-app-active", true);
+    expect(view.get('[data-inbox-row="b"]').classes()).not.toContain("unread");
+    await emit("popup-inbox-show", request("c", 3));
+    expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
+    await emit("popup-inbox-focus", "a");
+    expect(view.get<HTMLTextAreaElement>("[data-editor=a]").element.value).toBe("work in progress");
+  });
+  it.each(["permission", "stop"] as const)("also raises a %s confirmation, but not after the switch is turned off", async kind => {
+    snapshot = { persistent: true, raiseOnAsk: true, requests: [], recovered: false };
+    const view = await open();
+    await emit("popup-app-active", false);
+    const confirmation: PopupInboxRequest = { ...request("b", 2), kind, interaction: {
+      type: "confirm", request: { id: "b", title: "Review", context: [], detail: { summary: "", bodyMd: "" },
+        choices: [], presentation: { type: "singleSelectSubmit", submitLabel: "Continue" }, dismissActionId: "deny",
+        createdAtMs: 1, expiresAtMs: Date.now() + 60_000 },
+    } };
+    await emit("popup-inbox-show", confirmation);
+    await emit("settings-updated", { inboxRaiseOnAsk: false });
+    await emit("popup-inbox-show", request("c", 3));
+    expect(actions().filter(a => a.arrival).map(a => a.delivery)).toEqual(["raise", "mini"]);
+    expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
+  });
+  it.each([true, false])("uses the question delivery setting for an alerting note (raise %s)", async raiseOnAsk => {
+    snapshot = { persistent: true, raiseOnAsk, requests: [noteRequest("loud", 1, true)], recovered: false };
+    await open();
+    expect(actions().filter(a => a.arrival).map(a => [a.arrival, a.delivery]))
+      .toEqual([["loud", raiseOnAsk ? "raise" : "mini"]]);
+  });
+  it("keeps notes and reports quiet with pending questions", async () => {
+    snapshot = { persistent: true, raiseOnAsk: true, requests: [request("a", 1)], recovered: false };
+    const view = await open();
+    await emit("popup-app-active", false);
+    for (const [index, id] of ["note", "report"].entries()) {
+      const note = request(id, index + 2);
+      if (note.interaction.type === "ask") Object.assign(note.interaction.request, { async: true, awayReport: index === 1 });
+      await emit("popup-inbox-show", note);
+    }
+    expect(actions().filter(a => a.arrival).map(a => a.delivery)).toEqual(["raise", "quiet", "quiet"]);
+    expect(view.get('[data-inbox-row="a"]').classes()).toContain("selected");
+  });
+  it("raises only the newest live question in a cold burst and skips recovered content", async () => {
+    const note = request("n", 3);
+    if (note.interaction.type === "ask") note.interaction.request.async = true;
+    snapshot = { persistent: true, raiseOnAsk: true, requests: [request("a", 1), request("b", 2), note], recovered: false };
+    const view = await open();
+    expect(actions().filter(a => a.delivery === "raise").map(a => a.arrival)).toEqual(["b"]);
+    expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
+    view.unmount();
+    mocks.invoke.mockClear();
+    snapshot.recovered = true;
     await open();
     expect(actions().some(a => a.arrival)).toBe(false);
   });
@@ -234,6 +388,40 @@ describe("inbox arrival lifecycle", () => {
     expect(view.findAll(".inbox-arrival-floater")).toHaveLength(0);
     expect(view.get('[data-inbox-row="b"] .inbox-dot').classes()).not.toContain("unread");
     expect(view.get('[data-inbox-row="b"]').classes()).not.toContain("flash");
+  });
+  it("flies a quiet note into the legacy sidebar without requesting a native raise", async () => {
+    const view = await open();
+    mocks.invoke.mockClear();
+    await emit("popup-inbox-show", noteRequest("n", 2));
+    expect(view.get('[data-inbox-row="a"]').classes()).toContain("selected");
+    expect(view.get(".inbox-arrival-floater").attributes("data-arrival-id")).toBe("n");
+    await step(landedAt);
+    expect(view.get('[data-inbox-row="n"] .inbox-dot').classes()).toContain("unread");
+    expect(view.get('[data-inbox-row="n"]').classes()).toContain("flash");
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_inbox_finish", expect.objectContaining({ arrival: false }));
+    expect(mocks.invoke).not.toHaveBeenCalledWith("popup_inbox_finish", expect.objectContaining({ arrival: true }));
+  });
+  it("keeps a collapsed legacy window collapsed for a quiet note, then opens for an alerting note", async () => {
+    const view = await open();
+    (view.vm as unknown as { markLater(id: string): void }).markLater("a"); await flushPromises();
+    await emit("popup-inbox-show", noteRequest("quiet", 2));
+    expect(view.attributes("data-view")).toBe("collapsed");
+    expect(view.get(".inbox-arrival-floater").attributes("data-arrival-id")).toBe("quiet");
+    await emit("popup-inbox-show", noteRequest("alert", 3, true));
+    expect(view.attributes("data-view")).toBe("expanded");
+    expect(view.get('[data-inbox-row="alert"]').classes()).toContain("selected");
+  });
+  it("defers the configured pin until the first strong request and ignores unrelated saves", async () => {
+    snapshot = { requests: [noteRequest("one", 1)], recovered: false, pinPreference: true };
+    await open();
+    await emit("popup-inbox-presented");
+    await emit("settings-updated", { alwaysOnTop: true });
+    await emit("popup-inbox-show", noteRequest("two", 2));
+    expect(mocks.pin).not.toHaveBeenCalled();
+    await emit("popup-inbox-show", request("question", 3));
+    expect(mocks.pin).toHaveBeenCalledWith(true);
+    await emit("popup-inbox-show", noteRequest("alert", 4, true));
+    expect(mocks.pin).toHaveBeenCalledTimes(1);
   });
   it("plays the bubble onto the open row when the small window opens onto a new request", async () => {
     const view = await open();

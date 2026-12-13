@@ -8,6 +8,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsContext } from "../context";
 import AgentNotesCard from "../AgentNotesCard.vue";
+import InboxOptions from "../InboxOptions.vue";
 import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
 import SRow from "../shell/SRow.vue";
@@ -43,6 +44,7 @@ const listed = computed(() => config.value.experimental.enabled || jumpElement.v
         <SSwitch v-model="config.experimental.persistentInbox" :label="t('settings.experimental.inboxTitle')"
           testid="persistent-inbox" @change="persist" />
       </SRow>
+      <InboxOptions v-if="config.experimental.persistentInbox" />
       <AgentNotesCard />
     </SGroup>
     <TodoSyncCard />

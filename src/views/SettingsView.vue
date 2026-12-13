@@ -6,7 +6,7 @@
 // the page (SettingsBar) and the one floating tip belong to the window rather than to any page.
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { applyLanguage } from "../i18n";
+import { applyLanguage, widenLocaleToFull } from "../i18n";
 import { getSettings } from "../lib/ipc";
 import { isMac } from "../lib/platform";
 import { applyTheme } from "../lib/theme";
@@ -37,10 +37,31 @@ import "./settings/settings.css";
 import "./settings/shell/shell.css";
 import "./settings/shell/pages.css";
 
-const ctx = createSettingsContext();
+const props = defineProps<{ embedded?: { address: string } }>();
+const detail = defineModel<boolean>("detail");
+const emit = defineEmits<{ restart: []; leave: []; loadFailed: [error: string] }>();
+const initial = props.embedded;
+const ctx = createSettingsContext(initial && {
+  address: initial.address,
+  onNavigate: () => { detail.value = true; },
+  restart: () => emit("restart"),
+});
 const { config, route, limits, everydayIntegrationsReadOnly, secretsPresent, searchActive, searchQuery, savedTick } = ctx;
 
 const showResults = computed(() => searchActive.value && searchQuery.value.trim() !== "");
+
+let ready = false;
+let disposed = false;
+function followTarget(address: string) {
+  ctx.closeSearch();
+  void ctx.goTo(address);
+}
+watch(() => props.embedded, target => {
+  if (ready && target?.address) followTarget(target.address);
+});
+watch(searchActive, active => {
+  if (initial && active) detail.value = false;
+});
 
 const page = computed<Component>(() => {
   const { page, child } = route.value;
@@ -95,8 +116,22 @@ const dragRegion = isMac ? "" : null;
 // Nothing in this window has a save button: each change is saved as it is made, and the bar says so
 // for a moment.
 const savedShown = ref(false);
+let wasPersistent = false;
+defineExpose({
+  savedShown,
+  saveError: ctx.saveError,
+  flushSettings: ctx.flushSettings,
+  retry: ctx.persist,
+  closeSearch: ctx.closeSearch,
+  searchActive: ctx.searchActive,
+});
 let savedTimer: number | undefined;
 watch(savedTick, () => {
+  if (initial && config.value) {
+    const persistent = !!config.value.experimental.persistentInbox;
+    if (wasPersistent && !persistent) emit("leave");
+    wasPersistent = persistent;
+  }
   savedShown.value = true;
   window.clearTimeout(savedTimer);
   savedTimer = window.setTimeout(() => {
@@ -111,6 +146,7 @@ let unlistenPreferences: UnlistenFn | null = null;
 // problem" row). A new window takes it from its URL instead (`?tab=`).
 let unlistenGoto: UnlistenFn | null = null;
 onBeforeUnmount(() => {
+  disposed = true;
   unlistenSettings?.();
   unlistenPreferences?.();
   unlistenGoto?.();
@@ -118,9 +154,17 @@ onBeforeUnmount(() => {
 });
 
 onMounted(async () => {
-  const payload = await getSettings();
+  const payload = await getSettings().catch(error => {
+    if (!initial) throw error;
+    if (!disposed) emit("loadFailed", String(error));
+    return null;
+  });
+  if (!payload) return;
+  if (initial) await widenLocaleToFull(payload.config.general.language);
+  if (disposed) return;
   // Before `config`, so the first render already knows whether the Agents page exists.
   everydayIntegrationsReadOnly.value = payload.everydayIntegrationsReadOnly === true;
+  wasPersistent = !!payload.config.experimental.persistentInbox;
   config.value = payload.config;
   secretsPresent.value = payload.secretsPresent;
   applyTheme(payload.config.general.theme);
@@ -128,33 +172,36 @@ onMounted(async () => {
   unlistenPreferences = await listen<Record<string, unknown>>("preferences-updated", e => {
     ctx.acceptPreferences(e.payload);
   });
+  if (disposed) { unlistenPreferences(); return; }
   unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage }>("settings-updated", (e) => {
     if (e.payload.language) {
-      applyLanguage(e.payload.language);
+      if (!initial) applyLanguage(e.payload.language);
       ctx.acceptPreferences({ "general.language": e.payload.language });
     }
     if (typeof e.payload.theme === "string") {
-      applyTheme(e.payload.theme);
+      if (!initial) applyTheme(e.payload.theme);
       ctx.acceptPreferences({ "general.theme": e.payload.theme });
     }
   });
-  unlistenGoto = await listen<string>("settings-goto-tab", (e) => {
-    void ctx.goTo(e.payload);
-  });
+  if (disposed) { unlistenSettings(); return; }
+  if (!initial) {
+    unlistenGoto = await listen<string>("settings-goto-tab", (e) => followTarget(e.payload));
+  }
   // The page being opened, plus the window's own status (the sidebar's update count and the overview
   // are built from it) which starts in the background whatever page opens.
   const opening = ctx.runLoads(mountLoads(route.value, limits.value));
   // An address with an element (and an action) in the URL: wait for the page's data, then go.
-  const raw = new URLSearchParams(window.location.search).get("tab") ?? "";
-  if (raw.includes("#")) {
-    await opening;
-    await ctx.goTo(raw);
-  }
+  const raw = initial?.address ?? new URLSearchParams(window.location.search).get("tab") ?? "";
+  if (raw.includes("#")) await opening;
+  if (disposed) return;
+  ready = true;
+  if (props.embedded && props.embedded !== initial) followTarget(props.embedded.address);
+  else if (raw.includes("#")) await ctx.goTo(raw);
 });
 </script>
 
 <template>
-  <div v-if="config" class="sx">
+  <div v-if="config" class="sx" :class="{ 'sx-embedded': embedded, 'sx-detail': embedded && detail, 'sx-searching': embedded && showResults }">
     <SettingsSidebar />
     <main
       ref="mainEl"
@@ -165,7 +212,7 @@ onMounted(async () => {
       @focusout="tipOut"
       @scroll.capture="hideTip"
     >
-      <SettingsBar :scrolled="scrolled" :saved="savedShown" :searching="showResults" :drag-region="dragRegion" />
+      <SettingsBar :scrolled="scrolled" :saved="!embedded && savedShown" :searching="showResults" :drag-region="dragRegion" />
       <div ref="scrollEl" class="sx-scroll" @scroll.passive="onScroll">
         <div class="sx-page">
           <SetupBanner />

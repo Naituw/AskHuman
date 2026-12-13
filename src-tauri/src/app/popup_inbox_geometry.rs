@@ -504,6 +504,14 @@ impl Geometry {
         } else {
             previous_left
         };
+        // WebKit rounds the responsive viewport to CSS pixels. Align its inset so that
+        // the flexible answer column and the fixed one beside a preview have the same
+        // width, even after a fractional sidebar drag. Keep the user's split intact.
+        let canvas_left = if self.workspace {
+            (canvas_left - left_span_new).round() + left_span_new
+        } else {
+            canvas_left
+        };
         let canvas = cfg!(target_os = "macos").then(|| Canvas {
             left: canvas_left,
             width: canvas_left + main_width + self.canvas_right,
@@ -2027,6 +2035,27 @@ mod tests {
             preview: Some(open),
             ..Request::default()
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_preview_preserves_the_rendered_answer_after_a_fractional_split() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.geometry.preferred_sidebar = Some(265.421875);
+        sim.frame.width = 1016.;
+        sim.work.width = 2560.;
+        let rendered = |layout: Allocation| {
+            let canvas = layout.canvas.as_ref().unwrap();
+            let viewport = layout.frame.width + canvas.left - layout.left_span();
+            viewport.round() - canvas.left
+        };
+        let base = sim.run(workspace_preview(false));
+        assert_eq!(base.sidebar_width, 265.421875);
+        let open = sim.run(workspace_preview(true));
+        let close = sim.run(workspace_preview(false));
+        assert_eq!(rendered(base), open.main_width);
+        assert_eq!(rendered(close), open.main_width);
     }
 
     #[test]

@@ -215,11 +215,14 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(w.find(".inbox-mac-filters").exists()).toBe(false);
     expect(w.get(".workspace-wordmark").text()).toContain("AskHuman");
     expect(w.get(".workspace-counts").text()).not.toContain("All");
+    expect(w.get(".workspace-counts span").text()).toBe("Asks 2");
     await w.findAll(".device-source")[1].trigger("click");
     expect(w.emitted("filterMac")).toEqual([["mac-a"]]);
     await w.setProps({ macFilter: "mac-a", projects: [projects[1]], filterDots: new Set(["local"]) });
     expect(w.find(".device-source").exists()).toBe(false);
     expect(w.get(".workspace-counts b").text()).toBe("Studio Mac");
+    expect(w.get(".workspace-counts b").attributes("title")).toBe("Studio Mac");
+    expect(w.get(".workspace-counts span").text()).toBe("Asks 1");
     await w.get(".workspace-counts.unread").trigger("click");
     await flushPromises();
     const menu = document.querySelector<HTMLElement>(".device-menu")!;

@@ -28,6 +28,7 @@ import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useRequestPage } from "./popup/useRequestPage";
 import type { MixedSendPlan } from "./popup/useMixedPageSend";
 import { cancelMembers, discardCategories, totalDiscard, type PageCancelTarget } from "./popup/mixedPageCancel";
+import InboxSettings from "./popup/InboxSettings.vue";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
@@ -36,7 +37,7 @@ import { formAnimation, measureMini, type FormAnimation, type FormChange } from 
 import { acceptsFiles, DRAG, type DropReport } from "./popup/inboxDrop";
 import { addedCount, createDragLog, describeIgnored, describeResult, NOTICE_MS, resultLog, type DropWords } from "./popup/dropFeedback";
 import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
-import { compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
+import { type Delivery, compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
 import "./popup/workspace.css";
 
 const { t } = useI18n();
@@ -61,6 +62,7 @@ const requests = ref<PopupInboxRequest[]>([]);
 const sessionTitles = new Map<string, string>();
 const groupOrder = ref<string[]>([]);
 const persistent = ref(false);
+const raiseOnAsk = ref(false);
 provide(workspaceKey, persistent);
 const mainOpen = ref(false);
 const minimized = ref(false);
@@ -68,6 +70,10 @@ const drawer = ref(false);
 const sidebar = ref(false);
 const sidebarWidth = ref(0);
 const pin = ref<boolean | null>(null);
+let pinPreference = false;
+let deferredPin = false;
+// A manual pin ends the quiet opening even if the user unpins again later.
+watch(pin, value => { if (value) deferredPin = false; }, { flush: "sync" });
 // A single request has no Sidebar column, but its small window is the list: before it shrinks the list is laid out
 // hidden (to be measured) and after it expanded the list fades out, both at this width.
 const loneList = ref(0);
@@ -106,18 +112,54 @@ const recovered = ref(false);
 const updating = ref(false);
 const hostOutdated = ref(false);
 const outdatedDismissed = ref(false);
+const settings = ref<InstanceType<typeof InboxSettings>>();
+const settingsTarget = ref<{ address: string } | null>(null);
+const settingsArrivals = ref(new Set<string>());
+const newInSettings = computed(() => requests.value.filter(r => settingsArrivals.value.has(r.requestId) && !terminals.has(r.requestId)));
 const reloading = ref(false);
 const reloadBusy = ref(false);
-// What the window says about itself, if anything. One at a time, the most pressing first: an update or a reload in
-// progress outranks a newer build waiting, which outranks the reminder that the window was reopened.
+const reloadFailure = ref<string | null>(null);
+const showReloaded = ref(false);
+// Each mounted card already receives the same daemon update state, including its initial snapshot.
+const updatePending = computed(() => {
+  for (const member of members.values()) {
+    if (member.contexts.ctx.updatePending.value) return true;
+  }
+  return false;
+});
 const hostNotice = computed<HostNoticeKind | null>(() => {
+  if (reloading.value || (persistent.value && reloadBusy.value)) return "reloading";
   if (updating.value) return "updating";
-  if (reloading.value) return "reloading";
+  if (persistent.value && reloadFailure.value !== null) return "reloadFailed";
+  if (persistent.value && showReloaded.value) return "reloaded";
   if (hostOutdated.value && !outdatedDismissed.value) return "outdated";
-  return recovered.value ? "recovered" : null;
+  if (recovered.value) return "recovered";
+  if (persistent.value && !hostOutdated.value && updatePending.value) return "pending";
+  return null;
+});
+const dockedNotice = computed(() => persistent.value && (renderedSidebar.value || drawer.value) ? hostNotice.value : null);
+const briefKind = computed(() => {
+  const kind = hostNotice.value;
+  return kind === "outdated" || kind === "pending" || kind === "reloadFailed" ? kind : null;
+});
+const showBriefUpdate = ref(false);
+// Opening and closing the drawer must not restart the transient prompt.
+watch(() => persistent.value && mainOpen.value && briefKind.value,
+  (kind, _, onCleanup) => {
+    showBriefUpdate.value = !!kind && !dockedNotice.value;
+    if (!showBriefUpdate.value) return;
+    const timer = setTimeout(() => { showBriefUpdate.value = false; }, NOTICE_MS.warn);
+    onCleanup(() => clearTimeout(timer));
+  });
+const bodyNotice = computed(() => {
+  if (dockedNotice.value) return null;
+  if (persistent.value && briefKind.value && !showBriefUpdate.value) return null;
+  return hostNotice.value;
 });
 function dismissHostNotice() {
-  if (hostNotice.value === "outdated") outdatedDismissed.value = true;
+  if (persistent.value && briefKind.value && !dockedNotice.value) showBriefUpdate.value = false;
+  else if (hostNotice.value === "outdated") outdatedDismissed.value = true;
+  else if (hostNotice.value === "reloadFailed") reloadFailure.value = null;
   else if (hostNotice.value === "recovered") recovered.value = false;
 }
 const reloadedFromHandoff = ref(false);
@@ -391,7 +433,7 @@ function usesVisitFind(request: PopupInboxRequest) {
   return kind === "note" || (kind === "ask" && projection.value.byMember.get(request.requestId)!.sessionKey !== null);
 }
 watch([mounted, projection], () => reconcilePresentation({ kind: "registry" }), { immediate: true });
-const ordinaryBlocked = computed(() => !!modal.value || reloading.value || (cancelBusy.value && pageCancel.value?.phase !== "executing")
+const ordinaryBlocked = computed(() => !!settingsTarget.value || !!modal.value || reloading.value || (cancelBusy.value && pageCancel.value?.phase !== "executing")
   || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 const blocked = computed(() => ordinaryBlocked.value || pageCancelCovered.value);
 const cancelTargets = computed(() => {
@@ -420,12 +462,12 @@ const filterDots = computed(() => {
 const listUnread = computed(() => visibleProjects.value.some(group => group.rows.some(r => r.unread)) || filterDots.value.size > 0);
 const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
 let updatingList: Promise<unknown> = Promise.resolve();
-function updateCompact(arrival: string | null = null) {
+function updateCompact(arrival: string | null = null, delivery?: Delivery) {
   if (!persistent.value) return;
   const list = compact.value;
   updatingList = updatingList.catch(() => {}).then(() => {
     if (disposed || !persistent.value) return;
-    return workspace({ kind: "update", list, arrival, foreground: workspaceFront.value });
+    return workspace({ kind: "update", list, arrival, delivery, foreground: workspaceFront.value });
   });
   return updatingList;
 }
@@ -470,10 +512,47 @@ async function revealWorkspace() {
   mainOpen.value = true;
   minimized.value = false;
   await nextTick();
+  if (settingsTarget.value) return;
   if (pageCancel.value) focusCancelDialog();
   else if (modal.value) continueButton.value?.focus();
   else if (active.value && !document.activeElement?.closest("[data-inbox-request]")) restoreFocus(active.value);
   readCurrentPage();
+}
+function beginSettings(address: string) {
+  if (!settingsTarget.value) {
+    rememberFocus();
+    drawer.value = false;
+    drop.reset();
+    pageController.stopSpeech();
+  }
+  if (!settingsTarget.value || address) settingsTarget.value = { address };
+}
+async function showSettings(address: string) {
+  if (!persistent.value || reloading.value) return;
+  beginSettings(address);
+  await nextTick();
+  if (active.value) await syncPresentedPreview(active.value);
+  await revealWorkspace();
+}
+async function leaveSettings(view = false, restart = false) {
+  if (!settingsTarget.value) return true;
+  if (!await settings.value?.prepareClose()) return false;
+  const target = view ? newInSettings.value[0]?.requestId : undefined;
+  settingsTarget.value = null;
+  settingsArrivals.value.clear();
+  await workspace({ kind: "settingsClosed" });
+  await nextTick();
+  if (persistent.value) {
+    if (target) await openWorkspaceTarget(target);
+    else {
+      if (active.value) await syncPresentedPreview(active.value);
+      if (pageCancel.value) focusCancelDialog();
+      else if (modal.value) continueButton.value?.focus();
+      else if (active.value) restoreFocus(active.value);
+    }
+  }
+  if (restart) await requestHostReload();
+  return true;
 }
 async function closeWorkspace() {
   rememberFocus();
@@ -549,8 +628,9 @@ function measureArrival(id: string): ArrivalGeometry | null {
   const nav = scroller && navigationViewport(scroller);
   const targetEl = row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot");
   const dot = targetEl?.getBoundingClientRect();
-  const main = root.value.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`)?.getBoundingClientRect();
   const sidebarBounds = root.value.querySelector(".inbox-sidebar")?.getBoundingClientRect();
+  const main = view.value === "collapsed" ? sidebarBounds
+    : root.value.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`)?.getBoundingClientRect();
   if (!nav || !dot || !main || !sidebarBounds || !dot.width || !main.width) return null;
   const x = dot.left + dot.width / 2, y = dot.top + dot.height / 2;
   // Follow layout changes without scrolling again during a flight.
@@ -617,6 +697,7 @@ async function prepareRequest(id: string, timer: ReturnType<typeof transitionClo
   });
 }
 function restoreFocus(id: string) {
+  if (settingsTarget.value) return;
   const saved = remembered.get(visitKeyOf(id)!);
   if (saved?.element.isConnected && saved.element.closest(`[data-inbox-request="${CSS.escape(id)}"]`)) {
     pageController.focusBack(saved.element);
@@ -839,7 +920,7 @@ function scopeFor(id: string): PopupScope {
       completion: computed(() => motion.value?.from === id ? motion.value.completion : null),
       nativePreviewBlocked: computed(() => {
         // An incoming surface can bypass the transition, but it would cover a close dialog or mini list.
-        if (drawer.value || modal.value || cancelBusy.value || view.value === "collapsed") return true;
+        if (settingsTarget.value || drawer.value || modal.value || cancelBusy.value || view.value === "collapsed") return true;
         const incoming = incomingPreviewTarget();
         return incoming === null ? blocked.value : incoming !== id && (blocked.value || previewWanted());
       }),
@@ -971,7 +1052,7 @@ async function shrink(resting: string | null, instant = false) {
   const from = view.value;
   rememberFocus();
   if (resting !== null) reconcilePresentation({ kind: "rest", id: resting });
-  // Arrival bubbles belong to the expanded window.
+  // Cancel flights that were measured in the previous layout.
   for (const id of [...pendingArrivals, ...arriving.value]) cancelArrival(id);
   view.value = "collapsed"; shifting.value = true;
   try {
@@ -1250,12 +1331,41 @@ async function revealDropped(id: string) {
 function toggleReviewSidebar() {
   void enqueue(async () => { sidebar.value = !sidebar.value; await geometry(); });
 }
+function quietNote(show: PopupInboxRequest) {
+  return show.interaction.type === "ask" && show.interaction.request.async === true && !show.interaction.request.noteAlert;
+}
 function append(show: PopupInboxRequest) {
+  if (!persistent.value && !requests.value.length) {
+    deferredPin = pinPreference && quietNote(show);
+    pin.value = deferredPin ? false : pinPreference;
+  }
   reconcilePresentation({ kind: "beforeAdd", show });
   if (!groupOrder.value.includes(show.project)) groupOrder.value.push(show.project);
   requests.value.push({ ...show, agentSessionTitle: sessionTitles.get(show.requestId) ?? show.agentSessionTitle });
   if (!persistent.value && requests.value.length > 1) sidebar.value = true;
 }
+function canRaise() {
+  return raiseOnAsk.value && !workspaceFront.value && !blocked.value && !miniPeek && !drop.dragging.value;
+}
+async function notifyWorkspace(show: PopupInboxRequest) {
+  const id = show.requestId;
+  if (settingsTarget.value) settingsArrivals.value.add(id);
+  // A mixed session's representative may be a question even when this delivery is a note.
+  const quiet = quietNote(show);
+  if (!quiet && canRaise() && uncoverWorkspaceTarget(id)) {
+    if (active.value !== pageController.rowOf(id)) await select(id);
+    if (terminals.has(id)) return false;
+    if (canRaise()) {
+      await updateCompact(id, "raise");
+      mainOpen.value = true;
+      minimized.value = false;
+      return true;
+    }
+  }
+  void updateCompact(id, quiet ? "quiet" : "mini");
+  return false;
+}
+
 async function add(show: PopupInboxRequest, arrival = true) {
   if (terminals.has(show.requestId)) return;
   if (show.origin?.kind === "remote" && show.origin.fromSnapshot) arrival = false;
@@ -1274,18 +1384,21 @@ async function add(show: PopupInboxRequest, arrival = true) {
   const declaration = reconcilePresentation({ kind: "add", id: show.requestId, previousRow, fresh });
   if (declaration && await declaration === supersededActivation) return;
   if (!fresh) return;
+  const strong = arrival && !quietNote(show);
+  if (!persistent.value && strong && deferredPin) {
+    await getCurrentWindow().setAlwaysOnTop(true);
+    pin.value = true;
+  }
   const first = active.value === null;
   if (first) await select(show.requestId);
-  if (persistent.value && arrival) {
-    void updateCompact(show.requestId);
-    if (workspaceFront.value) shownArrivals.add(show.requestId);
-  }
+  const raised = persistent.value && arrival && await notifyWorkspace(show);
+  if (persistent.value && arrival && workspaceFront.value) shownArrivals.add(show.requestId);
   // C4: the small window opens onto a live newcomer (a primary request); wake snapshots stay collapsed.
-  const opened = arrival && view.value === "collapsed";
+  const opened = strong && view.value === "collapsed";
   if (opened) await openArrival(show.requestId, arrival);
   // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
   if (opened && arrival) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
-  const animate = arrival && (!persistent.value || workspaceFront.value) && unreadArrival(show.requestId);
+  const animate = arrival && (!persistent.value || workspaceFront.value || raised) && unreadArrival(show.requestId);
   if (animate) arriving.value.add(show.requestId);
   await nextTick();
   // Ready means that an answer surface exists, including navigation to unopened confirmations.
@@ -1297,7 +1410,8 @@ async function add(show: PopupInboxRequest, arrival = true) {
   }
   if (arrival) {
     try {
-      await geometry(true);
+      if (view.value === "collapsed") mini.value = smallWindow();
+      await geometry(strong);
       await nextTick();
       if (animate && unreadArrival(show.requestId)) { pendingArrivals.add(show.requestId); flushArrivals(); }
       else cancelArrival(show.requestId);
@@ -1334,21 +1448,33 @@ function keepDraftOf(id: string) {
   try { draft = draftReaders.get(id)?.() ?? null; } catch { draft = null; }
   void popupInboxDraft(id, draft).catch(() => {});
 }
+function hostReloadFailed(message: string | null) {
+  reloading.value = false;
+  reloadBusy.value = false;
+  if (persistent.value) reloadFailure.value = message ?? "";
+  else if (message) error.value = message;
+}
 async function requestHostReload() {
   if (reloadBusy.value || reloading.value) return;
   reloadBusy.value = true;
+  reloadFailure.value = null;
   error.value = "";
   try {
     await popupInboxReload();
   } catch (e) {
-    reloadBusy.value = false;
-    error.value = String(e);
+    hostReloadFailed(String(e));
   }
 }
 async function handleHostReload(handoffId: string) {
   if (reloading.value) return;
+  if (settingsTarget.value && !await leaveSettings()) {
+    await popupInboxReloadCommit(handoffId, null);
+    return;
+  }
   reloading.value = true;
+  reloadFailure.value = null;
   reloadBusy.value = true;
+  notice.value = "";
   error.value = "";
   const asks: ReloadSnapshotInput["asks"] = {};
   const confirms: ReloadSnapshotInput["confirms"] = {};
@@ -1388,9 +1514,7 @@ async function handleHostReload(handoffId: string) {
   try {
     await popupInboxReloadCommit(handoffId, snapshot);
   } catch (e) {
-    reloading.value = false;
-    reloadBusy.value = false;
-    error.value = String(e);
+    hostReloadFailed(String(e));
   }
 }
 async function finishRound() {
@@ -1400,6 +1524,7 @@ async function finishRound() {
   if (!persistent.value) { sidebar.value = false; sidebarWidth.value = 0; }
   groupOrder.value = [];
   drawer.value = false;
+  reloadFailure.value = null; showReloaded.value = false;
   recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = persistent.value ? false : null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
@@ -1745,6 +1870,7 @@ async function finishCancelPage(batch: Extract<Paging, { kind: "cancel" }>) {
 }
 
 function closeInbox() {
+  if (settingsTarget.value) { void enqueue(() => leaveSettings()); return; }
   if (persistent.value) {
     void enqueue(closeWorkspace);
     return;
@@ -1772,6 +1898,7 @@ function focusInbox(id: string) {
     if (!id && !persistent.value) id = active.value ?? requests.value[0]?.requestId ?? "";
     if (!id && !persistent.value) return;
     if (id && (terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
+    if (id && settingsTarget.value && !await leaveSettings()) return;
     const current = pageCancel.value;
     if (current?.phase === "executing") { void current.settled.then(() => focusInbox(id)); return; }
     if (current) {
@@ -1989,6 +2116,14 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
   }
 }
 function keydown(event: KeyboardEvent) {
+  if (settingsTarget.value) {
+    if (!event.isComposing && primaryModifierPressed(event) && event.key.toLowerCase() === "w") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeInbox();
+    }
+    return;
+  }
   if (persistent.value && !event.isComposing && !event.defaultPrevented) {
     if (event.key === "Escape" && drawer.value && !document.querySelector(".inbox-row-menu")) {
       event.preventDefault(); drawer.value = false; return;
@@ -2073,6 +2208,14 @@ onMounted(async () => {
   let activityHeard = false;
   // Register all inbox Tauri event listeners concurrently before fetching the initial snapshot.
   const registered = await Promise.all([
+    listen<{ inboxRaiseOnAsk?: boolean; alwaysOnTop?: boolean }>("settings-updated", ({ payload }) => {
+      if (payload.alwaysOnTop !== undefined && payload.alwaysOnTop !== pinPreference) {
+        pinPreference = payload.alwaysOnTop;
+        deferredPin = false;
+        if (!persistent.value) pin.value = pinPreference;
+      }
+      if (payload.inboxRaiseOnAsk !== undefined) raiseOnAsk.value = payload.inboxRaiseOnAsk;
+    }),
     listen("popup-inbox-presented", () => { hostPresented = true; void nextTick(flushArrivals); }),
     listen<{ requestId: string; title: string }>("popup-session-title", event => {
       const { requestId, title } = event.payload;
@@ -2149,6 +2292,10 @@ onMounted(async () => {
       if (persistent.value && workspaceFront.value) void workspace({ kind: "foreground" });
     }),
     listen("popup-inbox-close", closeInbox),
+    listen<string>("popup-inbox-settings", ({ payload }) => {
+      if (loadingInitialSnapshot.value) beginSettings(payload);
+      else void enqueue(() => showSettings(payload));
+    }),
     listen<boolean>("popup-inbox-mode", event => { setWorkspace(event.payload); }),
     listen<string>("popup-mini-hover", ({ payload }) => {
       if (!persistent.value) return;
@@ -2193,9 +2340,12 @@ onMounted(async () => {
       if (event.payload?.handoffId) void handleHostReload(event.payload.handoffId);
     }),
     listen<string | null>("popup-host-reload-aborted", event => {
-      reloading.value = false;
-      reloadBusy.value = false;
-      if (event.payload) say(event.payload, "warn");
+      if (persistent.value) hostReloadFailed(event.payload);
+      else {
+        reloading.value = false;
+        reloadBusy.value = false;
+        if (event.payload) say(event.payload, "warn");
+      }
     }),
   ]);
   if (disposed) {
@@ -2207,8 +2357,11 @@ onMounted(async () => {
     .then(active => { if (!activityHeard && typeof active === "boolean") appActive.value = active; })
     .catch(() => {});
   const snapshot = await popupInboxInit();
+  raiseOnAsk.value = snapshot.raiseOnAsk ?? false;
+  pinPreference = snapshot.pinPreference ?? false;
   if (snapshot.persistent) {
     setWorkspace(true);
+    if (!settingsTarget.value && snapshot.settingsTab != null) beginSettings(snapshot.settingsTab);
     mainOpen.value = snapshot.focusedRequestId != null || !!snapshot.restoreFocus || !!snapshot.reloadView?.workspace?.open;
   }
   updating.value = snapshot.updating ?? false;
@@ -2220,6 +2373,9 @@ onMounted(async () => {
     // A fresh cold host may receive a burst before its WebView subscribes. Restored
     // or already-presented snapshots keep their unread state without replaying it.
     const initialArrival = !snapshot.recovered && !snapshot.reloaded && !hostPresented;
+    const fresh = persistent.value && initialArrival ? snapshot.requests.filter(r =>
+      !terminals.has(r.requestId) && !requests.value.some(old => old.requestId === r.requestId)
+      && (r.origin?.kind !== "remote" || !r.origin.fromSnapshot)) : [];
     const liveIds = new Set(snapshot.requests.map(r => r.requestId));
     const rv = snapshot.reloadView;
     if (rv) {
@@ -2236,6 +2392,7 @@ onMounted(async () => {
     const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: preferredFocus,
       open: async (pending, id, explicit) => {
         pending.forEach(append);
+        if (deferredPin && pending.some(r => !quietNote(r))) pin.value = true;
         await select(id, explicit && explicitFocus, false, false, restoreCollapsed);
         if (restoreCollapsed && requests.value.length > 0 && view.value === "expanded") {
           await shrink(active.value, true);
@@ -2251,21 +2408,29 @@ onMounted(async () => {
       },
     });
     if (opening) await opening;
-    else for (const request of snapshot.requests) await add(request, initialArrival);
+    else for (const request of snapshot.requests) await add(request, initialArrival && !persistent.value);
     loadingInitialSnapshot.value = false;
     if (!opening && preferredFocus) {
       await reconcilePresentation({ kind: "snapshotFocus", id: preferredFocus, open: id => select(id, explicitFocus) });
     }
     if (persistent.value) {
       secondary.value.clear();
-      if (snapshot.focusedRequestId != null || snapshot.restoreFocus) await revealWorkspace();
-      else if (rv?.workspace) {
+      if (settingsTarget.value || snapshot.focusedRequestId != null || snapshot.restoreFocus) {
+        await updateCompact();
+        await revealWorkspace();
+      } else if (rv?.workspace) {
         minimized.value = rv.workspace.minimized;
         await updateCompact();
         await workspace({ kind: "resume", open: rv.workspace.open, minimized: minimized.value, mini: !!rv.workspace.mini });
-      } else if (opening && initialArrival) {
-        for (const r of requests.value) {
-          if (r.origin?.kind !== "remote" || !r.origin.fromSnapshot) void updateCompact(r.requestId);
+      } else if (fresh.length) {
+        const newestAsk = canRaise() && fresh.filter(r => !quietNote(r)).sort(compareInboxRequests).pop();
+        if (newestAsk) {
+          if (await notifyWorkspace(newestAsk)) {
+            pendingArrivals.add(newestAsk.requestId);
+            flushArrivals();
+          }
+        } else {
+          for (const r of fresh) await notifyWorkspace(r);
         }
       } else if (snapshot.requests.length) void updateCompact();
       const preview = rv?.workspace?.preview;
@@ -2280,7 +2445,10 @@ onMounted(async () => {
       await shrink(active.value, true);
     }
     if (snapshot.reloaded && requests.value.length > 0) {
-      say(t("popup.inbox.reloaded"), "info");
+      if (persistent.value) {
+        showReloaded.value = true;
+        later(() => { showReloaded.value = false; }, NOTICE_MS.info);
+      } else say(t("popup.inbox.reloaded"), "info");
     }
   });
 });
@@ -2295,7 +2463,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="inbox-root" :class="{ 'inbox-workspace': persistent, 'with-drawer': drawer, 'preview-only': previewOnly, 'workspace-signal': listUnread && !renderedSidebar, 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
+  <div ref="root" class="inbox-root" :inert="!!settingsTarget" :class="{ 'inbox-workspace': persistent, 'with-drawer': drawer, 'preview-only': previewOnly, 'workspace-signal': listUnread && !renderedSidebar, 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'"
     @pointerdown="persistent && titleDrag($event)">
@@ -2303,24 +2471,27 @@ onBeforeUnmount(() => {
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"
-      @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event" />
+      @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event">
+      <PopupHostNotice v-if="dockedNotice" workspace :kind="dockedNotice" :busy="reloadBusy" :detail="reloadFailure" @reload="requestHostReload" @dismiss="dismissHostNotice" />
+    </InboxSidebar>
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
     <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
-    <main class="inbox-body" :inert="drawer || blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
-      <button v-if="persistent && !renderedSidebar && !previewOnly" class="workspace-toggle" :class="{ unread: listUnread }"
+    <main class="inbox-body" :data-tauri-drag-region="persistent ? '' : undefined" :inert="drawer || blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
+      <button v-if="persistent && !renderedSidebar && !previewOnly" class="workspace-toggle" :class="{ unread: listUnread, 'update-ready': !!briefKind }"
+        :title="briefKind ? t('popup.inbox.notice.' + briefKind) : undefined"
         :aria-label="t('popup.workspace.toggle')" @click="toggleSidebar">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg><span>{{ requests.length }}</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg><span>{{ projection.byRowKey.size }}</span>
       </button>
-      <div v-if="persistent && !requests.length" class="workspace-empty" data-tauri-drag-region>
+      <Transition name="host-notice" :css="!persistent">
+        <PopupHostNotice v-if="bodyNotice" :workspace="persistent" :kind="bodyNotice" :busy="reloadBusy" :detail="reloadFailure" @reload="requestHostReload" @dismiss="dismissHostNotice" />
+      </Transition>
+      <div v-if="persistent && !requests.length" class="workspace-empty" data-tauri-drag-region="deep">
         <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20"/><path d="m15 24 6 6 12-13"/></svg>
         <h2>{{ t(updating ? "popup.workspace.offline" : "popup.workspace.empty") }}</h2>
         <p v-if="!updating">{{ t("popup.workspace.detail") }}</p>
       </div>
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
-      <Transition name="host-notice">
-        <PopupHostNotice v-if="hostNotice" :kind="hostNotice" :busy="reloadBusy" @reload="requestHostReload" @dismiss="dismissHostNotice" />
-      </Transition>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
         <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :question-is-multi="visit.questionIsMulti" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
@@ -2399,6 +2570,11 @@ onBeforeUnmount(() => {
       </section>
     </div>
     <p v-else-if="error" class="inbox-error" role="alert">{{ error }}</p>
+    <Teleport to="body">
+      <InboxSettings v-if="settingsTarget" ref="settings" :target="settingsTarget" :arrivals="newInSettings.length"
+        :style="nativeCanvas ? rootStyle : undefined" @close="closeInbox"
+        @view="enqueue(() => leaveSettings(true))" @restart="enqueue(() => leaveSettings(false, true))" />
+    </Teleport>
   </div>
 </template>
 

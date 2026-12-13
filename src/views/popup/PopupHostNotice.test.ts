@@ -14,11 +14,25 @@ function notice(kind: HostNoticeKind, options: { locale?: "en" | "zh"; busy?: bo
   });
 }
 
-const KINDS: HostNoticeKind[] = ["updating", "reloading", "outdated", "recovered"];
+const KINDS = ["updating", "reloading", "outdated", "recovered"] as const;
 
 describe("what the capsule says", () => {
+  it.each(["en", "zh"] as const)("keeps the full installation and reload details available in %s", async locale => {
+    const copy = locale === "en" ? en : zh;
+    const w = notice("pending", { locale });
+    await w.setProps({ workspace: true });
+    expect(w.get(".hn-sr").text()).toBe(copy.popup.update.pendingBanner);
+    expect(w.find("button").exists()).toBe(false);
+    await w.setProps({ kind: "reloading" });
+    expect(w.get(".hn-head").text()).toBe(copy.popup.inbox.notice.reloadingWindow);
+    expect(w.get(".hn-sr").text()).toBe(copy.popup.inbox.reloading);
+    await w.setProps({ kind: "reloaded" });
+    expect(w.get(".hn-sr").text()).toBe(copy.popup.inbox.reloaded);
+    expect(w.get(".hn-head").text()).toBe(copy.popup.inbox.notice.reloaded);
+  });
+
   it("says each state in a few words and keeps the full sentence as hover text and for a screen reader", () => {
-    const sentences: Record<HostNoticeKind, string> = {
+    const sentences: Record<typeof KINDS[number], string> = {
       updating: en.popup.inbox.updating,
       reloading: en.popup.inbox.reloading,
       outdated: en.popup.inbox.hostOutdated,

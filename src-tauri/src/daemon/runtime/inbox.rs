@@ -914,26 +914,47 @@ pub(super) fn recycle_inbox(state: &Arc<ServerState>) {
 }
 /// The existing focus command with no target means "return to the workspace".
 /// Use the same generation and cold-start reservation as a real request, without a fake row.
-pub(super) fn open_inbox(state: &Arc<ServerState>) {
-    if !has_display() || state.draining.load(Ordering::SeqCst) {
-        return;
+pub(super) async fn open_inbox(state: &Arc<ServerState>, settings_tab: Option<String>) -> bool {
+    if !has_display()
+        || state.draining.load(Ordering::SeqCst)
+        || state.closing.load(Ordering::SeqCst)
+        || (settings_tab.is_some() && !state.config_snapshot().experimental.persistent_inbox)
+    {
+        return false;
     }
-    let mut host = state.popup_inbox.lock().unwrap();
-    let launch = host.launch(Instant::now());
-    if matches!(launch, Launch::Refused) {
-        return;
-    }
-    host.workspace_open = true;
-    if let Some(tx) = host.sender() {
-        let _ = tx.send(ServerMsg::FocusPopup {
-            request_id: String::new(),
-        });
-    } else {
-        host.request_focus("");
-    }
-    drop(host);
+    let (launch, receipt) = {
+        let mut host = state.popup_inbox.lock().unwrap();
+        if settings_tab.is_some() && (host.adopted() || host.is_reloading()) {
+            return false;
+        }
+        let launch = host.launch(Instant::now());
+        if matches!(launch, Launch::Refused) {
+            return false;
+        }
+        host.workspace_open = true;
+        let receipt = if let Some(tab) = settings_tab {
+            Some(host.request_settings(tab))
+        } else {
+            if let Some(tx) = host.sender() {
+                let _ = tx.send(ServerMsg::FocusPopup {
+                    request_id: String::new(),
+                    settings_tab: None,
+                });
+            } else {
+                host.request_focus("");
+            }
+            None
+        };
+        (launch, receipt)
+    };
     if let Launch::Started(lease) = launch {
-        spawn_inbox_host(lease, state);
+        if !spawn_inbox_host(lease, state) {
+            return false;
+        }
+    }
+    match receipt {
+        Some(receipt) => receipt.await.is_ok(),
+        None => true,
     }
 }
 
@@ -956,6 +977,7 @@ pub(super) fn focus_inbox_request(state: &Arc<ServerState>, id: &str) -> bool {
     if let Some(tx) = host.sender() {
         let _ = tx.send(ServerMsg::FocusPopup {
             request_id: resolved,
+            settings_tab: None,
         });
     } else {
         host.request_focus(&resolved);
@@ -1155,6 +1177,7 @@ pub(super) async fn handle_popup_host_v7<R, W>(
     // independent requests provide liveness, including while the host is recovering.
     state.active.fetch_sub(1, Ordering::SeqCst);
     let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
+    let initial_workspace = state.config.lock().unwrap().experimental.persistent_inbox;
     let (accepted, is_adopted) = {
         let mut host = state.popup_inbox.lock().unwrap();
         let accepted = host.connect_protocol(&token, tx.clone(), protocol);
@@ -1291,7 +1314,10 @@ pub(super) async fn handle_popup_host_v7<R, W>(
     }
     broadcast_tray_state(state);
     if let Some(id) = state.popup_inbox.lock().unwrap().take_focus() {
-        let _ = tx.send(ServerMsg::FocusPopup { request_id: id });
+        let _ = tx.send(ServerMsg::FocusPopup {
+            request_id: id,
+            settings_tab: None,
+        });
     }
     let mut retired = false;
     let mut reloaded = false;
@@ -1343,25 +1369,31 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                     let _ = tx.send(ServerMsg::DesktopV7(Box::new(msg)));
                 }
             }
-            ClientMsg::FocusRequest { request_id } if request_id.is_empty() => {
+            ClientMsg::FocusRequest { request_id, .. } if request_id.is_empty() => {
                 state.popup_inbox.lock().unwrap().workspace_open = true;
             }
             ClientMsg::PopupHostIdle {
                 generation: requested,
             } if requested == generation => {
                 prune_inbox(state);
-                let warm = warm_enabled(state) && !state.draining.load(Ordering::SeqCst);
+                let (warm, chrome_changed) = {
+                    let config = state.config.lock().unwrap();
+                    (
+                        super::popup_prewarm_requested(&config)
+                            && !state.draining.load(Ordering::SeqCst),
+                        cfg!(target_os = "macos")
+                            && config.experimental.persistent_inbox != initial_workspace,
+                    )
+                };
                 let (answered, keep_warm) = {
                     let mut host = state.popup_inbox.lock().unwrap();
                     let empty = host.requests().is_empty();
                     if empty {
                         host.workspace_open = false;
                     }
-                    // A host kept across a live update runs the previous image's windows. It
-                    // outlives the update for the requests it held; once it is idle it is not
-                    // kept warm but retired, and `prewarm_inbox` below puts one of this image in
-                    // its place.
-                    let keep_warm = warm && !host.adopted();
+                    // Finish live requests in their original window. Once idle, replace a
+                    // previous build or a window created for the other macOS title bar.
+                    let keep_warm = warm && !host.adopted() && !chrome_changed;
                     if empty && !keep_warm {
                         retired = host.retire_idle(generation);
                     }
@@ -1375,7 +1407,7 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                     if retired {
                         if warm {
                             log(&format!(
-                                "popup host generation={generation} was kept across a live update and is idle; replacing it"
+                                "popup host generation={generation} is idle; replacing it to apply the new build or window mode"
                             ));
                         }
                         break "idle_retirement".to_owned();

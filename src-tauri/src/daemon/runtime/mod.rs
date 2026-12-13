@@ -601,6 +601,7 @@ fn apply_popup_effects(state: &Arc<ServerState>, effects: Vec<PopupEffect>) {
             }
             PopupEffect::Focus { request_id } => {
                 let message = ServerMsg::FocusPopup {
+                    settings_tab: None,
                     request_id: request_id.clone(),
                 };
                 (request_id, message)
@@ -2854,9 +2855,23 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     .retain(|item| item.id != id);
             }
             // 托盘「待答」子菜单点击：聚焦/闪烁对应请求的弹窗（即发即走，无回包）。
-            ClientMsg::FocusRequest { request_id } => {
+            ClientMsg::FocusRequest {
+                request_id,
+                settings_tab,
+            } => {
                 if request_id.is_empty() {
-                    open_inbox(state);
+                    let acknowledge = settings_tab.is_some();
+                    let opened = open_inbox(state, settings_tab).await;
+                    if acknowledge {
+                        let reply = if opened {
+                            ServerMsg::Accepted { request_id }
+                        } else {
+                            ServerMsg::Error {
+                                message: "Workspace settings unavailable".into(),
+                            }
+                        };
+                        let _ = ipc::write_msg(w, &reply).await;
+                    }
                 } else if !focus_inbox_request(state, &request_id) {
                     update_popup_focus(state, |focus| focus.claim_and_focus(&request_id));
                 }
@@ -6339,10 +6354,14 @@ async fn on_config_changed(state: &Arc<ServerState>) {
         ensure_inbound_listeners(state).await;
         ensure_ios_gateway(state).await;
     }
-    let inbox_changed = old.experimental.persistent_inbox != new.experimental.persistent_inbox;
+    let inbox_changed = old.experimental.persistent_inbox != new.experimental.persistent_inbox
+        || old.experimental.inbox_mini_style != new.experimental.inbox_mini_style
+        || old.experimental.inbox_raise_on_ask != new.experimental.inbox_raise_on_ask;
     if general_changed || inbox_changed {
         let mut general = new_general.unwrap_or(serde_json::Value::Null);
         general["persistentInbox"] = serde_json::Value::Bool(new.experimental.persistent_inbox);
+        general["inboxRaiseOnAsk"] = serde_json::json!(new.experimental.inbox_raise_on_ask);
+        general["inboxMiniStyle"] = serde_json::json!(new.experimental.inbox_mini_style);
         broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
     }
     if old.general.menu_bar_icon != new.general.menu_bar_icon
@@ -6354,9 +6373,11 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // window_effect 变更时也必须回收：热进程建窗材质在 spawn 时固化，
     // 待命期切到 Blur 若仍领用旧进程且上屏只挂玻璃，会半透明无材质。重建后按新效果 apply_surface。
     let effect_changed = old.general.window_effect != new.general.window_effect;
-    if general_changed || channels_changed {
+    // Tauri fixes macOS traffic light placement when the webview window is built.
+    let chrome_changed = cfg!(target_os = "macos") && inbox_changed;
+    if general_changed || channels_changed || chrome_changed {
         if warm_enabled(state) {
-            if effect_changed {
+            if effect_changed || chrome_changed {
                 recycle_warm(state);
             }
             maybe_topup_warm(state);

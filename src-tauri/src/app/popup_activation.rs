@@ -17,8 +17,11 @@ mod platform {
     use tauri::{AppHandle, Emitter, Manager};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
+    static RESTORED: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> =
+        std::sync::Mutex::new(None);
 
     unsafe extern "C" {
+        fn ah_mini_hover(window: *mut std::ffi::c_void, changed: extern "C" fn(bool));
         fn ah_popup_activation_observe(
             window: *mut std::ffi::c_void,
             changed: extern "C" fn(i32),
@@ -40,8 +43,50 @@ mod platform {
     }
 
     extern "C" fn minimized(value: i32) {
+        if value == 0 {
+            if let Some(sender) = RESTORED.lock().unwrap().take() {
+                let _ = sender.send(());
+            }
+        }
         if let Some(app) = APP.get() {
             let _ = app.emit("popup-inbox-minimized", value != 0);
+        }
+    }
+
+    // The Dock restores the old stacking order at the end of its animation. Raise only
+    // after didDeminiaturize, while the inbox transition lock serializes restorations.
+    pub async fn restore_minimized(window: &tauri::WebviewWindow) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        window
+            .with_webview(move |platform| {
+                // SAFETY: the WebView's NSWindow belongs to this main-thread callback.
+                let native = unsafe { &*platform.ns_window().cast::<objc2_app_kit::NSWindow>() };
+                if native.isMiniaturized() {
+                    *RESTORED.lock().unwrap() = Some(tx);
+                    native.deminiaturize(None);
+                } else {
+                    let _ = tx.send(());
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())
+    }
+
+    extern "C" fn mini_pointer(inside: bool) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit_to(
+                crate::app::inbox_window::LABEL,
+                "popup-mini-pointer",
+                inside,
+            );
+        }
+    }
+
+    pub fn observe_mini(window: &tauri::WebviewWindow) {
+        let _ = APP.set(window.app_handle().clone());
+        if let Ok(ptr) = window.ns_window() {
+            // SAFETY: registered once when creating the mini on the main thread.
+            unsafe { ah_mini_hover(ptr, mini_pointer) };
         }
     }
 
@@ -54,6 +99,9 @@ mod platform {
         })
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(super) use platform::{observe_mini, restore_minimized};
 
 /// Starts reporting changes (idempotent) and returns whether this process is the active application right now.
 /// The page asks once after it listens; later changes arrive as `popup-app-active` events.

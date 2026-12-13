@@ -92,7 +92,28 @@ export function createCore() {
     return { kind: "unchanged" };
   }
 
-  async function persist() {
+  // Changes also come from blur handlers. The host must be able to wait for the
+  // final write and leave the same form mounted when it fails.
+  const saveError = ref("");
+  let pending: Promise<void> | null = null;
+  function persist(): Promise<void> {
+    const write = pending ? pending.then(save, save) : save();
+    pending = write;
+    void write.then(() => settle(""), error => settle(String(error)));
+    function settle(error: string) {
+      if (pending === write) {
+        pending = null;
+        saveError.value = error;
+      }
+    }
+    return write;
+  }
+  async function flushSettings() {
+    while (pending) await pending.catch(() => {});
+    return !saveError.value;
+  }
+
+  async function save() {
     if (!config.value) return;
     const c = config.value.channels;
     const actions: SecretActions = {
@@ -176,16 +197,19 @@ export function createCore() {
     SECRET_PLACEHOLDER,
     savedTick,
     persist,
+    flushSettings,
+    saveError,
     clearSecret,
   };
 }
 
-export function createSettingsContext() {
+export function createSettingsContext(embedded?: { address: string; onNavigate: () => void; restart: () => void }) {
   const { t } = useI18n();
   const core = createCore();
-  const nav = useSettingsRoute(core.everydayIntegrationsReadOnly);
+  const nav = useSettingsRoute(core.everydayIntegrationsReadOnly,
+    embedded && resolveSettingsTarget(embedded.address)?.route, embedded?.onNavigate);
   const general = useGeneralSettings(core);
-  const updates = useAboutUpdates();
+  const updates = useAboutUpdates(embedded);
   const tasks = useAgentTasks(core, nav);
   const integration = useIntegration(core, tasks);
   // Channel state is shown on the remote pages and on the overview, so it is read only while one is open.

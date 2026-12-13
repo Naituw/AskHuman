@@ -100,6 +100,72 @@ private struct CollapseParams {
 // 18 p95GapMs
 typealias PopupCollapseDone = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<Double>?, Int32) -> Void
 
+final class PopupMotionClock: NSObject {
+    var displayLink: AnyObject?
+    var fallbackTimer: Timer?
+    /// Ends the run at its end time even when no frame ever arrives (see `startDeadline`).
+    var deadline: Timer?
+    private var tick: ((CFTimeInterval, CFTimeInterval) -> Void)?
+    private var finish: (() -> Void)?
+    private(set) var interval = 1.0 / 60.0
+
+    func start(_ window: NSWindow, durationMs: Double,
+               tick: @escaping (CFTimeInterval, CFTimeInterval) -> Void, finish: @escaping () -> Void) {
+        self.tick = tick
+        self.finish = finish
+        startClock(window)
+        startDeadline(durationMs)
+    }
+
+    /// The animation is time-based, so it also has to end by time. A display link only ticks while its display
+    /// scans out: with the display asleep (the Mac idle or locked) no tick ever arrives, so a run that waits for
+    /// "the last tick" never completes. Its caller then waits for a window change that only lands much later, when
+    /// the display wakes, long after the page gave up and returned to its previous state. The deadline places the
+    /// final frame and reports exactly as the last tick would; the display link merely supplies the frames between.
+    private func startDeadline(_ durationMs: Double) {
+        let grace = 0.25
+        let timer = Timer(timeInterval: durationMs / 1000 + grace, repeats: false) { [weak self] _ in
+            self?.finish?()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        deadline = timer
+    }
+
+    private func startClock(_ window: NSWindow) {
+        if #available(macOS 14.0, *) {
+            let link = window.displayLink(target: self, selector: #selector(linkTick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let now = CACurrentMediaTime()
+                self.tick?(now, now)
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            fallbackTimer = timer
+        }
+    }
+
+    func stop() {
+        if #available(macOS 14.0, *), let link = displayLink as? CADisplayLink { link.invalidate() }
+        displayLink = nil
+        fallbackTimer?.invalidate()
+        fallbackTimer = nil
+        deadline?.invalidate()
+        deadline = nil
+        tick = nil
+        finish = nil
+    }
+
+    @available(macOS 14.0, *)
+    @objc private func linkTick(_ link: CADisplayLink) {
+        interval = max(0.001, link.targetTimestamp - link.timestamp)
+        tick?(link.targetTimestamp, link.timestamp)
+    }
+}
+
 private var activeCollapseRun: CollapseRun?
 
 private final class CollapseRun: NSObject {
@@ -110,10 +176,7 @@ private final class CollapseRun: NSObject {
     let userData: UnsafeMutableRawPointer?
     let curve: CollapseBezier
 
-    var displayLink: AnyObject?
-    var fallbackTimer: Timer?
-    /// Ends the run at its end time even when no frame ever arrives (see `startDeadline`).
-    var deadline: Timer?
+    let clock = PopupMotionClock()
     var origin: CFTimeInterval = -1
     var wallStart = CACurrentMediaTime()
     var from = NSRect.zero
@@ -140,7 +203,7 @@ private final class CollapseRun: NSObject {
     var placedHeights: [Double] = []
     var startDelayMs = 0.0
     var lastStamp = 0.0
-    var interval = 1.0 / 60.0
+    var interval: Double { clock.interval }
     var maxError = 0.0
     var finished = false
     /// The whole change was applied in `begin()` as one placement.
@@ -236,54 +299,7 @@ private final class CollapseRun: NSObject {
             complete()
             return
         }
-        startClock()
-        startDeadline()
-    }
-
-    /// The animation is time-based, so it also has to end by time. A display link only ticks while its display
-    /// scans out: with the display asleep (the Mac idle or locked) no tick ever arrives, so a run that waits for
-    /// "the last tick" never completes. Its caller then waits for a window change that only lands much later, when
-    /// the display wakes, long after the page gave up and returned to its previous state. The deadline places the
-    /// final frame and reports exactly as the last tick would; the display link merely supplies the frames between.
-    private func startDeadline() {
-        let grace = 0.25
-        let timer = Timer(timeInterval: params.durationMs / 1000 + grace, repeats: false) { [weak self] _ in
-            self?.complete()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        deadline = timer
-    }
-
-    private func startClock() {
-        if #available(macOS 14.0, *) {
-            let link = window.displayLink(target: self, selector: #selector(linkTick(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            link.add(to: .main, forMode: .common)
-            displayLink = link
-        } else {
-            let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                let now = CACurrentMediaTime()
-                self.step(target: now, stamp: now)
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            fallbackTimer = timer
-        }
-    }
-
-    private func stopClock() {
-        if #available(macOS 14.0, *), let link = displayLink as? CADisplayLink { link.invalidate() }
-        displayLink = nil
-        fallbackTimer?.invalidate()
-        fallbackTimer = nil
-        deadline?.invalidate()
-        deadline = nil
-    }
-
-    @available(macOS 14.0, *)
-    @objc private func linkTick(_ link: CADisplayLink) {
-        interval = max(0.001, link.targetTimestamp - link.timestamp)
-        step(target: link.targetTimestamp, stamp: link.timestamp)
+        clock.start(window, durationMs: params.durationMs, tick: step, finish: complete)
     }
 
     private func axis(_ t: Double, _ start: Double, _ end: Double) -> Double {
@@ -365,7 +381,7 @@ private final class CollapseRun: NSObject {
     private func complete() {
         if finished { return }
         finished = true
-        stopClock()
+        clock.stop()
         if !instant { place(to, canvasX: canvasEnd, lightsAlpha: nil) }
         switch params.lights {
         // "settle" fades nothing but guarantees the final state (a resize that interrupted a fade-out).
@@ -385,7 +401,7 @@ private final class CollapseRun: NSObject {
     func cancel() {
         if finished { return }
         finished = true
-        stopClock()
+        clock.stop()
         report(cancelled: true)
     }
 

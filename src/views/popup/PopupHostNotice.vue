@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // What the popup window says about itself rather than about a request: it is being updated, a newer build is installed
-// and waits for a reload, the page is reloading, or the answer window was reopened. One capsule serves all four.
+// and waits for a reload, the page is reloading, or the answer window was reopened. The workspace keeps installation and reload outcomes in this same slot.
 //
-// On macOS the capsule sits in the title strip the traffic lights leave empty, where the Agent session title is drawn
+// The workspace uses the sidebar footer or a temporary notice. In the classic macOS popup the capsule sits in the title strip the traffic lights leave empty, where the Agent session title is drawn
 // (the page hides that title while a notice is up). It is out of flow, so it never pushes the navbar down, and its text
 // is part of the drag region, so the strip keeps its grip. Windows and Linux have a native title bar for that and no
 // title strip to borrow, so there the capsule takes a thin row at the top of the body instead.
@@ -10,51 +10,67 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-export type HostNoticeKind = "updating" | "reloading" | "outdated" | "recovered";
+export type HostNoticeKind = "updating" | "reloading" | "outdated" | "recovered" | "pending" | "reloaded" | "reloadFailed";
 
-const props = defineProps<{ kind: HostNoticeKind; busy?: boolean }>();
+const props = defineProps<{ kind: HostNoticeKind; busy?: boolean; workspace?: boolean; detail?: string | null }>();
 const emit = defineEmits<{ reload: []; dismiss: [] }>();
 const { t } = useI18n();
 
 // The sentences that already existed before the capsule; they stay the complete statement of each state.
 const SENTENCE = {
+  pending: "popup.update.pendingBanner",
+  reloaded: "popup.inbox.reloaded",
+  reloadFailed: "popup.inbox.notice.reloadFailed",
   updating: "popup.inbox.updating",
   reloading: "popup.inbox.reloading",
   outdated: "popup.inbox.hostOutdated",
   recovered: "popup.inbox.recovered",
 } as const;
 
-const sentence = computed(() => t(SENTENCE[props.kind]));
-const headline = computed(() => t(`popup.inbox.notice.${props.kind}`));
+const sentence = computed(() => props.kind === "reloadFailed" && props.detail ? props.detail : t(SENTENCE[props.kind]));
+const headline = computed(() => {
+  if (props.workspace && props.kind === "reloading") return t("popup.inbox.notice.reloadingWindow");
+  if (props.workspace && props.kind === "outdated") return t("popup.inbox.notice.updateReady");
+  return t(`popup.inbox.notice.${props.kind}`);
+});
 const note = computed(() => (props.kind === "updating" || props.kind === "recovered" ? t(`popup.inbox.notice.${props.kind}Note`) : ""));
 // Updating and reloading are in progress and offer nothing to press; the other two can be acted on or put away.
 const inProgress = computed(() => props.kind === "updating" || props.kind === "reloading");
-const dismissible = computed(() => props.kind === "outdated" || props.kind === "recovered");
+const actionable = computed(() => props.kind === "outdated" || props.kind === "reloadFailed");
+const dismissible = computed(() => actionable.value || props.kind === "recovered");
 </script>
 
 <template>
-  <div class="host-notice-bar">
+  <div class="host-notice-bar" data-tauri-drag-region>
     <div
       class="host-notice"
       :data-kind="kind"
-      :role="kind === 'recovered' ? 'alert' : 'status'"
+      :role="kind === 'recovered' || kind === 'reloadFailed' ? 'alert' : 'status'"
       :title="sentence"
       data-tauri-drag-region
     >
       <i v-if="inProgress" class="hn-spin" aria-hidden="true" data-tauri-drag-region></i>
+      <svg v-else-if="workspace && kind !== 'recovered'" class="hn-refresh" viewBox="0 0 24 24" aria-hidden="true">
+        <g v-if="kind === 'reloaded'"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.6 2.6 5.5-5.5"/></g>
+        <g v-else-if="kind === 'reloadFailed'"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.3m0 3.4v.2"/></g>
+        <g v-else-if="kind === 'pending'"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.5 2"/></g>
+        <path v-else d="M21.25 8.75a9.8 9.8 0 1 0-.82 8.25M21.25 4.5v4.25H17M12 16.5V9m-3 3 3-3 3 3"/>
+      </svg>
       <i v-else class="hn-dot" aria-hidden="true" data-tauri-drag-region></i>
       <span class="hn-text" aria-hidden="true" data-tauri-drag-region>
-        <b class="hn-head" data-tauri-drag-region>{{ headline }}</b><span v-if="note" class="hn-note" data-tauri-drag-region> · {{ note }}</span>
+        <b class="hn-head" data-tauri-drag-region>{{ headline }}</b>
+        <span v-if="workspace && kind === 'outdated'" class="hn-note">{{ t("popup.inbox.notice.keepDrafts") }}</span>
+        <span v-else-if="note" class="hn-note" data-tauri-drag-region>{{ workspace ? "" : " · " }}{{ note }}</span>
       </span>
       <span class="hn-sr">{{ sentence }}</span>
       <button
-        v-if="kind === 'outdated'"
+        v-if="actionable"
         type="button"
         class="hn-go"
         data-testid="host-notice-reload"
         :disabled="busy"
         @click="emit('reload')"
-      >{{ t("popup.inbox.reloadNow") }}</button>
+      >{{ t(kind === "reloadFailed" ? "popup.inbox.notice.retry" : workspace ? "popup.inbox.notice.reload" : "popup.inbox.reloadNow") }}</button>
       <button
         v-if="dismissible"
         type="button"

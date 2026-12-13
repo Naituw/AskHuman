@@ -112,6 +112,28 @@ describe("a session's notes in the inbox list", () => {
     await flushPromises();
   }
 
+  it.each([true, false])("shows a pending installation in just one location (workspace: %s)", async persistent => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "popup_inbox_init") return { ...await invoke(command, args), persistent };
+      if (command === "popup_update_state") return { available: false, pending: true };
+      return invoke(command, args);
+    });
+    const w = await mountInbox();
+    expect(w.find(".update-pending-banner").exists()).toBe(!persistent);
+    expect(w.find('.workspace-bottom [data-kind="pending"]').exists()).toBe(persistent);
+    if (!persistent) return;
+    expect(w.find(".hn-go").exists()).toBe(false);
+    mocks.events.get("popup-host-outdated")!({ payload: true });
+    await settle();
+    expect(w.findAll(".host-notice")).toHaveLength(1);
+    expect(w.find(".workspace-bottom .hn-go").exists()).toBe(true);
+    mocks.events.get("popup-host-outdated")!({ payload: false });
+    mocks.events.get("update-state")!({ payload: { available: false, pending: false } });
+    await settle();
+    expect(w.find(".host-notice, .update-pending-banner").exists()).toBe(false);
+  });
+
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
   const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-inbox-row]")).map(row => row.dataset.inboxRow);
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`)!;

@@ -123,6 +123,7 @@ pub struct Host<T> {
     focus: Option<String>,
     /// The user has an open workspace even when there are no outstanding requests.
     pub workspace_open: bool,
+    pending_settings: Vec<(String, tokio::sync::oneshot::Sender<()>)>,
     recovery_pid: Option<u32>,
     recovery_birth: Option<String>,
     /// The host of the current lease was restored from the previous image across a live update
@@ -153,6 +154,7 @@ impl<T> Default for Host<T> {
             recovered: false,
             focus: None,
             workspace_open: false,
+            pending_settings: Vec::new(),
             recovery_pid: None,
             recovery_birth: None,
             adopted: false,
@@ -219,7 +221,8 @@ impl<T: Clone> Host<T> {
             Phase::Connected(lease, tx) => {
                 let generation = lease.generation;
                 let tx = tx.clone();
-                if self.requests.is_empty() {
+                // Even without cards an open workspace can be editing settings.
+                if self.requests.is_empty() && !(self.workspace_open && self.reload_handoff) {
                     self.abandon_owned();
                     self.phase = Phase::Absent;
                     self.recovered = false;
@@ -295,7 +298,7 @@ impl<T: Clone> Host<T> {
         self.legacy_forms = None;
         self.reload_handoff = false;
         self.failures.clear();
-        if self.requests.is_empty() {
+        if self.requests.is_empty() && !self.workspace_open {
             return ReloadComplete::Idle {
                 old_tx,
                 waiters: pending.waiters,
@@ -514,9 +517,34 @@ impl<T: Clone> Host<T> {
             recovered: self.recovered,
         });
         self.phase = Phase::Connected(lease, tx);
+        self.flush_settings();
         // Authenticated: this host is no longer the daemon's to end on a timeout.
         self.owned_child = None;
         Some((generation, self.recovered))
+    }
+
+    /// Keep the caller waiting through cold start so it can open standalone on failure.
+    pub fn request_settings(&mut self, tab: String) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.pending_settings.push((tab, tx));
+        self.flush_settings();
+        rx
+    }
+
+    fn flush_settings(&mut self) {
+        let Some(tx) = self.sender() else { return };
+        for (tab, receipt) in self.pending_settings.drain(..) {
+            if !receipt.is_closed()
+                && tx
+                    .send(ServerMsg::FocusPopup {
+                        request_id: String::new(),
+                        settings_tab: Some(tab),
+                    })
+                    .is_ok()
+            {
+                let _ = receipt.send(());
+            }
+        }
     }
 
     pub fn sender(&self) -> Option<UnboundedSender<ServerMsg>> {
@@ -621,6 +649,7 @@ impl<T: Clone> Host<T> {
             }
         }
         self.workspace_open = false;
+        self.pending_settings.clear();
         if self.requests.is_empty() && !prewarm {
             return Recovery::Idle;
         }
@@ -816,6 +845,76 @@ mod tests {
             ServerMsg::PopupHostShutdown
         ));
     }
+    #[test]
+    fn an_empty_workspace_can_decline_reload_while_settings_are_unsaved() {
+        let mut host = Host::<()>::default();
+        let lease = host.start().unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        host.connect(&lease.token, tx).unwrap();
+        host.workspace_open = true;
+        host.set_reload_handoff(true);
+        for ok in [false, true] {
+            let ReloadStart::WaitHandoff {
+                generation,
+                handoff_id,
+                ..
+            } = host.request_reload(false, None)
+            else {
+                panic!()
+            };
+            let result = host.complete_reload(generation, &handoff_id, ok);
+            if ok {
+                assert!(matches!(
+                    result,
+                    ReloadComplete::Restart {
+                        pending_count: 0,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(matches!(result, ReloadComplete::Aborted { .. }));
+                assert!(host.sender().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn failed_start_releases_the_settings_caller_to_open_standalone() {
+        let mut host = Host::<()>::default();
+        let lease = host.start().unwrap();
+        let mut receipt = host.request_settings("general".into());
+        host.disconnected(lease.generation, Instant::now(), false);
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+    }
+
+    #[test]
+    fn settings_follow_authentication_and_preserve_the_full_target() {
+        let mut host = Host::<()>::default();
+        let lease = host.start().unwrap();
+        let mut receipt = host.request_settings("remote/telegram#token".into());
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        host.connect(&lease.token, tx).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ServerMsg::PopupHostAccepted { .. })
+        ));
+        assert!(
+            matches!(rx.try_recv(), Ok(ServerMsg::FocusPopup { settings_tab: Some(tab), .. }) if tab == "remote/telegram#token")
+        );
+        assert_eq!(receipt.try_recv(), Ok(()));
+        assert_eq!(host.request_settings(String::new()).try_recv(), Ok(()));
+        assert!(
+            matches!(rx.try_recv(), Ok(ServerMsg::FocusPopup { settings_tab: Some(tab), .. }) if tab.is_empty())
+        );
+    }
+
     #[test]
     fn workspace_focus_survives_a_cold_start_but_a_gone_row_is_never_retargeted() {
         let mut host = Host::<()>::default();

@@ -1,5 +1,6 @@
 //! The workspace and its compact notification share one Popup Host and one request ledger.
-use super::popup_inbox::Inbox;
+use super::{inbox_flight, popup_inbox::Inbox};
+use crate::config::InboxMiniStyle;
 use crate::ipc::ClientMsg;
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -24,8 +25,25 @@ pub(super) fn append_theme(url: &mut String, theme: crate::config::ThemeMode) {
 #[derive(Default)]
 pub struct Mini {
     list: Mutex<Option<List>>,
+    style: Mutex<InboxMiniStyle>,
+    pub(super) flight: inbox_flight::Flight,
+    closing: AtomicBool,
+    transition: tokio::sync::Mutex<()>,
     requested: AtomicBool,
     placed: Mutex<Option<PhysicalPosition<i32>>>,
+}
+
+pub(super) fn update_style(app: &AppHandle, style: InboxMiniStyle) {
+    let state = app.state::<Mini>();
+    let mut previous = state.style.lock().unwrap();
+    if *previous != style {
+        *previous = style;
+        drop(previous);
+        state.flight.stop(app, None);
+        if state.requested.load(Ordering::SeqCst) {
+            let _ = app.emit("popup-mini-changed", ());
+        }
+    }
 }
 
 fn position_file() -> std::path::PathBuf {
@@ -37,7 +55,7 @@ fn position(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
         let current = mini.outer_position().ok()?;
         let state = app.state::<Mini>();
         let mut placed = state.placed.lock().unwrap();
-        if placed.is_none() {
+        if placed.is_none() || !mini.is_visible().unwrap_or(false) {
             return serde_json::from_slice(&std::fs::read(position_file()).ok()?).ok();
         }
         if placed.is_some_and(|p| p != current) {
@@ -51,6 +69,13 @@ fn position(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
         return Some(current);
     }
     serde_json::from_slice(&std::fs::read(position_file()).ok()?).ok()
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    style: InboxMiniStyle,
+    #[serde(flatten)]
+    list: List,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -68,6 +93,12 @@ struct Row {
     id: String,
     members: Vec<String>,
     title: String,
+    sequence: u64,
+    arrived: u64,
+    agent: String,
+    body: String,
+    question: String,
+    answers: Vec<String>,
     badge: String,
     kind: String,
     session: Option<String>,
@@ -78,17 +109,38 @@ struct Row {
     droppable: bool,
 }
 
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    #[default]
+    Mini,
+    Quiet,
+    Raise,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Action {
     Read,
     Present,
+    Fly {
+        id: String,
+        x: f64,
+        y: f64,
+    },
+    FlightReady,
+    FlightEnded {
+        id: String,
+    },
     Update {
         list: List,
         arrival: Option<String>,
+        #[serde(default)]
+        delivery: Delivery,
         foreground: bool,
     },
     Reveal,
+    SettingsClosed,
     Resume {
         open: bool,
         minimized: bool,
@@ -108,13 +160,16 @@ pub enum Action {
 
 fn hide(app: &AppHandle) {
     let state = app.state::<Mini>();
+    state.closing.store(false, Ordering::SeqCst);
     state.requested.store(false, Ordering::SeqCst);
+    state.flight.stop(app, None);
     if let Some(list) = state.list.lock().unwrap().as_mut() {
         list.arrivals.clear();
     }
     if let Some(mini) = app.get_webview_window(LABEL) {
         let _ = position(app);
         let _ = mini.hide();
+        let _ = mini.emit_to(LABEL, "popup-mini-hidden", ());
     }
 }
 
@@ -139,6 +194,7 @@ fn mini_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         return Ok(mini);
     }
     let config = crate::config::AppConfig::load_without_secrets();
+    *app.state::<Mini>().style.lock().unwrap() = config.experimental.inbox_mini_style;
     let lang = crate::i18n::Lang::resolve(&config.general.language);
     let mut url = format!("index.html?view=popup-mini&lang={}", lang.code());
     append_theme(&mut url, config.general.theme);
@@ -164,6 +220,7 @@ fn mini_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     {
         let w = mini.clone();
         mini.run_on_main_thread(move || {
+            super::popup_activation::observe_mini(&w);
             if let Ok(ptr) = w.ns_window() {
                 // SAFETY: the window belongs to the running UI thread.
                 let native = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
@@ -206,7 +263,7 @@ fn avoid_capsule(monitor: &tauri::Monitor, x: i32, y: i32, width: i32, height: i
 }
 
 #[cfg(target_os = "linux")]
-fn notify_desktop(app: &AppHandle, list: &List, arrival: &str) {
+fn notify_desktop(app: &AppHandle, list: &List, arrival: &str, quiet: bool) {
     let Some(row) = list
         .rows
         .iter()
@@ -218,7 +275,11 @@ fn notify_desktop(app: &AppHandle, list: &List, arrival: &str) {
     let title = row.title.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = tokio::process::Command::new("notify-send")
+        let mut command = tokio::process::Command::new("notify-send");
+        if quiet {
+            command.arg("--hint=boolean:suppress-sound:true");
+        }
+        let result = command
             .args([
                 "--app-name=AskHuman",
                 "--action=default=AskHuman",
@@ -243,8 +304,19 @@ fn request_list(app: &AppHandle) -> tauri::Result<()> {
     app.emit("popup-mini-changed", ())
 }
 
+fn mini_size(style: InboxMiniStyle, rows: usize, available: f64) -> (f64, f64) {
+    match style {
+        InboxMiniStyle::List => {
+            let count = rows.min(if available < 620. { 2 } else { 3 });
+            (322., 44. + 66. * count as f64)
+        }
+        InboxMiniStyle::Card => (304., 88.),
+        InboxMiniStyle::Line => (270., 46.),
+    }
+}
+
 // Show only after Vue has rendered the clickable rows, including on a cold WebView.
-fn display(app: &AppHandle, mini: &WebviewWindow) -> tauri::Result<()> {
+async fn display(app: &AppHandle, mini: &WebviewWindow, main: &WebviewWindow) -> tauri::Result<()> {
     let state = app.state::<Mini>();
     if !state.requested.load(Ordering::SeqCst) {
         return Ok(());
@@ -258,7 +330,14 @@ fn display(app: &AppHandle, mini: &WebviewWindow) -> tauri::Result<()> {
     else {
         return Ok(());
     };
-    let previous = position(app);
+    let closing = state.closing.swap(false, Ordering::SeqCst);
+    let previous = position(app).or_else(|| {
+        if closing {
+            main.outer_position().ok()
+        } else {
+            None
+        }
+    });
     let monitor = previous
         .and_then(|p| {
             app.monitor_from_point(p.x as f64, p.y as f64)
@@ -275,17 +354,15 @@ fn display(app: &AppHandle, mini: &WebviewWindow) -> tauri::Result<()> {
         let work = m.work_area();
         let scale = m.scale_factor();
         let margin = (12. * scale) as i32;
-        let width = (322. * scale)
+        let (w, h) = mini_size(
+            *state.style.lock().unwrap(),
+            rows,
+            work.size.width as f64 / scale,
+        );
+        let width = (w * scale)
             .round()
             .min((work.size.width as i32 - margin * 2).max(1) as f64) as i32;
-        let count = rows.min(if work.size.width as f64 / scale < 620. {
-            2
-        } else {
-            3
-        });
-        let height = ((44. + 66. * count as f64) * scale)
-            .round()
-            .min(work.size.height as f64) as i32;
+        let height = (h * scale).round().min(work.size.height as f64) as i32;
         let left = work.position.x + margin;
         let right = (work.position.x + work.size.width as i32 - width - margin).max(left);
         let top = work.position.y + margin;
@@ -311,7 +388,7 @@ fn display(app: &AppHandle, mini: &WebviewWindow) -> tauri::Result<()> {
         if mini.outer_size()? != size {
             mini.set_size(size)?;
         }
-        if previous != Some(target) || !mini.is_visible()? {
+        if mini.outer_position()? != target || !mini.is_visible()? {
             #[cfg(target_os = "linux")]
             if super::popup_preview::can_position(&mini.as_ref().window()) {
                 mini.set_position(target)?;
@@ -321,35 +398,117 @@ fn display(app: &AppHandle, mini: &WebviewWindow) -> tauri::Result<()> {
             *app.state::<Mini>().placed.lock().unwrap() = Some(target);
         }
     }
+    if closing {
+        #[cfg(target_os = "macos")]
+        if !mini.is_visible()? && state.requested.load(Ordering::SeqCst) {
+            animate(main, mini, true).await?;
+        }
+        main.hide()?;
+    }
     if !mini.is_visible()? && state.requested.load(Ordering::SeqCst) {
         mini.show()?;
     }
     Ok(())
 }
 
-fn open(app: &AppHandle, main: &WebviewWindow, inbox: &Inbox) -> tauri::Result<()> {
+#[cfg(target_os = "macos")]
+async fn animate(
+    main: &WebviewWindow,
+    mini: &WebviewWindow,
+    collapsing: bool,
+) -> tauri::Result<()> {
+    use std::ffi::c_void;
+    use tokio::sync::oneshot;
+    unsafe extern "C" {
+        fn ah_inbox_transition(
+            web: *mut c_void,
+            mini: *mut c_void,
+            collapsing: bool,
+            done: extern "C" fn(*mut c_void),
+            user: *mut c_void,
+        );
+    }
+    extern "C" fn done(user: *mut c_void) {
+        // SAFETY: Swift calls this exactly once, including the reduced-motion path.
+        let sender = unsafe { Box::from_raw(user.cast::<oneshot::Sender<()>>()) };
+        let _ = sender.send(());
+    }
+    let (tx, rx) = oneshot::channel::<()>();
+    let w = mini.clone();
+    main.with_webview(move |platform| {
+        if let Ok(native) = w.ns_window() {
+            // SAFETY: both views are owned by the GUI thread. Swift retains them during motion.
+            unsafe {
+                ah_inbox_transition(
+                    platform.inner(),
+                    native,
+                    collapsing,
+                    done,
+                    Box::into_raw(Box::new(tx)).cast(),
+                );
+            }
+        }
+    })?;
+    let _ = rx.await;
+    Ok(())
+}
+
+async fn open(
+    app: &AppHandle,
+    main: &WebviewWindow,
+    inbox: &Inbox,
+    activate: bool,
+) -> Result<(), String> {
+    restore(app, main).await.map_err(|err| err.to_string())?;
+    if activate {
+        focus(main).map_err(|err| err.to_string())?;
+    } else {
+        #[cfg(target_os = "macos")]
+        if main.is_minimized().map_err(|err| err.to_string())? {
+            super::popup_activation::restore_minimized(main).await?;
+        }
+        super::popup_transition::front(main).await?;
+    }
+    // An empty FocusRequest only records workspace_open in the daemon.
+    let _ = inbox.send(ClientMsg::FocusRequest {
+        request_id: String::new(),
+        settings_tab: None,
+    });
+    Ok(())
+}
+
+async fn restore(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    if !main.is_visible()? && !main.is_minimized()? {
+        if let Some(mini) = app
+            .get_webview_window(LABEL)
+            .filter(|w| w.is_visible().unwrap_or(false))
+        {
+            let _ = position(app);
+            animate(main, &mini, false).await?;
+        }
+    }
     hide(app);
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
-    main.set_always_on_top(false)?;
+    main.set_always_on_top(false)
+}
+
+fn focus(main: &WebviewWindow) -> tauri::Result<()> {
     if main.is_minimized()? {
         main.unminimize()?;
     }
     if !main.is_visible()? {
         main.show()?;
     }
-    main.set_focus()?;
-    let _ = inbox.send(ClientMsg::FocusRequest {
-        request_id: String::new(),
-    });
-    Ok(())
+    main.set_focus()
 }
 
 #[tauri::command]
 pub async fn popup_workspace(
     window: WebviewWindow,
     action: Action,
-) -> Result<Option<List>, String> {
+) -> Result<Option<Snapshot>, String> {
     let app = window.app_handle();
     let inbox = app.state::<Inbox>();
     if !inbox.persistent() {
@@ -364,10 +523,36 @@ pub async fn popup_workspace(
             if let Some(list) = current.as_mut() {
                 list.arrivals.clear();
             }
-            return Ok(snapshot);
+            let style = *mini.style.lock().unwrap();
+            return Ok(snapshot.map(|list| Snapshot { style, list }));
         }
-        Action::Present if window.label() == LABEL => display(app, &window),
+        Action::Present if window.label() == LABEL => {
+            let _guard = mini.transition.lock().await;
+            display(app, &window, &main).await
+        }
         Action::Present => return Err("Expected the notification window".to_owned()),
+        Action::Fly { id, x, y } if window.label() == LABEL => {
+            let _guard = mini.transition.lock().await;
+            let badge = mini.list.lock().unwrap().as_ref().and_then(|list| {
+                list.rows
+                    .iter()
+                    .find(|row| row.members.contains(&id))
+                    .map(|row| row.badge.clone())
+            });
+            if let Some(badge) = badge.filter(|_| mini.requested.load(Ordering::SeqCst)) {
+                mini.flight.start(&window, id, badge, x, y)
+            } else {
+                Ok(())
+            }
+        }
+        Action::FlightReady if window.label() == inbox_flight::LABEL => mini.flight.sync(app),
+        Action::FlightEnded { id } if window.label() == inbox_flight::LABEL => {
+            mini.flight.stop(app, Some(&id));
+            Ok(())
+        }
+        Action::Fly { .. } | Action::FlightReady | Action::FlightEnded { .. } => {
+            return Err("Unexpected flight window".to_owned());
+        }
         Action::Select { id } => {
             if id.is_empty() || inbox.request(&id).is_ok() {
                 inbox.request_focus(app, id);
@@ -384,7 +569,15 @@ pub async fn popup_workspace(
             }
             Ok(())
         }
-        Action::Reveal => open(app, &main, &inbox),
+        Action::Reveal => {
+            let _guard = mini.transition.lock().await;
+            open(app, &main, &inbox, true).await?;
+            Ok(())
+        }
+        Action::SettingsClosed => {
+            inbox.settings_closed(app);
+            Ok(())
+        }
         Action::Resume {
             open,
             minimized,
@@ -411,6 +604,7 @@ pub async fn popup_workspace(
                 }
                 let _ = inbox.send(ClientMsg::FocusRequest {
                     request_id: String::new(),
+                    settings_tab: None,
                 });
             }
             if mini {
@@ -438,11 +632,13 @@ pub async fn popup_workspace(
                 inbox.idle(app);
                 return Ok(None);
             }
-            request_list(app).and_then(|()| main.hide())
+            mini.closing.store(true, Ordering::SeqCst);
+            request_list(app)
         }
         Action::Update {
             mut list,
             arrival,
+            delivery,
             foreground,
         } => {
             if list.rows.is_empty() || !inbox.pending() {
@@ -454,8 +650,16 @@ pub async fn popup_workspace(
             let background = !foreground
                 || !main.is_visible().unwrap_or(false)
                 || main.is_minimized().unwrap_or(false);
-            if arrival.is_some() {
+            if arrival.is_some() && delivery != Delivery::Quiet {
                 inbox.notify_arrival(&main);
+            }
+            if background && delivery == Delivery::Raise {
+                let _guard = mini.transition.lock().await;
+                if arrival.as_ref().is_some_and(|id| inbox.request(id).is_ok()) {
+                    *mini.list.lock().unwrap() = Some(list);
+                    open(app, &main, &inbox, false).await?;
+                }
+                return Ok(None);
             }
             let visible = mini.requested.load(Ordering::SeqCst);
             #[cfg(target_os = "linux")]
@@ -464,12 +668,17 @@ pub async fn popup_workspace(
                 && !super::popup_preview::can_position(&main.as_ref().window())
             {
                 if let Some(id) = arrival.as_ref() {
-                    notify_desktop(app, &list, id);
+                    notify_desktop(app, &list, id, delivery == Delivery::Quiet);
                 }
                 *mini.list.lock().unwrap() = Some(list);
                 return Ok(None);
             }
             let show = background && arrival.is_some();
+            if let Some(id) = mini.flight.active() {
+                if !list.rows.iter().any(|r| r.members.contains(&id)) {
+                    mini.flight.stop(app, Some(&id));
+                }
+            }
             {
                 let mut current = mini.list.lock().unwrap();
                 if let Some(previous) = current.take() {
@@ -489,4 +698,20 @@ pub async fn popup_workspace(
     };
     result.map_err(|err| err.to_string())?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_controls_size_independently_of_the_number_of_messages() {
+        for rows in [1, 2, 8] {
+            assert_eq!(mini_size(InboxMiniStyle::Card, rows, 390.), (304., 88.));
+            assert_eq!(mini_size(InboxMiniStyle::Line, rows, 1024.), (270., 46.));
+        }
+        assert_eq!(mini_size(InboxMiniStyle::List, 1, 1024.), (322., 110.));
+        assert_eq!(mini_size(InboxMiniStyle::List, 5, 390.), (322., 176.));
+        assert_eq!(mini_size(InboxMiniStyle::List, 5, 1024.), (322., 242.));
+    }
 }

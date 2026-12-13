@@ -2,20 +2,24 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import "./workspace.css";
 import { DRAG } from "./inboxDrop";
 import BrandBadge from "../setup/BrandBadge.vue";
-import InboxArrivalNotice from "./InboxArrivalNotice.vue";
-import { workspace, type CompactList } from "./inboxWorkspace";
+import InboxMiniMessage from "./InboxMiniMessage.vue";
+import { workspace, workspaceTitleDrag, type MiniSnapshot } from "./inboxWorkspace";
 
 const { t } = useI18n();
-const list = ref<CompactList>({ pending: 0, notes: 0, rows: [], arrivals: [] });
+const titleDrag = workspaceTitleDrag(() => void getCurrentWindow().startDragging());
+const list = ref<MiniSnapshot>({ style: "card", pending: 0, notes: 0, rows: [], arrivals: [] });
 const nav = ref<HTMLElement>();
-const notice = ref<InstanceType<typeof InboxArrivalNotice>>();
+const message = ref<InstanceType<typeof InboxMiniMessage>>();
 const highlighted = ref(new Set<string>());
 const outside = ref("");
 const dropTarget = ref("");
+const draggingFile = ref(false);
+const hovering = ref(false);
 const listeners: UnlistenFn[] = [];
 const flashes = new Map<string, ReturnType<typeof setTimeout>>();
 let dwell: ReturnType<typeof setTimeout>;
@@ -23,14 +27,22 @@ let refreshing = Promise.resolve();
 function rowElement(id: string) {
   return nav.value?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
 }
-function measure(id: string) {
-  const badge = rowElement(id)?.querySelector(".compact-icon")?.getBoundingClientRect();
-  const frame = nav.value?.parentElement?.getBoundingClientRect();
-  if (!badge || !frame) return null;
-  return {
-    origin: { x: frame.width - 50, y: 40 },
-    target: { x: badge.left - frame.left + badge.width / 2, y: badge.top - frame.top + badge.height / 2 },
-  };
+function landing(id: string) {
+  if (list.value.style !== "list") {
+    // The rolling packet is transformed. Measure the resting layout, not a frame of the flip.
+    const icon = message.value?.$el.querySelector(".sig") as HTMLElement | undefined;
+    if (!icon) return;
+    let x = icon.offsetWidth / 2, y = icon.offsetHeight / 2;
+    for (let el: HTMLElement | null = icon; el; el = el.offsetParent as HTMLElement | null) {
+      x += el.offsetLeft;
+      y += el.offsetTop;
+    }
+    return { x, y };
+  }
+  const icon = outside.value === id ? nav.value?.parentElement?.querySelector(".jump")
+    : rowElement(id)?.querySelector(".compact-icon");
+  const box = icon?.getBoundingClientRect();
+  if (box) return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
 }
 function highlight(id: string) {
   const row = list.value.rows.find(r => r.members.includes(id));
@@ -50,7 +62,6 @@ function highlight(id: string) {
     highlighted.value.delete(row.id);
     flashes.delete(row.id);
   }, 5000));
-  void notice.value?.play(row.id, row.badge);
 }
 async function refresh() {
   const next = await workspace({ kind: "read" });
@@ -64,7 +75,18 @@ async function refresh() {
   await nextTick();
   if (anchor?.isConnected && top !== undefined && nav.value) nav.value.scrollTop += anchor.offsetTop - top;
   await workspace({ kind: "present" });
-  for (const id of next.arrivals) highlight(id);
+  if (!next.arrivals.length) return;
+  if (nav.value) for (const id of next.arrivals) highlight(id);
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  await nextTick();
+  for (const id of [...next.arrivals].reverse()) {
+    const row = next.rows.find(r => r.members.includes(id));
+    const target = row && landing(row.id);
+    if (target) {
+      await workspace({ kind: "fly", id, ...target });
+      break;
+    }
+  }
 }
 function update() {
   refreshing = refreshing.then(refresh, refresh);
@@ -79,7 +101,15 @@ function choose(id = "") { void workspace({ kind: "select", id }); }
 onMounted(async () => {
   listeners.push(await listen("popup-mini-changed", update));
   listeners.push(await listen("popup-displays-changed", update));
+  listeners.push(await listen<boolean>("popup-mini-pointer", ({ payload }) => { hovering.value = payload; }));
+  listeners.push(await listen("popup-mini-hidden", () => {
+    hovering.value = false;
+    aim("");
+    draggingFile.value = false;
+    if (list.value.style !== "list") list.value.rows = [];
+  }));
   listeners.push(await getCurrentWebview().onDragDropEvent(({ payload }) => {
+    draggingFile.value = payload.type === "enter" || payload.type === "over";
     if (payload.type === "leave") { aim(""); void emit("popup-mini-hover", ""); return; }
     const { x,y } = payload.position;
     const id = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)?.closest<HTMLElement>("[data-id]")?.dataset.id || "";
@@ -99,8 +129,11 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section class="compact-inbox">
-    <header data-tauri-drag-region>
+  <InboxMiniMessage ref="message" v-if="list.style !== 'list' && list.rows.length" :key="list.style" :list="list"
+    :hovering="hovering" @pointerenter="hovering = true" @pointerleave="hovering = false"
+    :dragging-file="draggingFile" :target="!!dropTarget" @select="choose" @hide="workspace({ kind: 'hide' })" />
+  <section v-else-if="list.style === 'list'" class="compact-inbox">
+    <header data-tauri-drag-region @pointerdown="titleDrag">
       <strong data-tauri-drag-region>{{ t("popup.inbox.pending") }} {{ list.pending }}</strong>
       <span v-if="list.notes" class="notes" data-tauri-drag-region>{{ t("popup.inbox.notes") }} {{ list.notes }}</span>
       <button :aria-label="t('popup.workspace.enter')" :title="t('popup.workspace.enter')" @click="choose()">
@@ -121,7 +154,6 @@ onBeforeUnmount(() => {
       </button>
     </nav>
     <button v-if="outside" class="jump" @click="rowElement(outside)?.focus(); outside = ''">{{ t("popup.workspace.next") }}</button>
-    <InboxArrivalNotice ref="notice" :measure="measure" />
   </section>
 </template>
 <style scoped>

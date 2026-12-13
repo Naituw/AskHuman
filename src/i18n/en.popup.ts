@@ -121,7 +121,13 @@ export default {
     },
   },
   popup: {
+    settingsPanel: {
+      done: "Done", back: "Back to settings", arrivals: "{n} new message | {n} new messages", view: "View",
+      saving: "Saving…", failed: "Changes could not be saved", retry: "Retry", loadError: "Could not load settings",
+    },
     workspace: {
+      options: "Options", optionCount: "{n} option | {n} options",
+      asks: "Asks",
       previousQuestion: "Prev",
       nextQuestion: "Next",
       devices: "All Devices",
@@ -157,6 +163,9 @@ export default {
       reloaded: "Popup reloaded. Your drafts were preserved.",
       // The short words of the window's title-strip notice; the sentences above are its hover text and what a screen reader hears.
       notice: {
+        updateReady: "Update ready", pending: "Update pending", reloadingWindow: "Reloading…",
+        reloaded: "Window reloaded", reloadFailed: "Reload failed", retry: "Retry",
+        keepDrafts: "Keeps drafts", reload: "Reload",
         updating: "Updating AskHuman", updatingNote: "Input kept",
         reloading: "Reloading, keeping drafts…",
         outdated: "New version ready",

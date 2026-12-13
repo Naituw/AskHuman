@@ -1,7 +1,7 @@
-import { defineComponent, h, onBeforeUnmount, onMounted, type PropType } from "vue";
+import { defineComponent, h, ref, onBeforeUnmount, onMounted, type PropType } from "vue";
 import type { PopupScope } from "./usePopupCore";
 
-type FakeEntry = { id: string; scope: PopupScope };
+type FakeEntry = { id: string; scope: PopupScope; contexts: { ctx: { updatePending: { value: boolean } } } };
 
 export function fakePopupMember(setup: (scope: PopupScope) => void) {
   return defineComponent({
@@ -11,7 +11,7 @@ export function fakePopupMember(setup: (scope: PopupScope) => void) {
     },
     setup({ scope, register }) {
       setup(scope);
-      onBeforeUnmount(register({ id: scope.requestId, scope }));
+      onBeforeUnmount(register({ id: scope.requestId, scope, contexts: { ctx: { updatePending: ref(false) } } }));
       return () => null;
     },
   });

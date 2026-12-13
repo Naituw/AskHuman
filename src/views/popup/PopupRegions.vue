@@ -188,7 +188,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
 </script>
 
 <template>
-  <div v-if="!hasDisplayedCard" class="popup popup-status">
+  <div v-if="!hasDisplayedCard" class="popup popup-status" data-tauri-drag-region>
     <p v-if="page.loadError.value" class="status-error">
       {{ t("popup.loadError", { msg: page.loadError.value }) }}
     </p>

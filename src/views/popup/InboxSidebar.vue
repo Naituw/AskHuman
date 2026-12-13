@@ -8,6 +8,8 @@ import BrandBadge from "../setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import InboxFadeText from "./InboxFadeText.vue";
+import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
@@ -58,7 +60,7 @@ const emit = defineEmits<{
   /** Change which sources the list displays. */
   filterMac: [id: string];
 }>();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const scope = computed(() => props.macFilter && props.macFilter !== "all"
   ? props.macFilters?.find(m => m.id === props.macFilter)
   : undefined);
@@ -103,10 +105,7 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 
 const isFolded = (row: PageRow) => row.memberIds.length > 1;
 const isMixed = (row: PageRow) => row.askId !== null && row.noteCount > 0;
-// A folded row says what it folds. An Agent's away report is a note of its own colour, so it gets its own tag next to the
-// one that counts the ordinary notes (the tag's count leaves the report out). A tag leading the title belongs to the row of a
-// note itself. A question that came with notes is a question, so it has no such tag: what came with it is a quiet count on
-// the second line, whose tooltip and the screen reader's words say the "+N".
+// A question with notes keeps its question preview. Count ordinary notes and away reports separately.
 const plainNotes = (row: PageRow) => row.noteCount - row.reportCount;
 const reportTag = (row: PageRow) => isMixed(row)
   ? t("popup.inbox.reportWithAsk", { n: row.reportCount })
@@ -171,8 +170,8 @@ function chooseFromMenu(act: (row: PageRow) => void) {
             :type="devices ? 'button' : undefined" :aria-haspopup="devices ? 'menu' : undefined"
             :aria-expanded="devices ? !!deviceMenu : undefined" :title="devices ? t('popup.inbox.filterByMac') : undefined"
             :data-tauri-drag-region="devices ? undefined : 'deep'" @click="devices && toggleActions($event, true)">
-            <b v-if="scope">{{ scope.label }}</b>
-            <span v-if="!scope || summary.pending || !summary.notes">{{ t("popup.inbox.pending") }} {{ summary.pending }}</span>
+            <b v-if="scope" :title="scope.label">{{ scope.label }}</b>
+            <span v-if="!scope || summary.pending || !summary.notes">{{ t("popup.workspace.asks") }} {{ summary.pending }}</span>
             <span v-if="summary.notes" class="note-total">{{ t("popup.inbox.notes") }} {{ summary.notes }}</span>
             <svg v-if="devices" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.4 3.5-3.4" /></svg>
           </component>
@@ -248,24 +247,42 @@ function chooseFromMenu(act: (row: PageRow) => void) {
                 </span>
               </span>
               <span class="inbox-row-content">
-                <strong><span v-if="row.hostName && (!persistent || group.rows.some(other => other.hostName !== row.hostName))" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <strong v-if="!persistent"><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span v-if="showRowMeta(row)" class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
-                  <span v-if="!hasKnownAgent(row.face)" class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
-                  <template v-if="row.sessionTitle">
-                    <span v-if="!hasKnownAgent(row.face)" class="inbox-source-separator" aria-hidden="true">/</span>
-                    <span class="inbox-session" :title="row.sessionTitle">
-                      <SessionIcon v-if="!persistent" />
-                      <span class="inbox-session-title" :title="row.sessionTitle">{{ row.sessionTitle }}</span>
-                    </span>
+                  <template v-if="persistent">
+                    <span v-if="row.hostName && group.rows.some(other => other.hostName !== row.hostName)"
+                      class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span>
+                    <InboxFadeText class="inbox-session-title" :text="row.sessionTitle || agentLabel(row.face)"
+                      :title="row.sessionTitle || agentLabel(row.face)" />
+                    <span v-if="isFolded(row)" class="inbox-sr-only">{{ foldedLabel(row) }}</span>
+                  </template>
+                  <template v-else>
+                    <span v-if="!hasKnownAgent(row.face)" class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
+                    <template v-if="row.sessionTitle">
+                      <span v-if="!hasKnownAgent(row.face)" class="inbox-source-separator" aria-hidden="true">/</span>
+                      <span class="inbox-session" :title="row.sessionTitle">
+                        <SessionIcon />
+                        <span class="inbox-session-title" :title="row.sessionTitle">{{ row.sessionTitle }}</span>
+                      </span>
+                    </template>
                   </template>
                   <!-- What came with a question: the notes and away reports as counts. The words are in the title's screen reader text. -->
                   <span v-if="isMixed(row)" class="inbox-row-counts" aria-hidden="true">
                     <span v-if="row.reportCount" class="inbox-row-count" data-kind="report" :title="reportTag(row)"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ row.reportCount }}</span>
                     <span v-if="plainNotes(row)" class="inbox-row-count" data-kind="note" :title="noteTag(row)"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>{{ plainNotes(row) }}</span>
                   </span>
-                  <em v-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
-                  <time v-if="persistent">{{ timeLabel(row.faceTime) }}</time>
+                  <template v-if="persistent">
+                    <span v-if="isMixed(row) && row.reportCount && plainNotes(row)" class="inbox-combined-count"
+                      aria-hidden="true" :title="foldedLabel(row)">+{{ row.noteCount }}</span>
+                    <span v-if="row.hasDraft" class="inbox-draft" role="img"
+                      :aria-label="t('popup.inbox.draft')" :title="t('popup.inbox.draft')">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 14 1-3.9L11.2 2a1.52 1.52 0 0 1 2.1 0l.65.65a1.5 1.5 0 0 1 0 2.12L5.9 13Z"/><path d="m10 3.5 2.6 2.6"/></svg>
+                    </span>
+                    <time>{{ timeLabel(row.faceTime) }}</time>
+                  </template>
+                  <em v-else-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
                 </span>
+                <InboxWorkspacePreview v-if="persistent" :row="row" />
               </span>
             </button>
             <div class="row-flags">
@@ -293,16 +310,19 @@ function chooseFromMenu(act: (row: PageRow) => void) {
           <button class="btn" @click="emit('filterMac','all')">{{ t("popup.workspace.all") }}</button>
         </div>
       </nav>
-      <div v-if="persistent" class="workspace-tools" :aria-label="t('popup.workspace.tools')">
-        <button v-for="tool in tools" :key="tool" type="button" @click="emit('tool', tool)">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path v-if="tool === 'agents'" d="M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4"/>
-            <path v-else-if="tool === 'todos'" d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9"/>
-            <path v-else-if="tool === 'history'" d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>
-            <path v-else d="M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/>
-          </svg>
-          {{ t("popup.workspace." + tool) }}
-        </button>
+      <div v-if="persistent" class="workspace-bottom">
+        <slot />
+        <div class="workspace-tools" :lang="locale" :aria-label="t('popup.workspace.tools')" @pointerdown.capture="emit('remember')">
+          <button v-for="tool in tools" :key="tool" type="button" @click="emit('tool', tool)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path v-if="tool === 'agents'" d="M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4"/>
+              <path v-else-if="tool === 'todos'" d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9"/>
+              <path v-else-if="tool === 'history'" d="M2.75 8.75a9.8 9.8 0 1 1 .82 8.25M2.75 4.5v4.25H7M12 7.5V12l3.25 2"/>
+              <path v-else d="M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/>
+            </svg>
+            {{ t("popup.workspace." + tool) }}
+          </button>
+        </div>
       </div>
     </div>
     <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll"

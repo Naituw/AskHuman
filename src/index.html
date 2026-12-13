@@ -20,6 +20,11 @@
           background: #1e1e1e;
         }
       }
+      html.flight-window, html.flight-window body, html.flight-window #app {
+        background: transparent !important;
+        pointer-events: none;
+        overflow: hidden;
+      }
       html.material-translucent {
         background: transparent !important;
       }
@@ -41,6 +46,7 @@
         if (view === "popup" || view === "popup-inbox") {
           root.classList.add("popup-window");
         }
+        if (view === "popup-flight") root.classList.add("flight-window");
         if (view === "popup-mini") root.classList.add("mini-window");
         if (/Mac/.test(navigator.userAgent)) {
           var effect = params.get("effect");

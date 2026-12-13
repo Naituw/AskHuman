@@ -63,6 +63,14 @@ export function inboxTitle(request: PopupInboxRequest): string {
   return clipPreview(inboxText(request));
 }
 
+/** The workspace fades the cut instead of printing the preview's generated ellipsis. */
+export function inboxSummary(request: PopupInboxRequest) {
+  const source = inboxText(request);
+  const text = clipPreview(source);
+  const clipped = text !== source;
+  return { text: clipped ? text.slice(0, -1) : text, clipped };
+}
+
 /** What a request says, as one plain line that is not cut yet. */
 function inboxText(request: PopupInboxRequest): string {
   const interaction = request.interaction;

@@ -62,12 +62,23 @@ pub fn keep_unedited(
     Ok(())
 }
 
+fn embedded_settings_open(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    app.try_state::<crate::app::popup_inbox::Inbox>()
+        .is_some_and(|inbox| inbox.settings_open())
+}
+
 pub fn watch_settings(app: tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     tauri::async_runtime::spawn(async move {
         let mut rx = crate::daemon::config_watch::spawn_file(crate::paths::state_dir(), FILE);
         while rx.recv().await.is_some() {
-            let Some(window) = app.get_webview_window("settings") else {
+            let label = if embedded_settings_open(&app) {
+                "popup"
+            } else {
+                "settings"
+            };
+            let Some(window) = app.get_webview_window(label) else {
                 continue;
             };
             let Ok((_, mut cfg)) = local() else { continue };
@@ -82,7 +93,7 @@ pub fn watch_settings(app: tauri::AppHandle) {
                     update.insert(key.into(), value.clone());
                 }
             }
-            let _ = window.emit_to("settings", "preferences-updated", update);
+            let _ = window.emit_to(label, "preferences-updated", update);
         }
     });
 }
@@ -390,7 +401,7 @@ async fn dispatch(request: Request, window: Option<tauri::WebviewWindow>) -> Res
         handle(request, false, |kind| {
             use tauri::Emitter;
             if let Some(window) = &window {
-                let _ = window.emit_to("settings", "preference-download", kind);
+                let _ = window.emit_to(window.label(), "preference-download", kind);
             }
         })
     })
@@ -399,12 +410,17 @@ async fn dispatch(request: Request, window: Option<tauri::WebviewWindow>) -> Res
     .map_err(|e| format!("{e:#}"))
 }
 
+fn is_settings_window(label: &str, embedded_open: bool) -> bool {
+    label == "settings" || (label == "popup" && embedded_open)
+}
+
 #[tauri::command]
 pub async fn preference_sync(
     window: tauri::WebviewWindow,
     request: Request,
 ) -> Result<Value, String> {
-    if window.label() != "settings" {
+    use tauri::Manager;
+    if !is_settings_window(window.label(), embedded_settings_open(window.app_handle())) {
         return Err("only available in Settings".into());
     }
     dispatch(request, Some(window)).await

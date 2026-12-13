@@ -86,11 +86,11 @@ describe("Popup Host explicit lossless reload", () => {
     vi.unstubAllGlobals();
   });
 
-  async function mountWith(snapshot: Record<string, unknown>) {
+  async function mountWith(snapshot: Record<string, unknown>, sidebarWidth = 240) {
     mock.invoke.mockImplementation(async (command: string) => {
       if (command === "popup_inbox_init") return snapshot;
       if (command === "popup_inbox_layout") {
-        return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0 };
+        return { revision: 1, sidebarWidth, mainWidth: 560, mainHeight: 620, previewWidth: 0 };
       }
     });
     wrapper = mount(PopupInboxView, {
@@ -115,6 +115,57 @@ describe("Popup Host explicit lossless reload", () => {
     expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_reload")).toEqual([
       ["popup_inbox_reload"],
     ]);
+  });
+
+  it("docks updates with the sidebar tools without taking title space and allows retry after an abort", async () => {
+    await mountWith({ persistent: true, recovered: false, focusedRequestId: "", requests: [], outdated: true });
+    expect(wrapper.find(".workspace-bottom .host-notice-bar + .workspace-tools").exists()).toBe(true);
+    expect(wrapper.find(".inbox-body .host-notice-bar").exists()).toBe(false);
+    emit("popup-host-reload", { handoffId: "demo" });
+    await flushPromises();
+    expect(wrapper.get(".host-notice").attributes("data-kind")).toBe("reloading");
+    expect(wrapper.find(".inbox-drag-shield").exists()).toBe(true);
+    emit("popup-host-reload-aborted", "Reload interrupted");
+    await flushPromises();
+    expect(wrapper.find(".inbox-drag-shield").exists()).toBe(false);
+    const failed = wrapper.get('.workspace-bottom [data-kind="reloadFailed"]');
+    expect(failed.attributes("title")).toBe("Reload interrupted");
+    expect(failed.get(".hn-sr").text()).toBe("Reload interrupted");
+    expect(failed.get(".hn-go").text()).toBe("Retry");
+    expect(wrapper.find(".inbox-notice").exists()).toBe(false);
+    await wrapper.get(".hn-go").trigger("click");
+    expect(mock.invoke).toHaveBeenCalledWith("popup_inbox_reload");
+  });
+
+  it("reports a completed workspace reload in the tools row and leaves the answer area clear", async () => {
+    await mountWith({ persistent: true, recovered: false, reloaded: true, focusedRequestId: "a", requests: [request("a")] });
+    expect(wrapper.get('.workspace-bottom [data-kind="reloaded"] .hn-sr').text()).toBe(en.popup.inbox.reloaded);
+    expect(wrapper.find(".inbox-notice, .inbox-body .host-notice").exists()).toBe(false);
+  });
+
+  it("allows a failed workspace reload request to be retried without a second error in the body", async () => {
+    await mountWith({ persistent: true, recovered: false, focusedRequestId: "", outdated: true, requests: [] });
+    mock.invoke.mockRejectedValueOnce(new Error("Still starting"));
+    await wrapper.get(".hn-go").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".workspace-bottom .hn-sr").text()).toContain("Still starting");
+    expect(wrapper.find(".inbox-error").exists()).toBe(false);
+    await wrapper.get(".hn-go").trigger("click");
+    expect(wrapper.get(".workspace-bottom .host-notice").attributes("data-kind")).toBe("reloading");
+  });
+
+  it("keeps the update reachable from the drawer after dismissing the brief prompt", async () => {
+    await mountWith({ persistent: true, focusedRequestId: "", requests: [] }, 0);
+    emit("popup-host-outdated", true);
+    await flushPromises();
+    await wrapper.get(".inbox-body .hn-x").trigger("click");
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
+    await wrapper.get(".workspace-toggle.update-ready").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".workspace-bottom .hn-go").exists()).toBe(true);
+    await wrapper.get(".workspace-toggle").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
   });
 
   it("allows dismissing the outdated notice without triggering reload", async () => {

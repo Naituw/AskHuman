@@ -59,6 +59,16 @@ describe("skipping an update version from the popup", () => {
     state.disposeUpdateState();
   });
 
+  it("removes an open menu and its backdrop when the update is dismissed elsewhere", async () => {
+    const state = await started();
+    state.updatePopoverOpen.value = true;
+    mocks.listeners.get("update-state")?.({
+      payload: { available: false, latestVersion: "1.2.0", pending: false, applyMode: "automatic" },
+    });
+    expect(state.updatePopoverOpen.value).toBe(false);
+    state.disposeUpdateState();
+  });
+
   it("shows the prompt again when a newer version is announced", async () => {
     const state = await started();
     await state.dismissUpdateVersion();

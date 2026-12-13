@@ -97,6 +97,7 @@ export function useUpdateState(deps: {
     const off = await listen<PushedUpdateState>("update-state", (e) => {
       eventSeen = true;
       updateAvailable.value = e.payload.available;
+      if (!e.payload.available) updatePopoverOpen.value = false;
       updatePending.value = e.payload.pending;
       updateLatest.value = e.payload.latestVersion;
       updateApplyMode.value = e.payload.applyMode;

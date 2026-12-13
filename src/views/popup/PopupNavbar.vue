@@ -240,7 +240,7 @@ const titles = useSessionTitleTimeline({
             </svg>
             <span class="update-dot"></span>
           </button>
-          <div v-if="updatePopoverOpen" class="update-popover" @click.stop>
+          <div v-if="updatePopoverOpen" class="update-popover" data-tauri-drag-region="false" @click.stop>
             <p class="up-title">
               {{ t("popup.update.title", { version: updateLatest }) }}
             </p>
@@ -373,7 +373,7 @@ const titles = useSessionTitleTimeline({
     class="update-backdrop"
     @click="updatePopoverOpen = false"
   ></div>
-  <div v-if="updatePending" class="update-pending-banner">
+  <div v-if="updatePending && !persistent" class="update-pending-banner">
     {{ t("popup.update.pendingBanner") }}
   </div>
 </template>
