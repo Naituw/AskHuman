@@ -31,7 +31,7 @@ describe("persistent inbox notification", () => {
   let view: VueWrapper;
   let underPointer: Element;
   const actions = () => native.workspace.mock.calls.map(([action]) => action);
-  const flights = () => actions().filter(a => a.kind === "fly");
+  const flights = () => actions().filter(a => a.kind === "fly").flatMap(a => a.targets);
   const update = () => native.events.get("popup-mini-changed")!();
   const drag = (type: string) => native.drag({ payload: { type, position: { x: 20, y: 55 }, paths: ["/tmp/a.png"] } });
   const row = (id: string) => view.get(`[data-id="${id}"]`);
@@ -69,21 +69,21 @@ describe("persistent inbox notification", () => {
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   });
 
-  it.each(["card", "line"] as const)("aims one burst at the %s icon and respects reduced motion", async style => {
+  it.each(["card", "line"] as const)("flies every arrival in a burst to the %s icon and respects reduced motion", async style => {
     list = { ...list, style, arrivals: ["a", "b"] };
     update();
     await flushPromises();
-    expect(flights().map(a => a.id)).toEqual(["n", "b"]);
+    expect(flights().map(a => a.id)).toEqual(["n", "a", "b"]);
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     list = { ...list, arrivals: ["a"] };
     update();
     await flushPromises();
-    expect(flights()).toHaveLength(2);
+    expect(flights()).toHaveLength(3);
   });
 
   it("presents real rows, lands on the owning row once and keeps unread after the highlight", async () => {
     expect(actions().slice(0, 2)).toEqual([{ kind: "read" }, { kind: "present" }]);
-    expect(flights()).toEqual([{ kind: "fly", id: "n", x: 0, y: 0 }]);
+    expect(flights()).toEqual([{ id: "n", x: 0, y: 0 }]);
     expect(row("a").classes()).toContain("hot");
     list = { ...list, arrivals: ["b"] };
     update();

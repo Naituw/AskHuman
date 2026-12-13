@@ -70,23 +70,22 @@ async function refresh() {
   const anchor = dropTarget.value ? rowElement(dropTarget.value)
     : nav.value?.querySelector<HTMLElement>("[data-id]:hover, [data-id]:focus-within");
   const top = anchor?.offsetTop;
+  const fresh = next.arrivals.filter(id => !list.value.arrivals.includes(id));
   list.value = next;
   if (!next.rows.some(r => r.id === outside.value)) outside.value = "";
   await nextTick();
   if (anchor?.isConnected && top !== undefined && nav.value) nav.value.scrollTop += anchor.offsetTop - top;
   await workspace({ kind: "present" });
   if (!next.arrivals.length) return;
-  if (nav.value) for (const id of next.arrivals) highlight(id);
+  if (nav.value) for (const id of fresh) highlight(id);
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
   await nextTick();
-  for (const id of [...next.arrivals].reverse()) {
+  const targets = next.arrivals.flatMap(id => {
     const row = next.rows.find(r => r.members.includes(id));
     const target = row && landing(row.id);
-    if (target) {
-      await workspace({ kind: "fly", id, ...target });
-      break;
-    }
-  }
+    return target ? [{ id, ...target }] : [];
+  });
+  if (targets.length) await workspace({ kind: "fly", targets });
 }
 function update() {
   refreshing = refreshing.then(refresh, refresh);

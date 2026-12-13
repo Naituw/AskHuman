@@ -39,8 +39,8 @@ pub(super) fn update_style(app: &AppHandle, style: InboxMiniStyle) {
     if *previous != style {
         *previous = style;
         drop(previous);
-        state.flight.stop(app, None);
         if state.requested.load(Ordering::SeqCst) {
+            state.cancel_flights(app);
             let _ = app.emit("popup-mini-changed", ());
         }
     }
@@ -83,7 +83,7 @@ pub struct List {
     pending: usize,
     notes: usize,
     rows: Vec<Row>,
-    // The WebView can subscribe after its first event. Consume each flight only once.
+    // Pending and flying requests survive changes of destination until each badge lands.
     #[serde(default)]
     arrivals: Vec<String>,
 }
@@ -113,7 +113,7 @@ struct Row {
 #[serde(rename_all = "camelCase")]
 pub enum Delivery {
     #[default]
-    Mini,
+    Normal,
     Quiet,
     Raise,
 }
@@ -124,20 +124,20 @@ pub enum Action {
     Read,
     Present,
     Fly {
-        id: String,
-        x: f64,
-        y: f64,
+        targets: Vec<inbox_flight::Target>,
     },
     FlightReady,
     FlightEnded {
         id: String,
+        landed: bool,
     },
     Update {
         list: List,
         arrival: Option<String>,
         #[serde(default)]
         delivery: Delivery,
-        foreground: bool,
+        expanded: bool,
+        animate: bool,
     },
     Reveal,
     SettingsClosed,
@@ -158,14 +158,43 @@ pub enum Action {
     },
 }
 
+impl Mini {
+    fn arrivals(&self) -> Vec<String> {
+        self.list
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|list| list.arrivals.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn cancel_flights(&self, app: &AppHandle) {
+        let ids = self
+            .list
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(|list| std::mem::take(&mut list.arrivals))
+            .unwrap_or_default();
+        self.flight.retain(app, &[]);
+        for id in ids {
+            let _ = app.emit_to("popup", "popup-flight-settled", (id, false));
+        }
+    }
+
+    fn aim_main(&self, app: &AppHandle) -> tauri::Result<()> {
+        let ids = self.arrivals();
+        if !ids.is_empty() {
+            app.emit_to("popup", "popup-flight-targets", ids)?;
+        }
+        Ok(())
+    }
+}
+
 fn hide(app: &AppHandle) {
     let state = app.state::<Mini>();
     state.closing.store(false, Ordering::SeqCst);
     state.requested.store(false, Ordering::SeqCst);
-    state.flight.stop(app, None);
-    if let Some(list) = state.list.lock().unwrap().as_mut() {
-        list.arrivals.clear();
-    }
     if let Some(mini) = app.get_webview_window(LABEL) {
         let _ = position(app);
         let _ = mini.hide();
@@ -182,6 +211,7 @@ pub fn capture(app: &AppHandle, view: &mut super::popup_reload::WorkspaceView) {
 
 pub fn clear(app: &AppHandle) {
     hide(app);
+    app.state::<Mini>().cancel_flights(app);
     *app.state::<Mini>().list.lock().unwrap() = None;
     #[cfg(target_os = "macos")]
     if let Some(main) = app.get_webview_window("popup") {
@@ -488,10 +518,23 @@ async fn restore(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
             animate(main, &mini, false).await?;
         }
     }
-    hide(app);
+    return_to_main(app, main)?;
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
     main.set_always_on_top(false)
+}
+
+fn return_to_main(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
+    let state = app.state::<Mini>();
+    if state.requested.load(Ordering::SeqCst) {
+        let monitor = |w: &WebviewWindow| w.current_monitor().ok().flatten().map(|m| *m.position());
+        if app.get_webview_window(LABEL).and_then(|w| monitor(&w)) != monitor(main) {
+            state.cancel_flights(app);
+        }
+        hide(app);
+        state.aim_main(app)?;
+    }
+    Ok(())
 }
 
 fn focus(main: &WebviewWindow) -> tauri::Result<()> {
@@ -518,11 +561,7 @@ pub async fn popup_workspace(
     let mini = app.state::<Mini>();
     let result = match action {
         Action::Read => {
-            let mut current = mini.list.lock().unwrap();
-            let snapshot = current.clone();
-            if let Some(list) = current.as_mut() {
-                list.arrivals.clear();
-            }
+            let snapshot = mini.list.lock().unwrap().clone();
             let style = *mini.style.lock().unwrap();
             return Ok(snapshot.map(|list| Snapshot { style, list }));
         }
@@ -531,24 +570,37 @@ pub async fn popup_workspace(
             display(app, &window, &main).await
         }
         Action::Present => return Err("Expected the notification window".to_owned()),
-        Action::Fly { id, x, y } if window.label() == LABEL => {
+        Action::Fly { targets } if matches!(window.label(), LABEL | "popup") => {
             let _guard = mini.transition.lock().await;
-            let badge = mini.list.lock().unwrap().as_ref().and_then(|list| {
-                list.rows
-                    .iter()
-                    .find(|row| row.members.contains(&id))
-                    .map(|row| row.badge.clone())
-            });
-            if let Some(badge) = badge.filter(|_| mini.requested.load(Ordering::SeqCst)) {
-                mini.flight.start(&window, id, badge, x, y)
-            } else {
-                Ok(())
+            if (window.label() == LABEL) != mini.requested.load(Ordering::SeqCst) {
+                return Ok(None);
             }
+            let paths = {
+                let current = mini.list.lock().unwrap();
+                let Some(list) = current.as_ref() else {
+                    return Ok(None);
+                };
+                targets
+                    .into_iter()
+                    .filter_map(|target| {
+                        if !list.arrivals.contains(&target.id) {
+                            return None;
+                        }
+                        let row = list.rows.iter().find(|r| r.members.contains(&target.id))?;
+                        Some((target, row.badge.clone()))
+                    })
+                    .collect()
+            };
+            mini.flight.aim(&window, paths)
         }
         Action::FlightReady if window.label() == inbox_flight::LABEL => mini.flight.sync(app),
-        Action::FlightEnded { id } if window.label() == inbox_flight::LABEL => {
-            mini.flight.stop(app, Some(&id));
-            Ok(())
+        Action::FlightEnded { id, landed } if window.label() == inbox_flight::LABEL => {
+            let _guard = mini.transition.lock().await;
+            if let Some(list) = mini.list.lock().unwrap().as_mut() {
+                list.arrivals.retain(|current| *current != id);
+            }
+            mini.flight.retain(app, &mini.arrivals());
+            app.emit_to("popup", "popup-flight-settled", (id, landed))
         }
         Action::Fly { .. } | Action::FlightReady | Action::FlightEnded { .. } => {
             return Err("Unexpected flight window".to_owned());
@@ -560,12 +612,13 @@ pub async fn popup_workspace(
             Ok(())
         }
         Action::Hide => {
+            mini.cancel_flights(app);
             hide(app);
             Ok(())
         }
         Action::Foreground => {
             if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(true) {
-                hide(app);
+                return_to_main(app, &main).map_err(|e| e.to_string())?;
             }
             Ok(())
         }
@@ -607,7 +660,7 @@ pub async fn popup_workspace(
                     settings_tab: None,
                 });
             }
-            if mini {
+            if mini && (!open || minimized) {
                 request_list(app)
             } else {
                 Ok(())
@@ -632,6 +685,7 @@ pub async fn popup_workspace(
                 inbox.idle(app);
                 return Ok(None);
             }
+            mini.cancel_flights(app);
             mini.closing.store(true, Ordering::SeqCst);
             request_list(app)
         }
@@ -639,57 +693,61 @@ pub async fn popup_workspace(
             mut list,
             arrival,
             delivery,
-            foreground,
+            expanded,
+            animate,
         } => {
+            let _guard = mini.transition.lock().await;
             if list.rows.is_empty() || !inbox.pending() {
                 clear(app);
                 return Ok(None);
             }
             #[cfg(target_os = "macos")]
             let _ = main.set_badge_count(Some(list.rows.len() as i64));
-            let background = !foreground
-                || !main.is_visible().unwrap_or(false)
-                || main.is_minimized().unwrap_or(false);
             if arrival.is_some() && delivery != Delivery::Quiet {
                 inbox.notify_arrival(&main);
             }
-            if background && delivery == Delivery::Raise {
-                let _guard = mini.transition.lock().await;
-                if arrival.as_ref().is_some_and(|id| inbox.request(id).is_ok()) {
-                    *mini.list.lock().unwrap() = Some(list);
-                    open(app, &main, &inbox, false).await?;
+            // Activation controls raising and reading. Only the open window owns notifications.
+            let raise = delivery == Delivery::Raise;
+            if raise {
+                if !arrival.as_ref().is_some_and(|id| inbox.request(id).is_ok()) {
+                    return Ok(None);
                 }
-                return Ok(None);
+                open(app, &main, &inbox, false).await?;
             }
+            let to_main = raise || (expanded && !main.is_minimized().unwrap_or(false));
             let visible = mini.requested.load(Ordering::SeqCst);
             #[cfg(target_os = "linux")]
-            if background
-                && !visible
-                && !super::popup_preview::can_position(&main.as_ref().window())
-            {
-                if let Some(id) = arrival.as_ref() {
+            if !visible && !super::popup_preview::can_position(&main.as_ref().window()) {
+                if let Some(id) = arrival.as_ref().filter(|_| !to_main) {
                     notify_desktop(app, &list, id, delivery == Delivery::Quiet);
                 }
                 *mini.list.lock().unwrap() = Some(list);
                 return Ok(None);
             }
-            let show = background && arrival.is_some();
-            if let Some(id) = mini.flight.active() {
-                if !list.rows.iter().any(|r| r.members.contains(&id)) {
-                    mini.flight.stop(app, Some(&id));
-                }
-            }
+            let new_arrival = arrival.is_some();
             {
                 let mut current = mini.list.lock().unwrap();
                 if let Some(previous) = current.take() {
                     list.arrivals = previous.arrivals;
+                    list.arrivals
+                        .retain(|id| list.rows.iter().any(|row| row.members.contains(id)));
                 }
-                if show {
+                if animate {
                     list.arrivals.extend(arrival);
                 }
                 *current = Some(list);
             }
-            if show || visible {
+            mini.flight.retain(app, &mini.arrivals());
+            if to_main {
+                if visible {
+                    return_to_main(app, &main).map_err(|e| e.to_string())?;
+                }
+                if new_arrival {
+                    mini.aim_main(app)
+                } else {
+                    Ok(())
+                }
+            } else if new_arrival || visible {
                 request_list(app)
             } else {
                 Ok(())

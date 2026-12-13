@@ -36,6 +36,7 @@ import { answerTransition, transitionClock, type CompletionFeedback, type InboxM
 import { formAnimation, measureMini, type FormAnimation, type FormChange } from "./popup/inboxMini";
 import { acceptsFiles, DRAG, type DropReport } from "./popup/inboxDrop";
 import { addedCount, createDragLog, describeIgnored, describeResult, NOTICE_MS, resultLog, type DropWords } from "./popup/dropFeedback";
+import { inboxVisibleLeft } from "./popup/inboxCoordinates";
 import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
 import { type Delivery, compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
 import "./popup/workspace.css";
@@ -48,13 +49,12 @@ const frozenCanvas = computed(() => !!allocation.value?.canvas && allocation.val
 const rootStyle = computed(() => {
   const a = allocation.value;
   const c = a?.canvas;
-  const left = a ? a.sidebarWidth + (a.sidebarWidth > 0 ? 6 : 0) : 0;
   return { '--inbox-sidebar': `${listWidth.value}px`,
     '--ms': `${motionMs.value}ms`, '--mini-w': `${mini.value.width}px`, '--mini-h': `${mini.value.height}px`, '--mini-nav-h': `${mini.value.navHeight}px`,
     '--inbox-canvas-left': `${c?.left ?? 0}px`,
     '--inbox-main': c && !frozenCanvas.value && !a?.previewWidth ? 'calc(100vw - var(--inbox-canvas-left))' : `${a?.mainWidth ?? 560}px`,
     '--inbox-body-width': `${a ? a.mainWidth + (a.previewWidth > 0 ? 6 + a.previewWidth : 0) : 560}px`,
-    '--inbox-visible-left': `${c ? c.left - left : 0}px`,
+    '--inbox-visible-left': `${inboxVisibleLeft(a)}px`,
     '--inbox-visible-width': c && !frozenCanvas.value ? 'calc(100vw - var(--inbox-visible-left))' : `${a?.frame?.width ?? 560}px`,
   };
 });
@@ -448,7 +448,8 @@ const cancelNoteCount = computed(() => cancelTargets.value.filter(target => targ
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
 const compact = computed(() => compactList(projection.value.projects, droppableRows.value));
-const workspaceFront = computed(() => mainOpen.value && appActive.value && !minimized.value);
+const workspaceExpanded = computed(() => mainOpen.value && !minimized.value);
+const workspaceFront = computed(() => workspaceExpanded.value && appActive.value);
 const filterDots = computed(() => {
   const ids = new Set<string>();
   if (persistent.value && macFilter.value !== "all") {
@@ -467,7 +468,7 @@ function updateCompact(arrival: string | null = null, delivery?: Delivery) {
   const list = compact.value;
   updatingList = updatingList.catch(() => {}).then(() => {
     if (disposed || !persistent.value) return;
-    return workspace({ kind: "update", list, arrival, delivery, foreground: workspaceFront.value });
+    return workspace({ kind: "update", list, arrival, delivery, expanded: workspaceExpanded.value, animate: !reducedMotion() });
   });
   return updatingList;
 }
@@ -621,20 +622,63 @@ function navigationViewport(nav: HTMLElement) {
   const style = getComputedStyle(nav);
   return { left, top: top + (parseFloat(style.scrollPaddingTop) || 0), right, bottom: bottom - (parseFloat(style.scrollPaddingBottom) || 0) };
 }
-function measureArrival(id: string): ArrivalGeometry | null {
-  if (!unreadArrival(id) || !root.value) return null;
+function rowCenter(id: string) {
   const row = arrivalRow(id);
   const scroller = row?.closest<HTMLElement>(".inbox-navigation");
   const nav = scroller && navigationViewport(scroller);
-  const targetEl = row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot");
-  const dot = targetEl?.getBoundingClientRect();
+  const dot = (row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot"))?.getBoundingClientRect();
+  if (!nav || !dot?.width) return null;
+  const x = dot.left + dot.width / 2, y = dot.top + dot.height / 2;
+  if (x - 5 < nav.left || x + 5 > nav.right || y - 5 < nav.top || y + 5 > nav.bottom) return null;
+  return { x, y };
+}
+function revealArrivalRow(id: string) {
+  const row = arrivalRow(id), nav = row?.closest<HTMLElement>(".inbox-navigation");
+  if (!row || !nav) return;
+  const r = row.getBoundingClientRect(), n = navigationViewport(nav);
+  // Change only the navigation scroll offset; scrollIntoView can move the answer.
+  if (r.top < n.top) nav.scrollTop += r.top - n.top;
+  else if (r.bottom > n.bottom) nav.scrollTop += r.bottom - n.bottom;
+}
+function workspaceLanding(id: string) {
+  const settings = document.querySelector(".inbox-settings .settings-arrivals button");
+  const row = !settings && rowCenter(id);
+  if (row) return row;
+  const entry = settings ?? root.value?.querySelector(".workspace-counts, .workspace-toggle")
+    ?? root.value?.querySelector(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .workspace-back`);
+  const box = entry?.getBoundingClientRect();
+  if (box?.width) return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+}
+async function aimWorkspace(ids: string[]) {
+  // The transparent window animates even when the inbox WebView is covered.
+  if (!persistent.value || !workspaceExpanded.value) return;
+  const live = ids.filter(id => !terminals.has(id) && requests.value.some(r => r.requestId === id));
+  for (const id of live) {
+    if (!arriving.value.has(id)) revealArrivalRow(id);
+    arriving.value.add(id);
+    shownArrivals.add(id);
+  }
+  const targets = live.flatMap(id => {
+    const target = workspaceLanding(id);
+    if (!target) { cancelArrival(id); return []; }
+    // The flight surface is positioned from the native window, not the offscreen WebView canvas.
+    return [{ id, x: target.x - inboxVisibleLeft(allocation.value), y: target.y }];
+  });
+  if (targets.length) await workspace({ kind: "fly", targets });
+}
+function retargetWorkspace() {
+  if (persistent.value && arriving.value.size) void aimWorkspace([...arriving.value]);
+}
+watch([allocation, drawer, macFilter, settingsTarget], retargetWorkspace, { flush: "post" });
+function measureArrival(id: string): ArrivalGeometry | null {
+  if (!unreadArrival(id) || !root.value) return null;
+  const center = rowCenter(id);
+  if (!center) return null;
+  const { x, y } = center;
   const sidebarBounds = root.value.querySelector(".inbox-sidebar")?.getBoundingClientRect();
   const main = view.value === "collapsed" ? sidebarBounds
     : root.value.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`)?.getBoundingClientRect();
-  if (!nav || !dot || !main || !sidebarBounds || !dot.width || !main.width) return null;
-  const x = dot.left + dot.width / 2, y = dot.top + dot.height / 2;
-  // Follow layout changes without scrolling again during a flight.
-  if (x - 5 < nav.left || x + 5 > nav.right || y - 5 < nav.top || y + 5 > nav.bottom) return null;
+  if (!main?.width || !sidebarBounds) return null;
   const bounds = root.value.getBoundingClientRect();
   return {
     origin: { x: (sidebarBounds.left + main.right) / 2 - bounds.left, y: (main.top + main.bottom) / 2 - bounds.top - 10 },
@@ -646,13 +690,7 @@ function flushArrivals() {
   for (const id of [...pendingArrivals]) {
     pendingArrivals.delete(id);
     if (!unreadArrival(id)) { cancelArrival(id); continue; }
-    const row = arrivalRow(id), nav = row?.closest<HTMLElement>(".inbox-navigation");
-    if (row && nav) {
-      const r = row.getBoundingClientRect(), n = navigationViewport(nav);
-      // Change only the navigation scroll offset; scrollIntoView can move the answer.
-      if (r.top < n.top) nav.scrollTop += r.top - n.top;
-      else if (r.bottom > n.bottom) nav.scrollTop += r.bottom - n.bottom;
-    }
+    revealArrivalRow(id);
     const req = requests.value.find(r => r.requestId === id);
     void arrivalNotice.value.play(id, resolveAgentBadgeId(req?.agentKind));
   }
@@ -1354,16 +1392,15 @@ async function notifyWorkspace(show: PopupInboxRequest) {
   const quiet = quietNote(show);
   if (!quiet && canRaise() && uncoverWorkspaceTarget(id)) {
     if (active.value !== pageController.rowOf(id)) await select(id);
-    if (terminals.has(id)) return false;
+    if (terminals.has(id)) return;
     if (canRaise()) {
       await updateCompact(id, "raise");
       mainOpen.value = true;
       minimized.value = false;
-      return true;
+      return;
     }
   }
-  void updateCompact(id, quiet ? "quiet" : "mini");
-  return false;
+  await updateCompact(id, quiet ? "quiet" : "normal");
 }
 
 async function add(show: PopupInboxRequest, arrival = true) {
@@ -1391,14 +1428,13 @@ async function add(show: PopupInboxRequest, arrival = true) {
   }
   const first = active.value === null;
   if (first) await select(show.requestId);
-  const raised = persistent.value && arrival && await notifyWorkspace(show);
-  if (persistent.value && arrival && workspaceFront.value) shownArrivals.add(show.requestId);
+  if (persistent.value && arrival) await notifyWorkspace(show);
   // C4: the small window opens onto a live newcomer (a primary request); wake snapshots stay collapsed.
   const opened = strong && view.value === "collapsed";
   if (opened) await openArrival(show.requestId, arrival);
   // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
   if (opened && arrival) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
-  const animate = arrival && (!persistent.value || workspaceFront.value || raised) && unreadArrival(show.requestId);
+  const animate = arrival && !persistent.value && unreadArrival(show.requestId);
   if (animate) arriving.value.add(show.requestId);
   await nextTick();
   // Ready means that an answer surface exists, including navigation to unopened confirmations.
@@ -1414,7 +1450,7 @@ async function add(show: PopupInboxRequest, arrival = true) {
       await geometry(strong);
       await nextTick();
       if (animate && unreadArrival(show.requestId)) { pendingArrivals.add(show.requestId); flushArrivals(); }
-      else cancelArrival(show.requestId);
+      else if (!persistent.value) cancelArrival(show.requestId);
     } catch (e) { cancelArrival(show.requestId); throw e; }
   } else await geometry();
 }
@@ -1607,8 +1643,9 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     if (disposed) return;
     // Readiness is the only gate; there is no success message or deliberate pause.
     let next = candidate();
-    if (!next) { await finishWithoutSuccessor(); return; }
-    await prepareRow(next, timer);
+    const animateEmpty = persistent.value && workspaceExpanded.value && !reduced;
+    if (!next && !animateEmpty) { await finishWithoutSuccessor(); return; }
+    if (next) await prepareRow(next, timer);
     if (disposed) return;
     motion.value!.phase = reduced ? "prepare" : "out";
     await nextTick();
@@ -1645,6 +1682,11 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       if (!reduced && !await timer.wait(answerTransition.enter)) return;
       if (!terminals.has(next)) break;
       removeLocal(next);
+    }
+    if (!next && animateEmpty && !disposed && !timer.cancelled) {
+      // Keep the leaving row mounted for its full collapse, just as when switching to another answer.
+      motion.value!.incoming = null;
+      motion.value!.phase = "in";
     }
     await collapse;
     if (disposed) return;
@@ -1958,6 +2000,7 @@ function panePhase(key: string) {
   if (motion.value.fromVisit === key && motion.value.phase !== "waiting") return "out";
   return undefined;
 }
+const enteringEmpty = computed(() => persistent.value && motion.value?.phase === "in" && !motion.value.incoming);
 const loadingInitialSnapshot = ref(true);
 function answerShown(visit: InboxVisit) {
   return view.value === "expanded" && presentedVisit() === visit.key && !terminals.has(visit.representative)
@@ -2216,6 +2259,10 @@ onMounted(async () => {
       }
       if (payload.inboxRaiseOnAsk !== undefined) raiseOnAsk.value = payload.inboxRaiseOnAsk;
     }),
+    listen<string[]>("popup-flight-targets", ({ payload }) => { void enqueue(() => aimWorkspace(payload)); }),
+    listen<[string, boolean]>("popup-flight-settled", ({ payload: [id, landed] }) => {
+      arrivalSettled(id, landed ? "landed" : "cancelled");
+    }),
     listen("popup-inbox-presented", () => { hostPresented = true; void nextTick(flushArrivals); }),
     listen<{ requestId: string; title: string }>("popup-session-title", event => {
       const { requestId, title } = event.payload;
@@ -2247,9 +2294,9 @@ onMounted(async () => {
     }),
     listen<PopupInboxRequest>("popup-inbox-show", event => {
       const show = event.payload;
-      if (motion.value && !terminals.has(show.requestId) && !requests.value.some(r => r.requestId === show.requestId)) {
+      if (motion.value && !enteringEmpty.value && !terminals.has(show.requestId) && !requests.value.some(r => r.requestId === show.requestId)) {
         append(show); earlyArrivals.add(show.requestId);
-        arriving.value.add(show.requestId);
+        if (!persistent.value) arriving.value.add(show.requestId);
       }
       void enqueue(() => add(show));
     }),
@@ -2289,7 +2336,7 @@ onMounted(async () => {
     listen<boolean>("popup-app-active", event => { activityHeard = true; appActivity(!!event.payload); }),
     listen<boolean>("popup-inbox-minimized", event => {
       minimized.value = event.payload;
-      if (persistent.value && workspaceFront.value) void workspace({ kind: "foreground" });
+      if (persistent.value && workspaceExpanded.value && !miniPeek) void workspace({ kind: "foreground" });
     }),
     listen("popup-inbox-close", closeInbox),
     listen<string>("popup-inbox-settings", ({ payload }) => {
@@ -2425,9 +2472,9 @@ onMounted(async () => {
       } else if (fresh.length) {
         const newestAsk = canRaise() && fresh.filter(r => !quietNote(r)).sort(compareInboxRequests).pop();
         if (newestAsk) {
-          if (await notifyWorkspace(newestAsk)) {
-            pendingArrivals.add(newestAsk.requestId);
-            flushArrivals();
+          await notifyWorkspace(newestAsk);
+          for (const r of fresh) {
+            if (r !== newestAsk) await updateCompact(r.requestId, quietNote(r) ? "quiet" : "normal");
           }
         } else {
           for (const r of fresh) await notifyWorkspace(r);
@@ -2466,6 +2513,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="inbox-root" :inert="!!settingsTarget" :class="{ 'inbox-workspace': persistent, 'with-drawer': drawer, 'preview-only': previewOnly, 'workspace-signal': listUnread && !renderedSidebar, 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'"
+    @scroll.capture="($event.target as Element).classList.contains('inbox-navigation') && retargetWorkspace()"
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
@@ -2486,7 +2534,7 @@ onBeforeUnmount(() => {
       <Transition name="host-notice" :css="!persistent">
         <PopupHostNotice v-if="bodyNotice" :workspace="persistent" :kind="bodyNotice" :busy="reloadBusy" :detail="reloadFailure" @reload="requestHostReload" @dismiss="dismissHostNotice" />
       </Transition>
-      <div v-if="persistent && !requests.length" class="workspace-empty" data-tauri-drag-region="deep">
+      <div v-if="persistent && (!requests.length || enteringEmpty)" class="workspace-empty" :data-answer-phase="enteringEmpty ? 'in' : undefined" data-tauri-drag-region="deep">
         <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20"/><path d="m15 24 6 6 12-13"/></svg>
         <h2>{{ t(updating ? "popup.workspace.offline" : "popup.workspace.empty") }}</h2>
         <p v-if="!updating">{{ t("popup.workspace.detail") }}</p>
@@ -2501,7 +2549,7 @@ onBeforeUnmount(() => {
     <div v-if="blocked" class="inbox-drag-shield" data-tauri-drag-region aria-hidden="true"></div>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->
     <div class="mini-ring" aria-hidden="true"></div>
-    <InboxArrivalNotice ref="arrivalNotice" :measure="measureArrival" @settled="arrivalSettled" />
+    <InboxArrivalNotice v-if="!persistent" ref="arrivalNotice" :measure="measureArrival" @settled="arrivalSettled" />
     <div v-if="notice" class="inbox-notice" :data-level="noticeLevel" :role="noticeLevel === 'warn' ? 'alert' : 'status'">{{ notice }}</div>
     <!-- The request the user was on ended elsewhere (spec D13): the card that took its place says so, then the chip leaves. -->
     <Transition name="inbox-hint">
@@ -2625,7 +2673,8 @@ onBeforeUnmount(() => {
 /* Only the answer body moves; native preview, navbar and footer retain their positions. */
 .inbox-request[data-answer-phase="out"] .content, .inbox-request[data-answer-phase="out"] .composer-dock { animation: inbox-answer-out 126ms cubic-bezier(.4, 0, 1, 1) both; }
 .inbox-request[data-answer-phase="prepare"] .content, .inbox-request[data-answer-phase="prepare"] .composer-dock { opacity: 0; transform: translateY(14px); }
-.inbox-request[data-answer-phase="in"] .content, .inbox-request[data-answer-phase="in"] .composer-dock { animation: inbox-answer-in 174ms cubic-bezier(0, 0, .2, 1) both; }
+.workspace-empty[data-answer-phase="in"] ~ .inbox-request { display: none; }
+.workspace-empty[data-answer-phase="in"], .inbox-request[data-answer-phase="in"] .content, .inbox-request[data-answer-phase="in"] .composer-dock { animation: inbox-answer-in 174ms cubic-bezier(0, 0, .2, 1) both; }
 @keyframes inbox-answer-out { to { opacity: 0; transform: translateY(-14px); } }
 @keyframes inbox-answer-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
 .inbox-divider { cursor: col-resize; background: color-mix(in srgb, currentColor 8%, transparent); touch-action: none; }

@@ -7,7 +7,7 @@ import { arrivalAnimator, type ArrivalEnd, type ArrivalFrame, type ArrivalGeomet
 const LEGACY_LAND_SCALE = 10 / (88 * 20 / 24);
 const BADGE_LAND_SCALE = 22 / 64;
 
-const props = defineProps<{ measure: (id: string) => ArrivalGeometry | null }>();
+const props = defineProps<{ measure: (id: string) => ArrivalGeometry | null; covered?: (id: string) => Promise<boolean> }>();
 const emit = defineEmits<{ settled: [id: string, reason: ArrivalEnd] }>();
 const notices = ref<{ id: string; key: number; badgeId: string }[]>([]);
 const elements = new Map<string, HTMLElement>();
@@ -26,17 +26,17 @@ function badgeScaleFor(state: ArrivalFrame): number {
   const flightEase = Math.max(0, Math.min(1, (1 - state.scale) / (1 - LEGACY_LAND_SCALE)));
   return 1 + (BADGE_LAND_SCALE - 1) * flightEase;
 }
-function paint(id: string, state: ArrivalFrame) {
+function paint(id: string, state: ArrivalFrame, fade: number) {
   const element = elements.get(id);
   if (!element) return;
-  const scale = badgeScaleFor(state);
+  const scale = badgeScaleFor(state) * (1 - fade) + (2 / 64) * fade;
   element.style.transform = `translate3d(${state.x - 44}px, ${state.y - 44}px, 0) scale(${scale}) rotate(${state.angle}deg)`;
-  element.style.opacity = String(state.opacity);
+  element.style.opacity = String(state.opacity * (1 - fade));
   element.style.setProperty("--arrival-stretch-x", String(state.stretchX));
   element.style.setProperty("--arrival-stretch-y", String(state.stretchY));
   element.style.setProperty("--arrival-halo", String(state.haloOpacity));
 }
-const animator = arrivalAnimator({ measure: id => props.measure(id), paint, settle });
+const animator = arrivalAnimator({ measure: id => props.measure(id), covered: props.covered, paint, settle });
 async function play(id: string, badgeId = "askhuman") {
   if (disposed) return;
   const playing = notices.value.find(item => item.id === id);

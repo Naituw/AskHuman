@@ -158,6 +158,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::app::popup_title::popup_set_session_title,
         crate::commands::open_inbox,
         crate::app::inbox_window::popup_workspace,
+        crate::app::inbox_flight::popup_flight_covered,
         crate::commands::popup_inbox_init,
         crate::commands::popup_inbox_rows,
         crate::commands::popup_inbox_activate,

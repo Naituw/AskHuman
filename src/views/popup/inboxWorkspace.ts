@@ -74,14 +74,14 @@ export function compactList(groups: readonly ProjectRows[], droppable: ReadonlyS
 
 export type CompactList = ReturnType<typeof compactList>;
 export type MiniSnapshot = CompactList & { style: ExperimentalConfig["inboxMiniStyle"] };
-export type Delivery = "mini" | "quiet" | "raise";
+export type Delivery = "normal" | "quiet" | "raise";
 export type WorkspaceAction =
   | { kind: "settingsClosed" | "read" | "present" | "reveal" | "close" | "foreground" | "hide" | "peek" }
   | { kind: "endPeek"; minimized: boolean }
   | { kind: "resume"; open: boolean; minimized: boolean; mini: boolean }
-  | { kind: "fly"; id: string; x: number; y: number }
+  | { kind: "fly"; targets: { id: string; x: number; y: number }[] }
   | { kind: "flightReady" }
-  | { kind: "flightEnded"; id: string }
+  | { kind: "flightEnded"; id: string; landed: boolean }
   | { kind: "select"; id: string }
-  | { kind: "update"; list: CompactList; foreground: boolean; arrival: string | null; delivery?: Delivery };
+  | { kind: "update"; list: CompactList; expanded: boolean; animate: boolean; arrival: string | null; delivery?: Delivery };
 export const workspace = (action: WorkspaceAction) => invoke<MiniSnapshot | null>("popup_workspace", { action });

@@ -186,10 +186,60 @@ describe("inbox arrival lifecycle", () => {
     expect(view.findAll(".workspace-tools button")).toHaveLength(4);
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
   });
+  it("animates the local last submission into the empty workspace, with its row collapsing throughout", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "submitted" });
+    expect(view.get(".inbox-request").attributes("data-answer-phase")).toBe("out");
+    expect(view.find(".workspace-empty").exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(126);
+    await flushPromises();
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBe("in");
+    expect(view.get(".inbox-entry").classes()).toContain("inbox-entry-collapse");
+    await vi.advanceTimersByTimeAsync(174);
+    await flushPromises();
+    expect(view.find(".inbox-request").exists()).toBe(false);
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
+  });
+  it("goes straight to a newcomer during the last answer's exit", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "sent" });
+    await emit("popup-inbox-show", request("b", 2));
+    await vi.advanceTimersByTimeAsync(126);
+    await flushPromises();
+    expect(view.find(".workspace-empty").exists()).toBe(false);
+    expect(view.get('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("in");
+  });
+  it("skips the empty transition and full-screen flight with reduced motion", async () => {
+    reduced = true;
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    await emit("popup-inbox-show", request("a", 1));
+    expect(actions().find(a => a.arrival)?.animate).toBe(false);
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "sent" });
+    expect(view.find(".inbox-request").exists()).toBe(false);
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
+  });
+  it("keeps a covered inbox expanded even for quiet messages with auto-raise enabled", async () => {
+    snapshot = { persistent: true, raiseOnAsk: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-app-active", false);
+    hidden = true;
+    await emit("popup-inbox-show", noteRequest("n", 2));
+    expect(actions().find(a => a.arrival)).toMatchObject({ arrival: "n", expanded: true, delivery: "quiet" });
+    await emit("popup-flight-targets", ["n"]);
+    expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 27, y: 193 }] });
+    expect(view.get('[data-inbox-row="n"]').classes()).toContain("unread");
+    expect(view.get('[data-inbox-row="a"]').classes()).toContain("selected");
+    expect(mocks.focus).not.toHaveBeenCalled();
+    await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
+    expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 280, y: 310 }] });
+  });
   it("prepares a hidden request without marking it read or stealing focus, then reveals that row", async () => {
     snapshot = { persistent: true, requests: [request("a", 1)], recovered: false };
     const view = await open();
-    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: false }));
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", expanded: false }));
     expect(actions().some(a => a.kind === "reveal")).toBe(false);
     expect(view.get(".inbox-row").classes()).toContain("unread");
     expect(mocks.invoke.mock.calls.some(([name]) => name === "popup_show_window")).toBe(true);
@@ -199,7 +249,7 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-app-active", false);
     expect(actions().some(a => a.kind === "close")).toBe(false);
     await emit("popup-inbox-show", request("b", 2));
-    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "b", foreground: false }));
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "b", expanded: true }));
     expect(mocks.focus).not.toHaveBeenCalled();
     await emit("popup-inbox-focus", "gone");
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(1);
@@ -214,8 +264,12 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-show", request("a", 1));
     await emit("popup-inbox-presented");
     expect(view.get(".inbox-row").classes()).not.toContain("unread");
-    expect(view.findAll(".inbox-arrival-floater")).toHaveLength(1);
-    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: true }));
+    await emit("popup-flight-targets", ["a"]);
+    expect(view.find(".inbox-arrival-layer").exists()).toBe(false);
+    expect(actions()).toContainEqual({ kind: "fly", targets: [{ id: "a", x: 27, y: 121 }] });
+    await emit("popup-flight-settled", ["a", true]);
+    expect(view.get(".inbox-row").classes()).toContain("flash");
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", expanded: true }));
   });
   it("notifies about each new member of a cold mixed page only on first delivery", async () => {
     const session = { agentKind: "codex", agentSessionId: "same" };
@@ -225,7 +279,7 @@ describe("inbox arrival lifecycle", () => {
     const view = await open();
     await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
     expect(view.get(".workspace-toggle").text()).toBe("1");
-    expect(actions().filter(a => a.arrival).map(a => [a.arrival, a.delivery])).toEqual([["n", "quiet"], ["q", "mini"]]);
+    expect(actions().filter(a => a.arrival).map(a => [a.arrival, a.delivery])).toEqual([["n", "quiet"], ["q", "normal"]]);
     expect(actions().some(a => a.kind === "reveal")).toBe(false);
     wrapper?.unmount();
     mocks.invoke.mockClear();
@@ -245,7 +299,9 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-presented");
     expect(actions().filter(a => a.arrival).map(a => a.delivery)).toEqual(["raise"]);
     expect(view.get('[data-inbox-row="b"]').classes()).toEqual(expect.arrayContaining(["selected", "unread"]));
-    expect(view.findAll(".inbox-arrival-floater")).toHaveLength(1);
+    await emit("popup-flight-targets", ["b"]);
+    expect(view.find(".inbox-arrival-layer").exists()).toBe(false);
+    expect(actions()).toContainEqual({ kind: "fly", targets: [{ id: "b", x: 27, y: 193 }] });
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(1);
     expect(mocks.focus).not.toHaveBeenCalled();
     await emit("popup-app-active", true);
@@ -267,14 +323,14 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-show", confirmation);
     await emit("settings-updated", { inboxRaiseOnAsk: false });
     await emit("popup-inbox-show", request("c", 3));
-    expect(actions().filter(a => a.arrival).map(a => a.delivery)).toEqual(["raise", "mini"]);
+    expect(actions().filter(a => a.arrival).map(a => a.delivery)).toEqual(["raise", "normal"]);
     expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
   });
   it.each([true, false])("uses the question delivery setting for an alerting note (raise %s)", async raiseOnAsk => {
     snapshot = { persistent: true, raiseOnAsk, requests: [noteRequest("loud", 1, true)], recovered: false };
     await open();
     expect(actions().filter(a => a.arrival).map(a => [a.arrival, a.delivery]))
-      .toEqual([["loud", raiseOnAsk ? "raise" : "mini"]]);
+      .toEqual([["loud", raiseOnAsk ? "raise" : "normal"]]);
   });
   it("keeps notes and reports quiet with pending questions", async () => {
     snapshot = { persistent: true, raiseOnAsk: true, requests: [request("a", 1)], recovered: false };
@@ -294,6 +350,7 @@ describe("inbox arrival lifecycle", () => {
     snapshot = { persistent: true, raiseOnAsk: true, requests: [request("a", 1), request("b", 2), note], recovered: false };
     const view = await open();
     expect(actions().filter(a => a.delivery === "raise").map(a => a.arrival)).toEqual(["b"]);
+    expect(actions().filter(a => a.arrival).map(a => a.arrival).sort()).toEqual(["a", "b", "n"]);
     expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
     view.unmount();
     mocks.invoke.mockClear();
@@ -307,7 +364,7 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-app-active", true);
     await emit("popup-inbox-minimized", true);
     await emit("popup-inbox-show", request("a", 1));
-    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", foreground: false }));
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", expanded: false }));
     expect(view.get(".inbox-row").classes()).toContain("unread");
     await emit("popup-inbox-minimized", false);
     expect(view.get(".inbox-row").classes()).not.toContain("unread");

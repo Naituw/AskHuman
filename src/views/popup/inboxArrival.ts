@@ -9,6 +9,7 @@ const clamp = (n: number) => Math.max(0, Math.min(1, n));
 const ease = (n: number) => { const t = clamp(n); return t * t * t * (t * (t * 6 - 15) + 10); };
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const flightAt = arrivalTiming.appear + arrivalTiming.first + arrivalTiming.second;
+const coveredFadeMs = 180;
 
 function shape(points: readonly (readonly [number, number])[], at: number) {
   if (at <= points[0][0]) return points[0][1];
@@ -86,13 +87,14 @@ export type ArrivalEnd = "landed" | "cancelled" | "unavailable";
 // Each request owns its epoch. Sharing a frame callback does not serialize arrivals.
 export function arrivalAnimator(options: {
   measure: (id: string) => ArrivalGeometry | null;
-  paint: (id: string, frame: ArrivalFrame) => void;
+  covered?: (id: string) => Promise<boolean>;
+  paint: (id: string, frame: ArrivalFrame, fade: number) => void;
   settle: (id: string, reason: ArrivalEnd) => void;
   now?: () => number;
   schedule?: (callback: FrameRequestCallback) => number;
   cancel?: (frame: number) => void;
 }) {
-  const epochs = new Map<string, number>();
+  const epochs = new Map<string, { start: number; covered?: boolean }>();
   const schedule = options.schedule ?? requestAnimationFrame;
   const cancel = options.cancel ?? cancelAnimationFrame;
   let frame: number | null = null;
@@ -107,8 +109,15 @@ export function arrivalAnimator(options: {
       if (!epochs.has(id)) continue;
       const geometry = options.measure(id);
       if (!geometry) { finish(id, "unavailable"); continue; }
-      const state = arrivalFrame(now - epoch, geometry);
-      options.paint(id, state);
+      const elapsed = now - epoch.start;
+      const remaining = flightAt + arrivalTiming.fly - elapsed;
+      // Ask once, slightly ahead of the fade. Native hit testing never blocks a frame.
+      if (options.covered && epoch.covered === undefined && remaining <= coveredFadeMs + 60 && remaining > 0) {
+        epoch.covered = false;
+        void options.covered(id).then(covered => { epoch.covered = covered; });
+      }
+      const state = arrivalFrame(elapsed, geometry);
+      options.paint(id, state, epoch.covered ? ease(1 - remaining / coveredFadeMs) : 0);
       if (state.done) finish(id, "landed");
     }
     if (epochs.size) frame = schedule(tick);
@@ -116,7 +125,7 @@ export function arrivalAnimator(options: {
   return {
     play(id: string) {
       if (epochs.has(id)) return;
-      epochs.set(id, (options.now ?? (() => performance.now()))());
+      epochs.set(id, { start: (options.now ?? (() => performance.now()))() });
       if (frame === null) frame = schedule(tick);
     },
     cancel: (id: string) => finish(id, "cancelled"),

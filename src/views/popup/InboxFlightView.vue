@@ -1,31 +1,44 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ArrivalGeometry } from "./inboxArrival";
+import { invoke } from "@tauri-apps/api/core";
+import { isMac } from "../../lib/platform";
+import type { ArrivalEnd, ArrivalGeometry } from "./inboxArrival";
 import { workspace } from "./inboxWorkspace";
 import InboxArrivalNotice from "./InboxArrivalNotice.vue";
 
 type Flight = ArrivalGeometry & { id: string; badge: string };
 const notice = ref<InstanceType<typeof InboxArrivalNotice>>();
-let plan: Flight | null = null;
+let plans = new Map<string, Flight>();
+const finished = new Set<string>();
 let off: UnlistenFn | undefined;
-function measure() { return plan; }
-function play() {
-  // A burst shares one timeline, even if a later arrival changes the badge or destination.
-  if (plan && !document.hidden) void notice.value?.play("flight", plan.badge);
+function measure(id: string) { return plans.get(id) ?? null; }
+function covered(id: string) {
+  return invoke<boolean>("popup_flight_covered", { id }).catch(() => false);
 }
-function finish() {
-  if (!plan) return;
-  const { id } = plan;
-  plan = null;
-  void workspace({ kind: "flightEnded", id });
+function play() {
+  if (document.hidden) return;
+  for (const { id, badge } of plans.values()) {
+    if (!finished.has(id)) void notice.value?.play(id, badge);
+  }
+}
+function finish(id: string, reason: ArrivalEnd) {
+  if (!plans.has(id)) return;
+  // Another plan can arrive before native has removed this id from the live set.
+  finished.add(id);
+  void workspace({ kind: "flightEnded", id, landed: reason === "landed" });
 }
 onMounted(async () => {
   document.addEventListener("visibilitychange", play);
-  off = await listen<Flight | null>("popup-flight-plan", ({ payload }) => {
-    plan = payload;
-    if (plan) play();
-    else notice.value?.clear();
+  off = await listen<Flight[]>("popup-flight-plan", ({ payload }) => {
+    const previous = plans;
+    plans = new Map(payload.map(plan => [plan.id, plan]));
+    for (const id of previous.keys()) {
+      if (plans.has(id)) continue;
+      finished.delete(id);
+      notice.value?.cancel(id);
+    }
+    play();
   });
   await workspace({ kind: "flightReady" });
 });
@@ -36,5 +49,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <InboxArrivalNotice ref="notice" :measure="measure" @settled="finish" />
+  <InboxArrivalNotice ref="notice" :measure="measure" :covered="isMac ? covered : undefined" @settled="finish" />
 </template>
