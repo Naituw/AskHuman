@@ -94,6 +94,60 @@ describe("a session's notes as one row of the Sidebar", () => {
   const entry = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`).element.closest(".inbox-entry")!;
 
   describe("persistent workspace rows", () => {
+    it("waits for pointer motion or a press after switching back to the title buttons", async () => {
+      const w = sidebar({ persistent: true });
+      const buttons = w.findAll(".workspace-chrome > button");
+      expect(buttons).toHaveLength(2);
+      const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      try {
+        for (const button of buttons) {
+          const move = async (movementX: number) => {
+            button.get("svg").element.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, movementX }));
+            await flushPromises();
+          };
+          await move(2);
+          expect(button.classes()).toContain("is-pointed");
+          focused.mockReturnValue(false);
+          window.dispatchEvent(new Event("blur"));
+          await move(1);
+          expect(button.classes()).not.toContain("is-pointed");
+          focused.mockReturnValue(true);
+          window.dispatchEvent(new Event("focus"));
+          await button.trigger("pointerenter");
+          await move(0);
+          expect(button.classes()).not.toContain("is-pointed");
+          await button.trigger("pointerdown");
+          expect(button.classes()).toContain("is-pointed");
+          await button.trigger("pointerleave");
+          expect(button.classes()).not.toContain("is-pointed");
+        }
+      } finally {
+        focused.mockRestore();
+      }
+    });
+
+    it("drops the hidden window's initial menu focus but keeps keyboard focus and Escape return", async () => {
+      const w = sidebar({ persistent: true, requests: [request("note", 1)] });
+      const menu = w.get<HTMLButtonElement>(".workspace-chrome [aria-haspopup='menu']");
+      const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      try {
+        menu.element.focus();
+        expect(document.activeElement).not.toBe(menu.element);
+        focused.mockReturnValue(true);
+        menu.element.focus();
+        expect(document.activeElement).toBe(menu.element);
+        await menu.trigger("click");
+        await flushPromises();
+        expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        await flushPromises();
+        expect(menu.attributes("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(menu.element);
+      } finally {
+        focused.mockRestore();
+      }
+    });
+
     it.each([
       ["en", "Asks 12", "Notes 3"],
       ["zh", "待答 12", "留言 3"],

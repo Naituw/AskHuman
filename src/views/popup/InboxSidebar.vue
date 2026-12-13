@@ -6,7 +6,7 @@
 import SessionIcon from "../../components/SessionIcon.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import InboxFadeText from "./InboxFadeText.vue";
 import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
@@ -74,6 +74,25 @@ watch(devices, shown => { if (!shown) deviceMenu.value = null; });
 function chooseDevice(id: string) {
   deviceMenu.value = null;
   emit("filterMac", id);
+}
+function onMenuFocus(event: FocusEvent) {
+  // WebKit can focus the first button before the window is shown. Space must not open an unchosen menu.
+  if (!document.hasFocus()) (event.currentTarget as HTMLButtonElement).blur();
+}
+// WebKit can keep the old :hover fill across app switches. Only movement or a press in this visit counts.
+const pointed = ref<"menu" | "toggle" | null>(null);
+function clearPointed() { pointed.value = null; }
+onMounted(() => window.addEventListener("blur", clearPointed));
+onBeforeUnmount(() => window.removeEventListener("blur", clearPointed));
+function titleButton(id: "menu" | "toggle") {
+  return {
+    class: { "is-pointed": pointed.value === id },
+    onPointermove(event: PointerEvent) {
+      if (document.hasFocus() && (event.movementX || event.movementY)) pointed.value = id;
+    },
+    onPointerdown() { pointed.value = id; },
+    onPointerleave: clearPointed,
+  };
 }
 function toggleActions(event: MouseEvent, isDeviceMenu = false) {
   const anchor = event.currentTarget as HTMLElement;
@@ -145,10 +164,11 @@ function chooseFromMenu(act: (row: PageRow) => void) {
     <div class="sb-lift">
       <header v-if="persistent" class="workspace-list-head" data-tauri-drag-region="deep">
         <div class="workspace-chrome" data-tauri-drag-region="deep">
-          <button type="button" :aria-label="t('popup.workspace.menu')" aria-haspopup="menu" :aria-expanded="!!actions" @click="toggleActions">
+          <button v-bind="titleButton('menu')" type="button" :aria-label="t('popup.workspace.menu')" aria-haspopup="menu"
+            :aria-expanded="!!actions" @focus="onMenuFocus" @click="toggleActions">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
-          <button type="button" :aria-label="t('popup.workspace.toggle')" @click="emit('toggle')">
+          <button v-bind="titleButton('toggle')" type="button" :aria-label="t('popup.workspace.toggle')" @click="emit('toggle')">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg>
           </button>
           <InboxRowMenu v-if="actions" v-bind="actions" persistent @close="actions = null">

@@ -132,11 +132,11 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
   appearance: none; cursor: pointer; border: none; background: transparent; display: inline-flex; align-items: center;
   justify-content: center; gap: 5px; font: inherit; color: var(--text-secondary); border-radius: var(--ws-radius); padding: 5px;
 }
-:is(.workspace-chrome, .workspace-tools, .workspace-heading) button:hover, .workspace-toggle:hover, .workspace-back:hover {
+:is(.workspace-tools, .workspace-heading) button:hover, .workspace-toggle:hover, .workspace-back:hover {
   color: var(--text-primary); background: var(--ws-hover);
 }
 .workspace-chrome > button { width:30px; height:30px; }
-.workspace-chrome > button[aria-expanded="true"] { color:var(--text-primary); background:var(--ws-hover); }
+.workspace-chrome > button:is(.is-pointed, [aria-expanded="true"]) { color:var(--text-primary); background:var(--ws-hover); }
 .workspace-wordmark {
   /* Restore spacing gradually from 220 to 250px so widening the sidebar never hides the brand again. */
   --count-space:clamp(0px, (100cqi - 220px) / 30, 1px);
