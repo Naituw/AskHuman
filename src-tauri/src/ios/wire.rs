@@ -171,6 +171,12 @@ pub mod t {
     pub const HELLO_ACK: &str = "hello.ack";
     pub const ERROR: &str = "error";
     pub const RESYNC: &str = "resync";
+    pub const DIRECT_REQUEST: &str = "direct.request";
+    pub const DIRECT_OFFER: &str = "direct.offer";
+    pub const PREVIEW_START: &str = "preview.start";
+    pub const PREVIEW_READY: &str = "preview.ready";
+    pub const PREVIEW_DATA: &str = "preview.data";
+    pub const PREVIEW_END: &str = "preview.end";
     pub const PING: &str = "ping";
     pub const PONG: &str = "pong";
     pub const MAC_INFO: &str = "mac.info";
@@ -389,6 +395,9 @@ pub struct Caps {
     /// it, and the device then shows no marks and offers no way to edit one. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_marks: bool,
+    /// Authenticated local transfer and optional, session-scoped localhost forwarding.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_transfer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2569,6 +2578,53 @@ msg!(HtmlChunk, t::HTML_CHUNK);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DirectRequest {
+    pub id: String,
+}
+msg!(DirectRequest, t::DIRECT_REQUEST);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectOffer {
+    pub id: String,
+    pub hosts: Vec<String>,
+    pub port: u16,
+    pub secret: String,
+}
+msg!(DirectOffer, t::DIRECT_OFFER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewStart {
+    pub id: String,
+    pub broker: bool,
+}
+msg!(PreviewStart, t::PREVIEW_START);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewReady {
+    pub id: String,
+}
+msg!(PreviewReady, t::PREVIEW_READY);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewData {
+    pub id: String,
+    pub seq: u64,
+}
+msg!(PreviewData, t::PREVIEW_DATA);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEnd {
+    pub id: String,
+}
+msg!(PreviewEnd, t::PREVIEW_END);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetChunk {
     pub asset_id: String,
     pub index: u64,
@@ -2755,6 +2811,12 @@ registry!(
     AssetLink,
     HtmlGet,
     HtmlChunk,
+    DirectRequest,
+    DirectOffer,
+    PreviewStart,
+    PreviewReady,
+    PreviewData,
+    PreviewEnd,
     AssetGet,
     AssetChunk,
     AssetError,
@@ -3105,6 +3167,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3231,6 +3294,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3396,6 +3460,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3666,6 +3731,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3823,6 +3889,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()

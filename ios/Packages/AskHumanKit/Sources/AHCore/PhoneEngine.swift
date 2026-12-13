@@ -63,6 +63,11 @@ public actor PhoneEngine: RemoteBackend {
     let stateOut: AsyncStream<EngineState>.Continuation
     let eventOut: AsyncStream<EngineEvent>.Continuation
 
+    var directSockets: [String: DirectSocket] = [:]
+    var directAttempts: [String: DirectAttempt] = [:]
+    var unreachable: Set<String> = []
+    var pages: [String: PageSession] = [:]
+
     // MARK: connection state
 
     var started = false
@@ -326,6 +331,7 @@ public actor PhoneEngine: RemoteBackend {
     }
 
     func resetConnectionState(preserveTransfers: Bool = false) {
+        for id in macs.keys { closeLinks(id) }
         subscribed = false
         presenceSettled = false
         foregroundPublished = false
@@ -692,6 +698,7 @@ public actor PhoneEngine: RemoteBackend {
         mac.recoveringUpdate = false
         macs[device] = mac
         if !mac.online {
+            closeLinks(device)
             failTransfers(for: device, with: .macOffline)
         }
         publish()
@@ -699,7 +706,7 @@ public actor PhoneEngine: RemoteBackend {
 
     /// Opens a message from a paired Mac, in either wire format. Returns `nil` for anything that must be dropped
     /// silently: unknown sender, wrong key id, failed authentication, stale clock, duplicate. A blob frame comes back as
-    /// its header message with the raw `blob` bytes (only a chunk of an asset travels that way); any other message has no
+    /// its header message with the raw `blob` bytes (an asset chunk or preview data); any other message has no
     /// `blob`.
     func openFromMac(topic: String, payload: Data) -> (macId: String, plain: Plain, blob: Data?)? {
         guard let frame = try? AHEnvelope.parseFrame(payload), var mac = macs[frame.sender], frame.kid == mac.record.kid else { return nil }
@@ -711,7 +718,7 @@ public actor PhoneEngine: RemoteBackend {
             plain = message
         case .blob(let head, let bytes):
             // The bytes ride behind the header: a header that also says them is two messages in one.
-            guard (head.t == AssetChunk.type || head.t == HtmlChunk.type), head.b["data"] == nil else { return nil }
+            guard (head.t == AssetChunk.type || head.t == HtmlChunk.type || head.t == PreviewData.type), head.b["data"] == nil else { return nil }
             plain = head
             blob = bytes
         }
@@ -735,12 +742,19 @@ public actor PhoneEngine: RemoteBackend {
         if pairingFlow != nil, await onPairAcceptCandidate(topic: topic, payload: payload) { return }
         guard let (macId, plain, blob) = openFromMac(topic: topic, payload: payload) else { return }
         if plain.t != TrafficSync.type { announcePhoneTraffic() }
+        if plain.t == PreviewData.type {
+            receivePage(macId, plain, blob, broker: true, length: payload.count)
+            return
+        }
         await dispatch(macId: macId, plain: plain, blob: blob)
     }
 
     func dispatch(macId: String, plain: Plain, blob: Data?) async {
         do {
             switch plain.t {
+            case DirectOffer.type: acceptOffer(macId, offer: try plain.body(as: DirectOffer.self))
+            case PreviewReady.type: readyPage(macId, id: try plain.body(as: PreviewReady.self).id)
+            case PreviewEnd.type: finishPage(macId, id: try plain.body(as: PreviewEnd.self).id)
             case Wire.T.helloAck: try await onHelloAck(macId, plain.body(as: HelloAck.self))
             case Wire.T.error: await onError(macId, try plain.body(as: ErrorBody.self))
             case Wire.T.pong: break
@@ -851,6 +865,10 @@ public actor PhoneEngine: RemoteBackend {
             if let frame = AHEnvelope.sealBlob(
                 key: mac.record.p2m, scope: .topic(topic), sender: mac.record.phoneId, kid: mac.record.kid, head: head, bytes: bytes
             ), frame.count <= Wire.maxEnvelopeBytes {
+                if let socket = directSockets[macId] {
+                    do { try await socket.send(frame); return true }
+                    catch { socket.connection.cancel() }
+                }
                 return await publishThrottled(frame, topic: topic, announce: true)
             }
         }

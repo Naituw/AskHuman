@@ -82,6 +82,13 @@ struct RootView: View {
             links.onUnopened = { [store] url in
                 store.show(Banner(kind: .warning, title: String(localized: "No app can open this link"), subtitle: url.absoluteString))
             }
+            links.onLocalPreview = { [store] url, macId in
+                guard let mac = store.macs.first(where: { $0.id == macId }), let target = LocalPreviewTarget(url) else {
+                    store.show(Banner(kind: .warning, title: String(localized: "Cannot identify the Mac or local service")))
+                    return
+                }
+                LocalPreviewController.confirm(url, target: target, mac: mac, backend: store.backend)
+            }
             // A link to a todo opens the todo's page over whatever is in front (docs/specs/todo-collaboration.md D7).
             links.onTodo = { [store, launch, weak links] macId, todoId in
                 guard let links else { return }

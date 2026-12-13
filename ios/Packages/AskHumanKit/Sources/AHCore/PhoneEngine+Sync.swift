@@ -271,6 +271,7 @@ extension PhoneEngine {
 
     /// Forgets a Mac: keys, cached requests, outbox, notes and history.
     func removeMac(_ macId: String) {
+        closeLinks(macId)
         failTransfers(for: macId, with: .unknownMac)
         failInterjects(for: macId, with: .unknownMac)
         failTodos(for: macId, with: .unknownMac)

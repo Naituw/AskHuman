@@ -11,6 +11,7 @@ mod assets;
 mod history;
 mod hostapi;
 mod html_blocks;
+mod local_transfer;
 mod mac_pairing;
 mod marks;
 mod pairing;
@@ -60,6 +61,7 @@ mod tests_traffic;
 mod todos;
 mod traffic;
 mod watch;
+mod web_preview;
 use super::multiplex::{presence::MacReceiver, wire as mx};
 
 use std::collections::{BTreeMap, HashMap};
@@ -515,6 +517,13 @@ pub struct SharedStatus {
 }
 
 pub(crate) enum Cmd {
+    Direct(String, String, local_transfer::Event),
+    PageOutput(
+        String,
+        wire::PreviewData,
+        Vec<u8>,
+        oneshot::Sender<web_preview::Delivery>,
+    ),
     #[cfg(test)]
     Crash,
     MacInviteStart(mac_pairing::Reply<invite::InviteCode>),
@@ -908,6 +917,8 @@ impl IosGateway {
 /// Runtime view of a stored phone.
 #[derive(Default)]
 pub(crate) struct PhoneRt {
+    direct: Option<local_transfer::Direct>,
+    page: Option<web_preview::Page>,
     pub mac_receiver: Option<MacReceiver>,
     pub online: bool,
     pub foreground: bool,
@@ -979,6 +990,8 @@ impl PhoneRt {
         self.presence_ts = presence.t;
         if !self.online {
             self.hello_at = None;
+            self.direct = None;
+            self.page = None;
         }
     }
 }
@@ -1314,6 +1327,10 @@ impl Actor {
         match cmd {
             #[cfg(test)]
             Cmd::Crash => unreachable!("handled in run"),
+            Cmd::Direct(phone, id, event) => self.on_direct(&phone, &id, event),
+            Cmd::PageOutput(phone, head, bytes, done) => {
+                self.page_output(&phone, head, bytes, done)
+            }
             Cmd::MacInviteStart(reply) => {
                 let _ = reply.send(self.start_invite().await);
             }
@@ -1590,6 +1607,10 @@ impl Actor {
 
     fn on_disconnected(&mut self, reason: String, auth_failed: bool) {
         self.connected = false;
+        for rt in self.rt.values_mut() {
+            rt.direct = None;
+            rt.page = None;
+        }
         self.via = None;
         let sessions = self.rt.values().filter(|rt| rt.hello_at.is_some()).count();
         self.trace(format_args!(
@@ -1740,8 +1761,7 @@ impl Actor {
 
     /// Opens one message of the up topic, in either wire format: the phone it came from, that phone's pairing state, the
     /// message (the header, for a blob frame) and the raw bytes a blob frame carries. `None` when it is not from a phone
-    /// this Mac is paired with, or does not authenticate, or is a blob frame of anything but `upload.chunk` (the one
-    /// message that carries file bytes from a phone).
+    /// this Mac is paired with, or does not authenticate, or carries a blob other than an upload chunk or preview data.
     fn open_up(
         &self,
         topic: &str,
@@ -1761,7 +1781,9 @@ impl Actor {
             Opened::Message(plain) => (plain, None),
             // The bytes ride behind the header: a header that also says them is two messages in one.
             Opened::Blob { head, bytes } => {
-                if head.t != t::UPLOAD_CHUNK || head.b.get("data").is_some() {
+                if !matches!(head.t.as_str(), t::UPLOAD_CHUNK | t::PREVIEW_DATA)
+                    || head.b.get("data").is_some()
+                {
                     return None;
                 }
                 (head, Some(bytes))
@@ -1888,6 +1910,14 @@ impl Actor {
             }
             t::ASSET_LINK_GET => self.on_asset_link_get(phone_id, body!(wire::AssetLinkGet)),
             t::HTML_GET => self.on_html_get(phone_id, body!(wire::HtmlGet), wire_len),
+            t::DIRECT_REQUEST => self.request_direct(phone_id, body!(wire::DirectRequest)),
+            t::PREVIEW_START => self.start_page(phone_id, body!(wire::PreviewStart)),
+            t::PREVIEW_END => self.close_page(phone_id, body!(wire::PreviewEnd)),
+            t::PREVIEW_DATA => {
+                if let Some(data) = blob {
+                    self.page_input(phone_id, body!(wire::PreviewData), &data, true)
+                }
+            }
             t::ASSET_GET => match serde_json::from_value::<wire::AssetGet>(plain.b.clone()) {
                 Ok(get) => self.on_asset_get(phone_id, get, wire_len),
                 Err(_) => {
@@ -2081,12 +2111,31 @@ impl Actor {
         bytes: &[u8],
         part: Option<AssetPart>,
     ) -> bool {
-        if !self.phone_takes_binary(phone_id) {
-            return false;
-        }
-        let Some((device_id, keys)) = self.downlink_keys(phone_id) else {
+        let Some((topic, frame)) = self.sealed_blob(phone_id, msg_type, head, bytes) else {
             return false;
         };
+        if msg_type == t::ASSET_CHUNK {
+            if let Some(sender) = self.direct_sender(phone_id) {
+                return match sender.try_send(frame) {
+                    Ok(()) => true,
+                    Err(e) => self.queue_down(topic, msg_type, e.into_inner(), part),
+                };
+            }
+        }
+        self.queue_down(topic, msg_type, frame, part)
+    }
+
+    fn sealed_blob(
+        &self,
+        phone_id: &str,
+        msg_type: &str,
+        head: Value,
+        bytes: &[u8],
+    ) -> Option<(String, Vec<u8>)> {
+        if !self.phone_takes_binary(phone_id) {
+            return None;
+        }
+        let (device_id, keys) = self.downlink_keys(phone_id)?;
         let now = self.now();
         let mut head = head;
         if let Some(receiver) = self.mac_receiver(phone_id) {
@@ -2094,17 +2143,15 @@ impl Actor {
         }
         let head = Plain::new(msg_type, head, now);
         let topic = wire::topic_down(&self.user, &device_id);
-        let Some(frame) = envelope::seal_blob(
+        let frame = envelope::seal_blob(
             &keys.m2p,
             Scope::Topic(&topic),
             &self.mac_id,
             keys.kid,
             &head,
             bytes,
-        ) else {
-            return false;
-        };
-        self.queue_down(topic, msg_type, frame, part)
+        )?;
+        Some((topic, frame))
     }
 
     /// Counts sealed wire bytes in the traffic ledger and hands them to the outbox; `false` for one over the broker's limit.

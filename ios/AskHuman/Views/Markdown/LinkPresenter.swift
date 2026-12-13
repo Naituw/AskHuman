@@ -13,6 +13,8 @@ final class LinkPresenter {
     /// the store the page is made of.)
     @ObservationIgnored var onTodo: ((_ macId: String, _ todoId: String) -> Void)?
 
+    @ObservationIgnored var onLocalPreview: ((URL, String?) -> Void)?
+
     /// Called by the native renderer: SwiftUI asks what to do with a link of its text. `todoRefs` is what the message
     /// being drawn knows of the todos it links to.
     func request(_ url: URL, todoRefs: TodoRefs? = nil) -> OpenURLAction.Result {
@@ -25,7 +27,7 @@ final class LinkPresenter {
             openTodo(id, in: todoRefs)
             return .handled
         case .browser, .app:
-            ask(url)
+            ask(url, in: todoRefs)
             return .handled
         }
     }
@@ -35,7 +37,7 @@ final class LinkPresenter {
         switch LinkPolicy.action(for: url) {
         case .system: UIApplication.shared.open(url)
         case .todo(let id): openTodo(id, in: todoRefs)
-        case .browser, .app: ask(url)
+        case .browser, .app: ask(url, in: todoRefs)
         case .ignore: break
         }
     }
@@ -48,7 +50,11 @@ final class LinkPresenter {
     }
 
     /// Shows what the link is, and where it goes, before it is followed.
-    private func ask(_ url: URL) {
+    private func ask(_ url: URL, in refs: TodoRefs?) {
+        if LinkPolicy.action(for: url) == .browser, LocalPreviewTarget.isLoopback(url) {
+            onLocalPreview?(url, refs?.macId)
+            return
+        }
         let anchor = LastTouch.shared.recent()
         if LinkPolicy.action(for: url) == .browser {
             let domain = url.host() ?? url.absoluteString

@@ -667,6 +667,20 @@ ZH = {
     "The request shows up here when it is back, if it is still waiting.": "Mac 恢复连接后，如果它还在等你，请求会显示在这里。",
     "No reply needed": "无需回复",
     # Root
+    "Cannot identify the Mac or local service": "无法确定来源 Mac 或本地服务",
+    "Open port %@ on %@?": "要打开 %2$@ 的 %1$@ 端口吗？",
+    "Allow port %@ on %@?": "允许访问 %2$@ 的 %1$@ 端口吗？",
+    "Preview disconnected": "预览已断开",
+    "No direct connection": "无法直连 Mac",
+    "Update AskHuman on your Mac to preview local pages.": "请更新 Mac 上的 AskHuman 以预览本地网页。",
+    "Cannot connect to this Mac": "无法连接这台 Mac",
+    "Direct connection": "直连",
+    "Check Local Network access and your connection. Using the broker counts page traffic and live updates toward your quota.": "请检查网络连接和本地网络权限。使用 broker 会消耗流量额度，包括网页加载和实时更新。",
+    "Use broker for this preview": "本次通过 broker 打开",
+    "This page wants to access another local service. Your choice lasts until you close the preview.": "网页请求访问另一项本地服务。你的选择仅在本次预览内有效。",
+    "Allow": "允许",
+    "Don’t allow": "不允许",
+    "Cannot prepare this preview": "无法准备网页预览",
     "Open this link?": "打开这个链接？",
     "Open %@": "打开 %@",
     "Open in another app?": "用其他 App 打开？",
@@ -1075,6 +1089,10 @@ PUSH = {
 }
 
 INFO_PLIST = {
+    "NSLocalNetworkUsageDescription": (
+        "Connect directly to your paired Mac for attachments and local web previews.",
+        "直连已配对的 Mac，传输附件并预览本地网页。",
+    ),
     "NSCameraUsageDescription": (
         "Scan the pairing QR code shown by AskHuman on your Mac, or take a photo to attach to a reply.",
         "扫描 Mac 上 AskHuman 显示的配对二维码，或拍照后附在回复里。",

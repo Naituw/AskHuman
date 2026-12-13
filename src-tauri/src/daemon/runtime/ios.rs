@@ -639,6 +639,7 @@ pub(super) fn desktop_caps() -> Caps {
         inline_assets: true,
         message_refs: true,
         session_marks: true,
+        local_transfer: true,
     }
 }
 

@@ -44,6 +44,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Removes every pairing and the broker account (the phone is as after a fresh install).
     func forgetAll() async
 
+    func openLocalPreview(macId: String, broker: Bool) async throws -> LocalPreviewChannel
+
     // requests
     /// The current state of one request, including changes still in the snapshot stream.
     func requestState(id: String) async -> RequestState?
@@ -178,6 +180,10 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func openLocalPreview(macId: String, broker: Bool) async throws -> LocalPreviewChannel {
+        throw LocalPreviewError.unsupported
+    }
+
     func prioritizeRequest(macId: String, requestId: String) async {}
 
     /// A backend that does not edit sessions (the Macs it talks to predate marks).

@@ -248,7 +248,10 @@ extension PhoneEngine {
                        macs[macId]?.takesBinary == true, macs[macId]?.caps?.htmlBlocks == true {
                         downloads[key]?.html = HtmlDownload()
                     }
-                    Task { await self.requestWindow(key, from: 0) }
+                    Task {
+                        await self.ensureDirect(macId)
+                        await self.requestWindow(key, from: 0)
+                    }
                 }
                 downloads[key]?.waiters[waiter] = cont
                 downloads[key]?.progress[waiter] = progress
@@ -553,6 +556,8 @@ extension PhoneEngine {
             }
         }
 
+        try Task.checkCancellation()
+        await ensureDirect(macId)
         try Task.checkCancellation()
         let begin = UploadBegin(
                 uploadId: uploadId, name: source.name, mime: source.mime, size: size, chunks: UInt64(chunks), sha256: digest,

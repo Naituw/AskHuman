@@ -72,6 +72,7 @@ public struct Caps: Codable, Equatable, Sendable {
     /// `session.edit` for the mark and the title of a session (docs/specs/session-marks.md). A Mac without it has no
     /// marks to show and takes no edit, so the phone offers none for it. Left out of the wire when false.
     @OmitFalse public var sessionMarks: Bool
+    @OmitFalse public var localTransfer: Bool
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
@@ -79,7 +80,8 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
-        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
+        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
+        localTransfer: Bool = false
     ) {
         self.sessionMarks = sessionMarks
         self.assetPreview = assetPreview
@@ -88,6 +90,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.attachmentImages = attachmentImages
         self.inlineAssets = inlineAssets
         self.messageRefs = messageRefs
+        self.localTransfer = localTransfer
         self.binary = binary
         self.leanAgents = leanAgents
         self.trafficUsage = trafficUsage
@@ -135,6 +138,7 @@ public struct Caps: Codable, Equatable, Sendable {
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
         messageRefs = try c.decodeIfPresent(Bool.self, forKey: .messageRefs) ?? false
         sessionMarks = try c.decodeIfPresent(Bool.self, forKey: .sessionMarks) ?? false
+        localTransfer = try c.decodeIfPresent(Bool.self, forKey: .localTransfer) ?? false
     }
 }
 
@@ -3098,7 +3102,9 @@ public enum MessageRegistry {
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
         TodoAck.self, TodoGet.self, TodoDetail.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
         HistoryExchangeGet.self, HistoryExchange.self, AssetLinkGet.self, AssetLink.self,
-        HtmlGet.self, HtmlChunk.self, AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
+        HtmlGet.self, HtmlChunk.self,
+        DirectRequest.self, DirectOffer.self, PreviewStart.self, PreviewReady.self, PreviewData.self, PreviewEnd.self,
+        AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
         UploadAck.self, UploadCancel.self,
     ]
 

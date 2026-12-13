@@ -79,6 +79,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        NSLocalNetworkUsageDescription: Connect directly to your paired Mac for attachments and local web previews.
         NSCameraUsageDescription: Scan the pairing QR code shown by AskHuman on your Mac, or take a photo to attach to a reply.
         NSFaceIDUsageDescription: Confirm that it is you before a new Agent task is started on your Mac.
         NSPhotoLibraryAddUsageDescription: Save image attachments from AskHuman to your photo library.
@@ -87,6 +88,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.naituw.humaninloop.ios
+        SWIFT_OBJC_BRIDGING_HEADER: AskHuman/AskHuman-Bridging-Header.h
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

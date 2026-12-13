@@ -523,6 +523,7 @@ impl Host for TestHost {
             inline_assets: true,
             message_refs: true,
             session_marks: self.marks_supported.load(Ordering::SeqCst),
+            local_transfer: true,
         }
     }
 
