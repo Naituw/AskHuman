@@ -399,8 +399,13 @@ it("keeps the newest todo list and project key when a slower draft resolves", as
   finishOld([{ id: "old", text: "Stale todo", createdAtMs: 1 }]);
   await mounting;
   await flushPromises();
+  expect(api.todos).toHaveBeenLastCalledWith("/other-key");
   expect(wrapper.text()).toContain("Current todo");
   expect(wrapper.text()).not.toContain("Stale todo");
   await submit();
-  expect(api.launch.mock.calls[0][0]).toMatchObject({ workspace: "/other", todoProject: "/other-key", todoId: "new", task: "Current todo" });
+  expect(api.launch.mock.calls[0][0]).toMatchObject({
+    workspace: "/other",
+    task: "Please work on [Current todo](askhuman://todo/new).",
+    todoProject: null, todoId: null, todoAttachments: [],
+  });
 });
