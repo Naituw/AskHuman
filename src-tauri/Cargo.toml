@@ -26,7 +26,7 @@ required-features = ["collapse-prototype"]
 [workspace]
 members = ["crates/ah-preview"]
 default-members = [".", "crates/ah-preview"]
-exclude = ["vendor/drag", "vendor/tao"]
+exclude = ["vendor/drag", "vendor/tao", "vendor/wry"]
 
 [features]
 # 生产构建（直接 `cargo build --release`，不经 tauri CLI）必须启用此特性：
@@ -213,6 +213,8 @@ block2 = "0.6"
 drag = { path = "vendor/drag" }
 # Keep the original macOS mouse-down event across WebView IPC; see vendor/tao/ASKHUMAN-PATCH.md.
 tao = { path = "vendor/tao" }
+# Honor focused(false) on macOS when creating WebViews. See vendor/wry/ASKHUMAN-PATCH.md.
+wry = { path = "vendor/wry" }
 
 # Release profile that favors link time and binary size: no LTO, opt-level "z".
 [profile.release]
