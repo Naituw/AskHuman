@@ -610,8 +610,23 @@ function syncStatus(patch: Record<string, unknown> = {}): Record<string, unknown
   };
 }
 
+// TodosView starts sync on the second frame after rendering local data.
+async function finishFirstPaint() {
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersToNextFrame();
+  await flushPromises();
+}
+
+async function openSyncedView() {
+  const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
+  await flushPromises();
+  await finishFirstPaint();
+  return wrapper;
+}
+
 describe("TodosView iCloud sync", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     vi.clearAllMocks();
     tauriEvents.listeners.clear();
     i18n.global.locale.value = "zh";
@@ -624,20 +639,12 @@ describe("TodosView iCloud sync", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     document.body.innerHTML = "";
   });
 
-  /** Mount and wait past the two animation frames after which the status is requested. */
-  async function open() {
-    const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
-    await flushPromises();
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await flushPromises();
-    return wrapper;
-  }
-
   it("shows no sync line where iCloud sync does not exist", async () => {
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     expect(ipc.todoSyncStatus).toHaveBeenCalledTimes(1);
     expect(wrapper.find('[data-testid="sync-footer"]').exists()).toBe(false);
     expect(wrapper.find(".td-side-foot").exists()).toBe(false);
@@ -646,7 +653,7 @@ describe("TodosView iCloud sync", () => {
 
   it("offers iCloud sync while the todos are local only, and opens its card in Settings", async () => {
     ipc.todoSyncStatus.mockResolvedValue(syncStatus({ enabled: false }));
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     const footer = wrapper.get('[data-testid="sync-footer"]');
     expect(footer.text()).toContain("仅本机");
     await footer.get(".td-sync-action").trigger("click");
@@ -661,15 +668,14 @@ describe("TodosView iCloud sync", () => {
     // The data is on screen; the status has not been asked for yet (it waits for the first frame).
     expect(ipc.todosList).toHaveBeenCalled();
     expect(wrapper.find('[data-testid="sync-footer"]').exists()).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await flushPromises();
+    await finishFirstPaint();
     expect(wrapper.get('[data-testid="sync-footer"]').text()).toContain("已同步 · 40 秒前");
     wrapper.unmount();
   });
 
   it("retries a full iCloud from the line itself", async () => {
     ipc.todoSyncStatus.mockResolvedValue(syncStatus({ paused: "quota" }));
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     const footer = wrapper.get('[data-testid="sync-footer"]');
     expect(footer.text()).toContain("iCloud 空间不足");
     await footer.get(".td-sync-action").trigger("click");
@@ -679,7 +685,7 @@ describe("TodosView iCloud sync", () => {
     wrapper.unmount();
   });
 
-  async function openHistoryDialog(wrapper: Awaited<ReturnType<typeof open>>) {
+  async function openHistoryDialog(wrapper: Awaited<ReturnType<typeof openSyncedView>>) {
     await wrapper.get(".td-hist-toggle").trigger("click");
     await wrapper.get(".td-hist-head .td-clear").trigger("click");
     await flushPromises();
@@ -688,7 +694,7 @@ describe("TodosView iCloud sync", () => {
   it("says clearing the history clears it on every Mac, with the cloud's count", async () => {
     ipc.todoSyncStatus.mockResolvedValue(syncStatus());
     ipc.todoSyncHistoryCount.mockResolvedValue(14);
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await openHistoryDialog(wrapper);
     expect(ipc.todoSyncHistoryCount).toHaveBeenCalledWith(A);
     const dialog = wrapper.get(".td-dialog");
@@ -703,14 +709,14 @@ describe("TodosView iCloud sync", () => {
   it("keeps the local wording for a project that does not sync, or while sync is off", async () => {
     ipc.todoSyncStatus.mockResolvedValue(syncStatus());
     ipc.todoSyncHistoryCount.mockResolvedValue(null);
-    let wrapper = await open();
+    let wrapper = await openSyncedView();
     await openHistoryDialog(wrapper);
     expect(wrapper.get(".td-dialog").text()).toContain("将删除本项目的 2 条历史记录");
     wrapper.unmount();
 
     ipc.todoSyncStatus.mockResolvedValue(syncStatus({ enabled: false }));
     ipc.todoSyncHistoryCount.mockClear();
-    wrapper = await open();
+    wrapper = await openSyncedView();
     await openHistoryDialog(wrapper);
     expect(ipc.todoSyncHistoryCount).not.toHaveBeenCalled();
     expect(wrapper.get(".td-dialog").text()).toContain("将删除本项目的 2 条历史记录");
@@ -720,7 +726,7 @@ describe("TodosView iCloud sync", () => {
   it("warns that clearing the todos of a synced project deletes them on the other Macs too", async () => {
     ipc.todoSyncStatus.mockResolvedValue(syncStatus());
     ipc.todoSyncHistoryCount.mockResolvedValue(5);
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(".td-clear-row .td-clear").trigger("click");
     await flushPromises();
     expect(wrapper.get(".td-dialog").text()).toContain("也会从其他 Mac 上删除");
@@ -765,6 +771,7 @@ describe("TodosView iCloud projects", () => {
   ];
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     vi.clearAllMocks();
     tauriEvents.listeners.clear();
     i18n.global.locale.value = "zh";
@@ -796,16 +803,9 @@ describe("TodosView iCloud projects", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     document.body.innerHTML = "";
   });
-
-  async function open() {
-    const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
-    await flushPromises();
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await flushPromises();
-    return wrapper;
-  }
 
   it("groups the sidebar by repository from the very first paint", async () => {
     const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
@@ -826,7 +826,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("tags the header with this Mac's directories and the Macs, with hover lists", async () => {
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     const tags = wrapper.findAll(".td-path-row .td-tag");
     expect(tags.map((t) => t.text())).toEqual(["本机 2 个目录", "2 台 Mac"]);
     expect(tags[0].attributes("title")).toBe("~/app\n~/app-wt");
@@ -836,7 +836,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("opens a project that has no directory here, and says so", async () => {
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     expect(ipc.todosList).toHaveBeenLastCalledWith(DOTS_KEY);
@@ -850,7 +850,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("adds to a project without a directory like to any other", async () => {
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-input").setValue("another idea");
@@ -863,7 +863,7 @@ describe("TodosView iCloud projects", () => {
   it("offers the repository address, no folder and removal in the menu of such a project", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
@@ -880,7 +880,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("keeps the folder items for a project that has directories", async () => {
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
     expect(
       wrapper.findAll(".td-menu-item").map((i) => i.text().replace(/^在(访达|资源管理器|文件管理器)中显示$/, "在X中显示"))
@@ -891,7 +891,7 @@ describe("TodosView iCloud projects", () => {
 
   it("asks before removing a project from iCloud, naming everything it deletes", async () => {
     ipc.todoSyncHistoryCount.mockResolvedValue(9);
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
@@ -921,7 +921,7 @@ describe("TodosView iCloud projects", () => {
       { id: "h1", text: "done one", createdAtMs: 1, agentKind: null, doneAtMs: 2 },
       { id: "h2", text: "done two", createdAtMs: 1, agentKind: null, doneAtMs: 3 },
     ]);
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     const rows = wrapper.findAll(".td-list > .td-row");
     expect(rows[0].find(".td-origin").exists()).toBe(false);
     expect(rows[0].get(".td-att-hint").text()).toBe("2 个附件 · 在 Air 上");
@@ -936,7 +936,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("marks cloud-only and local-only groups in All todos", async () => {
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     await wrapper.get(`[data-key="${ALL_KEY}"]`).trigger("click");
     await flushPromises();
     const heads = wrapper.findAll(".td-all-head");
@@ -967,7 +967,7 @@ describe("TodosView iCloud projects", () => {
 
   it("keeps the local layout while nothing is synced", async () => {
     ipc.todoSyncProjects.mockImplementation(async () => []);
-    const wrapper = await open();
+    const wrapper = await openSyncedView();
     expect(wrapper.findAll(".td-side-section-title").map((t) => t.text())).toEqual([
       "待办项目",
       "最近项目",
