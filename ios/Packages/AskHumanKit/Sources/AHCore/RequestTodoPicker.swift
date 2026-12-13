@@ -34,14 +34,6 @@ public final class RequestTodoPicker {
     /// The ids of todos the phone makes up before the Mac has given them one.
     static let localPrefix = "local-"
 
-    public enum Phase: Equatable, Sendable {
-        case idle
-        case loading
-        case loaded
-        /// The Mac did not answer. Nothing is shown, and a later look tries again.
-        case failed
-    }
-
     /// What `add` did with a text.
     public enum AddResult: Equatable, Sendable {
         /// Taken: it is in the list (sending) and on its way to the Mac.
@@ -57,7 +49,7 @@ public final class RequestTodoPicker {
     /// The id the Mac knows the request's project by: the hash of the project key, which the Mac works out itself
     /// and finds among the requests it is still waiting on.
     public let projectId: String
-    public private(set) var phase: Phase = .idle
+    public private(set) var phase: TodoLoadState = .idle
     /// What the Mac last said of the project; `nil` until it has said anything.
     public private(set) var confirmed: ProjectTodos?
     /// The card of an ask is open (a folded card is a single line).
@@ -159,15 +151,22 @@ public final class RequestTodoPicker {
     }
 
     /// The queue can be asked for now.
-    private var canLoad: Bool { takesTodos && mac?.link == .online }
+    public var canLoad: Bool { takesTodos && mac?.link == .online }
 
     /// The queue is the Mac's to list: it can be had, or was, and stays on screen while the Mac is away so that
     /// the draft keeps its picks. Not so when the Mac did not answer: What's next then shows the todos its
     /// question carries, as it always has.
-    public var listsQueue: Bool { takesTodos && phase != .failed }
+    public var listsQueue: Bool { takesTodos && !phase.isFailed }
 
-    /// The list is on screen: its rows, or, with none, the way to add the first. (Nothing is drawn before the queue was
-    /// read, so that a card does not blink in and out.)
+    /// Only an ordinary question gets a separate card. Reserve its place from the first render,
+    /// even when the page opens before the Mac is back online.
+    public var cardState: TodoLoadState? {
+        guard takesTodos, !composer.ask.isNote, !composer.ask.listsTodoQueue else { return nil }
+        if phase != .loaded, mac?.link == .macOffline || mac?.link == .brokerDown { return .failed(.offline) }
+        return phase
+    }
+
+    /// Rows and the editor need the actual queue, including when it is empty.
     public var isVisible: Bool { listsQueue && phase == .loaded }
 
     /// The queue as the screen shows it, the todo the Agent takes first at the top: what the Mac last said, with the
@@ -275,7 +274,7 @@ public final class RequestTodoPicker {
         } catch {
             if phase != .loaded {
                 confirmed = nil
-                phase = .failed
+                phase = .failed(TodoFailure.of(error))
             }
         }
     }

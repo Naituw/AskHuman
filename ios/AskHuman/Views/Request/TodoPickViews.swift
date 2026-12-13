@@ -11,14 +11,46 @@ import AHProtocol
 /// takes free text (a select-only form cannot pick todos, and so is not given the list).
 struct TodoPickCard: View {
     let picker: RequestTodoPicker
+    let state: TodoLoadState
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.projectAddSite) private var addSite
 
     var body: some View {
-        if picker.showsEntry, addSite !== picker {
-            TodoEmptyEntry(picker: picker)
-        } else {
-            card
+        switch state {
+        case .idle, .loading:
+            placeholder()
+        case .failed(let failure):
+            placeholder(failure)
+        case .loaded:
+            if picker.showsEntry, addSite !== picker {
+                TodoEmptyEntry(picker: picker)
+            } else {
+                card
+            }
         }
+    }
+
+    private func placeholder(_ failure: TodoFailure? = nil) -> some View {
+        let layout = failure != nil && dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            HStack(alignment: .firstTextBaseline, spacing: 10) { heading(failure) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if failure == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Loading…")
+                    .accessibilityIdentifier("todo-pick-loading")
+            } else if picker.canLoad {
+                Button("Try again") { picker.reload() }
+                    .buttonStyle(.bordered)
+                    .fixedSize()
+                    .accessibilityIdentifier("todo-pick-retry")
+            }
+        }
+        .frame(minHeight: 28)
+        .card()
     }
 
     private var card: some View {
@@ -49,12 +81,29 @@ struct TodoPickCard: View {
         .card()
     }
 
+    @ViewBuilder
+    private func heading(_ failure: TodoFailure? = nil) -> some View {
+        Image(systemName: "checklist")
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Todos").font(.body.weight(.semibold))
+            if let failure {
+                let reason: LocalizedStringKey = failure == .other("busy")
+                    ? "Another request is loading these todos."
+                    : TodoFailureTexts(failure, name: nil).title
+                Text(reason)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("todo-pick-error")
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "checklist")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text("Todos").font(.body.weight(.semibold))
+            heading()
             if picker.count > 0 { Chip(verbatim: "\(picker.count)") }
             Spacer(minLength: 8)
             if picker.pickedCount > 0 {

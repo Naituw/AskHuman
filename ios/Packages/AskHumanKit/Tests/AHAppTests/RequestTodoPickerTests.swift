@@ -72,7 +72,8 @@ final class RequestTodoPickerTests: XCTestCase {
         await make()
         let picker = try picker(of: "req-migration")
         XCTAssertEqual(picker.phase, .idle)
-        XCTAssertFalse(picker.isVisible, "nothing is shown before the queue was read")
+        XCTAssertEqual(picker.cardState, .idle, "reserve the card before the read starts")
+        XCTAssertFalse(picker.isVisible, "the rows and editor still wait for the queue")
         await picker.load()
         XCTAssertEqual(picker.phase, .loaded)
         XCTAssertEqual(picker.todos.map(\.id), all, "the todo the Agent takes first is the first one")
@@ -85,6 +86,7 @@ final class RequestTodoPickerTests: XCTestCase {
     func testNothingIsOfferedForASelectOnlyRequest() async throws {
         await make()
         let picker = try await loaded("req-select")
+        XCTAssertNil(picker.cardState)
         XCTAssertFalse(picker.listsQueue)
         XCTAssertFalse(picker.isVisible)
         XCTAssertEqual(picker.phase, .idle, "the Mac was not even asked")
@@ -122,6 +124,7 @@ final class RequestTodoPickerTests: XCTestCase {
         await make(.demo)
         let picker = try await loaded("req-migration")
         XCTAssertFalse(picker.macTakesPicks)
+        XCTAssertNil(picker.cardState)
         XCTAssertFalse(picker.listsQueue, "What's next keeps the todos its question carries")
         XCTAssertFalse(picker.isVisible)
         XCTAssertEqual(picker.phase, .idle)
@@ -780,11 +783,41 @@ final class RequestTodoPickerTests: XCTestCase {
         XCTAssertEqual(composer.todoIds, ["todo-pick-2"], "reading the queue lets go of the todo that is gone")
     }
 
+    func testOrdinaryCardKeepsTheReasonAndRetryPreservesTheAnswer() async throws {
+        await make()
+        let picker = try picker(of: "req-migration")
+        let form = try composer(of: "req-migration")
+        form.setText("Keep this answer", question: 1)
+        await backend.setUnreachable([home])
+        await picker.load()
+        XCTAssertEqual(picker.cardState, .failed(.offline))
+        XCTAssertTrue(picker.canLoad, "the link is still up, so retry is available")
+        XCTAssertFalse(picker.showsEntry, "a failed read is not an empty project")
+
+        await backend.setUnreachable([])
+        picker.reload()
+        await eventually("the card to be ready after retry") { picker.cardState == .loaded }
+        XCTAssertEqual(picker.todos.map(\.id), all)
+        XCTAssertEqual(form.answers[1].text, "Keep this answer")
+    }
+
+    func testOrdinaryCardOpenedOfflineLoadsWhenTheMacReturns() async throws {
+        await make()
+        let picker = try picker(of: "req-migration")
+        await backend.setLink(.macOffline, for: home)
+        await eventually("the offline card") { picker.cardState == .failed(.offline) }
+        XCTAssertFalse(picker.canLoad)
+        picker.setOnScreen(true)
+        await backend.setLink(.online, for: home)
+        await eventually("the project on reconnect") { picker.cardState == .loaded }
+    }
+
     func testAnUnansweredReadFallsBackToWhatTheQuestionCarries() async throws {
         await make()
         await backend.setUnreachable([home])
         let picker = try await loaded("req-next")
-        XCTAssertEqual(picker.phase, .failed)
+        XCTAssertNil(picker.cardState)
+        XCTAssertEqual(picker.phase, .failed(.offline))
         XCTAssertFalse(picker.listsQueue, "What's next shows its own todos then")
         XCTAssertFalse(picker.isVisible)
         picker.toggle("todo-pick-1")

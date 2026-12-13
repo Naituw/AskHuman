@@ -66,39 +66,46 @@ struct TodoDetailView: View {
     // MARK: standing
 
     private func standing(_ detail: TodoDetail) -> some View {
-        Section {
+        let accessible = dynamicTypeSize.isAccessibilitySize
+        let title = Text(verbatim: detail.text)
+            .font(accessible ? .headline : .title3.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("todo-detail-text")
+        let status = TodoStandingLine(detail: detail)
+        let sources = accessible
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(FlowLayout(spacing: 16, lineSpacing: 8))
+
+        return Section {
             VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: detail.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("todo-detail-text")
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TodoStandingLine(detail: detail, badgeSize: 32)
-                        Group {
-                            if let project = detail.project { Label(project.name, systemImage: "folder") }
-                            Label(macName, systemImage: "desktopcomputer")
-                            if let agent = detail.agent {
-                                Label("Created by \(TodoAgentName.label(agent))", systemImage: "person")
-                            }
+                ViewThatFits(in: .horizontal) {
+                    if !accessible {
+                        HStack(spacing: 0) {
+                            title
+                            Spacer(minLength: 12)
+                            status
                         }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     }
-                    .labelStyle(TodoDetailNameStyle())
-                    if detail.att > 0 || detail.reminderOnly { FlowLayout { flags(detail) } }
-                } else {
-                    TodoStandingLine(detail: detail)
-                    FlowLayout {
-                        if let project = detail.project { Chip(verbatim: project.name, systemImage: "folder") }
-                        Chip(verbatim: macName, systemImage: "desktopcomputer")
-                        if let agent = detail.agent { Chip(text: "Created by \(TodoAgentName.label(agent))") }
-                        flags(detail)
+                    VStack(alignment: .leading, spacing: 10) {
+                        title
+                        status
                     }
                 }
+                sources {
+                    if let project = detail.project { Label(project.name, systemImage: "folder") }
+                    Label(macName, systemImage: "desktopcomputer")
+                    if let agent = detail.agent {
+                        Label("Created by \(TodoAgentName.label(agent))", systemImage: "person")
+                    }
+                }
+                .labelStyle(TodoDetailNameStyle())
+                .font(accessible ? .caption : .subheadline)
+                .foregroundStyle(.secondary)
+                if detail.att > 0 || detail.reminderOnly { FlowLayout { flags(detail) } }
             }
-            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
         }
     }
 
@@ -170,9 +177,9 @@ struct TodoDetailView: View {
 
 // MARK: pieces
 
-/// At accessibility sizes, keep wrapped names aligned with their first line instead of the icon.
+/// Keep the source icons close to their names, aligned with the first line on wrapping.
 private struct TodoDetailNameStyle: LabelStyle {
-    @ScaledMetric(relativeTo: .caption) private var lineHeight: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var lineHeight: CGFloat = 19
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .top, spacing: 8) {
@@ -185,23 +192,27 @@ private struct TodoDetailNameStyle: LabelStyle {
 /// Where the todo stands, in a line: the state, who is on it or finished it.
 private struct TodoStandingLine: View {
     let detail: TodoDetail
-    var badgeSize: CGFloat = 20
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let words = self.words
-        Label {
+        let accessible = dynamicTypeSize.isAccessibilitySize
+        HStack(spacing: 6) {
+            if let agent = detail.claimedBy.flatMap(TodoAgentName.badge) {
+                AgentBadge(agent: agent, size: accessible ? 32 : 20)
+            } else {
+                Image(systemName: words.symbol).foregroundStyle(words.tint)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 words.title.font(.subheadline.weight(.semibold)).foregroundStyle(words.tint)
                 if let subtitle = words.subtitle { subtitle.font(.caption).foregroundStyle(.secondary) }
                 if let date = doneDate { RelativeTimeText(date: date).font(.caption).foregroundStyle(.secondary) }
             }
-        } icon: {
-            if let agent = detail.claimedBy.flatMap(TodoAgentName.badge) {
-                AgentBadge(agent: agent, size: badgeSize)
-            } else {
-                Image(systemName: words.symbol).foregroundStyle(words.tint)
-            }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, accessible ? 0 : 5)
+        .padding(.horizontal, accessible ? 0 : 9)
+        .background(words.tint.opacity(accessible ? 0 : 0.12), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("todo-detail-state-" + detail.state)
     }

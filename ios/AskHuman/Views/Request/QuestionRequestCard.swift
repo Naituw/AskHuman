@@ -70,8 +70,8 @@ struct QuestionRequestCard: View {
             .background(RequestReadingAnchor(owner: item.id, name: Self.cardID(index)))
             .id(Self.cardID(index))
         }
-        if !ask.listsTodoQueue, let picker, picker.isVisible {
-            TodoPickCard(picker: picker)
+        if let picker, let state = picker.cardState {
+            TodoPickCard(picker: picker, state: state)
                 .disabled(disabled)
                 .padding(.bottom, 16)
         }
