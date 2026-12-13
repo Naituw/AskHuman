@@ -2293,7 +2293,7 @@ mark.popup-find-hit-current,
   font-size: 11px;
 }
 /* 不可选（严格选择）：无勾选框，正文淡显，动作照常。 */
-.todo-option.static .label {
+.todo-options.static .todo-option .label {
   color: var(--text-secondary);
 }
 

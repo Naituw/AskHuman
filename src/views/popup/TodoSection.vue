@@ -64,14 +64,13 @@ function onToggleOpen() {
         </span>
       </button>
 
-      <div v-if="todosOpen" class="options todo-options">
+      <div v-if="todosOpen" class="options todo-options" :class="{ static: !todoChipsEnabled }">
         <div
           v-for="td in todos"
           :key="td.id"
           class="option todo-option"
           :class="{
             selected: todoChosenIds.includes(td.id),
-            static: !todoChipsEnabled,
             'todo-completing': completingTodoIds.has(td.id),
             'todo-added': addedTodoId === td.id,
           }"

@@ -243,7 +243,9 @@ describe("the todo lists of a request page", () => {
 
       await openSection(wrapper);
       expect(sectionTexts(wrapper)).toEqual(["first", "second"]);
+      expect(wrapper.get(".todo-options").classes()).not.toContain("static");
       for (const row of sectionRows(wrapper)) {
+        expect(row.find(".check").exists()).toBe(true);
         expect(row.find("button[aria-label='Mark done']").exists()).toBe(true);
         expect(row.find("button[aria-label='Delete']").exists()).toBe(true);
       }
@@ -547,13 +549,22 @@ describe("the todo lists of a request page", () => {
       expect(calls("todos_complete")).toEqual([expect.objectContaining({ project: "/project", id: "a" })]);
     });
 
+    it("shares the checkless layout with the add row on a note", async () => {
+      interaction = (id) => ask(id, { async: true, replyMode: "interject", message: { text: "A note", files: [] } });
+      const { wrapper } = await mountRequest();
+      await openSection(wrapper);
+      const group = wrapper.get(".todo-options.static");
+      expect(group.find(".check").exists()).toBe(false);
+      expect(group.find(".todo-add-wrap").exists()).toBe(true);
+    });
+
     it("keeps ✓ ✕ and the add row on a strict choice, where the rows themselves are not choices", async () => {
       interaction = (id) => ask(id, { selectOnly: true,
         questions: [{ message: "Pick one", predefinedOptions: [{ text: "A", recommended: false }, { text: "B", recommended: false }] }] });
       const { wrapper } = await mountRequest();
       await openSection(wrapper);
       const rows = sectionRows(wrapper);
-      expect(rows.map((row) => row.classes().includes("static"))).toEqual([true, true]);
+      expect(wrapper.get(".todo-options").classes()).toContain("static");
       expect(rows[0].find(".check").exists()).toBe(false);
       await rows[0].trigger("click");
       expect(rows[0].classes()).not.toContain("selected");
