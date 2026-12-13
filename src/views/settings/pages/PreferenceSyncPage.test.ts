@@ -180,9 +180,34 @@ describe("preference sync", () => {
     );
     wrapper.unmount();
   });
-  it("deselects all on a connected device without applying until review", async () => {
-    const connected = { connected: true, alias: "Laptop", optional: [...optionalPreferences] };
-    sync.mockResolvedValueOnce(connected).mockResolvedValueOnce(connected);
+  it("returns from connected scope edits with populated rows and applies only after review", async () => {
+    const connected = { connected: true, profile: "test", alias: "Laptop", optional: [...optionalPreferences] };
+    const preview = {
+      ...connected,
+      rows: [
+        {
+          key,
+          action: "same" as const,
+          local: true,
+          defaultValue: false,
+          saved: true,
+          pinned: false,
+          pending: false,
+          resolves: false,
+          reason: "",
+          common: true,
+          hasBase: true,
+          token: "v1",
+          resetImpact: { count: 0 },
+          candidates: [],
+        },
+      ],
+    };
+    sync
+      .mockResolvedValueOnce(connected)
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce({ ...preview, optional: [] })
+      .mockResolvedValueOnce({ ...connected, optional: [] });
     const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
     await flushPromises();
     await wrapper.get(".sx-row.is-link").trigger("click");
@@ -190,11 +215,20 @@ describe("preference sync", () => {
     await wrapper.get(".sx-group-act button").trigger("click");
     expect(wrapper.findAll(".switch input:checked")).toHaveLength(0);
     await wrapper.get(".btn-primary").trigger("click");
+    expect(wrapper.get<HTMLInputElement>("input.input").element.value).toBe("Laptop");
+    expect(wrapper.get(".btn-primary").text()).toMatch(/预览差异|Preview/);
     await wrapper.get(".btn-primary").trigger("click");
     await flushPromises();
+    expect(wrapper.get(".btn-primary").text()).toMatch(/下一步|Next/);
+    await wrapper.get(".btn-primary").trigger("click");
+    expect(wrapper.get(".btn-primary").text()).toMatch(/应用所选改动|Apply changes/);
     expect(sync.mock.calls.map(([r]) => r.op)).toEqual(["status", "preview", "preview"]);
     expect(sync.mock.calls[2][0].optional).toEqual([]);
     expect(connected.optional).toEqual(optionalPreferences);
+    await wrapper.get(".btn-primary").trigger("click");
+    await flushPromises();
+    expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ op: "apply", optional: [], create: false }));
+    expect(wrapper.get(".sx-row.is-link").text()).toMatch(/默认|Default/);
     wrapper.unmount();
   });
   it("returns from scope with Escape without modifying or publishing the selection", async () => {

@@ -874,7 +874,11 @@ function isText(r: PreferenceRow) {
         </div>
       </template>
       <p
-        v-if="!allowed && !editingScope && rows.some((r) => decisions[r.key].action === 'merge')"
+        v-if="
+          (stage === 'compare' || stage === 'review') &&
+          !allowed &&
+          rows.some((r) => decisions[r.key].action === 'merge')
+        "
         class="sx-row-sub warn"
       >
         {{ tr("请核对合并后的回复格式及待确认项目。", "Check merged replies and any pending approvals.") }}
