@@ -2,6 +2,22 @@
 
 已验证的连接方式是从开发机 SSH 登录宿主 Mac，再用宿主机上的 `prlctl exec --current-user` 运行 Windows 命令。Windows 无需开放 SSH 端口，也无需开启文件共享。
 
+## 一条命令验证关键功能
+
+已有本仓库构建的 Windows 版时，直接在 Windows 仓库根目录运行。默认使用 `src-tauri\target\local-install\AskHuman.exe`，也可以指定新安装的程序。
+
+```powershell
+node scripts/windows-smoke.mjs
+# Or use the binary installed in the disposable checkout below.
+node scripts/windows-smoke.mjs .\test-install\AskHuman.exe
+```
+
+运行环境需要 Node.js、Windows PowerShell 5.1 和已解锁的交互桌面。测试会打开窗口、操作鼠标和键盘，并短暂使用剪贴板。运行期间把桌面留给测试。如果通过 Parallels 执行，请使用下文的 `--current-user`。虚拟机自动暂停时，可用 `prlctl resume` 恢复。
+
+脚本复制候选程序到临时目录，使用独立实例和带中文、空格的项目。它验证后台服务与重启、CLI 弹窗选择和自由输入、Markdown 附件、MCP 提问及回读、设置、历史、托盘、待办和 Agent 项目分组。模拟的会话事件和临时批处理不调用真实 Agent。它不连接外部 IM，也不改登录项或安装路径。
+
+逐项查看 `PASS` 和 `SKIP`。没有 `wt.exe` 时跳过 Windows Terminal，另一个 AskHuman 实例正在运行时跳过托盘识别。失败返回非零退出码，打印独立目录供查看日志和界面控件信息。成功后自动退出并删除测试副本。不要把包含个人路径的诊断文件提交到仓库。
+
 ## 开始前向用户确认
 
 可以一次问清以下信息。已有的信息直接用，缺少虚拟机名称时可按用户给的虚拟机 IP 在宿主机上匹配。
@@ -116,7 +132,15 @@ askhuman_vm_ps '
 
 健康检查返回 2 时报告给用户。核对日志里实际运行了 `windows_cmd_launcher_runs_in_the_selected_workspace` 且通过。这个用例以临时 `.cmd` 比对 `%CD%`，不创建真实 Agent。
 
-再用新安装的二进制验证本次功能。验证启动目录时，以 `--instance isolated --home <独立目录>` 隔离状态。参照 `agent_launch.rs` 里的 `stub_record`，在独立目录的 `state/agent-launches` 下写入一次性测试记录，使用规范化的项目路径和临时 `.cmd` 作为启动器。通过 `wt.exe` 的 `--startingDirectory` 传入普通盘符路径，调用新安装程序的 `__agent-launch <id>`，让子进程回报实际目录和启动 ID。覆盖中文和空格，并核对记录已消费。报告中区分脚本对照、Rust 测试、安装后验证和实际 GUI 操作。
+在开发机通过宿主 Mac 验证新安装的程序。脚本里的 Windows Terminal 用例检查真实 `.cmd` 子进程的工作目录、启动 ID 和一次性记录的消费情况。
+
+```bash
+askhuman_vm_ps '
+  Set-Location -LiteralPath "<test-root>"
+  node scripts/windows-smoke.mjs .\test-install\AskHuman.exe
+  exit $LASTEXITCODE
+'
+```
 
 ## 收尾
 
