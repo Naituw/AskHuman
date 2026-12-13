@@ -142,6 +142,59 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(h.mac.count(HtmlGet.type), 0)
     }
 
+    func testDirectHandshakeTimeoutFallsBackAndANewNetworkCanConnectAgain() async throws {
+        let h = Harness()
+        h.mac.caps.localTransfer = true
+        await h.pair()
+        let id = h.mac.macId
+        await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "wifi")
+        let data = Data("attachment".utf8)
+        let file = asset(size: data.count)
+        h.mac.register(asset: file.assetId, data: data)
+        let download = Task { try await h.engine.download(macId: id, asset: file) { _ in } }
+        await eventually("attempt direct") { h.mac.count(DirectRequest.type) == 1 }
+        await h.advance(until: { h.mac.count(AssetGet.type) == 1 }, limit: 6)
+        let url = try await download.value
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        let cached = try await h.engine.download(macId: id, asset: file) { _ in }
+        XCTAssertEqual(cached, url)
+        let noPath = await h.engine.ensureDirect(id)
+        XCTAssertFalse(noPath)
+        XCTAssertEqual(h.mac.count(DirectRequest.type), 1)
+        await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "vpn")
+        let attempt = Task { await h.engine.ensureDirect(id) }
+        await eventually("try on the new interface") { h.mac.count(DirectRequest.type) == 2 }
+        await h.pass(seconds: 5)
+        let result = await attempt.value
+        XCTAssertFalse(result)
+    }
+
+    func testPageDoesNotSwitchToTheBrokerAfterADirectTimeout() async throws {
+        let h = Harness()
+        h.mac.caps.localTransfer = true
+        await h.pair()
+        let page = Task { try await h.engine.openLocalPreview(macId: h.mac.macId, broker: false) }
+        await eventually("attempt direct") { h.mac.count(DirectRequest.type) == 1 }
+        await h.pass(seconds: 5)
+        do {
+            _ = try await page.value
+            XCTFail("no connection was offered")
+        } catch LocalPreviewError.noDirectPath {}
+        XCTAssertEqual(h.mac.count(PreviewStart.type), 0)
+        XCTAssertEqual(h.mac.count(PreviewData.type), 0)
+    }
+
+    func testPageOnAnOlderMacDoesNotSendNewCommands() async throws {
+        let h = Harness()
+        await h.pair()
+        do {
+            _ = try await h.engine.openLocalPreview(macId: h.mac.macId, broker: true)
+            XCTFail("older Mac cannot forward a page")
+        } catch LocalPreviewError.unsupported {}
+        XCTAssertEqual(h.mac.count(PreviewStart.type), 0)
+        XCTAssertEqual(h.mac.count(DirectRequest.type), 0)
+    }
+
     func testASmallAssetIsFetchedInOneChunkAndCached() async throws {
         let h = Harness()
         await h.pair()

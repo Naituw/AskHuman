@@ -281,7 +281,9 @@ final class SimulatorLiveTests: E2ECase {
             numbers["previewMsgs"] = seen.part("chunk.preview").msgs
             numbers["previewBytes"] = seen.part("chunk.preview").bytes
             XCTAssertTrue(button.contains("Original"), "the button for the original says: \(button)")
-            XCTAssertGreaterThan(seen.part("chunk.preview").msgs, 0, "the preview came from the Mac")
+            let direct = seen.kind("out:direct.offer").msgs > 0 && seen.chunks.msgs == 0
+            XCTAssertGreaterThan(seen.kind("in:asset.get").msgs, 0, "the preview was requested")
+            if !direct { XCTAssertGreaterThan(seen.part("chunk.preview").msgs, 0, "the preview came from the Mac") }
             XCTAssertLessThan(seen.part("chunk.preview").bytes * 8, picture.count, "a preview is a small part of the picture")
             XCTAssertEqual(seen.part("chunk.original").msgs, 0, "the phone looked at the preview: no file was sent")
             XCTAssertEqual(seen.chunks.msgs, seen.part("chunk.preview").msgs, "nothing but the preview was sent")
@@ -292,7 +294,12 @@ final class SimulatorLiveTests: E2ECase {
             let withFile = try await ledger().since(afterPreview)
             numbers["originalMsgs"] = withFile.part("chunk.original").msgs
             numbers["originalBytes"] = withFile.part("chunk.original").bytes
-            XCTAssertGreaterThanOrEqual(withFile.part("chunk.original").bytes, picture.count, "the whole file was sent")
+            XCTAssertGreaterThan(withFile.kind("in:asset.get").msgs, 0, "the original was requested")
+            if direct {
+                XCTAssertEqual(withFile.chunks.msgs, 0, "the same direct socket carried the original")
+            } else {
+                XCTAssertGreaterThanOrEqual(withFile.part("chunk.original").bytes, picture.count, "the whole file was sent")
+            }
             XCTAssertLessThan(withFile.part("chunk.original").bytes, picture.count + 20_000, "and not much more than the file")
             XCTAssertEqual(withFile.part("chunk.preview").msgs, 0, "the preview was not sent again")
             XCTAssertEqual(withFile.part("chunk.original.repeat").msgs, 0, "this phone had not been sent the file before")
@@ -412,6 +419,52 @@ final class SimulatorLiveTests: E2ECase {
         }
         let status = await runner.wait(timeout: 120)
         XCTAssertEqual(status, 0, String(runner.stdout.suffix(1500)))
+        await cleanUp(result: run.result, derived: run.derived, udid: run.udid, code: code)
+    }
+
+    func testLocalPreviewFromMessage() async throws {
+        try XCTSkipIf(environment.usesRealServices, "local development servers")
+        let run = try await prepareRun()
+        let meeting = run.meeting
+        defer { meeting.remove() }
+        let api = try await PreviewSite(body: Data("API connected".utf8))
+        let page = try await PreviewSite(body: Data("""
+        <!doctype html><meta name="viewport" content="width=device-width">
+        <style>body{font:17px system-ui;margin:24px;color:#173c46}button{background:#07665f;color:white;padding:12px;border-radius:10px;border:0;font:inherit}</style>
+        <h2>Local preview</h2><p id="route"></p><button onclick="load()">Connect to API</button>
+        <p id="result"></p>
+        <script>
+        document.querySelector('#route').textContent = location.pathname + location.search + location.hash;
+        async function load() {
+          const read = () => fetch('http://localhost:\(api.port)/api').then(r=>r.text());
+          const replies = await Promise.all([read(),read()]);
+          document.querySelector('#result').textContent = replies.join(' · ');
+        }
+        </script>
+        """.utf8))
+        defer { withExtendedLifetime((page, api)) {} }
+        let runner = try startPhone("testLocalPreviewFromMessage", run)
+        let live = Live(meeting: meeting, runner: runner)
+        var code = ""
+        do {
+            try await pairThePhone(live, meeting, code: &code)
+            _ = try await live.arrive("ask-page")
+            let ask = try mac.ask(["[Open local site](http://127.0.0.1:\(page.port)/app?mode=test#anchor)", "-q", "Ready?", "-o", "Yes"])
+            try live.release("ask-page")
+            _ = try await live.arrive("page-closed")
+            try live.release("page-closed")
+            await assertFinishes(ask)
+            let counts = try await ledger()
+            XCTAssertGreaterThan(counts.kind("in:preview.start").msgs, 0)
+            XCTAssertGreaterThan(counts.kind("in:preview.end").msgs, 0)
+            XCTAssertEqual(counts.kind("out:preview.data").msgs, 0)
+        } catch {
+            runner.terminate()
+            await cleanUp(result: run.result, derived: run.derived, udid: run.udid, code: code)
+            throw error
+        }
+        let status = await runner.wait(timeout: 120)
+        XCTAssertEqual(status, 0, String(runner.stdout.suffix(1000)))
         await cleanUp(result: run.result, derived: run.derived, udid: run.udid, code: code)
     }
 

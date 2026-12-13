@@ -85,6 +85,12 @@ extension PhoneEngine {
             return
         }
         lastNetworkPath = (satisfied, interfaceFingerprint)
+        if previous != nil {
+            let connected = Array(directSockets.keys)
+            for id in connected + Array(directAttempts.keys) { dropDirect(id) }
+            unreachable.removeAll()
+            for id in connected where macs[id]?.sync == .synced { await resumeTransfers(id) }
+        }
         guard satisfied, wantsConnection() else { return }
         switch phase {
         case .backoff:

@@ -34,7 +34,55 @@ final class BinaryTransportE2ETests: E2ECase {
     private let frameOverhead = 600
 
     func testAFileGoesBothWaysAsRawBytesAndArrivesIntact() async throws {
+        try await pairForBrokerTraffic()
+        try await checkTransfers(direct: false)
+    }
+
+    func testDirectTransfersDoNotBillAttachmentChunks() async throws {
         try await pair()
+        try await checkTransfers(direct: true)
+    }
+
+    func testDisconnectDuringDownloadAndUploadResumesOverBroker() async throws {
+        try XCTSkipIf(environment.usesRealServices, "local disconnect fixture")
+        try await pair()
+        let payload = Data(repeating: 37, count: 2_050_003)
+        let file = mac.home.appendingPathComponent("resume.bin")
+        try payload.write(to: file)
+        let ask = try mac.ask(["Download", "-f", file.path, "-q", "Complete?", "-o", "Yes"])
+        let item = try await phone.request()
+        let asset = try unwrap(item.view?.ask?.message.files.first)
+        let id = item.macId
+        let start = try await breakdown()
+        _ = await phone.engine.ensureDirect(id)
+        let download = try unwrap(await phone.engine.directSockets[id])
+        let url = try await phone.engine.download(macId: id, asset: asset) { progress in
+            if progress > 0 && progress < 1 { download.connection.cancel() }
+        }
+        XCTAssertEqual(try Data(contentsOf: url), payload)
+        let after = try await breakdown()
+        let down = grew("out:asset.chunk", from: start, to: after)
+        XCTAssertGreaterThan(down.msgs, 0)
+        XCTAssertLessThan(down.bytes, payload.count)
+        _ = await phone.engine.ensureDirect(id, explicit: true)
+        let upload = try unwrap(await phone.engine.directSockets[id])
+        let reply = try await phone.engine.upload(macId: id, requestId: item.requestId,
+            source: UploadSource(name: "resume-reply.bin", mime: "application/octet-stream", data: payload, isImage: false)
+        ) { progress in
+            if progress > 0 && progress < 1 { upload.connection.cancel() }
+        }
+        let up = grew("in:upload.chunk", from: after, to: try await breakdown())
+        XCTAssertGreaterThan(up.msgs, 0)
+        _ = try await phone.engine.submitAnswer(
+            macId: id, requestId: item.requestId, action: "send", answers: [AnswerItem(q: 0, sel: [0], files: [reply])]
+        )
+        await assertFinishes(ask)
+        let line = try unwrap(ask.stdout.split(separator: "\n").map(String.init).first { $0.contains("resume-reply.bin") })
+        let path = line.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "- ", with: "")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), payload)
+    }
+
+    private func checkTransfers(direct: Bool) async throws {
         let macState = await phone.state().macs.first
         XCTAssertEqual(macState?.caps.binary, true, "the Mac offers binary to a phone that said it opens it")
 
@@ -52,9 +100,13 @@ final class BinaryTransportE2ETests: E2ECase {
         let afterDownload = try await breakdown()
         let down = grew("out:asset.chunk", from: start, to: afterDownload)
         let chunks = (download.count + Wire.assetChunkBytes - 1) / Wire.assetChunkBytes
-        XCTAssertEqual(down.msgs, chunks)
-        XCTAssertGreaterThanOrEqual(down.bytes, download.count)
-        XCTAssertLessThan(down.bytes, download.count + chunks * frameOverhead, "\(down.bytes) B on the wire for \(download.count) B")
+        if direct {
+            XCTAssertEqual(down, Kind())
+        } else {
+            XCTAssertEqual(down.msgs, chunks)
+            XCTAssertGreaterThanOrEqual(down.bytes, download.count)
+            XCTAssertLessThan(down.bytes, download.count + chunks * frameOverhead, "\(down.bytes) B on the wire for \(download.count) B")
+        }
 
         // Phone to Mac: the same, in the other direction.
         let upload = Data((0..<400_000).map { _ in UInt8.random(in: 0...255) })
@@ -65,9 +117,13 @@ final class BinaryTransportE2ETests: E2ECase {
         let afterUpload = try await breakdown()
         let up = grew("in:upload.chunk", from: afterDownload, to: afterUpload)
         let uploadChunks = (upload.count + Wire.assetChunkBytes - 1) / Wire.assetChunkBytes
-        XCTAssertEqual(up.msgs, uploadChunks)
-        XCTAssertGreaterThanOrEqual(up.bytes, upload.count)
-        XCTAssertLessThan(up.bytes, upload.count + uploadChunks * frameOverhead, "\(up.bytes) B on the wire for \(upload.count) B")
+        if direct {
+            XCTAssertEqual(up, Kind())
+        } else {
+            XCTAssertEqual(up.msgs, uploadChunks)
+            XCTAssertGreaterThanOrEqual(up.bytes, upload.count)
+            XCTAssertLessThan(up.bytes, upload.count + uploadChunks * frameOverhead, "\(up.bytes) B on the wire for \(upload.count) B")
+        }
         XCTAssertEqual(grew("rejected", from: start, to: afterUpload).msgs, 0, "the Mac refused nothing the phone sent")
 
         // The file is on the Mac, byte for byte: the reply carries it.
