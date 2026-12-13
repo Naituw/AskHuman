@@ -9,7 +9,18 @@
     <div id="review">
       <nav id="scenes" aria-label="场景">
         <div>
-          <button data-scene="scroll">长文</button><button data-scene="all">作答</button><button data-scene="mixed">留言与提问</button><button data-scene="file">附件</button><button data-scene="one">单条</button><button data-scene="empty">空页</button><button data-scene="mini">小窗</button><button data-scene="devices">多设备</button>
+          <button data-scene="scroll">长文</button><button data-scene="all">作答</button><button data-scene="mixed">留言与提问</button><button data-scene="notes">留言</button><button data-scene="todos">3 条待办</button><button data-scene="todos-long">7 条待办</button><button data-scene="file">附件</button><button data-scene="one">单条</button><button data-scene="empty">空页</button><button data-scene="mini">小窗</button><button data-scene="devices">多设备</button>
+        </div>
+        <div>
+          <select id="window-state" aria-label="模拟窗口状态">
+            <option value="">窗口状态 · 正常</option>
+            <option value="pending">等待后台更新</option>
+            <option value="outdated">新版本已就绪</option>
+            <option value="updating">正在更新</option>
+            <option value="recovered">窗口已重新打开</option>
+            <option value="available">有可用更新</option>
+          </select>
+          <button id="finish-reload" hidden>模拟成功</button><button id="abort-reload" hidden>模拟中止</button>
         </div>
         <div><button id="arrive">＋ 来信</button><button id="narrow">窄屏</button><button id="dark">深色</button></div>
       </nav>

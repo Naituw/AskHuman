@@ -7,7 +7,7 @@ import "../styles/base.css";
 import "../styles/controls.css";
 import { i18n, applyLanguage } from "../i18n";
 import { applyTheme } from "../lib/theme";
-import type { PopupInboxRequest, Question } from "../lib/types";
+import type { PopupInboxRequest, Question, ReloadSnapshotInput, TodoEntry } from "../lib/types";
 import type { CompactList, WorkspaceAction } from "../views/popup/inboxWorkspace";
 import "./persistent-inbox.css";
 
@@ -15,6 +15,16 @@ const el = (id: string) => document.getElementById(id)!;
 const frame = el("frame"), desk = el("desk"), bubble = el("bubble");
 const params = new URLSearchParams(location.search);
 const caption = el("caption").textContent!;
+const state = el("window-state") as HTMLSelectElement;
+let handoff: ReloadSnapshotInput | undefined;
+function showReloadActions(on: boolean) {
+  state.hidden = on;
+  el("finish-reload").hidden = el("abort-reload").hidden = !on;
+  if (on) el("caption").textContent = "模拟换新中 · 在上方选择结果。成功会重建窗口并恢复示例草稿，中止会回到原窗口。";
+}
+function updateState() {
+  return { available:state.value === "available", pending:state.value === "pending", latestVersion:"1.2.3", applyMode:"automatic" };
+}
 const native = params.has("native") || !!document.querySelector('meta[name="inbox-native"]');
 if (native) params.set("dark", "1");
 document.documentElement.classList.toggle("native-review", native);
@@ -57,7 +67,31 @@ function item(session: string, text: string, questions: Question[], minutes: num
   };
 }
 const question = (message: string, ...texts: string[]): Question => ({ message, predefinedOptions: texts.map((text,i) => option(text, i === 0)) });
+let tasks: TodoEntry[] = [];
 function fixtures() {
+  tasks = [];
+  if (scene === "todos" || scene === "todos-long") {
+    const titles = ["统一侧栏和正文的留白", "检查深色模式的按钮对比度", "补充窄屏下的附件示例"];
+    if (scene === "todos-long") titles.push(
+      "远程桌面切换到手机分辨率后，检查 AskHuman 窗口里的待办、快捷键和回复框能否对齐",
+      "测试窗口换新时能否保留草稿",
+      "检查滚动时的文字位置",
+      "更新使用说明",
+    );
+    tasks = titles.map((text, i) => ({ id:String(i), text, createdAtMs:Date.now() }));
+    if (scene === "todos-long") {
+      tasks[2].attachments = [{ ...image, id:"sample", sourcePath:image.path, storage:"reference", available:true }];
+    }
+    const next = item("整理窗口交互", "窗口调整已经完成。", [question("接下来做什么？", "查看预览", "结束本轮")], 1);
+    if (next.interaction.type === "ask") next.interaction.request.whatsNext = true;
+    focus = next.requestId;
+    return [next];
+  }
+  if (scene === "notes") {
+    const note = item("检查相册布局", "我已按拍摄时间排好了照片，重复项也已移除。", [], 1);
+    focus = note.requestId;
+    return [note, item("检查相册布局", "封面会保留完整画面。", [], 0)];
+  }
   const first = item("优化附件预览", "现在点开图片会占满整个窗口。分栏预览时，左边可以继续作答，右边可以放大看细节。", [
     question("图片默认怎么显示？", "在右侧预览", "在独立窗口打开"),
     question("切换问题后，保留上次的预览吗？", "记住每个问题正在看的附件", "每次切换都收起预览")
@@ -142,7 +176,7 @@ function workspace(action: WorkspaceAction) {
     case "read": {
       const current = list;
       if (current) list = { ...current, arrivals: [] };
-      return current;
+      return current && { ...current, style: "list" };
     }
     case "update":
       list = { ...action.list, arrivals: action.arrival ? [action.arrival] : [] };
@@ -188,7 +222,17 @@ function mock() {
     const request = pending.find(x => x.requestId === args?.requestId) ?? pending[0];
     switch(cmd) {
       case "plugin:window|start_dragging": return reviewHost?.invoke(cmd, { label: "review" });
-      case "popup_inbox_init": return { persistent:true, recovered:false, presented:true, requests:pending.slice(), focusedRequestId:focus };
+      case "popup_inbox_init": return { persistent:true, recovered:state.value === "recovered", presented:true,
+        requests:pending.slice(), focusedRequestId:focus, reloaded:!!handoff, reloadView:handoff?.view };
+      case "popup_inbox_reload": return emit("popup-host-reload", { handoffId:"demo" });
+      case "popup_inbox_reload_commit":
+        handoff = (data as { snapshot: ReloadSnapshotInput }).snapshot;
+        showReloadActions(true);
+        return null;
+      case "popup_reload_draft_take": {
+        const ask = args.requestId && handoff?.asks[args.requestId];
+        return ask ? { kind:"ask", ...ask, missingImages:0, annotations:ask.annotations ?? [] } : null;
+      }
       case "popup_inbox_layout": return changeLayout(args.sidebar, args.preview);
       case "popup_inbox_resize_preview": {
         if (!preview) return layout();
@@ -216,8 +260,17 @@ function mock() {
       case "popup_preview_thumbnail": case "file_icon_data_url": return landscape;
       case "popup_preview_read": return {...args, content:{kind:"image",url:landscape,width:800,height:600}};
       case "attachments_exist": return args.paths.map(() => true);
-      case "todos_list": return [];
-      case "popup_update_state": return {available:false, pending:false};
+      case "todos_list": return tasks.slice();
+      case "todos_add": {
+        const task = { id:"demo-" + ++sequence, text:(data as { text:string }).text, createdAtMs:Date.now() };
+        tasks.push(task);
+        return task;
+      }
+      case "todos_remove": case "todos_complete":
+        tasks = tasks.filter(task => task.id !== (data as { id:string }).id);
+        return true;
+      case "popup_update_state": return updateState();
+      case "update_get_notes": return "示例版本 · 改进了窗口拖动和状态栏菜单。";
       case "submit_popup": case "cancel_popup":
         pending = pending.filter(x => x !== request);
         void emit("popup-inbox-terminal", { requestId:request.requestId, winner:"popup", completion:cmd === "submit_popup" ? "sent" : "cancelled" });
@@ -240,13 +293,18 @@ async function start() {
   const { default: Mini } = await import("../views/popup/InboxMiniView.vue");
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-scene]"));
   let fileObserver: MutationObserver | null = null;
-  function choose(next: string) {
+  function choose(next: string, mode: "new" | "recovered" | "reloaded" = "new") {
     fileObserver?.disconnect();
+    if (mode !== "reloaded") handoff = undefined;
+    state.value = mode === "recovered" ? "recovered" : "";
+    showReloadActions(false);
+    preview = undefined;
+    desk.classList.remove("expanded");
     main?.unmount();
     mini?.unmount();
     scene = next;
     showMini(false);
-    pending = fixtures();
+    if (mode === "new") pending = fixtures();
     list = null;
     el("caption").textContent = caption;
     buttons.forEach(b => b.classList.toggle("on", b.dataset.scene === scene));
@@ -255,7 +313,7 @@ async function start() {
     mini.mount(bubble);
     main = createApp(Inbox).use(i18n);
     main.mount(el("app"));
-    if (scene === "file") {
+    if (scene === "file" && mode === "new") {
       const observer = new MutationObserver(() => {
         const target = frame.querySelector<HTMLElement>(".attachment[title*='山湖日落']");
         if (target) { observer.disconnect(); target.click(); }
@@ -264,6 +322,27 @@ async function start() {
       observer.observe(frame, {childList:true,subtree:true});
     }
   }
+  state.onchange = async () => {
+    if (!bubble.hidden || frame.hidden) workspace({ kind:"select", id:focus });
+    if (state.value === "recovered") {
+      choose(scene, "recovered");
+      el("caption").textContent = "模拟异常重开 · 请检查未提交内容。此场景会重新载入示例窗口。";
+      return;
+    }
+    frame.querySelector<HTMLButtonElement>('.host-notice[data-kind="recovered"] .hn-x')?.click();
+    await emit("popup-connection", state.value === "updating");
+    await emit("popup-host-outdated", state.value === "outdated");
+    await emit("update-state", updateState());
+    el("caption").textContent = state.value === "outdated"
+      ? "模拟换新 · 先输入一段文字，再点「换新」。可分别查看成功和中止的效果。"
+      : caption;
+  };
+  el("finish-reload").onclick = () => choose(scene, "reloaded");
+  el("abort-reload").onclick = () => {
+    showReloadActions(false);
+    el("caption").textContent = "模拟中止 · 可以继续编辑，或再次点「换新」。";
+    void emit("popup-host-reload-aborted", "这次未能重新加载，已返回原窗口。");
+  };
   buttons.forEach(button => button.onclick = () => choose(button.dataset.scene!));
   el("dark").onclick = () => { theme = theme === "light" ? "dark" : "light"; setTheme(); };
   function narrow(on: boolean) {
