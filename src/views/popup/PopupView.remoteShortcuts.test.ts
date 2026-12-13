@@ -180,6 +180,25 @@ describe("the navbar shortcuts of a remote popup", () => {
     expect(calls("open_todos")).toEqual([]);
   });
 
+  it("keeps a remote claim distinct from the creator and lists the available choice first", async () => {
+    init = remoteAsk();
+    remoteTodos = async () => ({
+      id: "proj-1", found: true, rev: 1, name: "app",
+      pending: [
+        { id: "held", text: "Taken", createdAtMs: 1, agent: "cursor", claimedBy: "codex", att: 1, thread: 3 },
+        { id: "free", text: "Available", createdAtMs: 2, agent: "claude" },
+      ],
+    });
+    const wrapper = await mountPopup();
+    await wrapper.get(".todo-toggle").trigger("click");
+    const rows = wrapper.findAll(".todo-option");
+    expect(rows.map((row) => row.attributes("data-todo-id"))).toEqual(["free", "held"]);
+    expect(rows[0].find(".todo-claim-badge").exists()).toBe(false);
+    expect(rows[1].get("[data-badge]").attributes("data-badge")).toBe("codex");
+    expect(rows[0].find(".todo-counts").exists()).toBe(false);
+    expect(rows[1].findAll(".todo-counts [role=img]").map((icon) => icon.text())).toEqual(["1", "3"]);
+  });
+
   it("has no todo shortcut while the origin Mac's list could not be read", async () => {
     init = remoteAsk();
     remoteTodos = async () => { throw new Error("offline"); };

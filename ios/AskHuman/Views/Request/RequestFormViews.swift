@@ -310,8 +310,9 @@ struct OptionRow: View {
     let recommended: Bool
     /// Marks a project todo mixed among question options (What's next / Stop) with a trailing chip.
     let showTodoBadge: Bool
-    /// How many attachments the row carries (a todo's), shown as a chip.
+    let claimedBy: String?
     let attachments: Int
+    let discussion: Int
     let single: Bool
     let selected: Bool
     /// A todo the phone just added that the Mac has not confirmed yet: it cannot be picked until it has.
@@ -325,7 +326,9 @@ struct OptionRow: View {
         text = option.displayText(listsTodoQueue: listsTodoQueue)
         recommended = option.recommended
         showTodoBadge = listsTodoQueue && option.todo
+        claimedBy = nil
         attachments = 0
+        discussion = 0
         self.single = single
         self.selected = selected
         sending = false
@@ -340,11 +343,30 @@ struct OptionRow: View {
         text = todo.text
         recommended = false
         self.showTodoBadge = showTodoBadge
+        claimedBy = todo.claimedBy
         attachments = Int(todo.att)
+        discussion = Int(todo.thread)
         self.single = single
         self.selected = selected
         self.sending = sending
         self.action = action
+    }
+
+    /// Nonbreaking spaces keep both counts together when the end of the title wraps.
+    private var counts: Text? {
+        guard attachments > 0 || discussion > 0 else { return nil }
+        let files = Text("\(Image(systemName: "paperclip"))\u{a0}\(attachments)")
+        let notes = Text("\(Image(systemName: "text.bubble"))\u{a0}\(discussion)")
+        let pair = Text("\(files)\u{a0}\u{a0}\(notes)")
+        let label = attachments == 0 ? notes : discussion == 0 ? files : pair
+        return label.font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var spokenTitle: String {
+        var parts = [text]
+        if attachments > 0 { parts.append(String(localized: "Attachments: \(attachments)")) }
+        if discussion > 0 { parts.append(String(localized: "Discussion entries: \(discussion)")) }
+        return parts.joined(separator: ", ")
     }
 
     /// Counts the presses, so that a tick is felt once per press: a single-choice form changes two
@@ -363,12 +385,13 @@ struct OptionRow: View {
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 OptionMark(single: single, selected: selected, pops: !reduceMotion)
-                FindableText(text: text)
+                FindableText(text: text, suffix: counts)
+                    .accessibilityLabel(Text(verbatim: spokenTitle))
                     .font(.body)
                     .foregroundStyle(sending ? .secondary : .primary)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if sending || recommended || showTodoBadge || attachments > 0 {
+                if sending || recommended || showTodoBadge || claimedBy != nil {
                     HStack(spacing: 6) {
                         if sending {
                             ProgressView().controlSize(.small)
@@ -376,14 +399,13 @@ struct OptionRow: View {
                         if recommended {
                             Chip(text: "Recommended", systemImage: "star.fill", tint: .orange)
                         }
-                        if showTodoBadge {
+                        if let claimedBy {
+                            TodoClaimChip(by: claimedBy)
+                        } else if showTodoBadge {
                             Chip(text: "TODO", tint: .orange)
                         }
-                        if attachments > 0 {
-                            Chip(verbatim: "\(attachments)", systemImage: "paperclip")
-                                .accessibilityLabel("Attachments: \(attachments)")
-                        }
                     }
+                    .environment(\.chipContentMinHeight, Chip.agentSize)
                 }
             }
             .padding(.horizontal, 12)

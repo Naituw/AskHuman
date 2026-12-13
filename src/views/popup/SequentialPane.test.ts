@@ -54,6 +54,8 @@ function mountPane(whatsNext: boolean, markdown = false) {
     toggle: vi.fn(),
     // The todo rows of a live queue carry the complete / delete actions and an add row.
     liveTodoOptions: ref(whatsNext),
+    todoClaims: ref(new Map<string, string>()),
+    todoDiscussions: ref(new Map([["todo-1", 3]])),
     isTodoCompleting: vi.fn(() => false),
     addedTodoId: ref<string | null>(null),
     todoAddRowIndex: vi.fn(() => -1),
@@ -88,9 +90,12 @@ describe("SequentialPane todo badge", () => {
     const rows = wrapper.findAll(".option");
     expect(rows[0].get(".todo-option-badge").text()).toBe("TODO");
     expect(rows[0].text()).toContain("ship the fix");
-    expect(rows[0].get(".todo-attachment-badge").text()).toBe(
-      "【2 attachments】",
-    );
+    const counts = rows[0].get(".option-copy .todo-counts");
+    expect(counts.findAll("[role=img]").map((icon) => icon.attributes("aria-label"))).toEqual([
+      "Attachments · 2", "Discussion · 3",
+    ]);
+    expect(counts.attributes("data-find-skip")).toBeDefined();
+    expect(rows[1].find(".todo-counts").exists()).toBe(false);
     expect(rows[0].text()).not.toContain("Run todo:");
     expect(rows[1].find(".todo-option-badge").exists()).toBe(false);
     // Only the todo row carries the complete / delete actions.
@@ -104,6 +109,9 @@ describe("SequentialPane todo badge", () => {
     try {
       const wrapper = mountPane(true);
       expect(wrapper.findAll(".option")[0].get(".todo-option-badge").text()).toBe("待办");
+      expect(wrapper.findAll(".todo-counts [role=img]").map((icon) => icon.attributes("title"))).toEqual([
+        "附件 · 2", "讨论 · 3",
+      ]);
     } finally {
       i18n.global.locale.value = previous;
     }

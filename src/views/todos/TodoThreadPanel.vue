@@ -4,6 +4,8 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import ComposerAttachments from "../../components/ComposerAttachments.vue";
 import { primaryModifierPressed } from "../../lib/platform";
 import { todosAnswer, todosNote, todosThreadRemove } from "../../lib/ipc";
@@ -224,10 +226,16 @@ function onPanelClick(): void {
       <div class="td-detail-heading">
         <span class="td-detail-kicker">{{ t("todosWin.thread.title") }}</span>
         <p class="td-detail-todo" :title="entry.text">{{ entry.text }}</p>
-        <div v-if="entry.waiting || claimLabel || entry.reminderOnly" class="td-detail-tags">
+        <div v-if="entry.waiting || claimLabel || entry.reminderOnly || entry.agentKind" class="td-detail-tags">
           <span v-if="entry.waiting" class="td-waiting-tag">{{ t("todosWin.thread.waitingTag") }}</span>
-          <span v-if="claimLabel" class="td-detail-claim">{{ claimLabel }}</span>
+          <span v-if="claimLabel" class="td-detail-claim">
+            <BrandBadge v-if="hasAgentBadge(entry.claim?.agentKind)" :id="resolveAgentBadgeId(entry.claim?.agentKind)" size="chip" />
+            {{ claimLabel }}
+          </span>
           <span v-if="entry.reminderOnly" class="td-detail-reminder">{{ t("todosWin.reminderOnly") }}</span>
+          <span v-if="entry.agentKind" class="td-detail-source">
+            {{ t("todosWin.createdBy", { agent: agentLabel(entry.agentKind) }) }}
+          </span>
         </div>
       </div>
       <slot v-if="embedded" name="actions" />
@@ -495,7 +503,14 @@ function onPanelClick(): void {
   background: #0a84ff;
   color: #fff;
 }
+.td-detail-source {
+  color: var(--text-secondary);
+  align-self: center;
+}
 .td-detail-claim {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background: color-mix(in srgb, #0a84ff 14%, transparent);
   color: #0a84ff;
 }

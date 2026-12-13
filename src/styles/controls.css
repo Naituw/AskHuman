@@ -166,11 +166,18 @@
   line-height: 1;
   white-space: nowrap;
 }
-.option .todo-attachment-badge {
-  margin-left: 6px;
-  color: var(--text-secondary);
-  font-size: inherit;
-  white-space: nowrap;
+/* Wrap the title and its counts together, keeping the status on the first line. */
+.option[data-todo-id] .label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.option[data-todo-id] :is(.label, .option-copy) {
+  min-width: 0;
+}
+.option[data-todo-id] :is(.todo-option-badge, .todo-claim-badge) {
+  flex: none;
+  margin: 1px 0;
 }
 /* 推荐选项 Badge（大拇指图标 + 本地化「推荐」）：内联在选项文本流开头。
    这样英文等较长 badge 不再独占一列、把文本挤窄，换行后的文字可铺满整行（含 badge 下方）。

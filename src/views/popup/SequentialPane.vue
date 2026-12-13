@@ -7,6 +7,8 @@ import { useWorkspace } from "./inboxWorkspace";
 import AnswerComposer from "./AnswerComposer.vue";
 import TodoAddRow from "./TodoAddRow.vue";
 import TodoQueueFoldButton from "./TodoQueueFoldButton.vue";
+import TodoCounts from "./TodoCounts.vue";
+import TodoClaimBadge from "../todos/TodoClaimBadge.vue";
 import TodoRowActions from "./TodoRowActions.vue";
 import { optionDisplayText } from "./optionDisplay";
 
@@ -38,6 +40,8 @@ const {
   selectOnly,
   optionHotkey,
   liveTodoOptions,
+  todoClaims,
+  todoDiscussions,
   isTodoCompleting,
   addedTodoId,
   todoAddRowIndex,
@@ -106,14 +110,17 @@ const {
           >
             <span class="check" :class="{ radio: single }" data-find-skip>{{ liveTodoOptions && isTodoCompleting(opt.todoId) ? "✓" : single ? "" : (chosen.includes(opt.text) ? "✓" : "") }}</span>
             <span class="label">
-              <span v-if="liveTodoOptions && opt.todoId" class="todo-option-badge" data-find-skip>{{ t("popup.todos.badge") }}</span>
+              <TodoClaimBadge v-if="liveTodoOptions && opt.todoId && todoClaims.has(opt.todoId)" :agent="todoClaims.get(opt.todoId)!" />
+              <span v-else-if="liveTodoOptions && opt.todoId" class="todo-option-badge" data-find-skip>{{ t("popup.todos.badge") }}</span>
               <span v-if="opt.recommended" class="rec-badge" data-find-skip><span class="rec-badge-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>{{ t("popup.recommended") }}</span></span>
-              <span :data-find-seg="`${findPrefix}q-${current}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
-              <span
-                v-if="liveTodoOptions && opt.todoId && opt.todoAttachments?.length"
-                class="todo-attachment-badge"
-                data-find-skip
-              >{{ t("common.attachmentBadge", { n: opt.todoAttachments.length }) }}</span>
+              <span class="option-copy">
+                <span :data-find-seg="`${findPrefix}q-${current}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
+                <TodoCounts
+                  v-if="liveTodoOptions && opt.todoId"
+                  :attachments="opt.todoAttachments?.length"
+                  :discussion="todoDiscussions.get(opt.todoId)"
+                />
+              </span>
             </span>
             <TodoRowActions v-if="liveTodoOptions && opt.todoId" :todo-id="opt.todoId" />
             <kbd v-if="optionHotkey(i)" class="opt-sc" data-find-skip>{{ optionHotkey(i) }}</kbd>

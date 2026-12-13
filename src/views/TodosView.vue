@@ -16,6 +16,7 @@ import { applyLanguage } from "../i18n";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
 import TodoAttachmentList from "./todos/TodoAttachmentList.vue";
 import TodoThreadPanel from "./todos/TodoThreadPanel.vue";
+import TodoClaimBadge from "./todos/TodoClaimBadge.vue";
 import { absoluteTimeLabel, relativeTimeLabel } from "../lib/relativeTime";
 import SyncFooter from "./todos/SyncFooter.vue";
 import TodosSidebar from "./todos/TodosSidebar.vue";
@@ -340,7 +341,7 @@ const threadEntry = computed(
 const threadClaimLabel = computed(() => {
   const entry = threadEntry.value;
   const claim = entry ? liveClaim(entry) : null;
-  return claim ? t("todosWin.claimedBy", { agent: claimAgent(claim) }) : null;
+  return claim ? t("popup.todos.claimedBy", { agent: claimAgent(claim) }) : null;
 });
 /** Todos of this project with a question that waits for the person, in list order. */
 const waitingEntries = computed(() => entries.value.filter((entry) => entry.waiting));
@@ -1969,20 +1970,19 @@ onBeforeUnmount(() => {
                 </span>
               </span>
               <span v-if="agentLabel(e.agentKind)" class="td-source">
-                · {{ agentLabel(e.agentKind) }}
+                · {{ t("todosWin.createdBy", { agent: agentLabel(e.agentKind) }) }}
               </span>
               <template v-if="liveClaim(e)">
-                <span
+                <TodoClaimBadge
                   class="td-claim"
+                  :agent="liveClaim(e)!.agentKind"
                   :title="
                     t('todosWin.claimedTitle', {
                       agent: claimAgent(liveClaim(e)!),
                       time: absoluteTime(liveClaim(e)!.leaseUntilMs),
                     })
                   "
-                >
-                  {{ t("todosWin.claimedBy", { agent: claimAgent(liveClaim(e)!) }) }}
-                </span>
+                />
                 <button
                   type="button"
                   class="td-claim-release"
@@ -3113,14 +3113,6 @@ onBeforeUnmount(() => {
 .td-origin svg {
   width: 11px;
   height: 11px;
-}
-/* An Agent is working on the todo: a quiet blue pill, with the person's "release" beside it. */
-.td-claim {
-  padding: 0 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, #0a84ff 14%, transparent);
-  color: #0a84ff;
-  font-weight: 600;
 }
 .td-claim-release,
 .td-reminder-tag {

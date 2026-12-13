@@ -124,6 +124,17 @@ describe("TodoRefPanel", () => {
     i18n.global.locale.value = "zh";
   });
 
+  it("shows the claimant's logo and full name apart from the creator", async () => {
+    const wrapper = await render(pending({
+      agentKind: "claude",
+      claim: { agentKind: "codex", leaseUntilMs: Date.now() + 60_000 },
+    }));
+    const claim = wrapper.get(".td-detail-claim");
+    expect(claim.get("[data-badge]").attributes("data-badge")).toBe("codex");
+    expect(claim.text()).toBe("进行中 · Codex");
+    expect(wrapper.get(".td-detail-source").text()).toBe("由 Claude Code 创建");
+  });
+
   it("shows a pending todo with its thread and a box to write back", async () => {
     const wrapper = await render(pending());
     expect(ipc.todosGetRef).toHaveBeenCalledWith("t1", undefined);

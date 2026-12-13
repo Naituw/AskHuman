@@ -386,7 +386,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .workspace-index { display:grid; place-items:center; width:22px; height:22px; border-radius:50%; color:var(--text-secondary); background:var(--ws-soft); font-size:12px; font-weight:520; }
 .workspace-index.active { background:var(--ws-blue); color:white; font-weight:650; }
 .inbox-workspace .options .option { padding:9px 13px; gap:10px; }
-.inbox-workspace .option .label { display:flex; align-items:baseline; gap:7px; min-width:0; }
+.inbox-workspace .option:not([data-todo-id]) .label { display:flex; align-items:baseline; gap:7px; min-width:0; }
 .inbox-workspace .option .label > :not(.rec-badge) { min-width:0; }
 .inbox-workspace .option .rec-badge { order:1; flex:none; margin:0; }
 .inbox-workspace .option .rec-badge-pill { padding:1px 5px; border-radius:4px; font-size:10px; color:var(--ws-good); background:var(--ws-green); }

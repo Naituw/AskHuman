@@ -2348,8 +2348,8 @@ mark.popup-find-hit-current,
   text-decoration-thickness: 1px;
 }
 .option.todo-completing .todo-option-badge,
-.option.todo-completing .todo-attachment-badge,
-.option.todo-completing .todo-file-count,
+.option.todo-completing .todo-claim-badge,
+.option.todo-completing .todo-counts,
 .option.todo-completing .opt-sc {
   opacity: 0.45;
 }

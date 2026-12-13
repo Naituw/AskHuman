@@ -223,6 +223,30 @@ final class RequestTodoPickerTests: XCTestCase {
         XCTAssertEqual(picker.listed.map(\.id), all)
     }
 
+    func testClaimsMoveBehindAvailableChoicesBeforeFoldingWithoutChangingTheQueue() async throws {
+        await make()
+        let next = try await loaded("req-next")
+        next.toggle(all[0])
+        await backend.simulateClaim(macId: home, todoId: all[2], by: "claude")
+        await backend.simulateClaim(macId: home, todoId: all[0], by: "codex")
+        await next.load()
+        let free = [1, 3, 4, 5, 6].map { all[$0] }
+        let ordered = free + [all[0], all[2]]
+        XCTAssertEqual(next.rows.map(\.id), free + [all[0]], "a selected todo stays visible")
+        XCTAssertTrue(next.isPicked(all[0]))
+        next.showsAll = true
+        XCTAssertEqual(next.rows.map(\.id), ordered)
+        let ask = try await loaded("req-migration")
+        XCTAssertEqual(ask.allRows.map(\.id), ordered)
+        XCTAssertEqual(ask.allRows.last?.todo.claimedBy, "claude")
+        let stop = try await loaded("req-stop-ask")
+        XCTAssertEqual(stop.rows.map(\.id), free)
+        XCTAssertEqual(ask.todos.map(\.id), all)
+        await backend.simulateClaim(macId: home, todoId: all[0], by: nil)
+        await next.load()
+        XCTAssertEqual(next.rows.map(\.id), [all[0]] + free + [all[2]])
+    }
+
     func testAShortQueueHasNothingToFold() async throws {
         await make()
         await backend.simulateTodoGone(macId: home, projectKey: projectKey, todoId: "todo-pick-7")

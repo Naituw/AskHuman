@@ -197,8 +197,14 @@ public final class RequestTodoPicker {
     /// What What's next shows (`listed`), as rows.
     public var rows: [Row] { listed.map { Row(id: rowKey($0.id), todo: $0) } }
 
-    /// The whole queue as rows (the card of an ordinary ask lists all of it).
-    public var allRows: [Row] { todos.map { Row(id: rowKey($0.id), todo: $0) } }
+    /// Only the picker moves claimed todos to the end. A stable sort preserves the Mac's
+    /// order within each group and leaves the order of submitted IDs alone.
+    private var choices: [TodoItem] {
+        todos.sorted { $0.claimedBy == nil && $1.claimedBy != nil }
+    }
+
+    /// The card of an ordinary ask lists every choice.
+    public var allRows: [Row] { choices.map { Row(id: rowKey($0.id), todo: $0) } }
 
     /// A project without todos: the ordinary card is a single line that opens the add row.
     public var showsEntry: Bool { isVisible && todos.isEmpty && !isAdding }
@@ -211,7 +217,7 @@ public final class RequestTodoPicker {
     /// What What's next shows of the queue: the first few (and the one picked, wherever it is), or all of it
     /// once asked for.
     public var listed: [TodoItem] {
-        let all = todos
+        let all = choices
         if showsAll { return all }
         return all.enumerated().filter { $0.offset < Self.collapsedCount || isPicked($0.element.id) }.map(\.element)
     }

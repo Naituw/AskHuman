@@ -268,9 +268,10 @@ private struct TodoItemRow: View {
             if item.att > 0 { Chip(verbatim: "\(item.att)", systemImage: "paperclip") }
             if let hint = item.attOn { Chip(verbatim: "\(hint.n) · \(hint.dev)", systemImage: "paperclip") }
             if let by = item.by { Chip(verbatim: by, systemImage: "desktopcomputer") }
-            if let agent = item.agent { Chip(verbatim: TodoAgentName.label(agent), systemImage: "sparkles") }
+            if let agent = item.agent { Chip(text: "Created by \(TodoAgentName.label(agent))") }
             if item.thread > 0 { Chip(verbatim: "\(item.thread)", systemImage: "text.bubble") }
         }
+        .environment(\.chipContentMinHeight, Chip.agentSize)
     }
 
     /// Who is on the todo, or what it waits for (docs/specs/todo-collaboration.md D3, D17).
@@ -281,10 +282,11 @@ private struct TodoItemRow: View {
             EmptyView()
         case .reminder:
             Chip(text: "Reminder only", systemImage: "bell")
-        case .waiting:
-            Chip(text: "Waiting for your reply", systemImage: "bubble.left.and.exclamationmark.bubble.right", tint: .orange)
+        case .waiting(let by):
+            Chip(text: "Waiting for your reply", systemImage: "bubble.left.and.exclamationmark.bubble.right", tint: .orange,
+                 agent: by.flatMap(TodoAgentName.badge))
         case .working(let by):
-            Chip(text: "In progress · \(TodoAgentName.label(by))", systemImage: "sparkles", tint: .accentColor)
+            TodoClaimChip(by: by)
         }
     }
 }
@@ -319,12 +321,35 @@ private struct TodoDoneRow: View {
     }
 }
 
+/// The list names unfamiliar Agents in text. VoiceOver always gets the full name.
+struct TodoClaimChip: View {
+    let by: String
+
+    var body: some View {
+        let name = TodoAgentName.label(by)
+        if let badge = TodoAgentName.badge(by) {
+            Chip(text: "In progress", tint: .accentColor, agent: badge)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("In progress · \(name)")
+        } else {
+            Chip(text: "In progress · \(name)", tint: .accentColor)
+        }
+    }
+}
+
 enum TodoAgentName {
+    static func badge(_ kind: String) -> AgentRef? {
+        let id = kind == "Claude Code" ? "claude" : kind
+        guard AgentStyle.isKnownAgent(id) else { return nil }
+        return AgentRef(kind: id, label: label(kind))
+    }
+
     static func label(_ kind: String) -> String {
         switch kind {
         case "claude": "Claude Code"
         case "cursor": "Cursor"
         case "codex": "Codex"
+        case "dsh": "DeepSeek Harness"
         default: kind.prefix(1).uppercased() + kind.dropFirst()
         }
     }

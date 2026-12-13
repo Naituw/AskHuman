@@ -76,7 +76,7 @@ struct TodoDetailView: View {
                 FlowLayout(spacing: 6) {
                     if let project = detail.project { Chip(verbatim: project.name, systemImage: "folder") }
                     Chip(verbatim: macName, systemImage: "desktopcomputer")
-                    if let agent = detail.agent { Chip(verbatim: TodoAgentName.label(agent), systemImage: "sparkles") }
+                    if let agent = detail.agent { Chip(text: "Created by \(TodoAgentName.label(agent))") }
                     if detail.att > 0 { Chip(verbatim: "\(detail.att)", systemImage: "paperclip") }
                     if detail.reminderOnly { Chip(text: "Reminder only", systemImage: "bell") }
                 }
@@ -160,7 +160,11 @@ private struct TodoStandingLine: View {
                 if let date = doneDate { RelativeTimeText(date: date).font(.caption).foregroundStyle(.secondary) }
             }
         } icon: {
-            Image(systemName: words.symbol).foregroundStyle(words.tint)
+            if let agent = detail.claimedBy.flatMap(TodoAgentName.badge) {
+                AgentBadge(agent: agent, size: 20)
+            } else {
+                Image(systemName: words.symbol).foregroundStyle(words.tint)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("todo-detail-state-" + detail.state)

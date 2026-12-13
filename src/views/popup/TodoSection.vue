@@ -5,12 +5,16 @@
 // whats-next / Stop 弹窗不渲染本区（待办已是问题选项本体，动作在选项行上）；严格选择下行不可选，动作照常。
 import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
+import TodoClaimBadge from "../todos/TodoClaimBadge.vue";
 import TodoAddRow from "./TodoAddRow.vue";
+import TodoCounts from "./TodoCounts.vue";
 import TodoRowActions from "./TodoRowActions.vue";
 
 const { t } = useI18n();
 const {
-  todos,
+  todoChoices: todos,
+  todoClaims,
+  todoDiscussions,
   todosOpen,
   todoChosenIds,
   todoChipsEnabled,
@@ -96,9 +100,9 @@ function onToggleOpen() {
             todoChosenIds.includes(td.id) || completingTodoIds.has(td.id) ? "✓" : ""
           }}</span>
           <span class="label">
-            {{ td.text }}
-            <span v-if="td.attachments?.length" class="todo-file-count">
-              {{ t("common.attachmentBadge", { n: td.attachments.length }) }}
+            <TodoClaimBadge v-if="todoClaims.has(td.id)" :agent="todoClaims.get(td.id)!" />
+            <span class="option-copy">
+              {{ td.text }}<TodoCounts :attachments="td.attachments?.length" :discussion="todoDiscussions.get(td.id)" />
             </span>
           </span>
           <TodoRowActions :todo-id="td.id" />
@@ -108,12 +112,3 @@ function onToggleOpen() {
     </template>
   </div>
 </template>
-
-<style scoped>
-.todo-file-count {
-  margin-left: 6px;
-  color: var(--text-secondary);
-  font-size: inherit;
-  white-space: nowrap;
-}
-</style>

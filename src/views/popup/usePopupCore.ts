@@ -1065,7 +1065,22 @@ export function usePopupCore(scope?: PopupScope) {
 
   // ===== 待办下拉区（spec todo-whats-next D7，第 11 轮改版）=====
   // 该提问项目的待办列表；直读 todos.json（经后端命令），渲染后异步加载不阻塞首屏。
-  const todos = ref<TodoEntry[]>([]);
+  // The origin Mac resolves remote claims. Local entries also have a lease deadline.
+  type PopupTodo = TodoEntry & { claimedBy?: string | null; threadCount?: number };
+  const todos = ref<PopupTodo[]>([]);
+  const todoClaims = shallowRef(new Map<string, string>());
+  // A remote list only includes the count, while local entries include the discussion itself.
+  const todoDiscussions = computed(() =>
+    new Map(todos.value.map((todo) => [todo.id, todo.thread?.length ?? todo.threadCount ?? 0])),
+  );
+  let claimDeadline: number | undefined;
+  // Move claimed choices behind available ones before folding. Leave the project queue
+  // (and the order used for mentions) intact.
+  const todoChoices = computed(() => {
+    const claims = todoClaims.value;
+    if (!claims.size) return todos.value;
+    return [...todos.value].sort((a, b) => Number(claims.has(a.id)) - Number(claims.has(b.id)));
+  });
   // The queue has been read once. Until then the section (or the add row of a live queue) stays out, so it does not
   // flash in as an empty entry and then jump when the rows arrive.
   const todosLoaded = ref(false);
@@ -1132,8 +1147,25 @@ export function usePopupCore(scope?: PopupScope) {
    * Show the project's queue: the section's rows, or the live options of the question. Picks of todos that are gone
    * (completed, deleted, here or anywhere else) go with them.
    */
-  function applyTodos(latest: TodoEntry[]) {
+  function applyTodos(latest: PopupTodo[]) {
     todos.value = latest;
+    const claims = new Map<string, string>();
+    const now = Date.now();
+    let deadline = Infinity;
+    for (const { id, claim, claimedBy } of latest) {
+      if (claim && claim.leaseUntilMs > now) {
+        claims.set(id, claim.agentKind);
+        deadline = Math.min(deadline, claim.leaseUntilMs);
+      } else if (claimedBy) {
+        claims.set(id, claimedBy);
+      }
+    }
+    todoClaims.value = claims;
+    // An expiring lease has no matching file-change event.
+    window.clearTimeout(claimDeadline);
+    if (deadline < Infinity) {
+      claimDeadline = window.setTimeout(() => applyTodos(todos.value), deadline - now);
+    }
     const asked = request.value;
     if (liveTodoOptions.value && asked) {
       const question = asked.questions[0];
@@ -1141,7 +1173,7 @@ export function usePopupCore(scope?: PopupScope) {
       const refreshed = refreshWhatsNextTodos(
         question.predefinedOptions,
         liveStaticOptions,
-        latest,
+        todoChoices.value,
         chosenByQ.value[0] ?? [],
         t("popup.todos.optionPrefix"),
         (count) => t("common.attachmentBadge", { n: count }),
@@ -1166,7 +1198,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (!projectPath.value || !request.value) return;
     const generation = ++todoLoadGeneration;
     try {
-      let latest: TodoEntry[];
+      let latest: PopupTodo[];
       if (isRemote.value) {
         const reqId = scope?.requestId ?? request.value.id;
         if (!reqId || !remoteBodyReady.value) return;
@@ -1176,6 +1208,8 @@ export function usePopupCore(scope?: PopupScope) {
           id: item.id,
           text: item.text,
           createdAtMs: item.createdAtMs,
+          claimedBy: item.claimedBy,
+          threadCount: item.thread,
           attachments: item.att
             ? Array.from({ length: item.att }, (_, idx) => ({
                 id: `${item.id}-${idx}`,
@@ -3290,6 +3324,8 @@ export function usePopupCore(scope?: PopupScope) {
     thumbsRefs.value = [];
     focusedQ.value = null;
     current.value = 0;
+    window.clearTimeout(claimDeadline);
+    todoClaims.value = new Map();
     todos.value = [];
     todosLoaded.value = false;
     todosOpen.value = false;
@@ -3704,6 +3740,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   onBeforeUnmount(() => {
+    window.clearTimeout(claimDeadline);
     disposed = true;
     scope?.restoreFocus?.(null);
     scope?.draftReader?.(null);
@@ -4079,6 +4116,9 @@ export function usePopupCore(scope?: PopupScope) {
     setupHintDismiss,
     // 待办下拉区（spec todo-whats-next D7）
     todos,
+    todoChoices,
+    todoClaims,
+    todoDiscussions,
     todosOpen,
     todoChosenIds,
     todoChipsEnabled,

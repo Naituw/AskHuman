@@ -256,22 +256,26 @@ struct FindLeafText: View {
 /// A plain text (not Markdown) that takes part in the search of its screen as a document of one leaf.
 struct FindableText: View {
     let text: String
+    /// Drawn inline but excluded from the searchable text.
+    var suffix: Text?
     @Environment(\.findSession) private var session
     @State private var find = TextFind(requiresDrawing: true)
 
+    private var content: Text {
+        let title = session == nil ? Text(verbatim: text) : Text(AttributedString(text).marked(find.hits[[]]))
+        if let suffix { return Text("\(title) \(suffix)") }
+        return title
+    }
+
     var body: some View {
-        Group {
-            if session != nil {
-                FindLeafText(text: AttributedString(text), path: [])
-                    .environment(\.textFind, find)
-            } else {
-                Text(verbatim: text)
+        content
+            .background {
+                if session != nil { FindProbe(find: find, path: []) }
             }
-        }
-        .onAppear { sync() }
-        .onChange(of: text) { sync() }
-        .onChange(of: session.map(ObjectIdentifier.init)) { sync() }
-        .onDisappear { find.leave() }
+            .onAppear { sync() }
+            .onChange(of: text) { sync() }
+            .onChange(of: session.map(ObjectIdentifier.init)) { sync() }
+            .onDisappear { find.leave() }
     }
 
     private func sync() {

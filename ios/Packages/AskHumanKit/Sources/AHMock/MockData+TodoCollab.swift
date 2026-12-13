@@ -92,7 +92,7 @@ extension MockData {
         let message = [
             "## 待办里的进展",
             "",
-            link("给 iOS 客户端补上待办页", todoCollabWorking) + " 我已经开始做了，现在卡在一个问题上，在待办的线程里等你回复。",
+            link("给 iOS 客户端补上待办页", todoCollabWorking) + " 我已经开始做了，现在卡在一个问题上，在这条待办的讨论里等你回复。",
             "",
             "- 已完成：" + link("整理 0.9.3 的发布说明", todoCollabDoneByAgent),
             "- 另一个 Agent 在做：" + link("把 todo-sync 的延迟说明写进 wiki", todoCollabClaimed),

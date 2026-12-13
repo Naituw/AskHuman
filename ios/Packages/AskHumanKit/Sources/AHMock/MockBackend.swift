@@ -458,6 +458,12 @@ public actor MockBackend: RemoteBackend {
         if scenario == .bothSync { syncingTodoMacs = [MockData.homeMacId, MockData.officeMacId] }
         if scenario == .todoCollab { todoCollab = MockData.todoCollabSample(now: date) }
         if scenario == .todoPick {
+            todoCollab["todo-pick-4"] = MockTodoCollab(thread: [
+                TodoThreadEntry(
+                    id: "pick-note", atMs: UInt64(date.timeIntervalSince1970 * 1000), human: true, kind: "note",
+                    text: "Keep the mobile layout compact."
+                ),
+            ])
             // The queue of the project the Home MacBook Pro's requests come from, under the id the Mac makes of its key.
             let projectId = TodoProjectId.of(key: "proj-humaninloop")
             todoLists[MockData.homeMacId + "|" + projectId] = ProjectTodos(

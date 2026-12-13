@@ -395,6 +395,9 @@ export default {
     todos: {
       title: "Todos",
       badge: "TODO",
+      inProgress: "In progress",
+      discussionCount: "Discussion · {n}",
+      claimedBy: "In progress · {agent}",
       optionPrefix: "Run todo: ",
       picked: "{n} selected",
       chipHint: "Send a todo link with your reply. The todo moves to history when completed.",

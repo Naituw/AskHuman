@@ -104,6 +104,7 @@ final class AskHumanTodoCollabUITests: XCTestCase {
         XCTAssertTrue(waiting.contains(localized("Waiting for your reply", "等你回复")), "the todo with a question: \(waiting)")
         let onIt = requireElement("todo-row-" + claimed).label
         XCTAssertTrue(onIt.contains(localized("In progress", "进行中")), "the todo an Agent claimed: \(onIt)")
+        XCTAssertTrue(onIt.contains("Claude Code"), "VoiceOver names the Agent behind the badge: \(onIt)")
         let mark = requireElement("todo-row-" + reminder).label
         XCTAssertTrue(mark.contains(localized("Reminder only", "仅提醒我")), "the reminder: \(mark)")
         shot("todo-rows")
@@ -191,9 +192,10 @@ final class AskHumanTodoCollabUITests: XCTestCase {
                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
             ]
         )
-        let link = app.links.matching(NSPredicate(format: "label CONTAINS %@", "给 iOS 客户端补上待办页")).firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 30), "the link did not show")
-        link.tap()
+        // Native text exposes the paragraph as one element. The link fills its first line at this size.
+        let paragraph = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "给 iOS 客户端补上待办页")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 30), "the paragraph did not show")
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.06)).tap()
         _ = requireElement("todo-detail")
         _ = requireElement("todo-detail-state-waiting")
         _ = requireElement("todo-note-field")
@@ -203,10 +205,11 @@ final class AskHumanTodoCollabUITests: XCTestCase {
     /// The same link in a question, which the native renderer draws.
     func testALinkInAQuestionOpensTheTodoPage() {
         launch(tab: "inbox", extra: ["-AHOpen", "req-todo-refs", "-AHWebMarkdown", "NO"])
-        // (The sample message is Chinese in every language.)
-        let link = app.links.containing(NSPredicate(format: "label CONTAINS %@", "待办页")).firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 30), "the link in the question did not show")
-        link.tap()
+        // Native SwiftUI exposes this whole line as one static text. Tap the linked
+        // words in the Chinese fixture, two thirds of the way across the question.
+        let question = app.staticTexts["要我接着做 待办页 吗？"]
+        XCTAssertTrue(question.waitForExistence(timeout: 30))
+        question.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
         _ = requireElement("todo-detail")
         _ = requireElement("todo-detail-state-waiting")
         shot("todo-link-page")

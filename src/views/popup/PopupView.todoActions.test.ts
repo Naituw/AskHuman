@@ -184,6 +184,57 @@ describe("the todo lists of a request page", () => {
   const submissions = () => calls("submit_popup").map((args) => (args as { submission: { answers: Record<string, unknown>[] } }).submission);
   const navbarTodoButton = (w: VueWrapper) => w.find(".nav-actions .nav-btn[title='Project todos']");
 
+  describe("claimed choices", () => {
+    const ids = (w: VueWrapper) => liveRows(w).map((row) => row.attributes("data-todo-id"));
+    beforeEach(() => {
+      store = ["a", "b", "c", "d", "e", "f", "g"].map((id) => todo(id));
+      store[0].agentKind = "cursor";
+      store[0].thread = [{ id: "n", kind: "note", atMs: 1, by: { kind: "human" }, text: "progress", files: [] }];
+      store[0].claim = { agentKind: "codex", leaseUntilMs: Date.now() + 10_000 };
+      store[2].claim = { agentKind: "future", leaseUntilMs: Date.now() + 60_000 };
+      store[4].claim = { agentKind: "claude", leaseUntilMs: Date.now() - 1 };
+    });
+
+    it("shows the worker, keeps an unfamiliar name and restores queue order on expiry", async () => {
+      const { wrapper } = await mountRequest();
+      await openSection(wrapper);
+      expect(ids(wrapper)).toEqual(["b", "d", "e", "f", "g", "a", "c"]);
+      const badge = liveRow(wrapper, "a").get(".todo-claim-badge");
+      expect(badge.text()).toBe("In progress");
+      expect(liveRow(wrapper, "a").get(".todo-counts").text()).toBe("1");
+      expect(badge.attributes("title")).toBe("In progress · Codex");
+      expect(badge.get("[data-badge]").attributes("data-badge")).toBe("codex");
+      expect(liveRow(wrapper, "c").get(".todo-claim-badge").text()).toBe("In progress · future");
+      expect(liveRow(wrapper, "e").find(".todo-claim-badge").exists()).toBe(false);
+      await liveRow(wrapper, "a").trigger("click");
+      await advance(11_000);
+      expect(ids(wrapper)).toEqual(["a", "b", "d", "e", "f", "g", "c"]);
+      expect(liveRow(wrapper, "a").classes()).toContain("selected");
+      expect(liveRow(wrapper, "a").find(".todo-claim-badge").exists()).toBe(false);
+    });
+
+    for (const queue of [whatsNext, stopCard]) {
+      it(`orders before folding in ${queue.name} and keeps a picked claim visible`, async () => {
+        interaction = queue;
+        const { wrapper } = await mountRequest();
+        expect(ids(wrapper)).toEqual(["b", "d", "e", "f", "g"]);
+        await foldButton(wrapper).trigger("click");
+        expect(ids(wrapper)).toEqual(["b", "d", "e", "f", "g", "a", "c"]);
+        const a = liveRow(wrapper, "a");
+        expect(a.find(".todo-option-badge").exists()).toBe(false);
+        expect(a.get(".todo-claim-badge").text()).toBe("In progress");
+        expect(a.get(".todo-counts [role=img]").attributes("title")).toBe("Discussion · 1");
+        await a.trigger("click");
+        await foldButton(wrapper).trigger("click");
+        expect(ids(wrapper)).toEqual(["b", "d", "e", "f", "g", "a"]);
+        await advance(11_000);
+        expect(ids(wrapper)).toEqual(["a", "b", "d", "e", "f"]);
+        expect(liveRow(wrapper, "a").classes()).toContain("selected");
+        expect(liveRow(wrapper, "a").get(".todo-option-badge").text()).toBe("TODO");
+      });
+    }
+  });
+
   describe("the folded section of an ordinary question", () => {
     beforeEach(() => { store = [todo("a", "first"), todo("b", "second")]; });
 

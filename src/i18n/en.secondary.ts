@@ -1609,7 +1609,7 @@ export default {
     createdOn: "Created on {device}",
     attachmentsElsewhere: "{n} attachment · on {device} | {n} attachments · on {device}",
     historyShared: "Shared by all Macs",
-    claimedBy: "In progress · {agent}",
+    createdBy: "Created by {agent}",
     claimedTitle: "{agent} claimed this todo and is working on it (lease until {time}).",
     releaseClaim: "Release",
     releaseClaimTitle: "Release the claim: the todo goes back to the queue for any Agent to take.",

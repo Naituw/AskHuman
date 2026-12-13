@@ -382,6 +382,9 @@ export default {
     todos: {
       title: "待办",
       badge: "待办",
+      inProgress: "进行中",
+      discussionCount: "讨论 · {n}",
+      claimedBy: "进行中 · {agent}",
       optionPrefix: "执行待办：",
       picked: "已选 {n} 条",
       chipHint: "随回复发送待办链接，完成后移入历史",

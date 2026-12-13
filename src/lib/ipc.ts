@@ -155,7 +155,9 @@ export interface RemoteTodoItem {
   text: string;
   createdAtMs: number;
   agent?: string | null;
+  claimedBy?: string | null;
   att?: number;
+  thread?: number;
 }
 export interface RemoteTodoList {
   id: string;

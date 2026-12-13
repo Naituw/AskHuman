@@ -16,7 +16,7 @@ DERIVED = ROOT / "build/DerivedData/Build/Intermediates.noindex"
 # Format-only strings, punctuation and invariant names.
 NO_TRANSLATE = {
     "%lld", "%llu", "%lld/%lld", "%lld / %lld", "%lld.", "•", "·", " ", "", "ahpair1.…",
-    "HTML", "“%@”", "%@ (%lld)",
+    "HTML", "“%@”", "%@ (%lld)", "%@ %@", "%@\u00a0%lld", "%@\u00a0\u00a0%@",
 }
 
 # Plural keys: English needs one/other. Chinese has a single form.
@@ -808,6 +808,7 @@ ZH = {
     "Expanded": "已展开",
     "Collapsed": "已折叠",
     "Attachments: %lld": "附件：%lld",
+    "Discussion entries: %lld": "讨论：%lld 条",
     "A todo you picked is no longer on the list. The list is up to date now: choose again and send.": "你选的待办已经不在列表里了。列表已更新，请重新选择后再发送。",
     "Choose again": "重新选择",
     # Away mode (docs/specs/special-replies.md D30–D36); the words follow the desktop app
@@ -897,6 +898,7 @@ ZH = {
     "%@ answered": "%@ 已回答",
     "Agents will not claim or complete it.": "Agent 不会认领或完成它。",
     "Completed by %@": "%@ 完成",
+    "Created by %@": "由 %@ 创建",
     "In progress": "进行中",
     "In progress · %@": "进行中 · %@",
     "It was removed, or it has not reached %@ yet.": "它已被删除，或还没同步到 %@。",
@@ -908,7 +910,7 @@ ZH = {
     "Reminder only": "仅提醒我",
     "Showing the latest %lld of %llu.": "显示最新的 %lld / %llu 条。",
     "The todo goes back to the queue for any Agent to take.": "这条待办会回到队列，任何 Agent 都可以重新认领。",
-    "Thread": "线程",
+    "Thread": "讨论",
     "Waiting for your reply": "等你回复",
     "Write a note on this todo…": "给这条待办写点什么…",
     "You": "你",

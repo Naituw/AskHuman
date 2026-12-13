@@ -1018,7 +1018,11 @@ describe("TodosView claims and reminders", () => {
     ]);
     const rows = queueRows(wrapper);
     const agent = i18n.global.t("agents.kind.cursor");
-    expect(rows[0].get(".td-claim").text()).toBe(`进行中 · ${agent}`);
+    const badge = rows[0].get(".td-claim");
+    expect(badge.text()).toBe("进行中");
+    expect(badge.get("[data-badge]").attributes("data-badge")).toBe("cursor");
+    expect(badge.attributes("aria-label")).toBe(`进行中 · ${agent}`);
+    expect(badge.attributes("title")).toContain(agent);
     expect(rows[1].find(".td-claim").exists()).toBe(false);
     expect(rows[1].find(".td-claim-release").exists()).toBe(false);
     await rows[0].get(".td-claim-release").trigger("click");

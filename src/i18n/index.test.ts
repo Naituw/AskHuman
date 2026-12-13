@@ -50,7 +50,7 @@ describe("lazy locale loader", () => {
     );
     const loadSecondary = vi.fn(async (locale: "en" | "zh") =>
       locale === "zh"
-        ? { todosWin: { thread: { title: "线程" } } }
+        ? { todosWin: { thread: { title: "讨论" } } }
         : { todosWin: { thread: { title: "Thread" } } },
     );
     const ctrl = createLocaleController({ loadPopup, loadSecondary }, { popup: { send: "Send" } });
@@ -64,7 +64,7 @@ describe("lazy locale loader", () => {
     ctrl.applyLanguage("zh");
     await ctrl.pendingLocalePromise();
     expect(loadSecondary).toHaveBeenCalledWith("zh");
-    expect(ctrl.i18n.global.t("todosWin.thread.title")).toBe("线程");
+    expect(ctrl.i18n.global.t("todosWin.thread.title")).toBe("讨论");
   });
 
   it("ignores stale out-of-order locale loads when switching rapidly", async () => {

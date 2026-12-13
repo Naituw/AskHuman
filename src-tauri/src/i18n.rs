@@ -474,18 +474,18 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.tagReplied" => pick(
             lang,
             "the human replied after the last Agent note: `todo show` reads the thread",
-            "人类在上一条 Agent 留言之后回复了：用 `todo show` 查看线程",
+            "人类在上一条 Agent 留言之后回复了：用 `todo show` 查看讨论",
         ),
         "todo.statusWaiting" => pick(
             lang,
             "Status: waiting for the human's reply since {since} to \"{question}\" (it cannot be worked on until they answer)",
             "状态：等待人类回复（{since} 起，问题：「{question}」；回答之前不能继续）",
         ),
-        "todo.showThread" => pick(lang, "Thread ({n} item(s)):", "线程（{n} 条）："),
+        "todo.showThread" => pick(lang, "Thread ({n} item(s)):", "讨论（{n} 条）："),
         "todo.noted" => pick(
             lang,
             "Wrote a note on todo #{n}: {text}",
-            "已在待办 #{n} 的线程里留言: {text}",
+            "已在待办 #{n} 的讨论里留言: {text}",
         ),
         "todo.asked" => pick(
             lang,

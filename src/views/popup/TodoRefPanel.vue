@@ -106,7 +106,7 @@ function relativeTime(ms: number): string {
 const claimLabel = computed(() => {
   const claim = entry.value?.claim;
   if (!claim || claim.leaseUntilMs <= Date.now()) return null;
-  return t("todosWin.claimedBy", { agent: agentLabel(claim.agentKind) || claim.agentKind });
+  return t("popup.todos.claimedBy", { agent: agentLabel(claim.agentKind) || claim.agentKind });
 });
 const doneNote = computed(() => {
   const finished = done.value;

@@ -1592,7 +1592,7 @@ export default {
     createdOn: "创建于 {device}",
     attachmentsElsewhere: "{n} 个附件 · 在 {device} 上",
     historyShared: "所有 Mac 共享",
-    claimedBy: "进行中 · {agent}",
+    createdBy: "由 {agent} 创建",
     claimedTitle: "{agent} 已认领这条待办，正在处理（租约至 {time}）。",
     releaseClaim: "释放",
     releaseClaimTitle: "释放认领：这条待办回到队列，任何 Agent 都可以重新认领。",
@@ -1601,11 +1601,11 @@ export default {
     reminderOnlyOff: "标为仅提醒我：Agent 不会认领或完成它。",
     doneByAgent: "{agent} 完成",
     doneDispatched: "已派发执行",
-    // 线程面板（spec todo-collaboration D4-D7）。
+    // Todo discussion panel (todo-collaboration D4-D7).
     thread: {
-      title: "线程",
-      open: "打开线程",
-      close: "关闭线程",
+      title: "讨论",
+      open: "打开讨论",
+      close: "关闭讨论",
       jumpTitle: "打开下一条等你回复的待办",
       waitingCount: "{n} 条等你回复",
       waitingTag: "等你回复",
@@ -1618,7 +1618,7 @@ export default {
       answerPlaceholder: "写下你的回答…",
       answeredBy: "{who} 已回答",
       unanswered: "未回答",
-      removeItem: "从线程中删除",
+      removeItem: "从讨论中删除",
       composerPlaceholder: "给这条待办写点什么…",
       send: "发送",
     },

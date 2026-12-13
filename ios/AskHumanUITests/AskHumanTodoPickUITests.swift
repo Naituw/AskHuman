@@ -229,6 +229,9 @@ final class AskHumanTodoPickUITests: XCTestCase {
         XCTAssertTrue(element("todo-row-4").exists)
         XCTAssertFalse(element("todo-row-5").exists, "the first five")
         XCTAssertFalse(element("option-0-0").exists, "the queue takes the place of the todos the question carried")
+        let counts = requireElement("todo-row-3").label
+        XCTAssertTrue(counts.contains(localized("Attachments: 1", "附件：1")), counts)
+        XCTAssertTrue(counts.contains(localized("Discussion entries: 1", "讨论：1 条")), counts)
         shot("todo-next-1-first-five")
 
         let showAll = requireElement("todo-show-all")

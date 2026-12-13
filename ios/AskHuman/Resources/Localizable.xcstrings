@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ %@" : {
+      "shouldTranslate" : false
+    },
     "%@ (%lld)" : {
       "shouldTranslate" : false
     },
@@ -123,6 +126,12 @@
           }
         }
       }
+    },
+    "%@ %lld" : {
+      "shouldTranslate" : false
+    },
+    "%@  %@" : {
+      "shouldTranslate" : false
     },
     "%lld" : {
       "shouldTranslate" : false
@@ -2383,6 +2392,16 @@
         }
       }
     },
+    "Created by %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由 %@ 创建"
+          }
+        }
+      }
+    },
     "Creating a session" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2689,6 +2708,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "放弃你的修改？"
+          }
+        }
+      }
+    },
+    "Discussion entries: %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "讨论：%lld 条"
           }
         }
       }
@@ -7980,7 +8009,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "线程"
+            "value" : "讨论"
           }
         }
       }
