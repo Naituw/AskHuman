@@ -631,6 +631,8 @@ pub struct ExperimentalConfig {
     /// Cursor away reports keep their old card and queued messages wait for the next tool call.
     /// Independent of `enabled`, which only shows the Experimental tab.
     pub agent_notes: bool,
+    /// Give new notes the same attention as questions on every receiving device.
+    pub note_alert: bool,
     /// Keep the merged inbox accessible between requests. Independent of Labs visibility.
     pub persistent_inbox: bool,
 }
@@ -642,6 +644,7 @@ impl Default for ExperimentalConfig {
             // 老配置缺该字段时（容器级 `#[serde(default)]` 回退到此）按开处理。
             vertical_questions: true,
             agent_notes: false,
+            note_alert: false,
             persistent_inbox: false,
         }
     }
@@ -1527,6 +1530,10 @@ mod tests {
         let on: AppConfig =
             serde_json::from_str(r#"{"experimental":{"agentNotes":true}}"#).unwrap();
         assert!(on.experimental.agent_notes && !on.experimental.enabled);
+        assert!(!on.experimental.note_alert);
+        let loud: ExperimentalConfig =
+            serde_json::from_str(r#"{"agentNotes":true,"noteAlert":true}"#).unwrap();
+        assert!(loud.note_alert);
         let roundtrip: AppConfig =
             serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
         assert!(roundtrip.experimental.agent_notes);

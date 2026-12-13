@@ -251,7 +251,7 @@ extension PhoneEngine {
                 macId: macId, requestId: view.id, summary: summary, view: message.full ? view : nil, receivedAt: clock.now()
             )
             requests[key] = RequestRuntime(cached: cached, state: .pending)
-            if foreground { emit(.requestArrived(macId: macId, requestId: view.id)) }
+            if foreground { emit(.requestArrived(macId: macId, requestId: view.id, glowOnly: view.isQuietNote)) }
         }
         persistRequest(key)
         // Publish immediately so SwiftUI renders the new request before waiting on outbound PUBACK.

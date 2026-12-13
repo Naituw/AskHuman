@@ -7,11 +7,13 @@ public struct RequestArrival: Identifiable, Sendable, Equatable {
     public let macId: String
     public let requestId: String
     public let receivedAt: Date
+    public let glowOnly: Bool
 
-    public init(macId: String, requestId: String, receivedAt: Date = Date()) {
+    public init(macId: String, requestId: String, glowOnly: Bool = false, receivedAt: Date = Date()) {
         id = CachedRequest.key(macId, requestId)
         self.macId = macId
         self.requestId = requestId
         self.receivedAt = receivedAt
+        self.glowOnly = glowOnly
     }
 }

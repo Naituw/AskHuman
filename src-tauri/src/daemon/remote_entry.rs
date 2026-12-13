@@ -137,6 +137,7 @@ impl RemoteEntry {
             );
             q.id = id.clone();
             q.r#async = kind == "note";
+            q.note_alert = s.note_alert;
             if let Some(a) = ask {
                 q.questions = a
                     .questions

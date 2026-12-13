@@ -4563,6 +4563,16 @@
         }
       }
     },
+    "Note: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言：%@"
+          }
+        }
+      }
+    },
     "Note (optional)" : {
       "localizations" : {
         "zh-Hans" : {

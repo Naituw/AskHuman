@@ -142,7 +142,7 @@ public final class AppStore {
     public internal(set) var titleTimelines: [String: SessionTitleTimeline] = [:]
     /// Requests that ended while open, by inbox item id.
     public private(set) var finished: [String: FinishedRequest] = [:]
-    /// Bumps when a live foreground arrival is ready to present (the UI plays a haptic).
+    /// Bumps for foreground alerts that play a haptic. Quiet unread glows do not count.
     public internal(set) var arrivalTick = 0
     /// Bumps when the Inbox sidebar should be revealed to show incoming requests while idle on Inbox.
     public private(set) var inboxSidebarRevealTick = 0
@@ -619,6 +619,7 @@ public final class AppStore {
             guard !coversArrival(key), presentedArrivalIds[key] == nil else { continue }
             presentedArrivalIds[key] = arrival.receivedAt
             requestArrivals.append(arrival)
+            if arrival.glowOnly { continue }
             arrivalTick += 1
             presentedIds.append(key)
             if !revealedInboxIds.contains(key) {
@@ -646,11 +647,11 @@ public final class AppStore {
 
     private func handle(_ event: EngineEvent) async {
         switch event {
-        case .requestArrived(let macId, let requestId, let observedAt):
+        case .requestArrived(let macId, let requestId, let glowOnly, let observedAt):
             let key = CachedRequest.key(macId, requestId)
             guard let began = arrivalPresentationBegan, observedAt >= began, !coversArrival(key),
                   presentedArrivalIds[key] == nil, pendingArrivals[key] == nil else { return }
-            pendingArrivals[key] = RequestArrival(macId: macId, requestId: requestId)
+            pendingArrivals[key] = RequestArrival(macId: macId, requestId: requestId, glowOnly: glowOnly)
             presentArrivals()
         case .requestFinished(let macId, let requestId, let outcome, let by):
             let key = CachedRequest.key(macId, requestId)

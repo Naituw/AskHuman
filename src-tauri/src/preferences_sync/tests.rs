@@ -85,9 +85,9 @@ fn cloud_preview_does_not_create_a_folder_or_replace_an_incomplete_profile() {
 #[test]
 fn allowlist_only_roundtrips_known_units() {
     assert_eq!(fields::STANDARD.len(), 36);
-    assert_eq!(fields::OPTIONAL.len(), 14);
+    assert_eq!(fields::OPTIONAL.len(), 15);
     let keys = fields::keys(&fields::OPTIONAL.iter().map(|k| k.to_string()).collect());
-    assert_eq!(keys.len(), 55);
+    assert_eq!(keys.len(), 56);
     let cfg = json!(AppConfig::default());
     for key in keys {
         let v = fields::get(&cfg, &key);

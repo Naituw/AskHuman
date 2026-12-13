@@ -18,8 +18,7 @@ enum NotificationText {
         var info: [String: String] = ["mac": push.macId, "kind": plain.k]
         if let rid = plain.rid { info["rid"] = rid }
         content.userInfo = info
-        if push.kind == .resolved {
-            // It only updates an alert that is already there.
+        if push.kind == .resolved || push.kind == .note {
             content.interruptionLevel = .passive
             content.sound = nil
         }
@@ -30,6 +29,8 @@ enum NotificationText {
         switch push.kind {
         case .ask, .other:
             return text
+        case .note:
+            return text.isEmpty ? String(localized: "Note") : String(localized: "Note: \(text)")
         case .confirm:
             return text.isEmpty ? String(localized: "Needs your confirmation") : String(localized: "Needs your confirmation: \(text)")
         case .followDone:

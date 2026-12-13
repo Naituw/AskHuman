@@ -141,6 +141,7 @@ ZH = {
     "%lld discarded files": "文件 %lld 个",
     "The message was not sent.": "消息没有发出。",
     "Note": "留言",
+    "Note: %@": "留言：%@",
     "Notes ×%lld": "留言 ×%lld",
     "+%lld notes": "+%lld 留言",
     "%lld notes": "共 %lld 条留言",

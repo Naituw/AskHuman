@@ -983,6 +983,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         output_format: Default::default(),
         whats_next: false,
         r#async: false,
+        note_alert: false,
         reply_mode: None,
         away_report: false,
         todo_queue: false,
@@ -995,6 +996,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
     };
     let view = RequestView {
         popup_kind: None,
+        note_alert: false,
         id: id.to_string(),
         kind: "ask".into(),
         sequence: None,
@@ -1058,6 +1060,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
 pub fn sample_confirm(id: &str, expires_at: i64) -> RequestView {
     RequestView {
         popup_kind: None,
+        note_alert: false,
         id: id.to_string(),
         kind: "confirm".into(),
         sequence: None,

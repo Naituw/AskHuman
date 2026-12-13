@@ -30,4 +30,13 @@ const config = computed(() => ctx.config.value!);
       @change="persist"
     />
   </SRow>
+  <SRow v-if="config.experimental.agentNotes" class="note-alert" :title="t('settings.experimental.noteAlert')"
+    :tip="t('settings.experimental.noteAlertTip')">
+    <SSwitch v-model="config.experimental.noteAlert" :label="t('settings.experimental.noteAlert')"
+      testid="note-alert-switch" @change="persist" />
+  </SRow>
 </template>
+
+<style scoped>
+.note-alert { margin-inline-start: 16px; }
+</style>

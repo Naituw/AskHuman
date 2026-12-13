@@ -142,7 +142,7 @@ final class AppStoreTests: XCTestCase {
         await eventually { self.store.state.inbox.contains { $0.requestId == "req-note-group-5" } }
         XCTAssertTrue(try XCTUnwrap(store.noteVisit).isEmpty)
         let newcomer = try item("req-note-group-5")
-        store.openNotification(macId: newcomer.macId, rid: newcomer.requestId, kind: "ask")
+        store.openNotification(macId: newcomer.macId, rid: newcomer.requestId, kind: "note")
         XCTAssertEqual(store.noteVisit?.id, newcomer.id)
         XCTAssertEqual(store.noteVisit?.members, [newcomer])
         XCTAssertNil(store.endedNotice(for: newcomer.id))

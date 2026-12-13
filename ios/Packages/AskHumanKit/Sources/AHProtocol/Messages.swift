@@ -670,6 +670,9 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
     /// The Agent asked although the user is away, because it cannot go on or is done. Older Macs never
     /// send it.
     @OmitFalse public var escalated: Bool
+    /// The originating Mac opted this note into the usual question alerts.
+    @OmitFalse public var noteAlert: Bool
+    public var isQuietNote: Bool { ask?.isNote == true && !noteAlert }
     public var ask: AskView?
     public var confirm: ConfirmView?
     /// Local Markdown links and inline images resolved on the originating Mac.
@@ -681,7 +684,7 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public init(
         id: String, kind: String, createdAt: Int64, sequence: UInt64? = nil, agent: AgentRef, project: ProjectRef, sessionTitle: String? = nil,
         agentKey: String? = nil, sessionInfo: RequestSessionInfo? = nil, source: String, contentHash: String, truncated: Bool = false, escalated: Bool = false,
-        ask: AskView? = nil, confirm: ConfirmView? = nil, inlineAssets: [InlineAssetRef] = [], refs: [RefView] = []
+        noteAlert: Bool = false, ask: AskView? = nil, confirm: ConfirmView? = nil, inlineAssets: [InlineAssetRef] = [], refs: [RefView] = []
     ) {
         self.id = id
         self.sequence = sequence
@@ -696,6 +699,7 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
         self.contentHash = contentHash
         self.truncated = truncated
         self.escalated = escalated
+        self.noteAlert = noteAlert
         self.ask = ask
         self.confirm = confirm
         self.inlineAssets = inlineAssets

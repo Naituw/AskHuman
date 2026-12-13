@@ -39,6 +39,12 @@
     {"type": "inbox.snapshot", "name": "escalated", "body": {"epoch": "0123456789abcdef", "rev": 13, "items": [
       {"id": "req3", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "createdAt": 1792900002000, "preview": "Blocked: the migration needs a decision.", "contentHash": "sha256-esc", "size": 321, "escalated": true}
     ]}},
+    {"type": "request.new", "name": "note-alert", "body": {"rev": 21, "full": false, "request": {
+      "id": "req-note-alert", "kind": "ask", "createdAt": 1792900000000, "agent": {"kind": "codex", "label": "Codex"},
+      "project": {"key": "p1", "name": "HumanInLoop"}, "source": "codex", "contentHash": "note-alert", "noteAlert": true,
+      "ask": {"isMarkdown": true, "message": {"text": "Review complete.", "files": []},
+        "questions": [], "selectOnly": true, "single": true, "async": true}
+    }}},
     {"type": "request.full", "name": "away-report", "body": {"request": {
       "id": "req-report", "kind": "ask", "createdAt": 1792900000000, "agent": {"kind": "cursor", "label": "Cursor"},
       "project": {"key": "p1", "name": "HumanInLoop"}, "agentKey": "cursor:session", "source": "cursor", "contentHash": "report",

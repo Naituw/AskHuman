@@ -42,6 +42,13 @@ final class PushDecryptorTests: XCTestCase {
         XCTAssertEqual(push.kind, .ask)
     }
 
+    func testQuietNoteKeepsItsRequestTarget() throws {
+        let info = try userInfo(sealedWith: key, plain: plain(kind: "note"))
+        let push = try PushDecryptor.decrypt(userInfo: info, vault: makeVault(), now: baseNow).get()
+        XCTAssertEqual(push.kind, .note)
+        XCTAssertEqual(push.plain.rid, "req-1")
+    }
+
     func testAnEnvelopeThatCarriesItsVersionIsAcceptedToo() throws {
         let info = try userInfo(sealedWith: key, plain: plain(), withVersion: true)
         XCTAssertEqual(try PushDecryptor.decrypt(userInfo: info, vault: try makeVault(), now: baseNow).get().plain, plain())

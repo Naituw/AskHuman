@@ -47,6 +47,7 @@ pub const OPTIONAL: &[&str] = &[
     "general.agentCollaborationStyles",
     "experimental.enabled",
     "experimental.agentNotes",
+    "experimental.noteAlert",
     "general.menuBarIcon",
     "general.popupPrewarm",
     "general.daemonLifecycle",

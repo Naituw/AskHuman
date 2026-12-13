@@ -407,6 +407,7 @@ fn light_view(view: &RequestView) -> RequestView {
 pub(super) fn summarize(view: &RequestView, size: u64) -> RequestSummary {
     RequestSummary {
         popup_kind: view.popup_kind.clone(),
+        note_alert: view.note_alert,
         id: view.id.clone(),
         kind: view.kind.clone(),
         project: view.project.clone(),
@@ -949,8 +950,13 @@ impl Actor {
 
     /// Sends the push for a request. `false` when the phone has no usable push registration.
     fn push_request(&mut self, phone_id: &str, view: &RequestView, now: i64) -> bool {
+        let quiet = view.ask.as_ref().is_some_and(|a| a.r#async) && !view.note_alert;
         let plain = PushPlain {
-            k: view.kind.clone(),
+            k: if quiet {
+                "note".into()
+            } else {
+                view.kind.clone()
+            },
             rid: Some(view.id.clone()),
             mac: self.mac_name(),
             agent: view.agent.label.clone(),
@@ -966,7 +972,8 @@ impl Actor {
         };
         self.spawn_push(
             phone_id,
-            "alert",
+            // The deployed relay's replace envelope is passive, without a sound.
+            if quiet { "replace" } else { "alert" },
             loc_key,
             &format!("rq-{}", view.id),
             &plain,

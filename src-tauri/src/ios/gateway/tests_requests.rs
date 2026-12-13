@@ -1182,6 +1182,41 @@ async fn the_full_view_keeps_the_session_key_and_the_summary_describes_that_very
 // ---------------------------------------------------------------- push
 
 #[tokio::test(start_paused = true)]
+async fn note_alert_controls_the_push_envelope_without_changing_the_request_target() {
+    let fx = Fixture::new().await;
+    let phone = fx.pair_phone().await;
+    phone.set_presence(true, false).await;
+    for (id, alert, kind, plain_kind) in [
+        ("quiet", false, "replace", "note"),
+        ("loud", true, "alert", "ask"),
+    ] {
+        let (mut ask, mut view) = sample_ask(id);
+        Arc::make_mut(&mut ask).r#async = true;
+        Arc::make_mut(&mut ask).note_alert = alert;
+        view.ask.as_mut().unwrap().r#async = true;
+        view.note_alert = alert;
+        assert_eq!(super::requests::summarize(&view, 0).note_alert, alert);
+        fx.gateway.deliver(DeliverRequest {
+            view,
+            sink: Sink::Ask(FakeAsk::new()),
+            ask: Some(ask),
+            deadline_ms: None,
+            assets: Vec::new(),
+        });
+        fx.settle().await;
+        let push = fx.pusher.last().unwrap();
+        assert_eq!(push.kind, kind);
+        assert_eq!(push.loc_key, "PUSH_ASK");
+        assert_eq!(push.collapse_id, format!("rq-{id}"));
+        let bytes =
+            envelope::open(&phone.keys.as_ref().unwrap().m2p, Scope::Push, &push.ah).unwrap();
+        let plain: PushPlain = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(plain.k, plain_kind);
+        assert_eq!(plain.rid.as_deref(), Some(id));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_phone_in_the_background_is_reached_by_push_only() {
     let fx = Fixture::new().await;
     let mut phone = fx.pair_phone().await;

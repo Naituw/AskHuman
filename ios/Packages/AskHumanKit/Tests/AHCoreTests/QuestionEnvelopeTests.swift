@@ -83,8 +83,8 @@ final class QuestionEnvelopeTests: XCTestCase {
             await h.engine.eventOut.finish()
             let observedAt = ContinuousClock.now
             func ignoringArrivalTime(_ event: EngineEvent) -> EngineEvent {
-                if case let .requestArrived(mac, id, _) = event {
-                    return .requestArrived(macId: mac, requestId: id, observedAt: observedAt)
+                if case let .requestArrived(mac, id, glowOnly, _) = event {
+                    return .requestArrived(macId: mac, requestId: id, glowOnly: glowOnly, observedAt: observedAt)
                 }
                 return event
             }

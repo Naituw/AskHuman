@@ -142,6 +142,8 @@ async fn note_flags_attachment_references_and_permission_indices_survive_deliver
     let (mut ask, mut view) = sample_ask("note");
     let raw = Arc::make_mut(&mut ask);
     raw.r#async = true;
+    raw.note_alert = true;
+    view.note_alert = true;
     raw.quick_reply = false;
     raw.annotatable = true;
     raw.away_report = true;
@@ -176,6 +178,7 @@ async fn note_flags_attachment_references_and_permission_indices_survive_deliver
     let views = p.host.remote_values("body");
     let note = views.iter().find(|v| v["id"] == "note").unwrap();
     assert_eq!(note["popupKind"], "note");
+    assert_eq!(note["noteAlert"], true);
     let ask = &note["ask"];
     assert_eq!(ask["async"], true);
     assert_eq!(ask["awayReport"], true);

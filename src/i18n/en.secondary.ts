@@ -186,6 +186,8 @@ export default {
       inboxTitle: "Persistent main window",
       inboxDesc: "Keep the window open after answering. It stays at normal level and shows a compact list for new arrivals in the background. Reopen from the launcher or tray. Changes take effect when pending requests finish.",
       openInbox: "Open AskHuman",
+      noteAlert: "Alert me to notes like questions",
+      noteAlertTip: "Applies to notes and away reports from this Mac. When off, desktop keeps the bounce and unread indicator without sound or raising existing windows. iOS skips the bounce and haptics and delivers notifications quietly. When on, notes follow question settings.",
       agentNotesTitle: "Agent notes",
       agentNotesDesc:
         "Let Agents send you notes that need no answer (AskHuman --no-reply, or no_reply: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the iPhone app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. Off by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",

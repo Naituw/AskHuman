@@ -249,7 +249,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try h.mac.received(RequestAck.type)[0].body(as: RequestAck.self).requestId, request.id)
         XCTAssertEqual(h.store.cachedRequests().count, 1, "persisted")
         XCTAssertTrue(h.events.contains { event in
-            guard case .requestArrived(let macId, let requestId, _) = event else { return false }
+            guard case .requestArrived(let macId, let requestId, _, _) = event else { return false }
             return macId == h.mac.macId && requestId == request.id
         })
 

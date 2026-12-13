@@ -137,8 +137,8 @@ final class AskHumanNotesPageUITests: XCTestCase {
         try captureReport("single")
     }
 
-    /// VoiceOver combines this row's children. Check both visible inks on the same line as well as the spoken label.
-    private func assertReportPrecedesNotes(in row: XCUIElement) throws {
+    /// A question puts both counts above its preview. A row of notes keeps its tags below the preview.
+    private func assertReportPrecedesNotes(in row: XCUIElement, abovePreview: Bool) throws {
         let image = try XCTUnwrap(row.screenshot().image.cgImage)
         let bitmap = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
             bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -154,7 +154,10 @@ final class AskHumanNotesPageUITests: XCTestCase {
                     abs(r - red) <= 4 && abs(g - green) <= 4 && abs(b - blue) <= 4
                 }
                 if near(179, 98, 10) || near(247, 194, 122) { foundReport = true }
-                if foundReport && (near(20, 99, 117) || near(135, 212, 230)) { return }
+                if foundReport && (near(20, 99, 117) || near(135, 212, 230)) {
+                    XCTAssertEqual(y < image.height / 2, abovePreview, "Report and note at y=\(y) of \(image.height)")
+                    return
+                }
             }
         }
         XCTFail("Expected an amber report tag to the left of a teal note tag")
@@ -165,7 +168,7 @@ final class AskHumanNotesPageUITests: XCTestCase {
         XCTAssertTrue(inboxGroup.waitForExistence(timeout: 10))
         let spokenTags = chineseReports ? "离开汇报 留言 ×2:" : "Away report Notes ×2:"
         XCTAssertEqual(inboxGroup.label.components(separatedBy: spokenTags).count, 2, inboxGroup.label)
-        try assertReportPrecedesNotes(in: inboxGroup)
+        try assertReportPrecedesNotes(in: inboxGroup, abovePreview: false)
         try captureReport("folded")
     }
 
@@ -175,7 +178,7 @@ final class AskHumanNotesPageUITests: XCTestCase {
         let spokenTags = chineseReports ? "+1 离开汇报 +2 留言:" : "+1 away report +2 notes:"
         XCTAssertEqual(inboxGroup.label.components(separatedBy: spokenTags).count, 2, inboxGroup.label)
         XCTAssertTrue(inboxGroup.label.contains("Should I apply the retry change?"), inboxGroup.label)
-        try assertReportPrecedesNotes(in: inboxGroup)
+        try assertReportPrecedesNotes(in: inboxGroup, abovePreview: true)
         try captureReport("mixed")
     }
 

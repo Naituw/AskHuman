@@ -802,6 +802,9 @@ pub struct RefView {
 pub struct RequestView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub popup_kind: Option<String>,
+    /// The origin opted into question-level alerts for this note.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub note_alert: bool,
     pub id: String,
     /// Registry order on the originating Mac. Older peers omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -930,6 +933,9 @@ impl RequestView {
 pub struct RequestSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub popup_kind: Option<String>,
+    /// The origin opted into question-level alerts for this note.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub note_alert: bool,
     pub id: String,
     pub kind: String,
     pub project: ProjectRef,

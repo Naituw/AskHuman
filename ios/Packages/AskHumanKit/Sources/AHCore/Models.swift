@@ -355,9 +355,9 @@ public struct EngineState: Sendable, Equatable {
 
 /// One-off happenings the UI reacts to (notifications to clear, toasts, haptics).
 public enum EngineEvent: Sendable, Equatable {
-    /// A live delta received in the foreground, never an item discovered through a snapshot.
+    /// A foreground delivery. Quiet notes only light the unread indicator. Snapshots never alert.
     /// The phone's monotonic receipt time lets the UI discard events queued before reactivation.
-    case requestArrived(macId: String, requestId: String, observedAt: ContinuousClock.Instant = .now)
+    case requestArrived(macId: String, requestId: String, glowOnly: Bool = false, observedAt: ContinuousClock.Instant = .now)
     case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?)
     case submissionFailed(macId: String, requestId: String, reason: String)
     case macUnpaired(macId: String, macName: String)

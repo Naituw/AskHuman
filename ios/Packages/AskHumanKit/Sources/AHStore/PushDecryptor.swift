@@ -5,6 +5,7 @@ import AHProtocol
 public struct DecryptedPush: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case ask
+        case note
         case confirm
         case followDone
         case followWaiting
@@ -17,6 +18,7 @@ public struct DecryptedPush: Equatable, Sendable {
         public init(_ wire: String) {
             switch wire {
             case "ask": self = .ask
+            case "note": self = .note
             case "confirm": self = .confirm
             case "follow.done": self = .followDone
             case "follow.waiting": self = .followWaiting

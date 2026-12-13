@@ -820,11 +820,9 @@ impl RequestRegistry {
         request.annotatable = annotatable_ask && !request.select_only;
         request.setup_probe = probe.is_some();
         request.todo_question = todo_question;
-        request.quick_replies = quick_replies_for(
-            &request,
-            &crate::config::AppConfig::load_without_secrets().general,
-            lang,
-        );
+        let config = crate::config::AppConfig::load_without_secrets();
+        request.note_alert = request.r#async && config.experimental.note_alert;
+        request.quick_replies = quick_replies_for(&request, &config.general, lang);
         if let Some(original) = restored.as_ref().and_then(|show| show.interaction.ask()) {
             request = original.clone();
         }

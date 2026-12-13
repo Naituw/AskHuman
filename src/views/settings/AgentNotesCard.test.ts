@@ -12,7 +12,7 @@ vi.mock("./TodoSyncCard.vue", () => ({ default: { template: "<div data-testid='t
 const persist = vi.fn(async () => {});
 
 function mountCard(agentNotes: boolean) {
-  const config = ref({ experimental: reactive({ enabled: true, verticalQuestions: true, agentNotes }) });
+  const config = ref({ experimental: reactive({ enabled: true, verticalQuestions: true, agentNotes, noteAlert: false }) });
   useSettingsContext.mockReturnValue({ config, persist });
   return { config, wrapper: mount(AgentNotesCard, { global: { plugins: [i18n] } }) };
 }
@@ -38,6 +38,21 @@ it("turning it on is saved at once and leaves the other experimental switches al
   expect(config.value.experimental.enabled).toBe(true);
   expect(config.value.experimental.verticalQuestions).toBe(true);
   expect(persist).toHaveBeenCalledTimes(1);
+});
+
+it("shows question-level alerts only for enabled notes and remembers the opt-in", async () => {
+  const { config, wrapper } = mountCard(false);
+  const alerts = () => wrapper.find("[data-testid=note-alert-switch]");
+  expect(alerts().exists()).toBe(false);
+  await switchOf(wrapper).setValue(true);
+  expect((alerts().element as HTMLInputElement).checked).toBe(false);
+  await alerts().setValue(true);
+  expect(config.value.experimental.noteAlert).toBe(true);
+  expect(persist).toHaveBeenCalledTimes(2);
+  await switchOf(wrapper).setValue(false);
+  expect(alerts().exists()).toBe(false);
+  await switchOf(wrapper).setValue(true);
+  expect((alerts().element as HTMLInputElement).checked).toBe(true);
 });
 
 it("turning it off is saved too", async () => {
@@ -74,4 +89,26 @@ it("sits on the Labs page next to the todo storage card", async () => {
   const wrapper = mount(LabsPage, { global: { plugins: [i18n] } });
   expect(wrapper.find("[data-testid=agent-notes-switch]").exists()).toBe(true);
   expect(wrapper.find("[data-testid=todo-sync]").exists()).toBe(true);
+});
+
+it("keeps just the three reminder styles under the enabled inbox and remembers the choice", async () => {
+  const { default: LabsPage } = await import("./pages/LabsPage.vue");
+  const config = ref({ experimental: { enabled: true, persistentInbox: false, inboxMiniStyle: "card", inboxRaiseOnAsk: false } });
+  useSettingsContext.mockReturnValue({ config, persist, jumpElement: ref("") });
+  const wrapper = mount(LabsPage, { global: { plugins: [i18n] } });
+  const toggle = wrapper.get("[data-testid=persistent-inbox]");
+  expect(wrapper.find(".inbox-option").exists()).toBe(false);
+  await toggle.setValue(true);
+  const buttons = wrapper.findAll(".inbox-option button.seg");
+  expect(buttons.map(button => button.attributes("aria-pressed"))).toEqual(["false", "true", "false"]);
+  await buttons[2].trigger("click");
+  expect(persist).toHaveBeenCalledTimes(2);
+  await wrapper.get("[data-testid=inbox-raise-on-ask]").setValue(true);
+  expect(persist).toHaveBeenCalledTimes(3);
+  await toggle.setValue(false);
+  expect(wrapper.find(".inbox-option").exists()).toBe(false);
+  await toggle.setValue(true);
+  expect(config.value.experimental.inboxRaiseOnAsk).toBe(true);
+  expect(config.value.experimental.inboxMiniStyle).toBe("line");
+  expect(wrapper.get(".inbox-option .active").text()).toContain("Pill");
 });

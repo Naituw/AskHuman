@@ -35,14 +35,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let info = notification.request.content.userInfo
+        let content = notification.request.content
+        let info = content.userInfo
+        let presentation: UNNotificationPresentationOptions = content.interruptionLevel == .passive ? [.list] : [.banner, .list, .sound]
         guard let store = AppEnvironment.current?.store, let rid = info["rid"] as? String, let mac = info["mac"] as? String else {
-            return [.banner, .list, .sound]
+            return presentation
         }
         let kind = info["kind"] as? String
         let known = store.coversNotification(macId: mac, rid: rid, kind: kind)
         if !known { store.noteUnknownRequest(macId: mac, rid: rid, kind: kind) }
-        return known ? [] : [.banner, .list, .sound]
+        return known ? [] : presentation
     }
 
     /// The user tapped a notification: open the request or the Agent it is about. A request is often

@@ -17,12 +17,13 @@ struct InboxRow: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .subheadline) private var titleRoom: CGFloat = 72
 
     /// The bubble of this request is on its way to the dot.
     private var dotHeld: Bool {
         guard landsArrival, !reduceMotion else { return false }
         let ids = memberIDs
-        return store.requestArrivals.contains { ids.contains($0.id) && !ArrivalDots.shared.reached.contains($0.id) }
+        return store.requestArrivals.contains { !$0.glowOnly && ids.contains($0.id) && !ArrivalDots.shared.reached.contains($0.id) }
     }
 
     var body: some View {
@@ -61,51 +62,23 @@ struct InboxRow: View {
                     .accessibilityHidden(group == nil || !unread)
             }
             VStack(alignment: .leading, spacing: compact ? 5 : 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    // The session's title names the request; the Agent is told by its logo. Without a title the
-                    // Agent's name leads, as before.
-                    Text(verbatim: item.displayTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    RelativeTimeText(date: item.createdAt)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+                header
                 Text(MarkdownParser.plainText(item.summary.preview))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                 if let group {
-                    FlowLayout(spacing: 6, lineSpacing: 4) {
-                        if let tags = group.reportTags {
-                            let report = tags.report.localized
-                            let notes = tags.notes?.localized
-                            Chip(verbatim: report, systemImage: "moon", tint: AwayAppearance.ink, fill: AwayAppearance.tint)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(Text(verbatim: [report, notes].compactMap { $0 }.joined(separator: " ") + ":"))
-                            if let notes {
-                                Chip(verbatim: notes, systemImage: group.question == nil ? "envelope" : "square.stack", tint: NoteAppearance.ink)
-                                    .accessibilityHidden(true)
+                    if group.question == nil || !flags.isEmpty || group.isSending || group.hasFailure {
+                        FlowLayout(spacing: 6, lineSpacing: 4) {
+                            if group.question != nil {
+                                flagChips
+                            } else {
+                                noteTags(group)
+                                if hasDraft { Chip(text: "Draft", systemImage: "pencil.line", tint: .blue) }
                             }
-                        } else if group.question != nil {
-                            Chip(text: "+\(group.notes.count) notes", systemImage: "square.stack", tint: NoteAppearance.ink)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(Text("+\(group.notes.count) notes"))
-                        } else {
-                            Chip(text: "Notes ×\(group.count)", systemImage: "envelope", tint: NoteAppearance.ink)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(Text("\(group.count) notes"))
+                            if group.isSending { sending }
+                            if group.hasFailure { failure }
                         }
-                        if group.question != nil {
-                            flagChips
-                        } else if hasDraft {
-                            Chip(text: "Draft", systemImage: "pencil.line", tint: .blue)
-                        }
-                        if group.isSending { sending }
-                        if group.hasFailure { failure }
                     }
                 } else {
                     statusLine
@@ -114,6 +87,75 @@ struct InboxRow: View {
         }
         .padding(.vertical, compact ? 2 : 4)
         .accessibilityElement(children: .combine)
+    }
+
+    private var header: some View {
+        let title = Text(verbatim: item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+        let time = RelativeTimeText(date: item.createdAt).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                // Reserve a readable piece of a long title when deciding whether the metadata fits.
+                title.frame(idealWidth: titleRoom, alignment: .leading)
+                if let group, group.question != nil { attachedCounts(group) }
+                Spacer(minLength: 0)
+                time
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                title
+                FlowLayout(spacing: 10, lineSpacing: 2) {
+                    if let group, group.question != nil { attachedCounts(group) }
+                    time
+                }
+            }
+        }
+    }
+
+    // A question leads its row. Attached messages use only the symbol and count beside the title.
+    private func attachedCounts(_ group: RequestPageRow) -> some View {
+        let notes = group.notes.count - group.reportCount
+        let spoken = group.reportTags.map { tags in
+            [tags.report.localized, tags.notes?.localized].compactMap { $0 }.joined(separator: " ") + ":"
+        } ?? String(localized: "+\(notes) notes")
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if group.reportCount > 0 {
+                count(group.reportCount, symbol: "moon", ink: AwayAppearance.ink)
+            }
+            if notes > 0 {
+                count(notes, symbol: "envelope", ink: NoteAppearance.ink)
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken))
+    }
+
+    private func count(_ value: Int, symbol: String, ink: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Image(systemName: symbol)
+            Text(verbatim: String(value)).monospacedDigit()
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(ink)
+    }
+
+    @ViewBuilder
+    private func noteTags(_ group: RequestPageRow) -> some View {
+        if let tags = group.reportTags {
+            let report = tags.report.localized
+            let notes = tags.notes?.localized
+            Chip(verbatim: report, systemImage: "moon", tint: AwayAppearance.ink, fill: AwayAppearance.tint)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: [report, notes].compactMap { $0 }.joined(separator: " ") + ":"))
+            if let notes {
+                Chip(verbatim: notes, systemImage: "envelope", tint: NoteAppearance.ink)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            Chip(text: "Notes ×\(group.count)", systemImage: "envelope", tint: NoteAppearance.ink)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("\(group.count) notes"))
+        }
     }
 
     @ViewBuilder

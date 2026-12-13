@@ -326,7 +326,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   addPlace(labs);
   add(labs, "labs-master", t("settings.experimental.enableLabel"));
   add(labs, "persistent-inbox", t("settings.experimental.inboxTitle"), [t("settings.experimental.inboxDesc")]);
-  add(labs, "agent-notes", t("settings.experimental.agentNotesTitle"), [t("settings.experimental.agentNotesDesc")]);
+  add(labs, "agent-notes", t("settings.experimental.agentNotesTitle"), [t("settings.experimental.agentNotesDesc"), t("settings.experimental.noteAlert"), t("settings.experimental.noteAlertTip")]);
   add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
 
   // ——— About ———

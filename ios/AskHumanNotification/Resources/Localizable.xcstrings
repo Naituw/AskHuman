@@ -121,6 +121,26 @@
         }
       }
     },
+    "Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言"
+          }
+        }
+      }
+    },
+    "Note: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言：%@"
+          }
+        }
+      }
+    },
     "Waiting for you" : {
       "localizations" : {
         "zh-Hans" : {

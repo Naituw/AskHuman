@@ -10,6 +10,7 @@ export interface AskRequest {
   message: MessagePrompt;
   questions: Question[];
   async?: boolean;
+  noteAlert?: boolean;
   replyMode?: NoteReplyMode;
   /**
    * The note is the report an Agent left when it ended its turn while the user was away (docs/specs/away-completion-guidance.md §9);
@@ -1583,6 +1584,7 @@ export interface ExperimentalConfig {
    * 与 `enabled`（只决定是否显示「实验」Tab）互相独立。
    */
   agentNotes: boolean;
+  noteAlert: boolean;
   persistentInbox: boolean;
 }
 

@@ -52,7 +52,7 @@ final class ArrivalSceneController: NSObject {
         var origin: CGPoint
         var target: CGPoint
         var offset: CGFloat
-        var bubble: ArrivalBubbleView
+        var bubble: ArrivalBubbleView?
         /// Whether a frame has painted the bubble yet.
         var painted = false
         /// The glow of the dot the bubble lands on in the list (`ArrivalDots`). Every row has its own; the tab's is shared
@@ -155,7 +155,7 @@ final class ArrivalSceneController: NSObject {
 
     /// Takes a bubble, and the glow it may have, off the screen.
     private func retire(_ run: Run) {
-        run.bubble.removeFromSuperview()
+        run.bubble?.removeFromSuperview()
         run.rowGlow?.removeFromSuperview()
     }
 
@@ -199,17 +199,17 @@ final class ArrivalSceneController: NSObject {
         cachedLayout = layout
         layoutAt = CACurrentMediaTime()
         for request in arrivals where runs[request.id] == nil && !finished.contains(request.id) {
-            let bubble = ArrivalBubbleView(agentKind: agentKinds[request.id] ?? "")
-            bubble.isAccessibilityElement = diagnostics
-            bubble.accessibilityIdentifier = "arrival-bubble-" + request.requestId
-            bubble.accessibilityLabel = "Incoming request"
+            let bubble = request.glowOnly ? nil : ArrivalBubbleView(agentKind: agentKinds[request.id] ?? "")
+            bubble?.isAccessibilityElement = diagnostics
+            bubble?.accessibilityIdentifier = "arrival-bubble-" + request.requestId
+            bubble?.accessibilityLabel = "Incoming request"
             let offsets: [CGFloat] = [0, 53, -53, 26, -26]
             let offset = offsets[runs.count % offsets.count]
             let origin = CGPoint(x: min(source.bounds.maxX - 48, max(48, layout.origin.x + offset)), y: layout.origin.y)
             // The bubble waits at its first frame, where it will appear, and is not seen until the frames paint it.
-            bubble.paint(ArrivalMotion.frame(at: 0, origin: .init(x: origin.x, y: origin.y),
+            bubble?.paint(ArrivalMotion.frame(at: 0, origin: .init(x: origin.x, y: origin.y),
                                              target: .init(x: layout.target.x, y: layout.target.y)), opacity: 0)
-            canvas.addSubview(bubble)
+            if let bubble { canvas.addSubview(bubble) }
             runs[request.id] = Run(request: request, began: CACurrentMediaTime(), origin: origin,
                                   target: layout.target, offset: offset, bubble: bubble)
         }
@@ -237,7 +237,7 @@ final class ArrivalSceneController: NSObject {
         guard let layout = cachedLayout else { return }
         for id in Array(runs.keys) {
             guard var run = runs[id], !run.painted else { continue }
-            if run.bubble.alpha > 0.01 { strays += 1 }
+            if (run.bubble?.alpha ?? 0) > 0.01 { strays += 1 }
             // The motion runs from the first frame that paints the bubble, not from when the bubble was made: a first frame
             // that comes late (the main thread was busy) must not take the bubble past its appearing.
             run.began = now
@@ -253,7 +253,7 @@ final class ArrivalSceneController: NSObject {
         }
         let ages = runs.values.map { (now - $0.began) * 1000 / slowdown }
         // The tray at the title takes the bubbles that land there, not those that land in the list.
-        let trayAges = runs.filter { rows[$0.key] == nil }.map { (now - $0.value.began) * 1000 / slowdown }
+        let trayAges = runs.filter { !$0.value.request.glowOnly && rows[$0.key] == nil }.map { (now - $0.value.began) * 1000 / slowdown }
         let receiverOpacity = layout.destination == .title && !trayAges.isEmpty
             ? (reduceMotion ? 1 : (trayAges.map { smooth(($0 - 1500) / 200) * (1 - smooth(($0 - ArrivalMotion.landedAt - 950) / 450)) }.max() ?? 0)) : 0
         receiver.update(count: pendingCount)
@@ -270,8 +270,10 @@ final class ArrivalSceneController: NSObject {
             guard var run = runs[id] else { continue }
             let elapsed = (now - run.began) * 1000 / slowdown
             let row = rows[id]
-            let end = reduceMotion ? 850.0 : (layout.destination == .title && row == nil
-                ? ArrivalMotion.landedAt + 950 + 450 : ArrivalMotion.duration)
+            let glowOnly = run.request.glowOnly
+            let landingAt = glowOnly ? 0 : ArrivalMotion.landedAt
+            let end = reduceMotion ? 850.0 : (!glowOnly && layout.destination == .title && row == nil
+                ? ArrivalMotion.landedAt + 950 + 450 : landingAt + ArrivalMotion.land)
             if elapsed >= end {
                 retire(run)
                 runs[id] = nil
@@ -280,17 +282,19 @@ final class ArrivalSceneController: NSObject {
             }
             // Follow moving keyboard/navigation anchors without teleporting an in-flight bubble.
             let blend = 1 - exp(-dt / 0.10)
-            run.target = mix(run.target, row ?? target, blend)
-            let desiredOrigin = CGPoint(x: min(source.bounds.maxX - 48, max(48, layout.origin.x + run.offset)), y: layout.origin.y)
-            run.origin = mix(run.origin, desiredOrigin, blend)
-            let state = ArrivalMotion.frame(at: elapsed, origin: .init(x: run.origin.x, y: run.origin.y),
-                                            target: .init(x: run.target.x, y: run.target.y))
-            let opacity = reduceMotion ? 0 : state.opacity * (1 - smooth((elapsed - ArrivalMotion.landedAt) / 160))
-            run.bubble.paint(state, opacity: opacity, landingOnRow: row != nil)
+            run.target = glowOnly ? (row ?? target) : mix(run.target, row ?? target, blend)
+            if let bubble = run.bubble {
+                let desiredOrigin = CGPoint(x: min(source.bounds.maxX - 48, max(48, layout.origin.x + run.offset)), y: layout.origin.y)
+                run.origin = mix(run.origin, desiredOrigin, blend)
+                let state = ArrivalMotion.frame(at: elapsed, origin: .init(x: run.origin.x, y: run.origin.y),
+                                                target: .init(x: run.target.x, y: run.target.y))
+                let opacity = reduceMotion ? 0 : state.opacity * (1 - smooth((elapsed - ArrivalMotion.landedAt) / 160))
+                bubble.paint(state, opacity: opacity, landingOnRow: row != nil)
+            }
             var landing = 0.0
             if reduceMotion { landing = 0.12 }
-            else if elapsed >= ArrivalMotion.landedAt {
-                landing = sin(.pi * min(1, (elapsed - ArrivalMotion.landedAt) / ArrivalMotion.land)) * 0.18
+            else if elapsed >= landingAt {
+                landing = sin(.pi * min(1, (elapsed - landingAt) / ArrivalMotion.land)) * 0.18
             }
             if row != nil, let canvas {
                 // The dot shows where the bubble became it, with a glow of its own.
@@ -302,7 +306,7 @@ final class ArrivalSceneController: NSObject {
                 }
                 light.frame = CGRect(x: run.target.x - 22, y: run.target.y - 22, width: 44, height: 44)
                 light.alpha = landing
-                if elapsed >= ArrivalMotion.landedAt { ArrivalDots.shared.reach(id) }
+                if elapsed >= landingAt { ArrivalDots.shared.reach(id) }
             } else {
                 pulse = max(pulse, landing)
                 run.rowGlow?.alpha = 0

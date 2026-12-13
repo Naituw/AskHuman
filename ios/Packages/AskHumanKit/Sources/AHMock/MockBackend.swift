@@ -942,7 +942,9 @@ public actor MockBackend: RemoteBackend {
         state.inbox.insert(item, at: 0)
         refreshCounts()
         publish()
-        if state.foreground { eventOut.yield(.requestArrived(macId: item.macId, requestId: item.requestId)) }
+        if state.foreground {
+            eventOut.yield(.requestArrived(macId: item.macId, requestId: item.requestId, glowOnly: item.view?.isQuietNote == true))
+        }
     }
 
     public func setUnreachable(_ macIds: Set<String>) {

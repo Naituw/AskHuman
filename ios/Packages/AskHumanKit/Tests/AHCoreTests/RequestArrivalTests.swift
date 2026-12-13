@@ -40,6 +40,43 @@ final class RequestArrivalTests: XCTestCase {
         XCTAssertEqual(store.tab, .inbox, "live arrivals must still animate in the inbox", file: file, line: line)
     }
 
+    func testQuietNotesOnlyGlowWhileAlertingNotesAndQuestionsTriggerHaptics() async {
+        let (h, store) = await make()
+        func note(alert: Bool = false) -> RequestView {
+            var view = sampleAsk()
+            view.ask?.isNote = true
+            view.ask?.questions = []
+            view.noteAlert = alert
+            return view
+        }
+        let first = note()
+        await h.mac.deliver(first)
+        await eventually("first quiet note reveals the empty inbox") { store.inboxSidebarRevealTick == 1 }
+        await h.mac.deliver(note())
+        await eventually("both notes stay unread") { store.state.inbox.filter(\.unread).count == 2 }
+        XCTAssertEqual(store.inboxSidebarRevealTick, 1)
+        await eventually("only unread glows") { store.requestArrivals.count == 2 }
+        XCTAssertTrue(store.requestArrivals.allSatisfy(\.glowOnly))
+        XCTAssertEqual(store.arrivalTick, 0)
+
+        store.tab = .agents
+        await h.mac.deliver(note())
+        await eventually("quiet note while browsing agents") { store.requestArrivals.count == 3 }
+        XCTAssertEqual(store.tab, .agents)
+        XCTAssertEqual(store.inboxSidebarRevealTick, 1)
+        XCTAssertEqual(store.arrivalTick, 0)
+        store.tab = .inbox
+
+        let alert = note(alert: true)
+        await h.mac.deliver(alert)
+        await eventually("alerting note") { store.arrivalTick == 1 }
+        XCTAssertEqual(store.requestArrivals.filter { !$0.glowOnly }.map(\.requestId), [alert.id])
+        let question = sampleAsk()
+        await h.mac.deliver(question)
+        await eventually("normal question") { store.arrivalTick == 2 }
+        XCTAssertTrue(store.requestArrivals.contains { $0.requestId == question.id })
+    }
+
     func testInitialSnapshotIsSilentThenLiveArrivalAnimatesInTheInbox() async {
         let backlog = sampleAsk()
         let (h, store) = await make(preloaded: [backlog])

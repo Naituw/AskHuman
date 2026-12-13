@@ -100,6 +100,9 @@ pub struct AskRequest {
     /// reply (`docs/specs/agent-notes.md`). Ordinary requests never carry it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// The originating Mac snapshots its attention setting when admitting a note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_alert: bool,
     /// The daemon only supplies a reply mode for notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_mode: Option<ReplyMode>,
@@ -198,6 +201,7 @@ impl AskRequest {
             output_format: OutputFormat::Text,
             whats_next: false,
             r#async: false,
+            note_alert: false,
             reply_mode: None,
             away_report: false,
             todo_queue: false,

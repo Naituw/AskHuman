@@ -448,6 +448,7 @@ pub fn ask_view_with(
         .collect();
     let view = RequestView {
         popup_kind: None,
+        note_alert: request.note_alert,
         id: request.id.clone(),
         sequence: Some(sequence),
         kind: "ask".into(),
@@ -576,6 +577,7 @@ pub fn confirm_view_with_assets(
     };
     let view = RequestView {
         popup_kind: None,
+        note_alert: false,
         id: request.id.clone(),
         sequence: Some(sequence),
         kind: "confirm".into(),

@@ -194,6 +194,8 @@ extension MockBackend {
         state.inbox.insert(contentsOf: cards, at: 0)
         refreshCounts()
         publish()
-        for item in cards { eventOut.yield(.requestArrived(macId: item.macId, requestId: item.requestId)) }
+        for item in cards {
+            eventOut.yield(.requestArrived(macId: item.macId, requestId: item.requestId, glowOnly: item.view?.isQuietNote == true))
+        }
     }
 }
