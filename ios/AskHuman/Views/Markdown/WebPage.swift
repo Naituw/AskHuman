@@ -97,6 +97,7 @@ final class WebViewPool {
         let controller = WKUserContentController()
         let scriptProxy = ScriptProxy()
         for name in WebPage.messages { controller.add(scriptProxy, name: name) }
+        controller.addScriptMessageHandler(scriptProxy, contentWorld: .page, name: "drawDiagram")
         controller.addUserScript(WebPage.diagnostics)
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
@@ -267,6 +268,7 @@ struct WebPage: UIViewRepresentable {
         private var entry: PooledWebView?
         private var leaseID: UInt64 = 0
         private var renderRevision: UInt64 = 0
+        private let diagrams = MermaidRenderer()
         private var page: WebPage?
         private var ready = false
         private var failed = false
@@ -319,6 +321,7 @@ struct WebPage: UIViewRepresentable {
         }
 
         func close() {
+            diagrams.reset()
             watchdog?.cancel()
             watchdog = nil
             renderRevision &+= 1
@@ -349,6 +352,7 @@ struct WebPage: UIViewRepresentable {
 
         private func load() {
             guard let entry else { return }
+            diagrams.reset()
             ready = false
             drawn = nil
             sentNotes = []
@@ -505,6 +509,15 @@ struct WebPage: UIViewRepresentable {
             }
         }
 
+        fileprivate func drawDiagram(_ body: Any, reply: @escaping MermaidRenderer.Reply) {
+            guard let request = body as? [String: Any], let page, let directory = WebAssets.directory,
+                  (request["lease"] as? NSNumber)?.uint64Value == leaseID,
+                  (request["rev"] as? NSNumber)?.uint64Value == renderRevision,
+                  let source = request["source"] as? String, let dark = request["dark"] as? Bool,
+                  let id = request["id"] as? Int else { return reply(nil, "Invalid diagram request") }
+            diagrams.draw(source, id: id, dark: dark, directory: directory, timeout: page.timeout, reply: reply)
+        }
+
         fileprivate func handle(_ name: String, body: Any, lease: UInt64) {
             guard lease == leaseID else { return }
             switch name {
@@ -517,6 +530,7 @@ struct WebPage: UIViewRepresentable {
             case "height":
                 report(body, settled: false, lease: lease)
             case "rendered":
+                diagrams.releaseIfIdle()
                 report(body, settled: true, lease: lease)
             case "copy":
                 copy(body)
@@ -657,10 +671,18 @@ extension WebPage.Coordinator: AnnotationPage {}
 /// Script messages keep their handler alive; this proxy routes messages to the active coordinator
 /// only when its lease matches, and updates `PooledWebView.isReady` even while prewarming in the pool.
 @MainActor
-final class ScriptProxy: NSObject, WKScriptMessageHandler {
+final class ScriptProxy: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     weak var entry: PooledWebView?
     weak var target: WebPage.Coordinator?
     var leaseID: UInt64 = 0
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping MermaidRenderer.Reply) {
+        guard message.frameInfo.isMainFrame, let target, entry?.leaseID == leaseID else {
+            return replyHandler(nil, "Inactive page")
+        }
+        target.drawDiagram(message.body, reply: replyHandler)
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "openInlineAsset", !message.frameInfo.isMainFrame { return }
@@ -851,6 +873,7 @@ enum WebStrings {
         }
         let words: [String: String] = [
             "copy": String(localized: "Copy"),
+            "imageUnavailable": String(localized: "Image could not be displayed"),
             "wrap": String(localized: "Wrap"),
             "card": String(localized: "Card"),
             "table": String(localized: "Table"),
@@ -860,6 +883,7 @@ enum WebStrings {
             "showSource": String(localized: "Show Mermaid source"),
             "showDiagram": String(localized: "Show diagram"),
             "drawing": String(localized: "Rendering diagram…"),
+            "retry": String(localized: "Try again"),
             "tooMany": String(localized: "Diagram limit reached; showing source"),
             "tooLarge": String(localized: "Diagram exceeds the safety limit; showing source"),
             "failed": String(localized: "Diagram could not be rendered; showing source"),

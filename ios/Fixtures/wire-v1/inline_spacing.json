@@ -1,0 +1,12 @@
+[
+  { "source": "已在[原待办](askhuman://todo/a)补上记录。", "text": "已在原待办补上记录。", "gaps": ["both"] },
+  { "source": "详见[发布记录](https://example.org)里的版本号。", "text": "详见发布记录里的版本号。", "gaps": ["both"] },
+  { "source": "请在[部署说明](./deploy.md)中核对。", "text": "请在部署说明中核对。", "gaps": ["both"] },
+  { "source": "先查`TodoItem`字段。", "text": "先查TodoItem字段。", "gaps": ["both"] },
+  { "source": "[待办](askhuman://todo/a)，请看（[版本](https://example.org)）和`code`。", "text": "待办，请看（版本）和code。", "gaps": ["none", "none", "start"] },
+  { "source": "已在 [待办](askhuman://todo/a) 补上，see [notes](https://example.org) now.", "text": "已在 待办 补上，see notes now.", "gaps": ["none", "none"] },
+  { "source": "[甲](askhuman://todo/a)[乙](askhuman://todo/b)`code`结束", "text": "甲乙code结束", "gaps": ["none", "start", "both"] },
+  { "source": "**正文**[待办](askhuman://todo/a)**接着看**[`文档`](./doc.md)和`代码`", "text": "正文待办接着看文档和代码", "gaps": ["both", "both", "none", "start"] },
+  { "source": "第一行\n[待办](askhuman://todo/a)\n下一行", "text": "第一行\n待办\n下一行", "gaps": ["none"] },
+  { "source": "看[![图](data:image/png;base64,AA==)](https://example.org)完", "text": "看完", "gaps": ["none"] }
+]

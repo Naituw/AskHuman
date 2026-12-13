@@ -15,12 +15,13 @@ function page(t) {
   window.document.head.appendChild(style);
   const messages = [];
   window.webkit = { messageHandlers: new Proxy({}, {
-    get: (_, name) => ({ postMessage: body => messages.push({ name, body }) })
+    get: (handlers, name) => handlers[name] ?? ({ postMessage: body => messages.push({ name, body }) })
   }) };
   const observers = [];
   window.ResizeObserver = class {
     constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); }
     observe(el) { this.targets.push(el); }
+    unobserve(el) { this.targets = this.targets.filter(target => target !== el); }
     disconnect() { this.targets = []; }
   };
   for (const file of ['markdown-it.min.js', 'render.js', 'annotations.js', 'notes.js']) {
@@ -48,6 +49,20 @@ function page(t) {
     }
   };
 }
+
+test('missing pictures show a localized message without an emoji and keep the original file action', t => {
+  const { root, window } = page(t);
+  const key = window.AH._inlineRefKey('missing.png');
+  window.AH.render('![图片 <1>](missing.png) ![](other.png)', {
+    strings: { imageUnavailable: '图片无法显示' },
+    inlineMap: { [key]: { status: 'missing' } },
+  });
+  const [local, unknown] = root.querySelectorAll('.md-image-missing');
+  assert.equal(local.textContent, '图片无法显示 · 图片 <1>');
+  assert.equal(local.dataset.inlineRef, key);
+  assert.equal(unknown.textContent, '图片无法显示');
+  assert.equal(unknown.dataset.inlineRef, undefined);
+});
 
 test('only resolved file links get a native action, and icons never enter the label', t => {
   const { root, window } = page(t);
@@ -228,9 +243,8 @@ test('uses the smart-wrap rules for fences and indented blocks', t => {
 test('expands a rendered diagram with its original source, SVG and natural geometry', async t => {
   const { root, render, messages, window } = page(t);
   const svg = '<svg viewBox="0 0 800 120"><text>Result</text></svg>';
-  window.mermaid = { initialize() {}, render: async () => ({ svg }) };
+  window.webkit.messageHandlers.drawDiagram = { postMessage: async () => svg };
   render('```mermaid\nflowchart LR\nA-->B\n```');
-  window.document.querySelector('script[src="mermaid.min.js"]').onload();
   await new Promise(resolve => setImmediate(resolve));
   const block = root.querySelector('.mermaid-rendered');
   block.querySelector('[aria-label="Show Mermaid source"]').click();
@@ -285,10 +299,9 @@ test('header-only tables offer expand and copy, and keep their headings visible'
 
 test('a failed Mermaid draw gets the same overflow tools and resize behavior as source code', async t => {
   const { root, render, messages, resize, window } = page(t);
-  window.mermaid = { initialize() {}, render: async () => { throw Error('invalid diagram'); } };
+  window.webkit.messageHandlers.drawDiagram = { postMessage: async () => { throw Error('invalid diagram'); } };
   const source = 'invalid source text long enough to overflow the viewport';
   render('```mermaid\n' + source + '\n```');
-  window.document.querySelector('script[src="mermaid.min.js"]').onload();
   await new Promise(resolve => setImmediate(resolve));
   const block = root.querySelector('.mermaid-error.has-bar');
   assert.ok(block);
@@ -305,9 +318,8 @@ test('a failed Mermaid draw gets the same overflow tools and resize behavior as 
 
 test('a rendered Mermaid diagram always shows the persistent header bar with source, expand, and copy', async t => {
   const { root, render, window, resize } = page(t);
-  window.mermaid = { initialize() {}, render: async () => ({ svg: '<svg viewBox="0 0 120 100"></svg>' }) };
+  window.webkit.messageHandlers.drawDiagram = { postMessage: async () => '<svg viewBox="0 0 120 100"></svg>' };
   render('```mermaid\ngraph LR; A-->B\n```');
-  window.document.querySelector('script[src="mermaid.min.js"]').onload();
   await new Promise(resolve => setImmediate(resolve));
   const block = root.querySelector('.mermaid-rendered');
   assert.ok(block.matches('.has-bar'));
@@ -405,4 +417,85 @@ test('fitting tables with multiple capped columns measure uncapped widths and av
   assert.ok(!block.classList.contains('is-measuring-uncapped'));
   const cols = Array.from(table.querySelectorAll('colgroup[data-ah-table-cols] col'));
   assert.deepEqual(cols.map(col => col.style.width), ['186px', '']);
+});
+
+test('a diagram process failure preserves the document and only the failed block is retried', async t => {
+  const { root, window, messages, resize } = page(t);
+  const calls = [];
+  window.webkit.messageHandlers.drawDiagram = { postMessage: async request => {
+    calls.push(request);
+    if (calls.length === 1) throw Error('process ended');
+    return '<svg viewBox="0 0 100 120"><text>' + request.id + '</text></svg>';
+  } };
+  window.AH.render('[Details](https://example.org)\n\n```mermaid\nA-->B\n```\n\n```mermaid\nC-->D\n```', { lease: 9, rev: 2 });
+  const link = root.querySelector('a');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(window.document.querySelector('script[src="mermaid.min.js"]'), null);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].lease, 9);
+  assert.equal(calls[0].rev, 2);
+  const [failed, ok] = root.querySelectorAll('.mermaid-block');
+  const otherSvg = ok.querySelector('svg');
+  assert.ok(otherSvg);
+  assert.equal(failed.querySelector('pre').textContent, 'A-->B\n');
+  failed.querySelector('.mermaid-status button').click();
+  await new Promise(resolve => setImmediate(resolve));
+  resize(500);
+  assert.deepEqual(calls.map(d => d.source), ['A-->B\n', 'C-->D\n', 'A-->B\n']);
+  assert.equal(root.querySelector('a'), link);
+  assert.equal(ok.querySelector('svg'), otherSvg);
+  assert.equal(failed.querySelectorAll('.blk-bar').length, 1);
+  assert.ok(failed.matches('.has-bar.mermaid-rendered:not(.mermaid-error)'));
+  assert.equal(failed.querySelector('.mermaid-status'), null);
+  failed.querySelector('.blk-bar [aria-label="Copy"]').click();
+  assert.equal(messages.at(-1).body, 'A-->B\n');
+});
+
+test('a diagram reply cannot alter a recycled document', async t => {
+  const { root, window, render } = page(t);
+  let finish;
+  window.webkit.messageHandlers.drawDiagram = { postMessage: () => new Promise(resolve => { finish = resolve; }) };
+  render('```mermaid\nA-->B\n```');
+  await new Promise(resolve => setImmediate(resolve));
+  window.AH.reset();
+  render('Next message');
+  finish('<svg viewBox="0 0 100 120"></svg>');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(root.textContent.trim(), 'Next message');
+  assert.equal(root.querySelector('svg, .mermaid-status'), null);
+});
+
+test('a second failed attempt keeps one toolbar and one retry action', async t => {
+  const { root, window } = page(t);
+  let attempts = 0;
+  window.webkit.messageHandlers.drawDiagram = { postMessage: async () => {
+    attempts++;
+    throw Error('unavailable');
+  } };
+  window.AH.render('```mermaid\nA-->B\n```', { strings: { retry: '重试' } });
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = root.querySelector('.mermaid-status button');
+  assert.equal(retry.textContent, '重试');
+  assert.ok(retry.closest('.mermaid-status').nextElementSibling.matches('pre'));
+  retry.click();
+  retry.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  assert.equal(root.querySelectorAll('.mermaid-status button').length, 1);
+  assert.equal(root.querySelectorAll('.blk-bar').length, 1);
+});
+
+test('diagram limits cannot be bypassed through retry', async t => {
+  const { root, window, render } = page(t);
+  let draws = 0;
+  window.webkit.messageHandlers.drawDiagram = { postMessage: async () => {
+    draws++;
+    return '<svg viewBox="0 0 100 120"></svg>';
+  } };
+  const block = text => '```mermaid\n' + text + '\n```';
+  render([block('x'.repeat(40001)), ...Array(10).fill(block('A-->B'))].join('\n\n'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(draws, 9);
+  assert.equal(root.querySelectorAll('.mermaid-error').length, 2);
+  assert.equal(root.querySelector('.mermaid-status button'), null);
 });

@@ -3405,6 +3405,16 @@
         }
       }
     },
+    "Image could not be displayed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图片无法显示"
+          }
+        }
+      }
+    },
     "In progress" : {
       "localizations" : {
         "zh-Hans" : {

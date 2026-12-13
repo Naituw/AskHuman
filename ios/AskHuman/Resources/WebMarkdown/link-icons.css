@@ -3,6 +3,94 @@
    Language icons from Pierre Trees, see LICENSE-pierre.txt and NOTICE.md. */
 .theme-light .markdown-body { color-scheme: light; }
 .theme-dark .markdown-body { color-scheme: dark; }
+/* Set margins at word boundaries only. Inline boxes must still fit on a narrow line. */
+.markdown-body :is(a, code) {
+  --md-gap: .16em;
+  --md-start: 0px;
+  --md-end: 0px;
+}
+.markdown-body [data-md-before] { --md-start: var(--md-gap); margin-inline-start: var(--md-start); }
+.markdown-body [data-md-after] { --md-end: var(--md-gap); margin-inline-end: var(--md-end); }
+.markdown-body :is(a.md-todo-ref, :not(pre) > code) {
+  --md-gap: .25em;
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: calc(100% - var(--md-start) - var(--md-end));
+  vertical-align: baseline;
+}
+.markdown-body :not(pre) > code {
+  font-family: var(--font-mono, var(--mono));
+  font-size: .86em;
+  padding: .095em .35em;
+  border-radius: 4px;
+  line-height: 1.35;
+  background: var(--md-code-bg, var(--code-bg));
+  color: var(--md-heading, var(--heading));
+}
+.markdown-body a:is(.md-inline-unavailable, .md-inline-file.is-unavailable) {
+  color: var(--text-secondary, var(--fg2));
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+}
+.markdown-body a.md-inline-unavailable { cursor: text; }
+.markdown-body :is(.md-image-missing, .markdown-image-error) {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-secondary, var(--fg2));
+  font-size: .86em;
+  background: transparent;
+}
+
+/* The leading ring conveys progress without adding characters to search, selection or notes. */
+.markdown-body a.md-todo-ref {
+  padding: 0 0.6em 0 0.5em;
+  border-radius: 999px;
+  background: var(--md-code-bg, var(--code-bg));
+  color: var(--md-body, var(--fg));
+  text-decoration: none;
+  line-height: 1.55;
+}
+.markdown-body a.md-todo-ref::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.62em;
+  height: 0.62em;
+  margin-right: 0.4em;
+  border: 0.13em solid var(--text-secondary, var(--fg2));
+  border-radius: 50%;
+  vertical-align: 0;
+}
+.markdown-body a.md-todo-ref:is(.is-claimed, [data-todo-state="claimed"])::before {
+  border-color: var(--md-link, var(--link));
+  background: linear-gradient(90deg, var(--md-link, var(--link)) 50%, transparent 50%);
+}
+.markdown-body a.md-todo-ref:is(.is-waiting, [data-todo-state="waiting"]) {
+  background: rgba(255, 149, 0, 0.18);
+}
+.markdown-body a.md-todo-ref:is(.is-waiting, [data-todo-state="waiting"])::before {
+  border-color: var(--accent-orange, var(--wait));
+  background: var(--accent-orange, var(--wait));
+}
+.markdown-body a.md-todo-ref:is(.is-done, [data-todo-state="done"]) {
+  color: var(--text-secondary, var(--fg2));
+}
+.markdown-body a.md-todo-ref:is(.is-done, [data-todo-state="done"])::before {
+  border-color: var(--accent-green, var(--ok));
+  background: var(--accent-green, var(--ok));
+}
+.markdown-body a.md-todo-ref:is(.is-gone, [data-todo-state="gone"]) {
+  color: var(--text-secondary, var(--fg2));
+  text-decoration: line-through;
+}
+.markdown-body a.md-todo-ref:is(.is-gone, [data-todo-state="gone"])::before {
+  border-style: dashed;
+}
+
 .markdown-body a[data-md-file] {
   font-weight: 500;
   --file-art: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='currentColor' stroke-linejoin='round' stroke-linecap='round' stroke-width='1.5'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='.25' y1='0' x2='.42' y2='1'%3E%3Cstop stop-color='%23a7b3c2'/%3E%3Cstop offset='1' stop-color='%23657487'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M4.82 1.05H10.5L15.46 6v8.78c0 1.31-.86 2.16-2.14 2.16H4.8c-1.31 0-2.17-.85-2.17-2.16V3.2c0-1.28.87-2.15 2.19-2.15Z' fill='url(%23g)' stroke='%23657487' stroke-width='.5' stroke-opacity='.65'/%3E%3Cpath d='M10.56 4.48 15.46 6v3.18L11.2 5.84Z' stroke='none' fill='%23000' opacity='.09'/%3E%3Cpath d='M10.5 1.05v3.22c0 1.03.72 1.73 1.74 1.73h3.22' fill='%23fff' fill-opacity='.65' stroke='none'/%3E%3Cg color='white' stroke='currentColor' stroke-width='1.38'%3E%3Cpath d='M5.9 9h5.8m-5.8 2.6h3.8'/%3E%3C/g%3E%3C/svg%3E");

@@ -10,6 +10,7 @@ const { JSDOM } = require('jsdom');
 
 const resources = path.resolve(__dirname, '../../AskHuman/Resources/WebMarkdown');
 const fixture = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../Fixtures/wire-v1/todo_refs.json'), 'utf8'));
+const inlineSpacing = require('../../Fixtures/wire-v1/inline_spacing.json');
 
 function page(t) {
   const dom = new JSDOM('<div id="content"></div>', { runScripts: 'outside-only', pretendToBeVisual: true });
@@ -30,6 +31,18 @@ function page(t) {
     chips: () => [...root.querySelectorAll('a.md-todo-ref')]
   };
 }
+
+test('the phone and desktop keep the same inline boundaries without altering the original text', t => {
+  const { render, root } = page(t);
+  for (const { source, text, gaps } of inlineSpacing) {
+    render(source, {});
+    assert.equal(root.textContent.trim(), text, source);
+    assert.deepEqual([...root.querySelectorAll('a,code')].map(el => {
+      const start = el.hasAttribute('data-md-before'), end = el.hasAttribute('data-md-after');
+      return start && end ? 'both' : start ? 'start' : end ? 'end' : 'none';
+    }), gaps, source);
+  }
+});
 
 test('the page reads the id of a target as every other side does', t => {
   const { window } = page(t);

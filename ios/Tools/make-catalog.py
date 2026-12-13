@@ -543,6 +543,7 @@ ZH = {
     "Diagram could not be rendered; showing source": "图表无法渲染，已显示源码",
     "Diagrams cannot be drawn here; showing source": "这里无法绘制图表，已显示源码",
     "Image": "图片",
+    "Image could not be displayed": "图片无法显示",
     # Messages
     "The Mac is offline. Your draft is kept; try again when it is back.": "Mac 已离线，草稿已保留，请在它恢复后重试。",
     "This request is no longer available.": "该请求已不可用。",

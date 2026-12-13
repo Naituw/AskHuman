@@ -27,6 +27,37 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
       linkify: true,
       breaks: true,
     });
+    // A link and its label are one item even when the label contains code. Look through
+    // emphasis, but never through a break. Mark only one side of adjacent items.
+    const renderInline = md.renderer.renderInline;
+    md.renderer.renderInline = function (tokens, options, env) {
+      let previous = null;
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (token.type === "link_open" || token.type === "code_inline") {
+          if (token.type === "link_open") {
+            let image = false;
+            while (tokens[++i].type !== "link_close") {
+              if (tokens[i].type === "image") image = true;
+            }
+            if (image) { previous = null; continue; }
+          }
+          if (previous && (previous.type !== "text" || /[\p{L}\p{M}\p{N}]$/u.test(previous.content))) {
+            token.attrSet("data-md-before", "");
+          }
+          previous = token;
+        } else if (token.type === "text") {
+          if (!token.content) continue;
+          if (previous && previous.type !== "text" && /^[\p{L}\p{N}]/u.test(token.content)) {
+            previous.attrSet("data-md-after", "");
+          }
+          previous = token;
+        } else if (!token.nesting) {
+          previous = null;
+        }
+      }
+      return renderInline.call(this, tokens, options, env);
+    };
     const validateLink = md.validateLink.bind(md);
     md.validateLink = value => /^file:/i.test(value)
       ? resolveMarkdownLink(value) !== null

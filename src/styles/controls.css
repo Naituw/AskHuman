@@ -366,63 +366,24 @@
 .markdown-body li > :is(ul, ol) { margin: 4px 0 0; }
 .markdown-body li > p { margin-bottom: 4px; }
 .markdown-body li::marker { color: var(--md-marker); }
-.markdown-body a.md-inline-unavailable {
-  cursor: text;
-  color: var(--text-secondary);
-  text-decoration: underline dashed;
-  text-underline-offset: 2px;
-}
 .markdown-body a {
   color: var(--md-link);
   text-decoration: none;
 }
-.markdown-body a[href]:hover {
+.markdown-body a[href]:not(.md-todo-ref):hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 /* The file this link (or image) names is open in the attachment panel: selected like the attachment's own chip.
    A link that wraps draws the ring on every line it spans. */
-.markdown-body a.is-active {
+.markdown-body a.is-active:not(.md-todo-ref) {
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.markdown-body a.is-active {
   box-shadow: 0 0 0 2px var(--accent);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
-}
-/* A reference to a todo (element `todo-ref`, docs/message-elements.json) reads as a chip: a pin before the label and,
-   once the todo is known, its state after it. Both are drawn here and are not part of the text, so copying or
-   finding in the message sees the label alone. */
-.markdown-body a.md-todo-ref {
-  padding: 0 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-.markdown-body a.md-todo-ref::before {
-  content: "\1F4CC";
-  margin-right: 3px;
-  font-size: 0.85em;
-}
-.markdown-body a.md-todo-ref[data-todo-state]::after {
-  margin-left: 4px;
-  font-size: 0.85em;
-}
-.markdown-body a.md-todo-ref[data-todo-state="claimed"]::after {
-  content: "\25B8";
-  color: var(--accent);
-}
-.markdown-body a.md-todo-ref[data-todo-state="waiting"]::after {
-  content: "\25CF";
-  color: var(--accent);
-}
-.markdown-body a.md-todo-ref[data-todo-state="done"]::after {
-  content: "\2713";
-  color: var(--text-secondary);
-}
-.markdown-body a.md-todo-ref[data-todo-state="gone"] {
-  color: var(--text-secondary);
-  text-decoration: line-through;
 }
 .markdown-body img.is-active {
   outline: 2px solid var(--accent);
@@ -446,31 +407,7 @@ button.markdown-image-error:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.markdown-image-error {
-  display: inline-block;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: 12px;
-  background: transparent;
-}
 button.markdown-image-error { cursor: pointer; }
-.markdown-body code {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: .095em .35em;
-  border-radius: 4px;
-  background: var(--md-code-bg);
-}
-.markdown-body :not(pre) > code {
-  display: inline-block;
-  vertical-align: baseline;
-  max-width: 100%;
-  box-sizing: border-box;
-  line-height: 1.35;
-  color: var(--md-heading);
-}
 .markdown-body pre {
   font: 13px/1.58 var(--font-mono);
   background: var(--md-pre);

@@ -366,18 +366,29 @@ final class AskHumanWebUITests: XCTestCase {
 
     // MARK: looks (screenshots to look at)
 
-    /// The page follows the phone's light or dark look: its text, table and diagram are drawn dark.
-    func testTheDarkLookIsDrawnOnThePage() {
-        XCUIDevice.shared.appearance = .dark
-        addTeardownBlock { XCUIDevice.shared.appearance = .light }
-        launch()
+    // Sample the rendered element, not just the device's requested appearance.
+    private func assertDarkBackground(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        let image = try XCTUnwrap(element.screenshot().image.cgImage, file: file, line: line)
+        let size = 32
+        let context = try XCTUnwrap(CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                              bytesPerRow: size, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let pixels = UnsafeBufferPointer(start: bytes, count: size * size)
+        let dark = pixels.filter { $0 < 128 }.count
+        XCTAssertGreaterThan(dark, pixels.count / 2, "Expected a dark background, got \(dark) dark pixels out of \(pixels.count)", file: file, line: line)
+    }
+
+    func testTheDarkLookIsDrawnOnThePage() throws {
+        launch(extra: ["-AHDarkAppearance", "YES"])
         openShowcase()
         XCTAssertTrue(diagram.waitForExistence(timeout: 60))
-        Thread.sleep(forTimeInterval: 0.8)
         shot("37-dark-top")
+        try assertDarkBackground(app.staticTexts["迁移评估报告"])
         app.swipeUp(velocity: .slow)
-        Thread.sleep(forTimeInterval: 0.8)
         shot("38-dark-diagram")
+        try assertDarkBackground(diagram)
     }
 
     /// The words the page shows itself (copy, show source) come in the phone's language.
@@ -386,9 +397,13 @@ final class AskHumanWebUITests: XCTestCase {
         openShowcase()
         let copy = app.buttons.matching(NSPredicate(format: "label == %@", "复制")).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 60), "the page's copy button is in Chinese")
-        let source = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "源码")).firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 10), "so is the button that shows a diagram's source")
+        // WebKit can expose an aria-pressed button as a switch.
+        let source = labelled("查看 Mermaid 源码")
+        XCTAssertTrue(source.waitForExistence(timeout: 10), "the diagram's source control is in Chinese")
         shot("39-chinese")
+        app.swipeUp(velocity: .slow)
+        source.tap()
+        XCTAssertTrue(labelled("查看图表").waitForExistence(timeout: 5))
     }
 
     func testLargestTextSizeStillReadsOnThePage() {

@@ -2,9 +2,20 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeInlineHref } from "./inlineRef";
 import { handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
 import { todoLink } from "./todoRefs";
+import inlineSpacing from "../../ios/Fixtures/wire-v1/inline_spacing.json";
 
 // The renderer is loaded lazily (R4 bundle split); tests exercise the real one.
 beforeAll(() => markdownReady);
+
+it.each(inlineSpacing)("preserves text and marks only the adjoining edges in $source", ({ source, text, gaps }) => {
+  const root = document.createElement("div");
+  root.innerHTML = renderMarkdown(source, { todoRefs: true, localImages: true, baseDirectory: "/project" });
+  expect(root.textContent?.trim()).toBe(text);
+  expect([...root.querySelectorAll("a,code")].map(el => {
+    const start = el.hasAttribute("data-md-before"), end = el.hasAttribute("data-md-after");
+    return start && end ? "both" : start ? "start" : end ? "end" : "none";
+  })).toEqual(gaps);
+});
 
 describe("renderMarkdown", () => {
   it("escapes raw HTML (html: false)", () => {

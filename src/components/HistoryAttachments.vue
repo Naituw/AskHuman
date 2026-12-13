@@ -116,6 +116,8 @@ function formatBytes(n: number): string {
   gap: 8px;
 }
 .attachment {
+  -webkit-user-select: none;
+  user-select: none;
   display: inline-flex;
   align-items: center;
   gap: 9px;

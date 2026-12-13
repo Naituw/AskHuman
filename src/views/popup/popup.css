@@ -1242,6 +1242,8 @@ mark.popup-find-hit-current,
   gap: 8px;
 }
 .attachment {
+  -webkit-user-select: none;
+  user-select: none;
   display: inline-flex;
   align-items: center;
   gap: 9px;

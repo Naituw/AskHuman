@@ -10,6 +10,7 @@ import AHTransport
 /// backend; the others pick the scenario and the first screen.
 struct LaunchOptions {
     var mock = false
+    var darkAppearance = false
     var scenario: MockBackend.Scenario = .demo
     var latency = 1.0
     var tab: AppTab?
@@ -132,6 +133,7 @@ struct LaunchOptions {
 
     init(defaults: UserDefaults = .standard) {
         mock = defaults.bool(forKey: "AHMock")
+        darkAppearance = mock && defaults.bool(forKey: "AHDarkAppearance")
         if let name = defaults.string(forKey: "AHScenario"), let scenario = MockBackend.Scenario(rawValue: name) {
             self.scenario = scenario
         }

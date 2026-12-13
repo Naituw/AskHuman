@@ -13,6 +13,7 @@ struct AskHumanApp: App {
                 .environment(environment.store)
                 .environment(environment.push)
                 .environment(\.launchOptions, environment.launch)
+                .preferredColorScheme(environment.launch.darkAppearance ? .dark : nil)
                 .task { await environment.start() }
                 .task(id: scenePhase) {
                     Diagnostics.note("app", "scenePhase \(scenePhase)")

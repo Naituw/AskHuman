@@ -94,29 +94,6 @@ hr {
 a { color: var(--link); text-decoration: none; }
 del { color: var(--fg2); }
 img { max-width: 100%; border-radius: 6px; }
-.md-image-missing {
-  display: inline-block;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: var(--code-bg);
-  color: var(--fg2);
-  font-size: 0.85em;
-}
-
-code {
-  font-family: var(--mono);
-  font-size: 0.86em;
-  padding: .095em .35em;
-  border-radius: 4px;
-  background: var(--code-bg);
-}
-:not(pre) > code {
-  display: inline-block;
-  max-width: 100%;
-  box-sizing: border-box;
-  line-height: 1.35;
-  color: var(--heading);
-}
 .code-block {
   position: relative;
   margin: 10px 0;
@@ -131,6 +108,7 @@ pre {
   overflow-x: auto;
 }
 pre code {
+  font-family: var(--mono);
   padding: 0;
   background: none;
   font-size: .84em;
@@ -368,9 +346,25 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   margin: 0 auto;
 }
 .mermaid-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   color: var(--fg2);
   font-size: 0.8em;
-  padding: 6px 2px 0;
+  padding: 0 2px;
+  min-height: 44px;
+}
+.mermaid-block:not(.has-bar) .mermaid-status { padding-right: 38px; }
+.mermaid-status button {
+  flex: none;
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--link);
+  padding: 8px;
+  font: inherit;
+  font-weight: 600;
 }
 .html-preview-rendered > .code-copy { display: none; }
 .html-preview-rendered.has-bar > .blk-bar {
@@ -456,63 +450,7 @@ a.md-inline-file {
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
 }
-a.md-inline-file.is-unavailable,
-span.md-inline-file.is-unavailable {
-  color: var(--fg2);
-  text-decoration: underline dashed;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-/* Links to a todo (docs/specs/todo-collaboration.md D7): a chip with a mark of the todo's state before its label. The
-   mark is a ring that fills as the todo goes on (half: an agent is on it; solid orange: it waits for the person;
-   solid green: done); a todo the Mac no longer has is dashed and struck through. */
-a.md-todo-ref {
-  display: inline-block;
-  max-width: 100%;
-  padding: 0 0.6em 0 0.5em;
-  border-radius: 999px;
-  background: var(--code-bg);
-  color: var(--fg);
-  text-decoration: none;
-  line-height: 1.55;
-  vertical-align: baseline;
-}
-a.md-todo-ref::before {
-  content: "";
-  display: inline-block;
-  box-sizing: border-box;
-  width: 0.62em;
-  height: 0.62em;
-  margin-right: 0.4em;
-  border: 0.13em solid var(--fg2);
-  border-radius: 50%;
-  vertical-align: 0;
-}
-a.md-todo-ref.is-claimed::before {
-  border-color: var(--link);
-  background: linear-gradient(90deg, var(--link) 50%, transparent 50%);
-}
-a.md-todo-ref.is-waiting {
-  background: rgba(255, 149, 0, 0.18);
-}
-a.md-todo-ref.is-waiting::before {
-  border-color: var(--wait);
-  background: var(--wait);
-}
-a.md-todo-ref.is-done {
-  color: var(--fg2);
-}
-a.md-todo-ref.is-done::before {
-  border-color: var(--ok);
-  background: var(--ok);
-}
-a.md-todo-ref.is-gone {
-  color: var(--fg2);
-  text-decoration: line-through;
-}
-a.md-todo-ref.is-gone::before {
-  border-style: dashed;
-}
+.md-inline-file.is-unavailable { cursor: pointer; }
 .md-inline-ico {
   display: inline-block;
   width: 0.92em;
@@ -542,6 +480,9 @@ a.md-todo-ref.is-gone::before {
 .md-inline-badge:empty {
   display: none;
 }
+/* Keep the count with its file when a note appears or disappears. */
+.markdown-body a[data-md-after]:has(+ .md-inline-badge:not([hidden])) { margin-inline-end: 0; }
+a[data-md-after] + .md-inline-badge { margin-inline-end: .25em; }
 .md-inline-figure {
   position: relative;
   display: inline-block;

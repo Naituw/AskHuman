@@ -1,6 +1,5 @@
 /* The Markdown renderer of the phone: the same markdown-it setup as the Mac popup (src/lib/markdown.ts:
-   html off, linkify on, breaks on), code blocks with a copy button, and Mermaid diagrams drawn by the
-   bundled library (loaded only when the text has a diagram).
+   html off, linkify on, breaks on), code blocks with a copy button, and SVGs drawn in a separate view.
 
    The app drives the page with `AH.render(source, { strings })` and hears back through script messages:
      ready     the page can render
@@ -8,6 +7,7 @@
      rendered  the content's height once the text is laid out and every diagram is drawn (or given up on)
      copy      the text of a code block whose button was tapped
      expand    a block to open in the fullscreen reader
+     drawDiagram  request one SVG, with a promise for the reply
      failed    the page cannot be used; the app draws the text itself
    The page has no other way to reach the app. */
 (function () {
@@ -23,6 +23,38 @@
   }
 
   var md = window.markdownit({ html: false, linkify: true, breaks: true });
+
+  // A link and its label are one item even when the label contains code. Look through
+  // emphasis, but never through a break. Mark only one side of adjacent items.
+  const renderInline = md.renderer.renderInline;
+  md.renderer.renderInline = function (tokens, options, env) {
+    let previous = null;
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.type === 'link_open' || token.type === 'code_inline') {
+        if (token.type === 'link_open') {
+          let image = false;
+          while (tokens[++i].type !== 'link_close') {
+            if (tokens[i].type === 'image') image = true;
+          }
+          if (image) { previous = null; continue; }
+        }
+        if (previous && (previous.type !== 'text' || /[\p{L}\p{M}\p{N}]$/u.test(previous.content))) {
+          token.attrSet('data-md-before', '');
+        }
+        previous = token;
+      } else if (token.type === 'text') {
+        if (!token.content) continue;
+        if (previous && previous.type !== 'text' && /^[\p{L}\p{N}]/u.test(token.content)) {
+          previous.attrSet('data-md-after', '');
+        }
+        previous = token;
+      } else if (!token.nesting) {
+        previous = null;
+      }
+    }
+    return renderInline.call(this, tokens, options, env);
+  };
 
   // Synchronous pure-JS SHA-256 + RFC 4648 base32 for `refKey` matching (WKWebView has no crypto.subtle on file://).
   var INLINE_BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
@@ -175,6 +207,7 @@
 
   // Words the page shows itself. The app passes them in the phone's language; these are the fallback.
   var DEFAULT_STRINGS = {
+    imageUnavailable: 'Image could not be displayed',
     copy: 'Copy', wrap: 'Wrap', expand: 'Expand', card: 'Card', table: 'Table',
     code: 'Code', tableSize: '%lld × %lld',
     showSource: 'Show Mermaid source',
@@ -184,6 +217,7 @@
     tooLarge: 'Diagram exceeds the safety limit; showing source',
     failed: 'Diagram could not be rendered; showing source',
     unavailable: 'Diagrams cannot be drawn here; showing source',
+    retry: 'Try again',
     htmlPreview: 'HTML preview',
     annotateHtml: 'Annotate',
     previewHtml: 'Preview HTML',
@@ -367,25 +401,24 @@
     var alt = md.utils.escapeHtml(tokens[idx].content || 'Image');
     var key = inlineRefKey(src);
     var entry = key ? inlineMap[key] : null;
-    if (entry) {
-      if (entry.status === 'file' && entry.assetId) {
-        var assetId = md.utils.escapeHtml(entry.assetId);
-        var count = entry.annotationCount || 0;
-        var badgeText = count > 0 ? String(count) : '';
-        var thumb = entry.thumbnail ? 'data:image/jpeg;base64,' + md.utils.escapeHtml(entry.thumbnail)
-          : entry.hasThumb ? 'ah-inline://img/' + assetId : '';
-        var inner = thumb
-          ? '<img class="md-inline-img" src="' + thumb + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
-          : '<span class="md-inline-img-placeholder" data-inline-asset="' + assetId + '">' + INLINE_ICONS.image + alt + '</span>';
-        return '<span class="md-inline-figure" data-inline-ref="' + md.utils.escapeHtml(key) +
-          '" data-inline-href="' + md.utils.escapeHtml(src) + '" data-inline-asset="' + assetId + '">' +
-          inner +
-          '<span class="md-inline-img-badge" data-inline-img-badge="' + md.utils.escapeHtml(key) + '">' + badgeText + '</span></span>';
-      }
-      return '<span class="md-image-missing md-inline-file is-unavailable" data-inline-ref="' +
-        md.utils.escapeHtml(key) + '" data-inline-href="' + md.utils.escapeHtml(src) + '">\uD83D\uDDBC ' + alt + '</span>';
+    if (entry && entry.status === 'file' && entry.assetId) {
+      var assetId = md.utils.escapeHtml(entry.assetId);
+      var count = entry.annotationCount || 0;
+      var badgeText = count > 0 ? String(count) : '';
+      var thumb = entry.thumbnail ? 'data:image/jpeg;base64,' + md.utils.escapeHtml(entry.thumbnail)
+        : entry.hasThumb ? 'ah-inline://img/' + assetId : '';
+      var inner = thumb
+        ? '<img class="md-inline-img" src="' + thumb + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
+        : '<span class="md-inline-img-placeholder" data-inline-asset="' + assetId + '">' + INLINE_ICONS.image + alt + '</span>';
+      return '<span class="md-inline-figure" data-inline-ref="' + md.utils.escapeHtml(key) +
+        '" data-inline-href="' + md.utils.escapeHtml(src) + '" data-inline-asset="' + assetId + '">' +
+        inner +
+        '<span class="md-inline-img-badge" data-inline-img-badge="' + md.utils.escapeHtml(key) + '">' + badgeText + '</span></span>';
     }
-    return '<span class="md-image-missing">\uD83D\uDDBC ' + alt + '</span>';
+    var label = md.utils.escapeHtml(word('imageUnavailable')) + (tokens[idx].content ? ' · ' + alt : '');
+    if (!entry) return '<span class="md-image-missing">' + label + '</span>';
+    return '<span class="md-image-missing md-inline-file is-unavailable" data-inline-ref="' +
+      md.utils.escapeHtml(key) + '" data-inline-href="' + md.utils.escapeHtml(src) + '">' + label + '</span>';
   };
 
   // Serialize the inline tokens, which retain Markdown formatting even inside lists and quotes.
@@ -488,7 +521,9 @@
       });
       copyBarButton(bar, function () { return pre.textContent; });
       pre.addEventListener('scroll', edges, {passive: true});
-      codes.push({block: block, pre: pre, edges: edges, alwaysBar: lang !== 'mermaid' && !isTextLanguage(lang)});
+      var item = {block: block, pre: pre, edges: edges, alwaysBar: lang !== 'mermaid' && !isTextLanguage(lang)};
+      codes.push(item);
+      return item;
     }
     var allHtmlBlocks = Array.prototype.slice.call(content.querySelectorAll('[data-html-preview]'));
     allHtmlBlocks.forEach(function (el, idx) {
@@ -796,9 +831,17 @@
       block.removeAttribute('data-mermaid-pending');
       block.classList.add('mermaid-error');
       status(block, reason);
-      installCode(block);
+      var item = installCode(block);
       observer.observe(block);
       measureWide();
+      return function removeSourceTools() {
+        observer.unobserve(block);
+        codes.splice(codes.indexOf(item), 1);
+        item.pre.removeEventListener('scroll', item.edges);
+        item.pre.classList.remove('fade-left', 'fade-right');
+        block.querySelector('.blk-bar').remove();
+        block.classList.remove('mermaid-error', 'is-wrapped');
+      };
     };
   }
 
@@ -826,20 +869,8 @@
   }
 
   // ---- Mermaid ----
-  var mermaidLoad = null;
-  function loadMermaid() {
-    if (!mermaidLoad) {
-      mermaidLoad = new Promise(function (resolve, reject) {
-        var script = document.createElement('script');
-        script.src = 'mermaid.min.js';
-        script.onload = function () { resolve(window.mermaid); };
-        script.onerror = function () { reject(new Error('mermaid failed to load')); };
-        document.head.appendChild(script);
-      });
-    }
-    return mermaidLoad;
-  }
-
+  // One outstanding draw per document. A reply belongs to the render that sent it.
+  var diagramQueue = Promise.resolve();
   var MAX_DIAGRAMS = 10;       // the same limits as the Mac popup
   var MAX_SOURCE = 40000;
   var diagramSeq = 0;
@@ -854,7 +885,9 @@
     var el = document.createElement('div');
     el.className = 'mermaid-status';
     el.textContent = text;
-    block.appendChild(el);
+    el.setAttribute('data-find-skip', '');
+    block.insertBefore(el, block.querySelector('pre'));
+    return el;
   }
 
   function fit(canvas, svg, natural) {
@@ -940,43 +973,43 @@
   function renderDiagrams(root, token, showFailedSource) {
     var blocks = Array.prototype.slice.call(root.querySelectorAll('.mermaid-block[data-mermaid-pending]'));
     if (!blocks.length) return;
-    drawing = blocks.length;
-    blocks.forEach(function (block) { status(block, word('drawing')); });
-    loadMermaid().then(function (mermaid) {
-      if (token !== generation) return;
-      var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: 'strict',
-        suppressErrorRendering: true,
-        theme: dark ? 'dark' : 'default',
-        fontFamily: '-apple-system, "SF Pro Text", sans-serif',
-        flowchart: { htmlLabels: false },
-        maxTextSize: MAX_SOURCE,
-        maxEdges: 400
-      });
-      var chain = Promise.resolve();
-      blocks.forEach(function (block, index) {
-        chain = chain.then(function () {
-          if (token !== generation) return null;
-          if (index >= MAX_DIAGRAMS) { showFailedSource(block, word('tooMany')); return null; }
-          var pre = block.querySelector('pre');
-          var source = pre ? pre.textContent || '' : '';
-          if (source.length > MAX_SOURCE) { showFailedSource(block, word('tooLarge')); return null; }
-          diagramSeq += 1;
-          return mermaid.render('mmd' + diagramSeq, source).then(function (result) {
-            if (token === generation) install(block, result.svg);
-          });
-        }).catch(function () {
-          if (token === generation) showFailedSource(block, word('failed'));
-        }).then(function () { diagramDone(token); });
-      });
-    }, function () {
-      if (token !== generation) return;
+    var renderer = window.webkit && window.webkit.messageHandlers.drawDiagram;
+    if (!renderer) {
       blocks.forEach(function (block) { showFailedSource(block, word('unavailable')); });
-      reportHeight();
-      drawing = 0;
-      settleIfDone(token);
+      return;
+    }
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    blocks.forEach(function (block, index) {
+      if (index >= MAX_DIAGRAMS) { showFailedSource(block, word('tooMany')); return; }
+      var source = block.querySelector('pre').textContent;
+      if (source.length > MAX_SOURCE) { showFailedSource(block, word('tooLarge')); return; }
+      var removeSourceTools;
+      function draw() {
+        drawing += 1;
+        status(block, word('drawing'));
+        diagramQueue = diagramQueue.then(async function () {
+          if (token !== generation) return;
+          try {
+            var svg = await renderer.postMessage({
+              lease: activeLease, rev: activeRev, id: ++diagramSeq, source: source, dark: dark
+            });
+            if (token !== generation) return;
+            if (removeSourceTools) removeSourceTools();
+            install(block, svg);
+          } catch (error) {
+            if (token !== generation) return;
+            if (!removeSourceTools) removeSourceTools = showFailedSource(block, '');
+            var retry = document.createElement('button');
+            retry.type = 'button';
+            retry.textContent = word('retry');
+            retry.addEventListener('click', draw, {once: true});
+            status(block, word('failed')).appendChild(retry);
+          } finally {
+            diagramDone(token);
+          }
+        });
+      }
+      draw();
     });
   }
 
@@ -1406,6 +1439,7 @@
     },
     reset: function () {
       generation += 1;
+      diagramQueue = Promise.resolve();
       drawing = 0;
       lastHeight = -1;
       activeLease = 0;
