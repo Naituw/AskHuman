@@ -504,6 +504,7 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
     start_ipc_listener(handle.clone());
     start_status_subscription(handle.clone());
     start_config_watch(handle.clone());
+    watch_setup_changes(handle.clone());
     crate::preferences_sync::watch_settings(handle.clone());
     start_binary_watch(handle.clone());
     crate::app::away_capsule::start_welcome_watch(&handle);
@@ -1071,10 +1072,17 @@ fn detect_integration_updates() -> Vec<String> {
 /// Recheck host-local Agent integration artifacts and redraw the tray only when the result changes.
 /// Called on Host startup, each daemon down-to-up transition, and successful Settings mutations.
 pub(crate) fn refresh_integration_updates(app: &AppHandle) {
+    if app
+        .try_state::<HostState>()
+        .is_none_or(|state| sync_integration_updates(app, &state))
+    {
+        emit_setup_status_changed(app);
+    }
+}
+
+/// Return whether the wizard's Agent question changed.
+fn sync_integration_updates(app: &AppHandle, state: &HostState) -> bool {
     let updates = detect_integration_updates();
-    let Some(state) = app.try_state::<HostState>() else {
-        return;
-    };
     let changed = {
         let mut current = state.integration_updates.lock().unwrap();
         if *current == updates {
@@ -1086,13 +1094,11 @@ pub(crate) fn refresh_integration_updates(app: &AppHandle) {
     };
     // The wizard's Agent question rests on the same integration facts, so it is settled at the
     // same junction.
-    let pending_changed = store_setup_pending(&state);
+    let pending_changed = store_setup_pending(state);
     if changed || pending_changed {
         refresh_on_main(app);
     }
-    if pending_changed {
-        emit_setup_status_changed(app);
-    }
+    pending_changed
 }
 
 /// Recompute `setup_pending` from disk; true when it changed.
@@ -1103,20 +1109,76 @@ fn store_setup_pending(state: &HostState) -> bool {
 
 /// The wizard recorded a decision (skip / finish): settle the tray entry and tell every window.
 pub(crate) fn refresh_setup_state(app: &AppHandle) {
-    let Some(state) = app.try_state::<HostState>() else {
-        return;
-    };
-    if store_setup_pending(&state) {
+    if app
+        .try_state::<HostState>()
+        .is_some_and(|state| store_setup_pending(&state))
+    {
         refresh_on_main(app);
     }
     emit_setup_status_changed(app);
 }
 
-/// Tell every hosted window that the setup wizard's "decided" state may have changed: the Settings
-/// banner, the menu-bar hint and the wizard itself refresh on it. No payload.
-pub(crate) fn emit_setup_status_changed(app: &AppHandle) {
+// Tauri events stay in one process. Each host watches only the other host's
+// signal. The files carry no settings and a receiver never echoes a change.
+struct SetupSignals {
+    publish: &'static str,
+    watch: &'static str,
+}
+
+impl SetupSignals {
+    fn for_host(gui_host: bool) -> Self {
+        const GUI: &str = "setup-gui.changed";
+        const POPUP: &str = "setup-popup.changed";
+        if gui_host {
+            Self {
+                publish: GUI,
+                watch: POPUP,
+            }
+        } else {
+            Self {
+                publish: POPUP,
+                watch: GUI,
+            }
+        }
+    }
+
+    fn notify(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(self.publish), b"\n")
+    }
+}
+
+fn emit_setup_status_changed(app: &AppHandle) {
+    emit_local_setup_status(app);
+    let signals = SetupSignals::for_host(app.try_state::<HostState>().is_some());
+    if let Err(error) = signals.notify(&crate::paths::state_dir()) {
+        eprintln!("[setup] notify other host: {error}");
+    }
+}
+
+fn emit_local_setup_status(app: &AppHandle) {
     use tauri::Emitter;
     let _ = app.emit("setup-status-changed", ());
+}
+
+pub(super) fn watch_setup_changes(app: AppHandle) {
+    let gui_host = app.try_state::<HostState>().is_some();
+    tauri::async_runtime::spawn(async move {
+        let mut changes = crate::daemon::config_watch::spawn_file(
+            crate::paths::state_dir(),
+            SetupSignals::for_host(gui_host).watch,
+        );
+        while changes.recv().await.is_some() {
+            if gui_host {
+                let host = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    sync_integration_updates(&host, &host.state::<HostState>());
+                })
+                .await;
+            }
+            emit_local_setup_status(&app);
+        }
+    });
 }
 
 fn integration_agent_label(id: &str) -> &str {
@@ -3873,6 +3935,34 @@ mod tests {
         assert_eq!(item(nodes, "away_start"), ("Turn On Away Mode", true));
         assert!(!has_item(nodes, "away_end"));
         assert!(!has_item(nodes, "st.away"));
+    }
+
+    #[test]
+    fn setup_changes_reach_the_other_host_without_echoing_or_crossing_instances() {
+        use notify::{RecursiveMode, Watcher};
+        let instance = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for gui in [false, true] {
+            let sender = SetupSignals::for_host(gui);
+            let receiver = SetupSignals::for_host(!gui);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut watcher =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    if let Ok(event) = event {
+                        if crate::daemon::config_watch::is_file_change(&event, receiver.watch) {
+                            let _ = tx.send(());
+                        }
+                    }
+                })
+                .unwrap();
+            watcher
+                .watch(instance.path(), RecursiveMode::NonRecursive)
+                .unwrap();
+            sender.notify(instance.path()).unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(!other.path().join(receiver.watch).exists());
+            assert_ne!(sender.watch, receiver.watch);
+        }
     }
 
     fn menu_with_setup_question(lang: Lang, pending: bool) -> Vec<Node> {

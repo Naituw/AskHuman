@@ -227,8 +227,7 @@ pub async fn popup_setup_hint_dismiss(app: AppHandle, id: String) -> Result<(), 
         Ok(())
     })
     .await?;
-    // A popup is another process without a Host state: this only reaches hosted windows when the
-    // call comes from one of them (the others refresh on focus).
+    // The tray and any open setup or settings page follow this decision.
     crate::app::gui_host::refresh_setup_state(&app);
     Ok(())
 }

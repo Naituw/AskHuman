@@ -1210,6 +1210,7 @@ pub(super) fn setup(
         state.pin_preference = pin_preference;
     }
     let app = app.handle().clone();
+    super::gui_host::watch_setup_changes(app.clone());
     crate::preferences_sync::watch_settings(app.clone());
     tauri::async_runtime::spawn(async move {
         let mut reader = ipc.reader;
