@@ -50,7 +50,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
         func kind(_ key: String) -> Count { kinds[key] ?? Count() }
         func part(_ key: String) -> Count { parts[key] ?? Count() }
 
-        /// What the four parts that split the chunks add up to: the same messages `kinds["out:asset.chunk"]` counts.
+        /// All original, preview and HTML chunk bytes, including repeats.
         var chunks: Count {
             ["chunk.preview", "chunk.preview.repeat", "chunk.original", "chunk.original.repeat"]
                 .reduce(into: Count()) { sum, key in
@@ -180,6 +180,65 @@ final class AttachmentTrafficE2ETests: E2ECase {
     }
 
     // MARK: acceptance
+
+    private func transferHtml(_ data: Data, name: String) async throws -> [String: Int] {
+        let file = try write(data, as: name)
+        let (cmd, item, asset) = try await ask(about: file)
+        XCTAssertEqual(asset.mime, "text/html")
+        let before = try await ledger()
+        let url = try await phone.engine.download(macId: item.macId, asset: asset) { _ in }
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        let traffic = try await ledger().since(before)
+        try await answer(cmd, item)
+        let get = traffic.kind("in:asset.html.get")
+        let chunk = traffic.kind("out:asset.html.chunk")
+        let original = traffic.kind("out:asset.chunk")
+        let requested = get.bytes + traffic.kind("in:asset.get").bytes
+        XCTAssertEqual(traffic.kind("rejected").msgs, 0)
+        return ["raw": data.count, "requests": get.msgs, "frames": chunk.msgs, "upload": requested,
+                "download": chunk.bytes, "original": original.bytes, "broker": 2 * (requested + chunk.bytes + original.bytes)]
+    }
+
+    func testHtmlOnlyRequestsUncachedBlocksAndVerifiesTheResult() async throws {
+        try XCTSkipIf(environment.usesRealServices, "local broker only")
+        try await pair()
+        let bytes = Data((0..<1_400_000).map { _ in UInt8.random(in: .min ... .max) })
+        let body = Data("<img src=\"data:image/png;base64,\(bytes.base64EncodedString())\">".utf8)
+        let first = Data("<title>One</title>".utf8) + body
+        let second = Data("<title>Two, edited</title>".utf8) + body
+        let initial = try await transferHtml(first, name: "one.html")
+        XCTAssertGreaterThanOrEqual(initial["requests"]!, 3, "manifest plus two windows")
+        XCTAssertLessThan(initial["download"]!, first.count * 9 / 10)
+        XCTAssertEqual(initial["original"], 0)
+        let edit = try await transferHtml(second, name: "two.HTM")
+        XCTAssertEqual(edit["original"], 0)
+        XCTAssertLessThan(edit["broker"]!, initial["broker"]! / 5)
+        let same = try await transferHtml(second, name: "again.html")
+        XCTAssertEqual(same["broker"], 0)
+        try loseTheCache()
+        let cold = try await transferHtml(second, name: "cold.html")
+        XCTAssertGreaterThan(cold["download"]!, initial["download"]! / 2)
+        let small = try await transferHtml(Data("<b>small</b>".utf8), name: "small.html")
+        XCTAssertEqual(small["requests"], 0)
+        XCTAssertGreaterThan(small["original"]!, 0)
+        report(["initial": initial, "edit": edit, "same": same, "cold": cold, "small": small])
+    }
+
+    /// Optional private corpus: only the counters go in the report.
+    func testLocalHtmlVersions() async throws {
+        guard !environment.usesRealServices, let path = ProcessInfo.processInfo.environment["AH_E2E_HTML_DIR"] else {
+            throw XCTSkip("provide a local HTML corpus and a local broker")
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "html" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertFalse(files.isEmpty)
+        try await pair()
+        var numbers: [String: Any] = [:]
+        for (i, file) in files.enumerated() {
+            numbers["v\(i)"] = try await transferHtml(Data(contentsOf: file), name: "sample-\(i).html")
+        }
+        report(numbers)
+    }
 
     func testAScreenshotComesAsAPreviewAndTheOriginalOnRequest() async throws {
         try await pair()

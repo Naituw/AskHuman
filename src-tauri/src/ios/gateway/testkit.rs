@@ -487,6 +487,7 @@ impl Host for TestHost {
             history_pictures: true,
             lean_agents: true,
             binary: self.binary_supported.load(Ordering::SeqCst),
+            html_blocks: true,
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
             notes: true,
             inline_assets: true,

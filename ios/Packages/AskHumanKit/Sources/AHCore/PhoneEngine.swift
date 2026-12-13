@@ -701,7 +701,7 @@ public actor PhoneEngine: RemoteBackend {
             plain = message
         case .blob(let head, let bytes):
             // The bytes ride behind the header: a header that also says them is two messages in one.
-            guard head.t == AssetChunk.type, head.b["data"] == nil else { return nil }
+            guard (head.t == AssetChunk.type || head.t == HtmlChunk.type), head.b["data"] == nil else { return nil }
             plain = head
             blob = bytes
         }
@@ -766,10 +766,12 @@ public actor PhoneEngine: RemoteBackend {
             case TrafficSync.type: onTrafficSync(macId, try plain.body(as: TrafficSync.self))
             case SessionHistory.type: onSessionHistory(macId, try plain.body(as: SessionHistory.self))
             case HistoryExchange.type: onHistoryExchange(macId, try plain.body(as: HistoryExchange.self))
+            case HtmlChunk.type:
+                if let blob { await onHtmlChunk(macId, try plain.body(as: HtmlChunk.self), data: blob) }
             case AssetChunk.type:
                 suppressNextPublish = true
                 await onAssetChunk(macId, try plain.body(as: AssetChunk.self), blob: blob)
-            case AssetError.type: onAssetError(macId, try plain.body(as: AssetError.self))
+            case AssetError.type: await onAssetError(macId, try plain.body(as: AssetError.self))
             case UploadAck.type:
                 suppressNextPublish = true
                 onUploadAck(macId, try plain.body(as: UploadAck.self))
