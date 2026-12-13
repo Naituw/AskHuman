@@ -184,7 +184,7 @@ mod tests {
         let map = manifest(&original);
         let mut offset = 0;
         let mut have = HashSet::new();
-        for record in map.chunks_exact(36) {
+        for record in map.as_chunks::<36>().0 {
             let size = u32::from_be_bytes(record[..4].try_into().unwrap()) as usize;
             let end = offset + size;
             assert!(size <= MAX && (size >= MIN || end == original.len()));
@@ -195,7 +195,9 @@ mod tests {
         assert_eq!(offset, original.len());
         let edited = [b"new title".as_slice(), &original].concat();
         let reused = manifest(&edited)
-            .chunks_exact(36)
+            .as_chunks::<36>()
+            .0
+            .iter()
             .filter(|r| have.contains(&r[4..]))
             .count();
         assert!(reused >= have.len() - 2);
