@@ -174,6 +174,35 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     wrappers.splice(0).forEach((w) => w.unmount());
   });
 
+  it.each([
+    ["\\\\?\\F:\\工作区\\my app", "F:\\工作区\\my app", "my app"],
+    ["D:\\work\\repo\\", "D:\\work\\repo\\", "repo"],
+    ["\\\\server\\share\\src", "\\\\server\\share\\src", "src"],
+    ["/work/app", "/work/app", "app"],
+  ])("shows the folder name but launches with the original project path %s", async (cwd, displayPath, name) => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [{
+      kind: "claude", sessionId: "local-session", title: "Local work", cwd,
+      startedAt: 1_700_000_000, lastActivity: 1_700_000_020, state: "idle",
+    }]);
+    await flushPromises();
+    const group = w.get(".group");
+    expect(group.get(".proj-name").text()).toBe(name);
+    await group.get(".plus-btn").trigger("click");
+    await flushPromises();
+    expect(w.get(".ntp-proj").text()).toBe(name);
+    expect(w.get(".nt-locked-project").element.firstChild?.textContent?.trim()).toBe(name);
+    expect(w.get(".nt-locked-path").text()).toBe(displayPath);
+    await w.get(".nt-agent").trigger("click");
+    await w.get(".nt-choice").trigger("click");
+    await w.get("#nt-input").setValue("Check the project");
+    await flushPromises();
+    await w.get(".nt-btn-launch").trigger("click");
+    expect(mocks.invoke).toHaveBeenCalledWith("new_task_launch", expect.objectContaining({ workspace: cwd }));
+  });
+
   it("renders All Macs view, isolates identical sessionIds, keeps paused Mac active, keeps offline Mac read-only, gates Watch generations, and reports mixed cross-Mac Away", async () => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);

@@ -41,6 +41,7 @@ import {
   type RemoteTaskTodos,
 } from "../../lib/desktopV7";
 import { AGENT_INSTALL_DOCS } from "../settings/useAgentTasks";
+import { basename, displayProjectPath } from "../console/model";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
 import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { codexLaunchDescription } from "../../lib/codexLaunch";
@@ -160,14 +161,7 @@ const projectsTodos = computed(() =>
   projects.value.filter((p) => p.source !== "workspace")
 );
 
-function basename(key: string): string {
-  const parts = key.replace(/\/+$/, "").split("/");
-  return parts[parts.length - 1] || key;
-}
-
-const lockedLabel = computed(() =>
-  props.lockProject ? basename(props.lockProject) : ""
-);
+const lockedPath = computed(() => displayProjectPath(props.lockProject ?? ""));
 
 /** 预选项目不在候选中（如待办项目未入 workspace 索引）→ 兜底追加，保持选中稳定。 */
 function applyProjects(list: NewTaskProject[]): void {
@@ -1114,9 +1108,9 @@ onBeforeUnmount(() => {
         <!-- 项目 -->
         <section class="nt-section">
           <label class="nt-label" for="nt-project">{{ t("newTask.projectLabel") }}</label>
-          <p v-if="locked && !remoteLockedUnmatched" class="nt-locked-project" :title="lockProject ?? ''">
-            {{ lockedLabel }}
-            <span class="nt-locked-path">{{ lockProject }}</span>
+          <p v-if="locked && !remoteLockedUnmatched" class="nt-locked-project" :title="lockedPath">
+            {{ basename(lockedPath) }}
+            <span class="nt-locked-path">{{ lockedPath }}</span>
           </p>
           <select
             v-else
@@ -1133,7 +1127,7 @@ onBeforeUnmount(() => {
                 v-for="p in projectsWorkspace"
                 :key="p.path"
                 :value="p.path"
-                :title="p.path"
+                :title="displayProjectPath(p.path)"
               >
                 {{ p.pinned ? "★ " : "" }}{{ p.label }}
               </option>
@@ -1146,7 +1140,7 @@ onBeforeUnmount(() => {
                 v-for="p in projectsTodos"
                 :key="p.path"
                 :value="p.path"
-                :title="p.path"
+                :title="displayProjectPath(p.path)"
               >
                 {{ p.label }}
               </option>

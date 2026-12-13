@@ -5,6 +5,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { ConsoleHost } from "../../lib/desktopV7";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
+import { basename, displayProjectPath } from "./model";
 
 const { t } = useI18n();
 
@@ -26,11 +27,6 @@ const hostLabel = computed(() => {
   if (!props.hostId || props.hostId === "local") return "";
   return props.hosts?.find((h) => h.hostId === props.hostId)?.hostName || props.hostId;
 });
-
-const projectName = computed(() => {
-  const parts = props.project.replace(/\/+$/, "").split("/");
-  return parts[parts.length - 1] || props.project;
-});
 </script>
 
 <template>
@@ -38,7 +34,7 @@ const projectName = computed(() => {
     <div class="ntp-head">
       <span class="ntp-title">{{ t("newTask.title") }}</span>
       <span v-if="hostLabel" class="ntp-proj ntp-host">{{ hostLabel }}</span>
-      <span class="ntp-proj" :title="project">{{ projectName }}</span>
+      <span class="ntp-proj" :title="displayProjectPath(project)">{{ basename(project) }}</span>
       <span class="spacer" />
       <button class="icon-btn" :title="t('agents.confirmCancel')" @click="emit('close')">
         <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>

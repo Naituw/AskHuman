@@ -151,8 +151,10 @@ ctor = "0.8"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Store channel secrets in the Windows Credential Manager.
 [target.'cfg(target_os = "windows")'.dependencies]
+# Convert canonical drive paths to the form accepted by Windows Terminal and cmd.exe.
+dunce = "1"
+# Store channel secrets in the Windows Credential Manager.
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",

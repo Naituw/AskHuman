@@ -195,6 +195,13 @@ impl std::fmt::Display for MaxRequired {
 impl std::error::Error for MaxRequired {}
 
 impl LaunchRecord {
+    // Keep the canonical path for claim validation. Only the terminal and child need
+    // the drive-letter spelling that cmd.exe accepts as its working directory.
+    #[cfg(windows)]
+    fn windows_cwd(&self) -> &Path {
+        dunce::simplified(Path::new(&self.cwd))
+    }
+
     /// The model and effort this record carries.
     pub fn choice(&self) -> ModelChoice {
         ModelChoice {
@@ -1358,7 +1365,7 @@ pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
         .args(["-w", &window_name, "new-tab", "--title", &tab_title])
         .arg("--suppressApplicationTitle")
         .arg("--startingDirectory")
-        .arg(&record.cwd)
+        .arg(record.windows_cwd())
         .arg(&record.askhuman_executable)
         .arg("__agent-launch")
         .arg(&record.id)
@@ -1482,6 +1489,7 @@ pub fn run_helper(args: &[String]) -> Result<()> {
         };
         crate::daemon::lifecycle::log_runtime_event("windows_terminal", action, None);
     }
+    #[cfg(not(windows))]
     std::env::set_current_dir(&record.cwd).context("failed to enter workspace")?;
     let mut command = assemble_command(&record, development.as_ref())?;
     #[cfg(unix)]
@@ -1566,7 +1574,27 @@ fn enforce_max_with(
     Ok(())
 }
 
+// cmd.exe silently switches to the Windows directory when the cwd still starts with
+// two backslashes after simplification. Refuse batch launches before staging the task.
+#[cfg(any(windows, test))]
+fn check_windows_batch_cwd(cwd: &Path, executable: &Path) -> Result<()> {
+    if cwd.as_os_str().as_encoded_bytes().starts_with(br"\\")
+        && executable
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    {
+        use crate::i18n::Lang;
+        return Err(anyhow!(match Lang::current() {
+            Lang::Zh => "cmd.exe 无法在此项目目录启动 Agent。请使用较短的本地盘符路径或使用 .exe 启动器。",
+            Lang::En => "cmd.exe cannot start the Agent in this project directory. Use a shorter local drive path or an .exe launcher.",
+        }));
+    }
+    Ok(())
+}
+
 fn write_private_record(record: &LaunchRecord) -> Result<()> {
+    #[cfg(windows)]
+    check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable))?;
     let dir = paths::agent_launch_dir();
     fs::create_dir_all(&dir)?;
     harden(&dir, 0o700);
@@ -1741,6 +1769,8 @@ fn assemble_command(
     development: Option<&crate::development::session::Profile>,
 ) -> Result<Command> {
     let mut command = Command::new(&record.executable);
+    #[cfg(windows)]
+    command.current_dir(record.windows_cwd());
     command.env_remove(crate::development::routing::TARGET_ENV);
     command.env(LAUNCH_ID_ENV, &record.id);
     if let Some(profile) = development {
@@ -3468,6 +3498,40 @@ mod tests {
         assert!(!is_windows_launchable(&powershell));
     }
 
+    #[test]
+    fn only_batch_launchers_reject_a_cwd_that_still_needs_a_unc_prefix() {
+        for cwd in [
+            r"\\server\share\repo",
+            r"\\?\UNC\server\share\repo",
+            r"\\?\F:\repo.",
+        ] {
+            for launcher in ["agent.CMD", "agent.bat"] {
+                let error =
+                    check_windows_batch_cwd(Path::new(cwd), Path::new(launcher)).unwrap_err();
+                assert!(error.to_string().contains("cmd.exe"));
+            }
+            check_windows_batch_cwd(Path::new(cwd), Path::new("agent.exe")).unwrap();
+        }
+        check_windows_batch_cwd(Path::new(r"F:\my project"), Path::new("agent.cmd")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cmd_launcher_runs_in_the_selected_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("my project");
+        fs::create_dir(&workspace).unwrap();
+        let record = stub_record(&workspace, AgentKind::Codex, &ModelChoice::default());
+        validate_claim(&record, &record.id).unwrap();
+        let expected = Path::new(record.cwd.strip_prefix(r"\\?\").unwrap());
+        assert_eq!(record.windows_cwd(), expected);
+        check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable)).unwrap();
+        let mut command = assemble_command(&record, None).unwrap();
+        assert_eq!(command.get_current_dir(), Some(expected));
+        let output = command.env("EXPECTED_CWD", expected).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     /// Task boundary validation happens before any filesystem/readiness side effect
     /// (spec gui-agent-task-launch §2.5 shares this path with IM /new).
     #[test]
@@ -3587,13 +3651,27 @@ mod tests {
         }
     }
 
-    /// A claimable record for `kind` in `dir` whose executable is a file nobody ever runs.
-    #[cfg(unix)]
+    /// A claimable record with a local stand-in for the Agent.
+    #[cfg(any(unix, windows))]
     fn stub_record(dir: &Path, kind: AgentKind, choice: &ModelChoice) -> LaunchRecord {
-        use std::os::unix::fs::PermissionsExt;
-        let executable = dir.join("never-run-agent");
-        fs::write(&executable, b"#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("never-run-agent");
+            fs::write(&path, b"#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        #[cfg(windows)]
+        let executable = {
+            let path = dir.join("check-cwd.cmd");
+            fs::write(
+                &path,
+                b"@echo off\r\ncd\r\nif /i not \"%CD%\"==\"%EXPECTED_CWD%\" exit /b 1\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            path
+        };
         let task = "write a haiku";
         let created_at = epoch_secs();
         LaunchRecord {

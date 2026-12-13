@@ -32,9 +32,14 @@ export function anchor(a: AgentRecord): number {
   return a.lastActivity;
 }
 
+/** Display only. Keep the original project key for selection and launch. */
+export function displayProjectPath(path: string): string {
+  return path.replace(/^\\\\\?\\(?=[a-z]:\\)/i, "");
+}
+
 export function basename(p?: string | null): string {
   if (!p) return "";
-  const parts = p.replace(/\/+$/, "").split("/");
+  const parts = p.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || p;
 }
 

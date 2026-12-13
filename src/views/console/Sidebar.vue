@@ -6,7 +6,7 @@ import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
-import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
+import { displayProjectPath, indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
 
 const { t } = useI18n();
 
@@ -126,7 +126,7 @@ function forkParentLabel(a: AgentRecord): string {
             <path d="M4 2.5 L8 6 L4 9.5" fill="none" stroke="currentColor" stroke-width="1.6"
               stroke-linecap="round" stroke-linejoin="round" />
           </svg>
-          <span class="proj-name" :title="g.path || undefined">{{ g.label }}</span>
+          <span class="proj-name" :title="displayProjectPath(g.path) || undefined">{{ g.label }}</span>
           <span
             v-if="showHostHeaders && g.hostName"
             class="host-pill"
@@ -223,7 +223,7 @@ function forkParentLabel(a: AgentRecord): string {
       </div>
       <ul v-show="!collapsed.has(RECENT_KEY)" class="sess-list">
         <li v-for="p in recent" :key="p.path" class="recent-row">
-          <span class="recent-name" :title="p.path">{{ p.label }}</span>
+          <span class="recent-name" :title="displayProjectPath(p.path)">{{ p.label }}</span>
           <button
             class="plus-btn always"
             :title="t('console.newTask')"
