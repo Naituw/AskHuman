@@ -12,6 +12,7 @@ const props = defineProps<{ todoId: string }>();
 
 const { t } = useI18n();
 const {
+  addedTodoId,
   completingTodoIds,
   confirmDeleteTodoId,
   submitting,
@@ -46,6 +47,7 @@ const confirming = computed(() => confirmDeleteTodoId.value === props.todoId);
       {{ t("popup.todos.deleteConfirm") }}
     </button>
     <template v-else>
+      <span v-if="addedTodoId === todoId" class="todo-added-label" role="status" data-find-skip>{{ t("popup.todos.added") }}</span>
       <button
         class="todo-act todo-act-done"
         type="button"

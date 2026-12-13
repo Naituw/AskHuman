@@ -123,7 +123,6 @@ import {
 } from "./composerDock";
 import {
   LIVE_TODO_COLLAPSED_COUNT,
-  addRowPosition,
   refreshWhatsNextTodos,
   selectedWhatsNextTodos,
   type LiveTodoLayout,
@@ -1127,13 +1126,6 @@ export function usePopupCore(scope?: PopupScope) {
       .filter((todo): todo is TodoEntry => !!todo)
   );
 
-  /** Where the add row of a live queue is drawn among the options of question `qIndex`; -1 where there is none. */
-  function todoAddRowIndex(qIndex: number): number {
-    if (!todosLoaded.value || !projectPath.value || !liveTodoOptions.value || qIndex !== 0) return -1;
-    const options = questions.value[0]?.predefinedOptions;
-    return options ? addRowPosition(options, liveTodoLayout.value) : -1;
-  }
-
   /** Forget the local pick of a todo (it is being completed or deleted): the section's, or the live option's. */
   function unpickTodo(id: string) {
     todoChosenIds.value = todoChosenIds.value.filter((x) => x !== id);
@@ -1256,7 +1248,6 @@ export function usePopupCore(scope?: PopupScope) {
     () => questions.value[current.value] ?? null
   );
   // 旧版（sequential）单题代理：作用于「当前题」，供 v-else 单题面板复用旧模板写法。
-  const chosen = computed(() => chosenByQ.value[current.value] ?? []);
   const userInput = computed<string>({
     get: () => inputByQ.value[current.value] ?? "",
     set: (v) => {
@@ -3929,7 +3920,6 @@ export function usePopupCore(scope?: PopupScope) {
     inputByQ,
     imagesByQ,
     replyFilesByQ,
-    chosen,
     userInput,
     images,
     replyFiles,
@@ -4131,7 +4121,8 @@ export function usePopupCore(scope?: PopupScope) {
     liveTodosExpanded,
     liveTodosCount,
     toggleLiveTodosExpanded,
-    todoAddRowIndex,
+    liveTodoLayout,
+    hasTodoList,
     completingTodoIds: todoActions.completingTodoIds,
     confirmDeleteTodoId: todoActions.confirmDeleteTodoId,
     addedTodoId: todoActions.addedTodoId,

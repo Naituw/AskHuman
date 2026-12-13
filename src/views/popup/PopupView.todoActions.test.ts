@@ -167,14 +167,12 @@ describe("the todo lists of a request page", () => {
   const liveRow = (w: VueWrapper, id: string) => w.find(`.option[data-todo-id='${id}']`);
   // What the options column is made of, in order: an option, a todo, the fold toggle, or the add row.
   const layout = (w: VueWrapper) =>
-    Array.from(w.find(".options").element.children).map((child) =>
-      child.classList.contains("todo-show-all")
-        ? "fold"
-        : child.classList.contains("todo-add-wrap")
-          ? "add"
-          : child.getAttribute("data-todo-id")
-            ? "todo"
-            : "option");
+    w.findAll(".options > .option, .options > .todo-add-wrap > .todo-add, .options > .todo-show-all")
+      .map(({ element: child }) => {
+        if (child.classList.contains("todo-show-all")) return "fold";
+        if (child.classList.contains("todo-add")) return "add";
+        return child.hasAttribute("data-todo-id") ? "todo" : "option";
+      });
   const foldButton = (w: VueWrapper) => w.find("button.todo-show-all");
   const addInput = (w: VueWrapper) => w.find<HTMLTextAreaElement>(".todo-add-input");
   const addButton = (w: VueWrapper) => w.find("button.todo-add");
@@ -318,12 +316,40 @@ describe("the todo lists of a request page", () => {
       expect(calls("todos_complete")).toEqual([]);
     });
 
-    it("adds todos from the dashed row, one after the other, without closing or answering", async () => {
+    it("collapses an empty add row on blur and keeps a draft when the reply takes focus", async () => {
       const { wrapper } = await mountRequest();
       await openSection(wrapper);
       await addButton(wrapper).trigger("click");
       await flushPromises();
-      expect(wrapper.find(".todo-add.editing .todo-add-hint").text()).toBe(`${primaryShortcutLabel("enter")} to add`);
+      answerBox(wrapper).element.focus();
+      await flushPromises();
+      expect(addInput(wrapper).exists()).toBe(false);
+
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+      await addInput(wrapper).setValue("unfinished todo");
+      answerBox(wrapper).element.focus();
+      await flushPromises();
+      expect(addInput(wrapper).element.value).toBe("unfinished todo");
+      expect(wrapper.get(".todo-draft-label").text()).toBe("Draft");
+      expect(wrapper.find(".todo-added-label").exists()).toBe(false);
+      expect(document.activeElement).toBe(answerBox(wrapper).element);
+      await answerBox(wrapper).setValue("reply only");
+      press(answerBox(wrapper).element, { key: "Enter", ...PRIMARY });
+      await flushPromises();
+      expect(calls("todos_add")).toEqual([]);
+      expect(calls("submit_popup")).toHaveLength(1);
+    });
+
+    it("adds todos one after the other without closing or answering", async () => {
+      const { wrapper } = await mountRequest();
+      await openSection(wrapper);
+      const plus = wrapper.get(".todo-add-ico").element;
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(wrapper.get(".todo-add-ico").element).toBe(plus);
+      expect(wrapper.get(".todo-add-hint kbd").text()).toBe(primaryShortcutLabel("enter"));
+      expect(wrapper.get(".todo-add-submit").text()).toBe("Add");
       expect(document.activeElement).toBe(addInput(wrapper).element);
 
       await addInput(wrapper).setValue("  third todo ");
@@ -403,7 +429,7 @@ describe("the todo lists of a request page", () => {
       await openSection(wrapper);
       await addButton(wrapper).trigger("click");
       await flushPromises();
-      expect(wrapper.find(".todo-add-hint").text()).toBe("↵ to add");
+      expect(wrapper.get(".todo-add-hint kbd").text()).toBe("↵");
       await addInput(wrapper).setValue("line one");
       press(addInput(wrapper).element, { key: "Enter", shiftKey: true });
       expect(calls("todos_add")).toEqual([]);
@@ -432,6 +458,41 @@ describe("the todo lists of a request page", () => {
       expect(calls("submit_popup")).toHaveLength(1);
     });
 
+    it("confirms the new row only after a click has been saved, then closes the editor", async () => {
+      const { wrapper } = await mountRequest();
+      await openSection(wrapper);
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+      const submit = wrapper.get<HTMLButtonElement>(".todo-add-submit");
+      expect(submit.element.disabled).toBe(true);
+      await addInput(wrapper).setValue("a real item");
+      answerBox(wrapper).element.focus();
+      const original = mocks.invoke.getMockImplementation()!;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "todos_add") await gate;
+        return original(command, args);
+      });
+      await submit.trigger("click");
+      expect(submit.text()).toBe("Adding…");
+      expect(submit.element.disabled).toBe(true);
+      expect(addInput(wrapper).element.readOnly).toBe(true);
+      expect(wrapper.find(".todo-added-label").exists()).toBe(false);
+      expect(sectionTexts(wrapper)).toEqual(["first", "second"]);
+      release();
+      await flushPromises();
+      expect(addInput(wrapper).exists()).toBe(false);
+      expect(addButton(wrapper).exists()).toBe(true);
+      expect(document.activeElement).toBe(answerBox(wrapper).element);
+      expect(wrapper.get('[data-todo-id="added-1"] .todo-added-label').text()).toBe("Added");
+      expect(calls("todos_add")).toHaveLength(1);
+      expect(calls("submit_popup")).toHaveLength(0);
+      await advance(2000);
+      expect(wrapper.find(".todo-added-label").exists()).toBe(false);
+      expect(sectionTexts(wrapper)).toEqual(["first", "second", "a real item"]);
+    });
+
     it("keeps an add failure under the row with the draft intact", async () => {
       const { wrapper } = await mountRequest();
       await openSection(wrapper);
@@ -448,6 +509,15 @@ describe("the todo lists of a request page", () => {
       expect(wrapper.find(".todo-add-error").text()).toContain("disk is full");
       expect(addInput(wrapper).element.value).toBe("will not stick");
       expect(sectionTexts(wrapper)).toEqual(["first", "second"]);
+      expect(wrapper.find(".todo-added-label").exists()).toBe(false);
+      const retry = wrapper.get(".todo-add-submit");
+      expect(retry.text()).toBe("Retry");
+      mocks.invoke.mockImplementation(original);
+      await retry.trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".todo-add-error").exists()).toBe(false);
+      expect(sectionTexts(wrapper)).toEqual(["first", "second", "will not stick"]);
+      expect(wrapper.get(".todo-added-label").text()).toBe("Added");
     });
 
     it("keeps an image pasted into the add row away from the answer", async () => {
@@ -501,7 +571,7 @@ describe("the todo lists of a request page", () => {
   });
 
   describe("a project with no todo yet", () => {
-    it("offers one accent entry instead of a folded header, and the input opens in its place", async () => {
+    it("offers one add entry instead of a folded header, and the input opens in its place", async () => {
       const { wrapper } = await mountRequest();
       const entry = wrapper.find("button.todo-entry");
       expect(entry.text()).toBe("Add a todo");
@@ -563,13 +633,53 @@ describe("the todo lists of a request page", () => {
       store = [todo("first", "first task"), todo("second", "second task")];
     });
 
-    it("puts ✓ ✕ on the todo rows only and the add row after the last todo, before the end option", async () => {
+    it("groups suggestions, todos and the add row together before a separate end choice", async () => {
       const { wrapper } = await mountRequest();
       expect(layout(wrapper)).toEqual(["option", "todo", "todo", "add", "option"]);
+      const groups = wrapper.findAll(".options");
+      expect(groups).toHaveLength(2);
+      expect(groups[0].findAll(".option")).toHaveLength(3);
+      expect(groups[0].find(".todo-add-wrap:last-child").exists()).toBe(true);
+      expect(groups[1].get(".option:only-child").text()).toContain("End this turn");
       expect(wrapper.find(".todo-section").exists()).toBe(false);
       expect(wrapper.findAll(".option .todo-acts")).toHaveLength(2);
       expect(wrapper.findAll(".option")[0].find(".todo-acts").exists()).toBe(false);
       expect(wrapper.findAll(".option")[3].find(".todo-acts").exists()).toBe(false);
+    });
+
+    it("keeps the end choice exclusive and numbered after the visible tasks as the list expands", async () => {
+      store = Array.from({ length: 7 }, (_, i) => todo(`t${i}`));
+      interaction = (id) => ask(id, { whatsNext: true, questions: [{ message: "What next?", predefinedOptions: [
+        { text: "Add tests", recommended: true },
+        { text: "End this turn", recommended: false },
+      ] }] });
+      const { wrapper } = await mountRequest();
+      const end = () => wrapper.get(".options + .options .option:only-child");
+      await liveRow(wrapper, "t0").trigger("click");
+      await end().trigger("click");
+      expect(wrapper.findAll(".option.selected")).toHaveLength(1);
+      expect(end().classes()).toContain("selected");
+      expect(end().get("[data-find-seg]").attributes("data-find-seg")).toMatch(/q-0-opt-6$/);
+      expect(end().get("kbd").text()).toBe(primaryShortcutLabel("7"));
+      await foldButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(end().classes()).toContain("selected");
+      expect(end().get("[data-find-seg]").attributes("data-find-seg")).toMatch(/q-0-opt-8$/);
+      expect(end().get("kbd").text()).toBe(primaryShortcutLabel("9"));
+      await liveRow(wrapper, "t6").trigger("click");
+      expect(end().classes()).not.toContain("selected");
+      expect(calls("submit_popup")).toEqual([]);
+    });
+
+    it("leaves no empty task group when the only option is end and there is no project", async () => {
+      overrides = { project: "", projectName: "" };
+      interaction = (id) => ask(id, { whatsNext: true, questions: [{ message: "What next?", predefinedOptions: [
+        { text: "End this turn", recommended: false },
+      ] }] });
+      const { wrapper } = await mountRequest();
+      expect(wrapper.findAll(".options")).toHaveLength(1);
+      expect(wrapper.get(".options .option:only-child").text()).toContain("End this turn");
+      expect(addButton(wrapper).exists()).toBe(false);
     });
 
     it("completes a todo like the folded section does, and a completed pick stops being the answer", async () => {
@@ -651,7 +761,7 @@ describe("the todo lists of a request page", () => {
       const { wrapper } = await mountRequest();
 
       expect(wrapper.text()).not.toContain("not listed");
-      expect(layout(wrapper)).toEqual(["option", "todo", "todo", "todo", "todo", "todo", "fold", "add", "option"]);
+      expect(layout(wrapper)).toEqual(["option", "todo", "todo", "todo", "todo", "todo", "add", "fold", "option"]);
       expect(liveTexts(wrapper)).toEqual(["task 1", "task 2", "task 3", "task 4", "task 5"]);
       expect(foldButton(wrapper).text()).toBe("Show all 12 todos");
 
@@ -680,6 +790,24 @@ describe("the todo lists of a request page", () => {
       expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
         selectedOptions: [], userInput: "Please work on [task 12](askhuman://todo/t12).", todoIds: ["t12"],
       })] })]);
+    });
+
+    it("keeps the editor focused as the sixth todo brings in the fold button", async () => {
+      store = Array.from({ length: 5 }, (_, i) => todo(`t${i + 1}`, `task ${i + 1}`));
+      const { wrapper } = await mountRequest();
+      expect(foldButton(wrapper).exists()).toBe(false);
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+      await addInput(wrapper).setValue("task 6");
+      press(addInput(wrapper).element, { key: "Enter", ...PRIMARY });
+      await flushPromises();
+      expect(liveRows(wrapper)).toHaveLength(6);
+      expect(document.activeElement).toBe(addInput(wrapper).element);
+      expect(foldButton(wrapper).text()).toBe("Show less");
+      expect(wrapper.find(".todo-add-wrap:has(.todo-add.editing) + .todo-show-all").exists()).toBe(true);
+      answerBox(wrapper).element.focus();
+      await flushPromises();
+      expect(wrapper.find(".todo-add-wrap:has(button.todo-add) + .todo-show-all").exists()).toBe(true);
     });
 
     it("expands the folded queue automatically when adding a todo past five", async () => {
@@ -741,6 +869,11 @@ describe("the todo lists of a request page", () => {
       const { wrapper } = await mountRequest();
       expect(wrapper.find(".todo-section").exists()).toBe(false);
       expect(layout(wrapper)).toEqual(["todo", "todo", "add", "option", "option"]);
+      const groups = wrapper.findAll(".options");
+      expect(groups).toHaveLength(2);
+      expect(groups[0].findAll(".option")).toHaveLength(2);
+      expect(groups[1].findAll(".option")).toHaveLength(2);
+      expect(groups[1].find(".todo-add-wrap").exists()).toBe(false);
       expect(liveTexts(wrapper)).toEqual(["tidy the logs", "bump the version"]);
       expect(wrapper.findAll(".option")[2].text()).toContain("Continue the conversation");
       expect(wrapper.findAll(".option")[3].text()).toContain("End the conversation");
@@ -796,7 +929,7 @@ describe("the todo lists of a request page", () => {
       store = Array.from({ length: 12 }, (_, i) => todo(`s${i + 1}`, `stop task ${i + 1}`));
       const { wrapper } = await mountRequest();
       expect(wrapper.text()).not.toContain("not listed");
-      expect(layout(wrapper)).toEqual(["todo", "todo", "todo", "todo", "todo", "fold", "add", "option", "option"]);
+      expect(layout(wrapper)).toEqual(["todo", "todo", "todo", "todo", "todo", "add", "fold", "option", "option"]);
       expect(foldButton(wrapper).text()).toBe("Show all 12 todos");
 
       await foldButton(wrapper).trigger("click");

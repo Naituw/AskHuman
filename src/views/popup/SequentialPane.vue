@@ -1,21 +1,14 @@
 <script setup lang="ts">
 // 旧版（顺序模式）：单题 / 实验开关关时——一次显示一个问题，上一步/下一步左右滑动切换。
-import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
 import { useWorkspace } from "./inboxWorkspace";
 import AnswerComposer from "./AnswerComposer.vue";
-import TodoAddRow from "./TodoAddRow.vue";
-import TodoQueueFoldButton from "./TodoQueueFoldButton.vue";
-import TodoCounts from "./TodoCounts.vue";
-import TodoClaimBadge from "../todos/TodoClaimBadge.vue";
-import TodoRowActions from "./TodoRowActions.vue";
-import { optionDisplayText } from "./optionDisplay";
+import QuestionOptions from "./QuestionOptions.vue";
 
 import type { NoteMemberAttrs } from "./pageMemberLink";
 
 defineProps<{ memberAttrs?: NoteMemberAttrs; dockTargetId?: string }>();
-const { t } = useI18n();
 const workspace = useWorkspace();
 const {
   request,
@@ -35,17 +28,7 @@ const {
   currentQuestion,
   projectPath,
   viewSource,
-  chosen,
-  single,
   selectOnly,
-  optionHotkey,
-  liveTodoOptions,
-  todoClaims,
-  todoDiscussions,
-  isTodoCompleting,
-  addedTodoId,
-  todoAddRowIndex,
-  toggle,
 } = usePopupContext();
 </script>
 
@@ -90,47 +73,7 @@ const {
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       >{{ currentQuestion?.message }}</pre>
 
-      <div v-if="currentQuestion && currentQuestion.predefinedOptions.length" class="options">
-        <template v-for="(opt, i) in currentQuestion.predefinedOptions" :key="i">
-          <!-- The fold toggle and add row of a live todo queue sit right after its last todo (docs/specs/todo-list-actions.md D9–D10). -->
-          <template v-if="todoAddRowIndex(current) === i">
-            <TodoQueueFoldButton />
-            <TodoAddRow />
-          </template>
-          <div
-            class="option"
-            :class="{
-              selected: chosen.includes(opt.text),
-              single,
-              'todo-completing': liveTodoOptions && isTodoCompleting(opt.todoId),
-              'todo-added': liveTodoOptions && !!opt.todoId && addedTodoId === opt.todoId,
-            }"
-            :data-todo-id="liveTodoOptions && opt.todoId ? opt.todoId : undefined"
-            @click="toggle(current, opt.text)"
-          >
-            <span class="check" :class="{ radio: single }" data-find-skip>{{ liveTodoOptions && isTodoCompleting(opt.todoId) ? "✓" : single ? "" : (chosen.includes(opt.text) ? "✓" : "") }}</span>
-            <span class="label">
-              <TodoClaimBadge v-if="liveTodoOptions && opt.todoId && todoClaims.has(opt.todoId)" :agent="todoClaims.get(opt.todoId)!" />
-              <span v-else-if="liveTodoOptions && opt.todoId" class="todo-option-badge" data-find-skip>{{ t("popup.todos.badge") }}</span>
-              <span v-if="opt.recommended" class="rec-badge" data-find-skip><span class="rec-badge-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>{{ t("popup.recommended") }}</span></span>
-              <span class="option-copy">
-                <span :data-find-seg="`${findPrefix}q-${current}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
-                <TodoCounts
-                  v-if="liveTodoOptions && opt.todoId"
-                  :attachments="opt.todoAttachments?.length"
-                  :discussion="todoDiscussions.get(opt.todoId)"
-                />
-              </span>
-            </span>
-            <TodoRowActions v-if="liveTodoOptions && opt.todoId" :todo-id="opt.todoId" />
-            <kbd v-if="optionHotkey(i)" class="opt-sc" data-find-skip>{{ optionHotkey(i) }}</kbd>
-          </div>
-        </template>
-        <template v-if="todoAddRowIndex(current) >= currentQuestion.predefinedOptions.length">
-          <TodoQueueFoldButton />
-          <TodoAddRow />
-        </template>
-      </div>
+      <QuestionOptions v-if="currentQuestion?.predefinedOptions.length" :q-index="current" :options="currentQuestion.predefinedOptions" />
 
       <AnswerComposer v-if="!selectOnly" :q-index="current" :dock-target-id="dockTargetId" />
     </div>

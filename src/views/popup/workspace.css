@@ -195,7 +195,8 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .options .option { padding: 9px 11px; border: 0; border-radius:0; min-height:36px; line-height:1.45; box-shadow:none; }
 .inbox-workspace .options .option:first-child { border-radius: var(--ws-radius) var(--ws-radius) 0 0; }
 .inbox-workspace .options .option:last-child { border-bottom-left-radius:var(--ws-radius); border-bottom-right-radius:var(--ws-radius); }
-.inbox-workspace .options .option + .option {
+.inbox-workspace .options .option + :is(.option,.todo-add-wrap),
+.inbox-workspace .options .todo-show-all {
   background-image:linear-gradient(var(--ws-rule),var(--ws-rule));
   background-size:calc(100% - 52px) var(--hairline); background-position:39px top; background-repeat:no-repeat;
 }
@@ -386,14 +387,38 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .workspace-index { display:grid; place-items:center; width:22px; height:22px; border-radius:50%; color:var(--text-secondary); background:var(--ws-soft); font-size:12px; font-weight:520; }
 .workspace-index.active { background:var(--ws-blue); color:white; font-weight:650; }
 .inbox-workspace .options .option { padding:9px 13px; gap:10px; }
-.inbox-workspace .option:not([data-todo-id]) .label { display:flex; align-items:baseline; gap:7px; min-width:0; }
-.inbox-workspace .option .label > :not(.rec-badge) { min-width:0; }
+/* Badges keep their intrinsic size. Only the text column wraps, including attachment counts. */
+.inbox-workspace .option :is(.label,.option-copy) { min-width:0; }
+.inbox-workspace .option:not([data-todo-id]) .label { display:flex; align-items:baseline; gap:7px; }
 .inbox-workspace .option .rec-badge { order:1; flex:none; margin:0; }
 .inbox-workspace .option .rec-badge-pill { padding:1px 5px; border-radius:4px; font-size:10px; color:var(--ws-good); background:var(--ws-green); }
 .inbox-workspace .option .rec-badge-pill svg { display:none; }
 .inbox-workspace .option .opt-sc { font-variant-numeric:tabular-nums; min-width:2.2em; text-align:right; }
 .inbox-workspace .option .check { width:16px; height:16px; min-width:16px; }
 .inbox-workspace .option:not(.selected) .check { border-color:var(--ws-check); }
+/* Both actions span the group. Keep the add affordance at the label inset. */
+.inbox-workspace .todo-add-wrap :is(.todo-add,.todo-entry), .inbox-workspace .todo-show-all { font-size:13px; }
+.inbox-workspace .options :is(button.todo-add,.todo-show-all) {
+  min-height:38px; padding:9px 13px; line-height:20px;
+  cursor:pointer; border:0; border-radius:0; font-weight:400; color:var(--text-secondary);
+}
+.inbox-workspace .options .todo-add-wrap {
+  --plus-start:39px; --plus-width:14px; --plus-gap:5px;
+  --editor-start:calc(var(--plus-start) - 8px);
+}
+.inbox-workspace .options button.todo-add { padding-inline-start:var(--text-start); }
+.inbox-workspace .options :is(button.todo-add,.todo-show-all):hover:not(:disabled) { background-color:var(--ws-hover); }
+.inbox-workspace .options .todo-add-wrap:first-child button.todo-add {
+  border-top-left-radius:var(--ws-radius); border-top-right-radius:var(--ws-radius);
+}
+.inbox-workspace .options :is(.todo-add-wrap:last-child button.todo-add,.todo-show-all) {
+  border-bottom-left-radius:var(--ws-radius); border-bottom-right-radius:var(--ws-radius);
+}
+.inbox-workspace .options .todo-add-ico svg { width:var(--plus-width); height:var(--plus-width); }
+.inbox-workspace .options .todo-add.editing { min-width:0; margin-inline-end:13px; }
+.inbox-workspace .options .todo-add.editing:focus-within { box-shadow:inset 0 0 0 1px var(--accent); }
+.inbox-workspace .options .todo-add.editing:has([aria-invalid="true"]) { box-shadow:none; }
+.inbox-workspace .options .todo-add-error { margin-inline:var(--text-start) 13px; padding-inline:0; }
 .inbox-workspace .answer-composer .input-wrap { box-shadow:inset 0 1px 2px #0000000c; border:1px solid transparent; border-radius:10px; background:var(--ws-soft); }
 .inbox-workspace .answer-composer .input-wrap:focus-within { background:var(--ws-group); border-color:color-mix(in srgb,var(--accent) 70%,transparent); box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 15%,transparent); }
 .inbox-workspace .popup-main .footer {

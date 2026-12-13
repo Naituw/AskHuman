@@ -2301,12 +2301,29 @@ mark.popup-find-hit-current,
    折叠区、What's next、Stop 确认共用：✓ 完成 / ✕ 删除在指针移入或键盘焦点进入该行时出现；
    ✓ 先划线、留 1 秒「撤销」；✕ 要再点一次「确认删除」。 */
 .todo-acts {
+  position: relative;
   flex: 0 0 auto;
   align-self: flex-start;
   display: flex;
   align-items: center;
   gap: 2px;
   margin-left: 2px;
+}
+/* The receipt occupies the space reserved for the two actions, without moving the text. */
+.todo-added-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  white-space: nowrap;
+  color: var(--ws-good, color-mix(in srgb, var(--accent-green) 60%, var(--text-primary)));
+  font-size: 11px;
+  font-weight: 550;
+}
+.todo-acts:is(:hover,:focus-within) .todo-added-label,
+.todo-acts:not(:hover,:focus-within) .todo-added-label ~ .todo-act {
+  opacity: 0;
 }
 .todo-act {
   flex: 0 0 auto;
@@ -2401,16 +2418,15 @@ mark.popup-find-hit-current,
 }
 @keyframes todo-added {
   from {
-    background: color-mix(in srgb, var(--accent) 24%, var(--control-bg));
+    background-color: color-mix(in srgb, var(--accent-green) 13%, transparent);
   }
   to {
-    background: var(--control-bg);
+    background-color: transparent;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .option.todo-added {
     animation: none;
-    background: color-mix(in srgb, var(--accent) 14%, var(--control-bg));
   }
 }
 
@@ -2434,7 +2450,7 @@ mark.popup-find-hit-current,
   cursor: default;
 }
 .todo-show-all:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .todo-show-all:disabled {
   opacity: 0.5;
@@ -2447,18 +2463,32 @@ mark.popup-find-hit-current,
   transform: rotate(180deg);
 }
 
-/* 清单末尾的添加行：虚线「＋ 添加待办」，点开后原地变成多行输入。 */
+/* The trigger and the single-line editor share a row. Only extra lines and errors grow it. */
 .todo-add-wrap {
+  --todo-error: color-mix(in srgb, #ff453a 65%, var(--text-primary));
+  --add-height: 38px;
+  --plus-start: 13px;
+  --plus-width: 18px;
+  --plus-gap: 10px;
+  --text-start: calc(var(--plus-start) + var(--plus-width) + var(--plus-gap));
+  --editor-start: 0px;
+  position: relative;
+  min-height: var(--add-height);
+  justify-content: center;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
+.todo-add-wrap.standalone {
+  --plus-start: 8px;
+  --plus-width: 11px;
+  --plus-gap: 6px;
+}
 .todo-add {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 9px 12px;
-  border: 1px dashed color-mix(in srgb, var(--text-primary) 24%, transparent);
+  padding: 8px 12px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
@@ -2471,6 +2501,7 @@ mark.popup-find-hit-current,
 button.todo-add {
   box-sizing: border-box;
   width: 100%;
+  padding-inline-start: calc(var(--text-start) - 1px);
 }
 button.todo-add:hover:not(:disabled) {
   background: var(--control-hover-bg);
@@ -2479,25 +2510,64 @@ button.todo-add:hover:not(:disabled) {
 button.todo-add:disabled {
   opacity: 0.5;
 }
+/* The plus stays in place while the trigger underneath becomes the editor. */
 .todo-add-ico {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 20px;
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset-inline-start: var(--plus-start);
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: var(--plus-width);
+  height: var(--add-height);
+  color: var(--text-secondary);
 }
 .todo-add-label {
   flex: 1 1 auto;
 }
 .todo-add.editing {
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--control-border));
+  align-items: center;
+  margin-block: 2px;
+  margin-inline-start: var(--editor-start);
+  padding: 3px 4px;
+  padding-inline-start: calc(var(--text-start) - var(--editor-start) - 1px);
+  gap: 8px;
   background: var(--control-bg);
-  box-shadow: var(--focus-ring), var(--clickable-shadow);
-  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
 }
-.todo-add.editing .todo-add-ico {
-  color: var(--accent);
+.todo-add.editing:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+.todo-add.editing:has([aria-invalid="true"]) {
+  border-color: var(--todo-error);
+}
+.todo-add-submit {
+  flex: none;
+  min-height: 26px;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  border: 0;
+  border-radius: 6px;
+  color: white;
+  background: var(--accent);
+  cursor: pointer;
+}
+.todo-add-submit:hover:not(:disabled) { filter: brightness(.94); }
+.todo-add-submit:disabled {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  cursor: default;
+}
+/* Keep the shortcut and the draft label in the same space so blur does not move the button. */
+.todo-add-hint > * { grid-area: 1 / 1; }
+.todo-add.editing:focus-within .todo-draft-label,
+.todo-add.editing:not(:focus-within) .todo-add-hint kbd,
+.popup-main:has(.todo-add.editing:focus-within) :is(.nav-primary, .nav-submit, .ng-finish) .sc {
+  visibility: hidden;
 }
 .todo-add-field {
   flex: 1 1 auto;
@@ -2519,8 +2589,6 @@ button.todo-add:disabled {
   background: transparent;
   color: var(--text-primary);
   font: inherit;
-  font-size: 14px;
-  line-height: 20px;
 }
 /* The editing row around the field already shows the focus ring; the global :focus-visible ring would draw a second box. */
 .todo-add-input:focus,
@@ -2531,7 +2599,9 @@ button.todo-add:disabled {
   color: var(--text-tertiary);
 }
 .todo-add-hint {
-  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  flex: none;
   align-self: center;
   font-size: 11px;
   line-height: 1;
@@ -2539,7 +2609,6 @@ button.todo-add:disabled {
   white-space: nowrap;
 }
 .todo-add-hint kbd {
-  margin-right: 3px;
   padding: 3px 5px;
   border: var(--hairline) solid var(--border);
   border-radius: 5px;
@@ -2549,19 +2618,17 @@ button.todo-add:disabled {
 }
 .todo-add-error {
   margin: 0;
-  padding: 0 2px;
-  font-size: 11px;
+  padding: 0 2px 6px;
+  font-size: 12px;
   line-height: 1.4;
   white-space: pre-wrap;
-  color: #ff453a;
+  overflow-wrap: anywhere;
+  color: var(--todo-error);
 }
-/* 项目还没有待办：折叠标题的位置只放一个强调色的「＋ 添加待办」。 */
 .todo-toggle.todo-entry {
-  padding-left: 7px;
-  color: var(--accent);
-}
-.todo-toggle.todo-entry:hover:not(:disabled) {
-  color: var(--accent);
+  font: inherit;
+  line-height: 20px;
+  padding-inline-start: calc(var(--text-start) - 1px);
 }
 .todo-toggle.todo-entry:disabled {
   opacity: 0.5;

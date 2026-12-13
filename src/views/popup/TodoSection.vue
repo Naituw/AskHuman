@@ -22,8 +22,6 @@ const {
   toggleTodo,
   completingTodoIds,
   addedTodoId,
-  todoAddOpen,
-  openTodoAdd,
   submitting,
 } = usePopupContext();
 
@@ -34,22 +32,7 @@ function onToggleOpen() {
 
 <template>
   <div v-if="todoSectionVisible" class="todo-section">
-    <!-- A project without a todo: the way to add one is all there is. -->
-    <template v-if="!todos.length">
-      <button
-        v-if="!todoAddOpen"
-        class="todo-toggle todo-entry"
-        type="button"
-        :disabled="submitting"
-        @click="openTodoAdd()"
-      >
-        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
-          <path d="M6 2v8M2 6h8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-        </svg>
-        <span class="todo-title">{{ t("popup.todos.add") }}</span>
-      </button>
-      <TodoAddRow v-else />
-    </template>
+    <TodoAddRow v-if="!todos.length" standalone />
     <template v-else>
       <button
         class="todo-toggle"

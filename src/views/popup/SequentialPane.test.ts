@@ -47,7 +47,8 @@ function mountPane(whatsNext: boolean, markdown = false) {
     renderedHtml: ref(""),
     viewSource: ref(false),
     onContentClick: vi.fn(),
-    chosen: ref<string[]>([]),
+    chosenByQ: ref<string[][]>([[]]),
+    verticalMode: ref(false),
     single: ref(false),
     selectOnly: ref(true),
     optionHotkey: vi.fn(() => null),
@@ -58,7 +59,8 @@ function mountPane(whatsNext: boolean, markdown = false) {
     todoDiscussions: ref(new Map([["todo-1", 3]])),
     isTodoCompleting: vi.fn(() => false),
     addedTodoId: ref<string | null>(null),
-    todoAddRowIndex: vi.fn(() => -1),
+    liveTodoLayout: ref("whatsNext"),
+    hasTodoList: ref(false),
     completingTodoIds: ref(new Set<string>()),
     confirmDeleteTodoId: ref<string | null>(null),
     submitting: ref(false),
@@ -90,6 +92,7 @@ describe("SequentialPane todo badge", () => {
     const rows = wrapper.findAll(".option");
     expect(rows[0].get(".todo-option-badge").text()).toBe("TODO");
     expect(rows[0].text()).toContain("ship the fix");
+    // Counts wrap with the task text, leaving the fixed badge and action columns alone.
     const counts = rows[0].get(".option-copy .todo-counts");
     expect(counts.findAll("[role=img]").map((icon) => icon.attributes("aria-label"))).toEqual([
       "Attachments · 2", "Discussion · 3",

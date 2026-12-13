@@ -13,7 +13,7 @@ import type { TodoEntry } from "../../lib/types";
 /** How long a completed row keeps its place, struck through, with "Undo" the only action left (as in the Todos window). */
 export const COMPLETE_GRACE_MS = 1000;
 /** How long a row that was just added stays lit. */
-const JUST_ADDED_MS = 1200;
+const JUST_ADDED_MS = 2000;
 
 export interface TodoActionsDeps {
   /** The project the request belongs to; empty = nowhere to write. */
@@ -187,7 +187,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
   }
 
   // ---- The add row --------------------------------------------------------------------------------------------
-  /** The add row is an input (not the dashed "Add a todo" row). */
+  /** An open editor may still hold an unfinished draft after focus leaves it. */
   const addOpen = ref(false);
   const addDraft = ref("");
   let pendingAddKey: { text: string; msgId: string } | null = null;
@@ -200,8 +200,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
     const el = addInputEl.value;
     if (!el) return;
     el.focus({ preventScroll: true });
-    // The whole add row (its border, hint and error line), not just the textarea: scrolling the textarea alone leaves
-    // the row's lower edge under the footer. The input is resized to its content a tick later, which looks again.
+    // Reveal the entire row, including its border and error line, above the footer.
     (el.closest<HTMLElement>(".todo-add-wrap") ?? el).scrollIntoView?.({ block: "nearest" });
   }
 
@@ -216,19 +215,20 @@ export function useTodoActions(deps: TodoActionsDeps) {
 
   /** Back to the one-line row; what was typed stays until the page is reused. */
   function closeTodoAdd() {
+    if (addBusy.value) return;
     addOpen.value = false;
     addError.value = "";
   }
 
-  async function submitTodoAdd() {
+  async function submitTodoAdd(continueEditing = false) {
     const text = addDraft.value.trim();
     const project = deps.projectPath.value;
     if (!text || !project || addBusy.value || deps.submitting.value) return;
     addBusy.value = true;
     addError.value = "";
+    let entry: TodoEntry;
     try {
       const remoteId = deps.remoteRequestId?.value;
-      let entry: TodoEntry;
       if (remoteId) {
         if (!pendingAddKey || pendingAddKey.text !== text) {
           pendingAddKey = { text, msgId: crypto.randomUUID() };
@@ -249,22 +249,26 @@ export function useTodoActions(deps: TodoActionsDeps) {
       } else {
         entry = await todosAdd(project, text);
       }
-      addDraft.value = "";
-      markAdded(entry.id);
-      // On the page at once (the end of the queue); the store's own order follows from the re-read.
-      deps.applyTodos([...deps.todos.value.filter((todo) => todo.id !== entry.id), entry]);
-      deps.revealAddedTodo();
-      await deps.loadTodos();
     } catch (error) {
-      addError.value = t("popup.todos.addFailed", { reason: String(error) });
-    } finally {
       addBusy.value = false;
+      addError.value = t("popup.todos.addFailed", { reason: error instanceof Error ? error.message : String(error) });
+      return;
     }
-    // The button or the key leaves the focus where it was; keep typing possible.
-    if (addOpen.value) {
-      await nextTick();
-      focusAddInput();
-    }
+
+    // The write acknowledged this item. Only a keyboard add with the caret still
+    // here continues the batch. A click or a move to the reply ends it.
+    const keepFocus = continueEditing && addInputEl.value === document.activeElement;
+    addDraft.value = "";
+    addOpen.value = keepFocus;
+    deps.applyTodos([...deps.todos.value.filter((todo) => todo.id !== entry.id), entry]);
+    deps.revealAddedTodo();
+    markAdded(entry.id);
+    // Inserting a row can detach the focused editor. Its blur is part of this
+    // submission, not a user leaving a new empty field.
+    await nextTick();
+    addBusy.value = false;
+    if (keepFocus && document.activeElement === document.body) focusAddInput();
+    await deps.loadTodos();
   }
 
   /** ⌘T: put the caret in the add row of the pane's list, or open the Todos window when the pane has none. */
@@ -312,6 +316,18 @@ export function useTodoActions(deps: TodoActionsDeps) {
     }
 
     const target = event.target;
+    if (target instanceof HTMLButtonElement && target.classList.contains("todo-add-submit")) {
+      if (event.key === "Enter" && mod && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        if (!composing) void submitTodoAdd();
+        return true;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeTodoAdd();
+        return true;
+      }
+    }
     // A bare Enter on one of the list's own buttons (✓ ✕, the add row) presses it, and does not send the answer
     // when bare Enter is the send key. Modified Enter stays the send shortcut.
     if (
@@ -325,8 +341,8 @@ export function useTodoActions(deps: TodoActionsDeps) {
     }
 
     if (!addInputEl.value || target !== addInputEl.value) return false;
-    // Composing: the input method owns the key.
-    if (composing) return true;
+    // Composing belongs to the IME. A pending write owns the submitted text.
+    if (composing || addBusy.value) return true;
     if (event.key === "Escape") {
       event.preventDefault();
       closeTodoAdd();
@@ -344,7 +360,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
         deps.insertNewline();
       } else if (send) {
         event.preventDefault();
-        void submitTodoAdd();
+        void submitTodoAdd(true);
       }
       // Otherwise (bare Enter while ⌘/Ctrl+Enter sends): the browser inserts the newline itself.
       return true;
