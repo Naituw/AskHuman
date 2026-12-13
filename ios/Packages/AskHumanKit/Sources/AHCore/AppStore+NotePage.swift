@@ -224,7 +224,8 @@ extension AppStore {
         guard form.hasReachedEnd else { return false }
         let offersMenu = offersDirectives(for: item)
         if case .preset = intent, !offersMenu { return false }
-        return form.wouldAnswer(intent, takesTodos: macTakesPickedTodos(item.macId), offersDirectives: offersMenu)
+        return form.wouldAnswer(intent, takesTodos: macTakesPickedTodos(item.macId),
+                                takesAttachmentAnnotations: allowsAttachmentAnnotations(item), offersDirectives: offersMenu)
     }
 
     /// nil enables this page action. A note-only wake confirmation and a blocked card keep their own result.

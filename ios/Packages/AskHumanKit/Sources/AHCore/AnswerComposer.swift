@@ -138,12 +138,14 @@ public final class AnswerComposer {
 
     var readyForSubmission: Bool { !isSending && !isPreparingAttachments }
 
-    /// A mixed page needs a response on the question card itself. Its body annotations qualify even
-    /// when no individual question is filled. Attachments count before they have acquired an upload ID.
-    func wouldAnswer(_ intent: RequestPageIntent, takesTodos: Bool, offersDirectives: Bool) -> Bool {
+    /// Body and attachment annotations on the question card can answer a mixed page without
+    /// filling an individual question. Reply attachments count before they have an upload ID.
+    func wouldAnswer(_ intent: RequestPageIntent, takesTodos: Bool, takesAttachmentAnnotations: Bool,
+                     offersDirectives: Bool) -> Bool {
         if case .preset(let text) = intent { return quickReplies.contains(text) && quickReplyTargets > 0 }
         if intent == .armed { return offersDirectives && directive != nil }
-        return !annotations.isEmpty || (takesTodos && !todoIds.isEmpty) || answers.contains {
+        if !annotations.isEmpty || (takesAttachmentAnnotations && attachmentAnnotationCount > 0) { return true }
+        return (takesTodos && !todoIds.isEmpty) || answers.contains {
             !$0.selected.isEmpty || !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }

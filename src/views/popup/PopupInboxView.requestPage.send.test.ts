@@ -894,6 +894,40 @@ describe("mixed page sends from the real footer", () => {
     expect(button().element.disabled).toBe(true);
   });
 
+  it.each(["design.md", "shot.png", "page.html"])("sends only the question's annotation on %s after the note receipt", async name => {
+    const host = holdSubmissions(rig);
+    const q = askToSend("q", 2);
+    const target = { kind: "attachment" as const, index: 0, path: `/tmp/${name}`, name };
+    form(q).annotatable = true;
+    form(q).message.files = [{ path: target.path, name, size: 100, isImage: name === "shot.png" }];
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    const member = pane("q").getComponent(PopupRegions).props("members").find(m => m.id === "q")!;
+    const annotations = member.contexts.ctx.attachmentAnnotations;
+    expect(button().element.disabled).toBe(true);
+    if (name === "shot.png") {
+      const mark = annotations.addImageMark(target, { kind: "pin", x: 0.5, y: 0.5 })!;
+      await flushPromises();
+      expect(button().element.disabled).toBe(false);
+      annotations.removeImageMark(target, mark.id);
+      await flushPromises();
+      expect(button().element.disabled).toBe(true);
+      expect(annotations.undoImageMark(target)).toBe(true);
+    } else if (name === "page.html") {
+      annotations.addHtmlEntry(target, {
+        kind: "element", label: "Save", selector: "#save", htmlSnippet: "<button>Save</button>",
+        bbox: { x: 0, y: 0, w: 60, h: 32 },
+      }, { width: 390, height: 640 });
+    } else {
+      annotations.addTextNote({ target, viewMode: "raw", quote: "Draft", note: "Why?" });
+    }
+    await flushPromises();
+    const attachmentAnnotations = annotations.serialize();
+    expect(attachmentAnnotations).toHaveLength(1);
+    expect(button().element.disabled).toBe(false);
+    await send();
+    await expectBatch(host, received(1, "n1"), ipc(2, "q", { answers: [answer()], directive: undefined, attachmentAnnotations }));
+  });
+
   it("counts Q options, but neither blank text nor a note's reply", async () => {
     const host = holdSubmissions(rig);
     const q = askToSend("q", 2);

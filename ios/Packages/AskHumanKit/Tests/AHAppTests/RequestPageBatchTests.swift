@@ -1039,6 +1039,47 @@ final class RequestPageBatchTests: RequestPageTestCase {
         XCTAssertEqual(store.pageSendBlock(capture()), .paused)
     }
 
+    func testQuestionAttachmentAnnotationAloneSendsAfterTheNoteReceipt() async throws {
+        for (name, mime) in [("design.md", "text/markdown"), ("shot.png", "image/png"), ("page.html", "text/html")] {
+            let n = note(1)
+            var q = questionCard()
+            q.view!.ask!.message.files = [AssetRef(assetId: "a", name: name, size: 100, mime: mime, isImage: mime == "image/png")]
+            await open([n, q], hold: false)
+            let f = form(q)
+            let target = AttachmentAnnotationTarget.attachment(assetId: "a", name: name)
+            switch mime {
+            case "image/png":
+                let mark = try XCTUnwrap(f.addImageMark(for: target, geometry: .pin(x: 0.5, y: 0.5)))
+                XCTAssertNil(store.pageSendBlock(capture()))
+                f.removeImageMark(for: target, number: mark.number)
+                XCTAssertEqual(store.pageSendBlock(capture()), .paused)
+                XCTAssertTrue(f.undoImageMark(for: target))
+            case "text/html":
+                let button = HtmlAnnotationKind.element(label: "Save", selector: "#save", htmlSnippet: "<button>Save</button>",
+                                                        bbox: HtmlRect(x: 0, y: 0, w: 60, h: 32))
+                XCTAssertNotNil(f.addHtmlAnnotation(for: target, payload: button, viewport: HtmlViewport(width: 390, height: 640)))
+            default:
+                XCTAssertTrue(f.addTextAttachmentAnnotation(assetId: "a", name: name, viewMode: .raw, quote: "Draft", note: "Why?"))
+            }
+            XCTAssertEqual(f.answeredCount, 0)
+            XCTAssertNil(store.pageSendBlock(capture()), name)
+            try await store.send(f, item: q)
+            let sent = await backend.submissions
+            XCTAssertEqual(sent.map(\.requestId), ["n1", "q"], name)
+            XCTAssertEqual(sent.map(\.answers), [[AnswerItem(q: 0, sel: [0])], []], name)
+            XCTAssertEqual(sent.map(\.attachmentAnnotations), [[], f.attachmentAnnotations], name)
+        }
+    }
+
+    func testUnsupportedAttachmentAnnotationCannotSendAnEmptyQuestion() async {
+        let q = questionCard()
+        await open([note(1), q])
+        XCTAssertTrue(form(q).addTextAttachmentAnnotation(assetId: "a", name: "plan.md", viewMode: .raw, quote: "Plan", note: "Why?"))
+        await backend.setPageCapabilities(supported: false)
+        await eventually { !self.store.allowsAttachmentAnnotations(q) }
+        XCTAssertEqual(store.pageSendBlock(capture()), .paused)
+    }
+
     func testMixedPageS8Eligibility() async throws {
         struct Row {
             let name: String

@@ -92,6 +92,8 @@ extension MockBackend {
     func setPageCapabilities(supported: Bool = true) {
         state.macs[0].caps.away = supported
         state.macs[0].caps.answerTodos = supported
+        state.macs[0].caps.attachmentAnnotations = supported
+        state.macs[0].caps.htmlAnnotations = supported
         publish()
     }
 

@@ -1359,7 +1359,7 @@ export function usePopupCore(scope?: PopupScope) {
   function answersIntent(intent: SendIntent) {
     if (selectOnly.value && !strictChosen.value) return false;
     if (intent.kind === "preset") return !!intent.text.trim() && presetTargets() > 0;
-    return intent.kind === "armed" || hasAnyAnswer.value || annotations.hasAnnotations.value;
+    return intent.kind === "armed" || hasAnyContent.value;
   }
   function defaultSendIntent(): SendIntent {
     const directive = quickReply.quickReplyDirective.value;
@@ -2801,7 +2801,7 @@ export function usePopupCore(scope?: PopupScope) {
       }
     },
   });
-  // Body annotations can be sent on their own without filling a question or satisfying strict choice.
+  // Body and attachment annotations count as content without filling a question or satisfying strict choice.
   const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value ||
     attachmentAnnotations.hasAttachmentAnnotations.value ||
     (isNote.value && !!annotations.annotationEditor.value?.draft.trim()));
