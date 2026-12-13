@@ -366,6 +366,31 @@ test('CLI mode sends an AskHuman call without the 24 h timeout back, and deliver
   });
 });
 
+test('CLI mode exempts standalone agent help from the human wait timeout', async (t) => {
+  const host = await startHost(t);
+  const agent = host.agent();
+  await host.emit('agent/created', { agent, source: 'startup' });
+
+  for (const command of [
+    'AskHuman --agent-help',
+    'AskHuman --agent-help 2>&1 | head -80',
+    `env LANG=C "${host.config.executable}" --agent-help | head -n 60`,
+  ]) {
+    assert.equal(await host.waterfall('tools/pre-execute', bash(agent, randomUUID(), command)), 'host-default', command);
+  }
+  for (const command of [
+    'AskHuman "Explain --agent-help" -o yes',
+    'AskHuman --whats-next | head -80',
+    'AskHuman --agent-help && AskHuman "ready?"',
+    'AskHuman --whats-next; AskHuman --agent-help 2>&1 | head -60',
+    'AskHuman --agent-help | AskHuman --stdin',
+    'AskHuman agents title "Flash"; AskHuman --agent-help',
+  ]) {
+    const result = await host.waterfall('tools/pre-execute', bash(agent, randomUUID(), command, 120_000));
+    assert.equal(result.kind, 'deny', command);
+  }
+});
+
 test('MCP mode registers the calling session before an AskHuman tool call', async (t) => {
   const host = await startHost(t, { config: { cli: false, mcp: true } });
   const agent = host.agent();
@@ -395,6 +420,7 @@ test('a sub-agent is told not to use AskHuman and is refused when it does', asyn
 
   const refused = await host.waterfall('tools/pre-execute', bash(child, 's1', 'AskHuman "may I?"', LONG_TIMEOUT_MS));
   assert.deepEqual(refused, { kind: 'deny', reason: 'GUARD: you are a subagent.' });
+  assert.deepEqual(await host.waterfall('tools/pre-execute', bash(child, 's-help', 'AskHuman --agent-help')), refused);
   const mcp = await host.waterfall('tools/pre-execute', { agent: child, callId: 's2', name: 'mcp__askhuman__ask', arguments: {} });
   assert.equal(mcp.kind, 'deny');
   assert.equal(await host.waterfall('tools/pre-execute', bash(child, 's3', 'ls')), 'host-default');

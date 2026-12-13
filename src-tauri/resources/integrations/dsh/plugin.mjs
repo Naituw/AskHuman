@@ -173,9 +173,13 @@ function basename(value) {
   return name.endsWith(".exe") ? name.slice(0, -4) : name;
 }
 
-function isAskHumanCommand(command) {
+function askHumanCommandKind(command) {
   const allowed = new Set(["askhuman", "humaninloop", basename(CONFIG.programName), basename(CONFIG.executable)]);
-  for (const segment of command.split(/&&|\|\||[;|\n]/)) {
+  // DSH also reads help through "2>&1 | head -80". Only strip that display filter,
+  // so a second command in the same shell call still requires the long timeout.
+  const invocation = command.trim().replace(/\|[ \t]*head[ \t]+-(?:n[ \t]*)?\d+$/, "");
+  const segments = invocation.split(/&&|\|\||[;|\n]/);
+  for (const segment of segments) {
     const tokens = shellTokens(segment.trim());
     let index = 0;
     while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
@@ -184,9 +188,12 @@ function isAskHumanCommand(command) {
       index += 1;
       while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
     }
-    if (allowed.has(basename(tokens[index] ?? ""))) return true;
+    if (!allowed.has(basename(tokens[index] ?? ""))) continue;
+    const args = tokens.slice(index + 1);
+    if (args.at(-1) === "2>&1") args.pop();
+    return segments.length === 1 && args.length === 1 && args[0] === "--agent-help" ? "help" : "command";
   }
-  return false;
+  return undefined;
 }
 
 function shellCommandOf(exec) {
@@ -1115,15 +1122,15 @@ export function apply(ctx) {
       if (!st) return next();
       st.calls.set(exec.callId, { name: exec.name, args: boundedInput(exec.arguments) });
       const command = shellCommandOf(exec);
-      const askHumanCall = (command !== undefined && isAskHumanCommand(command)) || String(exec.name).startsWith(MCP_TOOL_PREFIX);
+      const cliCall = command === undefined ? undefined : askHumanCommandKind(command);
+      const askHumanCall = cliCall !== undefined || String(exec.name).startsWith(MCP_TOOL_PREFIX);
 
       if (st.subagent && CONFIG.subagentGuard && askHumanCall) {
         return { kind: "deny", reason: guardText ?? FALLBACK_GUARD_TEXT };
       }
-      // An AskHuman command waits for a person, so the shell must not move it to the background
-      // after its default timeout. The tool argument cannot be rewritten (it is frozen), so a call
-      // without the long timeout is sent back with the reason.
-      if (CONFIG.cli && command !== undefined && askHumanCall) {
+      // Standalone help returns immediately. Keep calls that may wait for a person in the
+      // foreground. The tool arguments are frozen, so return the required timeout to the caller.
+      if (CONFIG.cli && cliCall === "command") {
         const timeout = exec.arguments?.timeoutMs;
         if (typeof timeout !== "number" || timeout < ASK_TIMEOUT_MS) {
           return {
