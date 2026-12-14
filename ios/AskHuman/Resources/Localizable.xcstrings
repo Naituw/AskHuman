@@ -1470,16 +1470,6 @@
         }
       }
     },
-    "Another request is loading these todos." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "另一条请求正在加载这些待办"
-          }
-        }
-      }
-    },
     "Answer" : {
       "localizations" : {
         "zh-Hans" : {

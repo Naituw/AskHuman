@@ -128,7 +128,6 @@ ZH = {
     "%lld questions will be cancelled.": "将取消 %lld 个提问。",
     "%lld notes will be marked as received.": "将把 %lld 条留言标为已收到。",
     "Also discard %@.": "同时丢弃%@。",
-    "Another request is loading these todos.": "另一条请求正在加载这些待办",
     "Retry cancellation": "重试取消",
     "The Mac asked to wake the agent.": "Mac 要求唤醒 Agent。",
     "%lld note replies": "留言回复 %lld 条",

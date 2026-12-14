@@ -5,8 +5,8 @@ import AHStore
 // Todos of the Macs (docs/specs/ios-todos.md §7): a Mac's projects, the todos of a project, writes to
 // them, and the nudge that tells the screen something changed.
 //
-// Every call is a request with exactly one answer; the answers are routed by key to whoever waits.
-// Nothing here is kept: the todos live on the Macs, the phone only shows them.
+// Each wire request has one reply, routed by key. Concurrent readers of a project's list share
+// the request until the reply arrives. The engine keeps no list cache.
 
 /// The answer a request to a Mac waits for. The mailboxes (`todoBoxes`) began as the todo screen's and now hold
 /// every request-and-one-answer read of a Mac (a session's history too): one place that fails them all when the
@@ -70,11 +70,37 @@ extension PhoneEngine {
     }
 
     public func todoList(macId: String, projectId: String) async throws -> ProjectTodos {
-        let reply = try await todoRequest(
-            TodoListGet(id: projectId), macId: macId, key: Self.todoListKey(macId, projectId), timeout: Self.todoReadTimeout
-        )
-        guard case .list(let list) = reply else { throw BackendError.invalid("reply") }
-        return list
+        let key = Self.todoListKey(macId, projectId)
+        let reader = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if todoListReaders[key] == nil {
+                    Task { await readTodoList(macId: macId, projectId: projectId, key: key) }
+                }
+                todoListReaders[key, default: [:]][reader] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelTodoListReader(reader, key: key) }
+        }
+    }
+
+    private func cancelTodoListReader(_ reader: UUID, key: String) {
+        // The reply has no request ID. Keep the read until it ends, even if another page takes over.
+        todoListReaders[key]?.removeValue(forKey: reader)?.resume(throwing: BackendError.cancelled)
+    }
+
+    private func readTodoList(macId: String, projectId: String, key: String) async {
+        let result: Result<ProjectTodos, Error>
+        do {
+            let reply = try await todoRequest(
+                TodoListGet(id: projectId), macId: macId, key: key, timeout: Self.todoReadTimeout
+            )
+            guard case .list(let list) = reply else { throw BackendError.invalid("reply") }
+            result = .success(list)
+        } catch {
+            result = .failure(error)
+        }
+        todoListReaders.removeValue(forKey: key)?.values.forEach { $0.resume(with: result) }
     }
 
     /// One todo by its id alone, with its thread: what a link in a message names (docs/specs/todo-collaboration.md 6.3).

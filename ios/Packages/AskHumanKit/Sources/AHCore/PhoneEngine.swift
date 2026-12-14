@@ -152,6 +152,8 @@ public actor PhoneEngine: RemoteBackend {
     /// Todo requests waiting for their answer (`PhoneEngine+Todos.swift`), and the Macs whose todo
     /// changes the screen wants to hear about.
     var todoBoxes: [String: ReplyMailbox<TodoReply>] = [:]
+    /// The project screen and answer forms can be waiting for the same Mac's list.
+    var todoListReaders: [String: [UUID: CheckedContinuation<ProjectTodos, Error>]] = [:]
     var wantedTodoWatches: Set<String> = []
     /// Numbers the session-history reads (`PhoneEngine+SessionHistory.swift`); a `reqId` only has to differ from
     /// the ones still waiting for an answer.

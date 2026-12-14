@@ -89,10 +89,7 @@ struct TodoPickCard: View {
         VStack(alignment: .leading, spacing: 3) {
             Text("Todos").font(.body.weight(.semibold))
             if let failure {
-                let reason: LocalizedStringKey = failure == .other("busy")
-                    ? "Another request is loading these todos."
-                    : TodoFailureTexts(failure, name: nil).title
-                Text(reason)
+                Text(TodoFailureTexts(failure, name: nil).title)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
