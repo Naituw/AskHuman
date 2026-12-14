@@ -172,7 +172,7 @@ fn probe_local() -> &'static str {
 /// Auto-detected preset icon for this machine, cached once per process.
 pub fn detect_local() -> &'static str {
     static DETECTED: OnceLock<&'static str> = OnceLock::new();
-    *DETECTED.get_or_init(probe_local)
+    DETECTED.get_or_init(probe_local)
 }
 
 #[cfg(test)]
