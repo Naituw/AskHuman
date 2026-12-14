@@ -2230,7 +2230,7 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
                 input: None,
             };
             return inbox
-                .submit(
+                .submit_completed(
                     &id,
                     crate::ipc::ClientMsg::DesktopV7(Box::new(
                         crate::ipc::DesktopOp::PopupConfirm {
@@ -2238,6 +2238,7 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
                             submission,
                         },
                     )),
+                    crate::app::popup_inbox::CompletionFeedback::Cancelled,
                 )
                 .await;
         }
@@ -2264,7 +2265,13 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
                 }
             }
         };
-        return inbox.submit(&id, message).await;
+        return inbox
+            .submit_completed(
+                &id,
+                message,
+                crate::app::popup_inbox::CompletionFeedback::Cancelled,
+            )
+            .await;
     }
     if let Some(bridge) = app.try_state::<crate::app::GuiBridge>() {
         bridge.send_cancel();

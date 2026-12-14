@@ -67,7 +67,7 @@ describe("canceling a real mixed request page", () => {
       else step!.resolve();
       await flushPromises();
     }
-    async function terminal(requestId: string, winner = "popup", completion?: "sent", keepDraft?: boolean) {
+    async function terminal(requestId: string, winner = "popup", completion?: "sent" | "cancelled", keepDraft?: boolean) {
       emit("popup-inbox-terminal", { requestId, winner, completion, keepDraft });
       await flushPromises();
     }
@@ -1000,5 +1000,64 @@ describe("canceling a real mixed request page", () => {
     expect(rig.inbox.find(".inbox-close-dialog").exists()).toBe(true);
     expect(dialog().exists()).toBe(false);
     expect(wire.calls).toEqual([]);
+  });
+
+  it("lifts the executing dialog and animates a full mixed-page cancellation into the successor", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const wire = host();
+    await seed(ask(), askToSend("b", 4, { agentSessionId: "other" }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await clickCancel();
+      for (const id of ["n1", "n2"]) { await wire.settle(id); await wire.terminal(id, "popup", "sent"); }
+      await wire.settle("q");
+      await wire.terminal("q", "popup", "cancelled");
+      expect(dialog().exists()).toBe(false);
+      expect(rig.pane("q").attributes("data-answer-phase")).toBe("out");
+      expect(rig.inbox.get('.inbox-entry:has([data-inbox-row="q"])').classes()).toContain("inbox-entry-collapse");
+      await vi.advanceTimersByTimeAsync(126);
+      await flushPromises();
+      expect(rig.pane("b").attributes("data-answer-phase")).toBe("in");
+      await vi.advanceTimersByTimeAsync(174);
+      await flushPromises();
+      expect(rows()).toEqual(["b"]);
+      expect(rig.inbox.find("[data-completion-phase]").exists()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("animates active folded-row All received and keeps background All received silent", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const wire = host();
+    await rig.mountInbox(
+      noteToSend("n1", 1), noteToSend("n2", 2),
+      { ...noteToSend("m1", 3, "Other"), agentSessionId: "other" },
+      { ...noteToSend("m2", 4, "Other"), agentSessionId: "other" },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Background folded row clears without animating the active page.
+      await rig.inbox.get('.inbox-entry:has([data-inbox-row="m1"]) .flag-ack').trigger("click");
+      await flushPromises();
+      await wire.settle("m1");
+      await wire.settle("m2");
+      expect(rig.inbox.find("[data-completion-phase]").exists()).toBe(false);
+      expect(rows()).toEqual(["n1"]);
+
+      // Active folded row animates out into the successor and collapses its row.
+      await rig.arrive(askToSend("b", 5, { agentSessionId: "third" }));
+      await rig.inbox.get('.inbox-entry:has([data-inbox-row="n1"]) .flag-ack').trigger("click");
+      await flushPromises();
+      await wire.settle("n1");
+      await wire.settle("n2");
+      expect(rig.pane("n1").attributes("data-answer-phase")).toBe("out");
+      expect(rig.inbox.get('.inbox-entry:has([data-inbox-row="n1"])').classes()).toContain("inbox-entry-collapse");
+      await vi.advanceTimersByTimeAsync(126);
+      await flushPromises();
+      expect(rig.pane("b").attributes("data-answer-phase")).toBe("in");
+      await vi.advanceTimersByTimeAsync(174);
+      await flushPromises();
+      expect(rows()).toEqual(["b"]);
+      expect(rig.inbox.find("[data-completion-phase]").exists()).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 });

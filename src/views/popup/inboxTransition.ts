@@ -1,4 +1,4 @@
-export type CompletionFeedback = "sent" | "submitted";
+export type CompletionFeedback = "sent" | "submitted" | "cancelled";
 
 export const answerTransition = { exit: 126, enter: 174, queue: 300 } as const;
 

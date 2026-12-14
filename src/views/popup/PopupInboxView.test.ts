@@ -63,7 +63,7 @@ describe("shared popup navigation", () => {
           if (rejected === args!.requestId) throw "acknowledgement unavailable";
           emit("popup-inbox-terminal", { requestId: args!.requestId, winner: "popup", completion: "sent" });
         }
-        if (command === "cancel_popup") emit("popup-inbox-terminal", { requestId: args!.requestId, winner: "popup" });
+        if (command === "cancel_popup") emit("popup-inbox-terminal", { requestId: args!.requestId, winner: "popup", completion: "cancelled" });
       });
     }
 
@@ -137,9 +137,10 @@ describe("shared popup navigation", () => {
       expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["c"]);
     });
 
-    it("acknowledges only the current note for Cancel current request", async () => {
+    it("acknowledges only the current note for Cancel current request and animates its departure", async () => {
       setup([note("a"), request("b"), note("c")]);
       await start();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await close();
       const current = wrapper.get(".inbox-close-dialog button:nth-last-child(2)");
       expect(current.text()).toContain("1 note will be marked as read");
@@ -147,7 +148,33 @@ describe("shared popup navigation", () => {
       await flushPromises();
       expect(calls("submit_popup")).toEqual([{ requestId: "a", submission: ack }]);
       expect(calls("cancel_popup")).toEqual([]);
+      expect(wrapper.find('[data-inbox-request="a"]').attributes("data-answer-phase")).toBe("out");
+      expect(wrapper.find(".inbox-entry-collapse").exists()).toBe(true);
+      await vi.advanceTimersByTimeAsync(126); await flushPromises();
+      expect(wrapper.find('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("in");
+      await vi.advanceTimersByTimeAsync(174); await flushPromises();
       expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["b", "c"]);
+    });
+
+    it("animates Cancel current request for an Ask while keeping Cancel all instant", async () => {
+      setup([request("a"), request("b"), request("c")]);
+      await start();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await close();
+      await wrapper.get(".inbox-close-dialog button:nth-last-child(2)").trigger("click");
+      await flushPromises();
+      expect(wrapper.find('[data-inbox-request="a"]').attributes("data-answer-phase")).toBe("out");
+      expect(wrapper.find(".inbox-entry-collapse").exists()).toBe(true);
+      await vi.advanceTimersByTimeAsync(126); await flushPromises();
+      expect(wrapper.find('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("in");
+      await vi.advanceTimersByTimeAsync(174); await flushPromises();
+      expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["b", "c"]);
+
+      await close();
+      await wrapper.get(".inbox-cancel").trigger("click");
+      await flushPromises();
+      expect(wrapper.attributes("data-completion-phase")).toBeUndefined();
+      expect(wrapper.findAll(".inbox-row")).toHaveLength(0);
     });
 
     it("confirms when a note has a draft and keeps it if the user continues", async () => {
@@ -539,9 +566,23 @@ describe("shared popup navigation", () => {
     expect(phase()).toBe("out");
     await tick(126); await tick(174); expect(phase()).toBeUndefined();
   });
-  it("never shows sent feedback for cancellation or an external winner", async () => {
+  it("animates a local cancellation into the successor and collapses its row", async () => {
+    await start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "cancelled" }); await flushPromises();
+    expect(phase()).toBe("out");
+    expect(wrapper.find('[data-inbox-request="a"]').attributes("data-answer-phase")).toBe("out");
+    expect(wrapper.find(".inbox-entry-collapse").exists()).toBe(true);
+    await tick(126); expect(phase()).toBe("in");
+    expect(wrapper.find('[data-inbox-request="b"]').isVisible()).toBe(true);
+    expect(wrapper.find('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("in");
+    await tick(174);
+    expect(phase()).toBeUndefined();
+    expect(wrapper.findAll(".inbox-row")).toHaveLength(1);
+  });
+  it("never animates a terminal without completion or with an external winner", async () => {
     await start(); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    emit("popup-inbox-terminal", { requestId: "a", winner: "slack", completion: "sent" }); await flushPromises();
+    emit("popup-inbox-terminal", { requestId: "a", winner: "slack", completion: "cancelled" }); await flushPromises();
     expect(phase()).toBeUndefined(); expect(wrapper.find(".inbox-completed-check").exists()).toBe(false);
     emit("popup-inbox-terminal", { requestId: "b", winner: "popup" }); await flushPromises();
     expect(wrapper.findAll(".inbox-row")).toHaveLength(0); expect(phase()).toBeUndefined();

@@ -923,6 +923,7 @@ export function usePopupCore(scope?: PopupScope) {
     const id = scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id;
     if (!id || !isRemote.value || dismissingRemote.value) return;
     dismissingRemote.value = true;
+    scope?.sending?.();
     try {
       await popupRemoteDismiss(id);
     } catch (err) {
@@ -2973,6 +2974,7 @@ export function usePopupCore(scope?: PopupScope) {
   async function doCancel() {
     if (submitting.value) return;
     submitting.value = true;
+    scope?.sending?.();
     submissionError.value = null;
     showCancelConfirm.value = false;
     try {

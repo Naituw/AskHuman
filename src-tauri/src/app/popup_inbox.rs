@@ -26,6 +26,7 @@ type SubmissionReply = oneshot::Sender<Result<(), String>>;
 pub enum CompletionFeedback {
     Sent,
     Submitted,
+    Cancelled,
 }
 struct PendingSubmission {
     reply: Option<SubmissionReply>,
@@ -116,15 +117,16 @@ impl Inner {
     /// remembered as pending until `settle_draft` or until `DRAFT_SETTLE` has passed.
     #[cfg(test)]
     fn finish_with(&mut self, id: &str, winner: &str, keep_draft: bool) -> Option<Terminal> {
-        self.finish_decision(id, winner, winner == "popup", keep_draft, None)
+        self.finish_decision_with_completion(id, winner, winner == "popup", keep_draft, None, None)
     }
-    fn finish_decision(
+    fn finish_decision_with_completion(
         &mut self,
         id: &str,
         winner: &str,
         this_desktop_won: bool,
         keep_draft: bool,
         cancel_reason: Option<String>,
+        explicit_completion: Option<CompletionFeedback>,
     ) -> Option<Terminal> {
         if !self.terminal.insert(id.to_owned()) {
             return None;
@@ -146,9 +148,12 @@ impl Inner {
             self.focus = None;
         }
         let submission = self.submissions.remove(id);
-        let completion = submission
-            .as_ref()
-            .and_then(|submission| submission.completion)
+        let completion = explicit_completion
+            .or_else(|| {
+                submission
+                    .as_ref()
+                    .and_then(|submission| submission.completion)
+            })
             .filter(|_| this_desktop_won);
         if let Some(reply) = submission.and_then(|submission| submission.reply) {
             let _ = reply.send(Ok(()));
@@ -619,6 +624,7 @@ impl Inbox {
             });
         }
     }
+    #[cfg(test)]
     pub async fn submit(&self, id: &str, message: ClientMsg) -> Result<(), String> {
         self.submit_inner(id, message, None).await
     }
@@ -697,8 +703,24 @@ impl Inbox {
     fn finish(&self, app: &AppHandle, id: String, winner: String, keep_draft: bool) {
         self.finish_decision(app, id, winner.clone(), winner == "popup", keep_draft, None)
     }
-    pub(super) fn clear_submission(&self, id: &str) {
-        self.inner.lock().unwrap().submissions.remove(id);
+    pub(super) fn finish_local_dismiss(&self, app: &AppHandle, id: String) {
+        let terminal = {
+            let mut state = self.inner.lock().unwrap();
+            // Drop any expired local submission metadata so local dismissal never reports a
+            // prior "sent" completion.
+            state.submissions.remove(&id);
+            state.finish_decision_with_completion(
+                &id,
+                "popup",
+                true,
+                false,
+                Some("local_dismiss".into()),
+                Some(CompletionFeedback::Cancelled),
+            )
+        };
+        if let Some(terminal) = terminal {
+            self.emit_terminal(app, &id, terminal);
+        }
     }
     pub(super) fn finish_decision(
         &self,
@@ -709,17 +731,23 @@ impl Inbox {
         keep_draft: bool,
         cancel_reason: Option<String>,
     ) {
-        let mut state = self.inner.lock().unwrap();
-        let Some(terminal) =
-            state.finish_decision(&id, &winner, this_desktop_won, keep_draft, cancel_reason)
-        else {
-            return;
-        };
-        drop(state);
-        self.clear_remote_assets_for(&id);
+        let terminal = self.inner.lock().unwrap().finish_decision_with_completion(
+            &id,
+            &winner,
+            this_desktop_won,
+            keep_draft,
+            cancel_reason,
+            None,
+        );
+        if let Some(terminal) = terminal {
+            self.emit_terminal(app, &id, terminal);
+        }
+    }
+    fn emit_terminal(&self, app: &AppHandle, id: &str, terminal: Terminal) {
+        self.clear_remote_assets_for(id);
         // The files the card's text linked to were only ever addressable while it was open.
         if let Some(linked) = app.try_state::<super::linked_files::LinkedFiles>() {
-            linked.forget(&id);
+            linked.forget(id);
         }
         let _ = app.emit("popup-inbox-terminal", terminal);
     }
@@ -1452,9 +1480,15 @@ mod tests {
                 Some(CompletionFeedback::Submitted),
                 Some("submitted"),
             ),
+            (
+                "popup",
+                Some(CompletionFeedback::Cancelled),
+                Some("cancelled"),
+            ),
             ("popup", None, None),
             ("slack", Some(CompletionFeedback::Sent), None),
             ("system", Some(CompletionFeedback::Submitted), None),
+            ("slack", Some(CompletionFeedback::Cancelled), None),
         ] {
             let mut state = Inner::default();
             state.insert(show("a"));
@@ -1478,6 +1512,44 @@ mod tests {
                 "Cancel and Ack must emit only once"
             );
         }
+    }
+    #[test]
+    fn explicit_cancelled_completion_replaces_stale_submission_for_local_dismiss() {
+        let mut state = Inner::default();
+        state.insert(show("a"));
+        state.submissions.insert(
+            "a".into(),
+            PendingSubmission {
+                reply: None,
+                completion: Some(CompletionFeedback::Sent),
+            },
+        );
+        state.submissions.remove("a");
+        let terminal = state
+            .finish_decision_with_completion(
+                "a",
+                "popup",
+                true,
+                false,
+                Some("local_dismiss".into()),
+                Some(CompletionFeedback::Cancelled),
+            )
+            .unwrap();
+        assert_eq!(terminal.completion, Some(CompletionFeedback::Cancelled));
+        assert_eq!(terminal.cancel_reason.as_deref(), Some("local_dismiss"));
+
+        state.insert(show("b"));
+        let remote_won = state
+            .finish_decision_with_completion(
+                "b",
+                "remote",
+                false,
+                false,
+                None,
+                Some(CompletionFeedback::Cancelled),
+            )
+            .unwrap();
+        assert_eq!(remote_won.completion, None);
     }
     #[test]
     fn late_terminal_retains_timed_out_intent_but_rejection_clears_it() {
