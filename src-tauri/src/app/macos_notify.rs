@@ -1,6 +1,7 @@
 //! Native macOS local notifications for persistent inbox mode, routed through the signed
 //! `AskHuman Inbox.app` bundle (`UNUserNotificationCenter`).
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
 use std::collections::HashSet;
 use tauri::AppHandle;
 
@@ -37,6 +38,7 @@ pub(crate) fn should_use_system_sound(popup_sound: &str) -> bool {
 }
 
 /// Format a compact inbox row into native notification title, subtitle, body, and thread key.
+#[allow(clippy::too_many_arguments)] // the arguments mirror the fields of one inbox row
 pub(crate) fn build_payload(
     id: &str,
     row_title: &str,
@@ -162,6 +164,10 @@ mod imp {
     }
 
     impl MacNotifier {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
         async fn ensure_helper(&self, app: &AppHandle) -> Result<(), String> {
             let mut guard = self.service.lock().await;
             if guard.helper.is_some() {
@@ -521,9 +527,13 @@ mod imp {
     #[derive(Default)]
     pub struct MacNotifier;
 
+    impl MacNotifier {
+        pub fn new() -> Self {
+            Self
+        }
+    }
+
     pub fn warmup(_app: &AppHandle, _persistent: bool) {}
-    pub fn post(_app: &AppHandle, _payload: NotificationPayload, _play_system_sound: bool) {}
-    pub fn retain_pending(_app: &AppHandle, _live_ids: &HashSet<String>) {}
     pub fn clear_all(_app: &AppHandle) {}
 
     pub async fn status(_app: &AppHandle) -> Result<NotificationStatus, String> {
@@ -545,7 +555,10 @@ mod imp {
     }
 }
 
-pub use imp::{clear_all, post, retain_pending, warmup, MacNotifier};
+pub use imp::{clear_all, warmup, MacNotifier};
+// Only the macOS inbox code posts or retains notifications.
+#[cfg(target_os = "macos")]
+pub use imp::{post, retain_pending};
 
 #[tauri::command]
 pub async fn inbox_notification_status(app: AppHandle) -> Result<NotificationStatus, String> {

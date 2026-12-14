@@ -1235,7 +1235,7 @@ pub(super) fn setup(
 ) -> tauri::Result<()> {
     let (generation, recovered) = ipc.host.expect("shared popup requires a host lease");
     app.manage(super::inbox_window::Mini::default());
-    app.manage(super::macos_notify::MacNotifier::default());
+    app.manage(super::macos_notify::MacNotifier::new());
     app.manage(
         Inbox::new(ipc.gui_tx, generation, recovered)
             .with_recovery(ipc.recoverable)
