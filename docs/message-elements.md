@@ -9,6 +9,7 @@ fixture named there cannot silently go away.
 
 | Family | What it is | In the register |
 |---|---|---|
+| Formatting | Inert markup, footnotes and read-only task lists. | `markdown-html`, `markdown-notes` |
 | Embed | A block inside the text, written as a fenced code block with a directive. | `html-preview`, `mermaid` |
 | Reference | A Markdown link or image that names something outside the message. | `file-link`, `todo-ref` |
 | Attachment | A file that travels beside the text, not inside it. | `attachment` |
@@ -50,4 +51,4 @@ Each element answers the same questions, one field each. A surface says whether 
    Flip the status when a surface ships.
 4. Name every element on this page's tables if it introduces a new family.
 
-The elements today: `html-preview`, `mermaid`, `file-link`, `todo-ref`, `attachment`.
+The elements today are `markdown-html`, `markdown-notes`, `html-preview`, `mermaid`, `file-link`, `todo-ref` and `attachment`.

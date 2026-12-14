@@ -2,12 +2,71 @@
   "version": 1,
   "description": "The register of message elements: what a message can show besides plain Markdown, and what every surface does with it. docs/message-elements.md explains it; scripts/message-elements.node-test.mjs checks it against the repository.",
   "families": {
+    "formatting": "Inert formatting in ordinary Markdown.",
     "embed": "A block inside the text, written as a fenced code block with a directive.",
     "reference": "A Markdown link or image that names something outside the message.",
     "attachment": "A file that travels beside the text, not inside it."
   },
   "surfaces": ["desktop", "phone", "im"],
   "elements": [
+    {
+      "name": "markdown-notes",
+      "family": "formatting",
+      "syntax": "Markdown footnote references and definitions, and list items starting with [ ], [x] or [X].",
+      "desktop": {
+        "status": "shipped",
+        "behavior": "In messages and Markdown files, show numbered references, visible definitions and read-only checkboxes."
+      },
+      "phone": {
+        "status": "none",
+        "behavior": "No new rendering contract. Existing phone Markdown handling applies."
+      },
+      "im": {
+        "status": "none",
+        "behavior": "Use the channel's Markdown support."
+      },
+      "text": "The definition and list text remain searchable and selectable.",
+      "sidecar": "None.",
+      "capability": "none",
+      "legacy": "Existing clients receive the original Markdown.",
+      "security": "A footnote targets a fragment in the current content. Disabled checkboxes have no actions.",
+      "specs": ["docs/specs/persistent-popup-inbox.md"],
+      "fixtures": ["ios/Fixtures/wire-v1/markdown-notes.json"],
+      "implementations": ["src/lib/markdownNotes.ts", "src-tauri/src/attachment_markdown.rs"]
+    },
+    {
+      "name": "markdown-html",
+      "family": "formatting",
+      "syntax": "A limited set of HTML tags in Markdown prose, blocks and cells.",
+      "desktop": {
+        "status": "shipped",
+        "behavior": "Render allowlisted elements, reuse Markdown links and images, keep unknown placeholders visible."
+      },
+      "phone": {
+        "status": "shipped",
+        "behavior": "Same WebMarkdown renderer. Native fallback keeps readable text."
+      },
+      "im": {
+        "status": "none",
+        "behavior": "No new IM format. Delivery follows the channel Markdown rules."
+      },
+      "text": "Breaks separate lines. Code and escaped markup stay literal. Copy keeps table breaks and merged cells.",
+      "sidecar": "Existing inline file references only.",
+      "capability": "none",
+      "legacy": "Markup is shown as text.",
+      "security": "Only reconstructed elements with semantic attributes reach the page. Fenced HTML uses its separate sandbox.",
+      "specs": [
+        "docs/specs/markdown-html-compatibility.md"
+      ],
+      "fixtures": [
+        "ios/Fixtures/wire-v1/markdown-html.json"
+      ],
+      "implementations": [
+        "src/lib/markdownHtml.ts",
+        "src/lib/markdown.ts",
+        "ios/AskHuman/Resources/WebMarkdown/render.js"
+      ]
+    },
     {
       "name": "html-preview",
       "family": "embed",
@@ -76,7 +135,7 @@
       },
       "phone": {
         "status": "shipped",
-        "behavior": "Message links use the inline file map. Relative links inside a pending Markdown attachment open the native viewer on tap. The Mac resolves only the selected file."
+        "behavior": "Message links use the inline file map. A pending Markdown document may use relative links and, when flagged by the Mac, absolute project paths. Visible local images request a thumbnail. A tap opens the viewer."
       },
       "im": {
         "status": "shipped",
@@ -84,10 +143,10 @@
       },
       "text": "The label is the visible text for search, copy and annotation.",
       "sidecar": "inline_assets for message text, up to 32 targets. Markdown attachments carry no link list.",
-      "capability": "inline_assets for message text, attachmentLinks for on-demand attachment links",
+      "capability": "inline_assets for message text, attachmentLinks for tapped links, attachmentImages for visible thumbnails, optional projectFileLinks on eligible Markdown assets",
       "legacy": "An inert link whose label is readable.",
       "security": "Only paths the message names are registered; a relative path may not climb out of the project; a file:// URL with a remote host is ignored; larger than 10 MiB is reported as too large and not sent.",
-      "specs": ["docs/specs/remote-inline-assets.md"],
+      "specs": ["docs/specs/remote-inline-assets.md", "docs/specs/ios-temporary-markdown-links.md"],
       "fixtures": ["ios/Fixtures/wire-v1/inline_ref_keys.json", "ios/Fixtures/wire-v1/messages.json"],
       "implementations": [
         "src-tauri/src/inline_links.rs",

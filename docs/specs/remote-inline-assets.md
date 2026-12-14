@@ -26,27 +26,52 @@ This specification defines a cross-device sidecar mechanism (`inline_assets`) th
 
 ## Relative links in Markdown attachments on iOS
 
-Most readers never follow an attachment link. A pending question therefore carries only the
-original attachment. Sending, opening, searching or scrolling a Markdown file does **zero**
-extra link requests. The Mac builds no link list and reads no linked files. The phone draws
+[Project links in temporary reports](ios-temporary-markdown-links.md) extend this flow to absolute paths. The Mac sets the optional `projectFileLinks` flag on eligible Markdown assets. Older clients ignore it and an absent flag keeps relative-only behavior. The flag informs the UI. It does not authorize a path.
+
+On a pending message, opening project Markdown from a link in the body or from the file list
+uses the same viewer and link resolver. The Mac marks eligible project documents even if
+the message has no attachments. Only an explicit attachment can qualify for the temporary
+directory exception. History and confirmation views keep the resolver disabled.
+
+Sending, opening, searching or scrolling a Markdown file never fetches the targets of
+ordinary text links. The Mac builds no link list on send. The phone draws
 file icons from the document itself. The per-connection `attachmentLinks` capability lets
 the phone explain when the Mac needs an update.
 
-1. Only a tap sends `asset.link.get` with `reqId`, the parent `assetId` and one normalized
+1. A tap sends `asset.link.get` with `reqId`, the parent `assetId` and one normalized
    `refKey`. A line range stays on the phone. The phone never supplies a path to open.
 2. The Mac looks up the pending question, checks the original Markdown digest and finds the
-   matching authored link. Resolve it from the document's directory. Both the document and
-   the final file must be inside the project after resolving symlinks. For example,
+   matching authored link. Only an original Markdown attachment on this pending question
+   may also live in the system temporary directory. The Mac checks its ID against the
+   original file list, since the asset registry also contains files from message links
+   and previous taps. Resolve a relative path from the document's own directory, with
+   no fallback. Absolute paths name their targets directly. The final file must always
+   be inside the project after resolving symlinks. For example,
    `docs/release-notes/README.md` can link to both `v0.21.0.md` and `../../cliff.toml`.
 3. The Mac replies with `asset.link` containing the same `reqId` and one `asset` or a
    failure `reason`. The ordinary previewer and download cache handle the file. A nested
    document requires another tap. Returning to an open parent and selecting the same link
    reuses the successful lookup. Closing the request releases its registered files.
 
-This applies to relative file links in the current question. It leaves history, embedded
-images, browser links and the existing message-body file map unchanged. The simulator test
+This applies to file links in the current question. It leaves history, browser
+links and the existing message-body file map unchanged. The simulator test
 `SimulatorLiveTests/testAttachmentLinksOnlyFetchOnTap` measures the reads at each step using
 the installed Mac binary and a local broker.
+
+### Document images
+
+The `attachmentImages` capability adds an optional `image: true` to `asset.link.get`.
+The phone sends this request only when a local image in an eligible document intersects
+the native scroll viewport. The embedded WebView has the height of the entire document.
+Its own viewport would include images far below the fold.
+
+The resolver checks the same pending parent, digest and canonical project root as for
+links. It matches image references separately from ordinary links, requires a decodable
+image, and returns an `AssetRef` with a JPEG thumbnail. This request carries no original
+file bytes. Repeated references share a lookup. Tapping the thumbnail uses the returned
+asset ID in the existing gallery and its usual preview and original download path.
+Older Macs without the capability receive no image queries. The phone never loads
+external image URLs. See [the rendering cases](markdown-html-compatibility.md#8-项目图片与主题选图).
 
 ## Deterministic `ref_key` Normalization
 
