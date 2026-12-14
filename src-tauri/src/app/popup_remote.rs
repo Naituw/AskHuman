@@ -200,7 +200,7 @@ impl Inbox {
         if bytes.len() as u64 > wire::MAX_ASSET_BYTES {
             return Err("attachment too large".into());
         }
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = crate::ios::crypto::new_id();
         let mut events = self.upload_events.subscribe();
         let chunks = bytes.chunks(wire::ASSET_CHUNK_BYTES);
         let upload = wire::UploadBegin {
@@ -1081,6 +1081,30 @@ mod tests {
             perm_cancel,
             ClientMsg::DesktopV7(op) if matches!(*op, DesktopOp::PopupConfirm { ref submission, .. } if submission.dismiss)
         ));
+    }
+
+    #[tokio::test]
+    async fn popup_reply_upload_ids_fit_the_receiving_mac_binary_envelope() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let show = sample_remote_show("remote/r-att", true, "ask");
+        let request = show.remote_ref().unwrap();
+        inbox.insert_for_test(show);
+
+        for (name, mime) in [("shot.png", "image/png"), ("notes.txt", "text/plain")] {
+            let begin = tokio::select! {
+                result = inbox.upload(&request, name, mime, vec![1, 2, 3]) => panic!("unexpected upload result: {result:?}"),
+                message = rx.recv() => message.unwrap(),
+            };
+            let ClientMsg::DesktopV7(op) = begin else {
+                panic!("expected a desktop operation");
+            };
+            let DesktopOp::PopupUploadBegin { upload, .. } = *op else {
+                panic!("expected an upload");
+            };
+            assert_eq!(upload.scope.request_id.as_deref(), Some("orig-1"));
+            assert!(crate::ios::crypto::id_to_bytes(&upload.upload_id).is_some());
+        }
     }
 
     #[tokio::test]
