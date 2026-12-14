@@ -1,6 +1,6 @@
 # 会话标记与用户标题（Session Marks & User Titles）
 
-- 状态：**已定稿**（2026-12-14，七轮 AskHuman 对话对齐；视觉方向在原型中定稿）
+- 状态：**已定稿并已实现**（2026-12-14，七轮 AskHuman 对话对齐；视觉方向在原型中定稿；P1–P3 见 §7）
 - 分支：`feat/session-marks`（独立 Dev Worktree `../HumanInLoop-marks`）· 关联项目待办「支持给会话增加标记，在头像角落显示字母、符号等」
 - 范围：给本机会话加「角标 + 颜色 + 短标签」；让你在弹窗里直接改会话标题，并把它同步到终端与 Agent 原生界面
 - 前置阅读：[`session-title-sync.md`](session-title-sync.md)（标题流水线）、[`../architecture-invariants.md`](../architecture-invariants.md)「Session titles」
@@ -28,7 +28,7 @@
 | D13 | 改标题 | 弹窗会话详情里可以改标题（与标记同一个编辑器）。你改的标题**钉住**：Agent 之后再命名会被拒绝并被告知停止命名 |
 | D14 | 不提供「恢复自动命名」 | 钉住后 Agent 上下文里已有「停止命名」的指令，解除钉住会让 AskHuman 与终端失去同步。标题随时可再编辑；编辑器的「还原」只撤销未保存的修改 |
 | D15 | 标题同步范围 | AskHuman → 终端（Rex / tmux / Zellij / OSC 2）→ Agent 原生界面（沿用 `native_title` 的各宿主能力）。Antigravity（语言服务器只认 Agent 自己的进程）与 Codex 桌面版线程（只有桌面版自己的工具能改打开中的线程）没有 Daemon 侧通道，不写；终端同步仅 macOS（Daemon 靠读取 Agent 进程的环境找到终端），Linux / Windows 上标记与改标题照常可用，只是不同步终端 |
-| D16 | 新任务预填 | 新建任务表单「Agent」下方一行「标记（可选）」，复用编辑器的字符 + 颜色 + 标签 + 常用标记；不含标题。目标是另一台 Mac 时隐藏 |
+| D16 | 新任务预填 | 新建任务表单「Agent」下方一行「标记（可选）」，复用编辑器的字符 + 颜色 + 标签 + 常用标记；不含标题。只有**终端任务**有 launch id 可以追踪到会话，所以目标是另一台 Mac、或任务走桌面版（Codex / Cursor / Antigravity 桌面版、DeepSeek Harness）时整行隐藏 |
 
 ## 3. 数据模型
 
@@ -56,7 +56,7 @@
 
 - 新增一对 GUI→Daemon 请求 / 回复 `ClientMsg::SessionEdit { op }` / `ServerMsg::SessionEdit { result }`（与 `AgentMessage`、`DshOperation` 同类）；`op` 为 `setMark` 或 `setTitle`。`protocol_v7_wire_contract_is_frozen` 的两张变体表同步更新。
 - 读不走 Daemon：GUI Host 直接读 `session-marks.json`；每个 GUI Host 监视该文件，变化时发 Tauri 事件 `session-marks-updated`，各窗口重载（与 `todos-updated` 同一做法）。
-- 新任务预填：`RegisterLaunch` 增加可选 `mark`（`#[serde(default)]`，不升 `PROTOCOL_VERSION`）。Daemon 另存一张待应用表（≤ 30 分钟，因为 Agent 可能停在「信任此文件夹」很久，而原有的 launch watch 只有 60 秒），Agent 以该 launch id 首次上报会话时写入标记。
+- 新任务预填：`op` 还有 `armLaunchMark { agent, launchId, mark }`。终端任务在 `commands::new_task_launch` 里先创建私有 `LaunchRecord`（`record.id` 就是 helper 放进 Agent 环境的 launch id），**在打开终端之前**把标记交给 Daemon；Daemon 把它存在内存里的待应用表（≤ 30 分钟，因为 Agent 可能停在「信任此文件夹」很久，而原有的 launch watch 只有 60 秒；≤ 64 条，满了让最旧的；登记时顺手清掉过期的），Agent 以该 launch id 的首个事件上报会话时取出一次并写入标记（`apply_launch_mark`）。会话此时已经有标记（你抢先手动设了）则不覆盖。交给 Daemon 失败不阻止任务启动，只记一行日志。没有用 `RegisterLaunch`：它只服务 fork，新任务路径从不登记 launch watch；`armLaunchMark` 只是 `SessionEdit` 的 `op` 的一个新取值，不增减 `ClientMsg` / `ServerMsg` 的变体，也不升 `PROTOCOL_VERSION`；不认识它的旧 Daemon 会回错误，任务照常启动，只是没有标记。
 
 ## 5. 用户标题
 
@@ -81,8 +81,8 @@
 
 - **头像角标**：`SessionAvatar` 包装 `BrandBadge`，右下角叠一个角标；`MarkLabelPill` 是标签胶囊。
 - **右键菜单**（弹窗侧栏行、Console 侧栏行）：颜色色板、常用标记、「编辑标记与标题…」、「清除标记」。
-- **编辑器**（弹窗会话卡 / Console 详情头的 ✎）：标题输入、字符输入（含内置图标选择）、颜色、标签、常用标记；保存后显示逐层同步结果。
-- **新建任务表单**：见 D16。
+- **编辑器**（弹窗会话卡 / Console 详情头的 ✎）：标题输入、字段（`SessionMarkFields`：字符输入含内置图标选择、颜色、标签、常用标记）；保存后显示逐层同步结果。编辑器打开后一直保持，直到你关闭（点外部不关闭，免得改到一半丢掉）；「还原」只撤销未保存的修改。
+- **新建任务表单**（`NewTaskMark`）：收起时是一行（「添加标记…」，有标记时显示角标和标签 / 颜色名，旁边有「清除」），展开后就是编辑器的同一组字段；没动过的颜色跟随「还没有会话在用的第一个颜色」。标签超长时按钮置灰并说明原因；启动成功后清空并收起；启动失败保留，便于重试。
 - 文案走 i18n（`en` / `zh`），不在组件里写死。
 
 ## 7. 实现阶段与验收
@@ -91,7 +91,7 @@
 |---|---|
 | P1 | 标记存储、`SessionEdit::SetMark`、`session-marks-updated`、`useSessionMarks`、`SessionAvatar` 与全部显示面、右键菜单与编辑器（标记部分）、24 个内置图标与许可证 |
 | P2 | 标题编辑与同步：`pinned` 标题、Agent 命名拒绝、Daemon 侧终端层、原生写入、逐层结果 |
-| P3 | 新建任务表单预填、`RegisterLaunch.mark`、待应用表 |
+| P3 | 新建任务表单预填、`SessionEdit::ArmLaunchMark`、Daemon 的待应用表；字段从编辑器拆成 `SessionMarkFields` 供两处共用 |
 
 验收：`pnpm test`、`cargo test`、`cargo clippy -D warnings` 全绿；Dev Instance 下用假 Agent（伪造 `rex` / `tmux` / `zellij` 与 pty）验证标题同步的逐层结果；不在测试里碰真实会话或真实 home。真实会话的终端与原生标题同步由你挑一个会话改名再改回来验证。
 
@@ -99,5 +99,6 @@
 
 - 到达提示、小窗消息 toast、插话窗、fork 窗、待办认领徽章上的标记。
 - 跨设备同步（另立待办）。
+- 桌面版任务（Codex / Cursor / Antigravity 桌面版、DeepSeek Harness）的新任务预填：它们用 `operation_id` 走四套不同的后端，没有 launch id，表单里该行隐藏。要支持，得先让各后端把会话 id 回给表单。
 - Windows 上的终端标题同步。
 - Codex 桌面版的实时改名：先出内部 IPC 的评估报告，批准后才实现。
