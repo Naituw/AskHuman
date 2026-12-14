@@ -71,6 +71,14 @@ export function inboxSummary(request: PopupInboxRequest) {
   return { text: clipped ? text.slice(0, -1) : text, clipped };
 }
 
+/** While a remote body is loading, the origin Mac supplies an already flattened preview in its place. */
+export function inboxBody({ interaction, origin }: PopupInboxRequest): string {
+  if (interaction.type !== "ask") return "";
+  const text = interaction.request.message.text;
+  if (origin?.kind === "remote" && origin.bodyState !== "ready") return text;
+  return flattenMarkdown(text, PREVIEW_LINE_MAX);
+}
+
 /** What a request says, as one plain line that is not cut yet. */
 function inboxText(request: PopupInboxRequest): string {
   const interaction = request.interaction;
@@ -82,9 +90,9 @@ function inboxText(request: PopupInboxRequest): string {
   const preferMessage = req.whatsNext === true || req.async === true || request.kind === "stop";
   const firstFile = req.message.files[0]?.name ?? "";
   if (preferMessage) {
-    return flat(req.message.text) || firstFile || flat(req.questions[0]?.message ?? "");
+    return inboxBody(request) || firstFile || flat(req.questions[0]?.message ?? "");
   }
-  return flat(req.questions[0]?.message ?? "") || flat(req.message.text) || firstFile;
+  return flat(req.questions[0]?.message ?? "") || inboxBody(request) || firstFile;
 }
 export function inboxKind(request: PopupInboxRequest) {
   if (request.interaction.type === "ask" && request.interaction.request.async) return "note";

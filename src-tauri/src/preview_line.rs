@@ -13,8 +13,7 @@ use std::sync::LazyLock;
 /// The longest preview a row carries, in Unicode characters (scalar values).
 pub const MAX_CHARS: usize = 100;
 
-/// Lines that carry no words: a thematic break and the divider row of a table. (A code fence delimiter is the
-/// third kind and needs no pattern.)
+/// A thematic break and the divider row of a table.
 static NOISE_LINES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
     [
         Regex::new(r"^(?:[-*_]\s*){3,}$").expect("thematic break pattern"),
@@ -46,13 +45,12 @@ static MARKUP: LazyLock<Vec<Markup>> = LazyLock::new(|| {
         replace(r"^[-*+]\s+(?:\[[ xX]\]\s+)?", ""),
         replace(r"!\[([^\]]*)\]\([^)]*\)", "${1}"),
         replace(r"\[([^\]]+)\]\([^)]*\)", "${1}"),
-        replace(r"`([^`]+)`", "${1}"),
         replace(r"~~([^~]+)~~", "${1}"),
         replace(r"\*\*([^*]+)\*\*", "${1}"),
         emphasis(r"(^|[^A-Za-z0-9_])__([^_]+)__"),
         replace(r"\*([^*]+)\*", "${1}"),
         emphasis(r"(^|[^A-Za-z0-9_])_([^_]+)_"),
-        replace(r"[`*]", ""),
+        replace(r"\*", ""),
     ]
 });
 
@@ -98,6 +96,50 @@ fn unwrap_emphasis(pattern: &Regex, text: &str) -> String {
     out
 }
 
+// Match code and escapes before layout breaks. Other angle-bracketed text stays literal.
+static INLINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"`+([^`]+)`+|`+|\\<|&lt;([Bb][Rr]\s*/?)&gt;|<[Bb][Rr](?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?/?>"#)
+        .expect("preview inline tokens")
+});
+static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([0-9]+)`").unwrap());
+
+fn plain_line(line: &str) -> String {
+    // All source backticks are consumed here. Indexed spans keep their contents out of the markup rules.
+    let mut code = Vec::new();
+    let masked = INLINE.replace_all(line, |m: &regex::Captures<'_>| {
+        if let Some(literal) = m.get(1) {
+            code.push(&line[literal.range()]);
+            format!("`{}`", code.len() - 1)
+        } else if let Some(entity) = m.get(2) {
+            format!("<{}>", entity.as_str())
+        } else if let Some(escaped) = m[0].strip_prefix('\\') {
+            escaped.to_string()
+        } else if m[0].starts_with('`') {
+            String::new()
+        } else {
+            " ".to_string()
+        }
+    });
+    let text = strip_marks(masked.into_owned());
+    if code.is_empty() {
+        return text;
+    }
+    CODE.replace_all(&text, |m: &regex::Captures<'_>| {
+        code[m[1].parse::<usize>().unwrap()]
+    })
+    .into_owned()
+}
+
+fn strip_marks(line: String) -> String {
+    MARKUP.iter().fold(line, |text, markup| markup.apply(&text))
+}
+
+/// Summary-only peers can still send a Markdown heading. Keep the old cleanup for those lines,
+/// but never interpret a literal break in an already flattened preview.
+pub(crate) fn clip_peer_line(line: &str, max: usize) -> String {
+    clip(&strip_marks(line.trim().replace('`', "")), max)
+}
+
 /// Flattens Markdown to one plain line: the words of every line, without the marks around them, joined by a
 /// space. `stop_after` bounds the work, not the result: once more than `stop_after` characters are collected the
 /// rest of the text is not read, so the result is cut at a line, and its first `stop_after` characters are those of
@@ -105,18 +147,35 @@ fn unwrap_emphasis(pattern: &Regex, text: &str) -> String {
 fn flatten(text: &str, stop_after: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut length = 0;
+    let mut fence = "";
     // A lone `\r` ends a line too; the empty piece a `\r\n` leaves between its two characters is skipped as blank.
     for source in text.split(['\r', '\n']) {
         let line = source.trim();
-        if line.is_empty()
-            || line.starts_with("```")
-            || NOISE_LINES.iter().any(|pattern| pattern.is_match(line))
-        {
+        if line.is_empty() {
             continue;
         }
-        let stripped = MARKUP
-            .iter()
-            .fold(line.to_string(), |text, markup| markup.apply(&text));
+        if line.starts_with("```") || line.starts_with("~~~") {
+            let marker = &line[..line
+                .bytes()
+                .take_while(|b| *b == line.as_bytes()[0])
+                .count()];
+            if fence.is_empty() {
+                fence = marker;
+                continue;
+            }
+            if marker.starts_with(fence) && marker == line {
+                fence = "";
+                continue;
+            }
+        }
+        if fence.is_empty() && NOISE_LINES.iter().any(|pattern| pattern.is_match(line)) {
+            continue;
+        }
+        let stripped = if fence.is_empty() {
+            plain_line(line)
+        } else {
+            line.to_string()
+        };
         let words = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
         if words.is_empty() {
             continue;
@@ -132,7 +191,7 @@ fn flatten(text: &str, stop_after: usize) -> String {
 
 /// Cuts `text` after `max` characters and marks the cut with an ellipsis. A space the cut lands on goes with it,
 /// so there is never one in front of the ellipsis.
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         None => text.to_string(),
         Some((end, _)) => format!("{}…", text[..end].trim_end()),

@@ -20,6 +20,12 @@ final class HistoryHeadlineTests: XCTestCase {
         XCTAssertEqual(entry(request).headline, "Retry reads Keep writes as they are.")
     }
 
+    func testHistoryAndInboxKeepTheSameLiteralBreak() {
+        let request = sampleAsk(text: "首页<br>Home `甲<br>乙` List<T>")
+        XCTAssertEqual(request.previewLine, "首页 Home 甲<br>乙 List<T>")
+        XCTAssertEqual(entry(request).headline, request.previewLine)
+    }
+
     /// A report that opens with a title of two words is headlined by what it says, not by that title.
     func testAReportIsNotHeadlinedByItsTitleAlone() {
         let request = sampleAsk(text: "## 结论\n1. 标注过（已在 dev）：\n   在 SampleApp 的 dev 分支新增了入口")
@@ -76,7 +82,7 @@ final class RequestPreviewLineTests: XCTestCase {
     }
 
     func testAMessageWithoutWordsIsPreviewedByTheFirstQuestionThatHasSome() {
-        var request = sampleAsk(text: "---\n```\n```")
+        var request = sampleAsk(text: "---\n```\n```\n<br/>")
         request.ask?.questions = [
             QuestionView(text: "  ", options: []),
             QuestionView(text: "**Which** one?", options: []),

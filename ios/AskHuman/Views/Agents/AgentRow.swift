@@ -1,6 +1,5 @@
 import SwiftUI
 import AHCore
-import AHMarkdown
 import AHProtocol
 
 struct AgentRow: View {
@@ -69,7 +68,7 @@ struct AgentRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if item.view.state == "waiting", let preview = item.view.waitingPreview, !preview.isEmpty {
-                    Text(verbatim: MarkdownParser.plainText(preview))
+                    Text(verbatim: preview)
                         .font(.subheadline)
                         .lineLimit(2)
                 }

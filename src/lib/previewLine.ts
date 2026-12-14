@@ -12,9 +12,8 @@
 /** The longest preview a row carries, in Unicode characters (code points, not UTF-16 units). */
 export const PREVIEW_LINE_MAX = 100;
 
-/** Lines that carry no words: a code fence delimiter, a thematic break and the divider row of a table. */
+/** A thematic break and the divider row of a table. */
 const NOISE_LINES: readonly RegExp[] = [
-  /^```/,
   /^(?:[-*_]\s*){3,}$/,
   /^\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?$/,
 ];
@@ -30,14 +29,29 @@ const MARKUP: ReadonlyArray<readonly [RegExp, string]> = [
   [/^[-*+]\s+(?:\[[ xX]\]\s+)?/, ""],
   [/!\[([^\]]*)\]\([^)]*\)/g, "$1"],
   [/\[([^\]]+)\]\([^)]*\)/g, "$1"],
-  [/`([^`]+)`/g, "$1"],
   [/~~([^~]+)~~/g, "$1"],
   [/\*\*([^*]+)\*\*/g, "$1"],
   [/(^|[^A-Za-z0-9_])__([^_]+)__(?=[^A-Za-z0-9_]|$)/g, "$1$2"],
   [/\*([^*]+)\*/g, "$1"],
   [/(^|[^A-Za-z0-9_])_([^_]+)_(?=[^A-Za-z0-9_]|$)/g, "$1$2"],
-  [/[`*]/g, ""],
+  [/\*/g, ""],
 ];
+
+// Match code and escapes first. Only a real break separates words, never a placeholder such as <br-name>.
+const INLINE = /`+([^`]+)`+|`+|\\<|&lt;([Bb][Rr]\s*\/?)&gt;|<[Bb][Rr](?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/g;
+
+function plainLine(line: string): string {
+  // All source backticks are consumed in this pass, so indexed spans survive the markup rules unambiguously.
+  const code: string[] = [];
+  let text = line.replace(INLINE, (token, literal, entity) => {
+    if (literal !== undefined) return "`" + (code.push(literal) - 1) + "`";
+    if (token.startsWith("`")) return "";
+    if (token.startsWith("\\")) return token.slice(1);
+    return entity ? "<" + entity + ">" : " ";
+  });
+  for (const [pattern, replacement] of MARKUP) text = text.replace(pattern, replacement);
+  return code.length ? text.replace(/`(\d+)`/g, (_, index) => code[Number(index)]) : text;
+}
 
 /**
  * Flatten Markdown to one plain line: the words of every line, without the marks around them, joined by a space.
@@ -47,12 +61,21 @@ const MARKUP: ReadonlyArray<readonly [RegExp, string]> = [
 export function flattenMarkdown(raw: string, stopAfter = Number.POSITIVE_INFINITY): string {
   const parts: string[] = [];
   let length = 0;
+  let fence = "";
   for (const source of raw.split(/\r\n?|\n/)) {
     const line = source.trim();
-    if (!line || NOISE_LINES.some(pattern => pattern.test(line))) continue;
-    let text = line;
-    for (const [pattern, replacement] of MARKUP) text = text.replace(pattern, replacement);
-    text = text.trim().replace(/\s+/g, " ");
+    if (!line) continue;
+    const marker = /^(?:`{3,}|~{3,})/.exec(line)?.[0];
+    if (marker && !fence) {
+      fence = marker;
+      continue;
+    }
+    if (marker?.startsWith(fence) && marker === line) {
+      fence = "";
+      continue;
+    }
+    if (!fence && NOISE_LINES.some(pattern => pattern.test(line))) continue;
+    const text = (fence ? line : plainLine(line)).trim().replace(/\s+/g, " ");
     if (!text) continue;
     length += text.length + (parts.length ? 1 : 0);
     parts.push(text);

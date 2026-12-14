@@ -1,8 +1,8 @@
 import { inject, ref, type InjectionKey, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { ExperimentalConfig, PopupInboxRequest } from "../../lib/types";
-import { flattenMarkdown, clipPreview, PREVIEW_LINE_MAX } from "../../lib/previewLine";
-import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
+import { clipPreview, previewLine } from "../../lib/previewLine";
+import { inboxBody, inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import { pageCounts, type ProjectRows } from "./requestPageProjection";
 
@@ -40,14 +40,14 @@ export function workspaceTitleDrag(start: () => void) {
   }
 }
 
-function messageParts({ interaction, kind }: PopupInboxRequest) {
+function messageParts(request: PopupInboxRequest) {
+  const { interaction, kind } = request;
   const req = interaction.type === "ask" ? interaction.request : null;
   const first = req && !req.async && !req.whatsNext && kind !== "stop" ? req.questions[0] : undefined;
-  const plain = (s = "") => clipPreview(flattenMarkdown(s, PREVIEW_LINE_MAX));
   return {
-    body: plain(req?.message.text),
-    question: plain(first?.message),
-    answers: first?.predefinedOptions.map(option => plain(option.text)).filter(Boolean) ?? [],
+    body: clipPreview(inboxBody(request)),
+    question: previewLine(first?.message ?? ""),
+    answers: first?.predefinedOptions.map(option => previewLine(option.text)).filter(Boolean) ?? [],
   };
 }
 

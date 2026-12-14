@@ -105,6 +105,42 @@
       "expected": "| Col A | Col B | | 1 | 2 |"
     },
     {
+      "name": "layout breaks in headers and cells separate words before clipping",
+      "text": "| 首页<br>Home | 状态 |\n|---|---|\n| 甲<BR/>乙 | 已验<br />通过 |",
+      "max": 100,
+      "expected": "| 首页 Home | 状态 | | 甲 乙 | 已验 通过 |"
+    },
+    {
+      "name": "adjacent breaks, including a quoted attribute, collapse with whitespace",
+      "text": "<br>one<br  title=\"x > y\"> <Br/>\ntwo<br />",
+      "max": 100,
+      "expected": "one two"
+    },
+    {
+      "name": "literal tags, inline code and placeholders survive next to layout breaks",
+      "text": "甲<br>乙 `x<br>y` ``**<BR />**`` \\<br/> &lt;br&gt; List<T> <filename> <br-name> <bravo>",
+      "max": 100,
+      "expected": "甲 乙 x<br>y **<BR />** <br/> <br> List<T> <filename> <br-name> <bravo>"
+    },
+    {
+      "name": "code keeps its syntax, including fenced examples of a layout break",
+      "text": "Before<br>one\n````html\n```\n**x**<br>y\n````\n~~~\n# foo<br/>bar\n~~~\nAfter<br>two",
+      "max": 100,
+      "expected": "Before one ``` **x**<br>y # foo<br/>bar After two"
+    },
+    {
+      "name": "an empty layout carries no words",
+      "text": "<br> <BR />\n<br/>",
+      "max": 100,
+      "expected": ""
+    },
+    {
+      "name": "a layout break counts as one space and a literal break counts as four scalars",
+      "text": "🙂<br>甲`<br>`乙",
+      "max": 7,
+      "expected": "🙂 甲<br>…"
+    },
+    {
       "name": "a table without outer pipes loses its divider too",
       "text": "a | b\n--- | ---\n1 | 2",
       "max": 100,
@@ -136,7 +172,7 @@
     },
     {
       "name": "a text without words is empty",
-      "text": "---\n```\n\n   \n***",
+      "text": "---\n```\n\n   \n```\n***",
       "max": 100,
       "expected": ""
     },

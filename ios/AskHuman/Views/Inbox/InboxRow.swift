@@ -1,6 +1,5 @@
 import SwiftUI
 import AHCore
-import AHMarkdown
 import AHProtocol
 
 struct InboxRow: View {
@@ -63,7 +62,7 @@ struct InboxRow: View {
             }
             VStack(alignment: .leading, spacing: compact ? 5 : 4) {
                 header
-                Text(MarkdownParser.plainText(item.summary.preview))
+                Text(verbatim: item.summary.preview)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)

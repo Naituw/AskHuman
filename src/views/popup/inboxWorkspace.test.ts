@@ -3,6 +3,19 @@ import { compactList, workspaceTitleDrag } from "./inboxWorkspace";
 import { groupPages } from "./requestPageProjection";
 import { awayReport, note, permission, question, PROJECT } from "./pageProjection.testkit";
 
+it("keeps the same title and mini preview before and after a remote message arrives", () => {
+  const item = note("a", 1);
+  if (item.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+  const preview = "首页 Home 甲<br>乙 List<T>";
+  for (const bodyState of ["loading", "ready"]) {
+    item.origin = { kind: "remote", hostId: "mac", hostName: "Studio", originProjectKey: PROJECT,
+      displayProject: "App", originRequestId: "a", popupKind: "note", bodyState };
+    item.interaction.request.message.text = bodyState === "loading" ? preview : "首页<br>Home `甲<br>乙` List<T>";
+    const { projects } = groupPages([item], [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() });
+    expect(compactList(projects, new Set()).rows[0]).toMatchObject({ title: preview, body: preview });
+  }
+});
+
 it("counts a mixed page once, groups later notes and keeps permission prompts separate", () => {
   const { projects } = groupPages([
     note("a", 1), note("b", 2), question("q", 3), note("c", 4), awayReport("d", 5), permission("p", 6),

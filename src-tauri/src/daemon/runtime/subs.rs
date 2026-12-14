@@ -6,12 +6,12 @@ use super::*;
 /// session, cut as short as the preview of a request on this Mac, so one submenu does not mix two widths. A Mac that
 /// predates the preview rule sends its first line with the Markdown marks still on, and the rule takes them off.
 fn remote_tray_preview(preview: &str, session_title: Option<&str>) -> String {
-    let source = if preview.trim().is_empty() {
-        session_title.unwrap_or("")
+    let max = crate::daemon::request::TRAY_PREVIEW_MAX_CHARS;
+    if preview.trim().is_empty() {
+        crate::preview_line::preview_line(session_title.unwrap_or(""), max)
     } else {
-        preview
-    };
-    crate::preview_line::preview_line(source, crate::daemon::request::TRAY_PREVIEW_MAX_CHARS)
+        crate::preview_line::clip_peer_line(preview, max)
+    }
 }
 
 /// 是否有状态窗口在订阅。
@@ -249,10 +249,19 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
             continue;
         }
         let mirror = entry.mirror.lock().unwrap();
-        let preview = remote_tray_preview(
-            &mirror.summary.preview,
-            mirror.summary.session_title.as_deref(),
-        );
+        let preview = if let Some(line) = mirror
+            .view
+            .as_ref()
+            .map(crate::ios::gateway::requests::preview_of)
+            .filter(|s| !s.is_empty())
+        {
+            crate::preview_line::clip(&line, crate::daemon::request::TRAY_PREVIEW_MAX_CHARS)
+        } else {
+            remote_tray_preview(
+                &mirror.summary.preview,
+                mirror.summary.session_title.as_deref(),
+            )
+        };
         pending_requests.push(ipc::PendingRequestInfo {
             id: entry.request.ui_key.clone(),
             preview,
@@ -505,6 +514,10 @@ mod tests {
         assert!(preview.starts_with("abcdefghij abcdefghij "), "{preview}");
         assert!(preview.ends_with('…'), "{preview}");
         assert_eq!(remote_tray_preview("Deploy now?", None), "Deploy now?");
+        assert_eq!(
+            remote_tray_preview("甲 乙 甲<br>乙 List<T>", None),
+            "甲 乙 甲<br>乙 List<T>"
+        );
     }
 
     /// A Mac that predates the preview rule sends the first line of the message as it was written.

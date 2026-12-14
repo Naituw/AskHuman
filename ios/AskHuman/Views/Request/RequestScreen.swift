@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import AHCore
-import AHMarkdown
 import AHProtocol
 
 private extension RequestPageDiscardSummary {
@@ -547,7 +546,7 @@ private struct LoadingRequest: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 RequestHeader(item: item)
-                Text(MarkdownParser.plainText(item.summary.preview)).font(.body)
+                Text(verbatim: item.summary.preview).font(.body)
                 status
             }
             .readableWidth()

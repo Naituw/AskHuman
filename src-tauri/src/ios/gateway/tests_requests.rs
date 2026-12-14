@@ -885,7 +885,7 @@ fn the_preview_of_a_long_report_is_cut_after_the_limit() {
 fn a_message_without_words_is_previewed_by_the_first_question_that_has_some() {
     let (_, mut view) = sample_ask("p3");
     let ask = view.ask.as_mut().unwrap();
-    ask.message.text = "---\n```\n```".into();
+    ask.message.text = "---\n```\n```\n<br/>".into();
     ask.questions[0].text = "  ".into();
     ask.questions[1].text = "**Which** one?".into();
     assert_eq!(requests::preview_of(&view), "Which one?");
@@ -1030,6 +1030,30 @@ async fn the_inbox_lists_a_request_with_its_session_title_and_the_full_view_agre
         full.request.content_hash, titled.content_hash,
         "the summary describes this very view"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_phone_gets_the_same_literal_code_in_its_inbox_and_encrypted_push() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    phone.set_presence(true, false).await;
+    phone.clear_queue();
+    let (mut ask, mut view) = sample_ask("breaks");
+    let message = "首页<br>Home `甲<br>乙` List<T>";
+    Arc::make_mut(&mut ask).message.text = message.into();
+    view.ask.as_mut().unwrap().message.text = message.into();
+    let summary = requests::summarize(&view, 0);
+    assert_eq!(summary.preview, "首页 Home 甲<br>乙 List<T>");
+    fx.gateway.deliver(DeliverRequest {
+        view,
+        sink: Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: Vec::new(),
+    });
+    fx.settle().await;
+    let push = fx.pusher.last().unwrap();
+    assert_eq!(open_push(&phone, &push)["text"], summary.preview);
 }
 
 #[tokio::test(start_paused = true)]
