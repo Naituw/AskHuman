@@ -10,7 +10,9 @@ use crate::agents::native_title::{self, Level};
 use crate::agents::session_edit::{LayerId, LayerReport, LayerState, Op, TitleReport};
 use crate::agents::session_marks::Mark;
 use crate::agents::title_history::{self, TitleSource};
-use crate::agents::{session_marks, session_titles, title, title_sync};
+#[cfg(target_os = "macos")]
+use crate::agents::title_sync;
+use crate::agents::{session_marks, session_titles, title};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Instant;
