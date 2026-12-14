@@ -462,6 +462,9 @@ struct ServerState {
     select: SelectState,
     /// IM-created launches waiting to be associated with their lifecycle session.
     pending_launches: Mutex<Vec<PendingLaunchWatch>>,
+    /// The marks the new-task form chose for tasks that are still starting, by launch id: put on
+    /// the session when its Agent first reports under that id (docs/specs/session-marks.md §7).
+    launch_marks: Mutex<session_edit::LaunchMarks>,
     /// 控制台焦点会话表（spec gui-agent-console C8）：每个 agents 订阅者至多一条；
     /// watch 引擎按签名推 `AgentDetail` 帧。随订阅连接断开清理，不持久化。
     gui_focus: Mutex<Vec<GuiFocusEntry>>,
@@ -567,6 +570,7 @@ fn test_state_with_native(
         watch: Default::default(),
         select: Default::default(),
         pending_launches: Default::default(),
+        launch_marks: Default::default(),
         gui_focus: Default::default(),
         last_waiting: Default::default(),
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
@@ -1310,6 +1314,7 @@ async fn serve(
         watch: WatchState::default(),
         select: SelectState::default(),
         pending_launches: Mutex::new(Vec::new()),
+        launch_marks: Default::default(),
         gui_focus: Mutex::new(Vec::new()),
         last_waiting: Mutex::new(Vec::new()),
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),
@@ -2668,6 +2673,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         }
                         if let Some(launch_id) = launch_id.as_deref() {
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
+                            session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
                         if changed {
                             state.agents.persist();

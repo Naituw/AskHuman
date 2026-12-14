@@ -55,6 +55,12 @@ export default {
       labelInvalid: "标签最多 {n} 个字符，不支持 emoji。",
       saveFailed: "保存失败：{reason}",
     },
+    newTask: {
+      label: "标记（可选）",
+      add: "添加标记…",
+      clear: "清除",
+      hint: "任务启动后，它的会话会带上这个标记，方便和其他会话区分。",
+    },
     sync: {
       running: "正在同步标题…",
       done: "标题已同步",

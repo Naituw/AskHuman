@@ -12,10 +12,19 @@ use crate::agents::session_marks::Mark;
 use crate::agents::title_history::{self, TitleSource};
 use crate::agents::{session_marks, session_titles, title, title_sync};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Instant;
 
 /// How long the editor waits for the layers of one title. A layer still at work then is reported
 /// as queued and goes on in the background.
 const LAYER_BOUND: Duration = Duration::from_secs(8);
+
+/// How long a mark chosen in the new-task form waits for its task. An Agent reports within
+/// seconds; a terminal held at a login prompt can take longer.
+const LAUNCH_MARK_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// More tasks than a person starts at once: past this the oldest mark is dropped.
+const LAUNCH_MARK_CAP: usize = 64;
 
 pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, String> {
     match op {
@@ -29,6 +38,105 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
             session_id,
             title,
         } => set_title(state, agent, &session_id, &title).await,
+        Op::ArmLaunchMark {
+            agent,
+            launch_id,
+            mark,
+        } => arm_launch_mark(state, agent, &launch_id, &mark),
+    }
+}
+
+/// The marks chosen for tasks that are still starting, by launch id. They live in memory only: a
+/// daemon that restarts in between forgets them, and the task simply starts without its mark.
+#[derive(Default)]
+pub(super) struct LaunchMarks(HashMap<String, Armed>);
+
+struct Armed {
+    kind: AgentKind,
+    mark: Mark,
+    at: Instant,
+}
+
+impl LaunchMarks {
+    fn arm(&mut self, launch_id: &str, kind: AgentKind, mark: Mark, now: Instant) {
+        self.0
+            .retain(|_, armed| now.duration_since(armed.at) < LAUNCH_MARK_TTL);
+        if self.0.len() >= LAUNCH_MARK_CAP && !self.0.contains_key(launch_id) {
+            let oldest = self
+                .0
+                .iter()
+                .min_by_key(|(_, armed)| armed.at)
+                .map(|(id, _)| id.clone());
+            if let Some(oldest) = oldest {
+                self.0.remove(&oldest);
+            }
+        }
+        self.0.insert(
+            launch_id.to_string(),
+            Armed {
+                kind,
+                mark,
+                at: now,
+            },
+        );
+    }
+
+    /// The mark waiting for this launch, once: the first report of the Agent claims it. An id of
+    /// another Agent is not this launch's and stays where it is.
+    fn take(&mut self, launch_id: &str, kind: AgentKind, now: Instant) -> Option<Mark> {
+        if self.0.get(launch_id)?.kind != kind {
+            return None;
+        }
+        let armed = self.0.remove(launch_id)?;
+        (now.duration_since(armed.at) < LAUNCH_MARK_TTL).then_some(armed.mark)
+    }
+}
+
+fn arm_launch_mark(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    launch_id: &str,
+    mark: &Mark,
+) -> Result<Value, String> {
+    let launch_id = launch_id.trim();
+    if launch_id.is_empty() {
+        return Err("the launch id is empty".into());
+    }
+    // Checked now, while the person can still see the form, not when the Agent reports.
+    let mark = session_marks::validate(mark).map_err(|error| error.to_string())?;
+    state
+        .launch_marks
+        .lock()
+        .unwrap()
+        .arm(launch_id, kind, mark, Instant::now());
+    Ok(json!({ "armed": true }))
+}
+
+/// Put the mark chosen for a launch on the session its Agent has just reported under that id.
+pub(super) fn apply_launch_mark(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    session_id: &str,
+    launch_id: &str,
+) {
+    let Some(mark) = state
+        .launch_marks
+        .lock()
+        .unwrap()
+        .take(launch_id, kind, Instant::now())
+    else {
+        return;
+    };
+    // A mark the person gave the session before its first report stands.
+    if session_marks::get(kind, session_id).is_some() {
+        return;
+    }
+    if let Err(error) = session_marks::set(kind, session_id, &mark) {
+        log(&format!(
+            "session edit: cannot put the mark of launch {launch_id} on {}:{}: {error}",
+            kind.as_str(),
+            session_id.chars().take(8).collect::<String>()
+        ));
     }
 }
 
@@ -336,6 +444,132 @@ mod tests {
             assert_eq!(set(None).unwrap(), json!({"mark": null}));
             assert_eq!(session_marks::get(AgentKind::Claude, "s1"), None);
         });
+    }
+
+    #[test]
+    fn a_mark_chosen_for_a_launch_goes_on_the_session_that_reports_under_its_id_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let state = super::super::test_state(dir.path());
+        session_marks::with_test_file(&dir.path().join("marks.json"), || {
+            let arm = |kind, id: &str, mark: Mark| {
+                rt.block_on(handle(
+                    &state,
+                    Op::ArmLaunchMark {
+                        agent: kind,
+                        launch_id: id.into(),
+                        mark,
+                    },
+                ))
+            };
+            // What is no mark, and what names no launch, is refused up front.
+            assert!(arm(AgentKind::Claude, "L1", mark("🚀", "teal", "")).is_err());
+            assert!(arm(AgentKind::Claude, "  ", mark("F", "blue", "")).is_err());
+            assert_eq!(
+                arm(AgentKind::Claude, "L1", mark("f", "blue", " 前端 ")).unwrap(),
+                json!({"armed": true})
+            );
+
+            // Another launch, or another Agent under the same id, takes nothing.
+            apply_launch_mark(&state, AgentKind::Claude, "s1", "L2");
+            apply_launch_mark(&state, AgentKind::Codex, "s1", "L1");
+            assert_eq!(session_marks::get(AgentKind::Claude, "s1"), None);
+            assert_eq!(session_marks::get(AgentKind::Codex, "s1"), None);
+
+            // The Agent that was started claims it, cleaned like any other mark.
+            apply_launch_mark(&state, AgentKind::Claude, "s1", "L1");
+            assert_eq!(
+                session_marks::get(AgentKind::Claude, "s1"),
+                Some(mark("F", "blue", "前端"))
+            );
+
+            // It is the launch's alone: a second session under the same id is not marked, and the
+            // person's later change of the mark is not undone by a later report.
+            apply_launch_mark(&state, AgentKind::Claude, "s2", "L1");
+            assert_eq!(session_marks::get(AgentKind::Claude, "s2"), None);
+            session_marks::clear(AgentKind::Claude, "s1").unwrap();
+            apply_launch_mark(&state, AgentKind::Claude, "s1", "L1");
+            assert_eq!(session_marks::get(AgentKind::Claude, "s1"), None);
+        });
+    }
+
+    #[test]
+    fn a_mark_the_person_gave_the_session_first_stands_over_the_one_chosen_for_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let state = super::super::test_state(dir.path());
+        session_marks::with_test_file(&dir.path().join("marks.json"), || {
+            rt.block_on(handle(
+                &state,
+                Op::ArmLaunchMark {
+                    agent: AgentKind::Claude,
+                    launch_id: "L1".into(),
+                    mark: mark("F", "blue", "form"),
+                },
+            ))
+            .unwrap();
+            session_marks::set(AgentKind::Claude, "s1", &mark("G", "red", "hand")).unwrap();
+            apply_launch_mark(&state, AgentKind::Claude, "s1", "L1");
+            assert_eq!(
+                session_marks::get(AgentKind::Claude, "s1"),
+                Some(mark("G", "red", "hand"))
+            );
+        });
+    }
+
+    #[test]
+    fn marks_waiting_for_a_launch_expire_and_are_capped() {
+        let t0 = Instant::now();
+        let mut held = LaunchMarks::default();
+        held.arm("old", AgentKind::Claude, mark("F", "blue", ""), t0);
+        // Within the time to live it is still there; past it, it is gone.
+        assert!(held
+            .take(
+                "old",
+                AgentKind::Claude,
+                t0 + LAUNCH_MARK_TTL - Duration::from_secs(1)
+            )
+            .is_some());
+        held.arm("old", AgentKind::Claude, mark("F", "blue", ""), t0);
+        assert!(held
+            .take("old", AgentKind::Claude, t0 + LAUNCH_MARK_TTL)
+            .is_none());
+        assert!(
+            held.0.is_empty(),
+            "an expired mark is dropped when it is asked for"
+        );
+
+        // Arming sweeps what expired, and past the cap the oldest makes room.
+        held.arm("stale", AgentKind::Claude, mark("F", "blue", ""), t0);
+        let later = t0 + LAUNCH_MARK_TTL + Duration::from_secs(1);
+        for i in 0..LAUNCH_MARK_CAP {
+            held.arm(
+                &format!("id-{i}"),
+                AgentKind::Codex,
+                mark("C", "teal", ""),
+                later + Duration::from_millis(i as u64),
+            );
+        }
+        assert!(!held.0.contains_key("stale"));
+        assert_eq!(held.0.len(), LAUNCH_MARK_CAP);
+        held.arm(
+            "newest",
+            AgentKind::Codex,
+            mark("N", "red", ""),
+            later + Duration::from_secs(5),
+        );
+        assert_eq!(held.0.len(), LAUNCH_MARK_CAP);
+        assert!(!held.0.contains_key("id-0"), "the oldest went");
+        assert!(held.0.contains_key("newest"));
+        // Arming the same id again replaces its mark without costing another one its place.
+        held.arm(
+            "newest",
+            AgentKind::Codex,
+            mark("M", "red", ""),
+            later + Duration::from_secs(6),
+        );
+        assert_eq!(held.0.len(), LAUNCH_MARK_CAP);
+        assert_eq!(held.0["newest"].mark.glyph, "M");
     }
 
     #[test]

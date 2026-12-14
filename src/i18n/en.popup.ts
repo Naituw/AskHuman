@@ -40,6 +40,12 @@ export default {
       labelInvalid: "The label can have up to {n} characters and no emoji.",
       saveFailed: "Could not save: {reason}",
     },
+    newTask: {
+      label: "Mark (optional)",
+      add: "Add a mark…",
+      clear: "Clear",
+      hint: "Once the task starts, its session wears this mark so you can tell it apart from the others.",
+    },
     sync: {
       running: "Syncing title…",
       done: "Title synced",

@@ -1669,6 +1669,22 @@ pub async fn session_edit(
     .await
 }
 
+/// Hand the daemon the mark the new-task form chose for a task that is about to start. The
+/// daemon puts it on the session its Agent reports under `launch_id`.
+pub async fn arm_launch_mark(
+    kind: crate::agents::AgentKind,
+    launch_id: &str,
+    mark: crate::agents::session_marks::Mark,
+) -> Result<(), String> {
+    session_edit(crate::agents::session_edit::Op::ArmLaunchMark {
+        agent: kind,
+        launch_id: launch_id.to_string(),
+        mark,
+    })
+    .await
+    .map(|_| ())
+}
+
 /// One request and its single answer on a fresh connection to the daemon.
 async fn desktop_round_trip(
     request: ClientMsg,

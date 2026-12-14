@@ -995,6 +995,8 @@ export const newTaskLaunch = (payload: {
   speed?: "standard" | "fast" | null;
   /** Cursor only: let the task use Max; absent means no. */
   allowMax?: boolean;
+  /** Terminal tasks only: put on the task's session when its Agent first reports (docs/specs/session-marks.md §7). */
+  mark?: SessionMark | null;
 }) =>
   invoke<void>("new_task_launch", {
     launchTarget: payload.launchTarget ?? null,
@@ -1011,6 +1013,7 @@ export const newTaskLaunch = (payload: {
     effort: payload.effort ?? null,
     speed: payload.speed ?? null,
     allowMax: payload.allowMax ?? null,
+    ...(payload.mark ? { mark: payload.mark } : {}),
   });
 
 // ===== Native Agent session Fork =====

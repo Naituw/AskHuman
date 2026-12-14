@@ -500,6 +500,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         watch: Default::default(),
         select: Default::default(),
         pending_launches: Default::default(),
+        launch_marks: Default::default(),
         gui_focus: Default::default(),
         last_waiting: Default::default(),
         replay: Mutex::new(crate::daemon::ask_dedup::ReplayCache::new()),

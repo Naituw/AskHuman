@@ -52,8 +52,10 @@ import { dshLaunchDescription } from "../../lib/dshLaunch";
 import LaunchPermission from "./LaunchPermission.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
+import NewTaskMark from "./NewTaskMark.vue";
 import SkillPickerPopover from "./SkillPickerPopover.vue";
 import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
+import { draftOf, markOfDraft, normalizeLabel, MAX_LABEL_CHARS } from "../../lib/sessionMarks";
 import { useTaskSettings } from "./useTaskSettings";
 import { useTaskSkills } from "./useTaskSkills";
 
@@ -306,6 +308,35 @@ const antigravityLaunch = ref<AntigravityLaunchStatus | null>(null);
 /** Where a new DeepSeek Harness task would run; `null` while unknown, which leaves it judged by its own readiness. */
 const dshLaunch = ref<DshLaunchStatus | null>(null);
 const operationId = ref<string>(crypto.randomUUID());
+
+// The mark the task's session will wear (docs/specs/session-marks.md §7). It is put on the session when the Agent first
+// reports, which needs a launch id: only a terminal task has one. A desktop task, and a task of another Mac, start without.
+const markDraft = ref(draftOf(null, "red"));
+// A new epoch closes the section and forgets what was opened in it.
+const markEpoch = ref(0);
+const desktopRoute = computed(() => {
+  switch (selectedKind.value) {
+    case "codex":
+      return desktop.value?.target === "desktop";
+    case "cursor":
+      return cursorLaunch.value?.target === "desktop";
+    case "antigravity":
+      return antigravityLaunch.value?.target === "desktop";
+    case "dsh":
+      return true;
+    default:
+      return false;
+  }
+});
+const markAllowed = computed(() => !isRemoteHost.value && !!selectedKind.value && !desktopRoute.value);
+const markError = computed(() =>
+  markAllowed.value && normalizeLabel(markDraft.value.label) === null ? t("sessionMarks.editor.labelInvalid", { n: MAX_LABEL_CHARS }) : "",
+);
+function resetMark(): void {
+  markDraft.value = draftOf(null, "red");
+  markEpoch.value += 1;
+}
+
 function agentAvailable(item: AgentTaskReadiness): boolean {
   if (isRemoteHost.value) return item.ready;
   if (item.kind === "codex") return !!desktop.value?.target;
@@ -775,7 +806,8 @@ const canLaunch = computed(() => {
     (finalTask.value.length > 0 || selectedSkills.value.length > 0) &&
     !tooLong.value &&
     !hasUnavailable.value &&
-    !maxBlocked.value
+    !maxBlocked.value &&
+    !markError.value
   );
 });
 
@@ -840,6 +872,7 @@ async function launch(): Promise<void> {
       launchedOpId = submittedOpId;
       operationId.value = crypto.randomUUID();
       resetTaskChoices();
+      resetMark();
     } else {
       rememberChoices();
       rememberPermission(selectedKind.value, permissionChoice.value);
@@ -852,6 +885,7 @@ async function launch(): Promise<void> {
       }
       // Only snapshot launches need attachment delivery and consume the source todo.
       const snapshot = linkTodo.value ? null : selectedTodo.value;
+      const mark = markAllowed.value ? markOfDraft(markDraft.value) : null;
       await newTaskLaunch({
         operationId: operationId.value,
         workspace: selectedProject.value,
@@ -873,11 +907,13 @@ async function launch(): Promise<void> {
         effort: effortId.value,
         speed: pending ? pending.submittedSpeed : speed.value,
         allowMax: maxControl.value ? allowMax.value : undefined,
+        ...(mark ? { mark } : {}),
       });
       if (pending) localStorage.removeItem(pending.storageKey);
       pendingVersion.value++;
       operationId.value=crypto.randomUUID();
       resetTaskChoices();
+      resetMark();
     }
   } catch (err) {
     if (err instanceof RemoteOutcomeUnknown) {
@@ -935,6 +971,7 @@ async function applyPreselect(
   dismissSkillPicker();
   dismissedSlashQuery = null;
   resetTaskChoices();
+  resetMark();
   permissionChoice.value = readSavedPermission(selectedKind.value);
   await loadTodosFor(selectedProject.value);
 }
@@ -1225,6 +1262,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </section>
+
+        <NewTaskMark v-if="markAllowed" :key="markEpoch" v-model="markDraft" :error="markError" :disabled="launching" />
 
         <section v-if="selectedKind" class="nt-section" data-testid="nt-task-settings" :inert="launching">
           <p v-if="optionsLoading" class="nt-note">{{ t("newTask.optionsLoading") }}</p>

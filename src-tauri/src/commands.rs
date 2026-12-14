@@ -4468,6 +4468,8 @@ pub async fn new_task_skills(
 /// Start a task through the same private LaunchRecord and platform-terminal bridge used by IM.
 /// Same-project tasks carry a link in `task`. Only snapshot launches supply a todo ID
 /// for attachment delivery and removal from the source project after a successful launch.
+/// A `mark` is put on the task's session when its Agent first reports; only terminal tasks carry
+/// one, since a desktop task has no launch id to find its session by.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn new_task_launch(
@@ -4485,6 +4487,7 @@ pub async fn new_task_launch(
     speed: Option<crate::agents::model_catalog::TaskSpeed>,
     allow_max: Option<bool>,
     skills: Option<Vec<String>>,
+    mark: Option<crate::agents::session_marks::Mark>,
 ) -> Result<(), String> {
     use crate::agents::skill_catalog::{
         compose_task_prompt, compose_terminal_task, derive_clean_title, resolve_selected_skills,
@@ -4656,6 +4659,7 @@ pub async fn new_task_launch(
     }
     let kind = parsed_kind;
     let permission = permission_mode;
+    let runtime = tokio::runtime::Handle::current();
     // create_record 内部含 login-shell readiness 复检（≤2s 阻塞探测），放 blocking 线程。
     let recheck = tokio::task::spawn_blocking(move || {
         let delivery_request_id = uuid::Uuid::new_v4().to_string();
@@ -4692,6 +4696,15 @@ pub async fn new_task_launch(
                 return Err(format!("{error:#}"));
             }
         };
+        // The daemon must hold the mark before the terminal opens: the Agent reports within
+        // seconds of it. A mark that cannot be handed over does not stop the task.
+        if let Some(mark) = mark {
+            if let Err(error) =
+                runtime.block_on(crate::client::arm_launch_mark(kind, &record.id, mark))
+            {
+                eprintln!("[askhuman] new task: the mark was not handed to the daemon: {error}");
+            }
+        }
         if let Err(error) = crate::integrations::agent_launch::open_terminal(&record) {
             crate::todo_attachments::cleanup_delivery(&delivery_request_id);
             return Err(format!("{error:#}"));
@@ -7926,6 +7939,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
         };
         let err = launch("nope", "yolo", "task").await.unwrap_err();
@@ -7960,6 +7974,7 @@ mod tests {
                 None,
                 None,
                 skills,
+                None,
             )
         };
         assert_eq!(

@@ -26,6 +26,14 @@ pub enum Op {
         session_id: String,
         title: String,
     },
+    /// Name the mark of a task that is still starting. The daemon holds it until the task's Agent
+    /// first reports under `launch_id`, then puts it on that session.
+    #[serde(rename_all = "camelCase")]
+    ArmLaunchMark {
+        agent: AgentKind,
+        launch_id: String,
+        mark: Mark,
+    },
 }
 
 /// Where a title went.
@@ -106,6 +114,22 @@ mod tests {
                     color: "blue".into(),
                     label: "前端".into()
                 }),
+            }
+        );
+        let armed: Op = serde_json::from_str(
+            r#"{"op":"armLaunchMark","agent":"codex","launchId":"L1","mark":{"glyph":"i:rocket","color":"teal","label":""}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            armed,
+            Op::ArmLaunchMark {
+                agent: AgentKind::Codex,
+                launch_id: "L1".into(),
+                mark: Mark {
+                    glyph: "i:rocket".into(),
+                    color: "teal".into(),
+                    label: String::new()
+                },
             }
         );
         let clear: Op =
