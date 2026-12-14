@@ -271,6 +271,9 @@ export function applyFindMarks(
 
 /** Reveal a hit within its reading pane and the horizontal scroller that owns its block. */
 export function scrollFindMarkIntoView(mark: HTMLElement, viewport: HTMLElement, margin: number): void {
+  for (let node = mark.parentElement; node; node = node.parentElement) {
+    if (node instanceof HTMLDetailsElement && !node.querySelector(":scope > summary")?.contains(mark)) node.open = true;
+  }
   const hit = mark.getBoundingClientRect();
   const bounds = viewport.getBoundingClientRect();
   const cell = mark.closest<HTMLTableCellElement>("td, th");

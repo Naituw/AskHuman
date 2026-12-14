@@ -398,21 +398,10 @@ button.workspace-counts:active { background:var(--ws-selected); }
   --ws-under-top:var(--ws-heading);
   margin-top:calc(-1 * var(--ws-under-top)); padding-top:var(--ws-under-top); scroll-padding-top:var(--ws-under-top);
 }
-.inbox-workspace .content .blk-bar { position:static; }
-.inbox-workspace .content .table-block.has-bar:not(.is-card) > .blk-bar {
-  padding:0; border:0; border-bottom:var(--hairline) solid var(--md-table-border);
-  border-radius:0; background:none;
-}
 /* The frozen column and the edge fades must paint the same paper as the message. */
 .inbox-workspace .content .table-block:not(.is-card) { --surface-overlay:var(--ws-paper); }
 .inbox-workspace .content .note-message .table-block:not(.is-card) {
   --surface-overlay:color-mix(in srgb, var(--note) var(--note-fill), var(--ws-paper));
-}
-.inbox-workspace .content .table-block.has-sticky-col thead th:first-child { background:var(--surface-overlay); }
-.inbox-workspace .content .table-block.has-sticky-col.fade-left::before { display:none; }
-.inbox-workspace .content .table-block.has-sticky-col.scrolled-x tr > :first-child::after {
-  content:""; position:absolute; inset:0 -12px 0 auto; width:11px; pointer-events:none;
-  background:linear-gradient(to right, var(--surface-overlay), transparent);
 }
 /* Keep the last row reachable even when it scrolls behind the bottom controls. */
 .inbox-workspace .popup-main:has(> .footer) > .content {

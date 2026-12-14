@@ -400,6 +400,9 @@ export function draftMarks(root: HTMLElement): HTMLElement[] {
 export function scrollToNote(root: HTMLElement, id: number, smooth: boolean): boolean {
   const first = marksOf(root, id)[0];
   if (!first) return false;
+  for (let node = first.parentElement; node; node = node.parentElement) {
+    if (node instanceof HTMLDetailsElement && !node.querySelector(":scope > summary")?.contains(first)) node.open = true;
+  }
   if (typeof first.scrollIntoView === "function") {
     first.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
   }

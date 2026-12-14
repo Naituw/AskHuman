@@ -251,8 +251,8 @@ export const popupDropLog = async (entry: DropLogEntry): Promise<void> => {
 };
 
 export const localImageCreateScope = () => invoke<string>("local_image_create_scope");
-export const localImagePrepare = (scope: string, path: string, requestId?: string) =>
-  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path, requestId });
+export const localImagePrepare = (scope: string, path: string, requestId?: string, project?: string) =>
+  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path, requestId, project });
 export const localImageReleaseScope = (scope: string) => invoke<void>("local_image_release_scope", { scope });
 export const localImageReleaseAsset = (scope: string, token: string) => invoke<void>("local_image_release_asset", { scope, token });
 export const htmlSandboxRegister = (html: string) => invoke<string>("html_sandbox_register", { html });

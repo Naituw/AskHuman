@@ -713,7 +713,18 @@ function onPanelKeydown(event: KeyboardEvent) {
   }
 }
 
+const documentImages = computed(() => {
+  if (isRemoteAttachment.value || activeBlock.value || !previewFile.value || !ownerProject?.value) return;
+  return { directory: directoryOf(previewFile.value.path), project: ownerProject.value, requestId: ownerId.value };
+});
+
 function markdownClick(event: MouseEvent) {
+  const image = (event.target as Element).closest<HTMLImageElement>("img[data-local-image]");
+  if (documentImages.value && image?.dataset.localImage && image.naturalWidth && !image.closest("a")) {
+    event.preventDefault();
+    activateLink(image.dataset.localImage, event, true);
+    return;
+  }
   const anchor = (event.target as Element)?.closest("a"); if (!anchor) return;
   event.preventDefault(); const href = anchor.getAttribute("href") ?? "";
   if (activeBlock.value && !anchor.hasAttribute("data-local-file")) {
@@ -780,7 +791,7 @@ function markdownContextMenu(event: MouseEvent) {
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
         </button>
         <template v-if="activeBlock">
-          <button v-if="activeBlock.kind !== 'table' || activeBlock.rows !== 0" type="button" class="block-mode" :aria-pressed="blockMode" @click="blockMode = !blockMode">{{ blockModeLabel }}</button>
+          <button v-if="activeBlock.kind !== 'table' || (activeBlock.rows !== 0 && !activeBlock.gridOnly)" type="button" class="block-mode" :aria-pressed="blockMode" @click="blockMode = !blockMode">{{ blockModeLabel }}</button>
           <button type="button" class="block-copy" @click="copyBlock">{{ blockCopyLabel || t('common.wideBlock.copy') }}</button>
         </template>
         <button v-if="fileActions" type="button" class="attachment-preview-open" :disabled="previewLoading || (primaryBrowser && browserOpening)" :aria-busy="primaryBrowser && browserOpening" @click="openPreviewFile()">{{ t(primaryBrowser ? 'popup.preview.openBrowser' : 'popup.preview.open') }}</button>
@@ -891,7 +902,7 @@ function markdownContextMenu(event: MouseEvent) {
     >
       <p v-if="previewContent?.kind === 'text' && previewContent.degraded" class="attachment-preview-notice" data-testid="attachment-degraded-notice">{{ t('popup.preview.degraded') }}</p>
       <pre v-if="previewContent && (raw || previewContent.kind === 'text')" class="attachment-preview-text">{{ 'text' in previewContent ? previewContent.text : '' }}</pre>
-      <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" class="attachment-preview-markdown" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" />
+      <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" :document-images="documentImages" :local-link-path="localLinkPath" />
       <template v-else-if="previewContent?.kind === 'diff'">
         <p v-if="previewContent.parsed.notice" class="attachment-preview-notice">{{ t('popup.preview.diffPlain') }}</p>
         <AttachmentDiffPreview

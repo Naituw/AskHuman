@@ -3,9 +3,46 @@ import { normalizeInlineHref } from "./inlineRef";
 import { handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
 import { todoLink } from "./todoRefs";
 import inlineSpacing from "../../ios/Fixtures/wire-v1/inline_spacing.json";
+import notes from "../../ios/Fixtures/wire-v1/markdown-notes.json";
 
 // The renderer is loaded lazily (R4 bundle split); tests exercise the real one.
 beforeAll(() => markdownReady);
+
+describe("notes and tasks shared with file previews", () => {
+  function render(source: string) {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source, { localImages: true, baseDirectory: "/project" });
+    return root;
+  }
+  it("keeps the definition visible and never opens it as a file", () => {
+    const root = render(notes.footnote);
+    expect(root.querySelector(".footnote-reference a")?.getAttribute("href")).toBe("#note");
+    expect(root.querySelector("#note p")?.textContent).toBe("此处是脚注的内容。");
+    expect(root.querySelector("[data-local-file]")).toBeNull();
+    const twice = render(notes.repeated);
+    expect([...twice.querySelectorAll('a[href="#a"]')].map(a => a.textContent)).toEqual(["1", "1"]);
+    expect(twice.querySelector(".footnote-definition strong")?.textContent).toBe("加粗");
+    const orphan = render("[^unused]: 仍需显示");
+    expect(orphan.textContent).toContain("仍需显示");
+  });
+  it("escapes definition labels and links to the original ID", () => {
+    const root = render('看[^a"><b>]。\n\n[^a"><b>]: 注释');
+    expect(root.querySelector("b")).toBeNull();
+    expect(decodeURIComponent(root.querySelector("a")!.hash.slice(1))).toBe(root.querySelector(".footnote-definition")!.id);
+  });
+  it("renders nested task markers as read-only checkboxes and keeps examples literal", () => {
+    const boxes = render(notes.tasks).querySelectorAll<HTMLInputElement>('li input[type="checkbox"]:disabled');
+    expect([...boxes].map(el => el.checked)).toEqual([true, false, true]);
+    const literal = render(notes.literal);
+    expect(literal.textContent).toContain("[^missing]");
+    expect(literal.querySelector("input, .footnote-reference")).toBeNull();
+  });
+  it("preserves line breaks and links only the bare URL outside code", () => {
+    const root = render(notes.breaks);
+    expect(root.querySelectorAll("br")).toHaveLength(1);
+    expect([...root.querySelectorAll("a")].map(a => a.href)).toEqual(["https://example.org/report"]);
+  });
+});
 
 it.each(inlineSpacing)("preserves text and marks only the adjoining edges in $source", ({ source, text, gaps }) => {
   const root = document.createElement("div");
@@ -18,7 +55,7 @@ it.each(inlineSpacing)("preserves text and marks only the adjoining edges in $so
 });
 
 describe("renderMarkdown", () => {
-  it("escapes raw HTML (html: false)", () => {
+  it("keeps an image with an event handler as text", () => {
     const html = renderMarkdown('<img src=x onerror=alert(1)> **bold**');
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;img");
@@ -80,6 +117,25 @@ describe("renderMarkdown", () => {
     const file = root.querySelector("a.md-inline-unavailable")!;
     expect(file.getAttribute("data-md-file")).toBe("pdf");
     expect(file.hasAttribute("href")).toBe(false);
+  });
+
+  it("marks sole inline-code filename labels on file links without affecting symbols, mixed text, or web links", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(
+      "[`plan.md`](/project/plan.md) [`AccountCredential.m:1017`](file:///app/AccountCredential.m#L1017) " +
+      "[`hasSession`](file:///app/AccountCredential.m#L100) [see `plan.md`](/project/plan.md) " +
+      "[`plan.md`](https://example.org/plan.md)",
+      { localImages: true, baseDirectory: "/project" },
+    );
+    const codes = Array.from(root.querySelectorAll("a code"));
+    expect(codes.map(code => code.hasAttribute("data-md-file-label"))).toEqual([true, true, false, false, false]);
+
+    const key = normalizeInlineHref("docs/plan.md")!.refKey;
+    const remoteRoot = document.createElement("div");
+    remoteRoot.innerHTML = renderMarkdown("[`plan.md`](docs/plan.md) [`symbol`](docs/plan.md)", {
+      remoteInlineAssets: new Map([[key, { refKeys: [key], status: "file", asset: { assetId: "a1", name: "plan.md", size: 10, mime: "text/markdown", isImage: false } }]]),
+    });
+    expect(Array.from(remoteRoot.querySelectorAll("a code")).map(code => code.hasAttribute("data-md-file-label"))).toEqual([true, false]);
   });
 
   it("marks no other link, and nothing at all when the host does not open local files", () => {

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { directoryOf, localFileTarget, resolveMarkdownLink } from "./markdownLinks";
+import { directoryOf, isFileLinkLabel, localFileTarget, resolveMarkdownLink } from "./markdownLinks";
 
 vi.mock("./ipc", () => ({ openPath: vi.fn(async () => {}) }));
 
@@ -81,5 +81,34 @@ describe("the folder of a file path", () => {
   it("is the base a relative link in that file resolves against", () => {
     expect(localFileTarget(resolveMarkdownLink("../b.md:3", directoryOf("/p/docs/a.md")))).toBe("/p/docs/../b.md");
     expect(localFileTarget(resolveMarkdownLink("sub/b.md", directoryOf("\\\\?\\C:\\p\\a.md")))).toBe("C:\\p\\sub/b.md");
+  });
+});
+
+describe("inline-code file link labels", () => {
+  it.each([
+    ["plan.md", "file:///Users/test/project/plan.md", "/Users/test/project/plan.md"],
+    ["docs/plan.md", "docs/plan.md", "/project/docs/plan.md"],
+    ["./docs/plan.md", "docs/plan.md", "/project/docs/plan.md"],
+    ["AccountCredential.m:1017", "file:///app/AccountCredential.m#L1017", "/app/AccountCredential.m"],
+    ["AccountCredential.m#L1017", "file:///app/AccountCredential.m:1017", "/app/AccountCredential.m"],
+    ["a.rs:12-20", "src/a.rs#L12-L20", "/project/src/a.rs"],
+    ["a.rs:12:5", "src/a.rs#L12C5", "/project/src/a.rs"],
+    ["My File.md", "file:///tmp/My%20File.md", "/tmp/My File.md"],
+    ["docs/", "/project/docs/", "/project/docs/"],
+    ["C:\\work\\App.ts", "file:///c:/work/app.ts", "c:/work/app.ts"],
+    [":42", "/project/a.rs:42", "/project/a.rs"],
+  ])("matches %s against %s", (label, href, resolved) => {
+    expect(isFileLinkLabel(label, href, resolved)).toBe(true);
+  });
+
+  it.each([
+    ["hasSession", "file:///app/AccountCredential.m#L100", "/app/AccountCredential.m"],
+    ["plan.md", "file:///tmp/other-plan.md", "/tmp/other-plan.md"],
+    ["a.rs:99", "src/a.rs#L12", "/project/src/a.rs"],
+    ["文档", "./doc.md", "/project/doc.md"],
+    [":42", "/project/a.rs", "/project/a.rs"],
+    ["", "/project/plan.md", "/project/plan.md"],
+  ])("does not match %s against %s", (label, href, resolved) => {
+    expect(isFileLinkLabel(label, href, resolved)).toBe(false);
   });
 });

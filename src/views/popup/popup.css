@@ -19,12 +19,12 @@
 .attachment-preview .attachment-preview-back { flex: 0 0 auto; color: var(--accent); }
 .attachment-preview-actions { margin-left: auto; display: flex; align-items: center; gap: 3px; flex-shrink: 0; font-size: 11px; white-space: nowrap; }
 .attachment-preview-count { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
-.attachment-preview button { border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text-primary); padding: 4px 6px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.attachment-preview button:where(:not(.blk-btn, .attachment-preview-markdown *)) { border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text-primary); padding: 4px 6px; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .attachment-preview .attachment-preview-mode, .attachment-preview-file-actions button { border-color: var(--border); background: var(--bg-elevated); }
 .attachment-preview .attachment-preview-open { width: 112px; flex: 0 0 112px; }
 .attachment-browser-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 6px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .attachment-browser-error button { border: 1px solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 4px 6px; font-size: 12px; cursor: pointer; }
-.attachment-preview button:hover:not(:disabled) { background: var(--hover); }
+.attachment-preview button:where(:not(.blk-btn, .attachment-preview-markdown *)):hover:not(:disabled) { background: var(--hover); }
 .attachment-preview button:disabled { opacity: .35; cursor: default; }
 .attachment-preview button:focus-visible, .attachment-preview-body:focus-visible, .attachment-image-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .attachment-preview-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; position: relative; }
@@ -35,16 +35,8 @@
 .attachment-preview-file-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .attachment-preview-divider { grid-area: divider; background: color-mix(in srgb, var(--border) 55%, transparent); cursor: col-resize; touch-action: none; }
 .attachment-preview-divider:hover, .attachment-preview-divider:focus-visible { background: var(--accent); }
-.attachment-preview-markdown { padding: 18px 22px 32px; line-height: 1.65; font-size: 14px; overflow-wrap: anywhere; user-select: text; }
-.attachment-preview-markdown h1, .attachment-preview-markdown h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
-.attachment-preview-markdown h1 { font-size: 1.8em; } .attachment-preview-markdown h2 { font-size: 1.45em; }
-.attachment-preview-markdown h1, .attachment-preview-markdown h2, .attachment-preview-markdown h3 { margin: 1.2em 0 .6em; }
-.attachment-preview-markdown > :first-child { margin-top: 0; }
-.attachment-preview-markdown pre { overflow: auto; padding: 12px; background: var(--bg-elevated); border-radius: 6px; }
-.attachment-preview-markdown code { font: .9em/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg-elevated); }
-.attachment-preview-markdown blockquote { margin-left: 0; padding-left: 14px; border-left: 3px solid var(--border); color: var(--text-secondary); }
-.attachment-preview-markdown a { color: var(--accent); }
-.attachment-preview-markdown img { max-width: 100%; }
+.attachment-preview-markdown { padding: 18px 22px 32px; user-select: text; }
+.attachment-preview-markdown .table-block:not(.is-card) { --surface-overlay: var(--bg); }
 .attachment-preview-notice { margin: 0; padding: 10px 14px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; }
 .attachment-diff { position: relative; font: 12px/22px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 4; user-select: text; }
 .attachment-diff-line { position: absolute; left: 0; right: 0; height: 22px; display: flex; white-space: pre; }

@@ -344,8 +344,9 @@ describe("desktop inline wide blocks", () => {
     }
   });
 
-  it("scrolls all inbox block toolbars with the document but still pins the first column and preview tools", async () => {
+  it("shares flat, non-sticky toolbars and frozen first columns between inbox messages and Markdown files", async () => {
     const style = await loadStyles("src/styles/controls.css");
+    const popupStyle = await loadStyles("src/views/popup/popup.css");
     const workspaceStyle = await loadStyles("src/views/popup/workspace.css");
     vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
     const workspace = document.createElement("div");
@@ -358,19 +359,40 @@ describe("desktop inline wide blocks", () => {
     try {
       const message = [source, "~~~mermaid\ngraph TD; A-->B\n~~~", "~~~html preview\n<p>chart</p>\n~~~"].join("\n\n");
       const wrapper = await render(message, panel().context, content);
-      for (const selector of [".table-block", ".code-block", ".mermaid-block", ".html-preview-block"]) {
+      for (const selector of [".mermaid-block", ".html-preview-block"]) {
         expect(getComputedStyle(wrapper.get(`${selector} > .blk-bar`).element).position).toBe("static");
       }
-      expect(wrapper.find(".blk-sentinel").exists()).toBe(false);
-      const table = wrapper.get(".table-block");
-      expect(table.find(".blk-bar .blk-expand").exists()).toBe(true);
-      expect(getComputedStyle(table.get("th").element).position).toBe("sticky");
-      const preview = await render(tableSource, undefined, workspace);
-      expect(getComputedStyle(preview.get(".table-block .blk-bar").element).position).toBe("sticky");
-      expect(preview.find(".blk-sentinel").exists()).toBe(true);
+      expect(wrapper.find(".table-block .blk-bar .blk-expand").exists()).toBe(true);
+      const pane = workspace.appendChild(document.createElement("aside"));
+      pane.className = "attachment-preview";
+      pane.style.overflowY = "auto";
+      const attachment = mount(AttachmentMarkdownContent, {
+        attachTo: pane, global: { plugins: [i18n] }, props: { html: new MarkdownIt().render(source) },
+      });
+      await flushPromises();
+      for (const doc of [wrapper, attachment]) {
+        const block = doc.get(".table-block");
+        const bar = getComputedStyle(block.get(".blk-bar").element);
+        expect(bar.position).toBe("static");
+        expect(bar.paddingLeft).toBe("0px");
+        expect(bar.borderRadius).toBe("0px");
+        expect(bar.backgroundImage).toBe("none");
+        expect(bar.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        expect(getComputedStyle(block.get(".blk-btn").element).paddingLeft).toBe("0px");
+        expect(getComputedStyle(block.get("th").element).position).toBe("sticky");
+        expect(getComputedStyle(doc.get(".code-block .blk-bar").element).position).toBe("static");
+        expect(doc.find(".blk-sentinel").exists()).toBe(false);
+        await block.get("[aria-pressed]").trigger("click");
+        expect(block.classes()).toContain("is-card");
+        expect(getComputedStyle(block.get(".blk-bar").element).position).toBe("static");
+        await block.get("[aria-pressed]").trigger("click");
+        expect(block.classes()).toContain("has-sticky-col");
+      }
+      expect(attachment.find(".blk-expand").exists()).toBe(false);
     } finally {
       workspace.remove();
       workspaceStyle.remove();
+      popupStyle.remove();
       style.remove();
     }
   });

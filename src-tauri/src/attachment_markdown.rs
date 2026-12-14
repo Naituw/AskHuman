@@ -69,7 +69,7 @@ fn has_scheme(url: &str) -> bool {
     false
 }
 
-fn escape_attr(value: &str) -> String {
+pub(super) fn escape_attr(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
@@ -85,7 +85,7 @@ fn escape_attr(value: &str) -> String {
 }
 
 /// The opening tag of a popup link to a local file: no URL semantics, the authored destination as data.
-fn local_link_open(dest: &str, title: &str) -> String {
+pub(super) fn local_link_open(dest: &str, title: &str) -> String {
     let title = if title.is_empty() {
         String::new()
     } else {
@@ -108,7 +108,10 @@ fn render_bounded(src: &str, popup: bool, max_events: usize) -> Result<String, &
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
+    let pictures = crate::markdown_html::Pictures::default();
     let parser = Parser::new_ext(src, opts).map(|ev| match ev {
+        Event::SoftBreak if popup => Event::HardBreak,
+        Event::Html(s) | Event::InlineHtml(s) if popup => Event::Html(pictures.render(&s).into()),
         Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
         Event::Start(Tag::Link {
             dest_url, title, ..
@@ -131,12 +134,17 @@ fn render_bounded(src: &str, popup: bool, max_events: usize) -> Result<String, &
             dest_url,
             title,
             id,
-        }) if popup && !allowed_url(&dest_url, true) => Event::Start(Tag::Image {
-            link_type,
-            dest_url: "".into(),
-            title,
-            id,
-        }),
+        }) if popup
+            && !allowed_url(&dest_url, true)
+            && !crate::markdown_html::local_image_destination(&dest_url) =>
+        {
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url: "".into(),
+                title,
+                id,
+            })
+        }
         other => other,
     });
     let mut mermaid = false;
@@ -165,7 +173,43 @@ fn render_bounded(src: &str, popup: bool, max_events: usize) -> Result<String, &
         return Err("limit");
     }
     let mut out = String::new();
-    html::push_html(&mut out, events.into_iter());
+    // Keep the normal Markdown alt text and title escaping. Only the inert attribute
+    // added here may name a local image, never a src that the WebView would fetch.
+    let mut image: Option<(String, String, String)> = None;
+    let mut depth = 0;
+    let rendered = events.into_iter().filter_map(|event| {
+        if let Some((src, alt, title)) = &mut image {
+            match event {
+                Event::Start(Tag::Image { .. }) => depth += 1,
+                Event::End(TagEnd::Image) if depth == 0 => {
+                    let tag = format!("<img data-md-image=\"{src}\" alt=\"{alt}\"{title}>");
+                    image = None;
+                    return Some(Event::Html(tag.into()));
+                }
+                Event::End(TagEnd::Image) => depth -= 1,
+                Event::Text(text) | Event::Code(text) => alt.push_str(&escape_attr(&text)),
+                Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                _ => {}
+            }
+            return None;
+        }
+        if let Event::Start(Tag::Image {
+            dest_url, title, ..
+        }) = &event
+        {
+            if popup && crate::markdown_html::local_image_destination(dest_url) {
+                let title = if title.is_empty() {
+                    String::new()
+                } else {
+                    format!(" title=\"{}\"", escape_attr(title))
+                };
+                image = Some((escape_attr(dest_url), String::new(), title));
+                return None;
+            }
+        }
+        Some(event)
+    });
+    html::push_html(&mut out, rendered);
     if popup && out.len() > 8 * 1024 * 1024 {
         return Err("limit");
     }
@@ -174,6 +218,24 @@ fn render_bounded(src: &str, popup: bool, max_events: usize) -> Result<String, &
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_breaks_notes_and_read_only_tasks() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../ios/Fixtures/wire-v1/markdown-notes.json"
+        ))
+        .unwrap();
+        let popup = |name: &str| render_popup(cases[name].as_str().unwrap()).unwrap();
+        assert!(popup("breaks").contains("首行<br />\n次行"));
+        assert!(render("首行\n次行", false).contains("首行\n次行"));
+        assert!(popup("footnote").contains("id=\"note\""));
+        assert_eq!(popup("repeated").matches("href=\"#a\"").count(), 2);
+        let tasks = popup("tasks");
+        assert_eq!(tasks.matches("type=\"checkbox\"").count(), 3);
+        assert_eq!(tasks.matches("checked=\"\"").count(), 2);
+        let literal = popup("literal");
+        assert!(!literal.contains("<input") && !literal.contains("footnote-reference"));
+    }
+
     #[test]
     fn popup_escapes_html_and_rejects_active_and_local_urls() {
         let html = render("# Title\n\n<script>x</script>\n\n[x](javascript:alert%281%29) ![x](file:///secret) [safe](https://example.com)\n\n- [x] task", true);
@@ -241,8 +303,10 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("<i>"));
-        // Images keep the strict policy, and the browser snapshot keeps its links as they were.
-        assert!(!render("![x](docs/a.png)", true).contains("docs/a.png"));
+        // Local images are inert until the owning project checks the path.
+        let image = render("![*x*](docs/a.png)", true);
+        assert!(image.contains("data-md-image=\"docs/a.png\" alt=\"x\""));
+        assert!(!image.contains("src="));
         let snapshot = render("[a](docs/a.md)", false);
         assert!(snapshot.contains("href=\"docs/a.md\"") && !snapshot.contains("data-local-link"));
     }

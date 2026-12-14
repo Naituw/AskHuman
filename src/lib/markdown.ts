@@ -1,16 +1,39 @@
 import type MarkdownIt from "markdown-it";
+import type Token from "markdown-it/lib/token.mjs";
+import { decorateFileInlines, fileIcon, inlineSpacing } from "./markdownInline";
+import { installNotes } from "./markdownNotes";
+import { install as installMarkdownHtml } from "./markdownHtml";
 import { shallowRef } from "vue";
-import { localFileTarget, resolveMarkdownLink } from "./markdownLinks";
+import { isFileLinkLabel, localFileTarget, resolveMarkdownLink } from "./markdownLinks";
 import { normalizeInlineHref } from "./inlineRef";
 import type { InlineAssetRef } from "./types";
 import { shouldDefaultWrap } from "./wideBlocks";
 import { parseHtmlFenceMode } from "./htmlSandbox";
 import { todoIdOfHref } from "./todoRefs";
 
-// Only a resolved destination decides the icon. Never infer a file from the label of a web or app link.
-function fileIcon(path: string): string {
-  if (/[\\/]$/.test(path)) return "folder";
-  return /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? "file";
+// Mark the sole code_inline inside a file link when it names the target file itself,
+// so CSS can render `[`plan.md`](...)` without a detached inline-code box.
+function markFileLinkCodeLabel(
+  tokens: Parameters<NonNullable<MarkdownIt["renderer"]["rules"]["link_open"]>>[0],
+  openIdx: number,
+  href: string,
+  resolvedPath?: string,
+): void {
+  let code = null;
+  for (let i = openIdx + 1; i < tokens.length && tokens[i].type !== "link_close"; i++) {
+    const token = tokens[i];
+    if (token.type === "code_inline") {
+      if (code) return;
+      code = token;
+    } else if (token.type === "text") {
+      if (token.content.trim()) return;
+    } else if (!token.nesting) {
+      return;
+    }
+  }
+  if (code && isFileLinkLabel(code.content, href, resolvedPath)) {
+    code.attrSet("data-md-file-label", "");
+  }
 }
 
 // R4 bundle 瘦身：markdown-it（连带 entities/linkify-it 等依赖约 170KB）不进主 chunk，
@@ -20,18 +43,22 @@ function fileIcon(path: string): string {
 const mdRef = shallowRef<MarkdownIt | null>(null);
 
 /** Resolves when the real renderer is ready (tests await this; app code relies on reactivity). */
-export const markdownReady: Promise<void> = import("markdown-it").then(
-  ({ default: MarkdownItCtor }) => {
+export const markdownReady: Promise<void> = Promise.all([
+  import("markdown-it"), import("markdown-it-footnote"),
+]).then(
+  ([{ default: MarkdownItCtor }, { default: footnote }]) => {
     const md = new MarkdownItCtor({
       html: false,
       linkify: true,
       breaks: true,
     });
+    md.use(footnote);
+    installNotes(md);
     // A link and its label are one item even when the label contains code. Look through
     // emphasis, but never through a break. Mark only one side of adjacent items.
     const renderInline = md.renderer.renderInline;
     md.renderer.renderInline = function (tokens, options, env) {
-      let previous = null;
+      const spacing = inlineSpacing<Token>((item, name) => item.attrSet(name, ""));
       for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i];
         if (token.type === "link_open" || token.type === "code_inline") {
@@ -40,20 +67,13 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
             while (tokens[++i].type !== "link_close") {
               if (tokens[i].type === "image") image = true;
             }
-            if (image) { previous = null; continue; }
+            if (image) { spacing.reset(); continue; }
           }
-          if (previous && (previous.type !== "text" || /[\p{L}\p{M}\p{N}]$/u.test(previous.content))) {
-            token.attrSet("data-md-before", "");
-          }
-          previous = token;
+          spacing.item(token);
         } else if (token.type === "text") {
-          if (!token.content) continue;
-          if (previous && previous.type !== "text" && /^[\p{L}\p{N}]/u.test(token.content)) {
-            previous.attrSet("data-md-after", "");
-          }
-          previous = token;
+          spacing.text(token.content);
         } else if (!token.nesting) {
-          previous = null;
+          spacing.reset();
         }
       }
       return renderInline.call(this, tokens, options, env);
@@ -75,6 +95,12 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
       if (settings.localImages && local) {
         const resolved = resolveMarkdownLink(source, settings.baseDirectory);
         token.attrSet("data-local-image", resolved?.kind === "open" ? resolved.target : "");
+        for (const mode of ["dark", "light"]) {
+          const candidate = token.meta?.[mode];
+          if (!candidate) continue;
+          const link = resolveMarkdownLink(candidate, settings.baseDirectory);
+          if (link?.kind === "open") token.attrSet("data-md-" + mode, link.target);
+        }
         // Prevent the WebView from requesting a local path from its application resource origin.
         token.attrs = token.attrs?.filter(([name]) => name !== "src") ?? null;
       } else if (settings.remoteInlineAssets && local) {
@@ -105,10 +131,12 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         // A link to a local file carries the path a click will name, resolved here once so the click
         // handler and the selected state agree on it. Without a title the full path shows on hover.
         const token = tokens[idx];
-        const path = localFileTarget(resolveMarkdownLink(token.attrGet("href") ?? "", settings.baseDirectory));
+        const href = token.attrGet("href") ?? "";
+        const path = localFileTarget(resolveMarkdownLink(href, settings.baseDirectory));
         if (path) {
           token.attrSet("data-local-file", path);
           token.attrSet("data-md-file", fileIcon(path));
+          markFileLinkCodeLabel(tokens, idx, href, path);
           if (!token.attrGet("title")) token.attrSet("title", path);
         }
       } else if (settings.remoteInlineAssets) {
@@ -119,6 +147,7 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         if (norm && match) {
           token.attrSet("data-md-file", match.status === "directory" ? "folder"
             : fileIcon(match.asset?.name ?? match.name ?? norm.canonical));
+          markFileLinkCodeLabel(tokens, idx, href, norm.canonical);
           if (match.status === "file" && match.asset) {
             token.attrSet("data-local-file", href);
             if (!token.attrGet("title")) token.attrSet("title", match.asset.name);
@@ -166,7 +195,10 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         const token = tokens[i];
         if (token.type === "th_open") {
           const inline = tokens[i + 1].children!;
-          headers.push(inline.map(child => child.type === "text" || child.type === "code_inline" ? child.content : "").join(""));
+          headers.push(inline.map(child => {
+            if (child.type === "text" || child.type === "code_inline") return child.content;
+            return child.type === "html_inline" && /^<br[\s/>]/i.test(child.content) ? " " : "";
+          }).join("").trim().replace(/\s+/g, " "));
         } else if (token.type === "tr_open") {
           column = 0;
           if (headers.length) rows++;
@@ -180,9 +212,14 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
     };
     md.renderer.rules.table_close = () => "</table></div></div>\n";
 
+    installMarkdownHtml(md);
     mdRef.value = md;
   },
 );
+
+export function decorateAttachmentInlines(root: HTMLElement, localLinkPath?: (link: Element) => string | null) {
+  decorateFileInlines(root, mdRef.value!, localLinkPath);
+}
 
 /** Labels for the per-code-block copy button (localized by the caller). */
 export interface MarkdownOptions {

@@ -1,7 +1,7 @@
 import { computeFitTableColumnWidths, isTextLanguage, serializeTableToMarkdown, type InlineBlockPayload } from "./wideBlocks";
 
-type Translate = (key: string, values?: Record<string, string | number>) => string;
-type ActivateBlock = (payload: InlineBlockPayload, opener: HTMLButtonElement) => void;
+export type Translate = (key: string, values?: Record<string, string | number>) => string;
+export type ActivateBlock = (payload: InlineBlockPayload, opener: HTMLButtonElement) => void;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -126,9 +126,9 @@ export function copyBlockButton(
   return copy;
 }
 
-// Inbox block toolbars scroll with the document and never enter the stuck state.
+// Message and file toolbars scroll with their document and never enter the stuck state.
 function createStickyObserver(root: HTMLElement) {
-  if (typeof IntersectionObserver === "undefined" || root.closest(".inbox-workspace .content")) return;
+  if (typeof IntersectionObserver === "undefined" || root.closest(".scrolling-block-tools")) return;
   const scroller = findScrollContainer(root);
   if (!scroller) return;
   return new IntersectionObserver(entries => {
@@ -200,7 +200,7 @@ export function measureTableFit(table: HTMLTableElement, containerWidth: number)
   const overflow = naturalWidth > containerWidth + 1;
   const fits = !overflow && containerWidth > 0;
   let fitCols: Array<number | null> | null = null;
-  const cells = table.rows[0]?.cells;
+  const cells = table.hasAttribute("data-grid-only") ? undefined : table.rows[0]?.cells;
   if (fits && cells && cells.length >= 2) {
     const colWidths = Array.from(cells, cell => cell.getBoundingClientRect().width);
     const cellCap = resolveTableCellCapPx(cells[0]);
@@ -219,7 +219,7 @@ export function measureTableFit(table: HTMLTableElement, containerWidth: number)
     }
     fitCols = computeFitTableColumnWidths(colWidths, containerWidth, cellCap, uncappedWidths);
   }
-  const sticky = overflow && hasStickyFirstColumn(table, containerWidth, naturalWidth);
+  const sticky = overflow && !!cells && hasStickyFirstColumn(table, containerWidth, naturalWidth);
   return { naturalWidth, overflow, fits, fitCols, sticky };
 }
 
@@ -320,6 +320,8 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
   const guardWheelLatch = isWebKitEngine();
   const blocks = root.querySelectorAll<HTMLElement>(".code-block, .table-block");
   const measurements = new Map<Element, Measurement>();
+  // Decide once for CSS and the observers of tables, code, diagrams and HTML previews.
+  root.classList.toggle("scrolling-block-tools", !!root.closest(".inbox-workspace .content, .attachment-preview-markdown"));
   const stickyObserver = createStickyObserver(root);
   const cleanups: Array<() => void> = [];
   function measureChange(change: () => void, alwaysAnnounce = false) {
@@ -351,7 +353,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     function payload(): InlineBlockPayload {
       if (table) {
         const title = t("common.wideBlock.tableTitle", { size: label });
-        return { id, kind: "table", title, cols, rows, text: text(), html: expandedTableHtml(table), cardView: enabled };
+        return { id, kind: "table", title, cols, rows, text: text(), html: expandedTableHtml(table), cardView: enabled, gridOnly: table.hasAttribute("data-grid-only") };
       }
       if (isManualHtml && block.classList.contains("is-html-previewing")) {
         const rawBlockIndex = block.dataset.htmlBlockIndex;
@@ -382,7 +384,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
       caption.textContent = label;
       const actions = document.createElement("span");
       actions.className = "blk-actions";
-      if (!table || rows > 0) {
+      if (!table || (rows > 0 && !table.hasAttribute("data-grid-only"))) {
         const toggleLabel = () => {
           if (!table) return t("common.wideBlock.wrap");
           return t(enabled ? "common.wideBlock.tableView" : "common.wideBlock.cardView");

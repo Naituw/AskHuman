@@ -73,6 +73,7 @@ mod macos_quicklook;
 mod macos_window_anim;
 #[cfg(target_os = "macos")]
 mod macos_window_order;
+mod markdown_html;
 mod mcp;
 mod models;
 mod msg_card;

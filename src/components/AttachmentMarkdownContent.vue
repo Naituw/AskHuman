@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { enhanceAttachmentMermaid } from "../lib/attachmentMermaid";
+import { enhanceInlineMermaid } from "../lib/inlineMermaid";
 import { enhanceWideBlocks } from "../lib/inlineWideBlocks";
-import { codeCopyButtonHtml, handleCodeCopyClick } from "../lib/markdown";
+import { codeCopyButtonHtml, decorateAttachmentInlines, handleCodeCopyClick, markdownReady } from "../lib/markdown";
+import { hydrateImages, type DocumentImages } from "../lib/markdownImages";
+import { wrapTable } from "../lib/markdownHtml";
 import { shouldDefaultWrap } from "../lib/wideBlocks";
 import { effectiveColorScheme } from "../lib/theme";
 
-const props = defineProps<{ html: string }>();
+const props = defineProps<{ html: string; documentImages?: DocumentImages; localLinkPath?: (link: Element) => string | null }>();
 const root = ref<HTMLElement | null>(null);
 const { t, locale } = useI18n();
 let generation = 0;
@@ -18,7 +20,12 @@ let dispose: (() => void) | undefined;
 function wrapAttachmentBlocks(element: HTMLElement) {
   const copy = codeCopyButtonHtml({ copyLabel: t("common.copyCode"), copiedLabel: t("common.copied") });
   for (const code of element.querySelectorAll<HTMLElement>("pre > code")) {
-    if (code.closest(".mermaid-block")) continue;
+    const diagram = code.closest(".mermaid-block");
+    if (diagram) {
+      diagram.classList.add("code-block");
+      diagram.insertAdjacentHTML("beforeend", copy);
+      continue;
+    }
     const pre = code.parentElement!;
     const block = document.createElement("div");
     block.className = "code-block";
@@ -29,21 +36,7 @@ function wrapAttachmentBlocks(element: HTMLElement) {
     block.append(pre);
     block.insertAdjacentHTML("beforeend", copy);
   }
-  for (const table of element.querySelectorAll("table")) {
-    const headers = Array.from(table.tHead!.rows[0].cells, th => th.textContent!);
-    const block = document.createElement("div");
-    block.className = "table-block";
-    block.dataset.cols = String(headers.length);
-    block.dataset.rows = String(table.rows.length - 1);
-    for (const td of table.querySelectorAll<HTMLTableCellElement>("tbody td")) {
-      td.dataset.colLabel = headers[td.cellIndex];
-    }
-    const scroll = document.createElement("div");
-    scroll.className = "table-scroll";
-    table.replaceWith(block);
-    block.append(scroll);
-    scroll.append(table);
-  }
+  element.querySelectorAll("table").forEach(wrapTable);
 }
 
 let lastHydratedHtml: string | null = null;
@@ -52,32 +45,29 @@ let domMutated = false;
 async function hydrate(forceReset = false) {
   const token = ++generation;
   dispose?.();
-  await nextTick();
+  await Promise.all([nextTick(), markdownReady]);
   if (!mounted || token !== generation || !root.value) return;
   if (forceReset || (lastHydratedHtml === props.html && domMutated)) {
     root.value.innerHTML = props.html;
   }
   lastHydratedHtml = props.html;
+  decorateAttachmentInlines(root.value, props.localLinkPath);
   wrapAttachmentBlocks(root.value);
   const disposeWideBlocks = enhanceWideBlocks(root.value, { t });
-  const diagrams = enhanceAttachmentMermaid(root.value, {
-    theme: effectiveColorScheme.value,
-    labels: {
-      copy: t("common.copyCode"), copied: t("common.copied"),
-      diagram: t("common.mermaid.diagram"), showSource: t("common.mermaid.showSource"),
-      showDiagram: t("common.mermaid.showDiagram"), rendering: t("common.mermaid.rendering"),
-      failed: t("common.mermaid.failed"), tooLarge: t("common.mermaid.tooLarge"), tooMany: t("common.mermaid.tooMany"),
-    },
-  });
+  function announceUpdate(heightDelta = 0) {
+    root.value?.dispatchEvent(new CustomEvent("markdown-content-updated", { bubbles: true, detail: { heightDelta } }));
+  }
+  const disposeImages = props.documentImages && hydrateImages(root.value, { file: props.documentImages, t, panel: true, changed: announceUpdate });
+  const disposeDiagrams = enhanceInlineMermaid(root.value, { t, announceUpdate });
   domMutated = true;
-  dispose = () => { disposeWideBlocks(); diagrams.dispose(); };
-  root.value.dispatchEvent(new CustomEvent("markdown-content-updated", { bubbles: true }));
+  dispose = () => { disposeImages?.(); disposeWideBlocks(); disposeDiagrams(); };
+  announceUpdate();
 }
 onMounted(() => { mounted = true; void hydrate(false); });
-watch([() => props.html, effectiveColorScheme, locale], (next, prev) => {
+watch([() => props.html, effectiveColorScheme, locale, () => props.documentImages], (next, prev) => {
   if (!mounted) return;
   const htmlChanged = next[0] !== prev[0];
-  if (!htmlChanged && next[1] !== prev[1] && next[2] === prev[2] && !props.html.includes("mermaid-block")) {
+  if (!htmlChanged && next[1] !== prev[1] && next[2] === prev[2] && next[3] === prev[3] && !props.html.includes("mermaid-block") && !/data-md-(dark|light)=/.test(props.html)) {
     return;
   }
   void hydrate(!htmlChanged);
@@ -85,4 +75,4 @@ watch([() => props.html, effectiveColorScheme, locale], (next, prev) => {
 onBeforeUnmount(() => { mounted = false; generation++; dispose?.(); });
 </script>
 
-<template><article ref="root" class="markdown-body" v-html="html" @click="handleCodeCopyClick"></article></template>
+<template><article ref="root" class="markdown-body attachment-preview-markdown" v-html="html" @click="handleCodeCopyClick"></article></template>

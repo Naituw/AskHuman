@@ -9,13 +9,6 @@ import {
   watch,
 } from "vue";
 import { useI18n } from "vue-i18n";
-import type { MermaidDocument } from "../lib/mermaid";
-import {
-  MERMAID_MAX_DIAGRAMS,
-  MERMAID_MAX_TEXT_SIZE,
-  mermaidFitScale,
-} from "../lib/mermaidLimits";
-import { clearAtomicFindText, setAtomicFindText } from "../lib/findInDom";
 import { handleMarkdownLinkClick } from "../lib/markdownLinks";
 import { handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
 import {
@@ -28,13 +21,11 @@ import {
 import { htmlSelectionAction } from "../lib/htmlSelection";
 import { parseAnnotatorSandboxMessage } from "../lib/htmlAnnotations";
 import { targetKey } from "../lib/attachmentAnnotations";
-import { loadMermaidAdapter } from "../lib/mermaidLoader";
+import { hydrateImages } from "../lib/markdownImages";
+import { enhanceInlineMermaid } from "../lib/inlineMermaid";
 import {
   htmlSandboxRegister,
   htmlSandboxRelease,
-  localImageCreateScope,
-  localImagePrepare,
-  localImageReleaseScope,
   openPath,
 } from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -78,8 +69,7 @@ const segment = useId();
 const root = ref<HTMLElement | null>(null);
 const mounted = ref(false);
 let generation = 0;
-let observer: IntersectionObserver | null = null;
-let diagramCleanups: Array<() => void> = [];
+let embedCleanups: Array<() => void> = [];
 let lastAnnouncedHeight = 0;
 let imageCleanup: (() => void) | null = null;
 let wideBlockCleanup: (() => void) | undefined;
@@ -122,89 +112,6 @@ function findable(): boolean {
 // hears of it here.
 function announceFindKey(key: HtmlFindKey, selection: string): void {
   root.value?.dispatchEvent(new CustomEvent("find-frame-key", { bubbles: true, detail: { key, selection } }));
-}
-
-function hydrateImages(element: HTMLElement, token: number): void {
-  if (isRemote.value) return;
-  const reads = new Map<string, ReturnType<typeof localImagePrepare>>();
-  let scope: Promise<string> | null = null;
-  let released = false;
-  let imageObserver: IntersectionObserver | null = null;
-  const current = () => !released && mounted.value && token === generation;
-  const release = (id: string) => { void localImageReleaseScope(id).catch(() => {}); };
-  imageCleanup = () => {
-    released = true;
-    imageObserver?.disconnect();
-    if (scope) void scope.then(release, () => {});
-    for (const image of Array.from(element.querySelectorAll<HTMLImageElement>("img[data-local-image]"))) image.removeAttribute("src");
-  };
-  const read = (path: string) => {
-    let result = reads.get(path);
-    if (!result) {
-      scope ??= localImageCreateScope();
-      result = scope.then(id => {
-        if (!current()) throw new Error("stale");
-        return localImagePrepare(id, path);
-      });
-      reads.set(path, result);
-    }
-    return result;
-  };
-  const start = (image: HTMLImageElement) => {
-    if (!current() || !element.contains(image)) return;
-    const path = image.getAttribute("data-local-image") ?? "";
-    const valid = () => current() && root.value?.contains(image);
-    const changed = () => { if (valid()) announceUpdate(rootHeight() - lastAnnouncedHeight); };
-    const failed = (reason: unknown) => {
-      if (!valid()) return;
-      const fallback = document.createElement(path ? "button" : "span");
-      fallback.className = "markdown-image-error";
-      const label = t(reason === "limit" ? "common.imageTooLarge" : "common.imageUnavailable");
-      fallback.textContent = image.alt ? `${label} · ${image.alt}` : label;
-      if (path) {
-        fallback.setAttribute("type", "button");
-        fallback.setAttribute("data-local-image", path);
-        fallback.append(` · ${t("common.imageOpenOriginal")}`);
-      }
-      image.replaceWith(fallback);
-      announceUpdate(rootHeight() - lastAnnouncedHeight);
-    };
-    image.addEventListener("load", changed, { once: true });
-    image.addEventListener("error", () => failed("imageFailed"), { once: true });
-    if (!path) { failed("readFailed"); return; }
-    void read(path).then(result => {
-      if (!valid()) return;
-      image.width = result.width;
-      image.height = result.height;
-      image.src = convertFileSrc(result.token, "askhuman-image");
-    }, failed);
-  };
-  const images = Array.from(element.querySelectorAll<HTMLImageElement>("img[data-local-image]"));
-  if (images.length === 0) return;
-  if (typeof IntersectionObserver !== "undefined") {
-    imageObserver = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting || !current()) continue;
-        imageObserver?.unobserve(entry.target);
-        start(entry.target as HTMLImageElement);
-      }
-    }, { root: null, rootMargin: "240px 0px" });
-  }
-  for (const image of images) {
-    const path = image.getAttribute("data-local-image");
-    image.setAttribute("loading", "lazy");
-    image.setAttribute("decoding", "async");
-    if (path) {
-      image.classList.add("markdown-local-image");
-      image.setAttribute("role", "button");
-      image.tabIndex = 0;
-      // A click reads the file in the panel, so the hover names it; without a panel a click opens the original.
-      image.title = panel ? path : t("common.imageOpenOriginal");
-      image.setAttribute("aria-label", image.alt ? `${image.alt} · ${image.title}` : image.title);
-    }
-    if (!path || !imageObserver) start(image);
-    else imageObserver.observe(image);
-  }
 }
 
 // The system opens the original: what an image whose load failed offers, and what every local file did before the panel.
@@ -341,234 +248,8 @@ function applyActiveBlock(): void {
   }
 }
 
-function statusText(code: "rendering" | "failed" | "tooLarge" | "tooMany"): string {
-  return t(`common.mermaid.${code}`);
-}
-
-function diagramFontSize(wrapper: HTMLElement): number {
-  const value = Number.parseFloat(window.getComputedStyle(wrapper).fontSize);
-  return Number.isFinite(value) && value > 0 ? value : 14;
-}
-
-function clearDiagramEffects(): void {
-  for (const cleanup of diagramCleanups.splice(0)) cleanup();
-}
-
-function makeResponsiveDiagram(
-  canvas: HTMLElement,
-  shell: HTMLElement,
-  iframe: HTMLIFrameElement,
-  document: MermaidDocument,
-  fontSize: number,
-): () => void {
-  let animationFrame = 0;
-  const update = (): void => {
-    const availableWidth = canvas.clientWidth;
-    if (availableWidth <= 0) return;
-    const scale = mermaidFitScale(document.width, availableWidth, fontSize);
-    shell.style.width = `${Math.ceil(document.width * scale)}px`;
-    shell.style.height = `${Math.ceil(document.height * scale)}px`;
-    iframe.style.transform = scale === 1 ? "" : `scale(${scale})`;
-  };
-  const scheduleUpdate = (): void => {
-    cancelAnimationFrame(animationFrame);
-    animationFrame = requestAnimationFrame(update);
-  };
-
-  shell.style.width = `${Math.ceil(document.width)}px`;
-  shell.style.height = `${Math.ceil(document.height)}px`;
-  let resizeObserver: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== "undefined") {
-    resizeObserver = new ResizeObserver(scheduleUpdate);
-    resizeObserver.observe(canvas);
-  }
-  window.addEventListener("resize", scheduleUpdate);
-  scheduleUpdate();
-
-  return () => {
-    cancelAnimationFrame(animationFrame);
-    resizeObserver?.disconnect();
-    window.removeEventListener("resize", scheduleUpdate);
-  };
-}
-
-function makeStatus(
-  wrapper: HTMLElement,
-  code: "rendering" | "failed" | "tooLarge" | "tooMany",
-): HTMLElement {
-  const status = document.createElement("div");
-  status.className = `mermaid-status mermaid-status-${code}`;
-  status.setAttribute("data-find-skip", "");
-  status.setAttribute("role", code === "rendering" ? "status" : "alert");
-  status.textContent = statusText(code);
-  wrapper.appendChild(status);
-  return status;
-}
-
-function makeToggle(wrapper: HTMLElement): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.className = "blk-btn mermaid-source-toggle";
-  button.type = "button";
-  button.setAttribute("data-find-skip", "");
-  wrapper.appendChild(button);
-  return button;
-}
-
-function diagramLabel(document: MermaidDocument): string {
-  return (
-    document.accTitle ||
-    document.accDescription ||
-    t("common.mermaid.diagram")
-  );
-}
-
-function installDiagram(
-  wrapper: HTMLElement,
-  pre: HTMLElement,
-  document: MermaidDocument,
-  token: number,
-  fontSize: number,
-): void {
-  if (token !== generation || !root.value?.contains(wrapper)) return;
-  const beforeHeight = rootHeight();
-
-  wrapper.querySelector(".mermaid-status")?.remove();
-  const canvas = window.document.createElement("div");
-  canvas.className = "mermaid-canvas";
-  const shell = window.document.createElement("div");
-  shell.className = "mermaid-frame-shell";
-  const iframe = window.document.createElement("iframe");
-  iframe.className = "mermaid-frame";
-  iframe.setAttribute("sandbox", "");
-  iframe.setAttribute("referrerpolicy", "no-referrer");
-  iframe.setAttribute("scrolling", "no");
-  iframe.setAttribute("title", diagramLabel(document));
-  iframe.style.width = `${Math.ceil(document.width)}px`;
-  iframe.style.height = `${Math.ceil(document.height)}px`;
-  iframe.src = document.documentUrl;
-  shell.appendChild(iframe);
-  canvas.appendChild(shell);
-  wrapper.insertBefore(canvas, pre);
-  diagramCleanups.push(
-    makeResponsiveDiagram(canvas, shell, iframe, document, fontSize),
-  );
-
-  const bar = window.document.createElement("div");
-  bar.className = "blk-bar";
-  bar.setAttribute("data-find-skip", "");
-  const caption = window.document.createElement("span");
-  caption.className = "blk-caption";
-  caption.textContent = t("common.wideBlock.mermaidTitle");
-  const actions = window.document.createElement("span");
-  actions.className = "blk-actions";
-  const toggle = makeToggle(actions);
-  const activate = panel?.activateBlock;
-  if (activate) {
-    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate({
-      id: wrapper.dataset.blockId!, kind: "mermaid", title: t("common.wideBlock.mermaidTitle"),
-      language: "mermaid", text: pre.querySelector("code")!.textContent!,
-    }, opener)));
-  }
-  actions.append(
-    copyBlockButton(t, t("common.copyCode"), () => pre.querySelector("code")?.textContent ?? "", diagramCleanups),
-  );
-  bar.append(caption, actions);
-  wrapper.prepend(bar);
-  diagramCleanups.push(observeStickyBlock(wrapper));
-  diagramCleanups.push(() => {
-    bar.remove();
-    wrapper.classList.remove("has-bar");
-  });
-  let showingSource = false;
-  const syncMode = (notify = true): void => {
-    const modeBeforeHeight = rootHeight();
-    pre.hidden = !showingSource;
-    canvas.hidden = showingSource;
-    const toggleText = showingSource
-      ? t("common.mermaid.showDiagram")
-      : t("common.mermaid.showSource");
-    // Keep the source icon constant so aria-pressed="true" unambiguously highlights Source mode.
-    setBlockButtonIcon(toggle, "source", toggleText);
-    toggle.setAttribute("aria-pressed", String(showingSource));
-    if (showingSource) {
-      wrapper.removeAttribute("data-find-atomic");
-      clearAtomicFindText(wrapper);
-      pre.removeAttribute("data-find-skip");
-    } else {
-      wrapper.setAttribute("data-find-atomic", "");
-      setAtomicFindText(wrapper, document.findText);
-      pre.setAttribute("data-find-skip", "");
-    }
-    if (notify) announceUpdate(rootHeight() - modeBeforeHeight);
-  };
-  toggle.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    showingSource = !showingSource;
-    syncMode();
-  });
-
-  wrapper.classList.remove("mermaid-loading", "mermaid-error");
-  wrapper.classList.add("mermaid-rendered", "has-bar");
-  wrapper.removeAttribute("data-mermaid-pending");
-  wrapper.setAttribute("role", "group");
-  wrapper.setAttribute("aria-label", diagramLabel(document));
-  syncMode(false);
-  announceUpdate(rootHeight() - beforeHeight);
-}
-
-function markFailure(
-  wrapper: HTMLElement,
-  code: "failed" | "tooLarge" | "tooMany",
-  token: number,
-): void {
-  if (token !== generation || !root.value?.contains(wrapper)) return;
-  const beforeHeight = rootHeight();
-  wrapper.querySelector(".mermaid-status")?.remove();
-  wrapper.classList.remove("mermaid-loading");
-  wrapper.classList.add("mermaid-error");
-  wrapper.removeAttribute("data-mermaid-pending");
-  makeStatus(wrapper, code);
-  announceUpdate(rootHeight() - beforeHeight);
-}
-
-async function renderBlock(wrapper: HTMLElement, token: number): Promise<void> {
-  const pre = Array.from(wrapper.children).find(
-    (child): child is HTMLElement =>
-      child instanceof HTMLElement && child.localName === "pre",
-  );
-  const code = pre?.querySelector("code");
-  if (!pre || !code) {
-    markFailure(wrapper, "failed", token);
-    return;
-  }
-  const source = code.textContent ?? "";
-  if (source.length > MERMAID_MAX_TEXT_SIZE) {
-    markFailure(wrapper, "tooLarge", token);
-    return;
-  }
-
-  wrapper.classList.add("mermaid-loading");
-  makeStatus(wrapper, "rendering");
-  try {
-    const renderer = await loadMermaidAdapter();
-    const fontSize = diagramFontSize(wrapper);
-    const document = await renderer.renderMermaid(
-      source,
-      effectiveColorScheme.value,
-      fontSize,
-    );
-    installDiagram(wrapper, pre, document, token, fontSize);
-  } catch (error) {
-    const code =
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "tooLarge"
-        ? "tooLarge"
-        : "failed";
-    markFailure(wrapper, code, token);
-  }
+function clearEmbedEffects(): void {
+  for (const cleanup of embedCleanups.splice(0)) cleanup();
 }
 
 function inlineTextAction(wrapper: HTMLElement, source: string) {
@@ -578,7 +259,7 @@ function inlineTextAction(wrapper: HTMLElement, source: string) {
   const key = targetKey({ kind: "inlineHtml", blockIndex });
   const allowed = () => ann.canAddForKey(key);
   const action = htmlSelectionAction(t("popup.annotations.add"), allowed);
-  diagramCleanups.push(watch(allowed, ok => { if (!ok) action.clear(); }), action.clear);
+  embedCleanups.push(watch(allowed, ok => { if (!ok) action.clear(); }), action.clear);
   return (frame: HTMLIFrameElement, nonce: string, data: unknown) => {
     const htmlSelection = action.receive(frame, nonce, parseAnnotatorSandboxMessage(data, nonce));
     if (!htmlSelection) return;
@@ -720,7 +401,7 @@ function installHtmlPreview(
     };
     updateAnnLabel();
     const stopWatch = watch(() => ann.countForInlineHtml(htmlBlockIndex), updateAnnLabel);
-    diagramCleanups.push(stopWatch);
+    embedCleanups.push(stopWatch);
     annBtn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -754,12 +435,12 @@ function installHtmlPreview(
     }));
   }
   actions.append(
-    copyBlockButton(t, t("common.copyCode"), () => source, diagramCleanups),
+    copyBlockButton(t, t("common.copyCode"), () => source, embedCleanups),
   );
   bar.append(caption, actions);
   wrapper.prepend(bar);
-  diagramCleanups.push(observeStickyBlock(wrapper));
-  diagramCleanups.push(() => {
+  embedCleanups.push(observeStickyBlock(wrapper));
+  embedCleanups.push(() => {
     cleanedUp = true;
     window.removeEventListener("message", onMessage);
     if (registeredToken) {
@@ -831,7 +512,7 @@ function hydrateHtmlPreviews(element: HTMLElement): void {
       status.setAttribute("role", "alert");
       status.textContent = t("common.htmlPreview.tooLarge");
       wrapper.appendChild(status);
-      diagramCleanups.push(() => status.remove());
+      embedCleanups.push(() => status.remove());
       return;
     }
     const overLimit = index >= HTML_PREVIEW_MAX_AUTO_BLOCKS;
@@ -885,7 +566,7 @@ function toggleStandaloneManualHtmlPreview(
       status.setAttribute("role", "alert");
       status.textContent = t("common.htmlPreview.tooLarge");
       wrapper.appendChild(status);
-      diagramCleanups.push(() => status.remove());
+      embedCleanups.push(() => status.remove());
       announceUpdate(0);
     }
     return;
@@ -946,7 +627,7 @@ function toggleStandaloneManualHtmlPreview(
     }
   };
   window.addEventListener("message", onMessage);
-  diagramCleanups.push(() => {
+  embedCleanups.push(() => {
     disposed = true;
     window.removeEventListener("message", onMessage);
     if (registeredToken) {
@@ -963,27 +644,6 @@ function toggleStandaloneManualHtmlPreview(
   announceUpdate(rootHeight() - before);
 }
 
-function scheduleBlock(wrapper: HTMLElement, token: number): void {
-  if (!props.lazyMermaid || typeof IntersectionObserver === "undefined") {
-    void renderBlock(wrapper, token);
-    return;
-  }
-  if (!observer) {
-    observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const target = entry.target as HTMLElement;
-          observer?.unobserve(target);
-          void renderBlock(target, generation);
-        }
-      },
-      { root: null, rootMargin: "320px 0px" },
-    );
-  }
-  observer.observe(wrapper);
-}
-
 let lastHydratedHtml: string | null = null;
 let domMutatedSinceHtml = false;
 
@@ -992,9 +652,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
   wideBlockCleanup?.();
   imageCleanup?.();
   imageCleanup = null;
-  observer?.disconnect();
-  observer = null;
-  clearDiagramEffects();
+  clearEmbedEffects();
   await nextTick();
   const element = root.value;
   if (!mounted.value || !element || token !== generation) return;
@@ -1019,25 +677,16 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
   });
   hydrateHtmlPreviews(element);
   applyActiveBlock();
-  hydrateImages(element, token);
+  if (!isRemote.value) imageCleanup = hydrateImages(element, {
+    t, panel: !!panel, changed: () => announceUpdate(rootHeight() - lastAnnouncedHeight),
+  });
   applyActiveLinks();
   watchTodoRefsInDom();
-  if (!props.enableMermaid) {
-    domMutatedSinceHtml = true;
-    announceUpdate(rootHeight() - beforeHeight);
-    return;
+  if (props.enableMermaid) {
+    embedCleanups.push(enhanceInlineMermaid(element, {
+      t, announceUpdate, activateBlock: panel?.activateBlock, lazy: props.lazyMermaid,
+    }));
   }
-
-  const blocks = Array.from(
-    element.querySelectorAll<HTMLElement>(".mermaid-block[data-mermaid-pending]"),
-  );
-  blocks.forEach((wrapper, index) => {
-    if (index >= MERMAID_MAX_DIAGRAMS) {
-      markFailure(wrapper, "tooMany", token);
-    } else {
-      scheduleBlock(wrapper, token);
-    }
-  });
   domMutatedSinceHtml = true;
   announceUpdate(rootHeight() - beforeHeight);
 }
@@ -1069,6 +718,7 @@ watch(
     // Plain Markdown without Mermaid diagrams or HTML previews does not need a full DOM reset on theme change.
     const hasThemedEmbeds =
       (props.enableMermaid && html.value.includes("mermaid-block")) ||
+      html.value.includes("data-md-dark=") || html.value.includes("data-md-light=") ||
       html.value.includes("html-preview-block") ||
       Boolean(root.value?.querySelector(".html-code-block.is-html-previewing"));
     if (themeChangedOnly && !hasThemedEmbeds) {
@@ -1094,14 +744,7 @@ onBeforeUnmount(() => {
   imageCleanup?.();
   imageCleanup = null;
   generation += 1;
-  observer?.disconnect();
-  observer = null;
-  clearDiagramEffects();
-  if (root.value) {
-    for (const element of Array.from(root.value.querySelectorAll("[data-find-atomic]"))) {
-      clearAtomicFindText(element);
-    }
-  }
+  clearEmbedEffects();
 });
 </script>
 

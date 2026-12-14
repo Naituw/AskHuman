@@ -62,6 +62,102 @@ export function localFileTarget(link: MarkdownLink | null): string | null {
   return link?.kind === "open" && !/^(?:https?|mailto):/i.test(link.target) ? link.target : null;
 }
 
+interface FilePosition {
+  path: string;
+  line?: number;
+  column?: number;
+  endLine?: number;
+}
+
+function normalizeFilePath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function parseHashPosition(hash: string): Omit<FilePosition, "path"> | null {
+  const match = /^#l(\d+)(?:c(\d+)|-l?(\d+))?$/i.exec(hash);
+  if (!match) return null;
+  const line = Number(match[1]);
+  const column = match[2] !== undefined ? Number(match[2]) : undefined;
+  const endLine = match[3] !== undefined ? Number(match[3]) : undefined;
+  return { line, column, endLine };
+}
+
+function splitColonPosition(raw: string): FilePosition {
+  const match = /:(\d+)(?::(\d+)|-(\d+))?$/.exec(raw);
+  if (!match) return { path: raw };
+  return {
+    path: raw.slice(0, match.index),
+    line: Number(match[1]),
+    column: match[2] !== undefined ? Number(match[2]) : undefined,
+    endLine: match[3] !== undefined ? Number(match[3]) : undefined,
+  };
+}
+
+function parseFileDestination(href: string, resolvedPath?: string): (FilePosition & { windows: boolean }) | null {
+  const value = href.trim();
+  if (!value) return null;
+  const hashIndex = value.indexOf("#");
+  const hash = hashIndex >= 0 ? value.slice(hashIndex) : "";
+  const beforeHash = hashIndex >= 0 ? value.slice(0, hashIndex) : value;
+  const queryIndex = beforeHash.indexOf("?");
+  let rawPath = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+  if (/^file:/i.test(rawPath)) {
+    rawPath = rawPath.replace(/^file:\/\/(?:localhost)?/i, "");
+    if (/^\/[a-z]:(?:[\\/]|%2f|%5c)/i.test(rawPath)) rawPath = rawPath.slice(1);
+  }
+  const colonPos = splitColonPosition(rawPath);
+  const hashPos = colonPos.line === undefined ? parseHashPosition(hash) : null;
+  let path = resolvedPath;
+  if (!path) {
+    try { path = decodeURIComponent(colonPos.path); } catch { path = colonPos.path; }
+  }
+  const normalized = normalizeFilePath(path);
+  if (!normalized) return null;
+  return {
+    path: normalized,
+    line: colonPos.line ?? hashPos?.line,
+    column: colonPos.column ?? hashPos?.column,
+    endLine: colonPos.endLine ?? hashPos?.endLine,
+    windows: /^[a-z]:\//i.test(normalized),
+  };
+}
+
+/**
+ * Whether an inline-code link label names the file (or path + line) that `href` points to.
+ * Follows T3 Code's `isMarkdownFileLinkLabel` contract so `[`plan.md`](...)` renders like
+ * `[plan.md](...)` while symbol links such as `[`foo()`](./a.ts)` keep their code styling.
+ */
+export function isFileLinkLabel(label: string, href: string, resolvedPath?: string): boolean {
+  const destination = parseFileDestination(href, resolvedPath);
+  if (!destination) return false;
+  const trimmed = label.trim();
+  if (!trimmed) return false;
+
+  const destinationPath = destination.windows ? destination.path.toLowerCase() : destination.path;
+  const matches = (candidate: FilePosition): boolean => {
+    if (
+      (candidate.line !== undefined && destination.line !== undefined && candidate.line !== destination.line) ||
+      (candidate.column !== undefined && destination.column !== undefined && candidate.column !== destination.column) ||
+      (candidate.endLine !== undefined && destination.endLine !== undefined && candidate.endLine !== destination.endLine)
+    ) {
+      return false;
+    }
+    let labelPath = normalizeFilePath(candidate.path);
+    if (!labelPath) return candidate.line !== undefined && candidate.line === destination.line;
+    if (destination.windows) labelPath = labelPath.toLowerCase();
+    return destinationPath === labelPath || destinationPath.endsWith(`/${labelPath}`);
+  };
+
+  const hashIndex = trimmed.lastIndexOf("#");
+  if (hashIndex >= 0) {
+    const hashPos = parseHashPosition(trimmed.slice(hashIndex));
+    if (hashPos && matches({ path: trimmed.slice(0, hashIndex), ...hashPos })) {
+      return true;
+    }
+  }
+  return matches(splitColonPosition(trimmed));
+}
+
 /** Always cancel link navigation, including unsupported or malformed destinations. */
 export function handleMarkdownLinkClick(
   event: MouseEvent,

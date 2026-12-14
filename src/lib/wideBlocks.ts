@@ -13,6 +13,7 @@ export interface InlineBlockPayload {
   rows?: number;
   wrapped?: boolean;
   cardView?: boolean;
+  gridOnly?: boolean;
   /** 0-based index among fenced HTML blocks in the message (for inline HTML annotations). */
   blockIndex?: number;
 }
@@ -70,10 +71,10 @@ function destination(path: string): string {
 /** Serialize the original cells in either layout. Highlight wrappers are transparent. */
 function cellText(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) {
-    const text = node.textContent!.replace(/\\/g, "\\\\");
+    const text = node.textContent!.replace(/\\/g, "\\\\").replace(/<(?=[a-z/])/gi, "\\<");
     return node.parentElement?.closest("a[href]") ? text.replace(/[\[\]]/g, "\\$&") : text;
   }
-  if (node.nodeName === "BR") return "\n";
+  if (node.nodeName === "BR") return "<br>";
   if (node instanceof HTMLImageElement) {
     const src = node.getAttribute("data-local-image") || node.getAttribute("src");
     const alt = node.alt.replace(/[\\[\]]/g, "\\$&");
@@ -94,6 +95,8 @@ function cellText(node: Node): string {
 }
 
 export function serializeTableToMarkdown(table: HTMLTableElement): string {
+  const original = table.closest<HTMLElement>(".table-block")?.dataset.htmlTable;
+  if (original) return original;
   const rows = [...Array.from(table.tHead?.rows ?? []), ...Array.from(table.tBodies).flatMap(body => Array.from(body.rows))];
   if (!rows.length) return "";
   const rowText = (cells: string[]) => `| ${cells.join(" | ")} |`;

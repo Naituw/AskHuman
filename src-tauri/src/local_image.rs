@@ -230,6 +230,16 @@ impl Registry {
             .is_some_and(|s| s.window == window)
     }
     pub fn prepare(&self, window: &str, id: &str, path: &Path) -> Result<Prepared, &'static str> {
+        self.prepare_in(window, id, path, None)
+    }
+
+    fn prepare_in(
+        &self,
+        window: &str,
+        id: &str,
+        path: &Path,
+        project: Option<&Path>,
+    ) -> Result<Prepared, &'static str> {
         if !self.active(window, id) {
             return Err("stale");
         }
@@ -237,6 +247,15 @@ impl Registry {
             return Err("readFailed");
         }
         let path = path.canonicalize().map_err(|_| "readFailed")?;
+        if let Some(root) = project {
+            if !root.is_absolute() || is_unc_path(&root.to_string_lossy()) {
+                return Err("readFailed");
+            }
+            let root = root.canonicalize().map_err(|_| "readFailed")?;
+            if root.parent().is_none() || !root.is_dir() || !path.starts_with(root) {
+                return Err("readFailed");
+            }
+        }
         {
             let mut scopes = self.scopes.lock().unwrap();
             let scope = scopes
@@ -461,6 +480,7 @@ pub async fn prepare_for_window(
     registry: tauri::State<'_, Registry>,
     scope: String,
     path: String,
+    project: Option<String>,
 ) -> Result<Prepared, String> {
     let window = window.label().to_owned();
     let registry = registry.inner().clone();
@@ -473,7 +493,12 @@ pub async fn prepare_for_window(
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         registry
-            .prepare(&window, &scope, Path::new(&path))
+            .prepare_in(
+                &window,
+                &scope,
+                Path::new(&path),
+                project.as_deref().map(Path::new),
+            )
             .map_err(str::to_owned)
     })
     .await
@@ -521,6 +546,28 @@ mod tests {
             .uri(format!("{SCHEME}://localhost/{token}"))
             .body(Vec::new())
             .unwrap()
+    }
+    #[test]
+    fn document_images_use_the_real_project_boundary_even_on_cache_hits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let outside = temp.path().join("outside.png");
+        let inside = root.join("inside.png");
+        png(&outside, 3, 4);
+        png(&inside, 3, 4);
+        let registry = Registry::default();
+        let scope = registry.create_scope("popup").unwrap();
+        registry.prepare("popup", &scope, &outside).unwrap();
+        let load = |path: &Path| registry.prepare_in("popup", &scope, path, Some(&root));
+        assert!(load(&inside).is_ok());
+        assert!(load(&outside).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("link.png");
+            std::os::unix::fs::symlink(outside, &link).unwrap();
+            assert!(load(&link).is_err());
+        }
     }
     #[test]
     fn serves_binary_original_only_to_the_owner_and_revokes_it() {

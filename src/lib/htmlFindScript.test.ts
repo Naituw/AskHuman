@@ -51,7 +51,7 @@ function clearDocument() {
   document.querySelectorAll("ah-find-root").forEach((host) => host.remove());
 }
 
-function load(options: { overlayOnly?: boolean; theme?: "light" | "dark"; mac?: boolean; skip?: string; hostScrolls?: boolean } = {}) {
+function load(options: { searchDetails?: boolean; overlayOnly?: boolean; theme?: "light" | "dark"; mac?: boolean; skip?: string; hostScrolls?: boolean } = {}) {
   const posted: Posted[] = [];
   const api = factory({
     nonce: NONCE,
@@ -60,6 +60,7 @@ function load(options: { overlayOnly?: boolean; theme?: "light" | "dark"; mac?: 
     overlayOnly: options.overlayOnly,
     skip: options.skip,
     hostScrolls: options.hostScrolls,
+    searchDetails: options.searchDetails,
     post: (message: Posted) => posted.push(message),
   });
   return { api, posted };
@@ -270,6 +271,15 @@ describe("htmlFindScript matching", () => {
     const { api, posted } = load();
     expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
     expect(texts("ah-find")).toEqual(["needle"]);
+  });
+
+  it("opens nested Markdown disclosures for the selected result only", () => {
+    document.body.innerHTML = "<details><summary>A</summary><details><summary>B</summary>needle</details></details><details><summary>C</summary>other</details>";
+    const { api, posted } = load({ searchDetails: true });
+    expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
+    expect(document.querySelector("details[open]")).toBeNull();
+    find(api, posted, "needle", { navigate: true });
+    expect(document.querySelectorAll("details[open]")).toHaveLength(2);
   });
 
   it("shows only the summary of a closed details, and the rest once it is open", () => {

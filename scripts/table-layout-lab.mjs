@@ -623,6 +623,9 @@ function buildRuntimeClientScript() {
   "use strict";
   const DATA = window.__LAB_DATA__;
   const ASSETS = window.__LAB_ASSETS__;
+  for (const key of Object.keys(ASSETS)) {
+    ASSETS[key] = ASSETS[key].map(i => window.__LAB_CSS__[i]).join("}");
+  }
   const DESKTOP_FACTORIES = window.__DESKTOP_FACTORIES__;
   const IOS_FACTORIES = window.__IOS_FACTORIES__;
 
@@ -649,6 +652,8 @@ function buildRuntimeClientScript() {
 
   function createIosHarness(contentEl, caseMap) {
     const fakeWindow = {
+      // These static cases are already rendered and contain single-line column titles.
+      AHMarkdownHtml: { install() {}, columnLabel: th => th.textContent },
       markdownit: function () {
         const noop = function () { return ""; };
         return {
@@ -698,10 +703,10 @@ function buildRuntimeClientScript() {
   // The attachment and message renderers share the same enhanced table markup.
   function mountDesktopStage(shadow, platform, theme, html) {
     const stage = document.createElement("div");
-    stage.className = "desktop-stage theme-" + theme;
+    stage.className = "desktop-stage inbox-workspace theme-" + theme;
     stage.innerHTML = platform === "attachment"
       ? '<aside class="attachment-preview"><div class="attachment-preview-body"><article class="markdown-body attachment-preview-markdown">' + html + '</article></div></aside>'
-      : '<div class="markdown-body">' + html + '</div>';
+      : '<div class="content"><div class="markdown-body">' + html + '</div></div>';
     shadow.appendChild(stage);
     return stage.querySelector(".markdown-body");
   }
@@ -1324,6 +1329,16 @@ export function buildLabHtml({
     };
   });
 
+  // A small edit can change every stylesheet hash. Share unchanged fragments across variants
+  // to keep the full before/after report below the offline preview limit.
+  const cssParts = new Map();
+  for (const [key, css] of Object.entries(cssAssets)) {
+    cssAssets[key] = css.split("}").map(part => {
+      if (!cssParts.has(part)) cssParts.set(part, cssParts.size);
+      return cssParts.get(part);
+    });
+  }
+
   const labData = {
     generatedAt,
     platforms: PLATFORMS,
@@ -1403,6 +1418,7 @@ export function buildLabHtml({
 <div id="natural-probe" aria-hidden="true"></div>
 <script>
 window.__LAB_DATA__=${safeJsonForScript(labData)};
+window.__LAB_CSS__=${safeJsonForScript([...cssParts.keys()])};
 window.__LAB_ASSETS__=${safeJsonForScript(cssAssets)};
 window.__DESKTOP_FACTORIES__={};
 window.__IOS_FACTORIES__={};

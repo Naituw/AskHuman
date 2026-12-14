@@ -2281,13 +2281,14 @@ pub async fn local_image_prepare(
     scope: String,
     path: String,
     request_id: Option<String>,
+    project: Option<String>,
 ) -> Result<crate::local_image::Prepared, String> {
     crate::app::attachment_owner::allow_local_files(
         tauri::Manager::app_handle(&window),
         window.label(),
         request_id.as_deref(),
     )?;
-    crate::local_image::prepare_for_window(window, registry, scope, path).await
+    crate::local_image::prepare_for_window(window, registry, scope, path, project).await
 }
 
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。

@@ -1,0 +1,66 @@
+[
+  {
+    "name": "header, body, repeated breaks, formatting",
+    "source": "| Big<br>Title | Result |\n|---|---|\n| one<br>two | **a**<br/><BR />b |",
+    "counts": { "th br": 1, "td br": 3, "td strong": 1, "tr": 2 },
+    "label": "Big Title"
+  },
+  {
+    "name": "keep literal forms",
+    "source": "| A | B |\n|---|---|\n| `<br />` | \\<br> &lt;br&gt; |",
+    "counts": { "br": 0, "td code": 1 },
+    "text": ["<br />", "<br> <br>"]
+  },
+  {
+    "name": "prose, case, space and attributes",
+    "source": "a<br>b<BR />c<br class='x' style='color:red' data-foo='x'>d",
+    "counts": { "br": 3, "[class], [style], [data-foo]": 0 }
+  },
+  {
+    "name": "technical placeholders and escaped code",
+    "source": "List<T> <filename> <your-name> Map<K,V> a < b and `x<br>y`",
+    "counts": { "br, t, filename, your-name": 0 },
+    "text": ["List<T>", "<filename>", "<your-name>", "Map<K,V>", "x<br>y"]
+  },
+  {
+    "name": "native typography",
+    "source": "<b>B</b> <i>I</i> <em>e</em> <strong>S</strong> <s>s</s> <strike>x</strike> <del>d</del> <ins>i</ins> <kbd>K</kbd> <samp>a</samp> <var>v</var> <tt>t</tt> <code>c</code> <sub>2</sub> <sup>3</sup> <q>Q</q> <span>x</span> <ruby>字<rp>(</rp><rt>zi</rt></ruby>",
+    "counts": { "b, i, em, strong, s, strike, del, ins, kbd, samp, var, tt, code, sub, sup, q, span, ruby, rp, rt": 20 }
+  },
+  {
+    "name": "disclosure with nested Markdown",
+    "source": "<details open>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\n**result**\n\n</details>\n\n</details>",
+    "counts": { "details[open]": 1, "details details strong": 1, "summary": 2 }
+  },
+  {
+    "name": "disclosure in a cell",
+    "source": "| A | B |\n|---|---|\n| <details><summary>Show</summary>ok</details> | <kbd>K</kbd> |",
+    "counts": { "td details summary": 1, "td kbd": 1 }
+  },
+  {
+    "name": "merged HTML table",
+    "source": "<table><thead><tr><th colspan='2'>Title</th></tr></thead><tbody><tr><td rowspan='2'>A<br>B</td><td align='right'>x</td></tr><tr><td>end</td></tr></tbody><tfoot><tr><td colspan='2'>foot</td></tr></tfoot></table>",
+    "counts": { ".table-block table": 1, "th[colspan='2']": 1, "td[rowspan='2'] br": 1, "td[align='right']": 1, "tfoot": 1 }
+  },
+  {
+    "name": "table without header",
+    "source": "<table><tr><td>one</td><td>two</td></tr></table>",
+    "counts": { ".table-block table": 1, "tbody td": 2, "th": 0 }
+  },
+  {
+    "name": "blocks, lists and heading levels",
+    "source": "<section><div><h1>A</h1><h2>B</h2><h3>C</h3><h4>D</h4><h5>E</h5><h6>F</h6><p>a</p><hr><blockquote>b</blockquote><ol start='4'><li>item</li></ol><ul><li>u</li></ul><dl><dt>term</dt><dd>definition</dd></dl><pre>pre</pre></div></section>",
+    "counts": { "section div": 1, "h1,h2,h3,h4,h5,h6": 6, "p,hr,blockquote,ol[start='4'],ul,li,dl,dt,dd,pre": 11 }
+  },
+  {
+    "name": "link and picture use existing handlers",
+    "source": "<a href='https://example.org/docs'>Read</a> <picture><img src='data:image/png;base64,AA==' alt='name'></picture>",
+    "counts": { "a[href='https://example.org/docs']": 1, "picture img[alt='name']": 1 }
+  },
+  {
+    "name": "no active markup or host attributes",
+    "source": "<div id='content' class='table-block' data-todo-ref='x' style='display:none' onclick='x'><script type='text/plain'>text</script><iframe>frame</iframe><input><form></form><a href='javascript:void(0)'>go</a><img src='data:text/html,text'><style>/*css*/</style><button>Button</button></div>",
+    "counts": { "script, iframe, form, input, style, button, [onclick], #content, .table-block, [data-todo-ref], [style], a[href], img": 0 },
+    "text": ["go", "Button"]
+  }
+]

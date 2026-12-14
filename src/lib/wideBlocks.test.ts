@@ -34,7 +34,7 @@ describe("serializeTableToMarkdown", () => {
       '<tbody><tr><td></td><td><a href="/x">a|b</a></td></tr></tbody>' +
       '<tfoot><tr><td>Footer</td></tr></tfoot>';
     expect(serializeTableToMarkdown(table)).toBe([
-      "| Key \\| id | Value |", "| --- | --- |", "| C:\\\\tmp | one two three |", "|  | [a\\|b](/x) |",
+      "| Key \\| id | Value |", "| --- | --- |", "| C:\\\\tmp | one two<br>three |", "|  | [a\\|b](/x) |",
     ].join("\n"));
   });
   it("preserves destinations, image alternatives and code spans containing backticks", () => {

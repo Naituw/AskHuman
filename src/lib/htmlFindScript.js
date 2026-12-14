@@ -128,6 +128,7 @@ function initAskHumanHtmlFind(config) {
   // A closed <details> shows its first <summary> and nothing else. Layout cannot tell: engines keep boxes for the
   // skipped content and report them from some calls and not others.
   function hiddenByClosedDetails(node) {
+    if (config.searchDetails) return false;
     var parent = node.parentNode;
     if (!parent || parent.nodeType !== 1 || parent.localName !== "details" || parent.open) return false;
     for (var child = parent.firstElementChild; child; child = child.nextElementSibling) {
@@ -492,6 +493,13 @@ function initAskHumanHtmlFind(config) {
 
   // Bring the hit into view through every scroll container it sits in, innermost first.
   function reveal(range) {
+    if (config.searchDetails) {
+      for (var ancestor = range.startContainer.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        if (ancestor.localName === "details" && !ancestor.querySelector(":scope > summary")?.contains(range.startContainer)) {
+          ancestor.open = true;
+        }
+      }
+    }
     var rect = firstRect(range);
     if (!rect) return;
     var node = range.startContainer;

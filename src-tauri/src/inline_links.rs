@@ -340,20 +340,23 @@ fn clean_path(path: &Path) -> PathBuf {
 
 /// Reading one link in a document can stop at the matching destination.
 pub fn extract_markdown_links(markdown: &str) -> impl Iterator<Item = ExtractedLink> + '_ {
-    Parser::new_ext(markdown, Options::all()).filter_map(|event| {
-        let (dest, is_image) = match event {
-            Event::Start(Tag::Link { dest_url, .. }) => (dest_url, false),
-            Event::Start(Tag::Image { dest_url, .. }) => (dest_url, true),
-            _ => return None,
-        };
-        let norm = normalize_inline_href(&dest)?;
-        Some(ExtractedLink {
-            raw_dest: dest.into_string(),
-            canonical: norm.canonical,
-            ref_key: norm.ref_key,
-            is_image,
+    let pictures = crate::markdown_html::Pictures::default();
+    Parser::new_ext(markdown, Options::all())
+        .flat_map(move |event| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => vec![(dest_url.into_string(), false)],
+            Event::Start(Tag::Image { dest_url, .. }) => vec![(dest_url.into_string(), true)],
+            Event::Html(s) | Event::InlineHtml(s) => pictures.links(&s),
+            _ => Vec::new(),
         })
-    })
+        .filter_map(|(raw_dest, is_image)| {
+            let norm = normalize_inline_href(&raw_dest)?;
+            Some(ExtractedLink {
+                raw_dest,
+                canonical: norm.canonical,
+                ref_key: norm.ref_key,
+                is_image,
+            })
+        })
 }
 
 fn is_image_name(name: &str) -> bool {

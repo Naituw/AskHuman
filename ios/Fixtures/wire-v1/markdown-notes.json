@@ -1,0 +1,7 @@
+{
+  "footnote": "摘要里有一条补充说明。[^note]\n\n[^note]: 此处是脚注的内容。",
+  "repeated": "一[^a]、二[^a]。\n\n[^a]: 文字 **加粗** 与说明。",
+  "tasks": "- [x] 检查工具栏\n- [ ] 复测消息提醒\n  - [X] 深色外观",
+  "literal": "`[^note]` 和 [^missing]\n\n- \\[x] 保留\n\n```md\n- [x] 示例\n[^note]: 正文\n```",
+  "breaks": "首行\n次行\n\n裸网址 https://example.org/report\n\n`https://example.org/source`"
+}

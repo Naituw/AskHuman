@@ -346,6 +346,19 @@
 }
 .markdown-body > :first-child { margin-top: 0; }
 .markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body details { margin-block: .5em; }
+.markdown-body summary { cursor: pointer; color: var(--md-heading); font-weight: 550; }
+.markdown-body details[open] > summary { margin-bottom: .4em; }
+.markdown-body kbd {
+  padding: .06em .35em;
+  border-radius: .32em;
+  border: 1px solid var(--md-table-border);
+  border-bottom-width: 2px;
+  background: var(--md-code-bg);
+  font: .88em ui-monospace, Menlo, monospace;
+}
+.markdown-body :is(th, td)[align="right" i] { text-align: right; }
+.markdown-body :is(th, td)[align="center" i] { text-align: center; }
 .markdown-body strong,
 .markdown-body :is(h1, h2, h3, h4, h5, h6) {
   color: var(--md-heading);
@@ -366,6 +379,14 @@
 .markdown-body li > :is(ul, ol) { margin: 4px 0 0; }
 .markdown-body li > p { margin-bottom: 4px; }
 .markdown-body li::marker { color: var(--md-marker); }
+.markdown-body .footnote-definition {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: .45em;
+}
+.markdown-body .footnote-definition:not(:last-child) { margin-bottom: 10px; }
+.markdown-body .footnote-definition > :not(.footnote-definition-label) { grid-column: 2; }
+.markdown-body .footnote-definition > :last-child { margin-bottom: 0; }
 .markdown-body a {
   color: var(--md-link);
   text-decoration: none;
@@ -783,6 +804,25 @@ button.markdown-image-error { cursor: pointer; }
 .table-block.has-bar.is-card > .blk-bar {
   border-radius: var(--radius-md);
   margin-bottom: 6px;
+}
+/* In messages and files, the toolbar follows the block. The host supplies its paper color. */
+.scrolling-block-tools .blk-bar { position: static; }
+.scrolling-block-tools .table-block.has-bar:not(.is-card) > .blk-bar {
+  padding: 0;
+  border: 0;
+  border-bottom: var(--hairline) solid var(--md-table-border);
+  border-radius: 0;
+  background: none;
+}
+.scrolling-block-tools .table-block.has-sticky-col thead th:first-child { background: var(--surface-overlay); }
+.scrolling-block-tools .table-block.has-sticky-col.fade-left::before { display: none; }
+.scrolling-block-tools .table-block.has-sticky-col.scrolled-x tr > :first-child::after {
+  content: "";
+  position: absolute;
+  inset: 0 -12px 0 auto;
+  width: 11px;
+  pointer-events: none;
+  background: linear-gradient(to right, var(--surface-overlay), transparent);
 }
 .blk-sentinel {
   position: absolute;
