@@ -1,6 +1,8 @@
 //! Run the production image protocol in a packaged native WebView, without daemon or IM traffic.
 #[path = "../src/image_resource.rs"]
 mod image_resource;
+// The probe exercises part of the shared module, so the rest of it is allowed to go unused here.
+#[allow(dead_code)]
 #[path = "../src/local_image.rs"]
 mod local_image;
 
