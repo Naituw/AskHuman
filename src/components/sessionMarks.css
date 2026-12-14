@@ -57,6 +57,9 @@
   display: block;
   width: var(--gs, 1em);
   height: var(--gs, 1em);
+  background: currentColor;
+  -webkit-mask: var(--mark-icon) center / contain no-repeat;
+  mask: var(--mark-icon) center / contain no-repeat;
 }
 
 .mark-pill {

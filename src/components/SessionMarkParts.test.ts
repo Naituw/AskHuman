@@ -2,6 +2,7 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import BrandBadge from "../views/setup/BrandBadge.vue";
+import { MARK_ICON_SHAPES } from "../lib/sessionMarkIcons";
 import { MARK_COLOR_HEX, type SessionMark } from "../lib/sessionMarks";
 import MarkGlyph from "./MarkGlyph.vue";
 import MarkLabelPill from "./MarkLabelPill.vue";
@@ -14,18 +15,24 @@ describe("MarkGlyph", () => {
     expect(text).toBe("§\uFE0E");
   });
 
-  it("draws a built-in icon as an inline SVG path", () => {
+  it("paints a built-in icon as a mask, not as an <svg> that a window's own svg rules would reach", () => {
+    // A window sizes and strokes the `svg` in its header for its own buttons; an icon drawn as one of them overflowed its chip.
     const wrapper = mount(MarkGlyph, { props: { glyph: "i:rocket" } });
-    expect(wrapper.find("i").exists()).toBe(false);
-    const icon = wrapper.get("svg.mark-icon");
-    expect(icon.attributes("viewBox")).toMatch(/^\d/);
-    expect(icon.get("path").attributes("d")).toMatch(/^[Mm]/);
+    expect(wrapper.find("svg").exists()).toBe(false);
+    const style = wrapper.get("i.mark-icon").attributes("style") ?? "";
+    expect(style).toContain("--mark-icon: url(");
+    const svg = decodeURIComponent(/data:image\/svg\+xml,([^")]*)/.exec(style)![1]);
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.getElementsByTagName("parsererror")).toHaveLength(0);
+    expect(parsed.documentElement.getAttribute("viewBox")).toBe(MARK_ICON_SHAPES.rocket.viewBox);
+    expect(parsed.querySelector("path")!.getAttribute("d")).toBe(MARK_ICON_SHAPES.rocket.d);
   });
 
   it("draws the plain dot for an icon name the library does not have", () => {
     const wrapper = mount(MarkGlyph, { props: { glyph: "i:nope" } });
-    expect(wrapper.find("i").exists()).toBe(false);
-    expect(wrapper.get("svg.mark-icon path").attributes("d")).toBe(mount(MarkGlyph, { props: { glyph: "i:circle" } }).get("path").attributes("d"));
+    expect(wrapper.find("i.mark-char").exists()).toBe(false);
+    const dot = mount(MarkGlyph, { props: { glyph: "i:circle" } });
+    expect(wrapper.get("i.mark-icon").attributes("style")).toBe(dot.get("i.mark-icon").attributes("style"));
   });
 });
 
@@ -43,9 +50,10 @@ describe("the corner chip of a BrandBadge", () => {
     expect(chip.attributes("aria-hidden")).toBe("true");
   });
 
-  it("carries an icon mark as an SVG and keeps the avatar's own mark", () => {
+  it("carries an icon mark as a mask and keeps the avatar's own mark", () => {
     const wrapper = mount(BrandBadge, { props: { id: "cursor", size: "row", mark: mark("i:bolt", "red") } });
-    expect(wrapper.find(".session-mark-chip svg.mark-icon").exists()).toBe(true);
+    expect(wrapper.find(".session-mark-chip i.mark-icon").exists()).toBe(true);
+    expect(wrapper.find(".session-mark-chip svg").exists()).toBe(false);
     expect(wrapper.find(".brand-mark").exists()).toBe(true);
   });
 

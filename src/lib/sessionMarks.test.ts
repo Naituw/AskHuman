@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import cases from "./sessionMarkCases.json";
 import vocab from "./sessionMarkVocab.json";
-import { MARK_ICON_SHAPES } from "./sessionMarkIcons";
+import { MARK_ICON_SHAPES, markIconUrl } from "./sessionMarkIcons";
 import {
   DEFAULT_GLYPH,
   MARK_COLORS,
@@ -41,6 +41,33 @@ describe("the vocabulary", () => {
       expect(width, name).toBeCloseTo(height, 1);
       expect(shape.d, name).toMatch(/^[Mm]/);
     }
+  });
+});
+
+describe("markIconUrl", () => {
+  const svgOf = (url: string) => {
+    const match = /^url\("data:image\/svg\+xml,([^"]*)"\)$/.exec(url);
+    expect(match, url.slice(0, 60)).not.toBeNull();
+    return decodeURIComponent(match![1]);
+  };
+
+  it("carries every icon as a data URL of a one-path SVG with the icon's own view box", () => {
+    for (const [name, shape] of Object.entries(MARK_ICON_SHAPES)) {
+      expect(svgOf(markIconUrl(name)), name).toBe(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shape.viewBox}"><path d="${shape.d}"/></svg>`,
+      );
+    }
+  });
+
+  it("draws the plain dot for a name without an icon, also for names of Object's own members", () => {
+    for (const name of ["nope", "", "toString", "__proto__", "constructor"]) {
+      expect(markIconUrl(name), name).toBe(markIconUrl("circle"));
+    }
+  });
+
+  it("hands out one string per icon", () => {
+    expect(markIconUrl("fire")).toBe(markIconUrl("fire"));
+    expect(markIconUrl("fire")).not.toBe(markIconUrl("rocket"));
   });
 });
 

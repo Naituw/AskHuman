@@ -161,7 +161,7 @@ describe("SessionMarkEditor", () => {
     await flushPromises();
     dialog().querySelector<HTMLButtonElement>(".smf-icons button[aria-label='Rocket']")!.click();
     await flushPromises();
-    expect(dialog().querySelector(".smf-gly-icon svg")).not.toBeNull();
+    expect(dialog().querySelector(".smf-gly-icon i.mark-icon")).not.toBeNull();
     expect((input(/Symbol/)).value).toBe("");
     expect(dialog().querySelector(".smf-icons button[aria-pressed='true']")!.getAttribute("aria-label")).toBe("Rocket");
     buttonByText("Save").click();

@@ -35,3 +35,22 @@ export const MARK_ICON_SHAPES: Record<string, MarkIconShape> = {
   fire: { viewBox: "122.76 -822.39 714.48 714.48", d: "M151.52-400q0-115.24 71.5-225.47t197.07-189.49q22.08-14.39 45.24-.92 23.15 13.47 23.15 41.53v66.09q0 30.51 21.04 51.15 21.04 20.63 51.48 20.63 16.3 0 30.38-6.91 14.07-6.92 24.97-20.83 9.06-11.07 21.64-14.95 12.58-3.87 23.84 3.26 68.33 47.84 107.49 120.53 39.16 72.68 39.16 155.13 0 96.62-49 174.26-49 77.64-129.57 118.08 24.87-27 38.13-61.24 13.26-34.25 13.26-71.44 0-40.75-14.84-76.15-14.85-35.4-43.43-63.9L480-520.09 338.65-380.74q-29.69 28.7-44.54 64.29-14.85 35.59-14.85 75.97 0 36.91 12.98 71.22 12.98 34.3 37.85 61.35-80.57-40.44-129.57-118.08-49-77.63-49-174.01ZM480-408.96l86.35 84.84q16.87 16.95 26.02 38.35 9.15 21.41 9.15 44.94 0 49.48-35.55 84.5-35.56 35.03-86.07 35.03-50.51 0-85.96-35.03-35.46-35.02-35.46-84.5 0-23.74 8.92-45.11 8.92-21.38 26.82-38.1L480-408.96Z" },
   moon: { viewBox: "113.56 -836.33 722.55 722.55", d: "M480.57-113.78q-155.09 0-260.94-105.57Q113.78-324.91 113.78-480q0-128.22 70.18-221.93 70.17-93.72 196.34-129.2 25.09-7.26 42.76-4.39 17.68 2.87 28.5 13.87 10.83 10.56 13.16 27.26 2.32 16.69-3.98 40.65-3.35 21.31-6.37 41.07t-3.02 39.1q0 92.83 65.26 158.09t158.65 65.26q19.91 0 39.46-1.67 19.54-1.68 39.28-5.15 25.39-5.74 42.8-2.76 17.42 2.97 27.42 13.8 9.43 10.83 11.3 28.65 1.87 17.83-5.39 43.35-35.48 114.22-127.22 187.22-91.74 73-222.34 73Z" },
 };
+
+const urls = new Map<string, string>();
+
+/**
+ * A CSS `url()` that carries the icon itself, for a mask. The icon is painted by a plain element (see `MarkGlyph`) and not by
+ * an `<svg>` of the page: a window styles the `svg` inside its toolbars and headers for its own buttons (size, stroke, no fill),
+ * and a mark drawn as one of them would take those rules and overflow its chip. A name without an icon gets the plain dot.
+ */
+export function markIconUrl(name: string): string {
+  const key = Object.prototype.hasOwnProperty.call(MARK_ICON_SHAPES, name) ? name : "circle";
+  let url = urls.get(key);
+  if (url === undefined) {
+    const shape = MARK_ICON_SHAPES[key];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shape.viewBox}"><path d="${shape.d}"/></svg>`;
+    url = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+    urls.set(key, url);
+  }
+  return url;
+}
