@@ -160,13 +160,14 @@ pre code {
   font-family: var(--mono);
   font-size: 0.92em;
 }
-.table-block.has-bar > .blk-bar {
-  border: 0.5px solid var(--border);
-}
-.table-block.has-bar:not(.is-card) thead th {
-  border-top: 0;
+.table-block.has-bar:not(.is-card) > .blk-bar {
+  padding-inline: 0;
+  border-radius: 0;
+  border-bottom-color: var(--row-line);
+  background: none;
 }
 .table-block.has-bar.is-card > .blk-bar {
+  border: 0.5px solid var(--border);
   border-radius: 8px;
   margin-bottom: 6px;
 }
@@ -282,10 +283,17 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   position: sticky;
   left: 0;
   z-index: 1;
-  background: var(--surface);
+  background: var(--table-surface, var(--surface));
 }
-.has-sticky-col th:first-child { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
-.has-sticky-col.scrolled tr > :first-child { box-shadow: 1px 0 2px var(--border); }
+.has-sticky-col.scrolled tr > :first-child { box-shadow: 1px 0 0 var(--row-line); }
+.has-sticky-col.scrolled tr > :first-child::after {
+  content: "";
+  position: absolute;
+  inset: 0 -12px 0 auto;
+  width: 11px;
+  pointer-events: none;
+  background: linear-gradient(to right, var(--table-surface, var(--surface)), transparent);
+}
 
 .table-block.is-card {
   max-height: 3600px;

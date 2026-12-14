@@ -195,6 +195,15 @@ final class PooledWebView {
     }
 }
 
+private extension EnvironmentValues {
+    // A sticky cell must cover moving text even though the web view itself is transparent.
+    var tableSurface: String {
+        guard let overlay = cardOverlay?.resolve(in: self) else { return "" }
+        let rgb = "rgb(\(overlay.red * 255) \(overlay.green * 255) \(overlay.blue * 255))"
+        return "color-mix(in srgb, \(rgb) \(overlay.opacity * 100)%, var(--surface))"
+    }
+}
+
 /// The `WKWebView` behind `WebMarkdownView`: loads the bundled page (`Resources/WebMarkdown`), hands it
 /// the text, and follows what it reports. The page has no other way to reach the app than the script
 /// messages below, and no way out to the network or to other pages.
@@ -214,6 +223,7 @@ struct WebPage: UIViewRepresentable {
     /// The search of the screen the page is on, which it takes part in (see `Find/`).
     @Environment(\.findSession) var findSession
     @Environment(\.inlineFiles) var inlineFiles
+    @Environment(\.tableSurface) var tableSurface
     /// Set for the message of a request that takes notes (see `notes.js`); `nil` is a page that only shows its text.
     var notes: MessageNotes?
     /// The notes the page draws, and the passage a note is being written on (read by `WebMarkdownView`, so that a
@@ -272,7 +282,7 @@ struct WebPage: UIViewRepresentable {
         private var page: WebPage?
         private var ready = false
         private var failed = false
-        private var drawn: (text: String, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, todoRefs: [String: String])?
+        private var drawn: (text: String, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, todoRefs: [String: String], tableSurface: String)?
         /// How often the page was loaded again after its web content process ended.
         private var reloads = 0
         private var watchdog: Task<Void, Never>?
@@ -372,8 +382,8 @@ struct WebPage: UIViewRepresentable {
         private func renderIfNeeded() {
             guard ready, let page, let webView else { return }
             if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.files == page.inlineFiles?.refs,
-               drawn.todoRefs == page.todoRefs { return }
-            drawn = (page.text, page.typeSize, page.inlineFiles?.refs, page.todoRefs)
+               drawn.todoRefs == page.todoRefs, drawn.tableSurface == page.tableSurface { return }
+            drawn = (page.text, page.typeSize, page.inlineFiles?.refs, page.todoRefs, page.tableSurface)
             renderRevision &+= 1
             let rev = renderRevision
             let expectedLease = leaseID
@@ -389,7 +399,7 @@ struct WebPage: UIViewRepresentable {
             let htmlCountsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
             let todoRefsJSON = WebStrings.jsonLiteral(page.todoRefs, fallback: "{}")
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), inlineMap: \(filesJSON), attachmentLinks: \(page.inlineFiles?.resolve != nil ? "true" : "false"), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON)})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), inlineMap: \(filesJSON), attachmentLinks: \(page.inlineFiles?.resolve != nil ? "true" : "false"), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON), tableSurface: \(WebStrings.literal(page.tableSurface))})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }

@@ -153,6 +153,22 @@ test('measures unwrapped code, preserves the mode on resize, and sends the origi
   assert.ok(prose.matches('.has-bar:not(.is-wrapped)'));
 });
 
+test('a reused page clears the frozen column tint when going from a note to a question', t => {
+  const { root, render, window } = page(t);
+  const table = '| A | B | C |\n| --- | --- | --- |\n| a | b | c |';
+  window.AH.render(table, { tableSurface: 'rgb(235 247 248)' });
+  assert.equal(root.style.getPropertyValue('--table-surface'), 'rgb(235 247 248)');
+  const block = root.querySelector('.has-sticky-col.has-bar');
+  const scroll = block.querySelector('.table-scroll');
+  scroll.scrollLeft = 30;
+  scroll.dispatchEvent(new window.Event('scroll'));
+  assert.ok(block.classList.contains('scrolled'));
+  window.AH.reset();
+  render(table);
+  assert.equal(root.style.getPropertyValue('--table-surface'), '');
+  assert.ok(root.querySelector('.has-sticky-col:not(.scrolled)'));
+});
+
 test('card view and controls preserve text offsets, highlights and the original Markdown', t => {
   const { root, render, resize, messages, window } = page(t);
   const table = '| First | B | C |\n| --- | :---: | ---: |\n| `a\\|b` | **find me** | [site](https://example.org) |';

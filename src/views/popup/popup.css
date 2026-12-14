@@ -1967,9 +1967,10 @@ mark.popup-find-hit-current,
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--accent) 38%, transparent);
 }
 .content > .note-message {
+  --note-fill: 6.5%;
   display: flex; flex-direction: column; gap: 10px; min-width: 0;
   padding: 14px 16px; border-radius: 12px;
-  background: color-mix(in srgb, var(--note) 6.5%, transparent);
+  background: color-mix(in srgb, var(--note) var(--note-fill), transparent);
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent);
 }
 /* The report an Agent left when it ended its turn while the user was away (docs/specs/agent-notes.md D22) is a note in
@@ -1977,7 +1978,7 @@ mark.popup-find-hit-current,
    is a little stronger than a note's so it is not mistaken for one of the progress notes it sits among. */
 [data-away-report] { --note: var(--away); --note-ink: var(--away-ink); }
 .content > .note-message[data-away-report] {
-  background: color-mix(in srgb, var(--note) 9%, transparent);
+  --note-fill: 9%;
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 36%, transparent);
 }
 .note-reply-disabled .textarea, .note-reply-disabled .composer-actions button:disabled { opacity: .5; cursor: not-allowed; }

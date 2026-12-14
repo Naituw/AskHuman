@@ -1341,6 +1341,7 @@
         todoRefs = (options.todoRefs && typeof options.todoRefs === 'object') ? options.todoRefs : {};
         lastOptions = {
           strings: options.strings,
+          tableSurface: options.tableSurface,
           blockLimit: options.blockLimit,
           lease: activeLease,
           rev: activeRev,
@@ -1353,6 +1354,7 @@
         };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
+        content.style.setProperty('--table-surface', options.tableSurface || '');
         generation += 1;
         drawing = 0;
         lastHeight = -1;
