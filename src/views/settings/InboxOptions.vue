@@ -31,8 +31,20 @@ const systemNotificationsEnabled = computed({
 
 const notificationsSupported = ref(false);
 const notificationStatus = ref<string>("unknown");
+const requestingAuth = ref(false);
 let unlistenStatus: UnlistenFn | null = null;
 let disposed = false;
+
+const notificationSub = computed(() => {
+  if (!systemNotificationsEnabled.value) return undefined;
+  if (notificationStatus.value === "denied") {
+    return t("settings.experimental.systemNotificationsDenied");
+  }
+  if (notificationStatus.value === "notDetermined") {
+    return t("settings.experimental.systemNotificationsNotDetermined");
+  }
+  return undefined;
+});
 
 async function refreshNotificationStatus() {
   try {
@@ -45,17 +57,25 @@ async function refreshNotificationStatus() {
   }
 }
 
+async function requestNotificationPermission() {
+  if (requestingAuth.value) return;
+  requestingAuth.value = true;
+  try {
+    const result = await invoke<NotificationStatusPayload>("inbox_notification_request_permission");
+    if (!disposed && result) {
+      notificationStatus.value = result.status || notificationStatus.value;
+    }
+  } catch {
+    // Permission request failure is non-fatal; status refresh will reflect OS state.
+  } finally {
+    requestingAuth.value = false;
+  }
+}
+
 async function onToggleSystemNotifications() {
   await persist();
   if (systemNotificationsEnabled.value && notificationStatus.value === "notDetermined") {
-    try {
-      const result = await invoke<NotificationStatusPayload>("inbox_notification_request_permission");
-      if (!disposed && result) {
-        notificationStatus.value = result.status || notificationStatus.value;
-      }
-    } catch {
-      // Permission request failure is non-fatal; status refresh will reflect OS state.
-    }
+    await requestNotificationPermission();
   }
 }
 
@@ -103,8 +123,18 @@ onBeforeUnmount(() => {
     class="inbox-option"
     :title="t('settings.experimental.systemNotifications')"
     :tip="t('settings.experimental.systemNotificationsTip')"
-    :sub="systemNotificationsEnabled && notificationStatus === 'denied' ? t('settings.experimental.systemNotificationsDenied') : undefined"
+    :sub="notificationSub"
   >
+    <button
+      v-if="systemNotificationsEnabled && notificationStatus === 'notDetermined'"
+      type="button"
+      class="btn"
+      :disabled="requestingAuth"
+      data-testid="inbox-system-notifications-request-auth"
+      @click="requestNotificationPermission"
+    >
+      {{ t("settings.experimental.systemNotificationsRequestAuth") }}
+    </button>
     <button
       v-if="systemNotificationsEnabled && notificationStatus === 'denied'"
       type="button"

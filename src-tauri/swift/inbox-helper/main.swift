@@ -291,21 +291,14 @@ private final class HelperDelegate: NSObject, NSApplicationDelegate, UNUserNotif
             }
 
             center.getNotificationSettings { [weak self] settings in
+                let status = authStatusString(settings.authorizationStatus)
+                self?.reportStatusIfChanged(status)
                 switch settings.authorizationStatus {
                 case .authorized, .provisional:
-                    self?.reportStatusIfChanged(authStatusString(settings.authorizationStatus))
                     deliver()
-                case .notDetermined:
-                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                        center.getNotificationSettings { updated in
-                            self?.reportStatusIfChanged(authStatusString(updated.authorizationStatus))
-                            if granted {
-                                deliver()
-                            }
-                        }
-                    }
-                case .denied:
-                    self?.reportStatusIfChanged("denied")
+                case .notDetermined, .denied:
+                    // Do not trigger requestAuthorization silently in the background; let the user grant it from Settings.
+                    break
                 @unknown default:
                     break
                 }
