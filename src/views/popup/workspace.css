@@ -280,6 +280,9 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .workspace-heading .workspace-session svg { width:12px; height:12px; }
 .workspace-session time, .workspace-host { color:var(--text-secondary); font-size:11px; white-space:nowrap; }
 .workspace-source-close { float:right; margin:-4px -4px 0 8px; }
+/* The label of the session's mark follows its title and is the first thing to go when the strip narrows. */
+.workspace-session .mark-pill { --pill-h:17px; margin-inline-start:1px; }
+@container (max-width: 479px) { .workspace-session .mark-pill { display:none; } }
 @container (max-width: 320px) { .workspace-session time, .workspace-host { display:none; } }
 @container (max-width:300px) {
   .workspace-folder span { display:none; }
@@ -395,6 +398,11 @@ button.workspace-counts:active { background:var(--ws-selected); }
   background:linear-gradient(#7ebdff,#328cff); box-shadow:0 0 0 1px var(--inbox-cutout);
   animation:none;
 }
+.workspace-session { --cutout:var(--ws-paper); }
+.workspace-session:is(:hover,[aria-expanded="true"]) { --cutout:color-mix(in srgb,var(--text-primary) 6%,var(--ws-paper)); }
+.inbox-workspace .inbox-row { --inbox-cutout:var(--ws-soft); }
+.inbox-workspace .inbox-row:not(.selected):hover { --inbox-cutout:color-mix(in srgb,var(--text-primary) 6%,var(--ws-soft)); }
+.inbox-workspace .inbox-row:not(.selected):active { --inbox-cutout:color-mix(in srgb,var(--text-primary) 14%,var(--ws-soft)); }
 .inbox-workspace .inbox-row:not(.selected):hover { background:var(--ws-hover); }
 .inbox-workspace .inbox-row:not(.selected):active { background:var(--ws-selected); }
 .inbox-workspace .navbar {

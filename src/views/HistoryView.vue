@@ -40,6 +40,8 @@ import {
   workspaceNameOf,
 } from "../lib/history";
 import HistoryDetail from "../components/HistoryDetail.vue";
+import MarkLabelPill from "../components/MarkLabelPill.vue";
+import { useSessionMarks } from "../lib/useSessionMarks";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
@@ -68,6 +70,10 @@ import { previewLine } from "../lib/previewLine";
 import "./popup/popup.css";
 
 const { t, locale } = useI18n();
+
+// The marks of this Mac's sessions (docs/specs/session-marks.md): a chip on the avatar of each request, its label after the title.
+const { markOf } = useSessionMarks();
+const markOfEntry = (e: HistoryEntry) => (e.remote || !e.agentSessionId ? null : markOf(agentKindOf(e), e.agentSessionId));
 const ALL = "__all__";
 
 const currentProject = ref("");
@@ -1354,6 +1360,7 @@ onBeforeUnmount(() => {
               size="list"
               class="entry-brand"
               :title="agentLabelOf(e) || e.source || undefined"
+              :mark="markOfEntry(e)"
             />
             <div class="entry-body">
               <div class="entry-top">
@@ -1395,7 +1402,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="entry-summary" v-html="highlightedSummary(e)"></div>
               <div
-                v-if="workspaceNameOf(e) || rowTitleOf(e)"
+                v-if="workspaceNameOf(e) || rowTitleOf(e) || markOfEntry(e)?.label"
                 class="entry-workspace"
                 :title="entryFooterTooltip(e)"
               >
@@ -1417,6 +1424,7 @@ onBeforeUnmount(() => {
                   class="ws-title"
                   v-html="highlightText(rowTitleOf(e))"
                 ></span>
+                <MarkLabelPill :mark="markOfEntry(e)" />
               </div>
             </div>
           </li>
@@ -1446,6 +1454,7 @@ onBeforeUnmount(() => {
               size="list"
               class="entry-brand"
               :title="agentLabel(row.hit.agentKind)"
+              :mark="markOf(row.hit.agentKind, row.hit.sessionId)"
             />
             <div class="entry-body">
               <div class="entry-top">
@@ -2010,11 +2019,20 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
 }
+.entry {
+  --cutout: var(--bg, #f5f5f5);
+}
 .entry:hover {
   background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --cutout: color-mix(in srgb, var(--text-primary) 6%, var(--bg, #f5f5f5));
 }
 .entry.active {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
+  --cutout: color-mix(in srgb, var(--accent) 14%, var(--bg, #f5f5f5));
+}
+.entry-workspace .mark-pill {
+  --pill-h: 15px;
+  --pill-fs: 10px;
 }
 .entry-top {
   display: flex;

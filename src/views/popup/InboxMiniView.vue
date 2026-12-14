@@ -7,6 +7,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import "./workspace.css";
 import { DRAG } from "./inboxDrop";
 import BrandBadge from "../setup/BrandBadge.vue";
+import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import InboxMiniMessage from "./InboxMiniMessage.vue";
 import { workspace, workspaceTitleDrag, type MiniSnapshot } from "./inboxWorkspace";
 
@@ -145,10 +146,13 @@ onBeforeUnmount(() => {
     <nav ref="nav">
       <button v-for="row in list.rows" :key="row.id" :data-id="row.id"
         :class="{ hot: highlighted.has(row.id), target: dropTarget === row.id }" @click="choose(row.id)">
-        <span class="compact-icon" :class="{ unread: row.unread }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"><BrandBadge :id="row.badge" size="list" /></span>
+        <span class="compact-icon" :class="{ unread: row.unread }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"><BrandBadge :id="row.badge" size="list" :mark="row.mark" /></span>
         <span class="compact-text">
           <strong><em v-if="row.kind !== 'ask'" :data-kind="row.kind">{{ t('popup.inbox.kind.' + row.kind) }}</em>{{ row.title || t('popup.inbox.untitled') }}</strong>
-          <small>{{ [row.host, row.session || row.project, row.draft ? t("popup.inbox.draft") : ""].filter(Boolean).join(" · ") }}</small>
+          <small :class="{ 'with-label': row.mark?.label }">
+            <MarkLabelPill :mark="row.mark" />
+            <span>{{ [row.host, row.session || row.project, row.draft ? t("popup.inbox.draft") : ""].filter(Boolean).join(" · ") }}</span>
+          </small>
         </span>
       </button>
     </nav>
@@ -171,12 +175,16 @@ nav { height:calc(100vh - 44px); overflow:auto; overflow-anchor:none; padding:0 
 nav button { text-align:left; height:66px; width:100%; border-radius:8px; }
 button:hover, .hot { background:color-mix(in srgb,var(--accent) 11%, transparent); }
 .target { box-shadow:inset 0 0 0 2px var(--accent); }
-.compact-icon { display:grid; width:24px; position:relative; flex-shrink:0; place-items:center; }
+.compact-icon { --cutout:var(--ws-paper); display:grid; width:24px; position:relative; flex-shrink:0; place-items:center; }
+button:hover .compact-icon, .hot .compact-icon { --cutout:color-mix(in srgb,var(--accent) 11%,var(--ws-paper)); }
 .unread::after { content:""; position:absolute; width:7px; height:7px; right:-1px; top:-2px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--bg); }
 .compact-text { min-width:0; line-height:1.38; }
 .compact-text strong { font-size:13px; font-weight:550; }
 .compact-text > * { display:block; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 small { font-size:12px; color:var(--text-secondary); margin-top:4px; }
+/* The label of a session's mark leads the line; the rest of it gives way to the label. */
+small.with-label { display:flex; align-items:center; gap:5px; }
+small.with-label > span:last-child { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 em, .notes { color:var(--ws-note); font-style:normal; margin-right:5px; }
 em[data-kind=report] { color:var(--ws-report); }
 .jump { position:absolute; bottom:5px; right:12px; color:white; background:var(--accent); border-radius:12px; padding:4px 10px; }

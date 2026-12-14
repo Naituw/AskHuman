@@ -522,7 +522,9 @@ describe("a session's notes as one row of the Sidebar", () => {
 
   describe("the right-click menu", () => {
     const menu = () => document.querySelector<HTMLElement>(".inbox-row-menu");
-    const items = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".inbox-row-menu [role='menuitem']"));
+    // The row's own actions; the items of the session's mark come before them (InboxSidebar.marks.test.ts).
+    const items = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".inbox-row-menu [role='menuitem']:not([data-mark-item])"));
+    const everyItem = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".inbox-row-menu [role='menuitem'], .inbox-row-menu [role='menuitemradio']"));
     const labels = () => items().map(item => item.textContent!.trim());
     function rightClick(target: Element, init: MouseEventInit = {}) {
       const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50, ...init });
@@ -544,11 +546,11 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(labels()).toEqual(["Answer later", "All received"]);
       expect(menu()!.style.left).toBe("40px");
       expect(menu()!.style.top).toBe("50px");
-      expect(document.activeElement).toBe(items()[0]);
+      expect(menu()!.contains(document.activeElement)).toBe(true);
     });
 
-    it("is left to the browser on a row that is not a folded group", async () => {
-      const w = sidebar();
+    it("is left to the browser on a row that is not a folded group and has no session to mark", async () => {
+      const w = sidebar({ grouped: false });
       const event = rightClick(w.get('[data-inbox-row="q1"]').element);
       await w.vm.$nextTick();
       expect(event.defaultPrevented).toBe(false);
@@ -668,12 +670,16 @@ describe("a session's notes as one row of the Sidebar", () => {
     it("moves between its items with the arrow keys", async () => {
       await open();
       const arrow = (key: string) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const all = everyItem();
+      expect(document.activeElement).toBe(all[0]);
       arrow("ArrowDown");
-      expect(document.activeElement).toBe(items()[1]);
-      arrow("ArrowDown");
-      expect(document.activeElement).toBe(items()[0]);
+      expect(document.activeElement).toBe(all[1]);
       arrow("ArrowUp");
-      expect(document.activeElement).toBe(items()[1]);
+      expect(document.activeElement).toBe(all[0]);
+      arrow("ArrowUp");
+      expect(document.activeElement).toBe(all[all.length - 1]);
+      arrow("ArrowDown");
+      expect(document.activeElement).toBe(all[0]);
     });
 
     it("goes when something else is pressed, and stays for a press inside it", async () => {

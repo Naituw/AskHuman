@@ -5,12 +5,23 @@ import { popupAgentInfo, popupProjectInfo, popupOpenTerminal, sessionTitleTimeli
 import type { PopupAgentInfo, PopupProjectInfo, SessionTitlePeriod } from "../../lib/types";
 import SessionTitleTimeline from "../../components/SessionTitleTimeline.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
+import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
+import { markOf } from "../../lib/sessionMarkStore";
 const props = withDefaults(defineProps<{ kind: "agent" | "project"; requestId: string; active: boolean;
   clickOnly?: boolean; canFocusTerminal?: boolean; remote?: string; receivedAt?: number; enabled?: boolean; label: string; agentKind?: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
-const emit = defineEmits<{ openProject: []; focusTerminal: [] }>();
+const emit = defineEmits<{ openProject: []; focusTerminal: []; editSession: [at: { x: number; y: number }] }>();
 const { t, te } = useI18n();
 const sessionCard = computed(() => props.clickOnly && props.kind === "agent");
+// The mark and the editor of a session of this Mac (docs/specs/session-marks.md): the card carries both.
+const editable = computed(() => sessionCard.value && !props.remote && !!props.agentKind && !!props.sessionId?.trim());
+const mark = computed(() => (editable.value ? markOf(props.agentKind, props.sessionId) : null));
+// The card gives way to the editor, which opens where the card was.
+function editSession() {
+  const box = card.value?.getBoundingClientRect();
+  close(true);
+  emit("editSession", { x: box?.left ?? 0, y: box?.top ?? 0 });
+}
 const reasoning = computed(() => {
   const value = agent.value?.reasoning;
   const key = `sourceInfo.efforts.${value}`;
@@ -207,12 +218,16 @@ onBeforeUnmount(() => {
       <button v-if="clickOnly" type="button" class="source-info-action workspace-source-close" :aria-label="t('sourceInfo.close')" @click="close(true)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
       </button>
+      <button v-if="editable" type="button" class="source-info-action workspace-source-edit" :title="t('sessionMarks.edit')" :aria-label="t('sessionMarks.edit')" @click="editSession">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5 16.5 6.5 7 16H4v-3l9.5-9.5ZM11.5 5.5l3 3"/></svg>
+      </button>
       <template v-if="kind === 'agent'">
         <div class="source-agent-head">
-          <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="detail" />
+          <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="detail" :mark="mark" />
           <div v-if="sessionCard" class="session-identity">
             <h2>{{ sessionTitle || label }}</h2>
             <div class="session-caption">
+              <MarkLabelPill :mark="mark" />
               <span v-if="sessionTitle && sessionTitle !== label">{{ label }}</span>
               <span v-if="remote">{{ remote }}</span>
               <time v-if="receivedAt" :title="new Date(receivedAt).toLocaleString()">{{ t('sourceInfo.received', { time: sessionTime(receivedAt) }) }}</time>
@@ -310,6 +325,11 @@ onBeforeUnmount(() => {
 .session-card { border-radius: 14px; padding: 16px; font-size: 12px; }
 .session-card .source-agent-head { gap: 10px; margin-bottom: 0; }
 .session-card .brand-badge { --size: 32px; border-radius: 9px; }
+.session-card { --cutout: var(--surface-overlay); }
+.workspace-source-edit { float: right; margin: -4px 0 0 8px; }
+.session-caption { align-items: center; }
+.session-caption .mark-pill { --pill-fs: 10.5px; }
+.session-caption .mark-pill + *::before { content: none; }
 .session-identity { min-width: 0; }
 .session-identity h2 { font-size: 14px; line-height: 1.35; }
 .session-caption { display: flex; flex-wrap: wrap; color: var(--text-secondary); font-size: 11px; gap: 0 7px; margin-top: 2px; overflow-wrap: anywhere; }

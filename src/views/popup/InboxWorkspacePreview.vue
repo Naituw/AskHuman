@@ -2,10 +2,12 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import InboxFadeText from "./InboxFadeText.vue";
+import MarkLabelPill from "../../components/MarkLabelPill.vue";
+import type { SessionMark } from "../../lib/sessionMarks";
 import { inboxKind, inboxSummary } from "./inboxQueue";
 import type { PageRow } from "./requestPageProjection";
 
-const props = defineProps<{ row: PageRow }>();
+const props = defineProps<{ row: PageRow; mark?: SessionMark | null }>();
 const { t } = useI18n();
 const summary = computed(() => inboxSummary(props.row.face));
 const kind = computed(() => inboxKind(props.row.face));
@@ -16,7 +18,9 @@ const notes = computed(() => props.row.noteCount - props.row.reportCount);
   <!-- The number of lines depends only on message type, never on draft or selection state. -->
   <InboxFadeText class="inbox-summary" :text="summary.text || t('popup.inbox.untitled')"
     :clipped="summary.clipped" :two-lines="kind === 'ask'" />
-  <span v-if="kind !== 'ask'" class="inbox-tags" :aria-hidden="row.memberIds.length > 1 || undefined">
+  <!-- The label of the session's mark joins the type tags; a question has no type tag, so a labelled one gets the line to itself. -->
+  <span v-if="kind !== 'ask' || mark?.label" class="inbox-tags" :aria-hidden="row.memberIds.length > 1 || undefined">
+    <template v-if="kind !== 'ask'">
     <span v-if="row.reportCount" class="inbox-tag" data-kind="report">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.8 9.5A6.2 6.2 0 0 1 6.4 2.1 6.1 6.1 0 1 0 13.8 9.5Z"/></svg>
       {{ t("popup.inbox.kind.report") }}<b v-if="row.reportCount > 1">{{ row.reportCount }}</b>
@@ -33,12 +37,15 @@ const notes = computed(() => props.row.noteCount - props.row.reportCount);
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="m5 8 2 2 4-4"/></svg>
       {{ t("popup.inbox.kind.stop") }}
     </span>
+    </template>
+    <MarkLabelPill :mark="mark" />
   </span>
 </template>
 
 <style scoped>
 .inbox-summary { font-size:13px; font-weight:400; color:color-mix(in srgb,var(--text-primary) 71%,transparent); }
-.inbox-tags { display:flex; gap:4px; margin-top:6px; }
+.inbox-tags { display:flex; align-items:center; gap:4px; margin-top:6px; }
+.inbox-tags .mark-pill { --pill-h:17px; }
 .inbox-tag {
   --chip:var(--ws-action-ink);
   display:inline-flex; align-items:center; gap:3px; height:17px; white-space:nowrap;
@@ -52,6 +59,7 @@ const notes = computed(() => props.row.noteCount - props.row.reportCount);
 .inbox-tag b { font-weight:590; }
 @container (max-width:230px) {
   .inbox-tag { padding:0 4px; font-size:9.5px; gap:2px; }
+  .inbox-tags .mark-pill { --pill-px:4px; --pill-fs:9.5px; }
   .inbox-tag:not(:only-child) svg { display:none; }
 }
 </style>

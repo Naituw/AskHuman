@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
 import { compactList, workspaceTitleDrag } from "./inboxWorkspace";
 import { groupPages } from "./requestPageProjection";
 import { awayReport, note, permission, question, PROJECT } from "./pageProjection.testkit";
@@ -23,6 +24,28 @@ it("counts a mixed page once, groups later notes and keeps permission prompts se
   const list = compactList(projects, new Set());
   expect([list.pending, list.notes]).toEqual([2, 1]);
   expect(list.rows.map(row => row.members)).toEqual([["a", "b", "q"], ["c", "d"], ["p"]]);
+});
+
+describe("session marks in the rows of the small window", () => {
+  afterEach(resetSessionMarksForTest);
+  const rowsOf = (...requests: ReturnType<typeof note>[]) =>
+    compactList(groupPages(requests, [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() }).projects, new Set()).rows;
+
+  it("hands the mark of a row's session to the small window, which has no store of its own", () => {
+    sessionMarks.value = { "codex:s1": { glyph: "F", color: "blue", label: "前端", updatedAtMs: 1 } };
+    const [marked, plain] = rowsOf(note("a", 1), question("q", 2, { agentSessionId: "s2" }));
+    expect(marked.mark).toEqual({ glyph: "F", color: "blue", label: "前端" });
+    // Nothing of the store but what is drawn: the write time stays behind.
+    expect(Object.keys(marked.mark!).sort()).toEqual(["color", "glyph", "label"]);
+    expect(plain.mark).toBeNull();
+  });
+
+  it("gives a row of another Mac no mark even when its session id is marked here", () => {
+    sessionMarks.value = { "codex:s1": { glyph: "F", color: "blue", label: "", updatedAtMs: 1 } };
+    const remote = note("a", 1, { origin: { kind: "remote", hostId: "mac", hostName: "Studio", originProjectKey: PROJECT,
+      displayProject: "App", originRequestId: "a", popupKind: "note", bodyState: "ready" } });
+    expect(rowsOf(remote)[0].mark).toBeNull();
+  });
 });
 
 function fixture(area = "workspace-heading") {

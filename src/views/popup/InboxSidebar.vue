@@ -6,6 +6,8 @@
 import DeviceIcon from "../../components/DeviceIcon.vue";
 import SessionIcon from "../../components/SessionIcon.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
+import SessionMarkEditor from "../../components/SessionMarkEditor.vue";
+import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -13,7 +15,8 @@ import InboxFadeText from "./InboxFadeText.vue";
 import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
-import type { PopupInboxRequest } from "../../lib/types";
+import type { AgentKind, PopupInboxRequest } from "../../lib/types";
+import { useSessionMarks } from "../../lib/useSessionMarks";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { pageCounts, type PageRow, type ProjectRows } from "./requestPageProjection";
 import type { InboxMotion } from "./inboxTransition";
@@ -144,13 +147,34 @@ const isArriving = (row: PageRow) => row.memberIds.some(id => props.arriving.has
 const isFlashed = (row: PageRow) => row.memberIds.some(id => props.flashed.has(id));
 const canDrop = (row: PageRow) => row.memberIds.some(id => props.droppable?.has(id) === true);
 
-// A folded row has a right-click menu with the actions of its hover icons (H3). Other rows keep what a right click does today.
+const { markOf } = useSessionMarks();
+// A session of this Mac can carry a mark (docs/specs/session-marks.md): the chip on its avatar and the label under its title.
+function markTarget(row: PageRow): { agentKind: AgentKind; sessionId: string } | null {
+  const sessionId = row.face.agentSessionId?.trim();
+  if (row.hostId || !hasKnownAgent(row.face) || !sessionId) return null;
+  return { agentKind: row.face.agentKind as AgentKind, sessionId };
+}
+const rowMark = (row: PageRow) => {
+  const target = markTarget(row);
+  return target ? markOf(target.agentKind, target.sessionId) : null;
+};
+// A folded row has a right-click menu with the actions of its hover icons (H3), and a row of a session has the menu of its mark.
+// A row with neither keeps what a right click does today.
+const hasRowActions = (row: PageRow) => isFolded(row) && (!props.persistent || row.canAcknowledgeAll);
 const menu = ref<{ key: string; x: number; y: number } | null>(null);
-const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => isFolded(row) && row.rowKey === menu.value?.key));
+const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => row.rowKey === menu.value?.key));
+const menuTarget = computed(() => (menuRow.value ? markTarget(menuRow.value) : null));
 function openMenu(event: MouseEvent, row: PageRow) {
-  if (!isFolded(row) || props.blocked || (props.persistent && !row.canAcknowledgeAll)) return;
+  if (props.blocked || (!hasRowActions(row) && !markTarget(row))) return;
   event.preventDefault();
   menu.value = { key: row.rowKey, x: event.clientX, y: event.clientY };
+}
+// The editor of a mark opens where the menu did and outlives it.
+const editing = ref<{ agentKind: AgentKind; sessionId: string; title: string; x: number; y: number } | null>(null);
+function editMark() {
+  const row = menuRow.value, target = menuTarget.value, at = menu.value;
+  menu.value = null;
+  if (row && target && at) editing.value = { ...target, title: row.sessionTitle, x: at.x, y: at.y };
 }
 // The menu belongs to the row it opened on: when the row goes (all received, one note left) or the window is busy, it goes too.
 watch([menuRow, () => props.blocked], ([row, blocked]) => { if (!row || blocked) menu.value = null; });
@@ -275,6 +299,7 @@ function onNavigationMouseDown(event: MouseEvent) {
                     :id="resolveAgentBadgeId(row.face.agentKind)"
                     size="list"
                     :title="agentLabel(row.face)"
+                    :mark="rowMark(row)"
                   />
                   <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
                 </span>
@@ -315,7 +340,7 @@ function onNavigationMouseDown(event: MouseEvent) {
                   </template>
                   <em v-else-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
                 </span>
-                <InboxWorkspacePreview v-if="persistent" :row="row" />
+                <InboxWorkspacePreview v-if="persistent" :row="row" :mark="rowMark(row)" />
               </span>
             </button>
             <div class="row-flags">
@@ -358,8 +383,11 @@ function onNavigationMouseDown(event: MouseEvent) {
         </div>
       </div>
     </div>
-    <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll"
-      @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))" />
+    <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll" :row-actions="hasRowActions(menuRow)"
+      @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))">
+      <SessionMarkMenuItems v-if="menuTarget" v-bind="menuTarget" @edit="editMark" @done="menu = null" />
+    </InboxRowMenu>
+    <SessionMarkEditor v-if="editing" v-bind="editing" @close="editing = null" />
   </aside>
 </template>
 
@@ -465,7 +493,7 @@ function onNavigationMouseDown(event: MouseEvent) {
    dip toward the middle of the taller row and rise again. It waits for most of the line to go. The title needs no wait: the room
    around it only appears as that line goes. */
 .inbox-root[data-view="collapsed"] .inbox-avatar-slot.has-meta::before { transition-delay: calc(var(--ms) * .3); }
-.inbox-avatar { position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; border-radius: 6px; }
+.inbox-avatar { --cutout: var(--inbox-cutout); position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; border-radius: 6px; }
 .inbox-avatar .brand-badge { transition: opacity 140ms ease; }
 /* Soft rounded placeholder socket while the incoming Agent logo is still bouncing/flying in. */
 .inbox-avatar.arriving {

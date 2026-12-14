@@ -4,6 +4,7 @@ import type { ExperimentalConfig, PopupInboxRequest } from "../../lib/types";
 import { clipPreview, previewLine } from "../../lib/previewLine";
 import { inboxBody, inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
+import { markOf } from "../../lib/sessionMarkStore";
 import { pageCounts, type ProjectRows } from "./requestPageProjection";
 
 export const workspaceKey: InjectionKey<Ref<boolean>> = Symbol("persistent inbox");
@@ -61,6 +62,8 @@ export function compactList(groups: readonly ProjectRows[], droppable: ReadonlyS
     arrived: row.faceTime,
     agent: row.face.source,
     badge: resolveAgentBadgeId(row.face.agentKind),
+    // The mark of a session of this Mac (docs/specs/session-marks.md); the small window has no store of its own.
+    mark: row.hostId ? null : markOf(row.face.agentKind, row.face.agentSessionId),
     kind: isAwayReport(row.face) ? "report" : inboxKind(row.face),
     session: row.sessionTitle,
     project: row.displayProject || row.project.split(/[\\/]/).filter(Boolean).pop(),

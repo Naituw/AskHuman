@@ -6,7 +6,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** Where the pointer was, in window coordinates. */
   x: number;
   y: number;
@@ -18,7 +18,9 @@ const props = defineProps<{
   persistent?: boolean;
   /** Offered only while no note of the row holds content: one click would lose it. */
   canAcknowledge?: boolean;
-}>();
+  /** The row's own actions (later, all received) follow whatever the slot holds; off for a row that has only the slot's. */
+  rowActions?: boolean;
+}>(), { rowActions: true });
 const emit = defineEmits<{ close: []; later: []; acknowledge: [] }>();
 const { t } = useI18n();
 
@@ -82,14 +84,15 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div ref="menu" class="inbox-row-menu" :class="{ 'device-menu': devices }" role="menu" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
       <slot />
-      <button v-if="!persistent" class="irm-item" type="button" role="menuitem" @click="emit('later')">
+      <div v-if="$slots.default && rowActions && (!persistent || canAcknowledge)" class="irm-separator" role="separator" />
+      <button v-if="rowActions && !persistent" class="irm-item" type="button" role="menuitem" @click="emit('later')">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
           <path v-if="secondary" d="m9 15 3-3 3 3" /><path v-if="secondary" d="M12 12v9" /><path v-else d="M10 12h4" />
         </svg>
         {{ t(secondary ? "popup.inbox.undoLater" : "popup.inbox.later") }}
       </button>
-      <button v-if="canAcknowledge" class="irm-item" type="button" role="menuitem" @click="emit('acknowledge')">
+      <button v-if="rowActions && canAcknowledge" class="irm-item" type="button" role="menuitem" @click="emit('acknowledge')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5" /><path d="m22 10-7.5 7.5L13 16" /></svg>
         {{ t("popup.inbox.ackAll") }}
       </button>
@@ -108,6 +111,7 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; gap: 9px; width: 100%; box-sizing: border-box; padding: 6px 10px; border: 0; border-radius: 6px;
   background: transparent; color: inherit; font: inherit; line-height: 1.35; text-align: left; white-space: nowrap; cursor: default; outline: none;
 }
+.irm-separator { height: var(--hairline); margin: 5px 8px; background: var(--border, rgba(127, 127, 127, .2)); }
 .irm-item.danger { color: var(--accent-red, #e2524d); }
 .irm-item.danger svg:not(.device-icon) { stroke: currentColor; }
 .irm-item:hover, .irm-item:focus-visible { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }

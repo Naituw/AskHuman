@@ -28,11 +28,15 @@ import {
   todosProjects,
 } from "../lib/ipc";
 import { isFocusableTerminal } from "../lib/terminals";
+import { useSessionMarks } from "../lib/useSessionMarks";
 import { useSessionTitleTimeline } from "../lib/useSessionTitleTimeline";
 import DeviceIcon from "../components/DeviceIcon.vue";
+import MarkLabelPill from "../components/MarkLabelPill.vue";
+import SessionMarkEditor from "../components/SessionMarkEditor.vue";
 import TitleHistoryMenu from "../components/TitleHistoryMenu.vue";
 import type {
   AgentDetailFrame,
+  AgentKind,
   AgentRecord,
   AwaySessionSetting,
   AwaySnapshot,
@@ -396,6 +400,20 @@ const sel = computed<AgentRecord | null>(
   () => allAgents.value.find((a) => recordSelectionKey(a) === selectedId.value) ?? null
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
+
+// The mark of the selected session (docs/specs/session-marks.md) and its editor, which a row's menu and the header both open.
+const { markOf } = useSessionMarks();
+const selMark = computed(() => (sel.value && !isRemoteSel.value && sel.value.sessionId ? markOf(sel.value.kind, sel.value.sessionId) : null));
+const editingMark = ref<{ agentKind: AgentKind; sessionId: string; title: string; x: number; y: number } | null>(null);
+function onEditMark(record: AgentRecord, at: { x: number; y: number }): void {
+  if (!record.sessionId || (record.hostId && record.hostId !== "local")) return;
+  editingMark.value = { agentKind: record.kind, sessionId: record.sessionId, title: record.title || "", ...at };
+}
+function onEditSelectedMark(event: MouseEvent): void {
+  if (!sel.value) return;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  onEditMark(sel.value, { x: box.right - 340, y: box.bottom + 6 });
+}
 // The titles the selected session has had; another Mac's session has none here (docs/specs/session-title-sync.md §7.4).
 const selTitles = useSessionTitleTimeline({
   agentKind: () => sel.value?.kind,
@@ -1315,7 +1333,9 @@ onBeforeUnmount(() => {
         @select="selectSession"
         @plus="onPlus"
         @todos="onOpenTodosPath"
+        @edit-mark="onEditMark"
       />
+      <SessionMarkEditor v-if="editingMark" v-bind="editingMark" @close="editingMark = null" />
 
       <main class="detail">
         <NewTaskPane
@@ -1329,10 +1349,11 @@ onBeforeUnmount(() => {
         <template v-else-if="sel">
           <div class="dt-head">
             <div class="dt-title-row">
-              <BrandBadge :id="resolveAgentBadgeId(sel.kind)" size="detail" class="dt-agent-badge" />
+              <BrandBadge :id="resolveAgentBadgeId(sel.kind)" size="detail" class="dt-agent-badge" :mark="selMark" />
               <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac"><DeviceIcon :icon="sel.hostIcon" fallback="imac" class="host-tab-icon" />{{ sel.hostName }}</span>
               <span class="kind-badge">{{ kindLabel(sel.kind) }}</span>
               <span class="dt-title">{{ sel.title || t("agents.untitled") }}</span>
+              <MarkLabelPill :mark="selMark" class="dt-mark-label" />
               <TitleHistoryMenu
                 v-if="selTitles.length >= 2 && sel.sessionId"
                 :periods="selTitles"
@@ -1341,6 +1362,16 @@ onBeforeUnmount(() => {
                 align="start"
               />
               <span class="spacer" />
+              <button
+                v-if="!isRemoteSel && sel.sessionId"
+                class="icon-btn"
+                :title="t('sessionMarks.edit')"
+                :aria-label="t('sessionMarks.edit')"
+                data-testid="console-edit-mark"
+                @click="onEditSelectedMark"
+              >
+                <svg viewBox="0 0 16 16"><path d="M10.8 2.8 13.2 5.2 5.6 12.8H3.2v-2.4l7.6-7.6ZM9.2 4.4l2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
               <button
                 v-if="!isRemoteSel && sel.forkReady"
                 class="icon-btn"
@@ -1611,6 +1642,10 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.dt-mark-label {
+  --pill-h: 18px;
+  --pill-fs: 10.5px;
 }
 .icon-btn {
   flex: 0 0 auto;

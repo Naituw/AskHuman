@@ -6,12 +6,16 @@ import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // docs/specs/todo-list-actions.md。
 // A remote popup keeps both shortcuts: the Agents button opens the origin Mac's session, and the todo button goes to
 // the page's own todo list (that Mac's project has no Todos window here), offered only while the page has one.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import DeviceIcon from "../../components/DeviceIcon.vue";
+import MarkLabelPill from "../../components/MarkLabelPill.vue";
+import SessionMarkEditor from "../../components/SessionMarkEditor.vue";
 import SessionIcon from "../../components/SessionIcon.vue";
 import TitleHistoryMenu from "../../components/TitleHistoryMenu.vue";
 import { isMac } from "../../lib/platform";
+import { useSessionMarks } from "../../lib/useSessionMarks";
 import { useSessionTitleTimeline } from "../../lib/useSessionTitleTimeline";
+import type { AgentKind } from "../../lib/types";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import SourcePopover from "./SourcePopover.vue";
@@ -75,6 +79,17 @@ const {
 
 const persistent = useWorkspace();
 const sourceBadgeId = computed(() => resolveAgentBadgeId(agentKind?.value));
+
+// The mark of this page's session, drawn on the avatar of the strip chip, and its editor (docs/specs/session-marks.md).
+// A session of another Mac has no mark here.
+const { markOf } = useSessionMarks();
+const sessionMark = computed(() => (isRemote?.value || !agentKind?.value || !agentSessionId?.value ? null : markOf(agentKind.value, agentSessionId.value)));
+const editing = ref<{ agentKind: AgentKind; sessionId: string; title: string; x: number; y: number } | null>(null);
+function editSession(at: { x: number; y: number }) {
+  const sessionId = agentSessionId?.value?.trim();
+  if (!agentKind?.value || !sessionId || isRemote?.value) return;
+  editing.value = { agentKind: agentKind.value as AgentKind, sessionId, title: (agentSessionTitle?.value || "").trim(), ...at };
+}
 const directSourceLabel = computed(() => (!agentLabel?.value ? (sourceName?.value || "").trim() : ""));
 
 // The Agent session title: drawn in the title strip on macOS, written into the native window title elsewhere.
@@ -103,10 +118,11 @@ const titles = useSessionTitleTimeline({
     <div v-if="persistent" class="workspace-heading" data-tauri-drag-region="deep">
       <SourcePopover kind="agent" :request-id="popupRequestId" :active="popupActive" :label="agentLabel || directSourceLabel || 'AskHuman'"
         :agent-kind="agentKind" :session-id="agentSessionId" :session-title="sessionTitle" :remote="remoteHostName || undefined" :received-at="grouped ? undefined : createdAtMs"
-        :can-focus-terminal="agentFocusable" @focus-terminal="onFocusAgentTerminal" click-only v-slot="{open}">
+        :can-focus-terminal="agentFocusable" @focus-terminal="onFocusAgentTerminal" @edit-session="editSession" click-only v-slot="{open}">
         <button type="button" class="brand-chip workspace-session" aria-haspopup="dialog" :aria-expanded="open">
-          <BrandBadge :id="sourceBadgeId" size="list" />
+          <BrandBadge :id="sourceBadgeId" size="list" :mark="sessionMark" />
           <strong>{{ sessionTitle || agentLabel || directSourceLabel || headerPrefix }}</strong>
+          <MarkLabelPill :mark="sessionMark" />
           <svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
           <time v-if="popupTimeRel && !grouped">{{ popupTimeRel }}</time>
         </button>
@@ -382,6 +398,7 @@ const titles = useSessionTitleTimeline({
   <div v-if="updatePending && !persistent" class="update-pending-banner">
     {{ t("popup.update.pendingBanner") }}
   </div>
+  <SessionMarkEditor v-if="editing" v-bind="editing" @close="editing = null" />
 </template>
 
 <style>

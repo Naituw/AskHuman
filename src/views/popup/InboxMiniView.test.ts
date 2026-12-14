@@ -45,7 +45,7 @@ describe("persistent inbox notification", () => {
     list = { style: "list", pending: 2, notes: 1, arrivals: ["n"], rows: ["a", "b"].map(id => ({
       body: "Body " + id, question: "Which?", answers: ["Yes", "No"], arrived: Date.now(), agent: "Codex",
       sequence: id === "a" ? 1 : 2,
-      id, members: id === "a" ? ["a", "n"] : ["b"], title: id, badge: "codex", kind: "ask", session: "Editor",
+      id, members: id === "a" ? ["a", "n"] : ["b"], title: id, badge: "codex", mark: null, kind: "ask", session: "Editor",
       project: "Workspace", host: null, draft: id === "a", unread: true, droppable: id === "a",
     })) };
     native.workspace.mockImplementation(async (action: WorkspaceAction) => {
@@ -67,6 +67,21 @@ describe("persistent inbox notification", () => {
     vi.unstubAllGlobals();
     Reflect.deleteProperty(document, "elementFromPoint");
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  });
+
+  it("draws the mark of a row's session on its icon and the label ahead of the second line", async () => {
+    const mark = { glyph: "F", color: "blue", label: "前端" } as const;
+    list = { ...list, rows: list.rows.map(item => (item.id === "a" ? { ...item, mark } : item)) };
+    update();
+    await flushPromises();
+    // The icon is stubbed here; what it is given is what counts.
+    expect(row("a").findComponent({ name: "BrandBadge" }).props("mark")).toEqual(mark);
+    expect(row("b").findComponent({ name: "BrandBadge" }).props("mark")).toBeNull();
+    expect(row("a").get("small.with-label .mark-pill").text()).toBe("前端");
+    expect(row("a").get("small.with-label > span:last-child").text()).toBe("Editor · Draft");
+    // A mark without a label adds nothing to the line.
+    expect(row("b").find(".mark-pill").exists()).toBe(false);
+    expect(row("b").get("small").classes()).not.toContain("with-label");
   });
 
   it.each(["card", "line"] as const)("flies every arrival in a burst to the %s icon and respects reduced motion", async style => {

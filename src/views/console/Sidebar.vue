@@ -6,6 +6,10 @@ import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import BrandBadge from "../setup/BrandBadge.vue";
 import DeviceIcon from "../../components/DeviceIcon.vue";
+import MarkLabelPill from "../../components/MarkLabelPill.vue";
+import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
+import InboxRowMenu from "../popup/InboxRowMenu.vue";
+import { useSessionMarks } from "../../lib/useSessionMarks";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
 import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
@@ -36,7 +40,25 @@ const emit = defineEmits<{
   plus: [projectPath: string, hostId?: string];
   /** 点击项目头待办徽标：打开该项目的待办窗口（待办是项目级的）。 */
   todos: [projectPath: string];
+  /** The mark editor was asked for from a row's menu (docs/specs/session-marks.md); the page hosts it. */
+  editMark: [record: AgentRecord, at: { x: number; y: number }];
 }>();
+
+// The mark of a session of this Mac: a chip on its avatar, its label under the title, and a right-click menu.
+const { markOf } = useSessionMarks();
+const isLocal = (a: AgentRecord) => !a.hostId || a.hostId === "local";
+const markFor = (a: AgentRecord) => (isLocal(a) && a.sessionId ? markOf(a.kind, a.sessionId) : null);
+const markMenu = ref<{ record: AgentRecord; x: number; y: number } | null>(null);
+function openMarkMenu(event: MouseEvent, a: AgentRecord): void {
+  if (!isLocal(a) || !a.sessionId) return;
+  event.preventDefault();
+  markMenu.value = { record: a, x: event.clientX, y: event.clientY };
+}
+function editMark(): void {
+  const open = markMenu.value;
+  markMenu.value = null;
+  if (open) emit("editMark", open.record, { x: open.x, y: open.y });
+}
 
 // 分组折叠（localStorage 持久化；key = 分组 key）。
 const COLLAPSE_KEY = "askhuman.console.collapsed";
@@ -164,12 +186,14 @@ function forkParentLabel(a: AgentRecord): string {
           class="sess"
           :class="{ selected: recordSelectionKey(a) === selectedId, ended: a.state === 'ended', offline: g.online === false }"
           @click="emit('select', recordSelectionKey(a))"
+          @contextmenu="openMarkMenu($event, a)"
         >
           <span class="sess-avatar" :class="indState(a)" :title="kindLabel(a.kind)">
             <BrandBadge
               :id="resolveAgentBadgeId(a.kind)"
               size="row"
               class="sess-badge"
+              :mark="markFor(a)"
             />
             <span
               v-if="indState(a) !== 'ended'"
@@ -182,6 +206,7 @@ function forkParentLabel(a: AgentRecord): string {
           <span class="sess-main">
             <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
             <span class="sess-sub">
+              <MarkLabelPill :mark="markFor(a)" />
               <span v-if="a.forkedFromSessionId" class="fork-mini">
                 {{ t("agents.forkedFrom", { id: forkParentLabel(a) }) }}
               </span>
@@ -237,6 +262,9 @@ function forkParentLabel(a: AgentRecord): string {
         </li>
       </ul>
     </section>
+    <InboxRowMenu v-if="markMenu" :x="markMenu.x" :y="markMenu.y" :row-actions="false" @close="markMenu = null">
+      <SessionMarkMenuItems :agent-kind="markMenu.record.kind" :session-id="markMenu.record.sessionId" @edit="editMark" @done="markMenu = null" />
+    </InboxRowMenu>
   </aside>
 </template>
 
@@ -414,6 +442,7 @@ function forkParentLabel(a: AgentRecord): string {
   opacity: 0.55;
 }
 .sess-avatar {
+  --cutout: var(--sess-cutout);
   position: relative;
   flex: 0 0 auto;
   display: inline-flex;
@@ -424,10 +453,11 @@ function forkParentLabel(a: AgentRecord): string {
 .sess-avatar.waiting .sess-badge {
   animation: agent-wait-bounce 1.3s ease-in-out infinite;
 }
+/* The corner below the avatar is the mark's (docs/specs/session-marks.md), so the state sits at the top. */
 .sess-status-dot {
   position: absolute;
   right: -2.5px;
-  bottom: -2.5px;
+  top: -2.5px;
   width: 8.5px;
   height: 8.5px;
   box-sizing: border-box;
@@ -493,6 +523,12 @@ function forkParentLabel(a: AgentRecord): string {
 .fork-mini {
   color: var(--accent);
   font-weight: 600;
+}
+.sess-sub .mark-pill {
+  --pill-h: 14px;
+  --pill-fs: 10px;
+  margin-right: 6px;
+  vertical-align: middle;
 }
 .ij-mini {
   color: var(--accent);
