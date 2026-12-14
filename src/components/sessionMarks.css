@@ -1,0 +1,86 @@
+/* Session marks (docs/specs/session-marks.md): the corner chip of an avatar, the label pill, and the tokens they share.
+   `--mk` is the mark's colour; `--cutout` is the colour behind the chip, which a surface sets to its own background. */
+:root,
+.theme-light {
+  --mk-ink-mix: #000;
+  --mk-ink-amount: 24%;
+  --mk-wash: 13%;
+  --mk-danger: #c4342c;
+}
+.theme-dark {
+  --mk-ink-mix: #fff;
+  --mk-ink-amount: 48%;
+  --mk-wash: 22%;
+  --mk-danger: #ff8a82;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) {
+    --mk-ink-mix: #fff;
+    --mk-ink-amount: 48%;
+    --mk-wash: 22%;
+    --mk-danger: #ff8a82;
+  }
+}
+
+.brand-badge[data-marked] {
+  position: relative;
+}
+.session-mark-chip {
+  --C: calc(var(--size) * 0.56);
+  --gs: calc(var(--C) * 0.66);
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  right: calc(var(--C) * -0.26);
+  bottom: calc(var(--C) * -0.26);
+  width: var(--C);
+  height: var(--C);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: calc(var(--C) * 0.3);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--mk) 86%, #fff), var(--mk));
+  color: #fff;
+  font: 700 calc(var(--C) * 0.68) / 1 var(--font-sans);
+  letter-spacing: 0;
+  text-transform: uppercase;
+  white-space: nowrap;
+  font-synthesis: none;
+  box-shadow: 0 0 0 1.5px var(--cutout, var(--bg, #fff)), inset 0 0 0 0.5px rgba(255, 255, 255, 0.24);
+  pointer-events: none;
+}
+.mark-char {
+  display: block;
+  font-style: normal;
+}
+.mark-icon {
+  display: block;
+  width: var(--gs, 1em);
+  height: var(--gs, 1em);
+}
+
+.mark-pill {
+  --pill-h: 16px;
+  --pill-fs: 10px;
+  --pill-px: 5px;
+  --pill-r: 5px;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  max-width: 10em;
+  height: var(--pill-h);
+  padding: 0 var(--pill-px);
+  border-radius: var(--pill-r);
+  font: 560 var(--pill-fs) / 1 var(--font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--mk) calc(100% - var(--mk-ink-amount)), var(--mk-ink-mix));
+  background: color-mix(in srgb, var(--mk) var(--mk-wash), transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--mk) 28%, transparent);
+}
+.mark-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

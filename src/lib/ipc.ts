@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PreferencesRequest, SyncView } from "./preferenceSync";
+import type { SessionMark, StoredSessionMark } from "./sessionMarks";
 import type {
   AgentsInit,
   AppConfig,
@@ -511,6 +512,37 @@ export const resolveHistoryTitleTimelines = (
   invoke<HistoryTitleTimeline[]>("resolve_history_title_timelines", {
     requests,
   });
+
+/** What one layer of a title change came to (`docs/specs/session-marks.md` §5). */
+export interface SessionTitleLayer {
+  id: "askhuman" | "terminal" | "native";
+  state: "done" | "queued" | "skipped" | "failed";
+  /** Why, in English: for the tooltip. The window words the state in the user's language. */
+  detail: string;
+  /** Native layer only: when the Agent shows the title that was written to it. */
+  level?: "live" | "later" | "none";
+}
+
+/** The answer to a title change: the title as stored, and how far each layer got. */
+export interface SessionTitleReport {
+  title: string;
+  layers: SessionTitleLayer[];
+}
+
+/** Every session mark, keyed `{agent}:{session id}`, with the time each was written. */
+export const sessionMarksLoad = () => invoke<Record<string, StoredSessionMark>>("session_marks_load");
+
+/** Put a mark on a session, or take it off (`null`). Rejects with the reason when it is no valid mark. */
+export const sessionEditMark = (agent: AgentKind, sessionId: string, mark: SessionMark | null) =>
+  invoke<{ mark: SessionMark | null }>("session_edit_mark", { agent, sessionId, mark });
+
+/** Give a session the title the person typed: pinned, shown everywhere, carried to the terminal and the Agent. */
+export const sessionEditTitle = (agent: AgentKind, sessionId: string, title: string) =>
+  invoke<SessionTitleReport>("session_edit_title", { agent, sessionId, title });
+
+/** Whether the person chose this session's title in AskHuman (so the Agent's own naming of it is refused). */
+export const sessionTitlePinned = (agent: AgentKind, sessionId: string) =>
+  invoke<boolean>("session_title_pinned", { agent, sessionId });
 
 /** Every title one session has had, oldest first, with the requests it sent under each. */
 export const sessionTitleTimeline = (agentKind: string, sessionId: string) =>

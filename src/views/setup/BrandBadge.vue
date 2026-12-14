@@ -1,6 +1,8 @@
 <script setup lang="ts">
 // A small rounded tile with the mark of an Agent or channel on it (see brandBadges.ts).
 import { computed } from "vue";
+import SessionMarkChip from "../../components/SessionMarkChip.vue";
+import { MARK_COLOR_HEX, type SessionMark } from "../../lib/sessionMarks";
 import { BADGES, FALLBACK_TILE, svgUrl } from "./brandBadges";
 import "./brandBadge.css";
 
@@ -11,6 +13,8 @@ const props = withDefaults(
     label?: string;
     size?: "md" | "sm" | "chip" | "row" | "nav" | "list" | "detail" | "arrival";
     title?: string;
+    /** The mark of the session this badge stands for: a chip in the bottom right corner (docs/specs/session-marks.md). */
+    mark?: SessionMark | null;
   }>(),
   { label: "", size: "md" },
 );
@@ -22,14 +26,16 @@ const ownColours = computed(() => spec.value !== undefined && spec.value.mark.pa
 
 const vars = computed<Record<string, string>>(() => {
   const badge = spec.value;
-  if (!badge) return { "--badge-tile": FALLBACK_TILE };
-  const out: Record<string, string> = {
-    "--badge-tile": badge.tile,
-    "--badge-hairline": badge.hairline,
-    "--mark-url": svgUrl(badge.mark.svg),
-    "--mark-scale": String(badge.mark.scale),
-  };
-  if (badge.mark.paint !== undefined) out["--mark-paint"] = badge.mark.paint;
+  const out: Record<string, string> = badge
+    ? {
+        "--badge-tile": badge.tile,
+        "--badge-hairline": badge.hairline,
+        "--mark-url": svgUrl(badge.mark.svg),
+        "--mark-scale": String(badge.mark.scale),
+      }
+    : { "--badge-tile": FALLBACK_TILE };
+  if (badge?.mark.paint !== undefined) out["--mark-paint"] = badge.mark.paint;
+  if (props.mark) out["--mk"] = MARK_COLOR_HEX[props.mark.color];
   return out;
 });
 </script>
@@ -42,10 +48,12 @@ const vars = computed<Record<string, string>>(() => {
     :data-badge="id"
     :data-shade="spec?.shade"
     :data-size="size"
+    :data-marked="mark ? '' : undefined"
     :title="title || undefined"
     aria-hidden="true"
   >
     <span v-if="spec" class="brand-mark" />
     <span v-else class="brand-glyph">{{ fallbackGlyph }}</span>
+    <SessionMarkChip v-if="mark" :mark="mark" />
   </span>
 </template>
