@@ -596,15 +596,17 @@ mod tests {
                 ))
                 .unwrap();
             assert_eq!(reply["title"], "My plan");
+            // Only macOS lets the daemon look for the Agent's terminal; other systems say so.
+            let terminal_detail = if cfg!(target_os = "macos") {
+                "the Agent is not running"
+            } else {
+                "this system gives the daemon no way to find the Agent's terminal"
+            };
             assert_eq!(
                 layers(&reply),
                 vec![
                     ("askhuman".into(), "done".into(), "saved".into()),
-                    (
-                        "terminal".into(),
-                        "skipped".into(),
-                        "the Agent is not running".into()
-                    ),
+                    ("terminal".into(), "skipped".into(), terminal_detail.into()),
                     ("native".into(), "done".into(), "written".into()),
                 ]
             );
