@@ -198,6 +198,8 @@ const motion = ref<(InboxMotion & { fromVisit: string; incomingVisit: string | u
 const swap = ref<{ fromVisit: string; incoming: string; incomingVisit: string | undefined; phase: "out" | "prepare" | "in" } | null>(null);
 let clock: ReturnType<typeof transitionClock> | null = null;
 const terminals = new Set<string>();
+// Bulk cancellations ("Cancel all" / draftless close) clear the queue at once without running per-card exit motion.
+const silentTerminals = new Set<string>();
 // The notes of a group page that is being sent (docs/specs/agent-note-groups.md H7). Their cards stay on the page until the
 // last of them has gone, so that the page leaves as one; `submitted` says every note of the page has been handed to the host.
 interface BatchOrigin {
@@ -1467,7 +1469,7 @@ function removeLocal(id: string) {
   secondary.value.delete(id);
   reconcilePresentation({ kind: "removed", id });
   readyIds.delete(id); scopes.delete(id); pageController.forget(id); receivers.delete(id); nativePreviewSync.delete(id);
-  failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); reloadReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
+  failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); reloadReaders.delete(id); earlyArrivals.delete(id); silentTerminals.delete(id); settleReady(id);
 }
 
 async function removeAndReconcile(ids: readonly string[]) {
@@ -1567,7 +1569,7 @@ async function finishRound() {
   recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = persistent.value ? false : null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
-  secondary.value.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
+  secondary.value.clear(); silentTerminals.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
   settled.value = false; loneList.value = 0; motionMs.value = 0; swap.value = null;
   // A drag that was over the window when the round ended does not carry into the next one.
   drop.reset();
@@ -1776,15 +1778,23 @@ async function finishMixedPage(batch: Exclude<Paging, { kind: "notes" }>) {
       if (await leavePage(member, batch.facts.get(member)!.winner, batch.facts)) return;
     }
     if (inRow.includes(current)) {
-      const question = batch.kind === "mixed" ? batch.facts.get(batch.id) : undefined;
-      if (batch.submitted && question?.winner === "popup" && question.completion === "sent") {
+      const question = batch.facts.get(batch.id);
+      const expected = batch.kind === "mixed" ? "sent" : "cancelled";
+      if (batch.submitted && question?.winner === "popup" && question.completion === expected && !modal.value
+        && (batch.kind !== "cancel" || batch.result.failures.size === 0)) {
+        if (batch.kind === "cancel" && pageCancel.value) {
+          // Lift the executing overlay before the exit transition so the leaving page animates visibly
+          // and the incoming card's native preview is not blocked by cancelBusy.
+          cancelBusy.value = false;
+          closePageCancel(false);
+        }
         await completed(batch.id, question.completion, undefined, batch.order);
         return;
       }
       const result = model.finish(batchCollapseState(current, batch.order), current,
         { engaged: (batch.kind === "cancel" && batch.facts.get(current)?.winner === "popup")
-          || question?.winner === "popup" || appActive.value || !!modal.value });
-      if (question && question.winner !== "popup" && !modal.value && result.effect === "switch") {
+          || (batch.kind === "mixed" && question?.winner === "popup") || appActive.value || !!modal.value });
+      if (batch.kind === "mixed" && question && question.winner !== "popup" && !modal.value && result.effect === "switch") {
         await completed(batch.id, null, { source: question.winner }, batch.order);
         return;
       }
@@ -1901,6 +1911,7 @@ async function finishCancelPage(batch: Extract<Paging, { kind: "cancel" }>) {
   const { awaiting, failures } = batch.result;
   if (!awaiting.every(id => batch.facts.has(id))) return;
   paging.value = null;
+  for (const id of failures.keys()) if (terminals.has(id)) failures.delete(id);
   try {
     await finishMixedPage(batch);
   } finally {
@@ -1909,7 +1920,7 @@ async function finishCancelPage(batch: Extract<Paging, { kind: "cancel" }>) {
     if (failures.size) {
       pageCancel.value = { phase: "partial", plan: batch.plan, failures };
       focusCancelDialog();
-    } else closePageCancel(true);
+    } else if (pageCancel.value) closePageCancel(true);
     batch.settle();
   }
 }
@@ -1962,6 +1973,7 @@ function focusInbox(id: string) {
 
 async function terminal(id: string, winner: string, completion?: CompletionFeedback) {
   terminals.add(id);
+  const suppressed = silentTerminals.delete(id);
   if (!requests.value.some(r => r.requestId === id)) return;
   // A note of the page that is being sent: its card stays until the whole page has gone.
   if (paging.value?.kind === "notes" && paging.value.ids.includes(id)) {
@@ -1971,8 +1983,9 @@ async function terminal(id: string, winner: string, completion?: CompletionFeedb
   }
   if (await leavePage(id, winner)) return;
   const wasActive = active.value === id;
-  if (wasActive && winner === "popup" && completion && !modal.value) {
-    await completed(id, completion); return;
+  const feedback = suppressed ? undefined : completion;
+  if (wasActive && winner === "popup" && feedback && !modal.value) {
+    await completed(id, feedback); return;
   }
   // R4/R6/C22: decide with the queue as it is now. A user who is here (this window, or the app is active) is taken
   // to the next request; when nobody is looking and only secondary requests remain, the window goes small.
@@ -2056,7 +2069,10 @@ function continueAnswering() {
   });
 }
 function cancelSnapshot(all: boolean) {
-  if (modal.value) dismissSnapshot(all ? snapshot.value : currentSnapshot.value);
+  if (!modal.value) return;
+  const items = all ? snapshot.value : currentSnapshot.value;
+  const animateCurrent = !all || (snapshot.value.length === 1 && snapshot.value[0].requestId === active.value);
+  dismissSnapshot(items, animateCurrent);
 }
 // "All received" on a folded row (docs/specs/agent-note-groups.md H3): each note is marked received on its own, as closing the
 // window does (N5). A note that holds a reply, an annotation or a file keeps it from being one click: the content would be lost.
@@ -2065,10 +2081,15 @@ function acknowledgeRow(id: string) {
   if (blocked.value || !row?.canAcknowledgeAll) return;
   const members = rowMembers(row.representativeId);
   if (members.length < 2) return;
-  dismissSnapshot(requests.value.filter(r => members.includes(r.requestId)));
+  const isActiveRow = active.value !== null && members.includes(active.value);
+  dismissSnapshot(requests.value.filter(r => members.includes(r.requestId)), isActiveRow);
 }
-function dismissSnapshot(items: PopupInboxRequest[]) {
+function dismissSnapshot(items: PopupInboxRequest[], animateCurrent = false) {
   if (cancelBusy.value) return;
+  if (animateCurrent && active.value && items.some(item => item.requestId === active.value)) {
+    const next = nextInboxRequest(ordered.value, active.value, terminals);
+    if (next) for (const member of rowMembers(next)) preparedIds.value.add(member);
+  }
   const crossHost = items.some(item => item.origin?.kind === "remote");
   const localItems = crossHost ? items.filter(item => item.origin?.kind !== "remote") : items;
   const remoteItems = crossHost ? items.filter(item => item.origin?.kind === "remote") : [];
@@ -2081,6 +2102,14 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
       const outcome = current && left.includes(current)
         ? model.finish(collapseState({ keep: current }), current, { engaged: true })
         : null;
+      if (animateCurrent && current && left.includes(current) && view.value === "expanded" && !modal.value) {
+        const rowSet = new Set(pageController.rowFor(current)?.memberIds ?? [current]);
+        for (const id of left) if (!rowSet.has(id)) removeLocal(id);
+        // Clear cancelBusy so the incoming card's native preview is not blocked during transition.
+        cancelBusy.value = false;
+        await completed(current, "sent");
+        return true;
+      }
       for (const id of left) removeLocal(id);
       if (!requests.value.length) await finishRound();
       else if (view.value === "collapsed") await shrink(outcome?.state.active ?? null);
@@ -2099,6 +2128,7 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
       const { requestId, interaction } = item;
       if (terminals.has(requestId) || !requests.value.some(r => r.requestId === requestId)) continue;
       const note = interaction.type === "ask" && interaction.request.async ? interaction.request : null;
+      if (!note && !animateCurrent) silentTerminals.add(requestId);
       try {
         if (note) {
           await submitPopup(noteAcknowledgement(note), requestId);
@@ -2106,6 +2136,7 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
           read.push(requestId);
         } else await cancelPopup(requestId);
       } catch (e) {
+        silentTerminals.delete(requestId);
         const host = item.origin?.kind === "remote" ? (item.origin.hostName || item.origin.hostId) : t("popup.inbox.thisMac");
         failures.push({ host, message: String(e) });
         if (!note && stopOnError) break;

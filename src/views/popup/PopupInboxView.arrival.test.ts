@@ -201,6 +201,31 @@ describe("inbox arrival lifecycle", () => {
     expect(view.find(".inbox-request").exists()).toBe(false);
     expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
   });
+  it("animates a local cancellation into the successor and empty workspace in persistent mode", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1), request("b", 2)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "cancelled" });
+    expect(view.get('[data-inbox-request="a"]').attributes("data-answer-phase")).toBe("out");
+    expect(view.get('.inbox-entry:has([data-inbox-row="a"])').classes()).toContain("inbox-entry-collapse");
+    await vi.advanceTimersByTimeAsync(126);
+    await flushPromises();
+    expect(view.get('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("in");
+    await vi.advanceTimersByTimeAsync(174);
+    await flushPromises();
+    expect(view.findAll(".inbox-row")).toHaveLength(1);
+
+    await emit("popup-inbox-terminal", { requestId: "b", winner: "popup", completion: "cancelled" });
+    expect(view.get('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("out");
+    expect(view.find(".workspace-empty").exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(126);
+    await flushPromises();
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBe("in");
+    expect(view.get(".inbox-entry").classes()).toContain("inbox-entry-collapse");
+    await vi.advanceTimersByTimeAsync(174);
+    await flushPromises();
+    expect(view.find(".inbox-request").exists()).toBe(false);
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
+  });
   it("goes straight to a newcomer during the last answer's exit", async () => {
     snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
     const view = await open();

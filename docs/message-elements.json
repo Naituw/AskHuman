@@ -163,7 +163,7 @@
       "syntax": "[label](askhuman://todo/<id>). The tool hands out the whole link as the todo's ref; an Agent pastes it as it is. In a reply box the person types @ and picks a todo, which writes the same link (a pointer only: no text, no files, no state change).",
       "desktop": {
         "status": "shipped",
-        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. A click opens the todo, its attachments and its thread in the panel beside the message, where the person can write on the thread; a finished todo is shown read only. A popup that another Mac asked for shows a plain link."
+        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. On local and remote Mac popups, clicking a todo present in this Mac's synced store opens its attachments and thread beside the message (finished todos are read only); deleted todos and unsynced remote or panel-less views render as non-clickable chips without emojis."
       },
       "phone": {
         "status": "shipped",
@@ -174,8 +174,8 @@
         "behavior": "Written out as text, label and short id, before the message is sent. An askhuman: link never reaches an IM channel."
       },
       "text": "The label is the visible text; the state decoration is drawn beside it and is never part of the text, so search, copy and annotation are unaffected.",
-      "sidecar": "refs on a request and on each exchange of the history (kind, id, state, project), for the phone that says message_refs; the page of one todo is pulled with todo.get when it is opened",
-      "capability": "message_refs (the phone says it in hello; without it the Mac writes the links out as text)",
+      "sidecar": "refs on a request (phone and Mac peer) and on each exchange of the history (kind, id, state, project), for peers that say message_refs; the phone pulls a todo page with todo.get and a peer Mac resolves it against its synced local todo store",
+      "capability": "message_refs (the phone or peer Mac says it in hello; without it the origin Mac writes the links out as text)",
       "legacy": "Plain text with the label readable.",
       "security": "Opens in the app only and is never handed to the system to open. The person may write on the thread of an open todo; a finished one is read only. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
       "specs": ["docs/specs/todo-collaboration.md"],

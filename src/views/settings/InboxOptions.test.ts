@@ -66,6 +66,21 @@ it("shows the toggle on macOS and requests permission when toggled on from notDe
   expect(invoke).toHaveBeenCalledWith("inbox_notification_request_permission");
 });
 
+it("offers an explicit Allow Notifications button when enabled and notDetermined", async () => {
+  invoke
+    .mockResolvedValueOnce({ supported: true, status: "notDetermined" })
+    .mockResolvedValueOnce({ supported: true, status: "authorized" });
+  const { wrapper } = mountOptions(true);
+  await flushPromises();
+
+  const btn = wrapper.get("[data-testid=inbox-system-notifications-request-auth]");
+  await btn.trigger("click");
+  await flushPromises();
+
+  expect(invoke).toHaveBeenCalledWith("inbox_notification_request_permission");
+  expect(wrapper.find("[data-testid=inbox-system-notifications-request-auth]").exists()).toBe(false);
+});
+
 it("shows the System Settings button when denied and hides it once authorized", async () => {
   invoke.mockResolvedValueOnce({ supported: true, status: "denied" });
   const { wrapper } = mountOptions(true);

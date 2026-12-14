@@ -372,19 +372,25 @@ describe("desktop inline wide blocks", () => {
       await flushPromises();
       for (const doc of [wrapper, attachment]) {
         const block = doc.get(".table-block");
-        const bar = getComputedStyle(block.get(".blk-bar").element);
-        expect(bar.position).toBe("static");
-        expect(bar.paddingLeft).toBe("0px");
-        expect(bar.borderRadius).toBe("0px");
-        expect(bar.backgroundImage).toBe("none");
-        expect(bar.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        const expectFlatBar = () => {
+          const bar = getComputedStyle(block.get(".blk-bar").element);
+          expect(bar.position).toBe("static");
+          expect(bar.paddingLeft).toBe("0px");
+          expect(bar.paddingRight).toBe("0px");
+          expect(bar.borderTopWidth).toBe("0px");
+          expect(bar.borderRadius).toBe("0px");
+          expect(bar.marginBottom).toBe("0px");
+          expect(bar.backgroundImage).toBe("none");
+          expect(bar.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        };
+        expectFlatBar();
         expect(getComputedStyle(block.get(".blk-btn").element).paddingLeft).toBe("0px");
         expect(getComputedStyle(block.get("th").element).position).toBe("sticky");
         expect(getComputedStyle(doc.get(".code-block .blk-bar").element).position).toBe("static");
         expect(doc.find(".blk-sentinel").exists()).toBe(false);
         await block.get("[aria-pressed]").trigger("click");
         expect(block.classes()).toContain("is-card");
-        expect(getComputedStyle(block.get(".blk-bar").element).position).toBe("static");
+        expectFlatBar();
         await block.get("[aria-pressed]").trigger("click");
         expect(block.classes()).toContain("has-sticky-col");
       }
@@ -402,15 +408,23 @@ describe("desktop inline wide blocks", () => {
     const controlsStyle = await loadStyles("src/styles/controls.css");
     const content = document.createElement("div");
     content.className = "content";
+    const block = document.createElement("div");
+    block.className = "table-block has-bar is-card";
     const bar = document.createElement("div");
     bar.className = "blk-bar";
-    content.append(bar);
+    block.append(bar);
+    content.append(block);
     document.body.append(content);
     try {
       expect(parseFloat(getComputedStyle(content).paddingTop)).toBe(0);
-      expect(getComputedStyle(bar).position).toBe("sticky");
-      expect(parseFloat(getComputedStyle(bar).top)).toBe(0);
-      expect(Number(getComputedStyle(bar).zIndex)).toBeGreaterThanOrEqual(3);
+      const style = getComputedStyle(bar);
+      expect(style.position).toBe("sticky");
+      expect(parseFloat(style.top)).toBe(0);
+      expect(Number(style.zIndex)).toBeGreaterThanOrEqual(3);
+      expect(style.paddingLeft).toBe("10px");
+      expect(style.marginBottom).toBe("6px");
+      expect(style.borderRadius).not.toBe("0px");
+      expect(style.background).toContain("linear-gradient");
     } finally {
       content.remove();
       controlsStyle.remove();

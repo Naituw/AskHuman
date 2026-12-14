@@ -542,19 +542,9 @@ impl Inbox {
         let _ = self.send(ClientMsg::DesktopV7(Box::new(DesktopOp::PopupClosed {
             request,
         })));
-        // Drop any expired local submission metadata so local dismissal never triggers a
-        // completion ("Sent") checkmark.
-        self.clear_submission(id);
-        // Mark locally won with no completion feedback so the popup closes immediately without
-        // showing a misleading "Sent" checkmark or "ended elsewhere" chip.
-        self.finish_decision(
-            app,
-            id.to_owned(),
-            "popup".into(),
-            true,
-            false,
-            Some("local_dismiss".into()),
-        );
+        // Mark locally won with cancelled feedback so the inbox runs its local exit transition
+        // without showing an "ended elsewhere" chip.
+        self.finish_local_dismiss(app, id.to_owned());
         Ok(())
     }
 

@@ -205,6 +205,8 @@ export default {
       raiseOnAskTip: "Restore and raise the inbox for questions and approvals. Keep typing in your current app. Notes and reports leave the inbox in place by default.",
       systemNotifications: "macOS notifications in background",
       systemNotificationsTip: "Send macOS notifications when the main window is in the background, jump straight to the message on click, and clear all notifications when you activate the window. Skipped when the mini reminder window is shown or for quiet notes; uses the system notification sound only when popup sound is off.",
+      systemNotificationsNotDetermined: "Notification permission has not been granted to AskHuman yet.",
+      systemNotificationsRequestAuth: "Allow Notifications",
       systemNotificationsDenied: "Notifications for AskHuman are turned off in System Settings.",
       systemNotificationsOpenSettings: "Open System Settings",
       miniStyle: "Reminder style",

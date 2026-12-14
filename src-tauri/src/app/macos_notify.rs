@@ -271,7 +271,12 @@ mod imp {
             }
         }
 
-        async fn request_reply(&self, app: &AppHandle, op: &str) -> Result<HelperReply, String> {
+        async fn request_reply(
+            &self,
+            app: &AppHandle,
+            op: &str,
+            timeout: std::time::Duration,
+        ) -> Result<HelperReply, String> {
             self.ensure_helper(app).await?;
             let (req_id, rx, line) = {
                 let mut guard = self.service.lock().await;
@@ -287,7 +292,7 @@ mod imp {
                 guard.pending.lock().unwrap().remove(&req_id);
                 return Err(err);
             }
-            match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+            match tokio::time::timeout(timeout, rx).await {
                 Ok(Ok(reply)) => Ok(reply),
                 _ => {
                     let guard = self.service.lock().await;
@@ -420,14 +425,14 @@ mod imp {
         });
     }
 
-    async fn oneshot_helper(arg: &str) -> Result<String, String> {
+    async fn oneshot_helper(arg: &str, timeout: std::time::Duration) -> Result<String, String> {
         let exe =
             tokio::task::spawn_blocking(crate::integrations::inbox_launcher::ensure_helper_ready)
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
         let out = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            timeout,
             Command::new(&exe)
                 .arg(arg)
                 .stdin(Stdio::null())
@@ -457,10 +462,11 @@ mod imp {
                 status: "notDetermined".to_owned(),
             });
         }
+        let timeout = std::time::Duration::from_secs(5);
         let status = if let Some(notifier) = app.try_state::<MacNotifier>() {
-            notifier.request_reply(app, "status").await?.status
+            notifier.request_reply(app, "status", timeout).await?.status
         } else {
-            oneshot_helper("--status").await?
+            oneshot_helper("--status", timeout).await?
         };
         Ok(NotificationStatus {
             supported: true,
@@ -475,10 +481,15 @@ mod imp {
                 status: "notDetermined".to_owned(),
             });
         }
+        // Give the user ample time to respond to macOS's permission banner without killing the helper.
+        let timeout = std::time::Duration::from_secs(120);
         let status = if let Some(notifier) = app.try_state::<MacNotifier>() {
-            notifier.request_reply(app, "requestAuth").await?.status
+            notifier
+                .request_reply(app, "requestAuth", timeout)
+                .await?
+                .status
         } else {
-            oneshot_helper("--request-auth").await?
+            oneshot_helper("--request-auth", timeout).await?
         };
         let _ = app.emit("inbox-notification-status", status.clone());
         Ok(NotificationStatus {

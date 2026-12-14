@@ -64,6 +64,19 @@ describe("mounted inbox forms", () => {
     expect(a.ctx.submissionError.value).toContain("connection unavailable");
     expect(sending).toHaveBeenCalledOnce();
   });
+  it("prepares the successor while cancelling or dismissing a remote card locally", async () => {
+    const sending = vi.fn();
+    const a = await form("a", ref(true), { sending });
+    await a.ctx.doCancel();
+    expect(sending).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke).toHaveBeenCalledWith("cancel_popup", { requestId: "a" });
+
+    const remoteSending = vi.fn();
+    const r = await form("r", ref(true), { sending: remoteSending, remote: ref(true) });
+    await r.ctx.dismissRemoteLocally();
+    expect(remoteSending).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_remote_dismiss", { requestId: "r" });
+  });
   it("blocks answer shortcuts while allowing the successor's native preview to prepare", async () => {
     const blocked = ref(true);
     const a = await form("a", ref(true), { blocked, nativePreviewBlocked: ref(false) });

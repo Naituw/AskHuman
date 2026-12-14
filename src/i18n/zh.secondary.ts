@@ -205,6 +205,8 @@ export default {
       raiseOnAskTip: "收到提问或审批时，还原并前置主窗口，键盘焦点留在当前应用。留言和汇报默认不前置。",
       systemNotifications: "后台时发送系统通知",
       systemNotificationsTip: "主窗口在后台时发送 macOS 通知，点击通知直达对应消息，激活主窗口后自动清空全部通知。已弹出提醒小窗或弱提醒留言时不重复发送；仅在未选择弹窗提示音时使用系统通知音。",
+      systemNotificationsNotDetermined: "尚未授予 AskHuman 系统通知权限。",
+      systemNotificationsRequestAuth: "授权通知",
       systemNotificationsDenied: "已在系统设置中关闭 AskHuman 通知权限。",
       systemNotificationsOpenSettings: "打开系统设置",
       miniStyle: "提醒小窗样式",

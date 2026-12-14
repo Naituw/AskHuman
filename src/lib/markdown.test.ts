@@ -206,6 +206,17 @@ describe("references to todos", () => {
     expect(html).toContain(">Fix login</a>");
   });
 
+  it("renders non-clickable chips when todoRefs is readonly", () => {
+    const html = renderMarkdown(`see ${link} now`, { todoRefs: "readonly" });
+    expect(html).toContain(`class="md-todo-ref is-unavailable"`);
+    expect(html).toContain(`data-todo-ref="${id}"`);
+    expect(html).toContain("data-todo-unavailable");
+    expect(html).not.toContain("href=");
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    expect(host.textContent?.trim()).toBe("see Fix login now");
+  });
+
   it("stay plain links elsewhere", () => {
     const html = renderMarkdown(`see ${link} now`);
     expect(html).not.toContain("md-todo-ref");

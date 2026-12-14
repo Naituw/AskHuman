@@ -172,6 +172,9 @@ export default {
       waiting: "待办 · 等你回复",
       done: "待办 · 已完成",
       gone: "找不到这条待办",
+      unsynced: "待办 · 未同步到本机",
+      unsyncedWithState: "{state}（未同步到本机）",
+      unavailable: "待办（当前视图无法打开）",
     },
     mermaid: {
       diagram: "Mermaid 图表",

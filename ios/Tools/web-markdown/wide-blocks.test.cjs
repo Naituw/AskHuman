@@ -172,6 +172,34 @@ test('measures unwrapped code, preserves the mode on resize, and sends the origi
   assert.ok(prose.matches('.has-bar:not(.is-wrapped)'));
 });
 
+test('table toolbars stay static and borderless in both table and card modes', t => {
+  const { root, render, window } = page(t);
+  const checkBar = (block) => {
+    const bar = window.getComputedStyle(block.querySelector('.blk-bar'));
+    assert.equal(bar.position, 'static');
+    assert.equal(bar.paddingInline, '0px');
+    assert.equal(bar.borderRadius, '0px');
+    assert.equal(bar.border, '');
+    assert.equal(bar.borderBottomColor, 'var(--row-line)');
+    assert.equal(parseFloat(bar.marginBottom || '0'), 0);
+    assert.equal(bar.backgroundColor, 'rgba(0, 0, 0, 0)');
+    assert.equal(bar.backgroundImage, 'none');
+  };
+
+  render('| A | B | C |\n| --- | --- | --- |\n| a | b | c |');
+  const threeCol = root.querySelector('.table-block');
+  assert.ok(threeCol.matches('.has-bar:not(.is-card)'));
+  checkBar(threeCol);
+  threeCol.querySelector('[aria-label="Card"]').click();
+  assert.ok(threeCol.matches('.has-bar.is-card'));
+  checkBar(threeCol);
+
+  render('| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |');
+  const fourCol = root.querySelector('.table-block');
+  assert.ok(fourCol.matches('.has-bar.is-card'));
+  checkBar(fourCol);
+});
+
 test('a reused page clears the frozen column tint when going from a note to a question', t => {
   const { root, render, window } = page(t);
   const table = '| A | B | C |\n| --- | --- | --- |\n| a | b | c |';

@@ -184,6 +184,7 @@ pub(crate) struct Pending {
     receipt_deadline: i64,
     pub approval_phone_only: bool,
     pub mac_view: crate::ios::multiplex::view::DeferredMacView,
+    pub mac_view_plain: crate::ios::multiplex::view::DeferredMacView,
     pub view: RequestView,
     pub summary: RequestSummary,
     pub sink: Sink,
@@ -192,6 +193,17 @@ pub(crate) struct Pending {
     pub assets: Vec<AssetSource>,
     pub unreachable_since: Option<i64>,
     pub phones: HashMap<String, PhoneDelivery>,
+}
+
+impl Pending {
+    /// Returns the Mac projection matching whether the receiving peer understands todo references.
+    pub(crate) fn mac_view_for(&self, message_refs: bool) -> &crate::ios::multiplex::view::MacView {
+        if message_refs {
+            &self.mac_view
+        } else {
+            &self.mac_view_plain
+        }
+    }
 }
 
 struct Recent {
@@ -789,15 +801,17 @@ impl Actor {
 
         let mut view = req.view;
         let mut original = self.with_note_reply_mode(view.clone());
-        // A receiving Mac shows the links to todos as plain words (it does not say `Hello::message_refs`).
-        crate::ios::message_refs::flatten_request(&mut original);
         if let (Some(ask), Some(display)) = (&req.ask, &mut original.ask) {
             display.quick_reply = Some(ask.quick_reply);
         }
         // Only the Mac projection names the repository: a receiving Mac joins it with its own synced
         // todo projects, while a phone has no use for it on a request.
         original.project.repo = self.host.project_repo(&original.project.key);
+        let mut plain_original = original.clone();
+        // Legacy peer Macs that do not announce `Hello::message_refs` still receive flattened text.
+        crate::ios::message_refs::flatten_request(&mut plain_original);
         let mac_view = crate::ios::multiplex::view::MacView::defer(original);
+        let mac_view_plain = crate::ios::multiplex::view::MacView::defer(plain_original);
         view.popup_kind = None;
         view.content_hash = String::new();
         let (view, json) = fit_view(view);
@@ -812,6 +826,7 @@ impl Actor {
             receipt_deadline: now + PUSH_FALLBACK_SECS as i64 * 1000,
             approval_phone_only,
             mac_view,
+            mac_view_plain,
             view,
             summary,
             sink: req.sink,

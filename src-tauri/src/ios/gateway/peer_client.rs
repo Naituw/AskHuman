@@ -505,8 +505,8 @@ impl Actor {
                 binary: true,
                 inline_snapshot: false,
                 inline_assets: true,
-                // A Mac shows the todo links of a remote request as plain text: the chips are for the phone.
-                message_refs: false,
+                // Keep todo links and the origin's `refs` sidecar so a receiving Mac can resolve them against synced local todos.
+                message_refs: true,
             };
             let mut body = hello.to_value();
             body["receiveRev"] = s.receive_rev.into();
