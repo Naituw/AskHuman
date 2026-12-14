@@ -95,7 +95,7 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
 }
 .inbox-workspace .attachment-preview-divider::before { inset:0 0 0 -5px; }
 .inbox-workspace:has(.inbox-divider.resizing) { user-select:none; -webkit-user-select:none; cursor:col-resize; }
-.inbox-workspace .inbox-row { padding:9px 10px 10px; border-radius:var(--ws-radius); }
+.inbox-workspace .inbox-row { padding:10px 10px 11px; border-radius:var(--ws-radius); }
 .inbox-workspace .inbox-avatar { margin-top:2px; }
 .inbox-workspace .inbox-entry { --meta-gap:5px; --time-width:35px; }
 .inbox-workspace .inbox-row-meta { gap:var(--meta-gap); flex:none; margin:0 0 2px; font-size:11px; line-height:19px; }
@@ -110,7 +110,7 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
 .inbox-workspace .inbox-draft { display:inline-flex; flex:none; }
 /* A note group's action and draft pencil share one slot immediately before the clock. */
 .inbox-workspace .inbox-entry:has(.flag-ack) time { margin-left:calc(22px + var(--meta-gap)); }
-.inbox-workspace .row-flags { right:calc(10px + var(--time-width) + var(--meta-gap)); }
+.inbox-workspace .row-flags { top:8px; right:calc(10px + var(--time-width) + var(--meta-gap)); }
 .inbox-workspace .inbox-entry.is-group:has(.inbox-tags) .inbox-draft { width:22px; justify-content:center; }
 .inbox-workspace .inbox-draft svg {
   width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round;
@@ -296,8 +296,8 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .inbox-workspace .todo-options.static { --option-label-start:var(--option-inset); }
 .inbox-workspace .options .option {
-  padding:9px var(--option-inset); gap:var(--option-gap);
-  border:0; border-radius:0; min-height:36px; line-height:1.45; box-shadow:none;
+  padding:11px var(--option-inset); gap:var(--option-gap);
+  border:0; border-radius:0; min-height:40px; line-height:1.45; box-shadow:none;
 }
 .inbox-workspace .options .option:first-child { border-radius: var(--ws-radius) var(--ws-radius) 0 0; }
 .inbox-workspace .options .option:last-child { border-bottom-left-radius:var(--ws-radius); border-bottom-right-radius:var(--ws-radius); }
@@ -543,16 +543,16 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .option .rec-badge-pill { padding:1px 5px; border-radius:4px; font-size:10px; color:var(--ws-good); background:var(--ws-green); }
 .inbox-workspace .option .rec-badge-pill svg { display:none; }
 .inbox-workspace .option .opt-sc { font-variant-numeric:tabular-nums; min-width:2.2em; text-align:right; }
-.inbox-workspace .options .option .check { width:var(--option-check); height:var(--option-check); min-width:var(--option-check); }
+.inbox-workspace .options .option .check { width:var(--option-check); height:var(--option-check); min-width:var(--option-check); margin-top:2px; }
 .inbox-workspace .option:not(.selected) .check { border-color:var(--ws-check); }
 /* Both actions span the group. Keep the add affordance at the label inset. */
 .inbox-workspace .todo-add-wrap :is(.todo-add,.todo-entry), .inbox-workspace .todo-show-all { font-size:13px; }
 .inbox-workspace .options :is(button.todo-add,.todo-show-all) {
-  min-height:38px; padding:9px 13px; line-height:20px;
+  min-height:42px; padding:11px 13px; line-height:20px;
   cursor:pointer; border:0; border-radius:0; font-weight:400; color:var(--text-secondary);
 }
 .inbox-workspace .options .todo-add-wrap {
-  --plus-start:var(--option-label-start); --plus-width:14px; --plus-gap:5px;
+  --add-height:42px; --plus-start:var(--option-label-start); --plus-width:14px; --plus-gap:5px;
   --editor-start:calc(var(--plus-start) - 8px);
 }
 .inbox-workspace .options button.todo-add { padding-inline-start:var(--text-start); }
