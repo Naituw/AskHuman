@@ -171,6 +171,7 @@
   }
 
   var inlineMap = {};
+  var attachmentLinks = false;
   var inlineAutoUpgrade = false;
   var inlineImageObserver = null;
   var inlineLinkStack = [];
@@ -354,6 +355,17 @@
         tokens[idx].attrJoin('class', 'is-' + todoState);
         tokens[idx].attrSet('title', word('todo' + todoState.charAt(0).toUpperCase() + todoState.slice(1)));
       }
+      inlineLinkStack.push(null);
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    }
+    // Keep document links local until a tap. The Mac receives a reference key, never a path.
+    if (attachmentLinks && href && !/^(?:[a-z][a-z\d+.-]*:|[~\\/?#])/i.test(href)) {
+      tokens[idx].attrJoin('class', 'md-inline-file');
+      tokens[idx].attrSet('data-inline-ref', '');
+      tokens[idx].attrSet('data-inline-href', href);
+      tokens[idx].attrSet('data-md-file', fileIcon(href));
+      // A fragment keeps the standard link appearance and keyboard activation without navigating to a local file.
+      tokens[idx].attrSet('href', '#');
       inlineLinkStack.push(null);
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
@@ -1324,6 +1336,7 @@
           ? options.htmlAnnotationCounts
           : {};
         inlineMap = (options.inlineMap && typeof options.inlineMap === 'object') ? options.inlineMap : {};
+        attachmentLinks = !!options.attachmentLinks;
         inlineAutoUpgrade = !!options.inlineAutoUpgrade;
         todoRefs = (options.todoRefs && typeof options.todoRefs === 'object') ? options.todoRefs : {};
         lastOptions = {
@@ -1334,6 +1347,7 @@
           allowsHtmlAnnotations: allowsHtmlAnnotations,
           htmlAnnotationCounts: htmlAnnotationCounts,
           inlineMap: inlineMap,
+          attachmentLinks: attachmentLinks,
           inlineAutoUpgrade: inlineAutoUpgrade,
           todoRefs: todoRefs
         };
@@ -1451,6 +1465,7 @@
       clearHtmlPreviews();
       clearInlineImages();
       inlineMap = {};
+      attachmentLinks = false;
       inlineAutoUpgrade = false;
       todoRefs = {};
       content = document.getElementById('content');

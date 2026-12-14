@@ -338,39 +338,22 @@ fn clean_path(path: &Path) -> PathBuf {
     out
 }
 
-/// Extract all Markdown link and image destinations in document order.
-pub fn extract_markdown_links(markdown: &str) -> Vec<ExtractedLink> {
-    if markdown.is_empty() {
-        return Vec::new();
-    }
-    let parser = Parser::new_ext(markdown, Options::all());
-    let mut out = Vec::new();
-    for event in parser {
-        match event {
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                if let Some(norm) = normalize_inline_href(dest_url.as_ref()) {
-                    out.push(ExtractedLink {
-                        raw_dest: dest_url.into_string(),
-                        canonical: norm.canonical,
-                        ref_key: norm.ref_key,
-                        is_image: false,
-                    });
-                }
-            }
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                if let Some(norm) = normalize_inline_href(dest_url.as_ref()) {
-                    out.push(ExtractedLink {
-                        raw_dest: dest_url.into_string(),
-                        canonical: norm.canonical,
-                        ref_key: norm.ref_key,
-                        is_image: true,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+/// Reading one link in a document can stop at the matching destination.
+pub fn extract_markdown_links(markdown: &str) -> impl Iterator<Item = ExtractedLink> + '_ {
+    Parser::new_ext(markdown, Options::all()).filter_map(|event| {
+        let (dest, is_image) = match event {
+            Event::Start(Tag::Link { dest_url, .. }) => (dest_url, false),
+            Event::Start(Tag::Image { dest_url, .. }) => (dest_url, true),
+            _ => return None,
+        };
+        let norm = normalize_inline_href(&dest)?;
+        Some(ExtractedLink {
+            raw_dest: dest.into_string(),
+            canonical: norm.canonical,
+            ref_key: norm.ref_key,
+            is_image,
+        })
+    })
 }
 
 fn is_image_name(name: &str) -> bool {

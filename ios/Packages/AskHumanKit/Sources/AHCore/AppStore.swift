@@ -1297,6 +1297,10 @@ public final class AppStore {
         }
     }
 
+    public func attachmentLink(macId: String, assetId: String, refKey: String) async throws -> AssetRef {
+        try await backend.attachmentLink(macId: macId, assetId: assetId, refKey: refKey)
+    }
+
     /// Downloads an attachment of a request. Always the file itself.
     public func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await backend.download(macId: macId, asset: asset, progress: progress)

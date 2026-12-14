@@ -768,6 +768,9 @@ public actor PhoneEngine: RemoteBackend {
             case HistoryExchange.type: onHistoryExchange(macId, try plain.body(as: HistoryExchange.self))
             case HtmlChunk.type:
                 if let blob { await onHtmlChunk(macId, try plain.body(as: HtmlChunk.self), data: blob) }
+            case AssetLink.type:
+                let answer = try plain.body(as: AssetLink.self)
+                deliverTodo(.attachmentLink(answer), key: Self.attachmentLinkKey(macId, answer.reqId), from: macId)
             case AssetChunk.type:
                 suppressNextPublish = true
                 await onAssetChunk(macId, try plain.body(as: AssetChunk.self), blob: blob)

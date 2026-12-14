@@ -2372,6 +2372,16 @@
         }
       }
     },
+    "Could not open the linked file on the Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法打开链接指向的 Mac 文件。"
+          }
+        }
+      }
+    },
     "Could not send" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4563,16 +4573,6 @@
         }
       }
     },
-    "Note: %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "留言：%@"
-          }
-        }
-      }
-    },
     "Note (optional)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4599,6 +4599,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "留言 · 无需回复"
+          }
+        }
+      }
+    },
+    "Note: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言：%@"
           }
         }
       }
@@ -4829,6 +4839,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同时只能实时查看少数几个会话。关闭另一个后才能查看这个。"
+          }
+        }
+      }
+    },
+    "Only files inside this project can be opened." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只能打开当前项目内的文件。"
           }
         }
       }
@@ -7496,6 +7516,16 @@
         }
       }
     },
+    "The document has changed on the Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上的文档已更改。"
+          }
+        }
+      }
+    },
     "The file could not be read." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8320,6 +8350,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更新这台 Mac 上的 AskHuman 后即可创建带附件的任务。"
+          }
+        }
+      }
+    },
+    "Update AskHuman on your Mac to open links in attachments." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请更新 Mac 上的 AskHuman，再打开附件中的链接。"
           }
         }
       }

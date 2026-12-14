@@ -1123,3 +1123,98 @@ async fn an_empty_file_is_a_blob_frame_with_no_bytes_for_a_phone_that_takes_bina
     let last = phone.received.last().unwrap();
     assert!(last.binary && last.blob, "{last:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request() {
+    use crate::{
+        channels::ConversationOrigin, inline_links::compute_ref_key, ios::views,
+        models::FileAttachment,
+    };
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    let root = fx.dir.path().join("project");
+    let docs = root.join("docs/release-notes");
+    std::fs::create_dir_all(&docs).unwrap();
+    let mut md = (0..100)
+        .map(|i| format!("[other](unused-{i}.txt)\n"))
+        .collect::<String>();
+    md.push_str("[version](v0.21.0.md) [config](../../cliff.toml) [away](../../../away) [outside](escape) [folder](../) [big](huge) ![image](hidden.png)");
+    let file = asset_file(&docs, "README.md", md.as_bytes());
+    let (mut ask, _) = sample_ask("links");
+    Arc::make_mut(&mut ask).message.files.push(FileAttachment {
+        path: file.path.display().to_string(),
+        name: file.name,
+        size: file.size,
+        is_image: false,
+    });
+    let origin = ConversationOrigin::new("test", None, root.to_str().unwrap());
+    let built = views::ask_view_with(&ask, &origin, BASE_MS, 1, &|_| Vec::new());
+    assert_eq!(built.assets.len(), 1);
+    assert!(built.view.inline_assets.is_empty());
+    let id = built.assets[0].asset_id.clone();
+    fx.gateway.deliver(DeliverRequest {
+        view: built.view,
+        sink: Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: built.assets,
+    });
+    let message = phone.recv(t::REQUEST_NEW).await;
+    assert!(!message.b.to_string().contains("unused-"));
+    // The targets need not exist until the tap, even beyond the inline link count limit.
+    std::fs::write(root.join("cliff.toml"), b"config").unwrap();
+    std::fs::write(docs.join("v0.21.0.md"), "[nested](../../cliff.toml#L3)").unwrap();
+    std::fs::write(fx.dir.path().join("away"), b"outside").unwrap();
+    std::fs::File::create(docs.join("huge"))
+        .unwrap()
+        .set_len(MAX_ASSET_BYTES + 1)
+        .unwrap();
+    let tap = |asset: &str, path: &str| wire::AssetLinkGet {
+        req_id: crypto::new_id(),
+        asset_id: asset.into(),
+        ref_key: compute_ref_key(path),
+    };
+    phone.send(&tap(&id, "v0.21.0.md")).await;
+    let first: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    let version = first.asset.unwrap();
+    assert_eq!(version.name, "v0.21.0.md");
+    let click = tap(&version.asset_id, "../../cliff.toml");
+    phone.send(&click).await;
+    let next: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    assert_eq!(next.req_id, click.req_id);
+    let config = next.asset.unwrap();
+    assert_eq!(config.sha256, Some(sha_hex(b"config")));
+    phone.send(&get(&config.asset_id, 0, 1)).await;
+    assert_eq!(recv_chunks(&mut phone, 1).await[0].sha256, config.sha256);
+    phone.send(&tap(&id, "../../cliff.toml")).await;
+    let repeat: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    assert_eq!(repeat.asset, Some(config.clone()));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fx.dir.path().join("away"), docs.join("escape")).unwrap();
+    for (path, reason) in [
+        ("not-listed", "notFound"),
+        ("hidden.png", "notFound"),
+        ("unused-1.txt", "notFound"),
+        ("../../../away", "outsideProject"),
+        ("../", "directory"),
+        ("huge", "tooLarge"),
+        #[cfg(unix)]
+        ("escape", "outsideProject"),
+    ] {
+        phone.send(&tap(&id, path)).await;
+        let failed: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+        assert_eq!(failed.reason.as_deref(), Some(reason), "{path}");
+        assert!(failed.asset.is_none());
+    }
+    std::fs::write(&file.path, "[edited](new.txt)").unwrap();
+    phone.send(&tap(&id, "new.txt")).await;
+    let edited: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    assert_eq!(edited.reason.as_deref(), Some("changed"));
+    fx.gateway.resolve("links", Resolution::Expired);
+    phone.recv(t::REQUEST_RESOLVED).await;
+    phone.send(&click).await;
+    let expired: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    assert_eq!(expired.reason.as_deref(), Some("expired"));
+    phone.send(&get(&config.asset_id, 0, 1)).await;
+    phone.recv(t::ASSET_ERROR).await;
+}

@@ -47,6 +47,19 @@ struct UploadMailbox {
 }
 
 extension PhoneEngine {
+    static func attachmentLinkKey(_ macId: String, _ reqId: String) -> String { "link|" + macId + "|" + reqId }
+
+    public func attachmentLink(macId: String, assetId: String, refKey: String) async throws -> AssetRef {
+        let request = AssetLinkGet(reqId: Bytes.newId(), assetId: assetId, refKey: refKey)
+        let reply = try await todoRequest(
+            request, macId: macId, key: Self.attachmentLinkKey(macId, request.reqId),
+            timeout: Self.todoReadTimeout, supported: { $0.attachmentLinks }
+        )
+        guard case .attachmentLink(let answer) = reply else { throw BackendError.invalid("reply") }
+        guard let asset = answer.asset else { throw BackendError.rejected(answer.reason ?? "notFound") }
+        return asset
+    }
+
     static let windowTimeout: TimeInterval = 20
     static let uploadAckTimeout: TimeInterval = 15
     static let uploadWindow: UInt64 = 4

@@ -125,3 +125,28 @@ test('a page that is handed back to the pool forgets the states', t => {
   render('[x](askhuman://todo/a1)');
   assert.ok(!chips()[0].classList.contains('is-waiting'));
 });
+
+test('only a tap on a relative document link asks the phone to open a file', t => {
+  const { window, root, messages } = page(t);
+  const markdown = [
+    '[Guide](../docs/Guide%20one.md#L3) [Config](../../cliff.toml) [Page](https://example.org)',
+    '[Local](/tmp/doc.md) [Jump](#top) [Mail](mailto:user@example.org) ![Image](demo.jpg)',
+    '[todo](askhuman://todo/a1) [Drive](C:/work/file.md) [External](//example.org)',
+  ].join('\n');
+  const opens = () => messages.filter(m => m.name === 'openInlineAsset');
+  window.AH.render(markdown, { attachmentLinks: true, lease: 1, rev: 2 });
+  const active = [...root.querySelectorAll('a[data-inline-ref]')];
+  assert.deepEqual(active.map(a => a.textContent), ['Guide', 'Config']);
+  assert.equal(root.querySelector('a[href^="../"],img[src="demo.jpg"]'), null);
+  assert.equal(active[0].getAttribute('href'), '#');
+  assert.equal(opens().length, 0);
+  active[0].click();
+  assert.equal(opens().length, 1);
+  assert.equal(opens()[0].body.href, '../docs/Guide%20one.md#L3');
+  assert.equal(opens()[0].body.rev, 2);
+  assert.equal(root.querySelector('a.md-todo-ref').dataset.todoRef, 'a1');
+  assert.ok(root.querySelector('a[href="https://example.org"]'));
+  window.AH.reset();
+  window.AH.render(markdown, {});
+  assert.equal(root.querySelectorAll('a[data-inline-ref]').length, 0);
+});

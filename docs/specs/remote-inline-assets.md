@@ -24,6 +24,30 @@ This specification defines a cross-device sidecar mechanism (`inline_assets`) th
   - At most `MAX_INLINE_ASSETS = 32` distinct targets per request/exchange (deduplicated by canonical filesystem path).
   - Files exceeding `MAX_ASSET_BYTES` (10 MiB) receive `status: "too_large"` with no `asset`.
 
+## Relative links in Markdown attachments on iOS
+
+Most readers never follow an attachment link. A pending question therefore carries only the
+original attachment. Sending, opening, searching or scrolling a Markdown file does **zero**
+extra link requests. The Mac builds no link list and reads no linked files. The phone draws
+file icons from the document itself. The per-connection `attachmentLinks` capability lets
+the phone explain when the Mac needs an update.
+
+1. Only a tap sends `asset.link.get` with `reqId`, the parent `assetId` and one normalized
+   `refKey`. A line range stays on the phone. The phone never supplies a path to open.
+2. The Mac looks up the pending question, checks the original Markdown digest and finds the
+   matching authored link. Resolve it from the document's directory. Both the document and
+   the final file must be inside the project after resolving symlinks. For example,
+   `docs/release-notes/README.md` can link to both `v0.21.0.md` and `../../cliff.toml`.
+3. The Mac replies with `asset.link` containing the same `reqId` and one `asset` or a
+   failure `reason`. The ordinary previewer and download cache handle the file. A nested
+   document requires another tap. Returning to an open parent and selecting the same link
+   reuses the successful lookup. Closing the request releases its registered files.
+
+This applies to relative file links in the current question. It leaves history, embedded
+images, browser links and the existing message-body file map unchanged. The simulator test
+`SimulatorLiveTests/testAttachmentLinksOnlyFetchOnTap` measures the reads at each step using
+the installed Mac binary and a local broker.
+
 ## Deterministic `ref_key` Normalization
 
 All three implementations (Rust `src-tauri/src/inline_links.rs`, TypeScript `src/lib/inlineRef.ts`, Swift `AHProtocol/InlineRef.swift`, plus iOS `WebMarkdown/render.js`) MUST compute identical `ref_key` values, verified against `ios/Fixtures/wire-v1/inline_ref_keys.json`:

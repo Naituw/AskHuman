@@ -6,6 +6,7 @@
 //! [`IosGateway`] handle and answers its questions through the [`Host`] trait.
 
 mod agents;
+mod asset_links;
 mod assets;
 mod history;
 mod hostapi;
@@ -1784,6 +1785,7 @@ impl Actor {
                 let decide = body!(wire::ConfirmDecide);
                 self.on_confirm_decide(phone_id, decide).await;
             }
+            t::ASSET_LINK_GET => self.on_asset_link_get(phone_id, body!(wire::AssetLinkGet)),
             t::HTML_GET => self.on_html_get(phone_id, body!(wire::HtmlGet), wire_len),
             t::ASSET_GET => match serde_json::from_value::<wire::AssetGet>(plain.b.clone()) {
                 Ok(get) => self.on_asset_get(phone_id, get, wire_len),

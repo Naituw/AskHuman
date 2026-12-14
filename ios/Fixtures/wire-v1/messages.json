@@ -313,6 +313,10 @@
     {"type": "todo.changed", "body": {"rev": 4099}},
 
     {"type": "hello.ack", "name": "html-blocks", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "htmlBlocks": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "hello.ack", "name": "attachment-links", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "attachmentLinks": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "asset.link.get", "body": {"reqId": "r1", "assetId": "a1", "refKey": "6jvr6f24qqagsvfclmkq"}},
+    {"type": "asset.link", "name": "found", "body": {"reqId": "r1", "asset": {"assetId": "a2", "name": "guide.md", "size": 123, "mime": "text/markdown", "isImage": false}}},
+    {"type": "asset.link", "name": "outside", "body": {"reqId": "r2", "reason": "outsideProject"}},
     {"type": "asset.html.get", "name": "manifest", "body": {"assetId": "a1", "ticket": "t1", "ranges": []}},
     {"type": "asset.html.get", "name": "missing", "body": {"assetId": "a1", "ticket": "t2", "ranges": [{"start": 25000, "size": 10240}]}},
     {"type": "asset.html.chunk", "name": "manifest", "body": {"assetId": "a1", "ticket": "t1", "index": 0, "total": 1, "deflated": false, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}},

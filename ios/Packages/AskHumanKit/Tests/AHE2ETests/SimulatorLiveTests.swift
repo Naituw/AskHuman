@@ -329,6 +329,52 @@ final class SimulatorLiveTests: E2ECase {
         await cleanUp(result: result, derived: derived, udid: udid, code: code)
     }
 
+    func testAttachmentLinksOnlyFetchOnTap() async throws {
+        try XCTSkipIf(environment.usesRealServices, "uses the local broker")
+        let run = try await prepareRun()
+        defer { run.meeting.remove() }
+        let root = mac.home.appendingPathComponent("project")
+        let docs = root.appendingPathComponent("docs/release-notes")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        let file = docs.appendingPathComponent("README.md")
+        let others = (0..<100).map { "[Other \($0)](other-\($0).md)" }.joined(separator: "\n\n")
+        try ("# Desktop release notes\n\n[Release notes](v0.21.0.md)\n\n" + others).write(to: file, atomically: true, encoding: .utf8)
+        try "# Project todos\n\n[Project guide](../../Guide.md)".write(
+            to: docs.appendingPathComponent("v0.21.0.md"), atomically: true, encoding: .utf8
+        )
+        try "# Nested document".write(to: root.appendingPathComponent("Guide.md"), atomically: true, encoding: .utf8)
+        let runner = try startPhone("testAttachmentLinksOnlyFetchOnTap", run)
+        let live = Live(meeting: run.meeting, runner: runner)
+        var code = ""
+        do {
+            try await pairThePhone(live, run.meeting, code: &code)
+            _ = try await live.arrive("ask-document", timeout: 120)
+            let start = try await ledger()
+            let ask = try mac.ask(["Read the guide", "-f", file.path, "-q", "Fine?", "-o", "Yes"], cwd: root)
+            try live.release("ask-document")
+            for (step, links) in [("reading", 0), ("version", 1), ("nested", 2), ("reopened", 2)] {
+                _ = try await live.arrive(step, timeout: 100)
+                let traffic = try await ledger().since(start)
+                let queries = traffic.kind("in:asset.link.get").msgs
+                let files = traffic.kind("in:asset.get").msgs
+                print("Document step \(step): \(queries) queries, \(files) downloads")
+                XCTAssertEqual(queries, links)
+                XCTAssertEqual(files, links + 1)
+                try live.release(step)
+            }
+            let exit = await ask.wait(timeout: 60)
+            XCTAssertEqual(exit, 0, ask.stderr)
+        } catch {
+            runner.terminate()
+            await cleanUp(result: run.result, derived: run.derived, udid: run.udid, code: code)
+            throw error
+        }
+        let status = await runner.wait(timeout: 120)
+        XCTAssertEqual(status, 0, String(runner.stdout.suffix(1500)))
+        await cleanUp(result: run.result, derived: run.derived, udid: run.udid, code: code)
+    }
+
     // MARK: Mac side helpers
 
     /// What the Mac counted so far (`channel ios status --json`).

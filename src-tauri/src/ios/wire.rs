@@ -238,6 +238,8 @@ pub mod t {
     pub const HISTORY_EXCHANGE_GET: &str = "history.exchange.get";
     pub const HISTORY_EXCHANGE: &str = "history.exchange";
 
+    pub const ASSET_LINK_GET: &str = "asset.link.get";
+    pub const ASSET_LINK: &str = "asset.link";
     pub const HTML_GET: &str = "asset.html.get";
     pub const HTML_CHUNK: &str = "asset.html.chunk";
     pub const ASSET_GET: &str = "asset.get";
@@ -358,6 +360,9 @@ pub struct Caps {
     /// A phone may request a content-defined HTML manifest and compressed ranges.
     #[serde(default, skip_serializing_if = "is_false")]
     pub html_blocks: bool,
+    /// Resolve one link in a pending Markdown attachment when the phone asks for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attachment_links: bool,
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
@@ -2325,6 +2330,26 @@ fn halve_text(text: &mut String) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AssetLinkGet {
+    pub req_id: String,
+    pub asset_id: String,
+    pub ref_key: String,
+}
+msg!(AssetLinkGet, t::ASSET_LINK_GET);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetLink {
+    pub req_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<AssetRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+msg!(AssetLink, t::ASSET_LINK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetGet {
     pub asset_id: String,
     pub from: u64,
@@ -2547,6 +2572,8 @@ registry!(
     SessionHistory,
     HistoryExchangeGet,
     HistoryExchange,
+    AssetLinkGet,
+    AssetLink,
     HtmlGet,
     HtmlChunk,
     AssetGet,
@@ -2809,6 +2836,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             html_blocks: false,
+            attachment_links: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -2926,6 +2954,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             html_blocks: false,
+            attachment_links: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3088,6 +3117,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             html_blocks: false,
+            attachment_links: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3354,6 +3384,7 @@ mod tests {
             binary: false,
             asset_preview: false,
             html_blocks: false,
+            attachment_links: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3508,6 +3539,7 @@ mod tests {
             binary: false,
             asset_preview,
             html_blocks: false,
+            attachment_links: false,
             notes: false,
             inline_assets: false,
             message_refs: false,

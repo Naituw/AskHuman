@@ -475,6 +475,7 @@ private struct AssetContent: View {
                 } else {
                     ScrollView {
                         WebMarkdownView(text: text, notes: markdownNotes)
+                            .attachmentLinks(macId: macId, assetId: asset.assetId)
                             .pageMargins()
                             .padding(.vertical)
                     }

@@ -241,10 +241,7 @@ final class AskHumanLiveUITests: XCTestCase {
         }
     }
 
-    /// A picture on the real app, over a throwaway Mac and the local broker (`SimulatorLiveTests`, the second test; there is no
-    /// relay behind that broker, so no notifications): it opens as the preview, the original comes when asked for, and the same
-    /// screenshot in a later request is already on the phone. After each step the host reads what the Mac sent.
-    func testAPictureOpensAsAPreviewOnTheRealApp() throws {
+    private func launchAndPairLocally() throws {
         announce("started")
         launch()
         announce("launched")
@@ -260,6 +257,46 @@ final class AskHumanLiveUITests: XCTestCase {
             if notNow.exists { notNow.tap() } else { done.tap() }
             XCTAssertTrue(app.tabBars.buttons["Inbox"].waitForExistence(timeout: 40), "the pairing sheet did not close")
         }
+    }
+
+    func testAttachmentLinksOnlyFetchOnTap() throws {
+        try launchAndPairLocally()
+        _ = rendezvous("ask-document")
+        requireRow("inbox-row-", timeout: 90).tap()
+        requireRow("asset-file-", timeout: 40).tap()
+        let version = app.links["Release notes"]
+        XCTAssertTrue(version.waitForExistence(timeout: 35))
+        shot("document")
+        _ = rendezvous("reading")
+        version.tap()
+        let guide = app.links["Project guide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 25))
+        shot("linked-document")
+        _ = rendezvous("version")
+        guide.tap()
+        XCTAssertTrue(app.staticTexts["Nested document"].waitForExistence(timeout: 25))
+        shot("nested")
+        _ = rendezvous("nested")
+        requireElement("asset-close").tap()
+        XCTAssertTrue(guide.waitForExistence(timeout: 15))
+        requireElement("asset-close").tap()
+        XCTAssertTrue(version.waitForExistence(timeout: 15))
+        version.tap()
+        XCTAssertTrue(guide.waitForExistence(timeout: 15))
+        _ = rendezvous("reopened")
+        requireElement("asset-close").tap()
+        XCTAssertTrue(version.waitForExistence(timeout: 15))
+        requireElement("asset-close").tap()
+        tapElement("option-0-0")
+        sendForm()
+        XCTAssertTrue(rowGone("inbox-row-", timeout: 50))
+    }
+
+    /// A picture on the real app, over a throwaway Mac and the local broker (`SimulatorLiveTests`, the second test; there is no
+    /// relay behind that broker, so no notifications): it opens as the preview, the original comes when asked for, and the same
+    /// screenshot in a later request is already on the phone. After each step the host reads what the Mac sent.
+    func testAPictureOpensAsAPreviewOnTheRealApp() throws {
+        try launchAndPairLocally()
 
         try step("look at the picture: the preview comes first") {
             _ = rendezvous("ask-picture")

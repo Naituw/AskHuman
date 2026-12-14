@@ -17,6 +17,7 @@ enum TodoReply: Sendable {
     case ack(TodoAck)
     case history(SessionHistory)
     case exchange(HistoryExchange)
+    case attachmentLink(AssetLink)
     case detail(TodoDetail)
 }
 

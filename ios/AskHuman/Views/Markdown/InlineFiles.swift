@@ -4,6 +4,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var inlineFiles: InlineFiles?
+    @Entry var allowsAttachmentLinks = false
     @Entry var sourceLines: LineRange?
 }
 
@@ -20,6 +21,7 @@ struct InlineFiles {
     let refs: [InlineAssetRef]
     let counts: [String: Int]
     let present: @MainActor (InlineAssetRef, LineRange?, CGRect?) -> Void
+    var resolve: (@MainActor (NormalizedInlineHref, CGRect?) -> Void)?
 
     var webMap: [String: Entry] {
         var map = [String: Entry]()
@@ -36,14 +38,23 @@ struct InlineFiles {
     @MainActor
     @discardableResult
     func open(_ href: String, anchor: CGRect? = nil) -> Bool {
-        guard let link = InlineRef.normalize(href),
-              let ref = refs.first(where: { $0.refKeys.contains(link.refKey) }) else { return false }
+        guard let link = InlineRef.normalize(href) else { return false }
+        if let resolve, !link.canonical.hasPrefix("/"), !link.canonical.hasPrefix("~"),
+           !link.canonical.hasPrefix("\\"), URL(string: href)?.scheme == nil {
+            resolve(link, anchor)
+            return true
+        }
+        guard let ref = refs.first(where: { $0.refKeys.contains(link.refKey) }) else { return false }
         present(ref, link.lineRange, anchor)
         return true
     }
 }
 
 extension View {
+    func attachmentLinks(macId: String, assetId: String) -> some View {
+        modifier(InlineFilePresentation(macId: macId, refs: [], composer: nil, parentId: assetId))
+    }
+
     func inlineFiles(macId: String, refs: [InlineAssetRef], composer: AnswerComposer? = nil) -> some View {
         modifier(InlineFilePresentation(macId: macId, refs: refs, composer: composer))
     }
@@ -53,6 +64,11 @@ private struct InlineFilePresentation: ViewModifier {
     let macId: String
     let refs: [InlineAssetRef]
     let composer: AnswerComposer?
+    var parentId: String?
+    @Environment(AppStore.self) private var store
+    @Environment(\.allowsAttachmentLinks) private var allowsAttachmentLinks
+    @State private var tapped: NormalizedInlineHref?
+    @State private var resolved: [String: AssetRef] = [:]
 
     private struct Preview: Identifiable {
         let asset: AssetRef
@@ -91,14 +107,59 @@ private struct InlineFilePresentation: ViewModifier {
         }
     }
 
+    private var files: InlineFiles? {
+        if parentId != nil && allowsAttachmentLinks {
+            return InlineFiles(refs: [], counts: [:], present: present, resolve: { link, rect in
+                anchor = rect
+                tapped = link
+            })
+        }
+        return refs.isEmpty ? nil : InlineFiles(refs: refs, counts: counts, present: present)
+    }
+
+    private func openAttachmentLink() async {
+        guard let tapped, let parentId else { return }
+        defer { if !Task.isCancelled { self.tapped = nil } }
+        do {
+            let asset: AssetRef
+            if let cached = resolved[tapped.refKey] {
+                asset = cached
+            } else {
+                asset = try await store.attachmentLink(macId: macId, assetId: parentId, refKey: tapped.refKey)
+                guard !Task.isCancelled else { return }
+                resolved[tapped.refKey] = asset
+            }
+            preview = Preview(asset: asset, lines: tapped.lineRange)
+        } catch {
+            guard !Task.isCancelled else { return }
+            switch error as? BackendError {
+            case .macOffline: reason = String(localized: "The Mac is offline. Try again when it is back.")
+            case .rejected("unsupported"): reason = String(localized: "Update AskHuman on your Mac to open links in attachments.")
+            case .rejected("outsideProject"): reason = String(localized: "Only files inside this project can be opened.")
+            case .rejected("expired"): reason = String(localized: "This request has ended.")
+            case .rejected("changed"): reason = String(localized: "The document has changed on the Mac.")
+            case .rejected("directory"): reason = String(localized: "Folders cannot be previewed.")
+            case .rejected("notFound"): reason = String(localized: "File not found on the Mac.")
+            case .rejected("tooLarge"): reason = String(localized: "Too large to download")
+            default: reason = String(localized: "Could not open the linked file on the Mac.")
+            }
+        }
+    }
+
     func body(content: Content) -> some View {
         content
-            .environment(\.inlineFiles, refs.isEmpty ? nil : InlineFiles(refs: refs, counts: counts, present: present))
+            .environment(\.inlineFiles, files)
+            .task(id: tapped) { await openAttachmentLink() }
+            .overlay {
+                if tapped != nil {
+                    ProgressView().padding().background(.regularMaterial, in: .circle)
+                }
+            }
             .sheet(item: $preview) { selection in
                 let asset = selection.asset
                 if asset.kind == .image {
                     ImageGalleryViewer(
-                        macId: macId, images: refs.compactMap(\.asset).filter { $0.kind == .image },
+                        macId: macId, images: parentId != nil ? [asset] : refs.compactMap(\.asset).filter { $0.kind == .image },
                         start: asset.assetId, composer: composer, annotatable: composer != nil
                     )
                     .coversFind()

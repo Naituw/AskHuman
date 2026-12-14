@@ -76,21 +76,23 @@
       },
       "phone": {
         "status": "shipped",
-        "behavior": "Link with a file icon that opens the native previewer; images show inline. The file comes through the sidecar."
+        "behavior": "Message links use the inline file map. Relative links inside a pending Markdown attachment open the native viewer on tap. The Mac resolves only the selected file."
       },
       "im": {
         "status": "shipped",
         "behavior": "The link text stays in the message; the path is not opened."
       },
       "text": "The label is the visible text for search, copy and annotation.",
-      "sidecar": "inline_assets, keyed by ref_key, at most 32 targets per request",
-      "capability": "inline_assets",
+      "sidecar": "inline_assets for message text, up to 32 targets. Markdown attachments carry no link list.",
+      "capability": "inline_assets for message text, attachmentLinks for on-demand attachment links",
       "legacy": "An inert link whose label is readable.",
       "security": "Only paths the message names are registered; a relative path may not climb out of the project; a file:// URL with a remote host is ignored; larger than 10 MiB is reported as too large and not sent.",
       "specs": ["docs/specs/remote-inline-assets.md"],
-      "fixtures": ["ios/Fixtures/wire-v1/inline_ref_keys.json"],
+      "fixtures": ["ios/Fixtures/wire-v1/inline_ref_keys.json", "ios/Fixtures/wire-v1/messages.json"],
       "implementations": [
         "src-tauri/src/inline_links.rs",
+        "src-tauri/src/ios/gateway/asset_links.rs",
+        "ios/AskHuman/Views/Markdown/InlineFiles.swift",
         "src/lib/inlineRef.ts",
         "ios/Packages/AskHumanKit/Sources/AHProtocol/InlineRef.swift",
         "ios/AskHuman/Resources/WebMarkdown/render.js"

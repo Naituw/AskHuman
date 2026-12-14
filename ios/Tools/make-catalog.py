@@ -401,6 +401,10 @@ ZH = {
     "Too large to render. The complete source is shown.": "文件较大，未做渲染，已完整显示源码。",
     "Too large": "文件过大",
     "Too large to download": "文件过大，无法下载",
+    "Update AskHuman on your Mac to open links in attachments.": "请更新 Mac 上的 AskHuman，再打开附件中的链接。",
+    "Only files inside this project can be opened.": "只能打开当前项目内的文件。",
+    "The document has changed on the Mac.": "Mac 上的文档已更改。",
+    "Could not open the linked file on the Mac.": "无法打开链接指向的 Mac 文件。",
     "Folders cannot be previewed.": "暂不支持预览文件夹。",
     "File not found on the Mac.": "在 Mac 上找不到这个文件。",
     # Confirm

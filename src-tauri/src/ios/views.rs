@@ -268,7 +268,10 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
     Some(crypto::hex_lower(&hasher.finalize()))
 }
 
-fn asset_for(file: &FileAttachment, with_thumb: bool) -> (AssetRef, Option<AssetSource>) {
+pub(super) fn asset_for(
+    file: &FileAttachment,
+    with_thumb: bool,
+) -> (AssetRef, Option<AssetSource>) {
     let asset_id = crypto::new_id();
     let mime = mime_for(&file.name).to_string();
     let too_large = file.size > MAX_ASSET_BYTES;
