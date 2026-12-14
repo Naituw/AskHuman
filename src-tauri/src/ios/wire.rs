@@ -363,6 +363,9 @@ pub struct Caps {
     /// Resolve one link in a pending Markdown attachment when the phone asks for it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub attachment_links: bool,
+    /// Resolve a visible image in a pending Markdown document to a thumbnail.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attachment_images: bool,
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
@@ -606,6 +609,9 @@ pub struct AssetRef {
     /// declares `Caps::asset_preview`. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub preview: bool,
+    /// Absolute project links may be requested for this pending Markdown document.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub project_file_links: bool,
     /// SHA-256 (lowercase hex) of the file as it was when the request was built. A phone caches what it downloaded
     /// under this hash, so the same content in a later request is not downloaded again. The files of a request only,
     /// never the pictures of the history (docs/specs/ios-attachment-traffic.md AT13).
@@ -2334,6 +2340,8 @@ pub struct AssetLinkGet {
     pub req_id: String,
     pub asset_id: String,
     pub ref_key: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub image: bool,
 }
 msg!(AssetLinkGet, t::ASSET_LINK_GET);
 
@@ -2837,6 +2845,7 @@ mod tests {
             asset_preview: false,
             html_blocks: false,
             attachment_links: false,
+            attachment_images: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -2955,6 +2964,7 @@ mod tests {
             asset_preview: false,
             html_blocks: false,
             attachment_links: false,
+            attachment_images: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3118,6 +3128,7 @@ mod tests {
             asset_preview: false,
             html_blocks: false,
             attachment_links: false,
+            attachment_images: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3339,6 +3350,7 @@ mod tests {
             too_large: false,
             gone: false,
             preview: false,
+            project_file_links: false,
             sha256: None,
         }
     }
@@ -3385,6 +3397,7 @@ mod tests {
             asset_preview: false,
             html_blocks: false,
             attachment_links: false,
+            attachment_images: false,
             notes: false,
             inline_assets: false,
             message_refs: false,
@@ -3540,6 +3553,7 @@ mod tests {
             asset_preview,
             html_blocks: false,
             attachment_links: false,
+            attachment_images: false,
             notes: false,
             inline_assets: false,
             message_refs: false,

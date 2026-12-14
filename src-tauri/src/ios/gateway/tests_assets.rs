@@ -1124,6 +1124,102 @@ async fn an_empty_file_is_a_blob_frame_with_no_bytes_for_a_phone_that_takes_bina
     assert!(last.binary && last.blob, "{last:?}");
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn temporary_markdown_only_opens_authored_project_files_from_an_original_attachment() {
+    use crate::{
+        channels::ConversationOrigin, inline_links::compute_ref_key, ios::views,
+        models::FileAttachment,
+    };
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    let temp = fx.dir.path();
+    let root = temp.join("project");
+    std::fs::create_dir(&root).unwrap();
+    let project_file = root.join("项目 guide.md");
+    let outside = temp.join("README.md");
+    let escape = root.join("escape");
+    std::fs::write(&project_file, "project").unwrap();
+    std::fs::write(&outside, "outside").unwrap();
+    std::fs::write(root.join("README.md"), "different").unwrap();
+    std::os::unix::fs::symlink(&outside, &escape).unwrap();
+    let text = format!(
+        "[guide](<{}#L3>) [other](<{}>) [sibling](README.md) [escape](<{}>)",
+        project_file.display(),
+        outside.display(),
+        escape.display()
+    );
+    let report = asset_file(temp, "report.md", text.as_bytes());
+    let inline = asset_file(temp, "inline.md", text.as_bytes());
+    let body = asset_file(&root, "start.md", text.as_bytes());
+    let (mut ask, _) = sample_ask("temp-links");
+    let request = Arc::make_mut(&mut ask);
+    request.is_markdown = true;
+    request.message.text = format!(
+        "[inline](<{}>) [start](<{}>)",
+        inline.path.display(),
+        body.path.display()
+    );
+    request.message.files.push(FileAttachment {
+        path: report.path.display().to_string(),
+        name: report.name,
+        size: report.size,
+        is_image: false,
+    });
+    let origin = ConversationOrigin::new("test", None, root.to_str().unwrap());
+    let built = views::ask_view_with(&ask, &origin, BASE_MS, 1, &|_| Vec::new());
+    let file = &built.view.ask.as_ref().unwrap().message.files[0];
+    assert!(file.project_file_links);
+    let id = file.asset_id.clone();
+    let other = built.view.inline_assets[0].asset.as_ref().unwrap();
+    assert!(!other.project_file_links);
+    let other_id = other.asset_id.clone();
+    let start = built.view.inline_assets[1].asset.as_ref().unwrap();
+    assert!(start.project_file_links);
+    let start_id = start.asset_id.clone();
+    fx.gateway.deliver(DeliverRequest {
+        view: built.view,
+        sink: Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: built.assets,
+    });
+    phone.recv(t::REQUEST_NEW).await;
+    let tap = |asset: &str, path: &str| wire::AssetLinkGet {
+        req_id: crypto::new_id(),
+        asset_id: asset.into(),
+        ref_key: compute_ref_key(path),
+        image: false,
+    };
+    let target = project_file.to_str().unwrap();
+    phone.send(&tap(&id, target)).await;
+    let reply: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    let opened = reply.asset.unwrap();
+    assert_eq!(opened.name, "项目 guide.md");
+    assert!(opened.project_file_links);
+    for (path, name) in [(target, "项目 guide.md"), ("README.md", "README.md")] {
+        phone.send(&tap(&start_id, path)).await;
+        let reply: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+        assert_eq!(reply.asset.unwrap().name, name);
+    }
+    for (parent, path, reason) in [
+        (&other_id, target, "outsideProject"),
+        (&start_id, outside.to_str().unwrap(), "outsideProject"),
+        (&id, outside.to_str().unwrap(), "outsideProject"),
+        (&id, "README.md", "outsideProject"),
+        (&id, escape.to_str().unwrap(), "outsideProject"),
+        (&id, root.join("README.md").to_str().unwrap(), "notFound"),
+    ] {
+        phone.send(&tap(parent, path)).await;
+        let denied: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+        assert_eq!(denied.reason.as_deref(), Some(reason), "{path}");
+    }
+    std::fs::write(&report.path, text.replace("guide", "other")).unwrap();
+    phone.send(&tap(&id, target)).await;
+    let changed: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+    assert_eq!(changed.reason.as_deref(), Some("changed"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request() {
     use crate::{
@@ -1139,6 +1235,7 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
         .map(|i| format!("[other](unused-{i}.txt)\n"))
         .collect::<String>();
     md.push_str("[version](v0.21.0.md) [config](../../cliff.toml) [away](../../../away) [outside](escape) [folder](../) [big](huge) ![image](hidden.png)");
+    md.push_str("\n\n<picture>\n<source media='(prefers-color-scheme: dark)' srcset='dark.png'>\n<img src='light.png'>\n</picture>\n\n![fake](../../cliff.toml) ![escape](../../../away)");
     let file = asset_file(&docs, "README.md", md.as_bytes());
     let (mut ask, _) = sample_ask("links");
     Arc::make_mut(&mut ask).message.files.push(FileAttachment {
@@ -1173,7 +1270,35 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
         req_id: crypto::new_id(),
         asset_id: asset.into(),
         ref_key: compute_ref_key(path),
+        image: false,
     };
+    for name in ["dark.png", "light.png", "hidden.png"] {
+        image::RgbImage::new(12, 8).save(docs.join(name)).unwrap();
+        phone
+            .send(&wire::AssetLinkGet {
+                image: true,
+                ..tap(&id, name)
+            })
+            .await;
+        let result: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+        let asset = result.asset.unwrap();
+        assert_eq!(asset.name, name);
+        assert!(asset.is_image && asset.thumb.is_some());
+    }
+    for (name, reason) in [
+        ("../../cliff.toml", "notFound"),
+        ("../../../away", "outsideProject"),
+        ("v0.21.0.md", "notFound"),
+    ] {
+        phone
+            .send(&wire::AssetLinkGet {
+                image: true,
+                ..tap(&id, name)
+            })
+            .await;
+        let result: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+        assert_eq!(result.reason.as_deref(), Some(reason));
+    }
     phone.send(&tap(&id, "v0.21.0.md")).await;
     let first: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
     let version = first.asset.unwrap();

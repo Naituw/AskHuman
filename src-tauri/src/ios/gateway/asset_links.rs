@@ -1,20 +1,19 @@
-//! Resolve a single tap in a pending Markdown attachment. Request assembly never scans attachments for links.
+//! Resolve one tapped link or visible image in a pending Markdown document. Request assembly never scans attachments for links.
 use super::{crypto, wire, Actor};
-use crate::ios::views::{asset_for, mime_for, AssetSource};
+use crate::ios::views::{asset_for, mime_for, project_document, AssetSource};
 use crate::models::FileAttachment;
 use std::path::Path;
 
 type Resolved = Result<(wire::AssetRef, AssetSource), &'static str>;
 
-fn resolve_link(project: &Path, parent: &AssetSource, key: &str) -> Resolved {
-    if !project.is_absolute() || parent.mime != "text/markdown" {
-        return Err("outsideProject");
-    }
-    let root = project.canonicalize().map_err(|_| "outsideProject")?;
-    let document = parent.path.canonicalize().map_err(|_| "notFound")?;
-    if root.parent().is_none() || !document.starts_with(&root) {
-        return Err("outsideProject");
-    }
+fn resolve_link(
+    project: &Path,
+    parent: &AssetSource,
+    direct: bool,
+    key: &str,
+    image: bool,
+) -> Resolved {
+    let (root, document) = project_document(project, parent, direct)?;
     // Only the version the phone saw may grant access to another file.
     if document.metadata().map_err(|_| "notFound")?.len() != parent.size {
         return Err("changed");
@@ -24,10 +23,10 @@ fn resolve_link(project: &Path, parent: &AssetSource, key: &str) -> Resolved {
         return Err("changed");
     }
     let link = crate::inline_links::extract_markdown_links(&text)
-        .find(|link| !link.is_image && link.ref_key == key)
+        .find(|link| link.is_image == image && link.ref_key == key)
         .ok_or("notFound")?;
-    let relative = Path::new(&link.canonical);
-    if relative.is_absolute()
+    let destination = Path::new(&link.canonical);
+    if link.canonical.starts_with("//")
         || link.canonical.starts_with(['~', '\\'])
         || link
             .canonical
@@ -37,10 +36,11 @@ fn resolve_link(project: &Path, parent: &AssetSource, key: &str) -> Resolved {
     {
         return Err("outsideProject");
     }
+    // Joining an absolute path replaces the base. Never retry a relative path at the project root.
     let path = document
         .parent()
         .ok_or("notFound")?
-        .join(relative)
+        .join(destination)
         .canonicalize()
         .map_err(|_| "notFound")?;
     // Check the final path so relative links may walk up within the project, but not follow symlinks out.
@@ -65,11 +65,15 @@ fn resolve_link(project: &Path, parent: &AssetSource, key: &str) -> Resolved {
         is_image: mime_for(&name).starts_with("image/"),
         name,
     };
-    let (asset, source) = asset_for(&file, false);
+    if image && !file.is_image {
+        return Err("notFound");
+    }
+    let (mut asset, source) = asset_for(&file, image);
     let source = source.ok_or("tooLarge")?;
-    if source.sha256.is_none() {
+    if source.sha256.is_none() || (image && asset.thumb.is_none()) {
         return Err("unreadable");
     }
+    asset.project_file_links = source.mime == "text/markdown";
     Ok((asset, source))
 }
 
@@ -80,16 +84,23 @@ impl Actor {
             asset: None,
             reason: None,
         };
-        let parent = self
-            .requests
-            .pending
-            .iter()
-            .filter(|p| p.view.ask.is_some())
-            .find_map(|p| {
-                let asset = p.assets.iter().find(|a| a.asset_id == get.asset_id)?;
-                Some((p.view.id.clone(), p.view.project.key.clone(), asset.clone()))
-            });
-        let Some((id, project, parent)) = parent else {
+        let parent = self.requests.pending.iter().find_map(|p| {
+            let ask = p.view.ask.as_ref()?;
+            let asset = p.assets.iter().find(|a| a.asset_id == get.asset_id)?;
+            // The asset registry also holds inline files and documents opened by earlier taps.
+            let direct = ask
+                .message
+                .files
+                .iter()
+                .any(|file| file.asset_id == get.asset_id && file.project_file_links);
+            Some((
+                p.view.id.clone(),
+                p.view.project.key.clone(),
+                asset.clone(),
+                direct,
+            ))
+        });
+        let Some((id, project, parent, direct)) = parent else {
             answer.reason = Some("expired".into());
             self.send(phone, &answer);
             return;
@@ -98,7 +109,13 @@ impl Actor {
         self.spawn_then(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    resolve_link(Path::new(&project), &parent, &get.ref_key)
+                    resolve_link(
+                        Path::new(&project),
+                        &parent,
+                        direct,
+                        &get.ref_key,
+                        get.image,
+                    )
                 })
                 .await
                 .unwrap()

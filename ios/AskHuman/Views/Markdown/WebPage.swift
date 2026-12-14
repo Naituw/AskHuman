@@ -98,6 +98,7 @@ final class WebViewPool {
         let scriptProxy = ScriptProxy()
         for name in WebPage.messages { controller.add(scriptProxy, name: name) }
         controller.addScriptMessageHandler(scriptProxy, contentWorld: .page, name: "drawDiagram")
+        controller.addScriptMessageHandler(scriptProxy, contentWorld: .page, name: "documentThumbnail")
         controller.addUserScript(WebPage.diagnostics)
         controller.addUserScript(WKUserScript(
             source: AnnotatableHtmlWebView.annotatorScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true
@@ -226,6 +227,8 @@ struct WebPage: UIViewRepresentable {
     /// The search of the screen the page is on, which it takes part in (see `Find/`).
     @Environment(\.findSession) var findSession
     @Environment(\.inlineFiles) var inlineFiles
+    @Environment(\.colorScheme) var colorScheme
+    var imageViewport: CGRect = .zero
     @Environment(\.tableSurface) var tableSurface
     /// Set for the message of a request that takes notes (see `notes.js`); `nil` is a page that only shows its text.
     var notes: MessageNotes?
@@ -285,7 +288,8 @@ struct WebPage: UIViewRepresentable {
         private var page: WebPage?
         private var ready = false
         private var failed = false
-        private var drawn: (text: String, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, todoRefs: [String: String], tableSurface: String)?
+        private var sentImageViewport: CGRect?
+        private var drawn: (text: String, dark: Bool, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, projectFileLinks: Bool, todoRefs: [String: String], tableSurface: String)?
         /// How often the page was loaded again after its web content process ended.
         private var reloads = 0
         private var watchdog: Task<Void, Never>?
@@ -386,9 +390,18 @@ struct WebPage: UIViewRepresentable {
 
         private func renderIfNeeded() {
             guard ready, let page, let webView else { return }
-            if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.files == page.inlineFiles?.refs,
-               drawn.todoRefs == page.todoRefs, drawn.tableSurface == page.tableSurface { return }
-            drawn = (page.text, page.typeSize, page.inlineFiles?.refs, page.todoRefs, page.tableSurface)
+            let projectFileLinks = page.inlineFiles?.projectFileLinks == true
+            let dark = page.colorScheme == .dark
+            if let drawn, drawn.dark == dark, drawn.projectFileLinks == projectFileLinks, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.files == page.inlineFiles?.refs,
+               drawn.todoRefs == page.todoRefs, drawn.tableSurface == page.tableSurface {
+                if projectFileLinks && page.imageViewport != sentImageViewport {
+                    sentImageViewport = page.imageViewport
+                    webView.evaluateJavaScript("AH.imageViewport(\(page.imageViewport.minY), \(page.imageViewport.maxY))")
+                }
+                return
+            }
+            sentImageViewport = page.imageViewport
+            drawn = (page.text, dark, page.typeSize, page.inlineFiles?.refs, projectFileLinks, page.todoRefs, page.tableSurface)
             renderRevision &+= 1
             let rev = renderRevision
             let expectedLease = leaseID
@@ -404,7 +417,7 @@ struct WebPage: UIViewRepresentable {
             let htmlCountsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
             let todoRefsJSON = WebStrings.jsonLiteral(page.todoRefs, fallback: "{}")
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), inlineMap: \(filesJSON), attachmentLinks: \(page.inlineFiles?.resolve != nil ? "true" : "false"), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON), tableSurface: \(WebStrings.literal(page.tableSurface))})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), dark: \(dark), viewport: [\(page.imageViewport.minY), \(page.imageViewport.maxY)], inlineMap: \(filesJSON), projectFileLinks: \(projectFileLinks), attachmentLinks: \(page.inlineFiles?.resolve != nil ? "true" : "false"), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON), tableSurface: \(WebStrings.literal(page.tableSurface))})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -528,6 +541,14 @@ struct WebPage: UIViewRepresentable {
                 guard let self, self.leaseID == expectedLease else { return }
                 self.page?.phase = .failed
             }
+        }
+
+        fileprivate func documentThumbnail(_ body: Any, reply: @escaping MermaidRenderer.Reply) {
+            guard let request = body as? [String: Any], let thumbnail = page?.inlineFiles?.thumbnail,
+                  (request["lease"] as? NSNumber)?.uint64Value == leaseID,
+                  (request["rev"] as? NSNumber)?.uint64Value == renderRevision,
+                  let href = request["href"] as? String else { return reply(nil, "Inactive document") }
+            Task { reply(await thumbnail(href), nil) }
         }
 
         fileprivate func drawDiagram(_ body: Any, reply: @escaping MermaidRenderer.Reply) {
@@ -706,7 +727,11 @@ final class ScriptProxy: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         guard message.frameInfo.isMainFrame, let target, entry?.leaseID == leaseID else {
             return replyHandler(nil, "Inactive page")
         }
-        target.drawDiagram(message.body, reply: replyHandler)
+        if message.name == "documentThumbnail" {
+            target.documentThumbnail(message.body, reply: replyHandler)
+        } else {
+            target.drawDiagram(message.body, reply: replyHandler)
+        }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

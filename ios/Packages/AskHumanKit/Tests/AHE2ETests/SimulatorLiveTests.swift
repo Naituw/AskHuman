@@ -330,6 +330,24 @@ final class SimulatorLiveTests: E2ECase {
     }
 
     func testAttachmentLinksOnlyFetchOnTap() async throws {
+        try await checkDocumentLinks(.attachment)
+    }
+
+    func testTemporaryReportLinksOnlyFetchOnTap() async throws {
+        try await checkDocumentLinks(.temporaryReport)
+    }
+
+    func testMessageDocumentLinksOnlyFetchOnTap() async throws {
+        try await checkDocumentLinks(.message)
+    }
+
+    func testDocumentImagesLoadWhenVisible() async throws {
+        try await checkDocumentLinks(.images)
+    }
+
+    private enum DocumentEntry { case attachment, temporaryReport, message, images }
+
+    private func checkDocumentLinks(_ entry: DocumentEntry) async throws {
         try XCTSkipIf(environment.usesRealServices, "uses the local broker")
         let run = try await prepareRun()
         defer { run.meeting.remove() }
@@ -337,30 +355,52 @@ final class SimulatorLiveTests: E2ECase {
         let docs = root.appendingPathComponent("docs/release-notes")
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
-        let file = docs.appendingPathComponent("README.md")
-        let others = (0..<100).map { "[Other \($0)](other-\($0).md)" }.joined(separator: "\n\n")
-        try ("# Desktop release notes\n\n[Release notes](v0.21.0.md)\n\n" + others).write(to: file, atomically: true, encoding: .utf8)
+        let file = (entry == .temporaryReport ? mac.home : docs).appendingPathComponent("README.md")
+        let version = docs.appendingPathComponent("v0.21.0.md")
+        let link: String
+        switch entry {
+        case .attachment: link = "[Release notes](v0.21.0.md)"
+        case .temporaryReport: link = "[Release notes](<\(version.path)>)"
+        case .message: link = "<p><a href=\"./v0.21.0.md\">Release notes</a></p>\n\n[Absolute path](<\(version.path)>)"
+        case .images:
+            let picture = try Pictures.png(width: 300, height: 200, noise: Pictures.screenshotNoise)
+            try picture.write(to: docs.appendingPathComponent("plot.png"))
+            let spacer = (0..<45).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+            link = spacer + "\n\n<picture><img src=\"plot.png\" alt=\"Document plot\"></picture>"
+        }
+        let others = entry == .images ? "" : (0..<100).map { "[Other \($0)](other-\($0).md)" }.joined(separator: "\n\n")
+        try ("# Desktop release notes\n\n\(link)\n\n" + others).write(to: file, atomically: true, encoding: .utf8)
         try "# Project todos\n\n[Project guide](../../Guide.md)".write(
-            to: docs.appendingPathComponent("v0.21.0.md"), atomically: true, encoding: .utf8
+            to: version, atomically: true, encoding: .utf8
         )
         try "# Nested document".write(to: root.appendingPathComponent("Guide.md"), atomically: true, encoding: .utf8)
-        let runner = try startPhone("testAttachmentLinksOnlyFetchOnTap", run)
+        let message = entry == .message ? ["[`README.md`](<\(file.path)>)"] : ["Read the guide", "-f", file.path]
+        let test: String
+        switch entry {
+        case .message: test = "testMessageDocumentLinksOnlyFetchOnTap"
+        case .images: test = "testDocumentImagesLoadWhenVisible"
+        default: test = "testAttachmentLinksOnlyFetchOnTap"
+        }
+        let runner = try startPhone(test, run)
         let live = Live(meeting: run.meeting, runner: runner)
         var code = ""
         do {
             try await pairThePhone(live, run.meeting, code: &code)
             _ = try await live.arrive("ask-document", timeout: 120)
             let start = try await ledger()
-            let ask = try mac.ask(["Read the guide", "-f", file.path, "-q", "Fine?", "-o", "Yes"], cwd: root)
+            let ask = try mac.ask(message + ["-q", "Fine?", "-o", "Yes"], cwd: root)
             try live.release("ask-document")
-            for (step, links) in [("reading", 0), ("version", 1), ("nested", 2), ("reopened", 2)] {
+            let steps = entry == .images
+                ? [("reading", 0, 1), ("visible", 1, 1), ("opened", 1, 2)]
+                : [("reading", 0, 1), ("version", 1, 2), ("nested", 2, 3), ("reopened", 2, 3)]
+            for (step, links, downloads) in steps {
                 _ = try await live.arrive(step, timeout: 100)
                 let traffic = try await ledger().since(start)
                 let queries = traffic.kind("in:asset.link.get").msgs
                 let files = traffic.kind("in:asset.get").msgs
                 print("Document step \(step): \(queries) queries, \(files) downloads")
                 XCTAssertEqual(queries, links)
-                XCTAssertEqual(files, links + 1)
+                XCTAssertEqual(files, downloads)
                 try live.release(step)
             }
             let exit = await ask.wait(timeout: 60)

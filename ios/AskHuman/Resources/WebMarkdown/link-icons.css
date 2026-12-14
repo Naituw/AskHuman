@@ -11,7 +11,8 @@
 }
 .markdown-body [data-md-before] { --md-start: var(--md-gap); margin-inline-start: var(--md-start); }
 .markdown-body [data-md-after] { --md-end: var(--md-gap); margin-inline-end: var(--md-end); }
-.markdown-body :is(a.md-todo-ref, :not(pre) > code) {
+.markdown-body a.md-todo-ref,
+.markdown-body :not(pre) > code {
   --md-gap: .25em;
   display: inline-block;
   box-sizing: border-box;
@@ -26,6 +27,24 @@
   line-height: 1.35;
   background: var(--md-code-bg, var(--code-bg));
   color: var(--md-heading, var(--heading));
+}
+/* Inline code inside a link stays inline so the link's color and decoration (hover underline,
+   dashed unavailable line, todo strikethrough) apply across it instead of being overridden. */
+.markdown-body a > code,
+.markdown-body a :not(pre) > code {
+  display: inline;
+  max-width: none;
+  color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+/* A file link whose backticked label names the file itself renders as one link with its icon,
+   matching T3 Code rather than placing a detached code box beside the icon. */
+.markdown-body a[data-md-file] code[data-md-file-label] {
+  font: inherit;
+  padding: 0;
+  border-radius: 0;
+  background: none;
 }
 .markdown-body a:is(.md-inline-unavailable, .md-inline-file.is-unavailable) {
   color: var(--text-secondary, var(--fg2));

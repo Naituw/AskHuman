@@ -241,6 +241,7 @@ fn picture(name: &str, thumb_chars: usize) -> wire::AssetRef {
         too_large: false,
         gone: false,
         preview: false,
+        project_file_links: false,
         sha256: None,
     }
 }

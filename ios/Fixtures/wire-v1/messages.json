@@ -313,9 +313,11 @@
     {"type": "todo.changed", "body": {"rev": 4099}},
 
     {"type": "hello.ack", "name": "html-blocks", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "htmlBlocks": true}, "slot": {"active": true, "autoActivation": true}}},
-    {"type": "hello.ack", "name": "attachment-links", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "attachmentLinks": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "hello.ack", "name": "attachment-links", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "attachmentLinks": true, "attachmentImages": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "asset.link.get", "name": "document-image", "body": {"reqId": "r4", "assetId": "a1", "refKey": "6jvr6f24qqagsvfclmkq", "image": true}},
     {"type": "asset.link.get", "body": {"reqId": "r1", "assetId": "a1", "refKey": "6jvr6f24qqagsvfclmkq"}},
     {"type": "asset.link", "name": "found", "body": {"reqId": "r1", "asset": {"assetId": "a2", "name": "guide.md", "size": 123, "mime": "text/markdown", "isImage": false}}},
+    {"type": "asset.link", "name": "project-document", "body": {"reqId": "r3", "asset": {"assetId": "a3", "name": "report.md", "size": 63, "mime": "text/markdown", "isImage": false, "projectFileLinks": true}}},
     {"type": "asset.link", "name": "outside", "body": {"reqId": "r2", "reason": "outsideProject"}},
     {"type": "asset.html.get", "name": "manifest", "body": {"assetId": "a1", "ticket": "t1", "ranges": []}},
     {"type": "asset.html.get", "name": "missing", "body": {"assetId": "a1", "ticket": "t2", "ranges": [{"start": 25000, "size": 10240}]}},

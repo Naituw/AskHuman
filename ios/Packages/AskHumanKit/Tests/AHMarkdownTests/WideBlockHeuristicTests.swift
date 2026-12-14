@@ -64,7 +64,7 @@ final class WideBlockHeuristicTests: XCTestCase {
         | A | B | C |
         | --- | :---: | ---: |
         | **bold** | `x` | [site](<https://example.org>) |
-        | a\\|b\\\\c d | \\*literal\\* |  |
+        | a\\|b\\\\c<br>d | \\*literal\\* |  |
         """)
         XCTAssertEqual(WideBlockHeuristic.markdownTable(from: MarkdownTable(header: [], rows: [], alignments: [])), "")
     }

@@ -134,6 +134,9 @@
     if (!el) return -1;
     var marks = engine.marksOf(el, id);
     if (!marks.length) return -1;
+    for (var node = marks[0].parentElement; node; node = node.parentElement) {
+      if (node.localName === 'details' && !node.querySelector(':scope > summary')?.contains(marks[0])) node.open = true;
+    }
     var top = marks[0].getBoundingClientRect().top - el.getBoundingClientRect().top;
     return isFinite(top) ? Math.max(0, Math.round(top)) : -1;
   };

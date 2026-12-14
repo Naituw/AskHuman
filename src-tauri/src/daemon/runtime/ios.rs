@@ -603,6 +603,7 @@ pub(super) fn desktop_caps() -> Caps {
         binary: true,
         html_blocks: true,
         attachment_links: true,
+        attachment_images: true,
         asset_preview: true,
         notes: true,
         inline_assets: true,

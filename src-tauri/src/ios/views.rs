@@ -1,6 +1,6 @@
 //! Projections of daemon requests onto the wire views the phone renders (plan §4.4).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::agents::AgentKind;
 use crate::channels::ConversationOrigin;
@@ -36,6 +36,35 @@ pub struct AssetSource {
 pub struct BuiltView {
     pub view: RequestView,
     pub assets: Vec<AssetSource>,
+}
+
+/// A pending Markdown document can name files in its project. Only an original message
+/// attachment can use a temporary directory for the document itself.
+pub(super) fn project_document(
+    project: &Path,
+    source: &AssetSource,
+    direct: bool,
+) -> Result<(PathBuf, PathBuf), &'static str> {
+    if !project.is_absolute() || source.mime != "text/markdown" {
+        return Err("outsideProject");
+    }
+    let root = project.canonicalize().map_err(|_| "outsideProject")?;
+    if root.parent().is_none() || !root.is_dir() {
+        return Err("outsideProject");
+    }
+    let document = source.path.canonicalize().map_err(|_| "notFound")?;
+    if !document.starts_with(&root) {
+        let temporary = |dir: &Path| {
+            dir.canonicalize()
+                .is_ok_and(|base| base.parent().is_some() && document.starts_with(base))
+        };
+        if !direct
+            || !(temporary(&std::env::temp_dir()) || cfg!(unix) && temporary(Path::new("/tmp")))
+        {
+            return Err("outsideProject");
+        }
+    }
+    Ok((root, document))
 }
 
 fn agent_ref(origin: &ConversationOrigin) -> AgentRef {
@@ -292,6 +321,7 @@ pub(super) fn asset_for(
         too_large,
         gone: false,
         preview: file.is_image && !too_large && preview::eligible(&file.name, file.size),
+        project_file_links: false,
         sha256: sha256.clone(),
     };
     let source = (!too_large).then(|| AssetSource {
@@ -305,11 +335,18 @@ pub(super) fn asset_for(
     (reference, source)
 }
 
+fn allows_project_links(source: Option<&AssetSource>, project: &Path, direct: bool) -> bool {
+    source.is_some_and(|source| {
+        source.sha256.is_some() && project_document(project, source, direct).is_ok()
+    })
+}
+
 /// Build `inline_assets` sidecar entries and matching `AssetSource`s for Markdown text blocks.
+/// An ask can have no explicit files. A confirmation (`None`) cannot resolve document links.
 fn build_inline_assets(
     texts: &[&str],
     base_dir: Option<&std::path::Path>,
-    existing_files: &[(&FileAttachment, &AssetRef)],
+    ask_files: Option<&[(&FileAttachment, &AssetRef)]>,
     assets: &mut Vec<AssetSource>,
     thumbs_left: &mut usize,
 ) -> Vec<InlineAssetRef> {
@@ -335,7 +372,7 @@ fn build_inline_assets(
         };
         let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         // Reuse an explicit `-f` attachment's AssetRef when pointing at the same file on disk.
-        if let Some((_, existing_ref)) = existing_files.iter().find(|(file, _)| {
+        if let Some((_, existing_ref)) = ask_files.unwrap_or_default().iter().find(|(file, _)| {
             std::fs::canonicalize(&file.path)
                 .map(|c| c == canon)
                 .unwrap_or_else(|_| std::path::Path::new(&file.path) == path.as_path())
@@ -358,7 +395,9 @@ fn build_inline_assets(
         if with_thumb && file.is_image {
             *thumbs_left -= 1;
         }
-        let (reference, source) = asset_for(&file, with_thumb);
+        let (mut reference, source) = asset_for(&file, with_thumb);
+        reference.project_file_links = ask_files.is_some()
+            && base_dir.is_some_and(|root| allows_project_links(source.as_ref(), root, false));
         assets.extend(source);
         out.push(InlineAssetRef {
             ref_keys: target.ref_keys,
@@ -403,7 +442,9 @@ pub fn ask_view_with(
         if with_thumb && file.is_image {
             thumbs_left -= 1;
         }
-        let (reference, source) = asset_for(file, with_thumb);
+        let (mut reference, source) = asset_for(file, with_thumb);
+        reference.project_file_links =
+            allows_project_links(source.as_ref(), Path::new(origin.project_key()), true);
         files.push(reference);
         assets.extend(source);
     }
@@ -418,7 +459,13 @@ pub fn ask_view_with(
         let existing: Vec<(&FileAttachment, &AssetRef)> =
             request.message.files.iter().zip(files.iter()).collect();
         (
-            build_inline_assets(&texts, base_dir, &existing, &mut assets, &mut thumbs_left),
+            build_inline_assets(
+                &texts,
+                base_dir,
+                Some(&existing),
+                &mut assets,
+                &mut thumbs_left,
+            ),
             refs(&texts),
         )
     } else {
@@ -571,7 +618,7 @@ pub fn confirm_view_with_assets(
         build_inline_assets(
             &[request.detail.body_md.as_str()],
             base_dir,
-            &[],
+            None,
             &mut assets,
             &mut thumbs_left,
         )

@@ -255,17 +255,61 @@ final class AskHumanLiveUITests: XCTestCase {
             let deadline = Date().addingTimeInterval(40)
             while !notNow.exists, !done.exists, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
             if notNow.exists { notNow.tap() } else { done.tap() }
-            XCTAssertTrue(app.tabBars.buttons["Inbox"].waitForExistence(timeout: 40), "the pairing sheet did not close")
+            // The local Mac waits for this screen before asking. A Duo can show a sidebar instead of a tab bar.
+            XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 40), "the empty inbox did not appear")
         }
     }
 
-    func testAttachmentLinksOnlyFetchOnTap() throws {
+    func testDocumentImagesLoadWhenVisible() throws {
         try launchAndPairLocally()
         _ = rendezvous("ask-document")
         requireRow("inbox-row-", timeout: 90).tap()
         requireRow("asset-file-", timeout: 40).tap()
+        XCTAssertTrue(app.staticTexts["Desktop release notes"].waitForExistence(timeout: 35))
+        shot("document")
+        _ = rendezvous("reading")
+        let plot = app.buttons["Document plot"]
+        for _ in 0..<8 {
+            if plot.exists && plot.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(plot.waitForExistence(timeout: 20))
+        shot("thumbnail")
+        _ = rendezvous("visible")
+        plot.tap()
+        XCTAssertTrue(pictureIsShown())
+        shot("gallery")
+        _ = rendezvous("opened")
+        requireElement("gallery-close").tap()
+        requireElement("asset-close").tap()
+        tapElement("option-0-0")
+        sendForm()
+        XCTAssertTrue(rowGone("inbox-row-", timeout: 50))
+    }
+
+    func testAttachmentLinksOnlyFetchOnTap() throws {
+        try checkDocumentLinks(fromMessage: false)
+    }
+
+    func testMessageDocumentLinksOnlyFetchOnTap() throws {
+        try checkDocumentLinks(fromMessage: true)
+    }
+
+    private func checkDocumentLinks(fromMessage: Bool) throws {
+        try launchAndPairLocally()
+        _ = rendezvous("ask-document")
+        requireRow("inbox-row-", timeout: 90).tap()
+        if fromMessage {
+            let link = app.links.matching(NSPredicate(format: "label CONTAINS %@", "README.md")).firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 40))
+            shot("body")
+            link.tap()
+        } else {
+            requireRow("asset-file-", timeout: 40).tap()
+        }
         let version = app.links["Release notes"]
         XCTAssertTrue(version.waitForExistence(timeout: 35))
+        if fromMessage { XCTAssertTrue(app.links["Absolute path"].exists) }
         shot("document")
         _ = rendezvous("reading")
         version.tap()

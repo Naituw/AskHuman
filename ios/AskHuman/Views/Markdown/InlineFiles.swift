@@ -21,6 +21,8 @@ struct InlineFiles {
     let refs: [InlineAssetRef]
     let counts: [String: Int]
     let present: @MainActor (InlineAssetRef, LineRange?, CGRect?) -> Void
+    var projectFileLinks = false
+    var thumbnail: (@MainActor (String) async -> String?)?
     var resolve: (@MainActor (NormalizedInlineHref, CGRect?) -> Void)?
 
     var webMap: [String: Entry] {
@@ -39,7 +41,8 @@ struct InlineFiles {
     @discardableResult
     func open(_ href: String, anchor: CGRect? = nil) -> Bool {
         guard let link = InlineRef.normalize(href) else { return false }
-        if let resolve, !link.canonical.hasPrefix("/"), !link.canonical.hasPrefix("~"),
+        let eligible = !link.canonical.hasPrefix("/") || (projectFileLinks && !link.canonical.hasPrefix("//"))
+        if let resolve, eligible, !link.canonical.hasPrefix("~"),
            !link.canonical.hasPrefix("\\"), URL(string: href)?.scheme == nil {
             resolve(link, anchor)
             return true
@@ -51,8 +54,8 @@ struct InlineFiles {
 }
 
 extension View {
-    func attachmentLinks(macId: String, assetId: String) -> some View {
-        modifier(InlineFilePresentation(macId: macId, refs: [], composer: nil, parentId: assetId))
+    func attachmentLinks(macId: String, asset: AssetRef) -> some View {
+        modifier(InlineFilePresentation(macId: macId, refs: [], composer: nil, parent: asset))
     }
 
     func inlineFiles(macId: String, refs: [InlineAssetRef], composer: AnswerComposer? = nil) -> some View {
@@ -64,7 +67,7 @@ private struct InlineFilePresentation: ViewModifier {
     let macId: String
     let refs: [InlineAssetRef]
     let composer: AnswerComposer?
-    var parentId: String?
+    var parent: AssetRef?
     @Environment(AppStore.self) private var store
     @Environment(\.allowsAttachmentLinks) private var allowsAttachmentLinks
     @State private var tapped: NormalizedInlineHref?
@@ -108,8 +111,16 @@ private struct InlineFilePresentation: ViewModifier {
     }
 
     private var files: InlineFiles? {
-        if parentId != nil && allowsAttachmentLinks {
-            return InlineFiles(refs: [], counts: [:], present: present, resolve: { link, rect in
+        if let parent, allowsAttachmentLinks {
+            return InlineFiles(refs: [], counts: [:], present: present, projectFileLinks: parent.projectFileLinks, thumbnail: { href in
+                guard let link = InlineRef.normalize(href) else { return nil }
+                if let cached = resolved[link.refKey]?.thumbnailData { return cached.base64EncodedString() }
+                guard let asset = try? await store.attachmentLink(
+                    macId: macId, assetId: parent.assetId, refKey: link.refKey, image: true
+                ), let thumb = asset.thumbnailData else { return nil }
+                resolved[link.refKey] = asset
+                return thumb.base64EncodedString()
+            }, resolve: { link, rect in
                 anchor = rect
                 tapped = link
             })
@@ -118,14 +129,14 @@ private struct InlineFilePresentation: ViewModifier {
     }
 
     private func openAttachmentLink() async {
-        guard let tapped, let parentId else { return }
+        guard let tapped, let parent else { return }
         defer { if !Task.isCancelled { self.tapped = nil } }
         do {
             let asset: AssetRef
             if let cached = resolved[tapped.refKey] {
                 asset = cached
             } else {
-                asset = try await store.attachmentLink(macId: macId, assetId: parentId, refKey: tapped.refKey)
+                asset = try await store.attachmentLink(macId: macId, assetId: parent.assetId, refKey: tapped.refKey)
                 guard !Task.isCancelled else { return }
                 resolved[tapped.refKey] = asset
             }
@@ -159,7 +170,7 @@ private struct InlineFilePresentation: ViewModifier {
                 let asset = selection.asset
                 if asset.kind == .image {
                     ImageGalleryViewer(
-                        macId: macId, images: parentId != nil ? [asset] : refs.compactMap(\.asset).filter { $0.kind == .image },
+                        macId: macId, images: parent != nil ? [asset] : refs.compactMap(\.asset).filter { $0.kind == .image },
                         start: asset.assetId, composer: composer, annotatable: composer != nil
                     )
                     .coversFind()

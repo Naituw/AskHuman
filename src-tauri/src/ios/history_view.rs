@@ -498,6 +498,7 @@ fn picture_ref(entry: &HistoryEntry, held: &Held<'_>, probe: &dyn PictureProbe) 
         too_large: false,
         gone: false,
         preview: false,
+        project_file_links: false,
         // The file of a picture is read as it is when a phone asks for it, so there is no hash to remember
         // (docs/specs/ios-attachment-traffic.md AT13).
         sha256: None,
@@ -602,6 +603,7 @@ pub fn populate_inline_assets(
             too_large: false,
             gone: false,
             preview: false,
+            project_file_links: false,
             sha256: None,
         };
         match probe.size(&path) {

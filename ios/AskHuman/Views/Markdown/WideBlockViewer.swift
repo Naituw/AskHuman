@@ -95,7 +95,7 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
             guard let markdown = text ?? Self.originalTable(lines: fields["lines"], in: pageText) else { return nil }
             let table: TableContent
             if let html, let rows = fields["rows"] as? Int {
-                table = .html(html, markdown: markdown, rows: rows)
+                table = .html(html, markdown: markdown, rows: fields["gridOnly"] as? Bool == true ? 0 : rows)
             } else if let parsed = Self.firstTable(in: MarkdownParser.parse(markdown)) {
                 table = .native(parsed, markdown: markdown)
             } else {
@@ -464,7 +464,11 @@ private struct ScrollableCardMarkup: UIViewRepresentable {
             (() => {
               const table = document.querySelector('main table');
               if (!table || !table.tHead || !table.tHead.rows.length || !table.tBodies.length) return;
-              const headers = Array.from(table.tHead.rows[0].cells, th => th.textContent);
+              const headers = Array.from(table.tHead.rows[0].cells, th => {
+                const copy = th.cloneNode(true);
+                copy.querySelectorAll('br').forEach(br => br.replaceWith(' '));
+                return copy.textContent.trim();
+              });
               for (const row of table.tBodies[0].rows) {
                 for (const cell of row.cells) cell.dataset.colLabel = headers[cell.cellIndex] || '';
               }

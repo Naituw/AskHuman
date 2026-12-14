@@ -48,6 +48,7 @@
         theme: theme(),
         mac: true,
         skip: FURNITURE,
+        searchDetails: !!document.getElementById('content'),
         // A message page lies in a scroll view of the app, which brings a hit into view; a document of its own scrolls itself.
         hostScrolls: !!document.getElementById('content'),
         post: function (message) {

@@ -65,8 +65,7 @@ public enum WideBlockHeuristic {
     private static func markdownCell(_ cell: AttributedString) -> String {
         var result = ""
         for run in cell.runs {
-            var text = String(cell[run.range].characters).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-                .joined(separator: " ")
+            var text = String(cell[run.range].characters)
             let intent = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self] ?? []
             if intent.contains(.code) {
                 let longest = text.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
@@ -80,6 +79,7 @@ public enum WideBlockHeuristic {
                     text = text.replacingOccurrences(of: literal, with: "\\" + literal)
                 }
             }
+            text = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: "<br>")
             if intent.contains(.stronglyEmphasized) { text = "**" + text + "**" }
             if intent.contains(.emphasized) { text = "*" + text + "*" }
             if intent.contains(.strikethrough) { text = "~~" + text + "~~" }

@@ -73,7 +73,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Downloads an attachment of a request into the cache. Always the file itself.
     func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
     /// Resolve a single relative link on the originating Mac after a tap in a Markdown attachment.
-    func attachmentLink(macId: String, assetId: String, refKey: String) async throws -> AssetRef
+    func attachmentLink(macId: String, assetId: String, refKey: String, image: Bool) async throws -> AssetRef
     /// What an image viewer shows of an attachment: the downscaled preview when the Mac offers one for it and the file is
     /// not on the phone yet, the file itself otherwise (docs/specs/ios-attachment-traffic.md §7.1). Sharing, saving and
     /// dragging never use this: they go through `download` and `downloadForExport`.
@@ -172,7 +172,7 @@ public extension RemoteBackend {
         throw BackendError.rejected("unsupported")
     }
 
-    func attachmentLink(macId: String, assetId: String, refKey: String) async throws -> AssetRef {
+    func attachmentLink(macId: String, assetId: String, refKey: String, image: Bool) async throws -> AssetRef {
         throw BackendError.rejected("unsupported")
     }
 

@@ -60,6 +60,7 @@ public struct Caps: Codable, Equatable, Sendable {
     @OmitFalse public var assetPreview: Bool
     @OmitFalse public var htmlBlocks: Bool
     @OmitFalse public var attachmentLinks: Bool
+    @OmitFalse public var attachmentImages: Bool
     /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
     /// (`docs/specs/remote-inline-assets.md`). Left out of the wire when false.
     @OmitFalse public var inlineAssets: Bool
@@ -73,12 +74,13 @@ public struct Caps: Codable, Equatable, Sendable {
         away: Bool = false, annotations: Bool = false, attachmentAnnotations: Bool = false,
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
-        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, notes: Bool = false,
+        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
         taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false
     ) {
         self.assetPreview = assetPreview
         self.htmlBlocks = htmlBlocks
         self.attachmentLinks = attachmentLinks
+        self.attachmentImages = attachmentImages
         self.inlineAssets = inlineAssets
         self.messageRefs = messageRefs
         self.binary = binary
@@ -122,6 +124,7 @@ public struct Caps: Codable, Equatable, Sendable {
         leanAgents = try c.decodeIfPresent(Bool.self, forKey: .leanAgents) ?? false
         binary = try c.decodeIfPresent(Bool.self, forKey: .binary) ?? false
         attachmentLinks = try c.decodeIfPresent(Bool.self, forKey: .attachmentLinks) ?? false
+        attachmentImages = try c.decodeIfPresent(Bool.self, forKey: .attachmentImages) ?? false
         htmlBlocks = try c.decodeIfPresent(Bool.self, forKey: .htmlBlocks) ?? false
         assetPreview = try c.decodeIfPresent(Bool.self, forKey: .assetPreview) ?? false
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
@@ -363,12 +366,14 @@ public struct AssetRef: Codable, Equatable, Hashable, Sendable {
     /// docs/specs/ios-attachment-traffic.md §5.4). Judged by the Mac from the type and the size alone, so it may still
     /// answer with the original. Left out of the wire when false.
     @OmitFalse public var preview: Bool
+    /// The Mac accepts a tap on an absolute project path in this pending Markdown document.
+    @OmitFalse public var projectFileLinks: Bool
     /// SHA-256 (lowercase hex) of the file as it was when the request was built: the key a phone caches what it
     /// downloaded under, so the same content in a later request is not downloaded again. The files of a request only,
     /// never the pictures of the history (docs/specs/ios-attachment-traffic.md AT13).
     public var sha256: String?
 
-    public init(assetId: String, name: String, size: UInt64, mime: String, isImage: Bool, thumb: String? = nil, tooLarge: Bool = false, gone: Bool = false, preview: Bool = false, sha256: String? = nil) {
+    public init(assetId: String, name: String, size: UInt64, mime: String, isImage: Bool, thumb: String? = nil, tooLarge: Bool = false, gone: Bool = false, preview: Bool = false, projectFileLinks: Bool = false, sha256: String? = nil) {
         self.assetId = assetId
         self.name = name
         self.size = size
@@ -378,6 +383,7 @@ public struct AssetRef: Codable, Equatable, Hashable, Sendable {
         self.tooLarge = tooLarge
         self.gone = gone
         self.preview = preview
+        self.projectFileLinks = projectFileLinks
         self.sha256 = sha256
     }
 }
@@ -2774,7 +2780,9 @@ public struct AssetLinkGet: WireMessage {
     public let reqId: String
     public let assetId: String
     public let refKey: String
-    public init(reqId: String, assetId: String, refKey: String) {
+    @OmitFalse public var image: Bool
+    public init(reqId: String, assetId: String, refKey: String, image: Bool = false) {
+        self.image = image
         self.reqId = reqId
         self.assetId = assetId
         self.refKey = refKey

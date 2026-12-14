@@ -4,6 +4,23 @@ import XCTest
 final class MarkdownParserTests: XCTestCase {
     private func text(_ block: MarkdownBlock) -> String { block.plainText }
 
+    func testHTMLBreaksBelongToTheCellAndSurviveCopy() {
+        let source = "| A<br>B | C |\n|---|---|\n| one<br/><BR />two | `<br>` |"
+        guard case .table(let table) = MarkdownParser.parse(source).first else { return XCTFail("table") }
+        XCTAssertEqual(String(table.header[0].characters), "A\nB")
+        XCTAssertEqual(String(table.rows[0][0].characters), "one\n\ntwo")
+        XCTAssertEqual(String(table.rows[0][1].characters), "<br>")
+        let copied = WideBlockHeuristic.markdownTable(from: table)
+        XCTAssertTrue(copied.contains("one<br><br>two"))
+        XCTAssertEqual(MarkdownParser.parse(copied), [.table(table)])
+    }
+
+    func testHTMLFallbackKeepsLiteralTagsAndDisclosureContent() {
+        let parsed = MarkdownParser.parse("List<T> &lt;br&gt; \\<br> <kbd>K</kbd> a<br>b")
+        XCTAssertEqual(parsed.map(text), ["List<T> <br> <br> K a\nb"])
+        XCTAssertEqual(MarkdownParser.plainText("<details>\n<summary>Title</summary>\n\n**Result**\n\n</details>"), "Title Result")
+    }
+
     func testHeadingsAndParagraphs() {
         let blocks = MarkdownParser.parse("# Title\n\nFirst paragraph.\n\n## Sub\n\nSecond one.")
         XCTAssertEqual(blocks.count, 4)

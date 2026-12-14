@@ -254,10 +254,10 @@ struct MessageCard: View {
                         macId: macId, assets: ask.message.files,
                         composer: notes?.composer, allowsAnnotations: allowsAttachmentAnnotations
                     )
-                    .environment(\.allowsAttachmentLinks, true)
                 }
             }
             .card(tint: ask.isNote ? ask.noteTint : nil)
+            .environment(\.allowsAttachmentLinks, true)
         }
     }
 }

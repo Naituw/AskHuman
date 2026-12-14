@@ -19,6 +19,8 @@ struct WebMarkdownView: View {
     /// over when the page cannot be used, takes no notes: the ones the form has stay, and are sent.
     var notes: MessageNotes?
 
+    @Environment(\.inlineFiles) private var inlineFiles
+    @State private var imageViewport: CGRect = .zero
     @Environment(\.launchOptions) private var launch
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LinkPresenter.self) private var links
@@ -64,7 +66,7 @@ struct WebMarkdownView: View {
                 WebPage(
                     text: text, typeSize: typeSize, timeout: launch.webTimeout, height: $height, phase: $phase,
                     onLink: { [todoRefs] in links.tapped($0, todoRefs: todoRefs) }, onSettled: settle,
-                    notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending,
+                    imageViewport: imageViewport, notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending,
                     allowsHtmlAnnotations: allowsInlineHtmlAnnotations,
                     htmlAnnotationCounts: inlineHtmlAnnotationCounts,
                     todoRefs: todoRefs?.words ?? [:]
@@ -73,6 +75,11 @@ struct WebMarkdownView: View {
                 .opacity(phase == .loading ? 0 : 1)
                 .animation(.easeOut(duration: 0.12), value: phase)
                 .frame(height: height)
+                // The native scroll view clips a web view as tall as the entire document.
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    guard inlineFiles?.projectFileLinks == true else { return .zero }
+                    return proxy.bounds(of: .scrollView) ?? .zero
+                } action: { imageViewport = $0 }
                 .animation(animateHeight ? .easeInOut(duration: 0.2) : nil, value: height)
                 .onAppear {
                     if phase == .loading, let cached = WebHeights.value(for: text, typeSize: typeSize) {

@@ -24,7 +24,7 @@ function page(t) {
     unobserve(el) { this.targets = this.targets.filter(target => target !== el); }
     disconnect() { this.targets = []; }
   };
-  for (const file of ['markdown-it.min.js', 'render.js', 'annotations.js', 'notes.js']) {
+  for (const file of ['markdown-it.min.js', 'markdownHtml.js', 'render.js', 'annotations.js', 'notes.js']) {
     window.eval(fs.readFileSync(path.join(dir, file), 'utf8'));
   }
   const root = window.document.getElementById('content');
@@ -37,7 +37,7 @@ function page(t) {
         if (!root.matches('.measure-unwrapped') && this.parentElement.matches('.is-wrapped')) return width;
         return this.textContent.trimEnd().length * 8;
       }
-      return this.matches('.table-scroll') ? this.firstElementChild.tHead.rows[0].cells.length * 80 : width;
+      return this.matches('.table-scroll') ? Number(this.parentElement.dataset.cols) * 80 : width;
     } }
   });
   window.HTMLTableCellElement.prototype.getBoundingClientRect = () => ({ width: 56 });
@@ -82,6 +82,25 @@ test('only resolved file links get a native action, and icons never enter the la
   assert.equal(links[3].getAttribute('href'), 'https://example.org/a.pdf');
   assert.equal(links[4].getAttribute('href'), 'askhuman://todo/abc');
   assert.equal(links[5].getAttribute('href'), '#part');
+});
+
+test('inline-code file labels match desktop rules and inherit link styling', t => {
+  const { root, window } = page(t);
+  const target = 'file:///tmp/AccountCredential.m#L1017';
+  const key = window.AH._inlineRefKey(target);
+  window.AH.render(
+    '[`AccountCredential.m:1017`](' + target + ') [`plan.md`](docs/plan.md) ' +
+    '[`hasSession`](' + target + ') [see `plan.md`](docs/plan.md) [`plan.md`](https://example.org/plan.md)',
+    { inlineMap: { [key]: { status: 'file' } } },
+  );
+  const codes = Array.from(root.querySelectorAll('a code'));
+  assert.deepEqual(codes.map(code => code.hasAttribute('data-md-file-label')), [true, true, false, false, false]);
+
+  window.AH.render('[`Guide one.md`](../docs/Guide%20one.md#L3) [`symbol`](../docs/Guide%20one.md)', {
+    attachmentLinks: true, lease: 1, rev: 1,
+  });
+  const docCodes = Array.from(root.querySelectorAll('a code'));
+  assert.deepEqual(docCodes.map(code => code.hasAttribute('data-md-file-label')), [true, false]);
 });
 
 test('inline taps carry the current page and line suffix, with no targets left on reuse', t => {
@@ -514,4 +533,20 @@ test('diagram limits cannot be bypassed through retry', async t => {
   assert.equal(draws, 9);
   assert.equal(root.querySelectorAll('.mermaid-error').length, 2);
   assert.equal(root.querySelector('.mermaid-status button'), null);
+});
+
+test('a spanned HTML table never switches to cards or consumes the following Markdown table source', t => {
+  const { root, render, messages } = page(t);
+  const table = '<table><thead><tr><th colspan="4">Title</th></tr></thead><tbody><tr><td>A<br>B</td><td>C</td><td>D</td><td>E</td></tr></tbody></table>';
+  const md = '| Name<br>part | B | C |\n| --- | --- | --- |\n| 1<br>2 | x | y |';
+  render(table + '\n\n' + md);
+  const [first, second] = root.querySelectorAll('.table-block');
+  assert.equal(first.querySelector('[aria-label="Card"]'), null);
+  first.querySelector('[aria-label="Expand"]').click();
+  assert.equal(messages.at(-1).body.gridOnly, true);
+  assert.match(messages.at(-1).body.text, /<th colspan="4">/);
+  assert.equal(second.querySelector('td').dataset.colLabel, 'Name part');
+  second.querySelector('[aria-label="Expand"]').click();
+  assert.equal(messages.at(-1).body.text, md);
+  assert.match(messages.at(-1).body.html, /1<br>2/);
 });

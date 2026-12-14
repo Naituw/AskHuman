@@ -1,5 +1,5 @@
 /* The Markdown renderer of the phone: the same markdown-it setup as the Mac popup (src/lib/markdown.ts:
-   html off, linkify on, breaks on), code blocks with a copy button, and SVGs drawn in a separate view.
+   allowlisted HTML, linkify on, breaks on), code blocks with a copy button, and SVGs drawn in a separate view.
 
    The app drives the page with `AH.render(source, { strings })` and hears back through script messages:
      ready     the page can render
@@ -23,6 +23,7 @@
   }
 
   var md = window.markdownit({ html: false, linkify: true, breaks: true });
+  window.AHMarkdownHtml.install(md);
 
   // A link and its label are one item even when the label contains code. Look through
   // emphasis, but never through a break. Mark only one side of adjacent items.
@@ -172,6 +173,11 @@
 
   var inlineMap = {};
   var attachmentLinks = false;
+  var projectFileLinks = false;
+  var darkImages = false;
+  var imageViewport = [0, 0];
+  var pendingImages = [];
+  var thumbnails = new Map();
   var inlineAutoUpgrade = false;
   var inlineImageObserver = null;
   var inlineLinkStack = [];
@@ -336,6 +342,102 @@
     return ext ? ext[1].toLowerCase() : 'file';
   }
 
+  function normalizeFilePath(path) {
+    return path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  }
+
+  function parseHashPosition(hash) {
+    var match = /^#l(\d+)(?:c(\d+)|-l?(\d+))?$/i.exec(hash);
+    if (!match) return null;
+    return {
+      line: Number(match[1]),
+      column: match[2] !== undefined ? Number(match[2]) : undefined,
+      endLine: match[3] !== undefined ? Number(match[3]) : undefined
+    };
+  }
+
+  function splitColonPosition(raw) {
+    var match = /:(\d+)(?::(\d+)|-(\d+))?$/.exec(raw);
+    if (!match) return { path: raw };
+    return {
+      path: raw.slice(0, match.index),
+      line: Number(match[1]),
+      column: match[2] !== undefined ? Number(match[2]) : undefined,
+      endLine: match[3] !== undefined ? Number(match[3]) : undefined
+    };
+  }
+
+  // Mirror src/lib/markdownLinks.ts isFileLinkLabel so `[`plan.md`](...)` renders like `[plan.md](...)`.
+  function isFileLinkLabel(label, href) {
+    var value = String(href || '').trim();
+    var trimmed = String(label || '').trim();
+    if (!value || !trimmed) return false;
+    var hashIndex = value.indexOf('#');
+    var hash = hashIndex >= 0 ? value.slice(hashIndex) : '';
+    var beforeHash = hashIndex >= 0 ? value.slice(0, hashIndex) : value;
+    var queryIndex = beforeHash.indexOf('?');
+    var rawPath = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+    if (/^file:/i.test(rawPath)) {
+      rawPath = rawPath.replace(/^file:\/\/(?:localhost)?/i, '');
+      if (/^\/[a-z]:(?:[\\/]|%2f|%5c)/i.test(rawPath)) rawPath = rawPath.slice(1);
+    }
+    var colonPos = splitColonPosition(rawPath);
+    var hashPos = colonPos.line === undefined ? parseHashPosition(hash) : null;
+    var destPath = normalizeFilePath(pctDecodeLossy(colonPos.path));
+    if (!destPath) return false;
+    var windows = /^[a-z]:\//i.test(destPath);
+    var targetPath = windows ? destPath.toLowerCase() : destPath;
+    var destLine = colonPos.line !== undefined ? colonPos.line : (hashPos ? hashPos.line : undefined);
+    var destCol = colonPos.column !== undefined ? colonPos.column : (hashPos ? hashPos.column : undefined);
+    var destEnd = colonPos.endLine !== undefined ? colonPos.endLine : (hashPos ? hashPos.endLine : undefined);
+
+    function matches(candidate) {
+      if (
+        (candidate.line !== undefined && destLine !== undefined && candidate.line !== destLine) ||
+        (candidate.column !== undefined && destCol !== undefined && candidate.column !== destCol) ||
+        (candidate.endLine !== undefined && destEnd !== undefined && candidate.endLine !== destEnd)
+      ) {
+        return false;
+      }
+      var labelPath = normalizeFilePath(candidate.path);
+      if (!labelPath) return candidate.line !== undefined && candidate.line === destLine;
+      if (windows) labelPath = labelPath.toLowerCase();
+      return targetPath === labelPath || targetPath.endsWith('/' + labelPath);
+    }
+
+    var labelHash = trimmed.lastIndexOf('#');
+    if (labelHash >= 0) {
+      var labelHashPos = parseHashPosition(trimmed.slice(labelHash));
+      if (labelHashPos && matches({
+        path: trimmed.slice(0, labelHash),
+        line: labelHashPos.line,
+        column: labelHashPos.column,
+        endLine: labelHashPos.endLine
+      })) {
+        return true;
+      }
+    }
+    return matches(splitColonPosition(trimmed));
+  }
+
+  function markFileLinkCodeLabel(tokens, openIdx, href) {
+    var code = null;
+    for (var i = openIdx + 1; i < tokens.length && tokens[i].type !== 'link_close'; i++) {
+      var token = tokens[i];
+      if (token.type === 'code_inline') {
+        if (code) return;
+        code = token;
+      } else if (token.type === 'text') {
+        if (token.content.trim()) return;
+      } else if (!token.nesting) {
+        return;
+      }
+    }
+    if (code && isFileLinkLabel(code.content, href)) {
+      code.attrSet('data-md-file-label', '');
+    }
+  }
+
   // Inline local links matched against the Mac-provided sidecar map render with a subtle file-type icon
   // and optional purple annotation count badge, opening the native previewer directly on tap.
   var defaultLinkOpen = md.renderer.rules.link_open || function (tokens, idx, options, env, self) {
@@ -359,11 +461,13 @@
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
     // Keep document links local until a tap. The Mac receives a reference key, never a path.
-    if (attachmentLinks && href && !/^(?:[a-z][a-z\d+.-]*:|[~\\/?#])/i.test(href)) {
+    var projectPath = projectFileLinks && /^\/(?!\/)/.test(href);
+    if (attachmentLinks && href && (projectPath || !/^(?:[a-z][a-z\d+.-]*:|[~\\/?#])/i.test(href))) {
       tokens[idx].attrJoin('class', 'md-inline-file');
       tokens[idx].attrSet('data-inline-ref', '');
       tokens[idx].attrSet('data-inline-href', href);
       tokens[idx].attrSet('data-md-file', fileIcon(href));
+      markFileLinkCodeLabel(tokens, idx, href);
       // A fragment keeps the standard link appearance and keyboard activation without navigating to a local file.
       tokens[idx].attrSet('href', '#');
       inlineLinkStack.push(null);
@@ -378,6 +482,7 @@
       tokens[idx].attrSet('data-inline-href', href);
       inlineLinkStack.push(entry.status === 'file' ? { key: key, count: entry.annotationCount || 0 } : null);
       tokens[idx].attrSet('data-md-file', fileIcon(href, entry));
+      markFileLinkCodeLabel(tokens, idx, href);
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
     // A local path without a sidecar has no phone target. Keep its label selectable
@@ -386,6 +491,7 @@
         (href && !/^(?:[a-z][a-z\d+.-]*:|\/\/|[?#])/i.test(href))) {
       tokens[idx].attrs = tokens[idx].attrs.filter(function (pair) { return pair[0] !== 'href'; });
       tokens[idx].attrSet('data-md-file', fileIcon(href));
+      markFileLinkCodeLabel(tokens, idx, href);
     }
     inlineLinkStack.push(null);
     return defaultLinkOpen(tokens, idx, options, env, self);
@@ -411,6 +517,14 @@
       return defaultImage(tokens, idx, options, env, self);
     }
     var alt = md.utils.escapeHtml(tokens[idx].content || 'Image');
+    var picture = tokens[idx].meta;
+    var candidate = picture && picture[darkImages ? 'dark' : 'light'];
+    if (attachmentLinks && projectFileLinks && localImagePath(src)) {
+      var selected = candidate && localImagePath(candidate) ? candidate : src;
+      return '<span class="md-document-image" data-image-path="' + md.utils.escapeHtml(selected) +
+        '" data-image-fallback="' + md.utils.escapeHtml(src) + '">' + alt + '</span>';
+    }
+    if (candidate && inlineMap[inlineRefKey(candidate)]?.status === 'file') src = candidate;
     var key = inlineRefKey(src);
     var entry = key ? inlineMap[key] : null;
     if (entry && entry.status === 'file' && entry.assetId) {
@@ -543,24 +657,27 @@
     });
     content.querySelectorAll('.code-block:not(.mermaid-block):not(.html-preview-block)').forEach(installCode);
 
-    content.querySelectorAll('.table-block').forEach(function (block, index) {
+    var markdownIndex = 0;
+    content.querySelectorAll('.table-block').forEach(function (block) {
       var scroll = block.querySelector('.table-scroll');
       var table = scroll.firstElementChild;
       // Keep only the clean HTML, before card labels or annotation marks can inflate it.
       var html = table.outerHTML;
-      var source = markdownTables[index];
-      var headers = Array.prototype.map.call(table.tHead.rows[0].cells, function (th) { return th.textContent; });
+      var source = block.dataset.htmlTable ? {markdown: block.dataset.htmlTable} : markdownTables[markdownIndex++];
+      var gridOnly = table.hasAttribute('data-grid-only');
+      var headers = table.tHead && table.tHead.rows.length ? Array.from(table.tHead.rows[0].cells, window.AHMarkdownHtml.columnLabel) : [];
+      var cols = Number(block.dataset.cols) || headers.length;
       var body = table.tBodies[0];
-      var rows = body ? body.rows.length : 0;
-      if (body) Array.prototype.forEach.call(body.rows, function (row) {
+      var rows = Number(block.dataset.rows) || (body ? body.rows.length : 0);
+      if (body && !gridOnly) Array.prototype.forEach.call(body.rows, function (row) {
         Array.prototype.forEach.call(row.cells, function (td, i) { td.dataset.colLabel = headers[i]; });
       });
-      block.dataset.cols = headers.length;
+      block.dataset.cols = cols;
       block.dataset.rows = rows;
-      var size = word('tableSize').replace('%lld', headers.length).replace('%lld', rows);
+      var size = word('tableSize').replace('%lld', cols).replace('%lld', rows);
       var bar = blockBar(block, size);
-      var item = {block: block, table: table, scroll: scroll, cols: headers.length, manual: false};
-      if (rows > 0) {
+      var item = {block: block, table: table, scroll: scroll, cols: cols, gridOnly: gridOnly, manual: false};
+      if (rows > 0 && !gridOnly) {
         // Keep the Cards icon constant so aria-pressed="true" highlights Card mode unambiguously.
         var toggle = iconButton(bar, word('card'), CARDS_ICON, function () {
           item.manual = true;
@@ -570,7 +687,7 @@
         item.toggle = toggle;
       }
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
-        var payload = {kind: 'table', title: word('table'), cols: headers.length, rows: rows,
+        var payload = {kind: 'table', title: word('table'), cols: cols, rows: rows, gridOnly: gridOnly,
           cardView: block.classList.contains('is-card')};
         var remaining = limit - payload.title.length - source.markdown.length;
         if (remaining >= 0) {
@@ -774,7 +891,7 @@
           card = containerWidth <= 30 * bodySize;
         }
         var fits = !card && !overflow && containerWidth > 0;
-        var cells = t.table.tHead && t.table.tHead.rows[0] ? t.table.tHead.rows[0].cells : null;
+        var cells = !t.gridOnly && t.table.tHead && t.table.tHead.rows[0] ? t.table.tHead.rows[0].cells : null;
         var fitCols = null;
         if (fits && cells && cells.length >= 2) {
           var colWidths = Array.prototype.map.call(cells, function (cell) {
@@ -873,6 +990,7 @@
 
   function reportHeight() {
     if (!content || lastSource === null) return;
+    loadVisibleImages();
     var height = measure();
     if (height !== lastHeight) {
       lastHeight = height;
@@ -1307,7 +1425,66 @@
     });
   }
 
+  function localImagePath(path) {
+    return path && !/^(?:[a-z][a-z\d+.-]*:|[~\\?#]|\/\/)/i.test(path);
+  }
+
+  // A WebView is as tall as the entire document. Its own viewport cannot tell
+  // which images the outer native ScrollView actually reveals.
+  function loadVisibleImages() {
+    if (!pendingImages.length || imageViewport[0] >= imageViewport[1]) return;
+    pendingImages = pendingImages.filter(function (node) {
+      var r = node.getBoundingClientRect();
+      if (!r.height || r.top >= imageViewport[1] || r.bottom <= imageViewport[0]) return true;
+      showDocumentImage(node, generation);
+      return false;
+    });
+  }
+
+  function thumbnail(href) {
+    if (!thumbnails.has(href)) {
+      var request = window.webkit.messageHandlers.documentThumbnail.postMessage({
+        lease: activeLease, rev: activeRev, href: href
+      });
+      thumbnails.set(href, Promise.resolve(request).catch(function () { return null; }));
+    }
+    return thumbnails.get(href);
+  }
+
+  async function showDocumentImage(node, token) {
+    var path = node.dataset.imagePath;
+    var fallback = node.dataset.imageFallback;
+    var thumb = await thumbnail(path);
+    if (token !== generation) return;
+    if (!thumb && path !== fallback) {
+      path = fallback;
+      thumb = await thumbnail(path);
+      if (token !== generation) return;
+    }
+    if (!thumb) {
+      node.className = 'md-image-missing';
+      node.textContent = word('imageUnavailable') + ' · ' + node.textContent;
+    } else {
+      var img = document.createElement('img');
+      img.className = 'md-inline-img';
+      img.alt = node.textContent;
+      img.addEventListener('load', function () {
+        node.setAttribute('role', 'button');
+        node.setAttribute('aria-label', img.alt);
+        reportHeight();
+      });
+      img.src = 'data:image/jpeg;base64,' + thumb;
+      node.className = 'md-inline-figure';
+      node.dataset.inlineRef = inlineRefKey(path);
+      node.dataset.inlineHref = path;
+      node.replaceChildren(img);
+    }
+    reportHeight();
+  }
+
   function clearInlineImages() {
+    pendingImages = [];
+    thumbnails.clear();
     if (inlineImageObserver) {
       inlineImageObserver.disconnect();
       inlineImageObserver = null;
@@ -1317,6 +1494,8 @@
   }
 
   function installInlineImages(root) {
+    pendingImages = Array.from(root.querySelectorAll('.md-document-image'));
+    loadVisibleImages();
     var targets = Array.prototype.slice.call(root.querySelectorAll('.md-inline-figure[data-inline-asset]'));
     if (!targets.length) return;
     targets.forEach(function (fig) {
@@ -1364,6 +1543,9 @@
           : {};
         inlineMap = (options.inlineMap && typeof options.inlineMap === 'object') ? options.inlineMap : {};
         attachmentLinks = !!options.attachmentLinks;
+        projectFileLinks = !!options.projectFileLinks;
+        imageViewport = options.viewport || [0, 0];
+        darkImages = !!options.dark;
         inlineAutoUpgrade = !!options.inlineAutoUpgrade;
         todoRefs = (options.todoRefs && typeof options.todoRefs === 'object') ? options.todoRefs : {};
         lastOptions = {
@@ -1376,6 +1558,9 @@
           htmlAnnotationCounts: htmlAnnotationCounts,
           inlineMap: inlineMap,
           attachmentLinks: attachmentLinks,
+          projectFileLinks: projectFileLinks,
+          viewport: imageViewport,
+          dark: darkImages,
           inlineAutoUpgrade: inlineAutoUpgrade,
           todoRefs: todoRefs
         };
@@ -1461,6 +1646,11 @@
       }
       return 1;
     },
+    imageViewport: function (top, bottom) {
+      imageViewport[0] = top;
+      imageViewport[1] = bottom;
+      loadVisibleImages();
+    },
     _inlineRefKey: inlineRefKey,
     _todoRefId: todoRefId,
     mountHtml: function (token) {
@@ -1499,6 +1689,7 @@
       clearInlineImages();
       inlineMap = {};
       attachmentLinks = false;
+      projectFileLinks = false;
       inlineAutoUpgrade = false;
       todoRefs = {};
       content = document.getElementById('content');

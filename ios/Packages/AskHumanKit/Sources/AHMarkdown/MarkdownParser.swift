@@ -65,7 +65,12 @@ private struct Builder {
         for run in source.runs {
             var content = AttributedString(source[run.range])
             content[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self] = nil
-            if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.softBreak) == true {
+            let intent = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self] ?? []
+            if intent.contains(.inlineHTML) || intent.contains(.blockHTML) {
+                // Foundation has already separated real tags from code, escaped text and entities.
+                content = AttributedString(Self.htmlText(String(content.characters)))
+                if content.characters.isEmpty { continue }
+            } else if intent.contains(.softBreak) {
                 // A line break inside a paragraph stays a line break, as on the Mac (markdown-it's
                 // `breaks: true`); Foundation turns it into a space.
                 content = AttributedString("\n")
@@ -74,6 +79,41 @@ private struct Builder {
             insert(content, under: Array(components), into: root)
         }
         return blocks(of: root.children)
+    }
+
+    // The native reader is also the fallback when WebKit is unavailable. Keep all disclosure
+    // text visible there, with line and cell boundaries, without loading an HTML document.
+    private static let markup = try! NSRegularExpression(
+        pattern: #"<!--[\s\S]*?-->|<(/?)([a-z][a-z0-9-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>"#,
+        options: .caseInsensitive
+    )
+    private static let readable = Set("""
+        br b strong i em s strike del ins kbd code samp var tt sub sup q span ruby rp rt details summary a img picture
+        p div section h1 h2 h3 h4 h5 h6 hr blockquote pre ol ul li dl dt dd table thead tbody tfoot tr th td
+        """.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+
+    private static func htmlText(_ raw: String) -> String {
+        let source = raw as NSString
+        var text = ""
+        var cursor = 0
+        for match in markup.matches(in: raw, range: NSRange(location: 0, length: source.length)) {
+            text += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            cursor = NSMaxRange(match.range)
+            guard match.range(at: 2).location != NSNotFound else { continue }
+            let tag = source.substring(with: match.range(at: 2)).lowercased()
+            if !readable.contains(tag) {
+                text += source.substring(with: match.range)
+            } else if tag == "br" || tag == "hr" {
+                text += "\n"
+            } else if match.range(at: 1).length > 0 {
+                switch tag {
+                case "td", "th": text += "\t"
+                case "tr", "li", "p", "div", "summary", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6": text += "\n"
+                default: break
+                }
+            }
+        }
+        return text + source.substring(from: cursor)
     }
 
     /// Walks the chain of enclosing blocks (outermost first), creating nodes that do not exist yet

@@ -1,4 +1,4 @@
-// Generated from src/lib/annotations.ts (sha256 ed05c670f0205af404eab4a5bfe55453d27e242ea0032e7320d453e4aaa27141) by ios/Tools/web-markdown/build-annotations.sh; do not edit by hand.
+// Generated from src/lib/annotations.ts (sha256 276da5644df6030754d522747da31de7ea890fb9f776ecbe8e04e9e7028c26a6) by ios/Tools/web-markdown/build-annotations.sh; do not edit by hand.
 var AHAnnotations = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 	//#region src/lib/annotations.ts
@@ -368,6 +368,10 @@ var AHAnnotations = (function(exports) {
 	function scrollToNote(root, id, smooth) {
 		const first = marksOf(root, id)[0];
 		if (!first) return false;
+		for (let node = first.parentElement; node; node = node.parentElement) {
+			var _node$querySelector;
+			if (node instanceof HTMLDetailsElement && !((_node$querySelector = node.querySelector(":scope > summary")) === null || _node$querySelector === void 0 ? void 0 : _node$querySelector.contains(first))) node.open = true;
+		}
 		if (typeof first.scrollIntoView === "function") first.scrollIntoView({
 			block: "center",
 			behavior: smooth ? "smooth" : "auto"

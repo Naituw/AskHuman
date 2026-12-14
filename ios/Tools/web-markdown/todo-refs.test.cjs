@@ -21,7 +21,7 @@ function page(t) {
     get: (_, name) => ({ postMessage: body => messages.push({ name, body }) })
   }) };
   window.ResizeObserver = class { observe() {} disconnect() {} };
-  for (const file of ['markdown-it.min.js', 'render.js']) {
+  for (const file of ['markdown-it.min.js', 'markdownHtml.js', 'render.js']) {
     window.eval(fs.readFileSync(path.join(resources, file), 'utf8'));
   }
   const root = window.document.getElementById('content');
@@ -31,6 +31,32 @@ function page(t) {
     chips: () => [...root.querySelectorAll('a.md-todo-ref')]
   };
 }
+
+test('document thumbnails use the native viewport, select one source, and reuse a successful lookup on tap', async t => {
+  const {window, root, messages} = page(t);
+  const get = [];
+  window.webkit.messageHandlers = {
+    documentThumbnail: {postMessage: async ({href}) => { get.push(href); return href === 'night.webp' ? null : 'AA=='; }},
+    openInlineAsset: {postMessage: body => messages.push({name: 'open', body})}
+  };
+  const text = '<picture><source media="(prefers-color-scheme: dark)" srcset="night.webp"><img src="day.png"></picture>\n\n![again](day.png)\n\n![web](https://example.org/remote.jpg)';
+  window.AH.render(text, {attachmentLinks: true, projectFileLinks: true, dark: true});
+  assert.ok(!root.textContent.includes('<source'));
+  assert.equal(root.querySelectorAll('source,[srcset]').length, 0);
+  const images = root.querySelectorAll('.md-document-image');
+  assert.equal(images.length, 2);
+  for (const el of images) el.getBoundingClientRect = () => ({top: 750, bottom: 900, height: 150});
+  window.AH.imageViewport(0, 600);
+  assert.deepEqual(get, []);
+  window.AH.imageViewport(400, 1000);
+  await new Promise(setImmediate);
+  assert.deepEqual(get, ['night.webp', 'day.png']);
+  assert.equal(root.querySelectorAll('img.md-inline-img').length, 2);
+  root.querySelector('img').click();
+  assert.equal(messages.find(m => m.name === 'open').body.href, 'day.png');
+  window.AH.imageViewport(0, 1000);
+  assert.equal(get.length, 2);
+});
 
 test('the phone and desktop keep the same inline boundaries without altering the original text', t => {
   const { render, root } = page(t);
@@ -126,6 +152,26 @@ test('a page that is handed back to the pool forgets the states', t => {
   assert.ok(!chips()[0].classList.contains('is-waiting'));
 });
 
+test('absolute paths need an eligible pending document and only a tap sends the authored href', t => {
+  const { window, root, messages } = page(t);
+  const input = '[`README.md`](/work/app/README.md#L3) [guide](docs/guide.md) [web](https://example.org) ' +
+    '[host](//example.org/a) [drive](C:/docs/report.md) [remote](file://host/home/test.txt) [home](~/a.md)';
+  const names = () => [...root.querySelectorAll('a[data-inline-ref]')].map(el => el.textContent);
+  window.AH.render(input, { attachmentLinks: true, projectFileLinks: true });
+  assert.deepEqual(names(), ['README.md', 'guide']);
+  const link = root.querySelector('a[data-inline-href^="/work/"]');
+  assert.equal(link.getAttribute('href'), '#');
+  assert.ok(link.querySelector('code[data-md-file-label]'));
+  const opens = () => messages.filter(m => m.name === 'openInlineAsset');
+  assert.equal(opens().length, 0);
+  link.querySelector('code').click();
+  assert.deepEqual(opens().map(m => m.body.href), ['/work/app/README.md#L3']);
+  window.AH.render(input, { attachmentLinks: true });
+  assert.deepEqual(names(), ['guide']);
+  window.AH.render(input, { projectFileLinks: true });
+  assert.deepEqual(names(), []);
+});
+
 test('only a tap on a relative document link asks the phone to open a file', t => {
   const { window, root, messages } = page(t);
   const markdown = [
@@ -150,3 +196,22 @@ test('only a tap on a relative document link asks the phone to open a file', t =
   window.AH.render(markdown, {});
   assert.equal(root.querySelectorAll('a[data-inline-ref]').length, 0);
 });
+
+test('the phone ships the current desktop Markdown HTML rules', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, '../../../src/lib/markdownHtml.ts'));
+  const hash = require('node:crypto').createHash('sha256').update(source).digest('hex');
+  const script = fs.readFileSync(path.join(resources, 'markdownHtml.js'), 'utf8');
+  assert.ok(script.split('\n')[0].includes(hash), 'Run node ios/Tools/web-markdown/build-markdown-html.mjs');
+});
+
+for (const { name, source, counts, label, text } of require('../../Fixtures/wire-v1/markdown-html.json')) {
+  test('HTML in Markdown: ' + name, t => {
+    const p = page(t);
+    p.render(source, {});
+    for (const [selector, count] of Object.entries(counts)) {
+      assert.equal(p.root.querySelectorAll(selector).length, count, selector);
+    }
+    if (label) assert.equal(p.root.querySelector('td').dataset.colLabel, label);
+    for (const part of text || []) assert.ok(p.root.textContent.includes(part), part);
+  });
+}
