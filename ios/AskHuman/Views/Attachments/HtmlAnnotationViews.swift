@@ -72,6 +72,7 @@ struct HtmlAnnotationWorkspaceView: View {
     var allowsAnnotations: Bool = false
     var readonlyEntries: [HtmlAnnotationEntry] = []
     var initialTool: HtmlAnnotationTool = .browse
+    var initialSelection: Data?
 
     @State private var tool: HtmlAnnotationTool
     @State private var editor: EditorState?
@@ -85,7 +86,8 @@ struct HtmlAnnotationWorkspaceView: View {
         composer: AnswerComposer? = nil,
         allowsAnnotations: Bool = false,
         readonlyEntries: [HtmlAnnotationEntry] = [],
-        initialTool: HtmlAnnotationTool = .browse
+        initialTool: HtmlAnnotationTool = .browse,
+        initialSelection: Data? = nil
     ) {
         self.source = source
         self.target = target
@@ -93,6 +95,7 @@ struct HtmlAnnotationWorkspaceView: View {
         self.allowsAnnotations = allowsAnnotations
         self.readonlyEntries = readonlyEntries
         self.initialTool = initialTool
+        self.initialSelection = initialSelection
         _tool = State(initialValue: allowsAnnotations ? initialTool : .browse)
     }
 
@@ -149,6 +152,7 @@ struct HtmlAnnotationWorkspaceView: View {
                 tool: isEditable ? tool : .browse,
                 readonly: !isEditable,
                 isEditing: editor != nil,
+                initialSelection: isEditable ? initialSelection : nil,
                 entries: entries,
                 activeNumber: activeNumber,
                 draft: draftHighlight,
@@ -589,7 +593,7 @@ private struct HtmlDockCardSurface: ViewModifier {
 }
 
 /// Custom WKWebView that exposes an "Add annotation" item in the native iOS text-selection edit menu
-/// when HTML text annotation mode is active and a non-empty text range is selected.
+/// for selectable text in Browse and Text modes.
 final class AnnotatableHtmlWKWebView: WKWebView {
     var allowsTextNoteMenu = false
     var hasTextSelection = false
@@ -619,6 +623,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
     let tool: HtmlAnnotationTool
     let readonly: Bool
     let isEditing: Bool
+    let initialSelection: Data?
     let entries: [HtmlAnnotationEntry]
     let activeNumber: Int?
     let draft: (kind: String, bbox: HtmlRect)?
@@ -637,7 +642,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         "img-src data:; font-src data:; connect-src 'none'; media-src 'none'; " +
         "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
-    private static let annotatorScriptSource: String = {
+    static let annotatorScriptSource: String = {
         let url = Bundle.main.url(forResource: "annotator", withExtension: "js", subdirectory: "HtmlAnnotator")
             ?? Bundle.main.url(forResource: "annotator", withExtension: "js")
         guard let url, let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else {
@@ -671,6 +676,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             coordinator?.captureSelection()
         }
         context.coordinator.webView = view
+        context.coordinator.initialSelection = initialSelection
         finder.attach(view)
         context.coordinator.finder = finder
         return view
@@ -681,7 +687,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         coord.openURL = openURL
         coord.onEvent = onEvent
         coord.finder?.join(findSession)
-        let textMenuAllowed = enableAnnotator && !readonly && tool == .text
+        let textMenuAllowed = enableAnnotator && !readonly && !isEditing && (tool == .browse || tool == .text)
         view.allowsTextNoteMenu = textMenuAllowed
         if !textMenuAllowed {
             view.hasTextSelection = false
@@ -794,6 +800,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         var loadedSource: String?
         var nonce: String = ""
         var isReady = false
+        var initialSelection: Data?
         var pendingTool: HtmlAnnotationTool = .browse
         var pendingReadonly = false
         var pendingEntries: [HtmlAnnotationEntry] = []
@@ -983,6 +990,10 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             case "ah-html-ready":
                 isReady = true
                 syncIfReady()
+                if let data = initialSelection, !pendingReadonly, let pick = try? JSONSerialization.jsonObject(with: data) {
+                    initialSelection = nil
+                    sendCommand(["type": "ah-html-open-selection", "nonce": nonce, "pick": pick])
+                }
                 if pendingReveal != nil {
                     updateInsetsAndReveal(forceReveal: true)
                 }

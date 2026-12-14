@@ -305,10 +305,10 @@ function onAnnotatorEvent(ev: HtmlSandboxAnnotatorMessage) {
     return;
   }
   if (ev.type === "scroll") {
-    if (editor.value && editor.value.mode !== "create" && ev.activeAnchorRect) {
+    if (editor.value && ev.activeAnchorRect) {
       editor.value = { ...editor.value, anchorRect: ev.activeAnchorRect };
       placePopover();
-    } else if (editor.value && editor.value.mode === "create") {
+    } else if (editor.value?.mode === "create" && editor.value.payload.kind !== "text") {
       closeEditor();
     }
     return;
@@ -376,7 +376,10 @@ const tools: Array<{ id: HtmlAnnotationTool; keyHint: string }> = [
   { id: "text", keyHint: "T" },
 ];
 
-defineExpose({ focusAnnotation, closeEditor, ...findHandle });
+defineExpose({
+  focusAnnotation, closeEditor, ...findHandle,
+  openSelection: (pick: Extract<HtmlSandboxAnnotatorMessage, { type: "pickText" }>) => frameRef.value?.openSelection(pick),
+});
 </script>
 
 <template>
@@ -454,6 +457,7 @@ defineExpose({ focusAnnotation, closeEditor, ...findHandle });
         mode="panel"
         :title="title"
         :enable-annotator="enableSandboxAnnotator"
+        :offer-selection="canAdd && !editor"
         :enable-find="enableFind"
         :tool="tool"
         :readonly="readonly || !annotatable"

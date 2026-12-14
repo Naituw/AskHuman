@@ -222,3 +222,33 @@ describe("HtmlSandboxFrame in-page find", () => {
     expect(frame.findSelection()).toBe("");
   });
 });
+
+describe("HTML browse selection", () => {
+  const selection = {
+    type: "ah-html-selection-state", nonce: "nonce-1", hasSelection: true,
+    anchorRect: { left: 120, top: 45, width: 80, height: 20 },
+  };
+
+  it("keeps the selection for copy until the host button is pressed and clears stale offers", async () => {
+    const { wrapper, say, sent } = await mountFrame({ enableAnnotator: true, offerSelection: true });
+    const iframe = wrapper.get("iframe").element;
+    Object.defineProperty(iframe, "clientHeight", { value: 300 });
+    const action = () => iframe.parentElement!.querySelector<HTMLButtonElement>(".html-selection-action");
+    say({ ...selection, nonce: "other" });
+    expect(action()).toBeNull();
+    say(selection);
+    expect(action()?.textContent).toBe(i18n.global.t("popup.annotations.add"));
+    expect(sent()).toEqual([]);
+    expect(action()!.dispatchEvent(new MouseEvent("mousedown", { cancelable: true }))).toBe(false);
+    action()!.click();
+    expect(sent()).toEqual([{ type: "ah-html-capture-selection", nonce: "nonce-1" }]);
+    expect(action()).toBeNull();
+    say(selection);
+    say({ ...selection, hasSelection: false });
+    expect(action()).toBeNull();
+    say(selection);
+    await wrapper.setProps({ readonly: true });
+    say(selection);
+    expect(action()).toBeNull();
+  });
+});

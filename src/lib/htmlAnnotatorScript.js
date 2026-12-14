@@ -1001,59 +1001,78 @@ function initAskHumanHtmlAnnotator(config) {
     }
   }
 
-  function hasValidTextSelection() {
+  function selectedText() {
+    if (isReadonly || (currentTool !== "browse" && currentTool !== "text")) return null;
     var sel = nativeGetSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
-    var quote = foldWs(sel.toString());
-    if (!quote) return false;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
     var range = sel.getRangeAt(0);
-    if (isOverlayNode(range.commonAncestorContainer)) return false;
-    return true;
+    var container = range.commonAncestorContainer;
+    var el = container.nodeType === 1 ? container : container.parentElement;
+    if (isOverlayNode(container) || isEditing(el) || isEditing(doc.activeElement)) return null;
+    var quote = foldWs(sel.toString());
+    return quote ? { selection: sel, range: range, element: el, quote: quote } : null;
   }
 
+  function isEditing(el) {
+    return el && (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
+  }
+
+  // Report geometry only. Copy and adjusting the selection must never open an editor.
   function reportSelectionState() {
-    if (!IS_IOS) return;
-    var hasSel = currentTool === "text" && !isReadonly && hasValidTextSelection();
-    if (hasSel !== lastReportedHasSelection) {
-      lastReportedHasSelection = hasSel;
-      post({
-        type: "ah-html-selection-state",
-        nonce: NONCE,
-        hasSelection: hasSel
-      });
-    }
+    var text = !selecting && (IS_IOS || currentTool === "browse") && selectedText();
+    if (!text && !lastReportedHasSelection) return;
+    if (IS_IOS && !!text === lastReportedHasSelection) return;
+    lastReportedHasSelection = !!text;
+    post({
+      type: "ah-html-selection-state",
+      nonce: NONCE,
+      hasSelection: !!text,
+      anchorRect: text && !IS_IOS ? toAnchorRect(text.range.getBoundingClientRect()) : null
+    });
   }
 
   function emitTextSelectionIfAny(clearAfter) {
-    var sel = nativeGetSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
-    var quote = foldWs(sel.toString());
-    if (!quote) return false;
-    var range = sel.getRangeAt(0);
-    if (isOverlayNode(range.commonAncestorContainer)) return false;
-    var containerEl = range.commonAncestorContainer.nodeType === 1
-      ? range.commonAncestorContainer
-      : range.commonAncestorContainer.parentElement;
-    var rect = range.getBoundingClientRect();
+    var text = selectedText();
+    if (!text) return false;
+    var rect = text.range.getBoundingClientRect();
     if (rect.width <= 0 && rect.height <= 0) return false;
-    var ctx = extractTextContext(range);
+    var ctx = extractTextContext(text.range);
     post({
       type: "ah-html-pick-text",
       nonce: NONCE,
-      quote: quote,
+      quote: text.quote,
       prefix: ctx.prefix,
       suffix: ctx.suffix,
-      label: containerEl ? identifyElementLabel(containerEl) : "text",
-      selector: containerEl ? buildSemanticSelector(containerEl) : "document",
+      label: text.element ? identifyElementLabel(text.element) : "text",
+      selector: text.element ? buildSemanticSelector(text.element) : "document",
       bbox: toDocRect(rect),
       anchorRect: toAnchorRect(rect),
       viewport: viewportSize()
     });
     if (clearAfter) {
-      try { sel.removeAllRanges(); } catch (_) {}
+      text.selection.removeAllRanges();
       reportSelectionState();
     }
     return true;
+  }
+
+  // The expanded viewer may wrap the same text at a different width. Keep the original
+  // quote and context even when an interactive page has changed since it was selected.
+  function openInlineText(pick) {
+    var range = relocateTextQuote(pick.selector, pick.quote, pick.prefix, pick.suffix);
+    var rect = range && range.getBoundingClientRect();
+    if (rect && rect.height > 0) {
+      if (!IS_IOS && (rect.top < 0 || rect.bottom > win.innerHeight)) {
+        win.scrollBy(0, rect.top - win.innerHeight / 3);
+        rect = range.getBoundingClientRect();
+      }
+      pick.bbox = toDocRect(rect);
+      pick.anchorRect = toAnchorRect(rect);
+      pick.viewport = viewportSize();
+    }
+    pick.type = "ah-html-pick-text";
+    pick.nonce = NONCE;
+    post(pick);
   }
 
   function pickAndEmitElement(clientX, clientY) {
@@ -1074,10 +1093,35 @@ function initAskHumanHtmlAnnotator(config) {
     return true;
   }
 
-  // Capture-phase event handlers registered before author scripts.
-  doc.addEventListener("selectionchange", function () {
-    if (IS_IOS) reportSelectionState();
+  var selecting = false;
+  doc.addEventListener("selectionchange", reportSelectionState);
+  if (!IS_IOS) {
+    doc.addEventListener("mousedown", function () {
+      selecting = true;
+      reportSelectionState();
+    }, true);
+    doc.addEventListener("mouseup", function () {
+      selecting = false;
+      reportSelectionState();
+    }, true);
+    win.addEventListener("blur", function () {
+      selecting = false;
+      if (lastReportedHasSelection) {
+        lastReportedHasSelection = false;
+        post({ type: "ah-html-selection-state", nonce: NONCE, hasSelection: false });
+      }
+    });
+    win.addEventListener("scroll", reportSelectionState, { passive: true, capture: true });
+    win.addEventListener("resize", reportSelectionState);
+  }
+  win.addEventListener("message", function (event) {
+    if (event.source !== win.parent && event.source !== win) return;
+    handleHostCommand(event.data);
   });
+  // Inline cards only offer text capture. They have no overlay, tool gestures or badges.
+  if (config.selectionOnly) return;
+
+  // Capture-phase event handlers registered before author scripts.
   doc.addEventListener("selectstart", function (event) {
     if (currentTool === "text" && !isReadonly) {
       // Stop author scripts from blocking text selection while allowing browser default selection.
@@ -1229,7 +1273,7 @@ function initAskHumanHtmlAnnotator(config) {
     }
     if (currentTool === "text" && !IS_IOS) {
       win.setTimeout(function () {
-        if (emitTextSelectionIfAny()) return;
+        if (currentTool !== "text" || emitTextSelectionIfAny()) return;
         // Layer 3 fallback: detect clicks on non-selectable elements or unselectable buttons.
         var el = pickElementAtPoint(event.clientX, event.clientY);
         if (!el) return;
@@ -1362,7 +1406,9 @@ function initAskHumanHtmlAnnotator(config) {
       scrollTimer = null;
       var sc = scrollOffset();
       var activeAnchorRect = null;
-      if (activeId !== null) {
+      if (draftHighlight && draftHighlight.kind === "text") {
+        activeAnchorRect = toAnchorRect(docRectToClient(draftHighlight.bbox));
+      } else if (activeId !== null) {
         for (var i = 0; i < entries.length; i++) {
           if (entries[i].id === activeId) {
             var res = resolveEntryClientRect(entries[i]);
@@ -1385,6 +1431,15 @@ function initAskHumanHtmlAnnotator(config) {
 
   function handleHostCommand(msg) {
     if (!msg || typeof msg !== "object" || msg.nonce !== NONCE) return;
+    if (msg.type === "ah-html-capture-selection") {
+      emitTextSelectionIfAny(true);
+      return;
+    }
+    if (config.selectionOnly) return;
+    if (msg.type === "ah-html-open-selection" && !isReadonly) {
+      openInlineText(msg.pick);
+      return;
+    }
     if (msg.type === "ah-html-set-tool") {
       setTool(msg.tool, msg.readonly);
       return;
@@ -1406,15 +1461,7 @@ function initAskHumanHtmlAnnotator(config) {
       }
       return;
     }
-    if (msg.type === "ah-html-capture-selection") {
-      emitTextSelectionIfAny(IS_IOS);
-    }
   }
-
-  win.addEventListener("message", function (event) {
-    if (event.source !== win.parent && event.source !== win) return;
-    handleHostCommand(event.data);
-  });
 
   // Protect our injected style and overlay host against author DOM resets.
   function startProtection() {

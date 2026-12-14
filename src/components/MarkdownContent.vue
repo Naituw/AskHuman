@@ -25,6 +25,9 @@ import {
   observeStickyBlock,
   setBlockButtonIcon,
 } from "../lib/inlineWideBlocks";
+import { htmlSelectionAction } from "../lib/htmlSelection";
+import { parseAnnotatorSandboxMessage } from "../lib/htmlAnnotations";
+import { targetKey } from "../lib/attachmentAnnotations";
 import { loadMermaidAdapter } from "../lib/mermaidLoader";
 import {
   htmlSandboxRegister,
@@ -568,6 +571,25 @@ async function renderBlock(wrapper: HTMLElement, token: number): Promise<void> {
   }
 }
 
+function inlineTextAction(wrapper: HTMLElement, source: string) {
+  const ann = panel?.attachmentAnnotations;
+  if (!ann || ann.readonly || !panel?.activateBlock || !wrapper.dataset.blockId) return;
+  const blockIndex = Number(wrapper.dataset.htmlBlockIndex ?? 0);
+  const key = targetKey({ kind: "inlineHtml", blockIndex });
+  const allowed = () => ann.canAddForKey(key);
+  const action = htmlSelectionAction(t("popup.annotations.add"), allowed);
+  diagramCleanups.push(watch(allowed, ok => { if (!ok) action.clear(); }), action.clear);
+  return (frame: HTMLIFrameElement, nonce: string, data: unknown) => {
+    const htmlSelection = action.receive(frame, nonce, parseAnnotatorSandboxMessage(data, nonce));
+    if (!htmlSelection) return;
+    ann.activeHtmlTool.value = "browse";
+    panel.activateBlock({
+      id: wrapper.dataset.blockId!, kind: "html", language: "html", text: source,
+      title: t("common.htmlPreview.title"), blockIndex, htmlSelection,
+    }, wrapper.querySelector<HTMLButtonElement>(".blk-expand") ?? undefined);
+  };
+}
+
 function installHtmlPreview(
   wrapper: HTMLElement,
   pre: HTMLElement,
@@ -576,6 +598,7 @@ function installHtmlPreview(
   statusNotice?: "tooMany",
 ): void {
   const beforeHeight = rootHeight();
+  const selection = inlineTextAction(wrapper, source);
   const canvas = window.document.createElement("div");
   canvas.className = "html-preview-canvas";
   let iframe: HTMLIFrameElement | null = null;
@@ -588,6 +611,7 @@ function installHtmlPreview(
   const onMessage = (event: MessageEvent): void => {
     if (!iframe || event.source !== iframe.contentWindow) return;
     if (find?.receive(event.data)) return;
+    selection?.(iframe, nonce, event.data);
     const parsed = parseSandboxMessage(event.data, nonce);
     if (!parsed) return;
     if (parsed.type === "height") {
@@ -618,6 +642,7 @@ function installHtmlPreview(
       nonce,
       measureHeight: true,
       enableFind: searchable,
+      enableAnnotator: selection ? "selection" : false,
     });
     const el = window.document.createElement("iframe");
     el.className = "html-preview-frame";
@@ -867,6 +892,7 @@ function toggleStandaloneManualHtmlPreview(
   }
   const before = rootHeight();
   const nonce = createSandboxNonce();
+  const selection = inlineTextAction(wrapper, source);
   const searchable = findable();
   const doc = buildSandboxedHtmlDocument({
     source,
@@ -874,6 +900,7 @@ function toggleStandaloneManualHtmlPreview(
     nonce,
     measureHeight: true,
     enableFind: searchable,
+    enableAnnotator: selection ? "selection" : false,
   });
   const canvas = window.document.createElement("div");
   canvas.className = "html-preview-canvas";
@@ -904,6 +931,7 @@ function toggleStandaloneManualHtmlPreview(
   const onMessage = (event: MessageEvent): void => {
     if (event.source !== iframe.contentWindow) return;
     if (find?.receive(event.data)) return;
+    selection?.(iframe, nonce, event.data);
     const parsed = parseSandboxMessage(event.data, nonce);
     if (!parsed) return;
     if (parsed.type === "height") {

@@ -186,6 +186,54 @@ final class AskHumanAnnotationUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
     }
 
+    // MARK: HTML preview selection
+
+    // The inline fixture wraps on a phone. Press the first line so the menu applies to a word.
+    func testInlineWebSelection() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html", "-AHWebMarkdown", "YES"])
+        let preview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "点击右上角展开")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 14))
+        shot("inline-start")
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.25)).press(forDuration: 1.2)
+        guard let add = pollFor("Add annotation", seconds: 3) else { return XCTFail("Missing inline annotation menu") }
+        shot("inline-menu")
+        add.tap()
+        let field = requireElement("html-note-field", timeout: 8)
+        shot("inline-editor")
+        field.tap()
+        field.typeText("Inline feedback")
+        requireElement("html-note-save").tap()
+        XCTAssertTrue(element("html-tool-browse").waitForExistence(timeout: 5))
+        shot("inline-saved")
+        let full = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "内联卡片预览")).firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 6))
+        full.press(forDuration: 1.2)
+        guard let another = pollFor("Add annotation", seconds: 3) else { return XCTFail("Missing expanded preview annotation menu") }
+        shot("full-menu")
+        another.tap()
+        _ = requireElement("html-note-field", timeout: 6)
+        shot("full-editor")
+    }
+
+    func testFileWebSelection() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html", "-AHWebMarkdown", "YES"])
+        requireElement("asset-file-asset-html").tap()
+        let copy = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "支持无限量云端同步")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
+        copy.press(forDuration: 1.2)
+        guard let add = pollFor("Add annotation", seconds: 3) else { return XCTFail("Missing file annotation menu") }
+        shot("file-menu")
+        add.tap()
+        // The attachment sheet applies its identifier to the entire file preview.
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        shot("file-editor")
+        field.typeText("File feedback")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        shot("file-saved")
+    }
+
     // MARK: the bar's button
 
     func testTheBarHasNoAnnotationsButtonUntilANoteIsWritten() {

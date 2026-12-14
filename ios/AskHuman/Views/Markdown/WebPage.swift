@@ -99,6 +99,9 @@ final class WebViewPool {
         for name in WebPage.messages { controller.add(scriptProxy, name: name) }
         controller.addScriptMessageHandler(scriptProxy, contentWorld: .page, name: "drawDiagram")
         controller.addUserScript(WebPage.diagnostics)
+        controller.addUserScript(WKUserScript(
+            source: AnnotatableHtmlWebView.annotatorScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
         // Nothing the page does is kept: no cookies, no cache on disk.
@@ -237,7 +240,7 @@ struct WebPage: UIViewRepresentable {
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
-        "ready", "height", "rendered", "copy", "expand", "openLink", "openInlineAsset", "registerHtml", "failed", "log", "selection", "noteTap", "notes", "find",
+        "ready", "height", "rendered", "copy", "expand", "openLink", "openInlineAsset", "registerHtml", "htmlSelection", "failed", "log", "selection", "noteTap", "notes", "find",
     ]
 
     /// Passes the page's script errors and policy violations on to the log, from before any of its own
@@ -290,6 +293,7 @@ struct WebPage: UIViewRepresentable {
         /// loaded again knows neither.
         private var sentNotes: [NotesPage.Note] = []
         private var sentPending: NotesPage.Anchor?
+        private var hasHtmlSelection = false
         private var sentAllowsHtmlAnnotations = false
         private var sentInlineCounts: [String: Int] = [:]
         private var sentHtmlAnnotationCounts: [String: Int] = [:]
@@ -334,6 +338,7 @@ struct WebPage: UIViewRepresentable {
             diagrams.reset()
             watchdog?.cancel()
             watchdog = nil
+            hasHtmlSelection = false
             renderRevision &+= 1
             if page?.notes?.host.page === self {
                 page?.notes?.host.page = nil
@@ -436,15 +441,21 @@ struct WebPage: UIViewRepresentable {
         }
 
         /// What the selection menu offers for the passage the page last said was selected.
-        func menuOffer(for lease: UInt64) -> NotesPage.Offer? {
+        func menuOffer(for lease: UInt64) -> AnnotatingWebView.Offer? {
             guard lease == leaseID, let notes = page?.notes else { return nil }
-            return notes.offer(for: notes.host.selection)
+            if hasHtmlSelection && page?.allowsHtmlAnnotations == true { return .inlineHtml }
+            return notes.offer(for: notes.host.selection).map(AnnotatingWebView.Offer.message)
         }
 
         /// The person chose the menu's entry.
-        func choose(_ offer: NotesPage.Offer, for lease: UInt64) {
+        func choose(_ offer: AnnotatingWebView.Offer, for lease: UInt64) {
             guard lease == leaseID else { return }
-            page?.notes?.host.begin(offer)
+            switch offer {
+            case .inlineHtml:
+                webView?.evaluateJavaScript("window.AH.captureHtmlSelection()", completionHandler: nil)
+            case .message(let action):
+                page?.notes?.host.begin(action)
+            }
         }
 
         func clearSelection() {
@@ -571,6 +582,10 @@ struct WebPage: UIViewRepresentable {
                    ["http", "https", "mailto"].contains(scheme) {
                     handleLinkActivated(url, lease: lease)
                 }
+            case "htmlSelection":
+                guard let dict = body as? [String: Any], (dict["lease"] as? NSNumber)?.uint64Value == leaseID,
+                      (dict["rev"] as? NSNumber)?.uint64Value == renderRevision else { return }
+                hasHtmlSelection = dict["selected"] as? Bool == true
             case "registerHtml":
                 if let dict = body as? [String: Any],
                    let token = dict["token"] as? String,
@@ -695,7 +710,7 @@ final class ScriptProxy: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "openInlineAsset", !message.frameInfo.isMainFrame { return }
+        if !message.frameInfo.isMainFrame, ["openInlineAsset", "htmlSelection", "expand"].contains(message.name) { return }
         if message.name == "ready" {
             entry?.isReady = true
             entry?.isLoading = false

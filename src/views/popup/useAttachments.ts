@@ -70,7 +70,11 @@ export function useAttachments(deps: {
     }, deps.replyResolve);
   const previewIndex = computed(() => isReplyPreview.value ? reply.index.value : selectedFile.value);
   function activateBlock(block: InlineBlockPayload, opener?: HTMLButtonElement) {
-    if (block.id === activeBlockId.value) stopPreview();
+    if (block.id === activeBlockId.value && blockItem.value) {
+      if (!block.htmlSelection) return stopPreview();
+      blockItem.value.mode = false;
+      blockItem.value.block = block;
+    }
     else linked.visit(shallowReactive({ block, opener, reading: reactive(newReadingState()), mode: block.wrapped ?? block.cardView ?? false }));
   }
 

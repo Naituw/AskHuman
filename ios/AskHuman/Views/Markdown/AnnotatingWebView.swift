@@ -11,10 +11,15 @@ import AHProtocol
 /// then (it is told within a frame of the selection changing), so the entry is decided from that: by `offer`, which
 /// the page's coordinator answers from the form.
 final class AnnotatingWebView: WKWebView {
+    enum Offer {
+        case message(NotesPage.Offer)
+        case inlineHtml
+    }
+
     /// What the menu offers for the selection as it is now; `nil` for nothing (no selection, no notes on this request).
-    var offer: (() -> NotesPage.Offer?)?
+    var offer: (() -> Offer?)?
     /// The person chose the entry.
-    var choose: ((NotesPage.Offer) -> Void)?
+    var choose: ((Offer) -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
@@ -22,15 +27,15 @@ final class AnnotatingWebView: WKWebView {
         guard builder.system == UIMenuSystem.context, let offer = offer?() else { return }
         let entry: UIAction
         switch offer {
-        case .add:
+        case .message(.add), .inlineHtml:
             entry = UIAction(title: String(localized: "Add annotation"), image: UIImage(systemName: "text.bubble")) { [weak self] _ in
                 self?.choose?(offer)
             }
-        case .edit:
+        case .message(.edit):
             entry = UIAction(title: String(localized: "Edit annotation"), image: UIImage(systemName: "text.bubble")) { [weak self] _ in
                 self?.choose?(offer)
             }
-        case .full:
+        case .message(.full):
             // Said, not left out: a missing entry would look like a fault.
             entry = UIAction(
                 title: String(localized: "Annotation limit reached (\(Wire.maxAnnotations))"),

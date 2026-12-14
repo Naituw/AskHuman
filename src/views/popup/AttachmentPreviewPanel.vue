@@ -50,6 +50,11 @@ registerNativePreviewSync?.(syncNativePreview);
 onBeforeUnmount(() => registerNativePreviewSync?.(null));
 const body = ref<HTMLElement | null>(null);
 const htmlSurfaceRef = ref<InstanceType<typeof HtmlAnnotationSurface> | null>(null);
+watch([htmlSurfaceRef, activeBlock], ([surface, block]) => {
+  if (!surface || !block?.htmlSelection) return;
+  surface.openSelection(block.htmlSelection);
+  delete block.htmlSelection;
+}, { flush: "post" });
 const top = ref(0);
 const imageFailed = ref(false);
 const actionError = ref(false);

@@ -39,7 +39,7 @@ export interface SandboxBuildOptions {
   theme: HtmlTheme;
   nonce: string;
   measureHeight: boolean;
-  enableAnnotator?: boolean;
+  enableAnnotator?: boolean | "selection";
   /** Inject the in-page find runtime: panel previews, and the inline cards of a message whose find can reach them. */
   enableFind?: boolean;
 }
@@ -183,7 +183,7 @@ function headInjection(options: SandboxBuildOptions): string {
   const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight)}</style>`;
   const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight)}</script>`;
   const annotator = options.enableAnnotator
-    ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce)}</script>`
+    ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce, options.enableAnnotator === "selection")}</script>`
     : "";
   const find = options.enableFind
     ? `\n<script data-ah-sandbox-find>${buildFindBootstrap(options.nonce, options.theme)}</script>`

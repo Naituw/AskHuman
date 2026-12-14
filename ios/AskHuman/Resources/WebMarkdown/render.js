@@ -1036,6 +1036,13 @@
     "img-src data:; font-src data:; connect-src 'none'; media-src 'none'; " +
     "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
   var htmlCleanups = [];
+  var selectedHtml = null;
+
+  function setSelectedHtml(capture) {
+    if (selectedHtml === capture) return;
+    selectedHtml = capture;
+    post('htmlSelection', { lease: activeLease, rev: activeRev, selected: !!capture });
+  }
   var pendingHtmlFrames = {};
   var htmlAnnotateButtons = [];
   var allowsHtmlAnnotations = false;
@@ -1044,6 +1051,7 @@
   function clearHtmlPreviews() {
     htmlCleanups.forEach(function (fn) { try { fn(); } catch (_) {} });
     htmlCleanups = [];
+    setSelectedHtml(null);
     pendingHtmlFrames = {};
     htmlAnnotateButtons = [];
   }
@@ -1112,9 +1120,14 @@
       'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start,{once:true});else start();})();';
     // The card is searched by the page's find (find.js), through a runtime of its own inside the frame.
     var find = window.AHFind ? '<script>' + window.AHFind.bootstrap(nonce, theme) + '</script>' : '';
+    var selection = '';
+    if (allowsHtmlAnnotations && window.initAskHumanHtmlAnnotator) {
+      selection = '<script>(' + window.initAskHumanHtmlAnnotator.toString() + ')({nonce:' +
+        JSON.stringify(nonce) + ',isIos:true,selectionOnly:true,post:function(m){parent.postMessage(m,"*");}});</script>';
+    }
     var inject = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + HTML_CSP + '">' +
       '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<meta name="color-scheme" content="' + theme + '"><style>' + css + '</style><script>' + bridge + '</script>' + find;
+      '<meta name="color-scheme" content="' + theme + '"><style>' + css + '</style><script>' + bridge + '</script>' + find + selection;
     var headMatch = /<head\b[^>]*>/i.exec(source);
     if (headMatch) {
       var idx = headMatch.index + headMatch[0].length;
@@ -1141,18 +1154,32 @@
     return btoa(unescape(encodeURIComponent(value)));
   }
 
-  function mountSandboxedHtmlCanvas(source, dark) {
+  function mountSandboxedHtmlCanvas(source, dark, block) {
     var canvas = document.createElement('div');
     canvas.className = 'html-preview-canvas';
     var iframe = null;
     var nonce = '';
     var lastLinkAt = 0;
+    var capturing = false;
+
+    function capture() {
+      capturing = true;
+      iframe.contentWindow.postMessage({ type: 'ah-html-capture-selection', nonce: nonce }, '*');
+    }
 
     function onMessage(event) {
       if (!iframe || event.source !== iframe.contentWindow) return;
       var data = event.data;
       if (!data || typeof data !== 'object' || data.nonce !== nonce) return;
-      if (data.type === 'ah-html-height' && typeof data.height === 'number' && isFinite(data.height) && data.height > 0) {
+      if (data.type === 'ah-html-selection-state' && allowsHtmlAnnotations) {
+        if (data.hasSelection) setSelectedHtml(capture);
+        else if (selectedHtml === capture) setSelectedHtml(null);
+      } else if (data.type === 'ah-html-pick-text' && capturing && allowsHtmlAnnotations) {
+        capturing = false;
+        setSelectedHtml(null);
+        post('expand', { kind: 'html', title: word('htmlPreview'), text: source,
+          blockIndex: Number(block.getAttribute('data-html-block-index')), selection: data });
+      } else if (data.type === 'ah-html-height' && typeof data.height === 'number' && isFinite(data.height) && data.height > 0) {
         var clamped = Math.max(HTML_MIN_HEIGHT, Math.min(HTML_MAX_HEIGHT, Math.ceil(data.height)));
         iframe.style.height = clamped + 'px';
         reportHeight();
@@ -1217,7 +1244,7 @@
       return false;
     }
     var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    var mounted = mountSandboxedHtmlCanvas(source, dark);
+    var mounted = mountSandboxedHtmlCanvas(source, dark, block);
     block.insertBefore(mounted.canvas, pre);
     mounted.ensureFrame();
     block.classList.add('is-html-previewing');
@@ -1241,7 +1268,7 @@
         return;
       }
       var overLimit = index >= HTML_MAX_AUTO;
-      var mounted = mountSandboxedHtmlCanvas(source, dark);
+      var mounted = mountSandboxedHtmlCanvas(source, dark, block);
 
       block.insertBefore(mounted.canvas, block.firstChild);
       block.classList.add('html-preview-rendered', 'has-bar');
@@ -1443,7 +1470,11 @@
       frame.src = 'ah-html://sandbox/' + token;
       return 1;
     },
+    captureHtmlSelection: function () {
+      if (allowsHtmlAnnotations && selectedHtml) selectedHtml();
+    },
     setHtmlAnnotationState: function (allows, counts) {
+      if (!allows) setSelectedHtml(null);
       allowsHtmlAnnotations = !!allows;
       htmlAnnotationCounts = (counts && typeof counts === 'object') ? counts : {};
       if (lastOptions) {

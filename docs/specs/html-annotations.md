@@ -44,6 +44,7 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | H8 | 沙箱安全边界 | **零降级**：桌面端严格保留 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（绝不放开 `allow-same-origin`）与离线 CSP；iOS 端保持非持久化匿名源 `WKWebView`；所有标注气泡编辑器由**宿主（Vue / SwiftUI）原生渲染在沙箱外**，作者脚本无法篡改或窃取用户输入 | 已定 |
 | H9 | 配额与汇总管理 | 复用既有全局配额（单目标上限 **50 条**，单次请求总计上限 **300 条**，单条 `note` 上限 **2000 字符**）；统一汇入底部「附注」抽屉，点击条目自动跳转并滚到对应元素/区域/高亮处闪动提示；仅含 HTML 标注也可直接提交 | 已定 |
 | H10 | iOS 线协议与兼容 | 新增增量能力位 `Caps::html_annotations`（老 Mac 不下发，iOS 自动隐藏 HTML 标注入口避免静默丢弃）；线协议全程**零 Mac 本地磁盘路径**（`.html` 附件走 `assetId`，内联块走 `blockIndex`）；SQLite 无需升级 `SCHEMA_VERSION` | 已定 |
+| H11 | 浏览时直接选字 | 桌面弹窗和 iOS 的内联网页、展开预览和 HTML 附件都能选字添加附注。点击入口才编辑。内联网页把选区带到现有侧栏或全屏。保留专用「划文字」行为。 | 2026-12-14 用户确认 |
 
 ### 2.1 工具栏排序调研与「框选多元素」防爆炸机制
 
@@ -133,6 +134,8 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | --- | --- | --- |
 | `ah-html-set-tool` | `{ nonce, tool: "browse" \| "element" \| "area" \| "text", readonly: boolean }` | 切换当前工具模式；只读历史态下锁定为 `readonly: true`（仅允许点击徽章查看，不可新建） |
 | `ah-html-sync-annotations` | `{ nonce, entries: SandboxRenderEntry[], activeId?: string, draft?: SandboxDraftHighlight }` | 同步当前目标下的已存标注（用于绘制 ①②③ 徽章、框选虚线、文本高亮）及正在编辑的草稿态高亮 |
+| `ah-html-capture-selection` | `{ nonce }` | 用户点「添加附注」后，向当前网页读取选中的文字和上下文 |
+| `ah-html-open-selection` | `{ nonce, pick }` | 展开内联网页后在新视口重定位文字，交给原有文字附注编辑器 |
 | `ah-html-focus-annotation` | `{ nonce, id: string }` | 从底部「附注」抽屉点击某条标注时，滚动到该锚点并播放 1.2s 脉冲高亮，同时回传当前最新视口坐标供宿主弹出气泡 |
 | `ah-html-set-theme` | `{ nonce, theme: "light" \| "dark" }` | 动态切换主题变量（无需重载 iframe 丢状态） |
 | `ah-html-find` | `{ nonce, seq, query, caseSensitive, navigate, current }` | 重新搜索并高亮；回传命中总数，把第 `current` 个设为当前命中（`current < 0`：全部画出、没有当前命中），`navigate` 为真时滚动到它（详见 §3.5） |
@@ -148,7 +151,8 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | `ah-html-open-link` | `{ nonce, href }` | 既有可信外链点击（仅 `tool === "browse"` 时触发） |
 | `ah-html-pick-element` | `{ nonce, label, selector, htmlSnippet, bbox, anchorRect, viewport }` | 「选元素」命中一个元素，宿主打开新建气泡 |
 | `ah-html-pick-area` | `{ nonce, bbox, container?, elements, totalElements, anchorRect, viewport }` | 「框选区域」松手完成，宿主打开新建气泡 |
-| `ah-html-pick-text` | `{ nonce, quote, prefix?, suffix?, label, selector, bbox, anchorRect, viewport }` | 「划文字」松手形成非空选区，宿主打开新建气泡 |
+| `ah-html-selection-state` | `{ nonce, hasSelection, anchorRect? }` | 选区是否有效。桌面另外提供定位浮动按钮的矩形 |
+| `ah-html-pick-text` | `{ nonce, quote, prefix?, suffix?, label, selector, bbox, anchorRect, viewport }` | 选用附注入口或使用专用「划文字」工具后，宿主打开编辑器 |
 | `ah-html-badge-click` | `{ nonce, id, anchorRect }` | 用户点击已有 ①②③ 徽章或文字高亮，宿主在 `anchorRect` 旁打开编辑/只读气泡 |
 | `ah-html-scroll` | `{ nonce, scrollX, scrollY, activeAnchorRect? }` | 沙箱内滚动时节流通知宿主更新打开中的气泡位置（或滚出视口时自动收起） |
 | `ah-html-hint` | `{ nonce, code: "non_selectable_canvas" \| "button_text_fallback", fallbackPayload? }` | 物理不可选元素轻提示 |
@@ -547,7 +551,7 @@ user_annotations:
 
 #### B. 消息内联 ```` ```html preview ```` 块（`MarkdownContent.vue`）
 - 内联块默认处于紧凑「浏览」态，顶栏右侧现有 `[ 源码 | 复制 | 展开 ]` 旁新增 **`[ 标注 (N) ]`** 按钮（仅当 `annotatable && !readonly` 或历史有标注时显示）：
-  - **原地快速标注**：点击内联块工具条上的「标注」展开紧凑四段工具条 `[ 浏览 | 选元素 | 框选区域 | 划文字 ]`，可直接在消息流内完成轻量标注（气泡渲染在弹窗主滚动容器层，自动避让 iframe）。
+  - **浏览选字（H11）**。在正文内直接拖选，选区旁显示「添加附注」。点它后到侧栏写批注。点工具栏的「标注」仍可直接进入选元素模式。
   - **大屏舒适标注**：点击「展开」将该内联 HTML 块同步打开到右侧宽屏 `AttachmentPreviewPanel`（与 `.html` 附件共享同一套大视口标注画布），两侧通过统一 `inlineHtml:<blockIndex>` target key 实时双向同步，关闭侧栏后内联块上的 ①②③ 徽章与角标立即一致。
 
 ### 7.2 iOS 端（SwiftUI + `SandboxedHtmlWebView` + `WideBlockViewer`）
@@ -566,6 +570,8 @@ user_annotations:
 - **内联 ```` ```html preview ```` 块（`WebMarkdownView.swift` + `WebPage.swift` + `render.js` + `WideBlockViewer.swift`）**：
   - 消息流内联卡片顶栏显示「标注」图标按钮及实时紫色数量角标（`N`）；点按「标注」图标以「元素」模式直接拉起全屏 `WideBlockViewer`（点「展开」仍默认「浏览」模式），在全屏 `HtmlAnnotationWorkspaceView` 中使用与 `.html` 附件完全一致的 Liquid Glass Dock 与底部输入卡；关闭全屏返回消息流，内联卡片角标与底部「附注」列表（含每行一键删除图标与左滑删除）自动更新。
 
+- **浏览选字（H11）**。长按网页文字后，系统菜单在「复制」旁提供「添加附注」。从内联预览进入全屏时继承选区。已展开的网页和 HTML 附件直接打开当前页的编辑卡。
+
 ### 7.3 底部「附注」汇总抽屉与历史只读回放
 
 - **统一汇入底部「附注」面板**：
@@ -577,6 +583,13 @@ user_annotations:
   - iOS 会话历史查看器同理读取 `SessionAttachmentAnnotation(kind: "html")`，点击可打开只读 `SandboxedHtmlWebView` 回放标记。
 
 ---
+
+### 7.4 直接选字的行为和验证（H11，2026-12-14）
+
+- **适用范围**　可标注的提问中，自动预览的网页、从 HTML 代码手动打开的预览、展开阅读器和 HTML 文件均可用。只读历史、不能标注的请求、空白选区和网页内的表单输入或可编辑文本不提供此入口。
+- **选字与确认**　浏览模式保留复制、点击和滚动。调整或取消选区不会创建批注。专用「划文字」仍用于网页禁止选字的情况。桌面在该模式松手即编辑，iOS 沿用系统菜单。保存文字标注仍须填写意见。
+- **位置与归属**　内联页只处理选区。选中时仅报告状态和桌面定位矩形，点击入口后交出原文、前后文和元素选择器。侧栏或全屏载入后，按原文和上下文重新定位，适应不同宽度下的换行。动态页面已移除原文时保留原引用和初始位置。保存后按原网页序号或附件归组。已展开同一网页时继续使用当前侧栏。
+- **验收**　macOS 安装版的隔离提问中，分别拖选内联网页和 HTML 附件的文字，保存并提交。返回的两条文字标注明确归属 `inlineHtml` 和 `attachment`，引文、意见和位置正确。另在 WKWebView 和 Chromium 验证手动预览、同一侧栏再次选字。iPhone 16 Pro 模拟器用[界面测试](../../ios/AskHumanUITests/AskHumanAnnotationUITests.swift)核对内联、全屏、附件和原有正文附注。
 
 ## 8. 工程分期与验证计划
 

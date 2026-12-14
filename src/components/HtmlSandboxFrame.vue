@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { htmlSelectionAction } from "../lib/htmlSelection";
 import { useI18n } from "vue-i18n";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { htmlSandboxRegister, htmlSandboxRelease, openPath } from "../lib/ipc";
@@ -7,6 +8,7 @@ import { effectiveColorScheme } from "../lib/theme";
 import {
   parseAnnotatorSandboxMessage,
   type HtmlAnnotationTool,
+  type HtmlTextPick,
   type HtmlSandboxAnnotatorMessage,
   type SandboxDraftHighlight,
   type SandboxRenderEntry,
@@ -28,6 +30,7 @@ const props = withDefaults(
     mode?: "inline" | "panel";
     title?: string;
     enableAnnotator?: boolean;
+    offerSelection?: boolean;
     /** Let the host search inside the frame; on by default in panel mode only. */
     enableFind?: boolean;
     tool?: HtmlAnnotationTool;
@@ -67,6 +70,20 @@ let loadSeq = 0;
 let disposed = false;
 let lastLinkOpenedAt = 0;
 let annotatorReady = false;
+let pendingSelection: HtmlTextPick | undefined;
+const canOffer = () => !!props.offerSelection && !props.readonly && props.tool === "browse";
+const selection = htmlSelectionAction(t("popup.annotations.add"), canOffer);
+
+function openSelection(pick: HtmlTextPick) {
+  if (!annotatorReady) {
+    pendingSelection = pick;
+    return;
+  }
+  pendingSelection = undefined;
+  postToFrame({ type: "ah-html-open-selection", pick: { ...pick, bbox: { ...pick.bbox }, anchorRect: { ...pick.anchorRect }, viewport: { ...pick.viewport } } });
+}
+
+watch(canOffer, allowed => { if (!allowed) selection.clear(); });
 
 function postToFrame(payload: Record<string, unknown>) {
   const win = frame.value?.contentWindow;
@@ -110,7 +127,7 @@ function focusFrame() {
   frame.value?.focus();
 }
 
-defineExpose({ focusAnnotation, find, findGo, findClear, findSelection, focusFrame });
+defineExpose({ openSelection, focusAnnotation, find, findGo, findClear, findSelection, focusFrame });
 
 function releaseCurrentToken() {
   if (activeToken) {
@@ -124,6 +141,7 @@ async function rebuildDocument() {
   const seq = ++loadSeq;
   releaseCurrentToken();
   annotatorReady = false;
+  selection.clear();
   findClient.reset();
   const nonce = createSandboxNonce();
   activeNonce = nonce;
@@ -176,6 +194,10 @@ function onWindowMessage(event: MessageEvent) {
     annotatorReady = true;
     syncTool();
     syncEntries();
+    if (pendingSelection) openSelection(pendingSelection);
+  } else if (annotatorEvent.type === "selection") {
+    selection.receive(iframe, activeNonce, annotatorEvent);
+    return;
   }
   emit("annotatorEvent", annotatorEvent);
 }
@@ -208,6 +230,7 @@ onBeforeUnmount(() => {
   disposed = true;
   loadSeq += 1;
   window.removeEventListener("message", onWindowMessage);
+  selection.clear();
   findClient.dispose();
   releaseCurrentToken();
 });

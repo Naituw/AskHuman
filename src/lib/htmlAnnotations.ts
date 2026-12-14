@@ -72,7 +72,10 @@ export interface SandboxDraftHighlight {
   bbox: HtmlRect;
 }
 
+export type HtmlTextPick = Extract<HtmlSandboxAnnotatorMessage, { type: "pickText" }>;
+
 export type HtmlSandboxAnnotatorMessage =
+  | { type: "selection"; anchorRect: HtmlAnchorRect | null }
   | {
       type: "ready";
       viewport: HtmlViewport;
@@ -135,7 +138,7 @@ export type HtmlSandboxAnnotatorMessage =
  * Returns the shared zero-dependency annotator script source wrapped inside an IIFE that binds
  * the per-render nonce and postMessage transport inside a private closure before author scripts run.
  */
-export function buildAnnotatorBootstrap(nonce: string): string {
+export function buildAnnotatorBootstrap(nonce: string, selectionOnly = false): string {
   const safeNonce = JSON.stringify(nonce);
   return `(function () {
   "use strict";
@@ -143,7 +146,7 @@ export function buildAnnotatorBootstrap(nonce: string): string {
   var post = window.parent && window.parent !== window
     ? function (msg) { window.parent.postMessage(msg, "*"); }
     : function () {};
-  initAskHumanHtmlAnnotator({ nonce: ${safeNonce}, post: post, isIos: false });
+  initAskHumanHtmlAnnotator({ nonce: ${safeNonce}, post: post, isIos: false, selectionOnly: ${selectionOnly} });
 })();`;
 }
 
@@ -222,6 +225,9 @@ export function parseAnnotatorSandboxMessage(
   const record = data as Record<string, unknown>;
   if (record.nonce !== expectedNonce) return null;
 
+  if (record.type === "ah-html-selection-state") {
+    return { type: "selection", anchorRect: record.hasSelection === true ? parseAnchorRect(record.anchorRect) : null };
+  }
   if (record.type === "ah-html-ready") {
     return {
       type: "ready",

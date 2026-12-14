@@ -74,6 +74,8 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
 
     let id = UUID()
     let content: Content
+    // Keep the sandbox's text anchor intact until the expanded document can relocate it.
+    private(set) var htmlSelection: Data?
 
     init(_ content: Content) { self.content = content }
 
@@ -111,6 +113,9 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
             let rawTool = fields["initialTool"] as? String
             let initialTool = rawTool.flatMap(HtmlAnnotationTool.init(rawValue:)) ?? .browse
             self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false, blockIndex: blockIndex, initialTool: initialTool))
+            if let pick = fields["selection"] as? [String: Any] {
+                htmlSelection = try? JSONSerialization.data(withJSONObject: pick)
+            }
         default:
             return nil
         }
@@ -169,11 +174,13 @@ struct WideBlockViewer: View {
     @State private var wrap: Bool
     @State private var card: Bool
     @State private var source: Bool
+    @State private var htmlSelection: Data?
     @State private var fitRequest = 0
     @State private var markupSize = CGSize(width: 1, height: 1)
 
     init(item: WideBlockItem, htmlComposer: AnswerComposer? = nil, allowsHtmlAnnotations: Bool = false) {
         self.item = item
+        _htmlSelection = State(initialValue: item.htmlSelection)
         self.htmlComposer = htmlComposer
         self.allowsHtmlAnnotations = allowsHtmlAnnotations
         if case .code(_, _, let wrap) = item.content { _wrap = State(initialValue: wrap) }
@@ -221,8 +228,9 @@ struct WideBlockViewer: View {
                             target: .inlineHtml(blockIndex: blockIndex, label: htmlTitle),
                             composer: htmlComposer,
                             allowsAnnotations: allowsHtmlAnnotations,
-                            initialTool: initialTool
+                            initialTool: initialTool, initialSelection: htmlSelection
                         )
+                        .onAppear { htmlSelection = nil }
                     } else {
                         SandboxedHtmlWebView(source: htmlSource)
                             .ignoresSafeArea(.container, edges: .bottom)

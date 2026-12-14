@@ -1,4 +1,8 @@
+import type { HtmlTextPick } from "./htmlAnnotations";
+
 export interface InlineBlockPayload {
+  /** Consumed by the viewer when opening a selection from an inline frame. */
+  htmlSelection?: HtmlTextPick;
   id: string;
   kind: "code" | "table" | "mermaid" | "html";
   title: string;

@@ -576,6 +576,7 @@ button.markdown-image-error { cursor: pointer; }
   letter-spacing: 0.01em;
 }
 .html-preview-canvas {
+  position: relative;
   width: 100%;
   overflow: hidden;
   border-radius: 0 0 var(--radius-md) var(--radius-md);
