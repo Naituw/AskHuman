@@ -903,12 +903,16 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Read from `path`, returning I/O errors (such as sandbox `PermissionDenied`) to the caller
+    /// while falling back to defaults on malformed JSON.
+    pub fn try_load_from(path: &Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&text).unwrap_or_default())
+    }
+
     /// 从指定路径读取；文件缺失或损坏时返回默认配置（容错）。
     pub fn load_from(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Self::default(),
-        }
+        Self::try_load_from(path).unwrap_or_default()
     }
 
     /// 原子写入指定路径（临时文件 + rename）。
@@ -985,6 +989,43 @@ impl AppConfig {
         config
     }
 
+    /// Like `load_without_secrets()`, but propagates filesystem I/O errors (such as sandbox
+    /// `PermissionDenied`) instead of silently falling back to defaults. A missing config file
+    /// still resolves to `Ok(Self::default())`.
+    pub fn try_load_without_secrets() -> std::io::Result<Self> {
+        let primary = paths::config_file();
+        let legacy = (!crate::dev_instance::is_dev_instance()).then(paths::legacy_config_file);
+        Self::try_load_without_secrets_from(&primary, legacy.as_deref())
+    }
+
+    fn try_load_without_secrets_from(
+        primary: &Path,
+        legacy: Option<&Path>,
+    ) -> std::io::Result<Self> {
+        match Self::try_load_from(primary) {
+            Ok(cfg) => {
+                harden_file(primary);
+                if let Some(dir) = primary.parent() {
+                    harden_dir(dir);
+                }
+                return Ok(cfg);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        if let Some(legacy) = legacy {
+            match Self::try_load_from(legacy) {
+                Ok(cfg) => {
+                    harden_file(legacy);
+                    return Ok(cfg);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(Self::default())
+    }
+
     /// Like `load()` but skips OS-keychain secret resolution/migration entirely.
     ///
     /// Use this from paths that only need non-secret config (UI language, theme, window size,
@@ -994,22 +1035,7 @@ impl AppConfig {
     /// macOS, the password prompt an untrusted/ad-hoc-signed binary would otherwise trigger.
     /// Permissions are still hardened (self-heal), matching `load()`.
     pub fn load_without_secrets() -> Self {
-        let primary = paths::config_file();
-        if primary.exists() {
-            harden_file(&primary);
-            if let Some(dir) = primary.parent() {
-                harden_dir(dir);
-            }
-            return Self::load_from(&primary);
-        }
-        if !crate::dev_instance::is_dev_instance() {
-            let legacy = paths::legacy_config_file();
-            if legacy.exists() {
-                harden_file(&legacy);
-                return Self::load_from(&legacy);
-            }
-        }
-        Self::default()
+        Self::try_load_without_secrets().unwrap_or_default()
     }
 
     /// 写入默认位置。Secrets are stripped into the keychain and blanked on disk (plaintext
@@ -1673,5 +1699,33 @@ mod tests {
         AppConfig::default().save_to(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "config file must be owner read/write only");
+    }
+
+    #[test]
+    fn try_load_without_secrets_returns_defaults_when_missing() {
+        let dir = tempdir().unwrap();
+        let primary = dir.path().join("missing.json");
+        let legacy = dir.path().join("legacy-missing.json");
+        let cfg = AppConfig::try_load_without_secrets_from(&primary, Some(&legacy)).unwrap();
+        assert!(!cfg.session_title.enabled());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn try_load_without_secrets_propagates_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let locked_dir = dir.path().join("locked");
+        std::fs::create_dir(&locked_dir).unwrap();
+        let path = locked_dir.join("config.json");
+        std::fs::write(&path, r#"{"sessionTitle":{"enabled":true}}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = AppConfig::try_load_without_secrets_from(&path, None);
+        // Restore permissions before asserting so TempDir cleanup succeeds even on failure.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            let err = err.expect_err("unreadable config must not silently fall back to defaults");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
     }
 }

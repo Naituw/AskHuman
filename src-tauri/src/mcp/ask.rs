@@ -1247,7 +1247,15 @@ fn apply_session_title(
     codex_result: Option<crate::agents::title_sync::CodexTitleResult>,
 ) -> String {
     use crate::agents::title_sync;
-    let cfg = crate::config::AppConfig::load_without_secrets().session_title;
+    let cfg = match crate::config::AppConfig::try_load_without_secrets() {
+        Ok(app) => app.session_title,
+        Err(error) => {
+            return format!(
+                "✗ config: {}",
+                crate::client::diagnostics::error_detail(&error, crate::i18n::Lang::En)
+            );
+        }
+    };
     if !cfg.enabled() {
         return "skipped: disabled".into();
     }

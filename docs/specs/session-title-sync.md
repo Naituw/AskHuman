@@ -78,7 +78,7 @@ AskHuman 界面的展示优先级不变：显式（或被手动改名取代）> 
 
 - `AskHuman agents title [--clear] [-v] [--] <标题>`。标题统一 sanitize：去控制字符（含 ESC / BEL）、去 bidi 控制符、合并空白、超过 64 个显示字符以「…」截断（`-v` 提示被截断）——这是真正的长度保险，提示词里的字数只是软提示。
 - 总开关关闭：整个命令对所有调用者直接 `skipped: disabled`（不动任何层），避免残留的旧规则 / 旧会话继续改名。
-- **CLI 进程**执行 (1)(2)，**daemon** 执行 (3)(4)(5)；各层并行、各自超时；**任何一层失败都不让命令失败（退出码恒 0，只有用法错误例外）**；`-v` 逐层打印 ✓ / – / ✗。
+- **CLI 进程**执行 (1)(2)，**daemon** 执行 (3)(4)(5)；各层并行、各自超时；**任何一层失败都不让命令失败（退出码恒 0，只有用法错误或读取配置遇权限/沙箱阻塞例外）**；`-v` 逐层打印 ✓ / – / ✗。
 - 时延预算：总时限约 3 秒（容器层 3 秒、IPC 500 ms，Claude 设置标题时另留 1 秒核对手动名、原生层每个适配器 1.5 秒；超时者放弃并记日志，不重试）。
 - `--clear` 只清 AskHuman 层显式标题（回落到宿主自己的标题），不还原已写进终端 / 宿主的标题。
 - 无法识别调用者身份：(3)(4)(5) 跳过，(1)(2) 仍执行。
@@ -145,7 +145,7 @@ MCP 变体把命令换成调用 AskHuman MCP 的 `set_session_title` 工具。�
 
 风险：Claude / Codex 的 TUI 自己也会刷终端标题，OSC 2 可能被覆盖；Rex / tmux 改的是容器，不受影响（spike 验证，见 §5.3）。
 
-Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字。保留无法确认由 AskHuman 写入的自定义名，同名跳过写入。读写共用 2.5 秒。仅需要更新时 POST `/product.v1.ConversationService/UpdateConversation`，body `{"conversationId":…, "annotations":{"title":…}}`，头 `Connect-Protocol-Version: 1`、`x-antigravity-csrf-token`。
+Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字（在解析出的全部回环地址间按需回退，兼容 IPv4-only 监听）。AskHuman 首次确认写入前，将 `annotations.title` 视为宿主初始自动标题并允许替换；一旦确认写入过，后续若读到与上次写入值不同的标题（或已标记手动保护），则保留该名称并停止自动命名；同名跳过写入。读写共用 2.5 秒。仅需要更新时 POST `/product.v1.ConversationService/UpdateConversation`，body `{"conversationId":…, "annotations":{"title":…}}`，头 `Connect-Protocol-Version: 1`、`x-antigravity-csrf-token`。
 
 ### 5.2 宿主原生层（P3，daemon）与有效性门槛
 

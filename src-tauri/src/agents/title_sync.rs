@@ -564,12 +564,22 @@ impl AntigravityEnv {
 
 /// Resolve the server address, accepting loopback targets only: the request carries the CSRF
 /// token, which must never leave the machine because an environment variable said so.
-fn loopback_address(address: &str) -> Result<SocketAddr, String> {
-    let resolved = address
+/// Keeps every unique loopback address (for example `[::1]` and `127.0.0.1` for `localhost`) so
+/// requests can fall back when the server listens on only one address family.
+fn loopback_addresses(address: &str) -> Result<Vec<SocketAddr>, String> {
+    let mut resolved = Vec::new();
+    for candidate in address
         .to_socket_addrs()
         .map_err(|error| format!("cannot resolve {address}: {error}"))?
-        .find(|candidate| candidate.ip().is_loopback());
-    resolved.ok_or_else(|| format!("{address} is not a loopback address"))
+    {
+        if candidate.ip().is_loopback() && !resolved.contains(&candidate) {
+            resolved.push(candidate);
+        }
+    }
+    if resolved.is_empty() {
+        return Err(format!("{address} is not a loopback address"));
+    }
+    Ok(resolved)
 }
 
 /// What the language server actually shows, before AskHuman publishes anything.
@@ -600,89 +610,155 @@ struct ConversationState {
     summary: Option<String>,
 }
 
+enum AntigravityPostError {
+    Connect,
+    Other(String),
+}
+
+impl AntigravityPostError {
+    fn into_message(self, method: &str) -> String {
+        match self {
+            Self::Connect => format!("{method} failed"),
+            Self::Other(message) => message,
+        }
+    }
+}
+
+async fn post_antigravity(
+    client: &reqwest::Client,
+    address: SocketAddr,
+    env: &AntigravityEnv,
+    method: &'static str,
+    body: &serde_json::Value,
+) -> Result<Conversation, AntigravityPostError> {
+    let response = client
+        .post(format!(
+            "http://{address}/product.v1.ConversationService/{method}"
+        ))
+        .header("Connect-Protocol-Version", "1")
+        .header("x-antigravity-csrf-token", &env.csrf_token)
+        .json(body)
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_connect() {
+                AntigravityPostError::Connect
+            } else {
+                AntigravityPostError::Other(format!("{method} failed"))
+            }
+        })?;
+    if !response.status().is_success() {
+        return Err(AntigravityPostError::Other(format!(
+            "{method}: HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    let conversation = response
+        .json::<Conversation>()
+        .await
+        .map_err(|_| AntigravityPostError::Other(format!("{method}: invalid conversation")))?;
+    if conversation.id != env.conversation_id {
+        return Err(AntigravityPostError::Other(format!(
+            "{method}: conversation ID mismatch"
+        )));
+    }
+    Ok(conversation)
+}
+
 async fn sync_antigravity(
     env: &AntigravityEnv,
-    address: SocketAddr,
+    addresses: &[SocketAddr],
     title: &str,
 ) -> Result<AntigravityTitle, String> {
     use super::{session_titles, AgentKind};
     use serde_json::json;
 
-    // Connect only to the checked address. The process-local token must never reach
+    // Connect only to the checked loopback addresses. The process-local token must never reach
     // a proxy or a redirect target.
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "cannot create Antigravity client")?;
-    let post = |method: &'static str, body: serde_json::Value| {
-        let request = client
-            .post(format!(
-                "http://{address}/product.v1.ConversationService/{method}"
-            ))
-            .header("Connect-Protocol-Version", "1")
-            .header("x-antigravity-csrf-token", &env.csrf_token)
-            .json(&body);
-        async move {
-            let response = request
-                .send()
-                .await
-                .map_err(|_| format!("{method} failed"))?;
-            if !response.status().is_success() {
-                return Err(format!("{method}: HTTP {}", response.status().as_u16()));
-            }
-            let conversation = response
-                .json::<Conversation>()
-                .await
-                .map_err(|_| format!("{method}: invalid conversation"))?;
-            if conversation.id != env.conversation_id {
-                return Err(format!("{method}: conversation ID mismatch"));
-            }
-            Ok(conversation)
-        }
-    };
     let id = &env.conversation_id;
-    let current = post("GetConversation", json!({"conversationId": id})).await?;
-    if let Some(name) = current.annotations.title.filter(|s| !s.trim().is_empty()) {
-        // Even a proposed name identical to a person's name gives us no right to
-        // change that name on the next task.
+    let get_body = json!({"conversationId": id});
+    let mut active_address = None;
+    let mut current = None;
+    for &address in addresses {
+        match post_antigravity(&client, address, env, "GetConversation", &get_body).await {
+            Ok(conversation) => {
+                active_address = Some(address);
+                current = Some(conversation);
+                break;
+            }
+            Err(AntigravityPostError::Connect) => continue,
+            Err(AntigravityPostError::Other(message)) => return Err(message),
+        }
+    }
+    let (Some(address), Some(current)) = (active_address, current) else {
+        return Err("GetConversation failed".into());
+    };
+    let current_title = current.annotations.title.filter(|s| !s.trim().is_empty());
+    if let Some(manual) = session_titles::antigravity_manual_title(id) {
+        return Ok(AntigravityTitle::Protected(current_title.unwrap_or(manual)));
+    }
+    if let Some(name) = current_title {
+        // Antigravity CLI writes its own opening auto-title into `annotations.title` right after
+        // conversation creation with no author field. Treat an opening title before AskHuman's
+        // first confirmed sync as replaceable, then protect any later out-of-band rename.
         let ours = session_titles::get_entry(AgentKind::Antigravity, id)
             .and_then(|entry| entry.native_synced_title);
-        if ours.as_deref() != Some(&name) {
-            return Ok(AntigravityTitle::Protected(name));
-        }
-        if name == title {
-            return Ok(AntigravityTitle::Unchanged);
+        if let Some(ours) = ours {
+            if ours != name {
+                return Ok(AntigravityTitle::Protected(name));
+            }
+            if name == title {
+                return Ok(AntigravityTitle::Unchanged);
+            }
+        } else if name == title {
+            return Ok(AntigravityTitle::Applied);
         }
     } else if current.state.summary.as_deref() == Some(title) {
         return Ok(AntigravityTitle::Summary);
     }
-    let updated = post(
+    let updated = post_antigravity(
+        &client,
+        address,
+        env,
         "UpdateConversation",
-        json!({
+        &json!({
             "conversationId": id, "annotations": {"title": title}
         }),
     )
-    .await?;
+    .await
+    .map_err(|error| error.into_message("UpdateConversation"))?;
     if updated.annotations.title.as_deref() != Some(title) {
         return Err("UpdateConversation did not confirm the new title".into());
     }
     Ok(AntigravityTitle::Applied)
 }
 
-fn set_antigravity_title(env: &AntigravityEnv, title: &str) -> Result<AntigravityTitle, Layer> {
-    let address =
-        loopback_address(&env.address).map_err(|error| Layer::skipped("antigravity", error))?;
+fn set_antigravity_title_on(
+    env: &AntigravityEnv,
+    addresses: &[SocketAddr],
+    title: &str,
+) -> Result<AntigravityTitle, Layer> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| Layer::failed("antigravity", "cannot start title sync"))?;
     runtime.block_on(async {
-        tokio::time::timeout(ANTIGRAVITY_TIMEOUT, sync_antigravity(env, address, title))
+        tokio::time::timeout(ANTIGRAVITY_TIMEOUT, sync_antigravity(env, addresses, title))
             .await
             .map_err(|_| Layer::failed("antigravity", "title sync timed out"))?
             .map_err(|error| Layer::failed("antigravity", error))
     })
+}
+
+fn set_antigravity_title(env: &AntigravityEnv, title: &str) -> Result<AntigravityTitle, Layer> {
+    let addresses =
+        loopback_addresses(&env.address).map_err(|error| Layer::skipped("antigravity", error))?;
+    set_antigravity_title_on(env, &addresses, title)
 }
 
 // ——— orchestration ———
@@ -798,6 +874,7 @@ pub fn askhuman_layer(outcome: crate::client::SetSessionTitleOutcome) -> Layer {
             None => Layer::done("askhuman", message),
         },
         Outcome::DaemonNotRunning => Layer::skipped("askhuman", "daemon not running"),
+        Outcome::PermissionDenied(detail) => Layer::failed("askhuman", detail),
         Outcome::UnsupportedOrSilent => {
             Layer::skipped("askhuman", "daemon did not acknowledge set-title")
         }
@@ -1405,35 +1482,71 @@ mod tests {
         }
     }
 
+    const AUTO_ANNOTATION: &str = r#"{"id":"conv-1","annotations":{"title":"Auto Title"}}"#;
+    const MANUAL: &str = r#"{"id":"conv-1","annotations":{"title":"Manual Name"}}"#;
+
     #[test]
-    fn antigravity_only_replaces_its_confirmed_title_and_never_claims_a_matching_manual_one() {
+    fn antigravity_replaces_opening_auto_title_and_protects_subsequent_manual_renames() {
         use super::super::{session_titles, AgentKind};
         let dir = tempfile::tempdir().unwrap();
         let server = fake_language_server(&[
             (200, AUTO),
-            (200, FIX),
+            (200, AUTO_ANNOTATION),
             (200, FIX),
             (200, FIX),
             (200, FIX),
             (200, NEXT),
+            (200, MANUAL),
+            (200, MANUAL),
         ]);
         let env = antigravity_env(&server.address);
         let sync = |name| set_antigravity_title(&env, name).unwrap();
         session_titles::with_test_file(&dir.path().join("titles.json"), || {
-            assert_eq!(sync("Auto"), AntigravityTitle::Summary);
-            assert_eq!(
-                sync("Fix auth"),
-                AntigravityTitle::Protected("Fix auth".into())
-            );
             let kind = AgentKind::Antigravity;
+            // Summary matches proposed title: no write needed.
+            assert_eq!(sync("Auto"), AntigravityTitle::Summary);
+            // Opening auto-generated annotations.title before first confirmed sync is replaceable.
+            assert_eq!(sync("Fix auth"), AntigravityTitle::Applied);
             session_titles::set_with_baseline(kind, "conv-1", "Fix auth", None).unwrap();
-            assert_eq!(sync("Next"), AntigravityTitle::Protected("Fix auth".into()));
             assert!(session_titles::mark_native_synced(
                 kind, "conv-1", "Fix auth"
             ));
+            // Same title after sync is a no-op.
             assert_eq!(sync("Fix auth"), AntigravityTitle::Unchanged);
+            // New task while LS still shows AskHuman's confirmed title updates cleanly.
             assert_eq!(sync("Next"), AntigravityTitle::Applied);
+            session_titles::set_with_baseline(kind, "conv-1", "Next", None).unwrap();
+            assert!(session_titles::mark_native_synced(kind, "conv-1", "Next"));
+            // Out-of-band rename after sync is detected and protected.
+            assert_eq!(
+                sync("Later"),
+                AntigravityTitle::Protected("Manual Name".into())
+            );
+            session_titles::protect_antigravity_title("conv-1", "Manual Name");
+            // Once protected, future calls keep protecting even though native_synced_title is None.
+            assert_eq!(
+                sync("Another"),
+                AntigravityTitle::Protected("Manual Name".into())
+            );
         });
+        let writes = server
+            .request
+            .iter()
+            .filter(|raw| raw.contains("/UpdateConversation "))
+            .count();
+        assert_eq!(writes, 2);
+    }
+
+    #[test]
+    fn antigravity_falls_back_across_loopback_addresses() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let server = fake_language_server(&[(200, AUTO), (200, FIX)]);
+        let live_addr: SocketAddr = server.address.parse().unwrap();
+        let env = antigravity_env(&server.address);
+        let result = set_antigravity_title_on(&env, &[refused_addr, live_addr], "Fix auth");
+        assert_eq!(result, Ok(AntigravityTitle::Applied));
         let writes = server
             .request
             .iter()
@@ -1651,6 +1764,11 @@ mod tests {
             askhuman_layer(Outcome::DaemonNotRunning).detail,
             "daemon not running"
         );
+        let denied = askhuman_layer(Outcome::PermissionDenied(
+            "Operation not permitted; access may be blocked by a sandbox".into(),
+        ));
+        assert_eq!(denied.status, Status::Failed);
+        assert!(denied.detail.contains("blocked by a sandbox"));
         assert_eq!(
             askhuman_layer(Outcome::UnsupportedOrSilent).status,
             Status::Skipped

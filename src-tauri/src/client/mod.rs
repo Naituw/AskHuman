@@ -902,6 +902,8 @@ pub enum SetSessionTitleOutcome {
     Handled(String),
     /// Daemon is not running (not started on purpose).
     DaemonNotRunning,
+    /// Connecting to the daemon IPC socket was blocked by permissions or a sandbox.
+    PermissionDenied(String),
     /// Connected to a daemon that did not answer (e.g. older build ignoring `set-title`).
     UnsupportedOrSilent,
 }
@@ -949,8 +951,15 @@ pub fn set_session_title(
     };
     rt.block_on(async {
         use tokio::io::AsyncWriteExt;
-        let Ok((mut reader, mut writer)) = connect_split().await else {
-            return SetSessionTitleOutcome::DaemonNotRunning;
+        let (mut reader, mut writer) = match connect_split().await {
+            Ok(pair) => pair,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return SetSessionTitleOutcome::PermissionDenied(diagnostics::error_detail(
+                    &error,
+                    crate::i18n::Lang::En,
+                ));
+            }
+            Err(_) => return SetSessionTitleOutcome::DaemonNotRunning,
         };
         if ipc::write_msg(&mut writer, &msg).await.is_err() {
             return SetSessionTitleOutcome::DaemonNotRunning;

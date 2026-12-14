@@ -103,11 +103,14 @@ hook 取出标题时核对当前显式标题和转录中的自定义名，忽略
 
 ## 6. Antigravity 与容器层
 
-`agy 1.5.28` 内置的 ConversationService 说明区分了 `annotations.title`（自定义名）和 `state.summary`（没有自定义名时使用的自动摘要）。前者未记录作者。旧版在原生写入和 AskHuman 更新之间没有传回结果。模拟服务收到三次相同标题写入，AskHuman 历史只有一条。模拟原生写入失败时，AskHuman 仍会显示未生效的新名字。
+`agy 1.5.30` 真机复核发现两处与内置接口说明不同的实际行为：
 
-现在每次改名先读当前会话。已有自定义名只有和最近确认写入的 `nativeSyncedTitle` 相同才允许替换。其他自定义名按手动名展示，通知 Agent 停止命名。旧版本没有记录写入结果，所以旧名字也受保护。若同名，只读一次。自动摘要同名也不写入自定义名。
+1. `ANTIGRAVITY_LS_ADDRESS` 为 `localhost:<port>`，macOS 默认先解析到 `[::1]`，但 LS 只监听 IPv4 `127.0.0.1`；现在 `title_sync` 解析并保留全部回环地址，连接失败时在回环地址间回退（token 仍不出本机）。
+2. 新会话创建后 1–5 秒内，`agy` 会把自动生成的英文标题直接写入 `annotations.title`（`annotations/<id>.pbtxt`），而 `state.summary` 保存的是首条用户提问原文，且接口与 `.pbtxt` 均无作者字段。若将 AskHuman 首次同步前已存在的 `annotations.title` 一律视为手动改名，会导致所有新会话被误判为受保护。
 
-更新响应必须确认同一会话和提议的名字。读取失败、更新失败或返回内容不符时不发布新名，下一次调用重新读取。原生请求共用 2.5 秒预算。测试使用本机隔离的回环服务，未改真实 Antigravity 会话。
+因此现在每次改名先读当前会话：已被标记为手动保护的会话始终保留原名；AskHuman 尚未确认写入过该会话（`nativeSyncedTitle` 为空）时，将已有 `annotations.title` 视为初始自动标题并允许首次更新；一旦 AskHuman 确认写入过，后续若读到与最近确认写入值不同的 `annotations.title`，即判定为用户手动改名，保留原名并通知 Agent 停止命名。若同名，只读一次；自动摘要同名也不写入。
+
+更新响应必须确认同一会话和提议的名字。读取失败、更新失败或返回内容不符时不发布新名，下一次调用重新读取。原生请求共用 2.5 秒预算。此外，沙箱阻止读取 `~/.askhuman/config.json`（`PermissionDenied`）时，不再静默回落成 `skipped: disabled`，而是明确报权限/沙箱错误以便沙箱内 Agent 触发绕过沙箱重试。
 
 Antigravity 的 LS `UpdateConversation` 从 dotfiles 的 `agent-title` 搬进 AskHuman（P2），由命令进程自己调用（令牌只在 Agent 的进程环境里，且只连回环地址），所以不由 daemon 调用（`native_title::daemon_writes`）。终端容器（Rex / tmux / Zellij / OSC 2）属于容器层，不在本文范围。
 

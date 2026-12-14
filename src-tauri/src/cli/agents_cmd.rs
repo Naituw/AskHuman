@@ -339,7 +339,10 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             return super::title_history_cmd::history_cmd(json, lang);
         }
     };
-    let cfg = crate::config::AppConfig::load_without_secrets().session_title;
+    let cfg = match crate::config::AppConfig::try_load_without_secrets() {
+        Ok(app) => app.session_title,
+        Err(error) => return Err(crate::client::diagnostics::error_detail(&error, lang)),
+    };
     if !cfg.enabled() {
         if verbose {
             print_line("skipped: disabled");
