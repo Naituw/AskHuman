@@ -30,8 +30,6 @@ export function useRequestPage(deps: {
   beginMixedSend: (plan: MixedSendPlan) => void;
   pending: (id: string) => boolean;
   mixedSendFailed: (id: string, reason: "member" | "answer") => void;
-  /** The check on a card that holds nothing: take just this note as received. */
-  acknowledge?: (id: string) => void;
 }) {
   const rowFor = (id: string) => deps.projection.value.byMember.get(id);
   const rowOf = (id: string) => rowFor(id)?.representativeId ?? id;
@@ -401,7 +399,6 @@ export function useRequestPage(deps: {
   const shared = {
     openId, open, leave, finish, clear, escapeKey, action, sending, busy, keyOnFinish, noteList, sendPage, sendKey, finishReplyForSend,
     sent, wakeOpen, dismissWake, confirmWake, mixedPage, mixedFinishId,
-    acknowledge: (id: string) => { deps.acknowledge?.(id); },
     routeSpeech: (onQuestion: () => void) => {
       if (mixedPage.value) {
         const reply = focusedOpenReply();

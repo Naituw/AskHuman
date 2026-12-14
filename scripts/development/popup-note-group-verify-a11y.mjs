@@ -6,7 +6,6 @@ import { VISIBLE } from "./popup-note-group-verify-ime.mjs";
 
 const checks = (selector, name, role = "button", expanded) => ({ selector, name, role, expanded });
 const ghost = checks(".ng-ghost", "回复这条", "button", false);
-const ack = checks(".ng-ack", "只收这条");
 const copy = checks(".mt-btn:has(.mt-copy)", "复制 Message");
 const source = checks(".mt-btn:not(:has(.mt-copy))", "查看源码");
 const picture = checks(".img-btn", "添加图片");
@@ -16,7 +15,6 @@ const reply = "回滚已核对";
 const bubble = checks(".ng-bubble-text", reply, "button", false);
 const edit = checks(".ng-bubble-actions button:first-child", "修改", "button", false);
 const clear = checks(".ng-bubble-actions button:last-child", "删除这条回复");
-const todo = { ...checks(".todo-toggle", "待办 1", "button", false), member: null };
 
 function controls(member, ...entries) {
   return entries.map(entry => ({ ...entry, member }));
@@ -26,13 +24,14 @@ function card(index, waiting = false) {
     ? ["report.md", "details.txt"].map((file, i) =>
       checks(`[data-attachment-index="${i}"]`, `/tmp/n2/${file}`, "group"))
     : [];
-  return controls(`n${index}`, ...(waiting ? [] : [ack]), checks("a", `Review note ${index}`, "link"),
-    ...files, copy, source, ...(waiting ? [bubble, edit, clear] : [ghost]));
+  return controls(`n${index}`, copy, source, checks("a", `Review note ${index}`, "link"),
+    ...files, ...(waiting ? [bubble, edit, clear] : [ghost]));
 }
 
 function locate({ member, selector }) {
   return member ? `${VISIBLE} [data-note-member="${member}"] ${selector}` : `${VISIBLE} ${selector}`;
 }
+const axName = node => node?.name?.value.replaceAll("\u2060", "").trim();
 function axProperty(node, name) {
   return node.properties?.find(property => property.name === name)?.value.value;
 }
@@ -50,7 +49,11 @@ async function assertSourceOrder() {
       source = [descriptor.template?.content, ...descriptor.styles.map(style => style.content)].join("\n");
     }
     source = source.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, "");
-    assert.doesNotMatch(source, /(?:^|[;{]|style=["'])\s*order\s*:/m, `${file.pathname}: CSS order`);
+    // The workspace also orders footer buttons and recommendation badges outside the note cards.
+    const styles = file.pathname.endsWith("/workspace.css")
+      ? source.split("}").filter(rule => /\.(ng-|note-(?!footer))/.test(rule)).join("}")
+      : source;
+    assert.doesNotMatch(styles, /(?:^|[;{]|style=["'])\s*order\s*:/m, `${file.pathname}: CSS order`);
     assert.doesNotMatch(source, /\btabindex\s*=\s*["']\s*\+?[1-9]\d*\s*["']/i, `${file.pathname}: positive tabindex`);
   }
 }
@@ -58,12 +61,13 @@ async function assertSourceOrder() {
 await assertSourceOrder();
 await runVerification(async client => {
   const { send, evaluate, drive, wait, open, navigate, base } = client;
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("DOM.enable");
   await send("Accessibility.enable");
   const tab = reverse => drive([{ key: reverse ? "Shift+Tab" : "Tab" }]);
   const text = str => JSON.stringify(str);
   const content = `${VISIBLE} .content`;
-  const nextCard = controls("n3", ack)[0];
+  const nextCard = card(3)[0];
 
   async function axTree() {
     return (await send("Accessibility.getFullAXTree")).nodes;
@@ -79,7 +83,7 @@ await runVerification(async client => {
     const matched = await evaluate(`document.activeElement.matches(${text(locate(expected))})`);
     const id = await backendNode("document.activeElement");
     const node = (await axTree()).find(node => node.backendDOMNodeId === id && !node.ignored);
-    const actual = node && { name: node.name?.value.trim(), role: node.role.value, expanded: axProperty(node, "expanded") };
+    const actual = node && { name: axName(node), role: node.role.value, expanded: axProperty(node, "expanded") };
     const { name, role, expanded } = expected;
     assert.ok(matched, `${label}: expected ${expected.member ?? "page"} ${expected.selector}, got ${JSON.stringify(actual)}`);
     assert.deepEqual(actual, { name, role, expanded }, `${label}: ${expected.member ?? "page"} ${expected.selector}`);
@@ -97,10 +101,10 @@ await runVerification(async client => {
 
   async function openPage(holdSubmit) {
     await open({ start: [1, 2, 3], others: [90], controls: "", holdSubmit });
-    await wait("three links, two attachments and one Todo", `
+    await wait("three links and two attachments without a Todo picker", `
       verify.content().querySelectorAll(".note-message a").length === 3 &&
       verify.content().querySelectorAll(".attachment").length === 2 &&
-      verify.content().querySelector(".todo-toggle[aria-expanded=false]")
+      !verify.content().querySelector(".todo-toggle")
     `);
     await drive([{ key: "Escape" }]);
     await wait("all replies quiet", 'verify.content().querySelectorAll("[data-reply-state=quiet]").length === 3');
@@ -133,7 +137,7 @@ await runVerification(async client => {
     const focusables = contentNodes.filter(node => axProperty(node, "focusable"));
     assert.deepEqual(focusables.map(node => node.backendDOMNodeId), controls, "AX focusable reading order");
     const visitFocusables = visitNodes.filter(node => axProperty(node, "focusable"));
-    for (const node of visitFocusables) assert.ok(node.name?.value.trim(), `unnamed ${node.role.value} (DOM ${node.backendDOMNodeId})`);
+    for (const node of visitFocusables) assert.ok(axName(node), `unnamed ${node.role.value} (DOM ${node.backendDOMNodeId})`);
     const emptyGroups = visitNodes.filter(node => node.role.value === "group" && !node.childIds?.length);
     assert.deepEqual(emptyGroups, [], "empty groups");
     await send("Runtime.releaseObjectGroup", { objectGroup: "note-a11y" });
@@ -153,9 +157,7 @@ await runVerification(async client => {
     for (let i = 1; i < entries.length; i++) {
       const before = entries[i - 1], after = entries[i];
       const a = measurements.boxes[i - 1], b = measurements.boxes[i];
-      if (before.selector === source.selector && after.selector === ghost.selector) {
-        assert.ok(b.right <= a.x && a.y < b.bottom && b.y < a.bottom, "quiet reply shares the tools row to its left");
-      } else if (a.y < b.bottom && b.y < a.bottom) {
+      if (a.y < b.bottom && b.y < a.bottom) {
         assert.ok(a.right <= b.x, `${before.selector} must be left of ${after.selector}`);
       } else {
         assert.ok(a.bottom <= b.y, `${before.selector} must be above ${after.selector}`);
@@ -170,7 +172,7 @@ await runVerification(async client => {
       await drive([{ type: reply }, { key: "Meta+Enter" }]);
       await wait("n2 waiting", 'verify.pane("n2").dataset.replyState === "waiting"');
     }
-    const entries = [...card(1), ...card(2, waiting), ...card(3), todo];
+    const entries = [...card(1), ...card(2, waiting), ...card(3)];
     await visualOrder(entries);
     await auditTree(entries);
     const previous = await evaluate(`(() => {
@@ -181,12 +183,8 @@ await runVerification(async client => {
     assert.equal(previous, true, "seed the tab traversal before the first card");
     await walk(waiting ? "waiting forward" : "quiet forward", entries);
     await tab(false);
-    await at("after Todo", { ...checks(".btn-later", "稍后回答"), member: null });
+    await at("after last reply", { ...checks(".btn-later", "稍后回答"), member: null });
     await walk(waiting ? "waiting reverse" : "quiet reverse", entries.toReversed(), true);
-
-    await drive([{ click: locate(todo) }]);
-    await wait("Todo expanded", 'verify.content().querySelector(".todo-toggle[aria-expanded=true]")');
-    await at("Todo expanded", { ...todo, expanded: true });
   }
 
   for (const filled of [false, true]) for (const reverse of [false, true]) {
@@ -195,12 +193,13 @@ await runVerification(async client => {
     if (filled) await drive([{ type: reply }]);
     const label = `${filled ? "filled" : "empty"} editor ${reverse ? "reverse" : "forward"}`;
     console.log(JSON.stringify({ label, initial: await at(label, controls("n2", editor)[0]) }));
-    const exit = reverse ? controls("n2", source)[0] : nextCard;
+    const beforeEditor = card(2).slice(0, -1);
+    const exit = reverse ? beforeEditor.at(-1) : nextCard;
     const steps = reverse ? [exit] : [...controls("n2", ...(filled ? [finish, picture] : [picture])), exit];
     await walk(label, steps, reverse);
     const state = filled ? "waiting" : "quiet";
     assert.equal(await evaluate('verify.pane("n2").dataset.replyState'), state, label);
-    await walk(`${label} continues`, reverse ? controls("n2", copy) : controls("n3", checks("a", "Review note 3", "link")), reverse);
+    await walk(`${label} continues`, reverse ? [beforeEditor.at(-2)] : controls("n3", source), reverse);
     await walk(`${label} returns after folding`, [
       exit,
       controls("n2", filled ? reverse ? bubble : clear : ghost)[0],
@@ -215,14 +214,14 @@ await runVerification(async client => {
     const hit = document.elementFromPoint(x + width / 2, y + height / 2);
     return [root.hasAttribute("data-sent"), getComputedStyle(root).pointerEvents, hit !== null && !root.contains(hit)];
   })`);
-  assert.deepEqual(sent, Array.from({ length: 4 }, () => [true, "none", true]), "all n1 sent roots ignore pointer input");
+  assert.deepEqual(sent, Array.from({ length: 3 }, () => [true, "none", true]), "all n1 sent roots ignore pointer input");
   const nodes = await axTree();
-  for (const expected of [...controls("n1", checks("a", "Review note 1", "link"), copy, source, ghost), todo]) {
+  for (const expected of card(1)) {
     const id = await backendNode(`document.querySelector(${text(locate(expected))})`);
     const node = nodes.find(node => node.backendDOMNodeId === id && !node.ignored);
-    assert.equal(node?.name?.value.trim(), expected.name, `sending: AX still exposes ${expected.selector}`);
+    assert.equal(axName(node), expected.name, `sending: AX still exposes ${expected.selector}`);
   }
-  console.log(JSON.stringify({ sending: { noPointerRoots: sent.length, axIncludesSentContentAndTodo: true } }));
+  console.log(JSON.stringify({ sending: { noPointerRoots: sent.length, axIncludesSentContent: true } }));
   const button = `${content} > .question-skip`;
   const question = `${content} [data-note-member=q1]`;
   const answer = `${question}.question-pane textarea`;
@@ -285,8 +284,8 @@ await runVerification(async client => {
     const row = (await axTree()).find(node => node.backendDOMNodeId === rowId && !node.ignored);
     assert.equal(row.role.value, "button");
     assert.match(row.name.value, lang === "en"
-      ? /^2 notes and 1 question: Add the idempotency key now\?.*Codex.*Review the pairing timeout/
-      : /^共 2 条留言和 1 个提问：.*要现在加幂等键吗？.*Codex.*核对配对接口的超时处理/);
+      ? /^2 notes and 1 question: Add the idempotency key now\?.*Review the pairing timeout/
+      : /^共 2 条留言和 1 个提问：.*要现在加幂等键吗？.*核对配对接口的超时处理/);
     const rest = await evaluate(`(() => {
       const scroller = verify.content(), skip = document.querySelector(${text(button)});
       const snapshot = () => ({
@@ -316,13 +315,20 @@ await runVerification(async client => {
     const clip = await evaluate(`getComputedStyle(document.querySelector(${text(button)})).clipPath`);
     assert.equal(clip, "none", "keyboard focus reveals the control");
     await insideScroller(button);
-    const betweenLabels = await evaluate(`(() => {
-      const skip = document.querySelector(${text(button)}).getBoundingClientRect();
+    const clearance = await evaluate(`(() => {
+      const link = document.querySelector(${text(button)});
+      const pane = link.closest(".popup-main");
       const head = verify.content().querySelector(".ng-head");
-      return skip.left > head.querySelector("time").getBoundingClientRect().right &&
-        skip.right < head.querySelector(".ng-ack").getBoundingClientRect().left;
+      const skip = link.getBoundingClientRect();
+      const label = head.querySelector("time").getBoundingClientRect();
+      const tools = head.querySelector(".msg-tools").getBoundingClientRect();
+      const width = pane.style.width;
+      pane.style.width = "320px";
+      const narrowGap = head.getBoundingClientRect().top - link.getBoundingClientRect().bottom;
+      pane.style.width = width;
+      return [skip.left - label.right, tools.left - skip.right, narrowGap];
     })()`);
-    assert.equal(betweenLabels, true, "the focused pill leaves both the note label and its check unobscured");
+    assert.ok(clearance.every(gap => gap >= 4), `the focus ring must clear the date and both tools: ${clearance}`);
     if (output) {
       await evaluate("verify.paint()");
       const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true });

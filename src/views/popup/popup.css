@@ -1897,13 +1897,12 @@ mark.popup-find-hit-current,
 /* Why a note did not go, under its card. */
 .ng-error { margin: 6px 2px 0; font-size: 12px; line-height: 1.5; }
 
-/* A card's head: the tag, the time, and (only on a card that holds nothing) the small check that takes just this note. */
+/* Card label, time and message tools. */
 .ng-head, .note-head { display: flex; align-items: center; gap: 8px; min-height: 24px; min-width: 0; }
 .note-head { min-height: 28px; margin-bottom: -4px; }
 .note-head .note-tag { align-self: center; }
 .ng-head .note-tag { flex: none; }
 :is(.note-head, .ng-head) .msg-tools { margin: 0 0 0 auto; }
-.ng-head .ng-ack + .msg-tools { margin-left: 0; }
 :is(.note-head, .ng-head) .mt-btn { width: 28px; height: 28px; padding: 0; }
 .ng-time { font-size: 11.5px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .ng-ico {
@@ -1913,7 +1912,6 @@ mark.popup-find-hit-current,
 .ng-ico:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
 .ng-ico:focus-visible { box-shadow: var(--focus-ring); }
 .ng-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.ng-ack { margin-left: auto; }
 
 /* A card's place to reply: a quiet row, the field, or the bubble of a reply that waits for the page to be sent. */
 .ng-reply { display: flex; flex-direction: column; min-width: 0; }
@@ -2761,7 +2759,8 @@ mark.an-draft {
   z-index: 40;
   pointer-events: none;
 }
-.an-fab {
+/* Match .attachment-preview button so the same opaque action wins over any webpage. */
+button.an-fab {
   position: absolute;
   z-index: 1;
   box-sizing: border-box;
@@ -2784,7 +2783,7 @@ mark.an-draft {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 }
 .an-fab svg { color: var(--accent-annotation); }
-.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-overlay)); }
+button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-overlay)); }
 .an-fab:disabled { color: var(--text-tertiary); }
 .an-fab:disabled svg { color: var(--text-tertiary); }
 .an-editor {

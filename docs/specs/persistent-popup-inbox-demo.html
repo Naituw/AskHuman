@@ -1197,7 +1197,7 @@ footer button{padding:6px 8px}
 #desk .noteTop{gap:8px;min-height:30px}
 #desk .noteKind{font-weight:560;padding:2px 7px;border-radius:5px;line-height:1.5}
 #desk .noteCard{--action-ink:color-mix(in srgb,var(--note-ink) 85%,var(--ink))}
-#desk .noteCard :is([data-receive],[data-reply],[data-done],[data-retry-note],[data-wake-note]){
+#desk .noteCard :is([data-reply],[data-done],[data-retry-note],[data-wake-note]){
   color:var(--action-ink);min-height:30px;padding:5px 10px;line-height:1.5
 }
 #desk .noteCard .noteActions [data-reply]{min-width:0;justify-content:flex-start;white-space:nowrap;gap:0;overflow-wrap:normal}
@@ -1206,7 +1206,7 @@ footer button{padding:6px 8px}
 #desk .noteActions .flex{min-width:0}
 #desk .noteCard :is([data-reply]:has(.replySummary),[data-done]){background:color-mix(in srgb,var(--note) 10%,transparent)}
 #desk .noteCard [data-done] kbd{color:inherit;opacity:.85}
-#desk .noteCard :is([data-receive],[data-reply],[data-done],[data-retry-note],[data-wake-note],button.icon):is(:hover,:focus-visible){
+#desk .noteCard :is([data-reply],[data-done],[data-retry-note],[data-wake-note],button.icon):is(:hover,:focus-visible){
   background:color-mix(in srgb,var(--note) 18%,transparent);color:var(--action-ink)
 }
 #desk .noteCard button:focus-visible{outline:2px solid var(--note);outline-offset:1px}
@@ -2306,7 +2306,7 @@ function notes(){
   $('notes').innerHTML=items.map(n=>{
     const unavailable=n.mode==='off',has=noteHasContent(q,n)
     return '<article data-note="'+n.i+'" class="noteCard'+(n.report?' report':'')+'"><div class="noteTop"><span class="noteKind">'+(n.report?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>离开报告':'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>留言')+'</span><time>'+noteTime(q,n).slice(0,5)+'</time>'+
-      '<button data-receive="'+n.i+'" '+(has?'hidden':'')+'>只收这条</button></div><p class="noteText">'+text(n.raw?'**'+n.body+'**':n.body)+'</p>'+
+      '</div><p class="noteText">'+text(n.raw?'**'+n.body+'**':n.body)+'</p>'+
       '<div class="noteActions">'+(unavailable?'<small>暂不可回复</small>':n.edit?'': '<button data-reply="'+n.i+'">'+(noteHasReply(n)?'<span class="replySummary">修改回复 · '+text(n.draft.trim()||n.files.join('、'))+'</span>':'回复这条')+'</button>')+
       (noteHasReply(n)||unavailable&&has?'<button data-clear-note="'+n.i+'">'+(unavailable?'清空草稿':'清空回复')+'</button>':'')+'<span class="flex"></span><button class="icon" data-note-copy="'+n.i+'" aria-label="复制留言">'+$('copy').innerHTML+'</button><button class="icon" data-note-source="'+n.i+'" aria-label="留言源码" aria-pressed="'+!!n.raw+'">'+$('raw').innerHTML+'</button></div>'+
       (n.edit&&!unavailable?'<div class="noteFiles">'+uploadButtons(n.files,0,n)+'</div><textarea rows="2" data-response="'+n.i+'" aria-label="回复第 '+(n.i+1)+' 条留言" placeholder="回复这条留言…">'+text(n.draft)+'</textarea><div class="noteActions">'+
@@ -2453,8 +2453,8 @@ function dropRow(q){
   }else if(q===current){notes();paintList();footer()}
   else paintList()
 }
-function receive(q,subset){
-  for(const n of subset)markReceived(q,n)
+function receive(q){
+  for(const n of pendingNotes(q))markReceived(q,n)
   dropRow(q)
 }
 const markText=m=>'附注「'+m.quote+'」 '+m.memo
@@ -2579,7 +2579,6 @@ $('notes').oninput=e=>{
   if(!e.target.hasAttribute('data-response'))return
   const n=current.notes[e.target.dataset.response]
   n.draft=e.target.value
-  e.target.closest('.noteCard').querySelector('[data-receive]').hidden=noteHasContent(current,n)
   paintList();footer()
 }
 $('notes').onfocusin=()=>footer()
@@ -2600,7 +2599,6 @@ $('reading').addEventListener('click',e=>{
   if(!card)return
   const n=q.notes[card.dataset.note]
   if('reply'in d||'done'in d)editNote(n,'reply'in d)
-  if('receive'in d)receive(q,[n])
   if('clearNote'in d){
     const belongs=file=>q.replyFiles?.[file]?.note===n.i
     if(belongs(q.file))changeFile(null)
@@ -3031,7 +3029,6 @@ function addFile(q,name,index=q===current?actionIndex():q.step,n){
     if(!n.edit)editNote(n,true)
     const card=$('notes').querySelector('[data-note="'+n.i+'"]')
     card.querySelector('.noteFiles').innerHTML=uploadButtons(files,index,n)
-    card.querySelector('[data-receive]').hidden=true
   }else if(q.questions)groupFiles(index)
   paintList();footer()
 }
@@ -3364,7 +3361,7 @@ $('theme').onclick = () => { $('theme').textContent = desk.classList.toggle('lig
 
 function ackGroup(id){
   const q=queue.find(q=>q.id===Number(id))
-  if(q&&canAck(q))receive(q,pendingNotes(q))
+  if(q&&canAck(q))receive(q)
   closeMenus()
 }
 $('list').oncontextmenu=e=>{

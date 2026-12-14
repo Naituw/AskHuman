@@ -180,8 +180,6 @@ export interface PageMemberLink {
   finish(id: string): void;
   /** The cross on a waiting reply: its words, pictures and files go. */
   clear(id: string): void;
-  /** The check on a card that holds nothing: just this note is received (H4). */
-  acknowledge(id: string): void;
 
   // ---- The footer (H8) ----
   /** What the footer's button does to the page: the heaviest of the cards that hold something (wake > interject > acknowledge). */

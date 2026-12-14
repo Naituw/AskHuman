@@ -17,7 +17,10 @@ const { t } = useI18n();
 <style scoped>
 .question-skip {
   position: absolute;
-  inset-inline-end: calc(var(--space-4) + 36px);
+  align-self: flex-end;
+  /* Keep the first header's two 28px tools, their gap and the focus ring clear. */
+  margin-inline-end: calc(2 * 28px + 4px + var(--space-2));
+  margin-block-start: calc(var(--space-4) + 3px);
   z-index: 2;
   border: 0;
   cursor: pointer;
@@ -29,5 +32,12 @@ const { t } = useI18n();
   background: color-mix(in srgb, var(--accent) 13%, var(--surface-overlay));
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+@container (max-width: 400px) {
+  .question-skip:focus-visible {
+    position: static;
+    align-self: center;
+    margin: 0;
+  }
 }
 </style>

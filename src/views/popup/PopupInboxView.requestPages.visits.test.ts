@@ -390,7 +390,7 @@ describe("request page visits", () => {
     expect(heads[2].get(".question-card-tag").text()).toBe("Question");
     expect(heads[2].find(".question-card-tag svg circle").exists()).toBe(true);
     expect(heads[2].findAll("svg")).toHaveLength(1);
-    expect(heads.map(head => head.find(".ng-ack").exists())).toEqual([true, true, false]);
+    for (const head of heads) expect(head.find("button:not(.msg-tools button)").exists()).toBe(false);
   });
 
   it("keeps the relative time and the original card shape when only the question remains", async () => {

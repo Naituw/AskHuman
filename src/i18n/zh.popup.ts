@@ -215,7 +215,7 @@ export default {
       wakeSend: "唤醒并发送",
       unavailable: "这条留言目前无法接收回复。",
       // A note group page (docs/specs/agent-note-groups.md): names only, no sentences (G8).
-      cardTag: "留言", reply: "回复这条", done: "完成", edit: "修改", clear: "删除这条回复", ackOne: "只收这条", receivedAll: "全部已收到",
+      cardTag: "留言", reply: "回复这条", done: "完成", edit: "修改", clear: "删除这条回复", receivedAll: "全部已收到",
     },
     loading: "加载中…",
     drop: {

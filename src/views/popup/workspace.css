@@ -519,11 +519,10 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .ng-head .ng-time { color:var(--text-secondary); }
 .inbox-workspace .ng-head .mt-ico { width:15px; height:15px; flex:none; }
 .inbox-workspace .ng-ghost { margin-left:0; }
-.inbox-workspace .ng-ico.ng-ack, .inbox-workspace .ng-ghost, .inbox-workspace .ng-finish { cursor:pointer; min-height:28px; }
-.inbox-workspace .ng-head[data-away-report] .ng-ack { color:var(--ws-report); }
+.inbox-workspace .ng-ghost, .inbox-workspace .ng-finish { cursor:pointer; min-height:28px; }
 .inbox-workspace .content.ng-flat > .ng-reply + .ng-head { margin-top:6px; border-top:var(--hairline) solid var(--ws-rule); padding-top:16px; }
 .inbox-workspace .ng-head .note-tag { border-radius:5px; padding:3px 6px; font-size:11px; border:1px solid color-mix(in srgb,currentColor 18%,transparent); }
-.inbox-workspace .ng-ico.ng-ack, .inbox-workspace .ng-ghost {
+.inbox-workspace .ng-ghost {
   width:auto; padding-inline:8px; color:var(--ws-note); font-size:12px; border-radius:var(--ws-radius);
 }
 .inbox-workspace .q-card.workspace-numbered {
@@ -653,7 +652,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   display:inline; font-size:11px; margin-left:0; padding:0; color:inherit; opacity:.88; background:none; border:0; box-shadow:none;
 }
 :root:not(.macos) .inbox-workspace .popup-main .footer.workspace-navigation { --submit-width:116px; }
-.inbox-workspace .ng-head .ng-ico.ng-ack, .inbox-workspace .ng-ghost { padding-inline:10px; }
+.inbox-workspace .ng-ghost { padding-inline:10px; }
 @container (max-width:540px) {
   .inbox-workspace .popup-main .footer .btn { padding-inline:8px; }
   .inbox-workspace .popup-main .footer.workspace-navigation { --action-gap:6px; }

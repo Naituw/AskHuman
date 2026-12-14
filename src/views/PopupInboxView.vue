@@ -323,7 +323,6 @@ const pageController = useRequestPage({
   beginMixedSend,
   pending: id => !terminals.has(id) && requests.value.some(request => request.requestId === id),
   mixedSendFailed: (id, reason) => { batchErrors.set(id, t(reason === "answer" ? "popup.inbox.batchAnswerChanged" : "popup.inbox.batchMemberUnavailable")); },
-  acknowledge: id => acknowledgeNote(id),
 });
 /** The requests a list row stands for: a group's notes that have not ended (oldest first), or the request itself. */
 function rowMembers(id: string) {
@@ -2057,12 +2056,6 @@ function cancelSnapshot(all: boolean) {
 }
 // "All received" on a folded row (docs/specs/agent-note-groups.md H3): each note is marked received on its own, as closing the
 // window does (N5). A note that holds a reply, an annotation or a file keeps it from being one click: the content would be lost.
-// The check on a card that holds nothing (H4): this note alone is taken as received, and its card leaves the page.
-function acknowledgeNote(id: string) {
-  const request = requests.value.find(r => r.requestId === id);
-  if (blocked.value || !request || drafts.value.has(id)) return;
-  dismissSnapshot([request]);
-}
 function acknowledgeRow(id: string) {
   const row = pageController.rowFor(id);
   if (blocked.value || !row?.canAcknowledgeAll) return;

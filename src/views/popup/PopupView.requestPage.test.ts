@@ -504,18 +504,16 @@ describe("a request page at work", () => {
       expect(footerText()).toContain("Wake");
     });
 
-    it("offers the check only on a card that holds nothing, and takes just that note as received", async () => {
+    it("keeps only message tools in each header and receives the group from the footer", async () => {
       await mountInbox();
-      const check = (id: string) => head(id).querySelector<HTMLButtonElement>(".ng-ack");
-      expect([check("n1"), check("n2"), check("n3")].map(Boolean)).toEqual([true, true, true]);
-      await type("n2", "a reply on two");
-      expect([check("n1"), check("n2"), check("n3")].map(Boolean)).toEqual([true, false, true]);
-      check("n1")!.click();
-      await flushPromises();
-      expect(sent()).toEqual(["n1"]);
-      // The page goes on without that card, and nothing else on it moved.
-      expect(cards()).toEqual(["n2", "n3"]);
-      expect(box("n2").value).toBe("a reply on two");
+      for (const id of ["n1", "n2", "n3"]) {
+        const buttons = head(id).querySelectorAll("button");
+        expect(buttons).toHaveLength(2);
+        expect([...buttons].every(button => button.closest(".msg-tools"))).toBe(true);
+      }
+      expect(footerText()).toContain("Received all");
+      await sendPage();
+      expect(sent()).toEqual(["n1", "n2", "n3"]);
     });
   });
 
@@ -569,10 +567,9 @@ describe("a request page at work", () => {
       expect(Array.from(list.querySelectorAll(".an-num")).map(el => el.textContent)).toEqual(["1", "1", "2"]);
     });
 
-    it("sends a card's notes with that card's own send, and the card that holds them is not offered the check", async () => {
+    it("sends a card's notes with that card's own send", async () => {
       await mountInbox();
       await annotate("n2", "regression tests", "was it tested?");
-      expect(head("n2").querySelector(".ng-ack")).toBeNull();
       expect(footerText()).toContain("Interject");
       await sendPage();
       expect(sends().map(entry => entry.requestId)).toEqual(["n1", "n2", "n3"]);
@@ -656,17 +653,15 @@ describe("a request page at work", () => {
       expect(calls("popup_inbox_idle")).toHaveLength(1);
     });
 
-    it("does not send the page twice while it is going, and offers no check on a card meanwhile", async () => {
+    it("does not send the page twice while it is going", async () => {
       await mountInbox();
-      expect(document.querySelectorAll(".ng-ack")).toHaveLength(3);
       let release!: () => void;
       held.set("n1", new Promise<void>(resolve => { release = resolve; }));
       mainButton().click();
       await flushPromises();
-      // The first note is on its way, the others wait their turn; nobody can take one of them away from under the send.
+      // The first note is on its way, the others wait their turn.
       expect(sent()).toEqual(["n1"]);
       expect(mainButton().disabled).toBe(true);
-      expect(document.querySelectorAll(".ng-ack")).toHaveLength(0);
       mainButton().click();
       release();
       await flushPromises();

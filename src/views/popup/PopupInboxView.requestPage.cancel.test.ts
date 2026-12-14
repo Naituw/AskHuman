@@ -816,22 +816,16 @@ describe("canceling a real mixed request page", () => {
     expect(rows()).toEqual([]);
   });
 
-  it.each(["card", "row"])("keeps the old %s acknowledgement timing without waiting for its terminal", async entry => {
+  it("acknowledges the whole row without waiting for terminal events", async () => {
     const wire = host();
     await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2));
-    const single = entry === "card";
-    await rig.inbox.get(single ? '.ng-head[data-note-member="n1"] .ng-ack' : '.inbox-entry:has([data-inbox-row="n1"]) .flag-ack').trigger("click");
+    await rig.inbox.get('.inbox-entry:has([data-inbox-row="n1"]) .flag-ack').trigger("click");
     await flushPromises();
     expect(wire.calls).toEqual([noteCall("n1")]);
     await wire.settle("n1");
-    if (single) {
-      expect(wire.calls).toEqual([noteCall("n1")]);
-      expect(rows()).toEqual(["n2"]);
-    } else {
-      expect(wire.calls).toEqual([noteCall("n1"), noteCall("n2")]);
-      await wire.settle("n2");
-      expect(rows()).toEqual([]);
-    }
+    expect(wire.calls).toEqual([noteCall("n1"), noteCall("n2")]);
+    await wire.settle("n2");
+    expect(rows()).toEqual([]);
   });
 
   it("traps dialog keys and opens the original close dialog through the window shortcut", async () => {
