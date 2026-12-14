@@ -13,10 +13,12 @@ const EVENT: &str = "popup-app-active";
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use tauri::{AppHandle, Emitter, Manager};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
+    static APP_ACTIVE: AtomicBool = AtomicBool::new(false);
     static RESTORED: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> =
         std::sync::Mutex::new(None);
 
@@ -30,9 +32,26 @@ mod platform {
         ) -> i32;
     }
 
+    pub fn is_app_active() -> bool {
+        APP_ACTIVE.load(Ordering::SeqCst)
+    }
+
     extern "C" fn changed(active: i32) {
+        let is_active = active != 0;
+        APP_ACTIVE.store(is_active, Ordering::SeqCst);
         if let Some(app) = APP.get() {
-            let _ = app.emit(super::EVENT, active != 0);
+            if is_active
+                && app
+                    .try_state::<crate::app::popup_inbox::Inbox>()
+                    .is_some_and(|i| i.persistent())
+            {
+                if let Some(main) = app.get_webview_window("popup") {
+                    if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false) {
+                        crate::app::macos_notify::clear_all(app);
+                    }
+                }
+            }
+            let _ = app.emit(super::EVENT, is_active);
         }
     }
 
@@ -93,15 +112,17 @@ mod platform {
     pub fn observe(window: &tauri::WebviewWindow) -> tauri::Result<bool> {
         let _ = APP.set(window.app_handle().clone());
         // SAFETY: called on the main thread with the live popup's NSWindow.
-        Ok(unsafe {
+        let active = unsafe {
             ah_popup_activation_observe(window.ns_window()?, changed, minimized, screens_changed)
                 != 0
-        })
+        };
+        APP_ACTIVE.store(active, Ordering::SeqCst);
+        Ok(active)
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use platform::{observe_mini, restore_minimized};
+pub(super) use platform::{is_app_active, observe_mini, restore_minimized};
 
 /// Starts reporting changes (idempotent) and returns whether this process is the active application right now.
 /// The page asks once after it listens; later changes arrive as `popup-app-active` events.

@@ -177,6 +177,10 @@ async fn background_peer_ready() -> bool {
 }
 
 pub(crate) async fn open_inbox() -> Result<(), String> {
+    open_inbox_target("").await
+}
+
+pub(crate) async fn open_inbox_target(request_id: &str) -> Result<(), String> {
     ensure_running().await.map_err(|e| e.to_string())?;
     let (_, mut writer) = connect_split().await.map_err(|e| e.to_string())?;
     ipc::write_msg(
@@ -187,7 +191,19 @@ pub(crate) async fn open_inbox() -> Result<(), String> {
         },
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if !request_id.is_empty() {
+        ipc::write_msg(
+            &mut writer,
+            &ClientMsg::FocusRequest {
+                request_id: request_id.to_owned(),
+                settings_tab: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Unlike a normal focus request, opening settings needs to know when to use

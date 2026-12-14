@@ -656,6 +656,8 @@ pub struct ExperimentalConfig {
     pub persistent_inbox: bool,
     pub inbox_mini_style: InboxMiniStyle,
     pub inbox_raise_on_ask: bool,
+    /// Post native macOS notifications when new requests arrive while the persistent inbox is in the background.
+    pub inbox_system_notifications: bool,
 }
 
 impl Default for ExperimentalConfig {
@@ -669,6 +671,7 @@ impl Default for ExperimentalConfig {
             persistent_inbox: false,
             inbox_mini_style: InboxMiniStyle::default(),
             inbox_raise_on_ask: false,
+            inbox_system_notifications: true,
         }
     }
 }
@@ -1537,6 +1540,10 @@ mod tests {
         assert!(!old.persistent_inbox);
         assert_eq!(old.inbox_mini_style, InboxMiniStyle::Card);
         assert!(!old.inbox_raise_on_ask);
+        assert!(old.inbox_system_notifications);
+        let disabled: ExperimentalConfig =
+            serde_json::from_str(r#"{"inboxSystemNotifications":false}"#).unwrap();
+        assert!(!disabled.inbox_system_notifications);
         let line: ExperimentalConfig =
             serde_json::from_str(r#"{"inboxMiniStyle":"line"}"#).unwrap();
         assert_eq!(line.inbox_mini_style, InboxMiniStyle::Line);

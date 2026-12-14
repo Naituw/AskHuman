@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsContext } from "./context";
 import SRow from "./shell/SRow.vue";
 import SSwitch from "./shell/SSwitch.vue";
 import SSeg from "./shell/SSeg.vue";
+
+interface NotificationStatusPayload {
+  supported: boolean;
+  status: string;
+}
 
 const { t } = useI18n();
 const { config, persist } = useSettingsContext();
@@ -14,6 +21,73 @@ const styles = computed(() => [
   { value: "card" as const, label: t("settings.experimental.miniCard") },
   { value: "line" as const, label: t("settings.experimental.miniLine") },
 ]);
+
+const systemNotificationsEnabled = computed({
+  get: () => options.value.inboxSystemNotifications ?? true,
+  set: (value: boolean) => {
+    options.value.inboxSystemNotifications = value;
+  },
+});
+
+const notificationsSupported = ref(false);
+const notificationStatus = ref<string>("unknown");
+let unlistenStatus: UnlistenFn | null = null;
+let disposed = false;
+
+async function refreshNotificationStatus() {
+  try {
+    const result = await invoke<NotificationStatusPayload>("inbox_notification_status");
+    if (disposed || !result) return;
+    notificationsSupported.value = !!result.supported;
+    notificationStatus.value = result.status || "unknown";
+  } catch {
+    // Non-Tauri test environments or unsupported builds leave the row hidden.
+  }
+}
+
+async function onToggleSystemNotifications() {
+  await persist();
+  if (systemNotificationsEnabled.value && notificationStatus.value === "notDetermined") {
+    try {
+      const result = await invoke<NotificationStatusPayload>("inbox_notification_request_permission");
+      if (!disposed && result) {
+        notificationStatus.value = result.status || notificationStatus.value;
+      }
+    } catch {
+      // Permission request failure is non-fatal; status refresh will reflect OS state.
+    }
+  }
+}
+
+async function openNotificationSettings() {
+  try {
+    await invoke("inbox_notification_open_settings");
+  } catch {
+    // Best-effort System Settings deep link.
+  }
+}
+
+onMounted(() => {
+  void refreshNotificationStatus();
+  window.addEventListener("focus", refreshNotificationStatus);
+  void listen<string>("inbox-notification-status", (event) => {
+    if (!disposed && typeof event.payload === "string") {
+      notificationStatus.value = event.payload;
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenStatus = fn;
+    })
+    .catch(() => {});
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  window.removeEventListener("focus", refreshNotificationStatus);
+  unlistenStatus?.();
+  unlistenStatus = null;
+});
 </script>
 
 <template>
@@ -23,6 +97,29 @@ const styles = computed(() => [
   <SRow class="inbox-option" :title="t('settings.experimental.raiseOnAsk')" :tip="t('settings.experimental.raiseOnAskTip')">
     <SSwitch v-model="options.inboxRaiseOnAsk" :label="t('settings.experimental.raiseOnAsk')"
       testid="inbox-raise-on-ask" @change="persist" />
+  </SRow>
+  <SRow
+    v-if="notificationsSupported"
+    class="inbox-option"
+    :title="t('settings.experimental.systemNotifications')"
+    :tip="t('settings.experimental.systemNotificationsTip')"
+    :sub="systemNotificationsEnabled && notificationStatus === 'denied' ? t('settings.experimental.systemNotificationsDenied') : undefined"
+  >
+    <button
+      v-if="systemNotificationsEnabled && notificationStatus === 'denied'"
+      type="button"
+      class="btn"
+      data-testid="inbox-system-notifications-open-settings"
+      @click="openNotificationSettings"
+    >
+      {{ t("settings.experimental.systemNotificationsOpenSettings") }}
+    </button>
+    <SSwitch
+      v-model="systemNotificationsEnabled"
+      :label="t('settings.experimental.systemNotifications')"
+      testid="inbox-system-notifications"
+      @change="onToggleSystemNotifications"
+    />
   </SRow>
 </template>
 

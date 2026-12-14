@@ -175,6 +175,38 @@ fn build_swift_bridges(manifest_dir: &str) {
         lib_path.display()
     );
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+
+    // Compile the standalone AskHuman Inbox.app native helper executable and embed it at build time.
+    let helper_src = swift_dir.join("inbox-helper/main.swift");
+    println!("cargo:rerun-if-changed={}", helper_src.display());
+    let helper_out = Path::new(&out_dir).join("askhuman-inbox-helper");
+    let mut helper_cmd = Command::new(swiftc.trim());
+    helper_cmd.args([
+        "-target",
+        &triple,
+        "-sdk",
+        sdk_path.trim(),
+        "-swift-version",
+        "5",
+        "-O",
+        "-module-cache-path",
+        module_cache
+            .to_str()
+            .expect("Swift module cache path must be UTF-8"),
+        "-framework",
+        "AppKit",
+        "-framework",
+        "UserNotifications",
+        "-o",
+    ]);
+    helper_cmd.arg(&helper_out);
+    helper_cmd.arg(&helper_src);
+    let helper_status = helper_cmd
+        .status()
+        .expect("failed to invoke swiftc for inbox helper");
+    if !helper_status.success() {
+        panic!("swiftc failed to build AskHuman Inbox helper (target={triple})");
+    }
 }
 
 /// Directory for the Clang/Swift module cache (`.pcm` files, about 240 MiB).

@@ -6367,6 +6367,8 @@ async fn on_config_changed(state: &Arc<ServerState>) {
         general["persistentInbox"] = serde_json::Value::Bool(new.experimental.persistent_inbox);
         general["inboxRaiseOnAsk"] = serde_json::json!(new.experimental.inbox_raise_on_ask);
         general["inboxMiniStyle"] = serde_json::json!(new.experimental.inbox_mini_style);
+        general["inboxSystemNotifications"] =
+            serde_json::Value::Bool(new.experimental.inbox_system_notifications);
         broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
     }
     if old.general.menu_bar_icon != new.general.menu_bar_icon

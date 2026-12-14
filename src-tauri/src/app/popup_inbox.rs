@@ -485,6 +485,7 @@ impl Inbox {
                     let (width, height) = super::popup_size::workspace_size(&config.channels.popup);
                     let _ = window.set_size(tauri::LogicalSize::new(width, height));
                 }
+                super::macos_notify::warmup(app, true);
             } else {
                 super::inbox_window::clear(app);
             }
@@ -1125,6 +1126,16 @@ impl Inbox {
                 {
                     super::inbox_window::update_style(app, style);
                 }
+                if let Some(enabled) = general
+                    .get("inboxSystemNotifications")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    if enabled {
+                        super::macos_notify::warmup(app, self.persistent());
+                    } else {
+                        super::macos_notify::clear_all(app);
+                    }
+                }
                 // Native materials must follow the theme before the WebView updates its colors.
                 if let Some(theme) = general.get("theme").and_then(serde_json::Value::as_str) {
                     crate::commands::apply_theme_to_windows(app, theme);
@@ -1196,6 +1207,7 @@ pub(super) fn setup(
 ) -> tauri::Result<()> {
     let (generation, recovered) = ipc.host.expect("shared popup requires a host lease");
     app.manage(super::inbox_window::Mini::default());
+    app.manage(super::macos_notify::MacNotifier::default());
     app.manage(
         Inbox::new(ipc.gui_tx, generation, recovered)
             .with_recovery(ipc.recoverable)
@@ -1210,6 +1222,7 @@ pub(super) fn setup(
         state.pin_preference = pin_preference;
     }
     let app = app.handle().clone();
+    super::macos_notify::warmup(&app, persistent);
     super::gui_host::watch_setup_changes(app.clone());
     crate::preferences_sync::watch_settings(app.clone());
     tauri::async_runtime::spawn(async move {

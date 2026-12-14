@@ -213,6 +213,7 @@ pub fn clear(app: &AppHandle) {
     hide(app);
     app.state::<Mini>().cancel_flights(app);
     *app.state::<Mini>().list.lock().unwrap() = None;
+    super::macos_notify::clear_all(app);
     #[cfg(target_os = "macos")]
     if let Some(main) = app.get_webview_window("popup") {
         let _ = main.set_badge_count(None);
@@ -618,12 +619,14 @@ pub async fn popup_workspace(
         }
         Action::Foreground => {
             if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(true) {
+                super::macos_notify::clear_all(app);
                 return_to_main(app, &main).map_err(|e| e.to_string())?;
             }
             Ok(())
         }
         Action::Reveal => {
             let _guard = mini.transition.lock().await;
+            super::macos_notify::clear_all(app);
             open(app, &main, &inbox, true).await?;
             Ok(())
         }
@@ -716,6 +719,49 @@ pub async fn popup_workspace(
             }
             let to_main = raise || (expanded && !main.is_minimized().unwrap_or(false));
             let visible = mini.requested.load(Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            {
+                let live_ids: std::collections::HashSet<String> = list
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.members.iter().cloned())
+                    .collect();
+                super::macos_notify::retain_pending(app, &live_ids);
+                if let Some(arrival_id) = arrival.as_deref() {
+                    let config = crate::config::AppConfig::load_without_secrets();
+                    let main_foreground = super::popup_activation::is_app_active()
+                        && main.is_visible().unwrap_or(false)
+                        && !main.is_minimized().unwrap_or(false);
+                    let mini_handles_arrival = !to_main;
+                    if super::macos_notify::should_post_notification(
+                        config.experimental.inbox_system_notifications,
+                        delivery == Delivery::Quiet,
+                        main_foreground,
+                        mini_handles_arrival,
+                    ) {
+                        if let Some(row) = list
+                            .rows
+                            .iter()
+                            .find(|r| r.members.iter().any(|id| id == arrival_id))
+                        {
+                            let payload = super::macos_notify::build_payload(
+                                arrival_id,
+                                &row.title,
+                                &row.body,
+                                &row.question,
+                                &row.agent,
+                                row.session.as_deref(),
+                                row.project.as_deref(),
+                                row.host.as_deref(),
+                            );
+                            let play_system_sound = super::macos_notify::should_use_system_sound(
+                                &config.general.popup_sound,
+                            );
+                            super::macos_notify::post(app, payload, play_system_sound);
+                        }
+                    }
+                }
+            }
             #[cfg(target_os = "linux")]
             if !visible && !super::popup_preview::can_position(&main.as_ref().window()) {
                 if let Some(id) = arrival.as_ref().filter(|_| !to_main) {

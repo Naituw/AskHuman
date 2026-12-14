@@ -277,7 +277,10 @@ pub fn dispatch() {
             {
                 crate::app::run_settings(crate::config::AppConfig::load_without_secrets());
             }
-            if let Err(err) = tauri::async_runtime::block_on(crate::client::open_inbox()) {
+            let focus_id = argv.get(2).map(String::as_str).unwrap_or("");
+            if let Err(err) =
+                tauri::async_runtime::block_on(crate::client::open_inbox_target(focus_id))
+            {
                 eprintln!("AskHuman: {err}");
                 exit(1);
             }

@@ -12,6 +12,7 @@ mod invoke;
 pub mod linked_files;
 #[cfg(target_os = "linux")]
 mod linux_dpi;
+pub mod macos_notify;
 pub mod popup_activation;
 pub(crate) mod popup_canvas;
 pub mod popup_draft;

@@ -1596,6 +1596,7 @@ export interface ExperimentalConfig {
   persistentInbox: boolean;
   inboxMiniStyle: "list" | "card" | "line";
   inboxRaiseOnAsk: boolean;
+  inboxSystemNotifications: boolean;
 }
 
 /** iCloud todo sync settings (the on/off switch is a marker file, not config; spec todo-sync §8). */
