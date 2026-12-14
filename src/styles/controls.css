@@ -807,7 +807,8 @@ button.markdown-image-error { cursor: pointer; }
 }
 /* In messages and files, the toolbar follows the block. The host supplies its paper color. */
 .scrolling-block-tools .blk-bar { position: static; }
-.scrolling-block-tools .table-block.has-bar:not(.is-card) > .blk-bar {
+.scrolling-block-tools .table-block.has-bar > .blk-bar {
+  margin-bottom: 0;
   padding: 0;
   border: 0;
   border-bottom: var(--hairline) solid var(--md-table-border);
