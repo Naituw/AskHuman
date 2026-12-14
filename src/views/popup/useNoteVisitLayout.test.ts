@@ -33,6 +33,30 @@ describe("mixed visit layout", () => {
     } finally { scope.stop(); }
   });
 
+  it("anchors a visible file in a note when the message text has scrolled away", async () => {
+    const content = document.createElement("div");
+    content.innerHTML = '<div class="note-message"><div data-find-seg="message"></div><div class="attachments"><div class="attachment"></div></div></div>';
+    const card = content.querySelector<HTMLElement>(".note-message")!;
+    const file = card.querySelector<HTMLElement>(".attachment")!;
+    content.getBoundingClientRect = () => new DOMRect(0, 0, 500, 200);
+    Object.defineProperties(content, { scrollHeight: { value: 800 }, clientHeight: { value: 200 } });
+    content.scrollTop = 240;
+    card.getBoundingClientRect = () => new DOMRect(0, -200, 500, 300);
+    let fileTop = 260;
+    file.getBoundingClientRect = () => new DOMRect(0, fileTop - content.scrollTop, 100, 32);
+    const scope = effectScope();
+    const layout = ref({ ids: ["n1"], flat: false, shown: true });
+    scope.run(() => {
+      useNoteVisitLayout(shallowRef(content), layout, vi.fn(), vi.fn());
+      watch(layout, () => { fileTop += 40; });
+    });
+    try {
+      layout.value = { ids: ["n1", "n2"], flat: true, shown: true };
+      await nextTick();
+      expect(file.getBoundingClientRect().top).toBe(20);
+    } finally { scope.stop(); }
+  });
+
   it("never registers the sequential question pane as an entering note reply", async () => {
     const content = document.createElement("div");
     const question = document.createElement("div");

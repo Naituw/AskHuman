@@ -34,14 +34,21 @@ function readAnchor(content: HTMLElement, before: Layout, after: Layout) {
     if (id === undefined || !survivors.has(id)) continue;
     const rect = root.getBoundingClientRect();
     if (!inView(rect, viewport)) continue;
-    if (root.hasAttribute("data-find-seg")) {
-      const line = visibleText(root, viewport, rect);
-      const fragment = line ?? Array.from(root.children).find(el => inView(el.getBoundingClientRect(), viewport)) ?? root;
-      return { id, root, fragment, oldY: fragment.getBoundingClientRect().top - viewport.top };
-    }
-    if (root.matches(".attachments")) {
-      const fragment = Array.from(root.querySelectorAll(".attachment")).find(el => inView(el.getBoundingClientRect(), viewport));
-      if (fragment) return { id, root, fragment, oldY: fragment.getBoundingClientRect().top - viewport.top };
+    // Notes keep their message text and attachments together. Questions use separate roots.
+    const parts = root.matches(".note-message") ? root.children : [root];
+    for (const part of parts) {
+      if (!(part instanceof HTMLElement)) continue;
+      if (part.hasAttribute("data-find-seg")) {
+        const bounds = part.getBoundingClientRect();
+        if (!inView(bounds, viewport)) continue;
+        const line = visibleText(part, viewport, bounds);
+        const fragment = line ?? Array.from(part.children).find(el => inView(el.getBoundingClientRect(), viewport)) ?? part;
+        return { id, root, fragment, oldY: fragment.getBoundingClientRect().top - viewport.top };
+      }
+      if (part.matches(".attachments")) {
+        const fragment = Array.from(part.querySelectorAll(".attachment")).find(el => inView(el.getBoundingClientRect(), viewport));
+        if (fragment) return { id, root, fragment, oldY: fragment.getBoundingClientRect().top - viewport.top };
+      }
     }
     if (root.matches(".question-pane, .q-card")) return { id, root, fragment: root, oldY: rect.top - viewport.top };
   }
@@ -110,7 +117,7 @@ export function useNoteVisitLayout(
       for (const root of content.children) {
         if (!(root instanceof HTMLElement) || !root.dataset.noteMember || !entering.includes(root.dataset.noteMember)
           || root.dataset.noteMember === after.questionId) continue;
-        // Vue updates the pane's classes again when the default editor opens.
+        // The reply pane also updates its own classes while entering.
         if (root.classList.contains("question-pane")) enteringReplies.add(root);
         else root.classList.add("ng-card-enter");
       }

@@ -271,7 +271,7 @@ describe("notes on the Agent's text", () => {
       interaction = () => agentNote("interject");
       const w = await mountPopup();
       expect(w.get(".note-tag").text()).toBe("Note · no reply needed");
-      expect(w.get(".note-tag").attributes("data-away-report")).toBeUndefined();
+      expect(w.get(".note-head").attributes("data-away-report")).toBeUndefined();
       expect(w.get(".note-message").attributes("data-away-report")).toBeUndefined();
       expect(w.get(".note-message").text()).toContain("The migration drops");
       expect(answerBox(w).attributes("placeholder")).toBe("Reply to this note");
@@ -293,7 +293,7 @@ describe("notes on the Agent's text", () => {
       });
       const w = await mountPopup();
       expect(w.get(".note-tag").text()).toBe("Away report · no reply needed");
-      expect(w.get(".note-tag").attributes("data-away-report")).toBe("true");
+      expect(w.get(".note-head").attributes("data-away-report")).toBe("true");
       expect(w.get(".note-message").attributes("data-away-report")).toBe("true");
       // It is still a note: no question header, one way to receive it, a reply that can wake the Agent.
       expect(w.find(".q-header").exists()).toBe(false);

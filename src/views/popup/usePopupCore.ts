@@ -1105,6 +1105,7 @@ export function usePopupCore(scope?: PopupScope) {
       todosLoaded.value &&
       !!projectPath.value &&
       !!request.value &&
+      !isNote.value &&
       !liveTodoOptions.value &&
       (!request.value.message.development || !!request.value.message.development.testProfile) &&
       (verticalMode.value || current.value === total.value - 1)

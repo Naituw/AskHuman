@@ -7,7 +7,8 @@ export function noteRoots(content: HTMLElement, id: string) {
 }
 
 export function noteRoot(content: HTMLElement, id: string, selector: string) {
-  return content.querySelector<HTMLElement>(`:scope > ${selector}[data-note-member="${CSS.escape(id)}"]`);
+  const member = `:scope > [data-note-member="${CSS.escape(id)}"]`;
+  return content.querySelector<HTMLElement>(`${member}:is(${selector}), ${member} ${selector}`);
 }
 
 export function noteHeads(content: HTMLElement) {

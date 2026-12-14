@@ -142,7 +142,8 @@ describe("a session's notes as one page", () => {
       expect(reply(id)).not.toBeNull();
     }
     const content = noteContent(shown()!);
-    expect(root("n3").parentElement).toBe(content);
+    expect(root("n3").parentElement).toBe(memberRoot("n3", ".note-message"));
+    expect(root("n3").parentElement!.parentElement).toBe(content);
     expect(reply("n3").parentElement).toBe(content);
   });
 

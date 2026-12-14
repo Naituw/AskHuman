@@ -549,13 +549,11 @@ describe("the todo lists of a request page", () => {
       expect(calls("todos_complete")).toEqual([expect.objectContaining({ project: "/project", id: "a" })]);
     });
 
-    it("shares the checkless layout with the add row on a note", async () => {
+    it("hides the inline todo section when a note cannot attach todo picks", async () => {
       interaction = (id) => ask(id, { async: true, replyMode: "interject", message: { text: "A note", files: [] } });
       const { wrapper } = await mountRequest();
-      await openSection(wrapper);
-      const group = wrapper.get(".todo-options.static");
-      expect(group.find(".check").exists()).toBe(false);
-      expect(group.find(".todo-add-wrap").exists()).toBe(true);
+      expect(wrapper.find(".todo-section").exists()).toBe(false);
+      expect(wrapper.find(".todo-add-wrap").exists()).toBe(false);
     });
 
     it("keeps ✓ ✕ and the add row on a strict choice, where the rows themselves are not choices", async () => {

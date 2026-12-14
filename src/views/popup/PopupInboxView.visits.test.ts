@@ -174,7 +174,7 @@ describe("inbox visits", () => {
   function expectCurrent(representative: string, ownerId: string, occurrence: number, grouped = true) {
     const current = pane(representative).get(".popup-find-hit-current").element;
     const segment = current.closest<HTMLElement>("[data-find-seg]")!;
-    expect(segment.dataset.noteMember ?? segment.closest<HTMLElement>("[data-inbox-request]")!.dataset.inboxRequest).toBe(ownerId);
+    expect(segment.closest<HTMLElement>("[data-note-member]")?.dataset.noteMember ?? segment.closest<HTMLElement>("[data-inbox-request]")!.dataset.inboxRequest).toBe(ownerId);
     expect(segment.dataset.findSeg).toBe(grouped ? `${ownerId}:message` : "message");
     expect(Array.from(segment.querySelectorAll("[data-popup-find]")).indexOf(current)).toBe(occurrence);
   }
@@ -230,7 +230,10 @@ describe("inbox visits", () => {
       expect(cardIds(representative)).toEqual(ids);
       for (const id of ids) {
         const roots = noteRoots(contentOf(representative), id);
-        expect(roots.map(root => root.matches(".ng-head, .note-message, .msg-tools, .question-pane"))).toEqual([true, true, true, true]);
+        expect(roots).toHaveLength(3);
+        expect(roots[0].querySelector(".msg-tools")).not.toBeNull();
+        expect(roots[1].matches(".note-message")).toBe(true);
+        expect(roots[2].matches(".question-pane")).toBe(true);
         for (const root of roots) expect(root.parentElement).toBe(before.content);
       }
       expect(lostFocus).not.toHaveBeenCalled();
@@ -318,7 +321,7 @@ describe("inbox visits", () => {
   it("keeps every reply folded when a new note arrives while focus is elsewhere", async () => {
     await mountInbox(note("n1"), note("n2"));
     expect(pane("n1").find("textarea").exists()).toBe(false);
-    const source = pane("n1").get<HTMLButtonElement>('.content > .msg-tools[data-note-member="n1"] button:last-child').element;
+    const source = pane("n1").get<HTMLButtonElement>('.content > .ng-head[data-note-member="n1"] .msg-tools button:last-child').element;
     source.focus();
     expect(document.activeElement).toBe(source);
 
@@ -370,7 +373,7 @@ describe("inbox visits", () => {
       root.dispatchEvent(finish);
     }
     expect(entered()).toEqual([]);
-    await pane("n1").get('.content > .msg-tools[data-note-member="n2"] button:last-child').trigger("click");
+    await pane("n1").get('.content > .ng-head[data-note-member="n2"] .msg-tools button:last-child').trigger("click");
     expect(entered()).toEqual([]);
   });
 
@@ -454,7 +457,7 @@ describe("inbox visits", () => {
       expectCurrent(representative, "n2", 1, owners.length > 1);
       expect(findCount(representative)).toBe(label);
       expect(findMarks(representative).map(hit =>
-        hit.element.closest<HTMLElement>("[data-find-seg]")!.dataset.noteMember ?? representative
+        hit.element.closest<HTMLElement>("[data-note-member]")?.dataset.noteMember ?? representative
       )).toEqual(owners.flatMap(id => [id, id]));
     }
 
@@ -474,7 +477,7 @@ describe("inbox visits", () => {
     const content = pane("n1").get<HTMLElement>(".content").element;
     vi.spyOn(content, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 400));
     content.scrollTop = 193;
-    const toggle = pane("n1").get('.msg-tools[data-note-member="n3"] button:last-child');
+    const toggle = pane("n1").get('.ng-head[data-note-member="n3"] .msg-tools button:last-child');
 
     for (const tag of ["PRE", "DIV"]) {
       await toggle.trigger("click");
@@ -736,7 +739,7 @@ describe("inbox visits", () => {
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "popup_inbox_activate")).toEqual([]);
   });
 
-  it("places the representative banner first and its Todo section after the last member", async () => {
+  it("keeps the representative banner and opens project todos outside a note-only page", async () => {
     const other = { ...verification, worktree: "/work/second", testProfile: "profile" };
     await mountInbox(note("n1", "s1", { ...verification, testProfile: "profile" }), note("n2", "s1", other), note("n3"));
     const content = contentOf("n1");
@@ -751,19 +754,17 @@ describe("inbox visits", () => {
     expect(content.querySelectorAll('[data-testid="dev-verification-banner"]')).toHaveLength(1);
     expect(content.firstElementChild).toBe(banner());
     expect(banner().querySelector(".dev-worktree")!.textContent).toBe("tree");
-    expect(content.lastElementChild!.matches(".todo-section")).toBe(true);
-    expect(content.querySelectorAll(".todo-section")).toHaveLength(1);
+    expect(content.querySelector(".todo-section")).toBeNull();
     await sendTodoKey();
-    expect(content.querySelector(".todo-section .todo-add-input")).not.toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "open_todos")).toHaveLength(1);
 
     await end("n1");
     expect(contentOf("n2")).toBe(content);
     expect(content.firstElementChild).toBe(banner());
     expect(banner().querySelector(".dev-worktree")!.textContent).toBe("second");
-    expect(content.lastElementChild!.matches(".todo-section")).toBe(true);
-    expect(content.querySelector(".todo-section .todo-add-input")).toBeNull();
+    expect(content.querySelector(".todo-section")).toBeNull();
     await sendTodoKey();
-    expect(content.querySelectorAll(".todo-section .todo-add-input")).toHaveLength(1);
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "open_todos")).toHaveLength(2);
   });
 
   it("prepares a never-opened group's representative when a drop targets its newest note", async () => {

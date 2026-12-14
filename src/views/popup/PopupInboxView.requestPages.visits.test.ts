@@ -95,6 +95,33 @@ describe("request page visits", () => {
     expect(field.value).toBe("reply draft");
   });
 
+  it.each([false, true])("keeps files inside their own note without a count heading or inline todos (persistent %s)", async persistent => {
+    if (persistent) rig.workspace();
+    const first = note("n1", 1);
+    const second = note("n2", 2);
+    for (const item of [first, second]) {
+      if (item.interaction.type !== "ask") throw new Error("Expected a note");
+      const message = item.interaction.request.message;
+      message.files = [{ path: "/tmp/photo.png", name: "photo.png", size: 12, isImage: true }];
+      if (item === second) message.text = "";
+    }
+    rig.initialFocus("n1");
+    await mountInbox(first);
+    const page = pane("n1");
+    const file = page.get(".note-message .attachment").element;
+    expect(page.find(".note-head .msg-tools").exists()).toBe(true);
+    expect(page.find(".att-caption, .content > .msg-tools, .todo-section").exists()).toBe(false);
+    await arrive(second);
+    expect(page.get('.note-message[data-note-member="n1"] .attachment').element).toBe(file);
+    expect(page.get('.note-message[data-note-member="n2"] .attachment').text()).toContain("photo.png");
+    expect(page.find('.ng-head[data-note-member="n2"] .msg-tools').exists()).toBe(false);
+    expect(page.find(".att-caption, .content > .msg-tools, .todo-section").exists()).toBe(false);
+    await arrive(ask("q1", 3));
+    expect(pane("q1").find(".todo-section").exists()).toBe(true);
+    await end("q1");
+    expect(pane("n1").find(".todo-section").exists()).toBe(false);
+  });
+
   async function slowQuestion() {
     await mountInbox(note("n1", 1), note("n2", 2));
     const existing = frame("n1");
@@ -629,7 +656,7 @@ describe("request page visits", () => {
     const reply = initial.get(".question-pane").element;
     await rig.openReply("n1");
     const field = initial.get("textarea").element;
-    const todo = initial.get(".todo-section").element;
+    expect(initial.find(".todo-section").exists()).toBe(false);
     const dock = initial.get(".composer-dock-target").element;
     const init = deferred();
     rig.initGate.set("q1", init.promise);
@@ -647,12 +674,12 @@ describe("request page visits", () => {
     expect(current.get(".brand-time").element).toBe(time);
     expect(current.get(".question-pane").element).toBe(reply);
     expect(current.get("textarea").element).toBe(field);
-    expect(current.get(".todo-section").element).toBe(todo);
+    expect(current.find(".todo-section").exists()).toBe(false);
     expect(current.get(".composer-dock-target").element).toBe(dock);
     expect(current.find(".ng-flat, .ng-head, .is-collapsible, [data-note-member], [data-note-end-row]").exists()).toBe(false);
     const questionStatus = current.get(".question-status");
     expect(questionStatus.attributes("role")).toBe(status === "loading" ? "status" : "alert");
-    expect(questionStatus.element.previousElementSibling).toBe(todo);
+    expect(questionStatus.element.previousElementSibling).toBe(reply);
     expectNoQuestionActions();
   });
 

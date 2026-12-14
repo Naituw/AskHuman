@@ -140,7 +140,7 @@ describe("drop and chooser on a real mixed request page", () => {
     '.ng-head[data-note-member="n2"] .note-tag',
     '.note-message[data-note-member="n2"]',
     '[data-note-reply="n2"] [data-reply-primary]',
-    '.attachments[data-note-member="n2"] .att-name',
+    '.note-message[data-note-member="n2"] .attachments .att-name',
   ])("drops on the closed note at %s while a different reply has focus", async selector => {
     await mount(false, true);
     const editor = await editNote();

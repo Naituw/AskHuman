@@ -7,8 +7,7 @@ import { usePopupContext } from "./context";
 import type { NoteMemberAttrs } from "./pageMemberLink";
 
 defineProps<{
-  memberAttrs?: NoteMemberAttrs | { "data-note-drop-member": string };
-  toolsEndRow?: string;
+  memberAttrs?: NoteMemberAttrs;
   toolsInHead?: boolean;
 }>();
 
@@ -17,8 +16,6 @@ const ctx = usePopupContext();
 const {
   request,
   isRemote,
-  isNote,
-  isAwayReport,
   showDescription,
   questionAsMessage,
   currentQuestion,
@@ -47,12 +44,6 @@ const {
 </script>
 
 <template>
-  <!-- On a note group page the card's head says it. -->
-  <div v-if="isNote && !(memberAttrs && 'data-note-member' in memberAttrs)" class="note-tag" :data-away-report="isAwayReport || undefined" data-find-skip v-bind="memberAttrs">
-    <svg v-if="isAwayReport" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
-    <svg v-else viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
-    {{ t(isAwayReport ? "popup.note.awayTag" : "popup.note.tag") }}
-  </div>
   <!-- 共享 Message 区（描述 + 附件），仅在有内容时展示，顶部常驻 -->
   <template v-if="showDescription">
     <MarkdownContent
@@ -60,8 +51,6 @@ const {
       v-annotation-root="annotationTarget === 'message'"
       :source="messageText"
       :base-directory="projectPath"
-      :class="{ 'note-message': isNote }"
-      :data-away-report="isAwayReport || undefined"
       v-bind="memberAttrs"
       :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
@@ -70,8 +59,6 @@ const {
       v-else-if="messageText"
       v-annotation-root="annotationTarget === 'message'"
       class="plain-body"
-      :class="{ 'note-message': isNote }"
-      :data-away-report="isAwayReport || undefined"
       v-bind="memberAttrs"
       :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
@@ -99,12 +86,6 @@ const {
     </template>
 
     <div v-if="attachments.length" class="attachments" v-bind="memberAttrs">
-      <div class="att-caption" data-find-skip>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-        </svg>
-        <span>{{ t("popup.attachments", { n: attachments.length }) }}</span>
-      </div>
       <div class="att-list">
         <div
           v-for="(file, i) in attachments"
@@ -152,7 +133,5 @@ const {
     </div>
   </template>
 
-  <!-- message 下方右对齐工具条：复制 Message + Markdown/源码切换（切换作用于整篇）。
-       仅在有共享 Message 时显示——直接提问（无 message）不显示复制/源码按钮。 -->
-  <MessageTools v-if="!toolsInHead" :class="{ 'ask-tools': !isNote && memberAttrs }" v-bind="memberAttrs" :data-note-end-row="toolsEndRow" />
+  <MessageTools v-if="!toolsInHead" v-bind="memberAttrs" />
 </template>

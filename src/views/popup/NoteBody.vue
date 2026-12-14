@@ -9,11 +9,9 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import AnswerComposer from "./AnswerComposer.vue";
 import MessageSection from "./MessageSection.vue";
-import { useWorkspace } from "./inboxWorkspace";
 import PageCardHead from "./PageCardHead.vue";
 import { usePopupContext } from "./context";
 
-const workspace = useWorkspace();
 const props = defineProps<{
   grouped: boolean;
   last: boolean;
@@ -23,7 +21,7 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { pageLink, popupActive, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, isRemote, dismissingRemote, dismissRemoteLocally } = usePopupContext();
+const { pageLink, popupActive, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, showDescription, isAwayReport, submitKeyLabel, submissionError, pageCancelCovered, isRemote, dismissingRemote, dismissRemoteLocally } = usePopupContext();
 
 const state = computed<"typing" | "waiting" | "quiet" | undefined>(previous => {
   if (!pageLink) return undefined;
@@ -38,7 +36,6 @@ const memberAttrs = computed(() => props.grouped ? {
   "data-sent": pageLink!.sent.value.has(id.value) ? "" : undefined,
 } : mixedPage.value && pageLink!.onNotePage.value ? { "data-note-drop-member": id.value } : undefined);
 const endRow = computed(() => props.grouped && props.last ? "" : undefined);
-const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
 
@@ -76,8 +73,10 @@ function onFocusOut(event: FocusEvent) {
 </script>
 
 <template>
-  <PageCardHead v-if="grouped" v-bind="memberAttrs" />
-  <MessageSection :tools-in-head="workspace && grouped" :member-attrs="memberAttrs" :tools-end-row="toolsEndRow" />
+  <PageCardHead :single="!grouped" v-bind="memberAttrs" />
+  <div v-if="showDescription" class="note-message" :data-away-report="isAwayReport || undefined" v-bind="memberAttrs">
+    <MessageSection tools-in-head />
+  </div>
   <div
     ref="replyRoot"
     class="question-pane"

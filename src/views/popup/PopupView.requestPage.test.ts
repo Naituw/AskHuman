@@ -246,18 +246,18 @@ describe("a request page at work", () => {
       expect(expectState("n3", "waiting").querySelector(".ng-bubble-row")).not.toBeNull();
     });
 
-    it("marks the final reply row and only shares its marker with tools in quiet state", async () => {
+    it("keeps tools in the header and marks only the final reply row in every state", async () => {
       const w = await mountInbox();
       const content = noteContent(shown());
       const lastRow = () => [...content.querySelectorAll(":scope > [data-note-end-row]")];
-      const tools = memberRoot("n3", ".msg-tools");
+      expect(head("n3").querySelector(".msg-tools")).not.toBeNull();
 
       await openField("n3");
       expect(lastRow()).toEqual([reply("n3")]);
       press(window, { key: "Escape" });
       await flushPromises();
       expect(replyState("n3")).toBe("quiet");
-      expect(lastRow()).toEqual([tools, reply("n3")]);
+      expect(lastRow()).toEqual([reply("n3")]);
 
       await type("n3", "waiting for send");
       await finish("n3");
@@ -642,7 +642,7 @@ describe("a request page at work", () => {
       const content = noteContent(shown());
       expect(noteHeads(content).filter(head => head.hasAttribute("data-sent")).map(head => head.dataset.noteMember))
         .toEqual(["n1", "n2", "n3"]);
-      expect(noteRoot(content, "n1", ".attachments")!.hasAttribute("data-sent")).toBe(true);
+      expect(noteRoot(content, "n1", ".attachments")!.closest(".note-message[data-sent]")).not.toBeNull();
       expect(content.querySelector("[data-note-member] [data-sent]")).toBeNull();
       for (const id of ["n1", "n2", "n3"]) {
         expect(noteRoots(content, id).every(root => root.hasAttribute("data-sent"))).toBe(true);

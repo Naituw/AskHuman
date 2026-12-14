@@ -501,12 +501,8 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .mt-btn { color:var(--text-secondary); background:none; border:none; opacity:1; border-radius:6px; }
 .inbox-workspace .mt-btn:hover { color:var(--text-primary); background:var(--ws-hover); }
 .inbox-workspace .content:not(.ng-flat) > .msg-tools { margin-top:-6px; }
-.inbox-workspace .ng-head .msg-tools { margin:0 0 0 auto; }
-.inbox-workspace .ng-head .ng-ack + .msg-tools { margin-left:0; }
 .inbox-workspace .ng-head .ng-time { color:var(--text-secondary); }
-.inbox-workspace .ng-head .mt-btn { width:28px; height:28px; padding:0; }
 .inbox-workspace .ng-head .mt-ico { width:15px; height:15px; flex:none; }
-.inbox-workspace .content.ng-flat > .ng-reply.is-quiet { flex-basis:100%; }
 .inbox-workspace .ng-ghost { margin-left:0; }
 .inbox-workspace .ng-ico.ng-ack, .inbox-workspace .ng-ghost, .inbox-workspace .ng-finish { cursor:pointer; min-height:28px; }
 .inbox-workspace .ng-head[data-away-report] .ng-ack { color:var(--ws-report); }

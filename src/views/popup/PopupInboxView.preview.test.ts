@@ -68,7 +68,7 @@ describe("attachment ownership in the real inbox", () => {
     canvas: { left: 0, width: 2400, height: 620, frozen: true },
   });
   const activeShell = () => wrapper.get('.inbox-request[inert="false"] .popup-shell');
-  const pill = (id: string, index: number) => activeShell().get(`.attachments[data-note-member="${id}"] .attachment[data-attachment-index="${index}"]`).element as HTMLElement;
+  const pill = (id: string, index: number) => activeShell().get(`.note-message[data-note-member="${id}"] .attachments .attachment[data-attachment-index="${index}"]`).element as HTMLElement;
   const panel = () => activeShell().get(".attachment-preview");
   const panelName = () => panel().get(".attachment-preview-name").text();
   const memberScope = (id: string) => wrapper.findAllComponents(PopupMember).find(w => w.props("scope").requestId === id)!.props("scope");
