@@ -9,7 +9,9 @@ import {
   MARK_COLOR_HEX,
   commonMarks,
   draftGlyph,
+  draftOf,
   markKey,
+  markOfDraft,
   nextFreeColor,
   normalizeGlyph,
   normalizeLabel,
@@ -63,6 +65,29 @@ const stored = (glyph: string, color: StoredSessionMark["color"], label: string,
   color,
   label,
   updatedAtMs,
+});
+
+describe("a draft of a mark", () => {
+  it("starts from the mark a session has, or from a suggested colour that is not yet a choice", () => {
+    expect(draftOf({ glyph: "F", color: "blue", label: "前端" }, "red")).toEqual({ glyph: "F", color: "blue", colorTouched: true, label: "前端" });
+    expect(draftOf(null, "teal")).toEqual({ glyph: "", color: "teal", colorTouched: false, label: "" });
+  });
+
+  it("is no mark until something was typed or picked", () => {
+    expect(markOfDraft(draftOf(null, "teal"))).toBeNull();
+    expect(markOfDraft({ glyph: "", color: "teal", colorTouched: false, label: "   " })).toBeNull();
+  });
+
+  it("is a plain dot when only a colour was picked, and takes its face from the label when no glyph was typed", () => {
+    expect(markOfDraft({ glyph: "", color: "teal", colorTouched: true, label: "" })).toEqual({ glyph: DEFAULT_GLYPH, color: "teal", label: "" });
+    expect(markOfDraft({ glyph: "", color: "teal", colorTouched: false, label: " iOS   发版 " })).toEqual({ glyph: "I", color: "teal", label: "iOS 发版" });
+    expect(markOfDraft({ glyph: "i:rocket", color: "red", colorTouched: true, label: "" })).toEqual({ glyph: "i:rocket", color: "red", label: "" });
+  });
+
+  it("keeps a label that is too long as typed, for the save to refuse", () => {
+    const long = "x".repeat(12);
+    expect(markOfDraft({ glyph: "A", color: "red", colorTouched: true, label: long })?.label).toBe(long);
+  });
 });
 
 describe("commonMarks", () => {

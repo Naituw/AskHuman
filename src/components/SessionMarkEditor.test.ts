@@ -70,7 +70,7 @@ describe("SessionMarkEditor", () => {
     el.dispatchEvent(new Event("input", { bubbles: true }));
     await flushPromises();
   }
-  const colorButton = (name: string) => dialog().querySelector<HTMLButtonElement>(`.sme-color[aria-label="${name}"]`)!;
+  const colorButton = (name: string) => dialog().querySelector<HTMLButtonElement>(`.smf-color[aria-label="${name}"]`)!;
 
   it("opens at the corner it was asked for, names the session, and focuses the title", async () => {
     open();
@@ -159,11 +159,11 @@ describe("SessionMarkEditor", () => {
   it("uses a built-in icon as the symbol and shows it in the symbol box", async () => {
     open();
     await flushPromises();
-    dialog().querySelector<HTMLButtonElement>(".sme-icons button[aria-label='Rocket']")!.click();
+    dialog().querySelector<HTMLButtonElement>(".smf-icons button[aria-label='Rocket']")!.click();
     await flushPromises();
-    expect(dialog().querySelector(".sme-gly-icon svg")).not.toBeNull();
+    expect(dialog().querySelector(".smf-gly-icon svg")).not.toBeNull();
     expect((input(/Symbol/)).value).toBe("");
-    expect(dialog().querySelector(".sme-icons button[aria-pressed='true']")!.getAttribute("aria-label")).toBe("Rocket");
+    expect(dialog().querySelector(".smf-icons button[aria-pressed='true']")!.getAttribute("aria-label")).toBe("Rocket");
     buttonByText("Save").click();
     await flushPromises();
     expect(edits[0][2]).toMatchObject({ glyph: "i:rocket" });
@@ -211,7 +211,7 @@ describe("SessionMarkEditor", () => {
     };
     open();
     await flushPromises();
-    const common = Array.from(dialog().querySelectorAll<HTMLButtonElement>(".sme-common button"));
+    const common = Array.from(dialog().querySelectorAll<HTMLButtonElement>(".smf-common button"));
     expect(common.map((button) => button.textContent!.replace(/[\uFE0E\s]+/g, ""))).toEqual(["B后端"]);
     common[0].click();
     await flushPromises();
@@ -347,6 +347,6 @@ describe("SessionMarkEditor", () => {
     await flushPromises();
     expect(dialog().textContent).toContain("编辑会话");
     expect(dialog().textContent).toContain("跟随 Agent 的命名");
-    expect(dialog().querySelector(".sme-color")!.getAttribute("aria-label")).toBe("红");
+    expect(dialog().querySelector(".smf-color")!.getAttribute("aria-label")).toBe("红");
   });
 });

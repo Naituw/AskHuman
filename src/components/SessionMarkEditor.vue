@@ -7,20 +7,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import BrandBadge from "../views/setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../views/setup/brandBadges";
-import MarkGlyph from "./MarkGlyph.vue";
+import SessionMarkFields from "./SessionMarkFields.vue";
 import { sessionEditTitle, sessionTitlePinned, type SessionTitleLayer, type SessionTitleReport } from "../lib/ipc";
 import { commonSessionMarks, freeMarkColor, markOf, sessionMarks, setSessionMark } from "../lib/sessionMarkStore";
 import {
-  MARK_COLORS,
-  MARK_COLOR_HEX,
-  MARK_ICON_NAMES,
   MAX_LABEL_CHARS,
-  draftGlyph,
-  isIconGlyph,
+  draftOf,
   markKey,
-  normalizeGlyph,
+  markOfDraft,
   normalizeLabel,
   type MarkColor,
+  type MarkDraft,
   type SessionMark,
 } from "../lib/sessionMarks";
 import type { AgentKind } from "../lib/types";
@@ -42,11 +39,7 @@ const MARGIN = 8;
 const MAX_TITLE_CHARS = 200;
 
 const stored = markOf(props.agentKind, props.sessionId);
-const glyph = ref(stored?.glyph ?? "");
-const color = ref<MarkColor>(stored?.color ?? freeMarkColor());
-// A colour the person has not picked is only a suggestion: with nothing else typed there is no mark to save.
-const colorTouched = ref(stored !== null);
-const label = ref(stored?.label ?? "");
+const draft = ref<MarkDraft>(draftOf(stored, freeMarkColor()));
 const titleDraft = ref(props.title);
 
 const pinned = ref(false);
@@ -56,7 +49,6 @@ const report = ref<SessionTitleReport | null>(null);
 
 const root = ref<HTMLElement | null>(null);
 const titleInput = ref<HTMLInputElement | null>(null);
-const glyphInput = ref<HTMLInputElement | null>(null);
 const at = ref({ left: props.x, top: props.y });
 
 const agentLabel = computed(() => {
@@ -68,20 +60,15 @@ const agentLabel = computed(() => {
 const trimmedTitle = computed(() => titleDraft.value.trim());
 // A blank title is no change: the session keeps the one it has.
 const titleChanged = computed(() => trimmedTitle.value !== "" && trimmedTitle.value !== props.title.trim());
-const hasMark = computed(() => glyph.value !== "" || label.value.trim() !== "" || colorTouched.value);
-const draftMark = computed<SessionMark | null>(() =>
-  hasMark.value
-    ? { glyph: draftGlyph(glyph.value, label.value), color: color.value, label: normalizeLabel(label.value) ?? label.value.trim() }
-    : null,
-);
-const shownGlyph = computed(() => (isIconGlyph(glyph.value) ? "" : glyph.value));
+const draftMark = computed<SessionMark | null>(() => markOfDraft(draft.value));
+const hasMark = computed(() => draftMark.value !== null);
 
 // The colours other sessions wear: a dot on the swatch tells which are taken.
 const usedColors = computed(() => {
   const own = markKey(props.agentKind, props.sessionId);
   const used = new Set<MarkColor>();
   for (const [key, mark] of Object.entries(sessionMarks.value)) if (key !== own) used.add(mark.color);
-  return used;
+  return used as ReadonlySet<MarkColor>;
 });
 const common = computed(() => commonSessionMarks(stored, 6));
 
@@ -97,55 +84,8 @@ const saveText = computed(() =>
 const sameMark = (a: SessionMark | null, b: SessionMark | null) =>
   a === b || (a !== null && b !== null && a.glyph === b.glyph && a.color === b.color && a.label === b.label);
 
-// ---- the symbol field ----
-let composing = false;
-function readGlyph(input: HTMLInputElement) {
-  const raw = input.value;
-  if (raw === "") {
-    glyph.value = "";
-    error.value = "";
-    return;
-  }
-  // A second character typed into the field replaces the first.
-  const typed = Array.from(raw).pop() ?? "";
-  const accepted = normalizeGlyph(typed);
-  if (accepted === null) {
-    error.value = t("sessionMarks.editor.glyphInvalid");
-    input.value = shownGlyph.value;
-    return;
-  }
-  glyph.value = accepted;
-  error.value = "";
-  input.value = accepted;
-}
-function onGlyphInput(event: Event) {
-  if (composing) return;
-  readGlyph(event.target as HTMLInputElement);
-}
-function onGlyphCompositionStart() {
-  composing = true;
-}
-function onGlyphCompositionEnd(event: CompositionEvent) {
-  composing = false;
-  readGlyph(event.target as HTMLInputElement);
-}
-function pickIcon(name: string) {
-  const next = `i:${name}`;
-  glyph.value = glyph.value === next ? "" : next;
-  error.value = "";
-  if (glyphInput.value) glyphInput.value.value = "";
-}
-function pickColor(next: MarkColor) {
-  color.value = next;
-  colorTouched.value = true;
-}
-function applyCommon(mark: SessionMark) {
-  glyph.value = mark.glyph;
-  color.value = mark.color;
-  label.value = mark.label;
-  colorTouched.value = true;
-  error.value = "";
-  if (glyphInput.value) glyphInput.value.value = shownGlyph.value;
+function onProblem(message: string) {
+  error.value = message;
 }
 function revertTitle() {
   titleDraft.value = props.title;
@@ -161,7 +101,7 @@ async function save() {
     return;
   }
   error.value = "";
-  if (normalizeLabel(label.value) === null) {
+  if (normalizeLabel(draft.value.label) === null) {
     error.value = t("sessionMarks.editor.labelInvalid", { n: MAX_LABEL_CHARS });
     return;
   }
@@ -196,10 +136,7 @@ async function clearMark() {
       emit("close");
       return;
     }
-    glyph.value = "";
-    label.value = "";
-    colorTouched.value = false;
-    if (glyphInput.value) glyphInput.value.value = "";
+    draft.value = draftOf(null, draft.value.color);
   } catch (cause) {
     error.value = t("sessionMarks.editor.saveFailed", { reason: reasonOf(cause) });
   }
@@ -207,7 +144,7 @@ async function clearMark() {
 
 function onEnter(event: KeyboardEvent) {
   // The Enter that confirms an IME candidate must not also save (Safari reports it after the composition ended, as key code 229).
-  if (event.isComposing || composing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   void save();
 }
@@ -262,7 +199,7 @@ onBeforeUnmount(() => {
       class="sme"
       role="dialog"
       :aria-label="t('sessionMarks.editor.dialog')"
-      :style="{ left: `${at.left}px`, top: `${at.top}px`, '--mk': MARK_COLOR_HEX[color] }"
+      :style="{ left: `${at.left}px`, top: `${at.top}px` }"
       data-testid="session-mark-editor"
       @contextmenu.prevent
     >
@@ -296,76 +233,14 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="sme-field">
-        <div class="sme-lab">{{ t("sessionMarks.editor.mark") }} <em>{{ t("sessionMarks.editor.markHint") }}</em></div>
-        <div class="sme-markrow">
-          <div class="sme-gly">
-            <input
-              ref="glyphInput"
-              type="text"
-              :value="shownGlyph"
-              :placeholder="isIconGlyph(glyph) ? '' : t('sessionMarks.editor.glyphPlaceholder')"
-              :aria-label="t('sessionMarks.editor.glyph')"
-              autocomplete="off"
-              :disabled="phase !== 'edit'"
-              @input="onGlyphInput"
-              @compositionstart="onGlyphCompositionStart"
-              @compositionend="onGlyphCompositionEnd"
-              @keydown.enter="onEnter"
-            />
-            <span v-if="isIconGlyph(glyph)" class="sme-gly-icon" aria-hidden="true"><MarkGlyph :glyph="glyph" /></span>
-          </div>
-          <div class="sme-lbl">
-            <input
-              v-model="label"
-              type="text"
-              :placeholder="t('sessionMarks.editor.labelPlaceholder')"
-              :aria-label="t('sessionMarks.editor.label', { n: MAX_LABEL_CHARS })"
-              autocomplete="off"
-              :disabled="phase !== 'edit'"
-              @keydown.enter="onEnter"
-            />
-          </div>
-        </div>
-        <div class="sme-colors" role="group" :aria-label="t('sessionMarks.editor.colors')">
-          <button
-            v-for="name in MARK_COLORS"
-            :key="name"
-            type="button"
-            class="sme-color"
-            :class="{ used: usedColors.has(name) }"
-            :style="{ '--mk': MARK_COLOR_HEX[name] }"
-            :aria-pressed="color === name"
-            :title="t(`sessionMarks.color.${name}`)"
-            :aria-label="t(`sessionMarks.color.${name}`)"
-            :disabled="phase !== 'edit'"
-            @click="pickColor(name)"
-          />
-        </div>
-        <div class="sme-icons" role="group" :aria-label="t('sessionMarks.editor.icons')">
-          <button
-            v-for="name in MARK_ICON_NAMES"
-            :key="name"
-            type="button"
-            :aria-pressed="glyph === `i:${name}`"
-            :title="t(`sessionMarks.icon.${name}`)"
-            :aria-label="t(`sessionMarks.icon.${name}`)"
-            :disabled="phase !== 'edit'"
-            @click="pickIcon(name)"
-          >
-            <MarkGlyph :glyph="`i:${name}`" />
-          </button>
-        </div>
-      </div>
-
-      <div v-if="common.length && phase === 'edit'" class="sme-field">
-        <div class="sme-lab">{{ t("sessionMarks.editor.common") }} <em>{{ t("sessionMarks.editor.commonHint") }}</em></div>
-        <div class="sme-common">
-          <button v-for="(mark, index) in common" :key="index" type="button" :style="{ '--mk': MARK_COLOR_HEX[mark.color] }" @click="applyCommon(mark)">
-            <span class="sme-mini"><MarkGlyph :glyph="mark.glyph" /></span>{{ mark.label || t(`sessionMarks.color.${mark.color}`) }}
-          </button>
-        </div>
-      </div>
+      <SessionMarkFields
+        v-model="draft"
+        :disabled="phase !== 'edit'"
+        :used-colors="usedColors"
+        :common="common"
+        @problem="onProblem"
+        @submit="save"
+      />
 
       <div v-if="error" class="sme-error" role="alert">{{ error }}</div>
 
@@ -421,39 +296,6 @@ onBeforeUnmount(() => {
 .sme-pin { display: flex; align-items: center; gap: 6px; min-height: 20px; margin-top: 6px; font-size: 11px; color: var(--text-secondary); }
 .sme-pin svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .sme-link { margin-left: auto; padding: 0; border: 0; background: none; color: var(--accent); font-size: 11px; cursor: pointer; }
-.sme-markrow { display: flex; gap: 8px; align-items: flex-end; }
-.sme-gly { position: relative; flex: none; width: 34px; }
-.sme .sme-gly input {
-  width: 34px; height: 34px; padding: 0; text-align: center; font: 700 17px/1 var(--font-sans); text-transform: uppercase; color: #fff; border: 0; border-radius: 10px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--mk) 86%, #fff), var(--mk)); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24); caret-color: #fff;
-}
-.sme .sme-gly input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--mk) 38%, transparent), inset 0 0 0 .5px rgba(255, 255, 255, .24); }
-.sme .sme-gly input::placeholder { color: rgba(255, 255, 255, .6); }
-.sme-gly-icon { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: #fff; --gs: 19px; }
-.sme-lbl { flex: 1; min-width: 0; }
-.sme .sme-lbl input { height: 34px; }
-.sme-colors { display: flex; justify-content: space-between; margin-top: 10px; }
-.sme-color { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: var(--mk); cursor: pointer; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .28); }
-.sme-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface-overlay), 0 0 0 3.5px var(--mk); }
-.sme-color.used::after { content: ""; display: block; width: 4px; height: 4px; margin: 0 auto; border-radius: 50%; background: rgba(255, 255, 255, .85); }
-.sme-color:disabled, .sme-icons button:disabled { cursor: default; opacity: .6; }
-.sme-icons { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; margin-top: 10px; }
-.sme-icons button {
-  --gs: 14px; display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border: 0; border-radius: 6px;
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent); color: color-mix(in srgb, var(--text-primary) 82%, transparent); cursor: pointer;
-}
-.sme-icons button:hover:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 14%, transparent); color: var(--text-primary); }
-.sme-icons button[aria-pressed="true"] { background: var(--mk); color: #fff; }
-.sme-common { display: flex; flex-wrap: wrap; gap: 5px; }
-.sme-common button {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px 0 4px; border: 0; border-radius: 7px;
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent); color: var(--text-primary); font-size: 11.5px; cursor: pointer;
-}
-.sme-common button:hover { background: color-mix(in srgb, var(--text-primary) 13%, transparent); }
-.sme-mini {
-  --gs: 10px; display: grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 5px; background: var(--mk); color: #fff;
-  font: 700 10px/1 var(--font-sans); text-transform: uppercase;
-}
 .sme-error { margin-top: 8px; padding: 6px 9px; border-radius: 7px; font-size: 11.5px; color: var(--mk-danger); background: color-mix(in srgb, #ff453a 12%, transparent); }
 .sme-foot { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: var(--hairline) solid var(--border); }
 .sme-spacer { flex: 1; }

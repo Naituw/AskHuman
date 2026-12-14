@@ -119,6 +119,28 @@ export function draftGlyph(glyphInput: string, labelInput: string): string {
   return (first && normalizeGlyph(first)) || DEFAULT_GLYPH;
 }
 
+/** A mark as the fields of its editor hold it, before it is a mark. */
+export interface MarkDraft {
+  glyph: string;
+  color: MarkColor;
+  /** A colour nobody picked is only a suggestion: with nothing else typed there is no mark. */
+  colorTouched: boolean;
+  label: string;
+}
+
+/** The draft of a session's mark, or of no mark yet: `suggested` is the colour offered then. */
+export function draftOf(mark: SessionMark | null, suggested: MarkColor): MarkDraft {
+  return mark
+    ? { glyph: mark.glyph, color: mark.color, colorTouched: true, label: mark.label }
+    : { glyph: "", color: suggested, colorTouched: false, label: "" };
+}
+
+/** The mark a draft comes to, `null` when nothing was typed or picked. */
+export function markOfDraft(draft: MarkDraft): SessionMark | null {
+  if (draft.glyph === "" && draft.label.trim() === "" && !draft.colorTouched) return null;
+  return { glyph: draftGlyph(draft.glyph, draft.label), color: draft.color, label: normalizeLabel(draft.label) ?? draft.label.trim() };
+}
+
 /** The marks in use, most used first (the most recently written first among equals), without `skip`. */
 export function commonMarks(marks: Readonly<Record<string, StoredSessionMark>>, skip?: SessionMark | null, limit = 6): SessionMark[] {
   const sameMark = (a: SessionMark, b: SessionMark) => a.glyph === b.glyph && a.color === b.color && a.label === b.label;
