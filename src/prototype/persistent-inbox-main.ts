@@ -8,6 +8,7 @@ import "../styles/controls.css";
 import { i18n, applyLanguage } from "../i18n";
 import { applyTheme } from "../lib/theme";
 import type { PopupInboxRequest, Question, ReloadSnapshotInput, TodoEntry } from "../lib/types";
+import type { SessionMark, StoredSessionMark } from "../lib/sessionMarks";
 import type { CompactList, WorkspaceAction } from "../views/popup/inboxWorkspace";
 import "./persistent-inbox.css";
 
@@ -52,6 +53,22 @@ const landscape = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http:/
 const image = { name: "山湖日落.svg", path: "/demo/山湖日落.svg", size: 1640, isImage: true };
 const option = (text: string, recommended = false) => ({ text, recommended });
 const sessions = new Map<string, string>();
+// `?marks` puts marks on some of the sample sessions. They are read and written through the same commands as in the app.
+const marks = new Map<string, StoredSessionMark>();
+const sampleMarks: Record<string, SessionMark> = {
+  "优化附件预览": { glyph: "i:fire", color: "orange", label: "" },
+  "调整相册布局": { glyph: "F", color: "blue", label: "前端" },
+  "旅行手记封面": { glyph: "i:rocket", color: "teal", label: "iOS发版" },
+  "整理窗口交互": { glyph: "7", color: "pink", label: "" },
+};
+function seedMarks() {
+  marks.clear();
+  if (!params.has("marks")) return;
+  for (const request of pending) {
+    const mark = sampleMarks[request.agentSessionTitle ?? ""];
+    if (mark && request.agentKind) marks.set(`${request.agentKind}:${request.agentSessionId}`, { ...mark, updatedAtMs: Date.now() });
+  }
+}
 function item(session: string, text: string, questions: Question[], minutes: number, agent = "codex", project = "AskHuman", remote = "", file = false): PopupInboxRequest {
   const id = "sample-" + ++sequence;
   const note = !questions.length;
@@ -269,6 +286,20 @@ function mock() {
       case "todos_remove": case "todos_complete":
         tasks = tasks.filter(task => task.id !== (data as { id:string }).id);
         return true;
+      case "session_marks_load": return Object.fromEntries(marks);
+      case "session_edit_mark": {
+        const edit = data as { agent: string; sessionId: string; mark: SessionMark | null };
+        if (edit.mark) marks.set(`${edit.agent}:${edit.sessionId}`, { ...edit.mark, updatedAtMs: Date.now() });
+        else marks.delete(`${edit.agent}:${edit.sessionId}`);
+        void emit("session-marks-updated");
+        return { mark: edit.mark };
+      }
+      case "session_edit_title": return { title: (data as { title: string }).title, layers: [
+        { id: "askhuman", state: "done", detail: "saved" },
+        { id: "terminal", state: "done", detail: "written" },
+        { id: "native", state: "queued", detail: "the Agent takes it up by itself", level: "later" },
+      ] };
+      case "session_title_pinned": return false;
       case "popup_update_state": return updateState();
       case "update_get_notes": return "示例版本 · 改进了窗口拖动和状态栏菜单。";
       case "submit_popup": case "cancel_popup":
@@ -305,6 +336,7 @@ async function start() {
     scene = next;
     showMini(false);
     if (mode === "new") pending = fixtures();
+    if (mode === "new") seedMarks();
     list = null;
     el("caption").textContent = caption;
     buttons.forEach(b => b.classList.toggle("on", b.dataset.scene === scene));
