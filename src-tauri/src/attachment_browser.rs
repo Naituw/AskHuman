@@ -221,7 +221,9 @@ mod tests {
         assert!(doc.contains("script-src 'nonce-"));
         assert!(doc.contains("frame-src 'self' data:"));
         assert_eq!(doc.matches("<script ").count(), 1);
-        assert!(doc.contains("&lt;script src="));
+        // The author's tag is shown as text and keeps no attribute that could name another script.
+        assert!(doc.contains("&lt;script&gt;evil()&lt;/script&gt;"));
+        assert!(!doc.contains("evil.js"));
         assert_eq!(
             std::fs::read(out.with_file_name("attachment-mermaid.js")).unwrap(),
             b"/* bundled */"
