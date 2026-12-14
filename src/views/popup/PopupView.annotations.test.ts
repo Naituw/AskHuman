@@ -213,6 +213,7 @@ describe("notes on the Agent's text", () => {
 
     it("lets Enter open the focused small-window row without sending the hidden draft", async () => {
       const w = await mountNoteInbox("interject");
+      await w.get('[data-note-reply="a"] .ng-ghost').trigger("click");
       const draft = w.get<HTMLTextAreaElement>('[data-inbox-request="a"] textarea');
       await draft.setValue("still editing");
       await putNotesAway(w);
@@ -230,6 +231,7 @@ describe("notes on the Agent's text", () => {
 
     it("keeps the window close shortcut available in the small window", async () => {
       const w = await mountNoteInbox("interject");
+      await w.get('[data-note-reply="a"] .ng-ghost').trigger("click");
       await answerBox(w).setValue("still editing");
       vi.setSystemTime(Date.now() + 1000);
       await putNotesAway(w);
@@ -242,16 +244,17 @@ describe("notes on the Agent's text", () => {
 
     it("refreshes the selected note when the shared window returns to the foreground", async () => {
       const w = await mountNoteInbox("off");
-      const draft = w.get<HTMLTextAreaElement>('[data-inbox-request="a"] textarea');
-      expect(draft.element.disabled).toBe(true);
+      const reply = w.get<HTMLButtonElement>('[data-note-reply="a"] .ng-ghost');
+      expect(reply.element.disabled).toBe(true);
       mocks.events.get("popup-app-active")!({ payload: false });
       resolvedAgent = { replyMode: "interject" };
       mocks.invoke.mockClear();
       mocks.events.get("popup-app-active")!({ payload: true });
       await flushPromises();
       expect(calls("popup_inbox_activate")).toEqual([{ requestId: "a" }]);
-      expect(draft.element.disabled).toBe(false);
-      await draft.setValue("Follow up");
+      expect(reply.element.disabled).toBe(false);
+      await reply.trigger("click");
+      await answerBox(w).setValue("Follow up");
       expect(w.get(".note-send").text()).toContain("Interject");
     });
 

@@ -218,13 +218,14 @@ describe("a request page at work", () => {
   };
 
   describe("NoteBody", () => {
-    it("renders only the composer anchor inside the standalone question pane", async () => {
+    it("opens the single inbox note only when the user requests a reply", async () => {
       items = [noteRequest("n1")];
       const w = await mountInbox();
       const pane = w.get(".question-pane");
-      expect(pane.attributes()).toEqual({ class: "question-pane" });
-      expect([...pane.element.children]).toEqual([pane.get(".composer-anchor").element]);
-      expect(w.findAll('[class^="ng-"], [class*=" ng-"], [data-note-reply], [data-reply-state]')).toHaveLength(0);
+      expect(pane.attributes("data-reply-state")).toBe("quiet");
+      expect(pane.find("textarea").exists()).toBe(false);
+      await pane.get(".ng-ghost").trigger("click");
+      expect(pane.get("textarea").element).toBe(document.activeElement);
       expect(pane.find(".is-collapsible").exists()).toBe(false);
     });
 
@@ -238,6 +239,7 @@ describe("a request page at work", () => {
         return pane;
       };
       expect(expectState("n1", "quiet").querySelector(".ng-ghost")).not.toBeNull();
+      await openField("n3");
       expect(expectState("n3", "typing").querySelector(".is-collapsible textarea")).not.toBeNull();
       await type("n3", "draft");
       await finish("n3");
@@ -250,6 +252,7 @@ describe("a request page at work", () => {
       const lastRow = () => [...content.querySelectorAll(":scope > [data-note-end-row]")];
       const tools = memberRoot("n3", ".msg-tools");
 
+      await openField("n3");
       expect(lastRow()).toEqual([reply("n3")]);
       press(window, { key: "Escape" });
       await flushPromises();
@@ -272,8 +275,6 @@ describe("a request page at work", () => {
       const last = items.find(item => item.requestId === "n3")!;
       if (last.interaction.type === "ask") last.interaction.request.message.text = " ";
       await mountInbox();
-      press(window, { key: "Escape" });
-      await flushPromises();
       const content = noteContent(shown());
       expect(replyState("n3")).toBe("quiet");
       expect(noteRoot(content, "n3", ".msg-tools")).toBeNull();
@@ -283,6 +284,7 @@ describe("a request page at work", () => {
     it("keeps the same composer instance and textarea as the page forms and dissolves", async () => {
       items = [noteRequest("n1")];
       const w = await mountInbox();
+      await w.get(".ng-ghost").trigger("click");
       const composer = () => w.getComponent(NoteBody).getComponent(AnswerComposer);
       const composerId = composer().vm.$.uid;
       const area = composer().get("textarea").element;
@@ -314,6 +316,7 @@ describe("a request page at work", () => {
         return rect(0, 0);
       });
       const w = await mountInbox();
+      await w.get(".ng-ghost").trigger("click");
       const content = w.get(".content").element;
       const area = w.get<HTMLTextAreaElement>(".question-pane textarea").element;
       const dock = w.get(".composer-dock");
@@ -353,12 +356,12 @@ describe("a request page at work", () => {
   });
 
   describe("the reply slot of a card (P2)", () => {
-    it("opens the newest card's field when the page comes up; the other cards are quiet rows", async () => {
+    it("starts every card with a quiet reply, including the newest", async () => {
       await mountInbox();
-      expect(states()).toEqual(["n1:quiet", "n2:quiet", "n3:typing"]);
+      expect(states()).toEqual(["n1:quiet", "n2:quiet", "n3:quiet"]);
     });
 
-    it("puts the caret in that field when the page comes up, though its core is not the shell's", async () => {
+    it("focuses the newest field only after opening it", async () => {
       // A real layout: a member's own scroll area is hidden, so only the page's tells whether the field is in view.
       vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
         const hidden = this.closest<HTMLElement>("[data-inbox-request]")?.style.display === "none";
@@ -366,6 +369,8 @@ describe("a request page at work", () => {
         return { x: 0, y: top, left: 0, top, right: 300, bottom: top + height, width: 300, height, toJSON: () => ({}) } as DOMRect;
       });
       await mountInbox();
+      expect(document.activeElement).toBe(document.body);
+      await openField("n3");
       expect(document.activeElement).toBe(box("n3"));
     });
 
@@ -824,6 +829,8 @@ describe("a request page at work", () => {
       items = [noteRequest("n1")];
       await mountInbox();
       expect(cards()).toEqual([]);
+      shown().querySelector<HTMLButtonElement>(".ng-ghost")!.click();
+      await flushPromises();
       const area = shown().querySelector<HTMLTextAreaElement>("textarea.textarea")!;
       area.focus();
       area.value = "hello there";
@@ -852,12 +859,12 @@ describe("a request page at work", () => {
       expect([area.selectionStart, area.selectionEnd, area.value]).toEqual([1, 2, "abc"]);
     });
 
-    it("moves the open field to a newcomer only while nobody has chosen one", async () => {
+    it("does not open a new reply on arrival or replace the one being edited", async () => {
       items = [noteRequest("n1"), noteRequest("n2")];
       await mountInbox();
-      expect(states()).toEqual(["n1:quiet", "n2:typing"]);
+      expect(states()).toEqual(["n1:quiet", "n2:quiet"]);
       await arrive(noteRequest("n3"));
-      expect(states()).toEqual(["n1:quiet", "n2:quiet", "n3:typing"]);
+      expect(states()).toEqual(["n1:quiet", "n2:quiet", "n3:quiet"]);
       // The user chose a field: later notes leave it where it is.
       await openField("n1");
       await arrive(noteRequest("n4"));

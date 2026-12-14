@@ -265,6 +265,7 @@ describe("speech on real popup forms", () => {
   it("can stop a note by hotkey before the arriving Q's speech probe resolves", async () => {
     let release!: (supported: boolean) => void;
     await rig.mountInbox(noteToSend("n1", 1));
+    await rig.openReply("n1");
     const n = rig.pane("n1").get<HTMLTextAreaElement>("textarea").element;
     n.focus();
     press(n);
@@ -524,6 +525,7 @@ describe("speech on real popup forms", () => {
     form(older).message.files = [{ path: "/tmp/note.pdf", name: "note.pdf", size: 12, isImage: false }];
     await rig.mountInbox(older, noteToSend("n2", 2));
     const page = rig.pane("n1");
+    await rig.openReply("n2");
     const second = page.get<HTMLTextAreaElement>(noteReply("n2") + " textarea").element;
     second.focus();
     press(second);
@@ -548,22 +550,24 @@ describe("speech on real popup forms", () => {
     await rig.mountInbox(noteToSend("n0", 1), noteToSend("n2", 2));
     const page = rig.pane("n0");
     const second = page.get(noteReply("n2"));
+    await rig.openReply("n2");
     const secondMic = second.get<HTMLButtonElement>(".mic-btn");
     expect(second.attributes("data-reply-state")).toBe("typing");
     await secondMic.trigger("click");
     await startReady();
 
-    // Tab within the default reply leaves it open and moves focus off the textarea.
+    // Tab within the active reply leaves it open and moves focus off the textarea.
     secondMic.element.focus();
     expect(document.activeElement).toBe(secondMic.element);
     await rig.arrive(noteToSend("n1", 3));
     const first = page.get(noteReply("n1"));
-    expect(first.attributes("data-reply-state")).toBe("typing");
-    expect(second.attributes("data-reply-state")).toBe("quiet");
+    expect(first.attributes("data-reply-state")).toBe("quiet");
+    expect(second.attributes("data-reply-state")).toBe("typing");
     expect(calls).toEqual([start]);
     await native("committed", "second note");
     expect(second.get<HTMLTextAreaElement>("textarea").element.value).toBe("second note");
 
+    await rig.openReply("n1");
     await first.get(".mic-btn").trigger("click");
     await resolve("stop_speech", "start_speech");
     await native("ready");

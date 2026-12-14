@@ -102,7 +102,7 @@ describe("inbox visits", () => {
   const contentOf = (representative: string) => noteContent(pane(representative).element);
   const cardIds = (representative: string) => noteHeads(contentOf(representative)).map(head => head.dataset.noteMember);
   const reply = (representative: string, member: string) =>
-    pane(representative).get(`.content > .question-pane[data-note-member="${member}"]`);
+    pane(representative).get(`.content > .question-pane[data-note-reply="${member}"]`);
   const editor = (representative: string, member?: string) => (member ? reply(representative, member) : pane(representative)).get<HTMLTextAreaElement>("textarea");
   const member = (id: string) => inbox.findAllComponents(PopupMember).find(entry => entry.props("scope").requestId === id)!;
   const core = (id: string) => member(id).vm.$.uid;
@@ -133,12 +133,10 @@ describe("inbox visits", () => {
   }
 
   async function type(representative: string, words: string, card?: string) {
-    if (card) {
-      const field = reply(representative, card);
-      if (field.attributes("data-reply-state") !== "typing") {
-        await field.get("[data-reply-primary]").trigger("mousedown", { button: 0 });
-        await flushPromises();
-      }
+    const slot = reply(representative, card ?? representative);
+    if (slot.attributes("data-reply-state") !== "typing") {
+      await slot.get("[data-reply-primary]").trigger("mousedown", { button: 0 });
+      await flushPromises();
     }
     const field = editor(representative, card);
     field.element.focus();
@@ -283,6 +281,7 @@ describe("inbox visits", () => {
 
   it.each(["pointer editing", "composition"] as const)("holds the empty model during %s as notes join", async activity => {
     await mountInbox(note("n2"));
+    await pane("n2").get(".ng-ghost").trigger("click");
     const field = editor("n2").element;
     field.focus();
     if (activity === "pointer editing") field.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
@@ -316,22 +315,23 @@ describe("inbox visits", () => {
     expect(selection).not.toHaveBeenCalled();
   });
 
-  it("keeps an empty default following the newest member without focusing it when the user is elsewhere", async () => {
+  it("keeps every reply folded when a new note arrives while focus is elsewhere", async () => {
     await mountInbox(note("n1"), note("n2"));
-    const field = editor("n1", "n2").element;
+    expect(pane("n1").find("textarea").exists()).toBe(false);
     const source = pane("n1").get<HTMLButtonElement>('.content > .msg-tools[data-note-member="n1"] button:last-child').element;
     source.focus();
     expect(document.activeElement).toBe(source);
 
     await arrive(note("n3"));
     expect(reply("n1", "n2").attributes("data-reply-state")).toBe("quiet");
-    expect(reply("n1", "n3").attributes("data-reply-state")).toBe("typing");
-    expect(field.isConnected).toBe(false);
+    expect(reply("n1", "n3").attributes("data-reply-state")).toBe("quiet");
+    expect(pane("n1").find("textarea").exists()).toBe(false);
     expect(document.activeElement).toBe(source);
   });
 
-  it("protects a composition that starts in an already grouped default reply", async () => {
+  it("protects composition in an explicitly opened group reply", async () => {
     await mountInbox(note("n1"), note("n2"));
+    await reply("n1", "n2").get(".ng-ghost").trigger("click");
     const field = editor("n1", "n2").element;
     field.focus();
     field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
@@ -543,6 +543,7 @@ describe("inbox visits", () => {
     const before = frame("n1");
     const field = await type("n1", "half a reply");
     await select("n9");
+    await pane("n9").get(".ng-ghost").trigger("click");
     editor("n9").element.focus();
     expect(pane("n1").isVisible()).toBe(false);
     expect(document.activeElement).not.toBe(field);
@@ -564,6 +565,7 @@ describe("inbox visits", () => {
     await mountInbox(note("n1"), note("n9", "other"));
     const field = await type("n1", "half a reply");
     await select("n9");
+    await pane("n9").get(".ng-ghost").trigger("click");
     editor("n9").element.focus();
     await arrive(note("n2"));
     await select("n1");
@@ -605,7 +607,7 @@ describe("inbox visits", () => {
     expectSameFrame("n2", before);
     expect(paneIds()).toEqual(["n2"]);
     expect(cardIds("n2")).toEqual([]);
-    expect(pane("n2").find("[data-note-reply]").exists()).toBe(false);
+    expect(pane("n2").get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("typing");
     expect(editor("n2").element).toBe(field);
     expectReply(field, "keep this reply");
   });

@@ -81,6 +81,7 @@ describe("native preview keys on a default-module note page", () => {
 
   it("opens the window close dialog once on native Cmd-W from the nonrepresentative note", async () => {
     await pdf();
+    await rig.openReply("n2");
     await page().get('[data-note-reply="n2"] textarea').setValue("Keep this draft");
     await flushPromises();
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
@@ -92,6 +93,7 @@ describe("native preview keys on a default-module note page", () => {
   it("closes the workspace from a native PDF without acknowledging a note or losing its reply", async () => {
     rig.workspace();
     await pdf();
+    await rig.openReply("n2");
     const editor = () => page().get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
     await editor().setValue("keep this");
     await flushPromises();

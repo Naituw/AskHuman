@@ -510,6 +510,7 @@ describe("window input on a real mixed request page", () => {
     try {
       const { n, q } = withAttachments();
       await rig.mountInbox(n, askToSend("b", 5, { agentSessionId: "other", project: "/work/other" }));
+      await rig.openReply("n1");
       const editor = pane("n1").get<HTMLTextAreaElement>("textarea").element;
       editor.focus();
       paste(editor, "reply.png");

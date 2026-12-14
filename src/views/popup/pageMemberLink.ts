@@ -89,11 +89,8 @@ export interface NotePort extends GroupMemberPort {
   /** Sends on a mixed page without authorizing wake or acknowledging over existing content. */
   submitNote(): Promise<SubmitResult>;
   focusReply(): void;
-  focusDefaultReply(): void;
   /** Read the focused textarea before its pane changes shape, including when it is docked. */
   replyActivity(element: Element | null): "idle" | "editing" | null;
-  /** Whether focus sits on an interactive control inside this note's open composer (e.g. Add Image / Mic). */
-  ownsReplyControl(element: Element | null): boolean;
   ownsDockElement(element: EventTarget | null): boolean;
   /** Empty the reply: its words, pictures and files. The notes on passages stay (H5 ⑤). */
   clearReply(): void;
@@ -146,8 +143,6 @@ export interface PageMemberLink {
   readonly mixedFinishId: Readonly<Ref<string | null>>;
   canSendPage(intent: SendIntent): boolean;
   sendMixed(intent: SendIntent): void;
-  /** Keep the editor open when its full note form becomes a group card during typing. */
-  keepFocusedReply(): void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: PageMemberPort | null): void;
   /**

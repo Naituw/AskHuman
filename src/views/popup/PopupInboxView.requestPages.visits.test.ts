@@ -60,6 +60,41 @@ describe("request page visits", () => {
     invoke.mockClear();
   }
 
+  it.each([false, true])("keeps every arrival folded as a page forms and dissolves (persistent %s)", async persistent => {
+    if (persistent) rig.workspace();
+    rig.initialFocus("n1");
+    await mountInbox(note("n1", 1));
+    const expectQuiet = (count: number) => {
+      expect(pane("n1").findAll(".ng-ghost")).toHaveLength(count);
+      expect(pane("n1").find("textarea").exists()).toBe(false);
+      expect(document.activeElement).not.toBeInstanceOf(HTMLTextAreaElement);
+    };
+    expectQuiet(1);
+    await arrive(note("n2", 2));
+    expectQuiet(2);
+    await arrive(note("n3", 3));
+    expectQuiet(3);
+    await end("n3");
+    await end("n2");
+    expectQuiet(1);
+  });
+
+  it("keeps an explicitly folded single draft closed when a new note joins", async () => {
+    await mountInbox(note("n1", 1));
+    const { field } = await type("n1", "reply draft", "n1");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    const slot = pane("n1").get('[data-note-reply="n1"]');
+    expect(slot.attributes("data-reply-state")).toBe("waiting");
+    expect(document.activeElement).toBe(slot.get("[data-reply-primary]").element);
+    await arrive(note("n2", 2));
+    expect(slot.attributes("data-reply-state")).toBe("waiting");
+    expect(pane("n1").get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("quiet");
+    await rig.openReply("n1");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("reply draft");
+  });
+
   async function slowQuestion() {
     await mountInbox(note("n1", 1), note("n2", 2));
     const existing = frame("n1");
@@ -86,7 +121,7 @@ describe("request page visits", () => {
 
   async function type(representative: string, message: string, member?: string) {
     const target = member === undefined ? pane(representative) : pane(representative).get(`[data-note-reply="${member}"]`);
-    if (target.attributes("data-reply-state") === "quiet") await target.get("[data-reply-primary]").trigger("mousedown");
+    if (member && target.attributes("data-reply-state") !== "typing") await rig.openReply(member);
     const field = target.get<HTMLTextAreaElement>("textarea");
     field.element.focus();
     await field.setValue(message);
@@ -445,7 +480,7 @@ describe("request page visits", () => {
     } finally { geometry.mockRestore(); }
   });
 
-  it.each(["visible", "out of view"])("collapses an untouched default lone note reply when its first question joins (%s)", async visibility => {
+  it.each(["visible", "out of view"])("keeps a lone note folded when its first question joins (%s)", async visibility => {
     const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
       if (this.closest('[data-note-member="q1"]')) return new DOMRect(0, visibility === "visible" ? 100 : 380, 400, 80);
@@ -453,8 +488,8 @@ describe("request page visits", () => {
     });
     try {
       await mountInbox(note("n1", 1));
-      const noteField = pane("n1").get("textarea").element;
-      expect(document.activeElement).toBe(noteField);
+      expect(pane("n1").find("textarea").exists()).toBe(false);
+      expect(document.activeElement).toBe(document.body);
       await arrive(ask("q1", 2));
       const current = pane("q1");
       expect(current.get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("quiet");
@@ -464,14 +499,14 @@ describe("request page visits", () => {
     } finally { geometry.mockRestore(); }
   });
 
-  it("collapses an untouched default newest note on a note-group page when a question joins", async () => {
+  it("keeps a group of notes folded when a question joins", async () => {
     const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
       return new DOMRect(0, 100, 400, 80);
     });
     try {
       await mountInbox(note("n1", 1), note("n2", 2));
-      expect(pane("n1").get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("typing");
+      expect(pane("n1").get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("quiet");
       await arrive(ask("q1", 3));
       const current = pane("q1");
       expect(current.findAll("[data-reply-state]").map(r => r.attributes("data-reply-state"))).toEqual(["quiet", "quiet"]);
@@ -482,6 +517,7 @@ describe("request page visits", () => {
 
   it("keeps a manually activated note editor in place when its first question joins", async () => {
     await mountInbox(note("n1", 1));
+    await rig.openReply("n1");
     const field = pane("n1").get("textarea");
     await field.trigger("mousedown");
     field.element.focus();
@@ -493,7 +529,7 @@ describe("request page visits", () => {
     expect(field.element.parentElement).toBe(parent);
   });
 
-  it("does not hand focus to the question when no untouched reply collapsed", async () => {
+  it("does not refocus a question when an older note joins it", async () => {
     const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
       return new DOMRect(0, 100, 400, 80);
@@ -517,6 +553,7 @@ describe("request page visits", () => {
     });
     try {
       await mountInbox(note("n1", 1), note("n2", 2));
+      await rig.openReply("n2");
       const n2Field = pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
       await n2Field.trigger("mousedown");
       n2Field.element.focus();
@@ -533,6 +570,7 @@ describe("request page visits", () => {
 
   it("keeps the note reply expanded when focus is on an action button inside the composer", async () => {
     await mountInbox(note("n1", 1));
+    await rig.openReply("n1");
     const imgBtn = pane("n1").get<HTMLButtonElement>(".answer-composer .img-btn").element;
     imgBtn.focus();
     expect(document.activeElement).toBe(imgBtn);
@@ -589,6 +627,7 @@ describe("request page visits", () => {
     const tag = initial.get(".note-tag").element;
     const time = initial.get(".brand-time").element;
     const reply = initial.get(".question-pane").element;
+    await rig.openReply("n1");
     const field = initial.get("textarea").element;
     const todo = initial.get(".todo-section").element;
     const dock = initial.get(".composer-dock-target").element;
@@ -610,7 +649,7 @@ describe("request page visits", () => {
     expect(current.get("textarea").element).toBe(field);
     expect(current.get(".todo-section").element).toBe(todo);
     expect(current.get(".composer-dock-target").element).toBe(dock);
-    expect(current.find(".ng-flat, .ng-head, .ng-reply, .is-collapsible, [data-note-reply], [data-note-member], [data-note-end-row]").exists()).toBe(false);
+    expect(current.find(".ng-flat, .ng-head, .is-collapsible, [data-note-member], [data-note-end-row]").exists()).toBe(false);
     const questionStatus = current.get(".question-status");
     expect(questionStatus.attributes("role")).toBe(status === "loading" ? "status" : "alert");
     expect(questionStatus.element.previousElementSibling).toBe(todo);
@@ -623,7 +662,7 @@ describe("request page visits", () => {
     const init = deferred();
     rig.initGate.set("q1", init.promise);
     await arrive(ask("q1", 2));
-    const typing = replyState === "typing" ? await type("q1", "written while the question loads") : null;
+    const typing = replyState === "typing" ? await type("q1", "written while the question loads", "n1") : null;
     const content = scroller("q1");
     const beforeTodo = content.querySelector(".todo-section");
     const snapshots: boolean[][] = [];
@@ -662,7 +701,7 @@ describe("request page visits", () => {
       return original(command, ...args);
     });
     await mountInbox(note("n1", 1));
-    await type("n1", "reply rejected by host");
+    await type("n1", "reply rejected by host", "n1");
     await pane("n1").get(".footer .note-send").trigger("click");
     await flushPromises();
     const error = pane("n1").get(".popup-submission-error").element;
@@ -683,7 +722,7 @@ describe("request page visits", () => {
     const noteForm = pane("n1");
     expect(noteForm.get("textarea").element).toBe(typing.field);
     expect(noteForm.find(".note-tag").exists()).toBe(true);
-    expect(noteForm.find(".ng-flat, .ng-head, .ng-reply, .is-collapsible").exists()).toBe(false);
+    expect(noteForm.find(".ng-flat, .ng-head, .is-collapsible").exists()).toBe(false);
   });
 
   it("keeps the ready cards when the question's real init fails", async () => {
@@ -999,7 +1038,7 @@ describe("request page visits", () => {
     if (sleeping.interaction.type !== "ask") throw new Error("Expected a note fixture");
     sleeping.interaction.request.replyMode = "wake";
     await mountInbox(sleeping);
-    await type("n1", "keep this reply");
+    await type("n1", "keep this reply", "n1");
     await pane("n1").get(".note-send").trigger("click");
     const ctx = pane("n1").getComponent(PopupRegions).props("members")[0].contexts.ctx;
     expect(ctx.nativePreviewBlocked.value).toBe(true);
@@ -1035,7 +1074,7 @@ describe("request page visits", () => {
     const { dock, restore } = mockQuestionDock();
     try {
       await mountInbox(note("n4", 4));
-      const field = (await type("n4", "docked late reply")).field;
+      const field = (await type("n4", "docked late reply", "n4")).field;
       const target = pane("n4").get(".composer-dock-target").element;
       const targetId = target.id;
       await dock(field, scroller("n4"));
@@ -1077,7 +1116,7 @@ describe("request page visits", () => {
     const { dock, restore } = mockQuestionDock();
     try {
       await mountInbox(note("n1", 1));
-      const field = (await type("n1", "draft")).field;
+      const field = (await type("n1", "draft", "n1")).field;
       await dock(field, scroller("n1"));
       const target = pane("n1").get(".composer-dock-target").element;
       expect(target.contains(field)).toBe(true);

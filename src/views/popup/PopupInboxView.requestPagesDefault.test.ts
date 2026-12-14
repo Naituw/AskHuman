@@ -121,6 +121,7 @@ describe("the default request-page module", () => {
     await arrive(note("n2", 2));
     const page = rig.pane("n1");
     expect(page.get('[data-note-reply="n1"] button').attributes("disabled")).toBeDefined();
+    await rig.openReply("n2");
     const editor = page.get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
     expect(editor.element.disabled).toBe(false);
     editor.element.blur();
@@ -176,7 +177,7 @@ describe("the default request-page module", () => {
   it("keeps the pure-note page's drop frame when the newest note is the destination", async () => {
     await mountInbox(note("n1", 1), note("n2", 2));
     const page = rig.pane("n1");
-    page.get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea').element.blur();
+    expect(page.get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("quiet");
     const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
     const raf = window.requestAnimationFrame;
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => page.get(".content").element });

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 // The body of a note: its message and the place to reply. A lone note and a card on a note group page are the same component,
 // so the field stays one instance (one textarea, one draft, one caret) while a page forms or dissolves around it.
-// On a group page the card also wears a head, and its place to reply (docs/specs/agent-note-groups.md H5) is in one of three states
-// that say nothing about themselves (G8): quiet (a row, "Reply to this one"), typing (the field, with a "Done" while it holds words)
-// and waiting (a dashed bubble with the reply, and the buttons to change or drop it). The press, not the release, opens or drops:
+// Inbox replies start quiet ("Reply to this one"). Opening the field switches to typing. Folding a draft leaves a waiting
+// bubble with controls to edit or drop it (docs/specs/persistent-popup-inbox.md D107). The press, not the release, opens or drops:
 // the field that was open folds when the press moves the focus, and everything under it shifts, so a click would land on whatever
 // moved into its place.
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import AnswerComposer from "./AnswerComposer.vue";
 import MessageSection from "./MessageSection.vue";
@@ -24,11 +23,13 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { pageLink, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, isRemote, dismissingRemote, dismissRemoteLocally } = usePopupContext();
+const { pageLink, popupActive, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, isRemote, dismissingRemote, dismissRemoteLocally } = usePopupContext();
 
-const state = computed(() => {
-  if (!props.grouped) return undefined;
-  return pageLink!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
+const state = computed<"typing" | "waiting" | "quiet" | undefined>(previous => {
+  if (!pageLink) return undefined;
+  // Keep the same editor while its visit is hidden, including during a file chooser.
+  if (!popupActive.value && previous === "typing") return previous;
+  return pageLink.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
 });
 const mixedPage = computed(() => pageLink?.mixedPage.value === true);
 // A note on the waiting page owns its drop surfaces even while it keeps its singleton layout.
@@ -40,10 +41,6 @@ const endRow = computed(() => props.grouped && props.last ? "" : undefined);
 const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
-
-watch(() => props.grouped, grouped => {
-  if (grouped && mixedPage.value) pageLink!.keepFocusedReply();
-});
 
 const open = () => { if (!noteReplyDisabled.value) pageLink!.open(id.value); };
 const clear = () => pageLink!.clear(id.value);
@@ -87,7 +84,7 @@ function onFocusOut(event: FocusEvent) {
     :class="state && ['ng-reply', `is-${state}`, { 'ng-card-enter': replyIsEntering(replyRoot) }]"
     v-bind="memberAttrs"
     :data-note-end-row="endRow"
-    :data-note-reply="grouped ? id : undefined"
+    :data-note-reply="pageLink ? id : undefined"
     :data-reply-state="state"
     @mousedown="keepFocus"
     @focusout="onFocusOut"
@@ -136,7 +133,7 @@ function onFocusOut(event: FocusEvent) {
     <!-- Keeping the composer in one branch preserves its textarea as the page forms or dissolves mid-reply. -->
     <AnswerComposer v-if="state !== 'quiet'" :collapsible="grouped" :q-index="0" :dock-target-id="dockTargetId">
       <template #actions>
-        <button v-if="state === 'typing' && (mixedPage ? noteReplyFilled : hasWords)" class="ng-finish" type="button" @mousedown.prevent @click="pageLink!.finish(id)">
+        <button v-if="grouped && state === 'typing' && (mixedPage ? noteReplyFilled : hasWords)" class="ng-finish" type="button" @mousedown.prevent @click="pageLink!.finish(id)">
           {{ t("popup.note.done") }}
           <kbd v-if="!mixedPage || pageLink!.mixedFinishId.value === id" class="sc">{{ submitKeyLabel }}</kbd>
         </button>

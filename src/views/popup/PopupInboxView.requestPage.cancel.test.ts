@@ -497,6 +497,7 @@ describe("canceling a real mixed request page", () => {
     const wire = host();
     await seed(ask(), askToSend("b", 4, { agentSessionId: "other" }), noteToSend("n3", 5));
     await rig.select("n3");
+    await rig.openReply("n3");
     const field = rig.pane("n3").get<HTMLTextAreaElement>("textarea");
     await field.setValue("keep this out of Q's cancellation");
     await rig.select("q");

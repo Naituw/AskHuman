@@ -680,9 +680,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function focusComposerIfInitiallyVisible(i: number) {
-    // Of a note group page's cards only the one whose field is open (the newest, when it holds nothing) takes the focus when
-    // the page comes up (docs/specs/agent-note-groups.md H5).
-    if (noteOnGroupPage.value && scope?.group?.openId.value !== scope?.requestId) return;
+    if (scope?.groupKind === "note" && scope.group?.openId.value !== scope.requestId) return;
     const geometry = composerGeometry(i);
     if (!geometry || composerHomeVisibleRatio(geometry) < 0.5) return;
     focusComposer(i, false);
@@ -3066,7 +3064,7 @@ export function usePopupCore(scope?: PopupScope) {
     // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.value.handleFindKeydown(e)) return;
     if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-        && (e.target as Element | null)?.closest?.(".markdown-body button, .footer button, .confirm-overlay button")) return;
+        && (e.target as Element | null)?.closest?.(".markdown-body button, .ng-reply button, .footer button, .confirm-overlay button")) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -3120,7 +3118,7 @@ export function usePopupCore(scope?: PopupScope) {
       ? group!.routeAttachmentKey(event) : attach.handleAttachmentKey(event);
     if (e.key === "Escape" && attachmentKey(e)) return;
     // Esc in the reply field being typed in only leaves the field (it never closes the window).
-    if (e.key === "Escape" && (onPage || mixedSend.value) && group!.escapeKey(e)) return;
+    if (e.key === "Escape" && (scope?.groupKind === "note" || mixedSend.value) && group!.escapeKey(e)) return;
     if (e.key === "Enter" && (e.target as Element | null)?.closest(".attachment, .thumb-preview, .thumb .remove, .attachment-preview button, .attachment-preview a")) {
       if (attachmentKey(e)) return;
       if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return;
@@ -3184,7 +3182,7 @@ export function usePopupCore(scope?: PopupScope) {
       e.preventDefault();
       if (mixedSend.value && e.repeat) return;
       // On a group page the card the user is in owns dictation.
-      if (onPage || mixedSend.value) group!.routeSpeech(toggleSpeechHere);
+      if (scope?.groupKind === "note" || mixedSend.value) group!.routeSpeech(toggleSpeechHere);
       else speech.toggleSpeech();
       return;
     }
@@ -3823,11 +3821,6 @@ export function usePopupCore(scope?: PopupScope) {
     if (!element || inputRefs.value[0] !== element) return null;
     return composingQ === 0 || inputByQ.value[0].trim() || ownerManuallyActivated.value ? "editing" : "idle";
   }
-  function ownsReplyControl(element: Element | null) {
-    if (!element || inputRefs.value[0] === element) return false;
-    const home = composerHomeRefs.value[0];
-    return !!home && home.closest(".answer-composer")?.contains(element) === true;
-  }
   if (scope?.groupKind === "note") scope.group!.register({
     ...groupPort,
     kind: "note",
@@ -3835,9 +3828,7 @@ export function usePopupCore(scope?: PopupScope) {
       focusedReplyActivity: computed(() => focusedQ.value === 0 ? replyActivity(document.activeElement) : null),
       typed: computed(() => (inputByQ.value[0] ?? "").trim().length > 0) },
     focusReply: focusNoteReply,
-    focusDefaultReply: () => focusComposer(0, false),
     replyActivity,
-    ownsReplyControl,
     clearReply: clearNoteReply,
     submit: wake => submitWith(undefined, wake),
     submitNote: () => submitWith(undefined, false, { kind: "note" }),

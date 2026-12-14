@@ -30,7 +30,7 @@ function setup() {
     const common = port();
     return { ...common, kind: "note", state: { ...common.state, replyFilled: ref(false), focusedReplyActivity: ref(null), typed: ref(false), action: ref("received") },
       submit: async () => "sent", submitNote: vi.fn<() => Promise<SubmitResult>>(async () => "sent"),
-      focusReply() {}, focusDefaultReply() {}, replyActivity: () => null, ownsReplyControl: () => false, clearReply() {},
+      focusReply() {}, replyActivity: () => null, clearReply() {},
     };
   }
   const one = notePort(), two = notePort();

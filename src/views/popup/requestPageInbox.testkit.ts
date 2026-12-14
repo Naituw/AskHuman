@@ -122,13 +122,17 @@ export function useRequestPageInbox(presented: boolean) {
 
   const pane = (id: string) => inbox.get(`[data-inbox-request="${id}"]`);
   const row = (id: string) => inbox.get(`[data-inbox-row="${id}"]`);
+  async function openReply(id: string) {
+    await inbox.get(`[data-note-reply="${id}"] [data-reply-primary]`).trigger("mousedown", { button: 0 });
+    await flushPromises();
+  }
   async function select(id: string) {
     await row(id).trigger("click");
     await flushPromises();
   }
   return { get inbox() { return inbox; }, get initGate() { return initGate; },
     workspace() { persistent = true; },
-    initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, mountStandalone, arrive, end, pane, row, select, invoke, events,
+    initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, mountStandalone, arrive, end, pane, row, select, openReply, invoke, events,
     dragEvent: (payload: DragPayload) => drag.handler!({ payload }), dragRegistration: drag.register, windowFocus: drag.focus,
     drop: (paths: string[]) => drag.handler!({ payload: { type: "drop", paths, position: { x: 300, y: 300 } } }),
   };

@@ -807,7 +807,7 @@ describe("mixed page sends from the real footer", () => {
     else expect(reply().find(attachment).exists()).toBe(true);
   });
 
-  it.each(["image", "file"])("finishes the default note reply with only an attached %s without sending", async content => {
+  it.each(["image", "file"])("finishes the opened note reply with only an attached %s without sending", async content => {
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation(async (command, ...args) => {
       if (command === "popup_drop_read_image") return pic;
@@ -821,6 +821,7 @@ describe("mixed page sends from the real footer", () => {
     const q = askToSend("q", 3);
     form(q).message = { text: "", files: [{ name: "context.pdf", path: "/tmp/context.pdf", size: 1024, isImage: false }] };
     await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2));
+    await rig.openReply("n2");
     const n2Field = pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
     await n2Field.trigger("mousedown");
     n2Field.element.focus();

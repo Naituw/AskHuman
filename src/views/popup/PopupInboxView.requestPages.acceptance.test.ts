@@ -533,6 +533,7 @@ describe("request pages with the default inbox assembly", () => {
     await select("n3");
     const lateFrame = pane("n3").element;
     expect(lateFrame).not.toBe(frame);
+    await rig.openReply("n3");
     const field = pane("n3").get<HTMLTextAreaElement>("textarea");
     field.element.focus();
     await field.setValue("later reply");

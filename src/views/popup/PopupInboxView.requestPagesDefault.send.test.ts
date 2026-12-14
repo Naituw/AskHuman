@@ -56,6 +56,7 @@ describe("legacy note batch on the default module", () => {
     const host = holdSubmissions(rig);
     await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2));
     const reply = rig.pane("n1").get('[data-note-reply="n2"]');
+    await rig.openReply("n2");
     const field = reply.get<HTMLTextAreaElement>("textarea").element;
     field.focus();
     const atPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
