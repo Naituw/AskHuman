@@ -83,8 +83,9 @@ async fn local_image_prepare(
     registry: tauri::State<'_, local_image::Registry>,
     scope: String,
     path: String,
+    project: Option<String>,
 ) -> Result<local_image::Prepared, String> {
-    local_image::prepare_for_window(window, registry, scope, path).await
+    local_image::prepare_for_window(window, registry, scope, path, project).await
 }
 
 fn main() {
