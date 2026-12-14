@@ -1,6 +1,6 @@
 {
   "name": "askhuman",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "Human-in-the-loop for coding Agents. Questions, approvals and next tasks reach you in a desktop window, the iPhone app or a chat app, and your answer goes back to the Agent.",
   "license": "MIT",
   "author": "Naituw",
@@ -33,9 +33,9 @@
     "prompt"
   ],
   "optionalDependencies": {
-    "@humaninloop/darwin-arm64": "0.21.0",
-    "@humaninloop/darwin-x64": "0.21.0",
-    "@humaninloop/win32-x64": "0.21.0",
-    "@humaninloop/linux-x64": "0.21.0"
+    "@humaninloop/darwin-arm64": "0.21.1",
+    "@humaninloop/darwin-x64": "0.21.1",
+    "@humaninloop/win32-x64": "0.21.1",
+    "@humaninloop/linux-x64": "0.21.1"
   }
 }
