@@ -5969,8 +5969,8 @@ pub async fn agents_message(
 /// daemon-owned file directly: the marks are drawn on every list and must not wait for the daemon.
 #[tauri::command]
 pub async fn session_marks_load(
-) -> Result<std::collections::BTreeMap<String, crate::agents::session_marks::Mark>, String> {
-    tokio::task::spawn_blocking(crate::agents::session_marks::all)
+) -> Result<std::collections::BTreeMap<String, crate::agents::session_marks::StoredMark>, String> {
+    tokio::task::spawn_blocking(crate::agents::session_marks::all_stored)
         .await
         .map_err(|error| error.to_string())
 }
@@ -5988,6 +5988,20 @@ pub async fn session_edit_mark(
         mark,
     })
     .await
+}
+
+/// Whether the person chose this session's title in AskHuman (the Agent's own naming of it is
+/// refused then). Read from the title store directly; the editor words its hint from it.
+#[tauri::command]
+pub async fn session_title_pinned(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::agents::session_titles::is_pinned(agent, &session_id)
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Give a session the title the person typed. The daemon pins it, shows it everywhere in

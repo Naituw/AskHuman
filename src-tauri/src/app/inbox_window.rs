@@ -100,6 +100,10 @@ struct Row {
     question: String,
     answers: Vec<String>,
     badge: String,
+    /// The mark of the session (docs/specs/session-marks.md) as the main window drew it; the small
+    /// window has no store of its own and only passes it on to its rows.
+    #[serde(default)]
+    mark: Option<serde_json::Value>,
     kind: String,
     session: Option<String>,
     project: Option<String>,

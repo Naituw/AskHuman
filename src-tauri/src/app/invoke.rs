@@ -251,6 +251,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::session_marks_load,
         crate::commands::session_edit_mark,
         crate::commands::session_edit_title,
+        crate::commands::session_title_pinned,
     ];
     handler(invoke)
 }

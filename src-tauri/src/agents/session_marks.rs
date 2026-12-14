@@ -283,13 +283,40 @@ pub fn get(kind: AgentKind, session_id: &str) -> Option<Mark> {
     all().remove(&key)
 }
 
+/// A mark as the store lists it: the mark and when it was written, which orders the common marks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMark {
+    #[serde(flatten)]
+    pub mark: Mark,
+    pub updated_at_ms: u64,
+}
+
 /// Every mark, by `{agent}:{session id}`. An entry that is no valid mark (a hand-edited file, a
 /// colour a later version dropped) is left out.
 pub fn all() -> BTreeMap<String, Mark> {
+    all_stored()
+        .into_iter()
+        .map(|(key, stored)| (key, stored.mark))
+        .collect()
+}
+
+/// [`all`] with the time each mark was written.
+pub fn all_stored() -> BTreeMap<String, StoredMark> {
     read_persisted(&store_path())
         .entries
         .into_iter()
-        .filter_map(|(key, entry)| validate(&entry.mark()).ok().map(|mark| (key, mark)))
+        .filter_map(|(key, entry)| {
+            validate(&entry.mark()).ok().map(|mark| {
+                (
+                    key,
+                    StoredMark {
+                        mark,
+                        updated_at_ms: entry.updated_at_ms,
+                    },
+                )
+            })
+        })
         .collect()
 }
 
@@ -510,6 +537,33 @@ mod tests {
             assert!(all().is_empty());
             set(AgentKind::Pi, "p1", &mark("P", "teal", "")).unwrap();
             assert_eq!(get(AgentKind::Pi, "p1"), Some(mark("P", "teal", "")));
+        });
+    }
+
+    #[test]
+    fn the_listing_carries_the_write_time_of_each_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("marks.json");
+        let mark = Mark {
+            glyph: "F".into(),
+            color: "blue".into(),
+            label: "前端".into(),
+        };
+        set_at(&file, AgentKind::Claude, "s1", &mark, 1_700_000_000_123).unwrap();
+        with_test_file(&file, || {
+            let listed = all_stored();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed["claude:s1"].updated_at_ms, 1_700_000_000_123);
+            assert_eq!(
+                serde_json::to_value(&listed["claude:s1"]).unwrap(),
+                serde_json::json!({
+                    "glyph": "F",
+                    "color": "blue",
+                    "label": "前端",
+                    "updatedAtMs": 1_700_000_000_123u64
+                })
+            );
+            assert_eq!(all()["claude:s1"], mark);
         });
     }
 }

@@ -986,6 +986,7 @@ mod tests {
         assert!(!entries.contains_key("codex:s000"));
         assert!(entries.contains_key(&format!("codex:s{:03}", MAX_ENTRIES + 14)));
     }
+
     #[test]
     fn a_user_title_is_pinned_and_outlives_the_time_to_live() {
         let dir = tempfile::tempdir().unwrap();
