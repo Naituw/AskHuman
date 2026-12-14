@@ -6,7 +6,14 @@ export function createPopupContexts(scope?: PopupScope) {
   const ctx = usePopupCore(scope);
   // The attachment preview panel is shared with the History window and only sees this narrower view of the context.
   const attachmentPanel: AttachmentPanelContext = {
-    ...ctx, ownerId: computed(() => ctx.request.value?.id ?? ""), ownerProject: ctx.projectPath, remote: ctx.isRemote, remoteInlineAssets: ctx.remoteInlineAssets, findSupported: true,
+    ...ctx,
+    ownerId: computed(() => ctx.request.value?.id ?? ""),
+    // On a remote popup, map the origin repo to this Mac's synced todo project key so TodoRefPanel recognizes same-project todos.
+    ownerProject: computed(() => (ctx.isRemote.value ? (ctx.remoteTodosProject.value ?? "") : ctx.projectPath.value)),
+    remote: ctx.isRemote,
+    remoteInlineAssets: ctx.remoteInlineAssets,
+    remoteTodoRefs: ctx.remoteTodoRefs,
+    findSupported: true,
     findActive: computed(() => ctx.find.value.findActive.value),
     findScope: computed(() => ctx.find.value.findScope.value),
     openFind: (...args) => ctx.find.value.openFind(...args),

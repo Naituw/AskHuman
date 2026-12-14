@@ -125,6 +125,11 @@ export const markdownReady: Promise<void> = Promise.all([
         if (todoId) {
           token.attrJoin("class", "md-todo-ref");
           token.attrSet("data-todo-ref", todoId);
+          if (settings.todoRefs === "readonly") {
+            token.attrJoin("class", "is-unavailable");
+            token.attrSet("data-todo-unavailable", "");
+            token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;
+          }
         }
       }
       if (settings.localImages) {
@@ -231,10 +236,12 @@ export interface MarkdownOptions {
   /** Map from normalized `refKey` to origin-resolved inline asset metadata on remote popups. */
   remoteInlineAssets?: ReadonlyMap<string, InlineAssetRef>;
   /**
-   * A reference to a todo (`askhuman://todo/<id>`) becomes a chip that opens the todo. Only where the host has a panel
-   * to open it in and can read the todo; elsewhere the reference stays an inert link whose label reads as text.
+   * How a reference to a todo (`askhuman://todo/<id>`) renders:
+   * - `true`: chip whose live state and clickability are managed by the host panel.
+   * - `"readonly"`: non-clickable muted chip (no `href`) for views without a todo panel.
+   * - omitted/false: stays a plain link.
    */
-  todoRefs?: boolean;
+  todoRefs?: boolean | "readonly";
 }
 
 // Copy / done icons reused for the code-block copy button (stroke-based, theme-aware).

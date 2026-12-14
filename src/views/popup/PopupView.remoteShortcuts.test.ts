@@ -5,6 +5,7 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
+import { markdownReady } from "../../lib/markdown";
 import type { ConfirmRequest, PopupInit, RemoteOrigin } from "../../lib/types";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -95,6 +96,8 @@ describe("the navbar shortcuts of a remote popup", () => {
   let remoteTodos: () => Promise<unknown>;
   let todosProject: () => Promise<string | null>;
   let todosOpen: () => Promise<boolean>;
+  let refStates: (ids: string[]) => Promise<Array<{ id: string; state: string; project: string }>>;
+  let refDetail: (id: string, project: string | null) => Promise<unknown>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -106,7 +109,9 @@ describe("the navbar shortcuts of a remote popup", () => {
     });
     todosProject = async () => null;
     todosOpen = async () => true;
-    mocks.invoke.mockImplementation(async (command: string) => {
+    refStates = async (ids) => ids.map((id) => ({ id, state: "gone", project: "" }));
+    refDetail = async () => null;
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       switch (command) {
         case "popup_init": return init;
         case "popup_remote_todos_get": return remoteTodos();
@@ -115,6 +120,11 @@ describe("the navbar shortcuts of a remote popup", () => {
         case "popup_agent_resolved": return {};
         case "popup_update_state": return { available: false, pending: false };
         case "todos_list": return [];
+        case "todos_ref_states": return refStates((args?.ids as string[]) ?? []);
+        case "todos_get_ref": return refDetail(String(args?.id ?? ""), (args?.project as string | null) ?? null);
+        case "popup_preview_prepare":
+        case "popup_preview_layout":
+          return { side: args?.open ? "right" : "closed", mainWidth: 500, previewWidth: 420, revision: 1 };
         default: return false;
       }
     });
@@ -277,6 +287,74 @@ describe("the navbar shortcuts of a remote popup", () => {
       await navButton(wrapper, TODOS_TITLE).trigger("click");
       await flushPromises();
       expect(calls("popup_remote_todos_open")).toEqual([]);
+    });
+
+    it("resolves todo refs on a remote popup against local synced todos and opens the panel with the mapped project key", async () => {
+      await markdownReady;
+      const syncedKey = `icloud:${REPO}`;
+      init = remoteAsk(
+        {
+          interaction: {
+            type: "ask",
+            request: {
+              id: "remote/ask-1",
+              isMarkdown: true,
+              selectOnly: false,
+              single: false,
+              outputFormat: "json",
+              message: {
+                text: "Check [Synced todo](askhuman://todo/td-synced) and [Pending sync](askhuman://todo/td-remote).",
+                files: [],
+              },
+              questions: [{ message: "Any feedback?", predefinedOptions: [] }],
+            },
+          },
+        },
+        {
+          originRepo: REPO,
+          view: {
+            refs: [
+              { kind: "todo", id: "td-synced", state: "pending" },
+              { kind: "todo", id: "td-remote", state: "claimed" },
+            ],
+          },
+        },
+      );
+      todosProject = async () => syncedKey;
+      refStates = async () => [
+        { id: "td-synced", state: "pending", project: syncedKey },
+        { id: "td-remote", state: "gone", project: "" },
+      ];
+      refDetail = async (id, project) => ({
+        project: project ?? syncedKey,
+        pending: { id, text: "Synced todo", createdAtMs: 1, attachments: [], thread: [] },
+        done: null,
+        threadTextMax: 1000,
+      });
+
+      const wrapper = await mountPopup();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await flushPromises();
+
+      const chips = wrapper.findAll("a.md-todo-ref");
+      expect(chips).toHaveLength(2);
+      const [syncedChip, unsyncedChip] = chips;
+      expect(syncedChip.attributes("href")).toBe("askhuman://todo/td-synced");
+      expect(syncedChip.attributes("data-todo-unavailable")).toBeUndefined();
+      expect(unsyncedChip.attributes("href")).toBeUndefined();
+      expect(unsyncedChip.attributes("data-todo-unavailable")).toBe("");
+      expect(unsyncedChip.attributes("data-todo-state")).toBe("claimed");
+
+      // Unsynced chip ignores clicks.
+      unsyncedChip.element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await flushPromises();
+      expect(calls("todos_get_ref")).toEqual([]);
+
+      // Synced chip opens the side panel under the mapped local synced project key (not origin path).
+      syncedChip.element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await flushPromises();
+      expect(calls("todos_get_ref")).toEqual([{ id: "td-synced", project: syncedKey }]);
+      expect(wrapper.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(false);
     });
   });
 

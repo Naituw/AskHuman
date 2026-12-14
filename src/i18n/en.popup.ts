@@ -101,6 +101,9 @@ export default {
       waiting: "Todo · waiting for your reply",
       done: "Todo · done",
       gone: "This todo was not found",
+      unsynced: "Todo · not synced to this Mac",
+      unsyncedWithState: "{state} (not synced to this Mac)",
+      unavailable: "Todo (cannot open in this view)",
     },
     mermaid: {
       diagram: "Mermaid diagram",

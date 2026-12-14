@@ -731,6 +731,13 @@ export interface InlineAssetRef {
   name?: string | null;
 }
 
+export interface RemoteTodoRef {
+  kind: string;
+  id: string;
+  state: TodoRefState;
+  project?: string;
+}
+
 export interface RemoteOrigin {
   kind: "remote";
   hostId: string;
@@ -750,6 +757,7 @@ export interface RemoteOrigin {
   attachments?: RemoteAttachmentRef[];
   view?: {
     inlineAssets?: InlineAssetRef[];
+    refs?: RemoteTodoRef[];
   } | null;
 }
 

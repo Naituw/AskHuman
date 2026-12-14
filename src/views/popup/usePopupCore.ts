@@ -887,6 +887,13 @@ export function usePopupCore(scope?: PopupScope) {
     }
     return map;
   });
+  const remoteTodoRefs = computed<ReadonlyMap<string, import("../../lib/types").TodoRefState>>(() => {
+    const map = new Map<string, import("../../lib/types").TodoRefState>();
+    for (const item of remoteOrigin.value?.view?.refs ?? []) {
+      if (item.kind === "todo" && item.id) map.set(item.id, item.state);
+    }
+    return map;
+  });
   const remoteBodyState = ref<"loading" | "ready" | "failed">("ready");
   const remoteBodyError = ref<string | null>(null);
   let remoteBodyGeneration = 0;
@@ -3524,6 +3531,7 @@ export function usePopupCore(scope?: PopupScope) {
     // Register `todos-updated` before reading the initial list so no edit is missed in between.
     const [
       offTodosOrBody,
+      offRemoteTodosUpdated,
       ,
       offNativePreview,
       offDrop,
@@ -3549,6 +3557,13 @@ export function usePopupCore(scope?: PopupScope) {
               remoteBodyError.value = payload.error ?? null;
             },
           ),
+      isRemote.value
+        ? listen("todos-updated", () => {
+            if (!disposed && remoteTodosProject.value === null && remoteOrigin.value?.originRepo) {
+              loadRemoteTodosProject();
+            }
+          })
+        : Promise.resolve(null),
       attach.initAttachmentPreviewListeners(),
       listen<{ requestId: string; index: number; key: string; metaKey: boolean; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; selection?: string }>("popup-preview-native-key", event => {
         if (!acceptsInput()) return;
@@ -3675,8 +3690,12 @@ export function usePopupCore(scope?: PopupScope) {
       ),
       popupSetupHint().catch(() => null),
     ]);
-    if (!isRemote.value) unlistenTodos = offTodosOrBody;
-    else unlistenBodyState = offTodosOrBody;
+    if (!isRemote.value) {
+      unlistenTodos = offTodosOrBody;
+    } else {
+      unlistenBodyState = offTodosOrBody;
+      unlistenTodos = offRemoteTodosUpdated;
+    }
     unlistenNativePreview = offNativePreview;
     unlistenDrop = offDrop;
     unlistenSettings = offSettings;
@@ -3974,6 +3993,8 @@ export function usePopupCore(scope?: PopupScope) {
     remoteHostName,
     remoteHostIcon,
     remoteInlineAssets,
+    remoteTodoRefs,
+    remoteTodosProject,
     remoteBodyState,
     remoteBodyError,
     remoteBodyReady,

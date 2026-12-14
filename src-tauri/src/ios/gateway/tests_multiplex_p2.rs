@@ -1114,5 +1114,223 @@ fn outcome_ring_keeps_the_latest_500_and_expires_at_seven_days() {
         .is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_text() {
+    let net = TestMultiplex::new(&["origin", "peer", "legacy"]).await;
+    net.ready_pair("origin", "peer").await;
+    net.pair("origin", "legacy").await;
+    // Disconnect the real `legacy` actor so we can impersonate an older Mac that sends `message_refs: false`.
+    let legacy_id = net.nodes["legacy"].mac_id.clone();
+    net.offline("legacy");
+    net.settle().await;
+
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let legacy_keys = net
+        .disk("legacy")
+        .mesh_host_keys(&origin.mac_id)
+        .unwrap()
+        .clone();
+    let legacy_client = format!("legacy-mac-{legacy_id}");
+    let legacy_down = wire::topic_down(USER, &legacy_id);
+    let (legacy_transport, mut legacy_rx) = net.broker.connect(&legacy_client, None, None);
+    legacy_transport.subscribe(&legacy_down).await.unwrap();
+    legacy_transport
+        .publish(
+            &wire::topic_presence(USER, &legacy_id),
+            serde_json::to_vec(&wire::Presence {
+                u: None,
+                o: 1,
+                t: origin.host.now_ms(),
+                r: "mac".into(),
+                fg: 1,
+                e: Some("legacy-epoch".into()),
+            })
+            .unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    net.settle().await;
+    let origin_presence: Value = serde_json::from_slice(
+        &net.broker
+            .retained(&wire::topic_presence(USER, &origin.mac_id))
+            .unwrap(),
+    )
+    .unwrap();
+    let origin_epoch = origin_presence["e"].as_str().unwrap().to_string();
+    let legacy_hello = wire::Hello {
+        device_kind: Some("mac".into()),
+        mac_full_view: true,
+        mac_request_deflate: true,
+        receive_paused: false,
+        held_request_ids: Vec::new(),
+        nonce: "legacy-nonce".into(),
+        proto: wire::PROTO,
+        app_ver: "0.21.0".into(),
+        device_name: "Legacy Mac".into(),
+        device_icon: None,
+        traffic_usage: false,
+        traffic_sync: false,
+        lifecycle_results: false,
+        lean_watch: false,
+        lean_agents: false,
+        compression: true,
+        binary: true,
+        inline_snapshot: false,
+        inline_assets: true,
+        message_refs: false,
+    };
+    let mut hello_body = legacy_hello.to_value();
+    hello_body["receiveRev"] = 1.into();
+    hello_body["peerEpoch"] = "legacy-epoch".into();
+    hello_body["originEpoch"] = origin_epoch.into();
+    let up_topic = wire::topic_up(USER, &origin.mac_id);
+    let frame = envelope::seal_plain_as(
+        &legacy_keys.p2m,
+        envelope::Scope::Topic(&up_topic),
+        &legacy_id,
+        legacy_keys.kid,
+        &envelope::Plain::new(t::HELLO, hello_body, origin.host.now_ms()),
+        false,
+        envelope::Format::Json,
+    );
+    legacy_transport
+        .publish(&up_topic, frame, false)
+        .await
+        .unwrap();
+
+    // Wait for `legacy` to complete handshake and receive its initial inbox snapshot.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let TransportEvent::Message { topic, payload, .. } = legacy_rx.recv().await.unwrap()
+            else {
+                continue;
+            };
+            if topic != legacy_down {
+                continue;
+            }
+            if let Ok(Opened::Message(plain)) = envelope::parse_frame(&payload)
+                .and_then(|f| envelope::open_downlink(&legacy_keys.m2p, &topic, &f, true))
+            {
+                if plain.t == t::INBOX_SNAPSHOT {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("legacy peer handshake finished");
+
+    let todo_id = "11111111-0000-4000-8000-000000000001";
+    let link = crate::todo_refs::link("Fix the login", todo_id);
+    let plain_text = "📌 Fix the login (#11111111)";
+    let ref_item = wire::RefView {
+        kind: "todo".into(),
+        id: todo_id.into(),
+        state: "claimed".into(),
+        project: Some("p1".into()),
+    };
+
+    // 1) Inline delivery: modern peer keeps the link and `refs`; legacy peer gets flattened text and no `refs`.
+    let (mut ask, mut view) = sample_ask("todo-inline");
+    let msg = format!("See {link} first");
+    let q0 = format!("Proceed with {link}?");
+    Arc::make_mut(&mut ask).message.text = msg.clone();
+    Arc::make_mut(&mut ask).questions[0].message = q0.clone();
+    view.ask.as_mut().unwrap().message.text = msg.clone();
+    view.ask.as_mut().unwrap().questions[0].text = q0.clone();
+    view.refs = vec![ref_item.clone()];
+    origin.gateway.deliver(DeliverRequest {
+        view,
+        ask: Some(ask),
+        sink: Sink::Ask(FakeAsk::new()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+
+    net.settle_until(|| {
+        peer.host
+            .remote_values("body")
+            .iter()
+            .any(|v| v["id"] == "todo-inline")
+    })
+    .await;
+    let peer_inline = peer
+        .host
+        .remote_values("body")
+        .into_iter()
+        .find(|v| v["id"] == "todo-inline")
+        .unwrap();
+    assert_eq!(peer_inline["ask"]["message"]["text"], msg);
+    assert_eq!(peer_inline["ask"]["questions"][0]["text"], q0);
+    assert_eq!(
+        peer_inline["refs"],
+        json!([{ "kind": "todo", "id": todo_id, "state": "claimed", "project": "p1" }])
+    );
+
+    let legacy_inline = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let TransportEvent::Message { topic, payload, .. } = legacy_rx.recv().await.unwrap()
+            else {
+                continue;
+            };
+            if topic != legacy_down {
+                continue;
+            }
+            if let Ok(Opened::Message(plain)) = envelope::parse_frame(&payload)
+                .and_then(|f| envelope::open_downlink(&legacy_keys.m2p, &topic, &f, true))
+            {
+                if plain.t == t::REQUEST_NEW && plain.b["request"]["id"] == "todo-inline" {
+                    break plain.b["request"].clone();
+                }
+            }
+        }
+    })
+    .await
+    .expect("legacy peer received inline request");
+    assert_eq!(
+        legacy_inline["ask"]["message"]["text"],
+        format!("See {plain_text} first")
+    );
+    assert_eq!(
+        legacy_inline["ask"]["questions"][0]["text"],
+        format!("Proceed with {plain_text}?")
+    );
+    assert!(legacy_inline.get("refs").is_none());
+
+    // 2) Chunked large body transfer: modern peer still keeps intact links and `refs` across chunks.
+    let (mut big_ask, mut big_view) = sample_ask("todo-big");
+    let big_msg = format!("See {link} {}", "z".repeat(600 * 1024));
+    Arc::make_mut(&mut big_ask).message.text = big_msg.clone();
+    big_view.ask.as_mut().unwrap().message.text = big_msg.clone();
+    big_view.refs = vec![ref_item];
+    origin.gateway.deliver(DeliverRequest {
+        view: big_view,
+        ask: Some(big_ask),
+        sink: Sink::Ask(FakeAsk::new()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+    net.settle_until(|| {
+        peer.host
+            .remote_values("body")
+            .iter()
+            .any(|v| v["id"] == "todo-big")
+    })
+    .await;
+    let peer_big = peer
+        .host
+        .remote_values("body")
+        .into_iter()
+        .find(|v| v["id"] == "todo-big")
+        .unwrap();
+    assert_eq!(peer_big["ask"]["message"]["text"], big_msg);
+    assert_eq!(
+        peer_big["refs"],
+        json!([{ "kind": "todo", "id": todo_id, "state": "claimed", "project": "p1" }])
+    );
+}
+
 #[path = "tests_multiplex_recovery.rs"]
 mod recovery;

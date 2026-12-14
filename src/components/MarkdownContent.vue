@@ -31,6 +31,8 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { effectiveColorScheme } from "../lib/theme";
 import { todoRefStates, watchTodoRefs } from "../lib/todoRefStates";
+import { todoHref } from "../lib/todoRefs";
+import type { TodoRefState } from "../lib/types";
 import type { HtmlFindKey } from "../lib/htmlFind";
 import { attachInlineHtmlFind, type InlineHtmlFind } from "../lib/inlineHtmlFind";
 import {
@@ -79,13 +81,14 @@ const labels = computed(() => ({
   copiedLabel: t("common.copied"),
 }));
 const isRemote = computed(() => props.remote || !!panel?.remote?.value);
+const canOpenTodo = computed(() => !!panel?.activateTodo);
 const html = computed(() => renderMarkdown(props.source, {
   ...labels.value,
   localImages: !isRemote.value,
   baseDirectory: isRemote.value ? undefined : props.baseDirectory,
   remoteInlineAssets: isRemote.value ? panel?.remoteInlineAssets?.value : undefined,
-  // A todo is read from this Mac and opened in the panel: a text without a panel, or one another Mac asked, shows plain links.
-  todoRefs: !isRemote.value && !!panel?.activateTodo,
+  // Views with a panel resolve todo refs against this Mac's todo store (including synced remote todos); views without one draw non-clickable chips.
+  todoRefs: canOpenTodo.value ? true : "readonly",
 }));
 
 function rootHeight(): number {
@@ -138,15 +141,32 @@ function localLinkAt(event: Event): string | null {
 }
 
 // ----- References to todos (docs/message-elements.json, `todo-ref`) -----
+const KNOWN_TODO_STATES = new Set<TodoRefState>(["pending", "claimed", "waiting", "done", "gone"]);
+
 function todoRefAnchors(): HTMLAnchorElement[] {
   return root.value ? Array.from(root.value.querySelectorAll<HTMLAnchorElement>("a[data-todo-ref]")) : [];
 }
 
-/** A click, or Enter, on a reference to a todo: the panel shows the todo. Nothing here opens the link itself. */
+function setTodoRefClickable(anchor: HTMLAnchorElement, id: string, clickable: boolean): void {
+  if (clickable) {
+    const href = todoHref(id);
+    if (anchor.getAttribute("href") !== href) anchor.setAttribute("href", href);
+    anchor.removeAttribute("data-todo-unavailable");
+    anchor.classList.remove("is-unavailable");
+  } else {
+    anchor.removeAttribute("href");
+    anchor.setAttribute("data-todo-unavailable", "");
+    anchor.classList.add("is-unavailable");
+  }
+}
+
+/** A click, or Enter, on an available todo reference: the panel shows the todo. Nothing here opens the link itself. */
 function activateTodoRef(event: MouseEvent): boolean {
   const anchor = eventElement(event)?.closest<HTMLAnchorElement>("a[data-todo-ref]");
   const id = anchor?.getAttribute("data-todo-ref");
-  if (!anchor || !id || !panel?.activateTodo || isRemote.value) return false;
+  if (!anchor || !id || !panel?.activateTodo || anchor.hasAttribute("data-todo-unavailable") || !anchor.hasAttribute("href")) {
+    return false;
+  }
   event.preventDefault();
   event.stopPropagation();
   // Like the links to files: only the first click of a gesture counts.
@@ -160,28 +180,83 @@ let releaseTodoRefs: (() => void) | null = null;
 function watchTodoRefsInDom(): void {
   releaseTodoRefs?.();
   releaseTodoRefs = null;
-  const ids = todoRefAnchors().map((anchor) => anchor.getAttribute("data-todo-ref") ?? "").filter(Boolean);
-  if (ids.length) releaseTodoRefs = watchTodoRefs(ids);
+  if (canOpenTodo.value) {
+    const ids = todoRefAnchors().map((anchor) => anchor.getAttribute("data-todo-ref") ?? "").filter(Boolean);
+    if (ids.length) releaseTodoRefs = watchTodoRefs(ids);
+  }
   applyTodoRefs();
 }
 
 /** The state is drawn beside the label by CSS from `data-todo-state`; it is never part of the text. */
 function applyTodoRefs(): void {
   const states = todoRefStates.value;
+  const remoteRefs = panel?.remoteTodoRefs?.value;
   const open = panel?.activeTodoId?.value ?? null;
+  const interactiveHost = canOpenTodo.value;
+  const remoteHost = isRemote.value;
   for (const anchor of todoRefAnchors()) {
     const id = anchor.getAttribute("data-todo-ref") ?? "";
-    const state = states.get(id)?.state;
-    if (state) {
-      anchor.setAttribute("data-todo-state", state);
-      anchor.title = t(`common.todoRef.${state}`);
+    if (!interactiveHost) {
+      setTodoRefClickable(anchor, id, false);
+      anchor.removeAttribute("data-todo-state");
+      anchor.title = t("common.todoRef.unavailable");
+      anchor.classList.remove("is-active");
+      anchor.removeAttribute("aria-current");
+      continue;
+    }
+    const localState = states.get(id)?.state;
+    if (!remoteHost) {
+      if (localState === "gone") {
+        setTodoRefClickable(anchor, id, false);
+        anchor.setAttribute("data-todo-state", "gone");
+        anchor.title = t("common.todoRef.gone");
+        anchor.classList.remove("is-active");
+        anchor.removeAttribute("aria-current");
+      } else if (localState) {
+        setTodoRefClickable(anchor, id, true);
+        anchor.setAttribute("data-todo-state", localState);
+        anchor.title = t(`common.todoRef.${localState}`);
+        const active = id === open;
+        anchor.classList.toggle("is-active", active);
+        if (active) anchor.setAttribute("aria-current", "true");
+        else anchor.removeAttribute("aria-current");
+      } else {
+        setTodoRefClickable(anchor, id, true);
+        anchor.removeAttribute("data-todo-state");
+        anchor.removeAttribute("title");
+        const active = id === open;
+        anchor.classList.toggle("is-active", active);
+        if (active) anchor.setAttribute("aria-current", "true");
+        else anchor.removeAttribute("aria-current");
+      }
+      continue;
+    }
+    // Remote popup: resolve against synced local todos first; fall back to a non-clickable chip showing the origin state.
+    if (localState && localState !== "gone") {
+      setTodoRefClickable(anchor, id, true);
+      anchor.setAttribute("data-todo-state", localState);
+      anchor.title = t(`common.todoRef.${localState}`);
+      const active = id === open;
+      anchor.classList.toggle("is-active", active);
+      if (active) anchor.setAttribute("aria-current", "true");
+      else anchor.removeAttribute("aria-current");
+      continue;
+    }
+    const rawOrigin = remoteRefs?.get(id);
+    const originState = rawOrigin && KNOWN_TODO_STATES.has(rawOrigin) ? rawOrigin : undefined;
+    setTodoRefClickable(anchor, id, false);
+    anchor.classList.remove("is-active");
+    anchor.removeAttribute("aria-current");
+    if (originState === "gone") {
+      anchor.setAttribute("data-todo-state", "gone");
+      anchor.title = t("common.todoRef.gone");
+    } else if (originState) {
+      anchor.setAttribute("data-todo-state", originState);
+      anchor.title = t("common.todoRef.unsyncedWithState", { state: t(`common.todoRef.${originState}`) });
     } else {
       anchor.removeAttribute("data-todo-state");
-      anchor.removeAttribute("title");
+      anchor.title = t("common.todoRef.unsynced");
     }
-    anchor.classList.toggle("is-active", id === open);
-    if (id === open) anchor.setAttribute("aria-current", "true");
-    else anchor.removeAttribute("aria-current");
   }
 }
 
@@ -729,7 +804,11 @@ watch(
   { flush: "post" },
 );
 watch(() => panel?.activeLinkPaths.value, () => { if (mounted.value) applyActiveLinks(); }, { flush: "post" });
-watch([todoRefStates, () => panel?.activeTodoId?.value, locale], () => { if (mounted.value) applyTodoRefs(); }, { flush: "post" });
+watch(
+  [todoRefStates, () => panel?.remoteTodoRefs?.value, () => panel?.activeTodoId?.value, isRemote, locale],
+  () => { if (mounted.value) applyTodoRefs(); },
+  { flush: "post" },
+);
 watch(
   [() => panel?.activeBlockId?.value, () => panel?.attachmentAnnotations?.activeHtmlTool.value],
   applyActiveBlock,

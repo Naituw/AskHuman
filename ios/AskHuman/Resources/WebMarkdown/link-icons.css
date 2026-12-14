@@ -109,6 +109,13 @@
 .markdown-body a.md-todo-ref:is(.is-gone, [data-todo-state="gone"])::before {
   border-style: dashed;
 }
+.markdown-body a.md-todo-ref:is(.is-unavailable, [data-todo-unavailable]) {
+  color: var(--text-secondary, var(--fg2));
+  cursor: default;
+}
+.markdown-body a.md-todo-ref:is(.is-unavailable, [data-todo-unavailable]):is(.is-waiting, [data-todo-state="waiting"]) {
+  background: rgba(255, 149, 0, 0.1);
+}
 
 .markdown-body a[data-md-file] {
   font-weight: 500;

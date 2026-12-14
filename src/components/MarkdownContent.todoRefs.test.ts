@@ -4,7 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { i18n } from "../i18n";
 import { markdownReady } from "../lib/markdown";
 import { openPath } from "../lib/ipc";
-import type { TodoRefStateEntry } from "../lib/types";
+import { todoHref } from "../lib/todoRefs";
+import type { TodoRefState, TodoRefStateEntry } from "../lib/types";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "../views/popup/attachmentPanelContext";
 import MarkdownContent from "./MarkdownContent.vue";
 
@@ -113,9 +114,19 @@ describe("MarkdownContent references to todos", () => {
     await nextTick();
     await flushPromises();
     expect(first.attributes("data-todo-state")).toBe("waiting");
+    expect(first.attributes("href")).toBe(todoHref("abc-123"));
+    expect(first.attributes("data-todo-unavailable")).toBeUndefined();
     expect(first.attributes("title")).toBe("Todo · waiting for your reply");
     expect(second.attributes("data-todo-state")).toBe("gone");
+    expect(second.attributes("href")).toBeUndefined();
+    expect(second.attributes("data-todo-unavailable")).toBe("");
+    expect(second.classes()).toContain("is-unavailable");
     expect(second.attributes("title")).toBe("This todo was not found");
+    // A gone todo chip cannot be opened.
+    const goneClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    second.element.dispatchEvent(goneClick);
+    expect(context.activateTodo).not.toHaveBeenCalled();
+    expect(openPath).not.toHaveBeenCalled();
     // Nothing of it is in the text a copy or a find sees.
     expect(first.text()).toBe("ship the sidebar");
 
@@ -123,6 +134,8 @@ describe("MarkdownContent references to todos", () => {
     await flushPromises();
     expect(first.attributes("data-todo-state")).toBe("done");
     expect(second.attributes("data-todo-state")).toBeUndefined();
+    expect(second.attributes("href")).toBe(todoHref("def_456"));
+    expect(second.attributes("data-todo-unavailable")).toBeUndefined();
     expect(second.attributes("title")).toBeUndefined();
   });
 
@@ -173,23 +186,80 @@ describe("MarkdownContent references to todos", () => {
     expect(refs.release).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves the link inert where no panel can show the todo", async () => {
+  it("draws a non-clickable muted chip where no panel can show the todo", async () => {
     const wrapper = await render(SOURCE);
-    expect(wrapper.find("a.md-todo-ref").exists()).toBe(false);
+    const chips = wrapper.findAll("a.md-todo-ref");
+    expect(chips).toHaveLength(2);
+    expect(chips[0].attributes("href")).toBeUndefined();
+    expect(chips[0].attributes("data-todo-unavailable")).toBe("");
+    expect(chips[0].classes()).toContain("is-unavailable");
+    expect(chips[0].attributes("data-todo-state")).toBeUndefined();
+    expect(chips[0].attributes("title")).toBe("Todo (cannot open in this view)");
     expect(refs.watch).not.toHaveBeenCalled();
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    wrapper.get("a").element.dispatchEvent(click);
-    expect(click.defaultPrevented).toBe(true);
+    chips[0].element.dispatchEvent(click);
     expect(openPath).not.toHaveBeenCalled();
   });
 
-  it("does not offer a todo of another Mac to the reader of a remote popup", async () => {
-    const { context } = panel({ remote: shallowRef(true) });
-    const wrapper = await render(SOURCE, context);
-    expect(wrapper.find("a.md-todo-ref").exists()).toBe(false);
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    wrapper.get("a").element.dispatchEvent(click);
+  it("resolves remote popup todo refs against local synced todos and falls back to non-clickable origin state", async () => {
+    const remoteTodoRefs = shallowRef<ReadonlyMap<string, TodoRefState>>(new Map([
+      ["abc-123", "claimed"],
+      ["def_456", "gone"],
+    ]));
+    refs.states.value = new Map([
+      ["abc-123", state("abc-123", "gone")],
+      ["def_456", state("def_456", "gone")],
+    ]);
+    const { context } = panel({ remote: shallowRef(true), remoteTodoRefs });
+    const wrapper = await render(
+      `${SOURCE} Also [extra](askhuman://todo/ghi-789).`,
+      context,
+    );
+    expect(refs.watch).toHaveBeenLastCalledWith(["abc-123", "def_456", "ghi-789"]);
+    const [unsynced, deleted, unknown] = wrapper.findAll("a.md-todo-ref");
+
+    // Exists on origin Mac, not yet synced here: non-clickable chip with origin state ring and reason tooltip.
+    expect(unsynced.attributes("href")).toBeUndefined();
+    expect(unsynced.attributes("data-todo-unavailable")).toBe("");
+    expect(unsynced.classes()).toContain("is-unavailable");
+    expect(unsynced.attributes("data-todo-state")).toBe("claimed");
+    expect(unsynced.attributes("title")).toBe("Todo · in progress (not synced to this Mac)");
+
+    // Deleted on origin Mac too: non-clickable gone chip.
+    expect(deleted.attributes("href")).toBeUndefined();
+    expect(deleted.attributes("data-todo-unavailable")).toBe("");
+    expect(deleted.attributes("data-todo-state")).toBe("gone");
+    expect(deleted.attributes("title")).toBe("This todo was not found");
+
+    // Absent from both local store and origin sidecar: non-clickable chip without strikethrough.
+    expect(unknown.attributes("href")).toBeUndefined();
+    expect(unknown.attributes("data-todo-unavailable")).toBe("");
+    expect(unknown.attributes("data-todo-state")).toBeUndefined();
+    expect(unknown.attributes("title")).toBe("Todo · not synced to this Mac");
+
+    // Clicking any unavailable remote chip does nothing.
+    for (const chip of [unsynced, deleted, unknown]) {
+      chip.element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    }
     expect(context.activateTodo).not.toHaveBeenCalled();
     expect(openPath).not.toHaveBeenCalled();
+
+    // Once iCloud sync lands locally, the chip upgrades to clickable automatically.
+    refs.states.value = new Map([
+      ["abc-123", state("abc-123", "waiting")],
+      ["def_456", state("def_456", "gone")],
+      ["ghi-789", state("ghi-789", "gone")],
+    ]);
+    await flushPromises();
+    expect(unsynced.attributes("href")).toBe(todoHref("abc-123"));
+    expect(unsynced.attributes("data-todo-unavailable")).toBeUndefined();
+    expect(unsynced.classes()).not.toContain("is-unavailable");
+    expect(unsynced.attributes("data-todo-state")).toBe("waiting");
+    expect(unsynced.attributes("title")).toBe("Todo · waiting for your reply");
+
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    unsynced.element.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(context.activateTodo).toHaveBeenCalledExactlyOnceWith("abc-123", unsynced.element);
   });
 });
