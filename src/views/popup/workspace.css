@@ -78,7 +78,9 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
 .inbox-workspace .inbox-sidebar { background:var(--ws-sidebar); }
 /* Carry the sidebar material under the six-point divider all the way to the line. */
 .inbox-workspace.inbox-expanded .inbox-sidebar { box-shadow:6px 0 0 var(--ws-sidebar); }
-.inbox-workspace .inbox-divider { background:transparent; }
+/* Share the six-point divider with the list. Keep the hairline in place and
+   the full eleven-point resize target outside the painted scroll thumb. */
+.inbox-root.inbox-workspace .inbox-divider { background:transparent; width:3px; margin-left:3px; }
 .inbox-workspace :is(.inbox-divider, .attachment-preview-divider) {
   position:relative; z-index:6;
   box-shadow:inset calc(-1 * var(--hairline)) 0 var(--ws-separator);
@@ -87,9 +89,9 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
 .inbox-workspace .attachment-preview-divider:is(:hover,:focus-visible) {
   background:transparent; box-shadow:inset var(--hairline) 0 var(--ws-separator);
 }
-/* Keep the grip centered on the hairline without painting a hover or drag state. */
+/* Extend each grip into the answer area without painting a hover or drag state. */
 .inbox-workspace :is(.inbox-divider, .attachment-preview-divider)::before {
-  content:""; position:absolute; inset:0 -5px 0 0;
+  content:""; position:absolute; inset:0 -8px 0 0;
 }
 .inbox-workspace .attachment-preview-divider::before { inset:0 0 0 -5px; }
 .inbox-workspace:has(.inbox-divider.resizing) { user-select:none; -webkit-user-select:none; cursor:col-resize; }
@@ -179,10 +181,16 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .macos .workspace-toggle { left: 76px; }
 .macos .inbox-workspace .inbox-drag-shield { height:var(--ws-heading); }
 /* The whole lower edge shares one blur. The last row can scroll clear of the extra notice. */
-.inbox-workspace .inbox-sidebar { --ws-list-bottom:var(--ws-bar); --ws-status-height:36px; }
+.inbox-workspace .inbox-sidebar {
+  --ws-list-bottom:var(--ws-bar); --ws-status-height:36px;
+  --ws-scrollbar:11px;
+  --ws-under-top:var(--ws-list-head);
+  --ws-under-bottom:var(--ws-list-bottom);
+}
 .inbox-workspace .inbox-sidebar:has(.host-notice-bar) {
   --ws-list-bottom:calc(var(--ws-bar) + var(--ws-status-height));
-  /* Let scrolling text fade out before it meets the transparent status row. */
+  /* Keep the thumb clear of the earlier fade above the transparent status row. */
+  --ws-under-bottom:calc(var(--ws-list-bottom) + 6px);
   --ws-list-fade:black calc(100% - var(--ws-list-bottom) - 14px), transparent calc(100% - var(--ws-list-bottom) + 8px);
 }
 .inbox-workspace .inbox-sidebar:has(.host-notice[data-kind="recovered"]) { --ws-status-height:44px; }
@@ -404,12 +412,20 @@ button.workspace-counts:active { background:var(--ws-selected); }
    filters off the controls themselves so fixed menus stay relative to the window. */
 .inbox-workspace .inbox-navigation {
   isolation:isolate;
+  /* The track and its inner gap occupy the original 8px margin plus the 6px divider. */
+  margin-right:-6px;
+  padding-inline:8px 3px;
   margin-block:calc(-1 * var(--ws-list-head)) calc(-1 * var(--ws-list-bottom));
   padding-block:var(--ws-list-head) calc(var(--ws-list-bottom) + 16px);
   scroll-padding-block:var(--ws-list-head) var(--ws-list-bottom);
   /* Fade the rows under the blur so the native sidebar remains the base colour. */
   mask-image:linear-gradient(transparent 10px, #0003 calc(var(--ws-list-head) - 22px), black calc(var(--ws-list-head) + 6px),
     var(--ws-list-fade,black calc(100% - var(--ws-list-bottom) - 6px), #0005 calc(100% - var(--ws-list-bottom) * .58), transparent));
+}
+.inbox-workspace.with-drawer .inbox-navigation {
+  --ws-scrollbar:8px;
+  margin-right:0;
+  padding-inline-end:0;
 }
 .inbox-workspace :is(.navbar.scrolled, .workspace-list-head, .workspace-bottom, .popup-main > :is(.footer,.composer-dock,.setup-hint)) {
   position:relative; isolation:isolate; background:transparent; border:0;
@@ -458,26 +474,27 @@ button.workspace-counts:active { background:var(--ws-selected); }
 /* Reserve the same space even for short messages and keep the blur off the thumb. */
 .inbox-workspace .popup-main { --ws-scrollbar:13px; }
 .inbox-workspace .popup-main > .content {
-  overflow-y:scroll;
   padding-inline:var(--ws-gutter) calc(var(--ws-gutter) - var(--ws-scrollbar));
 }
-.inbox-workspace .popup-main > .content::-webkit-scrollbar {
+.inbox-workspace :is(.inbox-navigation,.popup-main > .content) { overflow-y:scroll; }
+.inbox-workspace :is(.inbox-navigation,.popup-main > .content)::-webkit-scrollbar {
   width:var(--ws-scrollbar); background:transparent;
 }
 /* Only the document scrolls under the bars. Both ends of the thumb stay visible. */
-.inbox-workspace .popup-main > .content::-webkit-scrollbar-track {
+.inbox-workspace :is(.inbox-navigation,.popup-main > .content)::-webkit-scrollbar-track {
   background:transparent;
   margin-top:calc(var(--ws-under-top, 0px) + 6px);
   margin-bottom:calc(var(--ws-under-bottom, 0px) + 6px);
 }
-.inbox-workspace .popup-main > .content::-webkit-scrollbar-thumb {
+.inbox-workspace :is(.inbox-navigation,.popup-main > .content)::-webkit-scrollbar-thumb {
   min-height:28px; border:3px solid transparent; border-radius:10px;
   background:color-mix(in srgb,var(--text-primary) 36%,transparent) padding-box;
 }
-.inbox-workspace .popup-main > .content::-webkit-scrollbar-thumb:hover {
+.inbox-workspace.with-drawer .inbox-navigation::-webkit-scrollbar-thumb { border-width:2px; border-radius:5px; }
+.inbox-workspace :is(.inbox-navigation,.popup-main > .content)::-webkit-scrollbar-thumb:hover {
   background-color:color-mix(in srgb,var(--text-primary) 48%,transparent);
 }
-.inbox-workspace .popup-main > .content::-webkit-scrollbar-thumb:active {
+.inbox-workspace :is(.inbox-navigation,.popup-main > .content)::-webkit-scrollbar-thumb:active {
   background-color:color-mix(in srgb,var(--text-primary) 60%,transparent);
 }
 .inbox-workspace .popup-main > .composer-dock { padding-inline:var(--ws-gutter); }

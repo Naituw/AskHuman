@@ -157,6 +157,14 @@ function chooseFromMenu(act: (row: PageRow) => void) {
   menu.value = null;
   if (row) act(row);
 }
+// WebKit targets the nav itself for scrollbar presses. Keep them out of
+// Tauri's document-level window drag handler while leaving blank space draggable.
+function onNavigationMouseDown(event: MouseEvent) {
+  const nav = event.currentTarget as HTMLElement;
+  if (!props.persistent || nav.scrollHeight <= nav.clientHeight) return;
+  const x = event.offsetX - nav.clientLeft;
+  if (x < 0 || x >= nav.clientWidth) event.stopPropagation();
+}
 </script>
 
 <template>
@@ -235,7 +243,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
           <span class="inbox-mac-pill-count">{{ pill.count }}</span>
         </button>
       </div>
-      <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')">
+      <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')" @mousedown.self.left="onNavigationMouseDown">
         <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
           <h2 :title="group.hostName ? `${group.hostName} · ${group.displayProject || projectName(group.path)}` : group.path">
             <template v-if="persistent">

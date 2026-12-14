@@ -94,6 +94,29 @@ describe("a session's notes as one row of the Sidebar", () => {
   const entry = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`).element.closest(".inbox-entry")!;
 
   describe("persistent workspace rows", () => {
+    it("lets Tauri drag blank list space but leaves scrollbar presses to the webview", () => {
+      const w = sidebar({ persistent: true });
+      const nav = w.get(".inbox-navigation").element;
+      const drag = vi.fn();
+      w.element.addEventListener("mousedown", drag);
+      Object.defineProperties(nav, {
+        clientWidth: { value: 245 }, clientHeight: { value: 400 },
+        scrollHeight: { value: 650, configurable: true },
+      });
+      const press = (offsetX: number) => {
+        const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "offsetX", { value: offsetX });
+        expect(nav.dispatchEvent(event)).toBe(true);
+      };
+      press(250);
+      expect(drag).not.toHaveBeenCalled();
+      press(4);
+      expect(drag).toHaveBeenCalledTimes(1);
+      Object.defineProperty(nav, "scrollHeight", { value: 400 });
+      press(250);
+      expect(drag).toHaveBeenCalledTimes(2);
+    });
+
     it("waits for pointer motion or a press after switching back to the title buttons", async () => {
       const w = sidebar({ persistent: true });
       const buttons = w.findAll(".workspace-chrome > button");
