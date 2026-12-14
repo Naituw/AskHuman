@@ -248,6 +248,9 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::flush_speech,
         crate::commands::speech_available,
         crate::commands::popup_update_state,
+        crate::commands::session_marks_load,
+        crate::commands::session_edit_mark,
+        crate::commands::session_edit_title,
     ];
     handler(invoke)
 }

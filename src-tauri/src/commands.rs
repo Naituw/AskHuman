@@ -5965,6 +5965,48 @@ pub async fn agents_message(
     .await
 }
 
+/// Every session mark, keyed `<agent>:<session id>` (`docs/specs/session-marks.md`). Read from the
+/// daemon-owned file directly: the marks are drawn on every list and must not wait for the daemon.
+#[tauri::command]
+pub async fn session_marks_load(
+) -> Result<std::collections::BTreeMap<String, crate::agents::session_marks::Mark>, String> {
+    tokio::task::spawn_blocking(crate::agents::session_marks::all)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Put a mark on a session, or take it off (`mark` absent). The daemon validates and stores it.
+#[tauri::command]
+pub async fn session_edit_mark(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+    mark: Option<crate::agents::session_marks::Mark>,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::SetMark {
+        agent,
+        session_id,
+        mark,
+    })
+    .await
+}
+
+/// Give a session the title the person typed. The daemon pins it, shows it everywhere in
+/// AskHuman and carries it to the Agent's terminal and interface; the answer says how far each
+/// layer got.
+#[tauri::command]
+pub async fn session_edit_title(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+    title: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::SetTitle {
+        agent,
+        session_id,
+        title,
+    })
+    .await
+}
+
 /// 待送达气泡内容查询（C3）：返回全文、条数与附件；daemon 未运行 → 空状态。
 #[tauri::command]
 pub async fn interject_peek(session_id: String) -> Result<InterjectPendingView, String> {

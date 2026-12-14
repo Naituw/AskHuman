@@ -1657,6 +1657,18 @@ pub async fn agent_message(
     .await
 }
 
+/// Change the mark or the title of a session. The daemon owns both stores; its answer says what
+/// the change came to (for a title, how far each layer got).
+pub async fn session_edit(
+    op: crate::agents::session_edit::Op,
+) -> Result<serde_json::Value, String> {
+    desktop_round_trip(ClientMsg::SessionEdit { op }, |msg| match msg {
+        ServerMsg::SessionEdit { result } => Some(result),
+        _ => None,
+    })
+    .await
+}
+
 /// One request and its single answer on a fresh connection to the daemon.
 async fn desktop_round_trip(
     request: ClientMsg,

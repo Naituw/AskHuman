@@ -1224,6 +1224,7 @@ pub(super) fn setup(
     let app = app.handle().clone();
     super::macos_notify::warmup(&app, persistent);
     super::gui_host::watch_setup_changes(app.clone());
+    super::session_marks_watch::start(app.clone());
     crate::preferences_sync::watch_settings(app.clone());
     tauri::async_runtime::spawn(async move {
         let mut reader = ipc.reader;

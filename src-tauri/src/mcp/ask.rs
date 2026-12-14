@@ -1274,6 +1274,10 @@ fn apply_session_title(
         session_candidate: None,
         hint_pid: crate::agents::detect::parent_pid(std::process::id()),
     };
+    // The person chose this session's title in AskHuman: no layer is touched, the Agent is told so.
+    if let Some(report) = caller.pinned_report() {
+        return report.lines().join("\n");
+    }
     let ask = |request: title_sync::Publication<'_>| title_sync::ask_daemon(&caller, request);
     let report = title_sync::apply(
         &request,

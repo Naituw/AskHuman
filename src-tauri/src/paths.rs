@@ -233,6 +233,15 @@ pub fn session_titles_file() -> PathBuf {
     state_dir().join("session-titles.json")
 }
 
+/// The file name of [`session_marks_file`], for the watcher that filters directory events by name.
+pub const SESSION_MARKS_FILE_NAME: &str = "session-marks.json";
+
+/// Marks the person puts on sessions (a glyph, a colour and a short label), kept by the daemon and
+/// read by every GUI host.
+pub fn session_marks_file() -> PathBuf {
+    state_dir().join(SESSION_MARKS_FILE_NAME)
+}
+
 /// Titles waiting for an Agent to take them up itself (Claude Code applies one when the next
 /// prompt is submitted), one small file per session.
 pub fn native_title_outbox_dir() -> PathBuf {

@@ -1734,6 +1734,21 @@ impl AgentRegistry {
             .and_then(|record| record.pid)
     }
 
+    /// The process of a session that is still being tracked as running, `None` once it ended or
+    /// when the process is gone. A pid of an ended session may belong to another program by now,
+    /// so anything that acts on the process must use this rather than [`Self::pid_of`].
+    pub fn live_pid_of(&self, kind: AgentKind, session_id: &str) -> Option<u32> {
+        let pid = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .active
+                .iter()
+                .find(|record| record.kind == kind && record.session_id == session_id)
+                .and_then(|record| record.pid)?
+        };
+        super::detect::pid_alive(pid).then_some(pid)
+    }
+
     /// [`Self::refresh_titles`] with the clock and the reader injected. `read` gets the title the
     /// record holds now and returns the one it should hold; the files are read outside the lock.
     fn refresh_titles_with(

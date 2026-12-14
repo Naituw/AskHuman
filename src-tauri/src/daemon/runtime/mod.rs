@@ -61,6 +61,7 @@ mod live_update;
 mod macos_gui;
 pub(super) mod notes;
 mod select;
+mod session_edit;
 mod subs;
 mod task_launch;
 mod todo;
@@ -2192,6 +2193,10 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
+            ClientMsg::SessionEdit { op } => {
+                let result = session_edit::handle(state, op).await;
+                let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+            }
             ClientMsg::Hello(hello) => {
                 // 已在排空：一律回 Draining（客户端等下线后用新二进制拉起重试）。
                 if state.draining.load(Ordering::SeqCst) {
@@ -3608,6 +3613,10 @@ async fn handle_set_session_title(
         return "skipped: no active session matched".into();
     };
     let short: String = sid.chars().take(8).collect();
+    // The person chose this title in AskHuman: no Agent renames or clears it (docs/specs/session-marks.md §5).
+    if crate::agents::session_titles::is_pinned(kind, &sid) {
+        return crate::agents::session_titles::pinned_refusal(kind);
+    }
     let codex_result = match native_result {
         Some(NativeTitleResult::Codex(result)) if kind == AgentKind::Codex => Some(result),
         Some(NativeTitleResult::Codex(_)) => return "skipped: not a Codex thread".into(),
@@ -3668,19 +3677,7 @@ async fn handle_set_session_title(
         let sid_owned = sid.clone();
         let codex_config = state.config.lock().unwrap().codex_desktop.clone();
         tokio::task::spawn_blocking(move || {
-            let name = if kind == AgentKind::Claude {
-                crate::agents::title::claude_title_before_update(&sid_owned, None)
-            } else if kind == AgentKind::Pi {
-                crate::agents::title::pi_title_before_update(&sid_owned)
-            } else if kind == AgentKind::Grok {
-                crate::agents::title::grok_manual_before_update(&sid_owned)
-            } else {
-                Ok(crate::agents::title::manual_native_title(
-                    kind,
-                    &sid_owned,
-                    &codex_config,
-                ))
-            };
+            let name = crate::agents::title::name_before_update(kind, &sid_owned, &codex_config);
             let desktop = kind == AgentKind::Codex
                 && crate::codex_desktop::is_desktop_thread(&codex_config, &sid_owned);
             (name, desktop)

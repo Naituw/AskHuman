@@ -31,6 +31,8 @@ pub struct ExplicitTitle {
     /// The title last written into the Agent's own interface, when that write succeeded. A
     /// repeated request for the same title is not written again.
     pub native_synced_title: Option<String>,
+    /// The person chose this title in AskHuman. The Agent's own naming no longer replaces it.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,10 @@ struct Entry {
     baseline_native_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_synced_title: Option<String>,
+    /// Set when the title is the person's own (`docs/specs/session-marks.md` §5): it is kept past
+    /// the time to live and the Agent's naming is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
     updated_at_ms: u64,
 }
 
@@ -143,15 +149,17 @@ pub fn sanitize(raw: &str) -> Option<String> {
 /// Whether an entry still names its session: it has a title and has not outlived the time to live.
 fn in_force(entry: &Entry, now: u64) -> bool {
     (entry.codex_protected || entry.antigravity_manual.is_some() || !entry.title.trim().is_empty())
-        && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
+        && (entry.pinned || now.saturating_sub(entry.updated_at_ms) <= TTL_MS)
 }
 
 fn prune(entries: &mut BTreeMap<String, Entry>, now: u64) {
     entries.retain(|_, entry| in_force(entry, now));
     while entries.len() > MAX_ENTRIES {
+        // A title the person chose goes last: the oldest of the others first, so a burst of Agent
+        // titles never unpins one.
         let Some(oldest_key) = entries
             .iter()
-            .min_by_key(|(k, entry)| (entry.updated_at_ms, k.as_str()))
+            .min_by_key(|(k, entry)| (entry.pinned, entry.updated_at_ms, k.as_str()))
             .map(|(k, _)| k.clone())
         else {
             break;
@@ -356,6 +364,7 @@ fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Opt
                 .as_deref()
                 .and_then(normalize_native),
             native_synced_title: entry.native_synced_title.clone(),
+            pinned: entry.pinned,
         })
 }
 
@@ -441,6 +450,7 @@ fn set_at(
             antigravity_manual: None,
             baseline_native_title: baseline.clone(),
             native_synced_title: native_synced.clone(),
+            pinned: false,
             updated_at_ms: now,
         },
     );
@@ -452,7 +462,89 @@ fn set_at(
         title,
         baseline_native_title: baseline,
         native_synced_title: native_synced,
+        pinned: false,
     })
+}
+
+/// Store the title a person typed in AskHuman and pin it. Unlike an Agent's title it is not
+/// measured against the name the Agent shows: the person's word wins over both. `baseline` is the
+/// Agent's current manual name, so that a rename made in the Agent afterwards still counts.
+pub fn set_user(
+    kind: AgentKind,
+    session_id: &str,
+    raw_title: &str,
+    baseline_native_title: Option<&str>,
+) -> Result<ExplicitTitle, SetError> {
+    set_user_at(
+        &store_path(),
+        kind,
+        session_id,
+        raw_title,
+        baseline_native_title,
+        now_ms(),
+    )
+}
+
+fn set_user_at(
+    path: &Path,
+    kind: AgentKind,
+    session_id: &str,
+    raw_title: &str,
+    baseline_native_title: Option<&str>,
+    now: u64,
+) -> Result<ExplicitTitle, SetError> {
+    if session_id.trim().is_empty() {
+        return Err(SetError::Empty);
+    }
+    let title = sanitize(raw_title).ok_or(SetError::Empty)?;
+    let baseline = baseline_native_title.and_then(normalize_native);
+    let _guard = write_lock().lock().unwrap();
+    let mut persisted = read_persisted(path);
+    persisted.version = VERSION;
+    let entry_key = key(kind, session_id);
+    // The Agent still shows the title this side wrote last time, so a repeat needs no new write.
+    let native_synced = persisted
+        .entries
+        .get(&entry_key)
+        .filter(|entry| in_force(entry, now))
+        .and_then(|entry| entry.native_synced_title.clone())
+        .filter(|synced| *synced == title);
+    persisted.entries.insert(
+        entry_key,
+        Entry {
+            title: title.clone(),
+            codex_protected: false,
+            antigravity_manual: None,
+            baseline_native_title: baseline.clone(),
+            native_synced_title: native_synced.clone(),
+            pinned: true,
+            updated_at_ms: now,
+        },
+    );
+    prune(&mut persisted.entries, now);
+    if write_persisted(path, &persisted).is_ok() {
+        refresh_cache(path, &persisted.entries);
+    }
+    Ok(ExplicitTitle {
+        title,
+        baseline_native_title: baseline,
+        native_synced_title: native_synced,
+        pinned: true,
+    })
+}
+
+/// Whether the person chose this session's title in AskHuman.
+pub fn is_pinned(kind: AgentKind, session_id: &str) -> bool {
+    get_entry(kind, session_id).is_some_and(|entry| entry.pinned)
+}
+
+/// What an Agent is told when it tries to name a session whose title the person chose. The words
+/// are the ones of a rename made in the Agent itself: either way the Agent stops naming.
+pub fn pinned_refusal(kind: AgentKind) -> String {
+    format!(
+        "skipped: {} is preserving a manually chosen title. Stop automatic naming for this conversation, including future tasks. Do not call set_session_title, agents title or agent-title again.",
+        kind.label()
+    )
 }
 
 /// Record that `title` was written into the Agent's own interface: the title the Agent now shows
@@ -527,6 +619,7 @@ fn protect_native_title(kind: AgentKind, session_id: &str, antigravity_manual: O
             antigravity_manual,
             baseline_native_title: None,
             native_synced_title: None,
+            pinned: false,
             updated_at_ms: now,
         },
     );
@@ -633,6 +726,7 @@ mod tests {
                 title: "Refactor IPC".into(),
                 baseline_native_title: Some("Original Name".into()),
                 native_synced_title: None,
+                pinned: false,
             })
         );
         assert_eq!(
@@ -641,6 +735,7 @@ mod tests {
                 title: "Refactor IPC".into(),
                 baseline_native_title: Some("Original Name".into()),
                 native_synced_title: None,
+                pinned: false,
             })
         );
         // Different family does not collide on the same session id.
@@ -660,6 +755,7 @@ mod tests {
                 title: "Ship release".into(),
                 baseline_native_title: None,
                 native_synced_title: None,
+                pinned: false,
             })
         );
         assert_eq!(
@@ -668,6 +764,7 @@ mod tests {
                 title: "Ship release".into(),
                 baseline_native_title: None,
                 native_synced_title: None,
+                pinned: false,
             })
         );
 
@@ -879,6 +976,7 @@ mod tests {
                     antigravity_manual: None,
                     baseline_native_title: None,
                     native_synced_title: None,
+                    pinned: false,
                     updated_at_ms: later + i as u64,
                 },
             );
@@ -887,5 +985,73 @@ mod tests {
         assert_eq!(entries.len(), MAX_ENTRIES);
         assert!(!entries.contains_key("codex:s000"));
         assert!(entries.contains_key(&format!("codex:s{:03}", MAX_ENTRIES + 14)));
+    }
+    #[test]
+    fn a_user_title_is_pinned_and_outlives_the_time_to_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        let now = 1_700_000_000_000u64;
+
+        let user = set_user_at(
+            &file,
+            AgentKind::Claude,
+            "s1",
+            "  My   plan ",
+            Some("Native name"),
+            now,
+        )
+        .unwrap();
+        assert_eq!(user.title, "My plan");
+        assert!(user.pinned);
+        assert_eq!(user.baseline_native_title.as_deref(), Some("Native name"));
+        set_at(&file, AgentKind::Codex, "s2", "Agent title", None, now).unwrap();
+
+        let later = now + TTL_MS + 1_000;
+        assert_eq!(
+            get_entry_at(&file, AgentKind::Claude, "s1", later).map(|e| (e.title, e.pinned)),
+            Some(("My plan".into(), true))
+        );
+        // The Agent's own title expired by then.
+        assert_eq!(get_at(&file, AgentKind::Codex, "s2", later), None);
+        assert_eq!(
+            set_user_at(&file, AgentKind::Claude, "  ", "x", None, now),
+            Err(SetError::Empty)
+        );
+        assert_eq!(
+            set_user_at(&file, AgentKind::Claude, "s1", " \n ", None, now),
+            Err(SetError::Empty)
+        );
+    }
+
+    #[test]
+    fn a_pinned_title_is_the_last_one_to_be_evicted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        let now = 1_700_000_000_000u64;
+        set_user_at(&file, AgentKind::Claude, "mine", "Mine", None, now).unwrap();
+        for n in 0..MAX_ENTRIES + 20 {
+            set_at(
+                &file,
+                AgentKind::Codex,
+                &format!("agent-{n}"),
+                "Agent title",
+                None,
+                now + 1 + n as u64,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            get_at(&file, AgentKind::Claude, "mine", now + 10_000),
+            Some("Mine".into()),
+            "the oldest entry is the person's, and the Agent's titles went first"
+        );
+        assert_eq!(read_entries_cached(&file, now + 10_000).len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn the_refusal_names_the_agent_and_tells_it_to_stop_naming() {
+        let text = pinned_refusal(AgentKind::Cursor);
+        assert!(text.starts_with("skipped: Cursor is preserving a manually chosen title."));
+        assert!(text.contains("Stop automatic naming"));
     }
 }

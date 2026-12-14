@@ -729,6 +729,11 @@ pub enum ClientMsg {
     AgentMessage {
         message: crate::agents::control::ConsoleMessage,
     },
+    /// A window changes the mark or the title of one of the user's sessions
+    /// (docs/specs/session-marks.md); answered with `ServerMsg::SessionEdit`.
+    SessionEdit {
+        op: crate::agents::session_edit::Op,
+    },
     /// CLI / 控制连接握手。
     Hello(ClientHello),
     /// `daemon status`。
@@ -1084,6 +1089,11 @@ pub enum ServerMsg {
     /// `ClientMsg::AgentMessage` 的答复：`Ok` 载荷的 `status` 为 `accepted`、`rejected`（没有发出，
     /// 该 `id` 已作废）或 `unknown`（可能已发出），`message` 是给用户看的本地化文案。
     AgentMessage {
+        result: Result<serde_json::Value, String>,
+    },
+    /// The answer to `ClientMsg::SessionEdit`: what the change came to, or the reason in plain
+    /// words.
+    SessionEdit {
         result: Result<serde_json::Value, String>,
     },
     HelloAck(HelloAck),
@@ -2509,6 +2519,7 @@ mod tests {
             "DshHost",
             "DshOperation",
             "AgentMessage",
+            "SessionEdit",
             "Hello",
             "Status",
             "Stop",
@@ -2564,6 +2575,7 @@ mod tests {
             "DshHost",
             "DshOperation",
             "AgentMessage",
+            "SessionEdit",
             "HelloAck",
             "Status",
             "Stopping",

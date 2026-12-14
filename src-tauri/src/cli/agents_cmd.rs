@@ -367,6 +367,17 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
         session_candidate: context.agent_session_candidate,
         hint_pid: crate::agents::detect::parent_pid(std::process::id()),
     };
+    // The person chose this session's title in AskHuman: no layer is touched, the Agent is told so.
+    if !unidentified {
+        if let Some(report) = caller.pinned_report() {
+            if verbose {
+                for line in report.lines() {
+                    print_line(&line);
+                }
+            }
+            return Ok(());
+        }
+    }
     let ask = move |request: title_sync::Publication<'_>| {
         if unidentified {
             return title_sync::Layer::skipped("askhuman", "conflicting caller markers");

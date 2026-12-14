@@ -102,6 +102,22 @@ pub(crate) fn manual_native_title(
     super::session_titles::normalize_native(&raw)
 }
 
+/// The name the Agent shows for a session right before a title is written over it: what a title
+/// is measured against to tell the person's rename in the Agent from a title set from here. An
+/// error means the Agent's files could not be read, which is not the same as "no name".
+pub(crate) fn name_before_update(
+    kind: AgentKind,
+    session_id: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> std::io::Result<Option<String>> {
+    match kind {
+        AgentKind::Claude => claude_title_before_update(session_id, None),
+        AgentKind::Pi => pi_title_before_update(session_id),
+        AgentKind::Grok => grok_manual_before_update(session_id),
+        _ => Ok(manual_native_title(kind, session_id, codex_config)),
+    }
+}
+
 /// Which source decided the title a resolution returned. The title history files a change under
 /// the kind of party that made it (`docs/specs/session-title-sync.md` §6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

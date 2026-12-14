@@ -1,0 +1,671 @@
+//! The window-side edits of a session: its mark and its title (`docs/specs/session-marks.md`).
+//!
+//! The daemon owns both stores. A mark is one write. A title the person typed is pinned (the
+//! Agent's own naming is refused from then on), shown at once in AskHuman, and carried to the
+//! Agent's terminal and to the Agent's own interface by the layers `title_sync` and
+//! `native_title` already use for an Agent's title.
+
+use super::*;
+use crate::agents::native_title::{self, Level};
+use crate::agents::session_edit::{LayerId, LayerReport, LayerState, Op, TitleReport};
+use crate::agents::session_marks::Mark;
+use crate::agents::title_history::{self, TitleSource};
+use crate::agents::{session_marks, session_titles, title, title_sync};
+use serde_json::{json, Value};
+
+/// How long the editor waits for the layers of one title. A layer still at work then is reported
+/// as queued and goes on in the background.
+const LAYER_BOUND: Duration = Duration::from_secs(8);
+
+pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, String> {
+    match op {
+        Op::SetMark {
+            agent,
+            session_id,
+            mark,
+        } => set_mark(agent, &session_id, mark),
+        Op::SetTitle {
+            agent,
+            session_id,
+            title,
+        } => set_title(state, agent, &session_id, &title).await,
+    }
+}
+
+fn set_mark(kind: AgentKind, session_id: &str, mark: Option<Mark>) -> Result<Value, String> {
+    let stored = match mark {
+        Some(mark) => {
+            Some(session_marks::set(kind, session_id, &mark).map_err(|error| error.to_string())?)
+        }
+        None => {
+            session_marks::clear(kind, session_id).map_err(|error| error.to_string())?;
+            None
+        }
+    };
+    Ok(json!({ "mark": stored }))
+}
+
+async fn set_title(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    session_id: &str,
+    raw: &str,
+) -> Result<Value, String> {
+    let sid = session_id.trim().to_string();
+    if sid.is_empty() {
+        return Err("the session id is empty".into());
+    }
+    let config = state.config_snapshot();
+
+    // The name the Agent shows right now is the baseline a later rename in the Agent is measured
+    // against. An Agent whose files cannot be read is not a reason to refuse the person's title.
+    let baseline = {
+        let (owned, codex) = (sid.clone(), config.codex_desktop.clone());
+        tokio::task::spawn_blocking(move || title::name_before_update(kind, &owned, &codex))
+            .await
+            .map_err(|error| error.to_string())?
+            .unwrap_or_else(|error| {
+                log(&format!(
+                    "session edit: cannot read the Agent's own name for {}:{}: {error}",
+                    kind.as_str(),
+                    sid.chars().take(8).collect::<String>()
+                ));
+                None
+            })
+    };
+
+    let entry = match session_titles::set_user(kind, &sid, raw, baseline.as_deref()) {
+        Ok(entry) => entry,
+        Err(session_titles::SetError::Empty) => return Err("the title is empty".into()),
+        Err(session_titles::SetError::Manual(_)) => {
+            return Err("the title could not be stored".into())
+        }
+    };
+    let clean = entry.title.clone();
+    // A person's rename holds back whatever the Agent had still queued before it.
+    state.native_titles.withdraw(kind, &sid);
+
+    {
+        let project = state.agents.cwd_of(kind, &sid);
+        let (sid, clean) = (sid.clone(), clean.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            title_history::observe(kind, &sid, &clean, TitleSource::Manual, project.as_deref())
+        })
+        .await;
+    }
+    publish_session_title(
+        state,
+        kind,
+        &sid,
+        Some(&clean),
+        entry.baseline_native_title.as_deref(),
+        true,
+    );
+
+    let terminal = terminal_layer(
+        state,
+        kind,
+        &sid,
+        &clean,
+        config.session_title.sync_terminal,
+    );
+    let native = native_layer(
+        state,
+        kind,
+        &sid,
+        &clean,
+        &config,
+        entry.native_synced_title.as_deref() == Some(clean.as_str()),
+    );
+    let (terminal, native) = tokio::join!(terminal, native);
+    let report = TitleReport {
+        title: clean,
+        layers: vec![
+            LayerReport::new(LayerId::Askhuman, LayerState::Done, "saved"),
+            terminal,
+            native,
+        ],
+    };
+    serde_json::to_value(&report).map_err(|error| error.to_string())
+}
+
+/// Rename the terminal, tab or multiplexer window the Agent runs in.
+async fn terminal_layer(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    title: &str,
+    enabled: bool,
+) -> LayerReport {
+    let layer = |outcome, detail: &str| LayerReport::new(LayerId::Terminal, outcome, detail);
+    if !enabled {
+        return layer(LayerState::Skipped, "terminal sync is off");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (state, kind, sid, title);
+        layer(
+            LayerState::Skipped,
+            "this system gives the daemon no way to find the Agent's terminal",
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Only a process that is running now: the pid of a finished session may be someone else's.
+        let Some(pid) = state.agents.live_pid_of(kind, sid) else {
+            return layer(LayerState::Skipped, "the Agent is not running");
+        };
+        let title = title.to_string();
+        let work = tokio::task::spawn_blocking(move || {
+            let env = title_sync::ContainerEnv::from_agent_process(pid);
+            title_sync::set_terminal_title(
+                &env,
+                &title,
+                &|| title_sync::find_outermost_tty_from(pid),
+                false,
+            )
+        });
+        match tokio::time::timeout(LAYER_BOUND, work).await {
+            Ok(Ok(done)) => layer(
+                match done.status {
+                    title_sync::Status::Done => LayerState::Done,
+                    title_sync::Status::Skipped => LayerState::Skipped,
+                    title_sync::Status::Failed => LayerState::Failed,
+                },
+                &done.detail,
+            ),
+            Ok(Err(error)) => layer(LayerState::Failed, &format!("internal error: {error}")),
+            Err(_) => layer(LayerState::Queued, "still renaming"),
+        }
+    }
+}
+
+/// Write the title into the Agent's own interface, as far as the Agent has a channel for it.
+async fn native_layer(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    title: &str,
+    config: &AppConfig,
+    already_written: bool,
+) -> LayerReport {
+    let channel = if native_title::daemon_writes(kind) {
+        native_title::level(kind)
+    } else {
+        // Antigravity's language server answers only to the Agent's own process.
+        Level::None
+    };
+    let layer = |outcome, detail: &str| LayerReport {
+        level: Some(channel),
+        ..LayerReport::new(LayerId::Native, outcome, detail)
+    };
+    if channel == Level::None {
+        return layer(
+            LayerState::Skipped,
+            "the daemon has no channel into this Agent",
+        );
+    }
+    if !config.session_title.sync_native {
+        return layer(LayerState::Skipped, "native sync is off");
+    }
+    if already_written {
+        return layer(LayerState::Done, "the Agent shows this title already");
+    }
+    // Codex Desktop keeps the name of an open thread itself: only its own tool renames it live.
+    if kind == AgentKind::Codex {
+        let (sid, codex) = (sid.to_string(), config.codex_desktop.clone());
+        let desktop = tokio::task::spawn_blocking(move || {
+            crate::codex_desktop::is_desktop_thread(&codex, &sid)
+        })
+        .await
+        .unwrap_or(false);
+        if desktop {
+            return layer(
+                LayerState::Skipped,
+                "Codex Desktop renames an open thread only through its own tool",
+            );
+        }
+    }
+    let request = native_title::Request {
+        kind,
+        session_id: sid.to_string(),
+        title: title.to_string(),
+        codex: config.codex_desktop.clone(),
+        host_pid: state.agents.pid_of(kind, sid),
+    };
+    let writer = Arc::clone(state);
+    let task = tokio::spawn(async move {
+        let outcome = writer.native_titles.write(request.clone()).await;
+        finish_native_write(&writer, &request, &outcome);
+        outcome
+    });
+    match tokio::time::timeout(LAYER_BOUND, task).await {
+        Ok(Ok(native_title::Outcome::Written)) => layer(LayerState::Done, "written"),
+        Ok(Ok(native_title::Outcome::Queued)) => {
+            layer(LayerState::Queued, "the Agent takes it up by itself")
+        }
+        Ok(Ok(native_title::Outcome::Skipped(reason))) => layer(LayerState::Skipped, &reason),
+        Ok(Ok(native_title::Outcome::Failed(reason))) => layer(LayerState::Failed, &reason),
+        Ok(Err(error)) => layer(LayerState::Failed, &format!("internal error: {error}")),
+        Err(_) => layer(LayerState::Queued, "still being written"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::native_title::{Outcome, Recording};
+    use crate::agents::LifecycleEvent;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn recording(outcome: Outcome) -> Arc<Recording> {
+        let writer = Arc::new(Recording::default());
+        *writer.outcome.lock().unwrap() = outcome;
+        writer
+    }
+
+    fn mark(glyph: &str, color: &str, label: &str) -> Mark {
+        Mark {
+            glyph: glyph.into(),
+            color: color.into(),
+            label: label.into(),
+        }
+    }
+
+    fn layers(reply: &Value) -> Vec<(String, String, String)> {
+        reply["layers"]
+            .as_array()
+            .expect("a title reply lists its layers")
+            .iter()
+            .map(|layer| {
+                (
+                    layer["id"].as_str().unwrap().to_string(),
+                    layer["state"].as_str().unwrap().to_string(),
+                    layer["detail"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mark_is_stored_replaced_and_taken_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let state = super::super::test_state(dir.path());
+        session_marks::with_test_file(&dir.path().join("marks.json"), || {
+            let set = |mark: Option<Mark>| {
+                rt.block_on(handle(
+                    &state,
+                    Op::SetMark {
+                        agent: AgentKind::Claude,
+                        session_id: "s1".into(),
+                        mark,
+                    },
+                ))
+            };
+            let reply = set(Some(mark("F", "blue", "前端"))).unwrap();
+            assert_eq!(
+                reply,
+                json!({"mark": {"glyph": "F", "color": "blue", "label": "前端"}})
+            );
+            assert_eq!(
+                session_marks::get(AgentKind::Claude, "s1"),
+                Some(mark("F", "blue", "前端"))
+            );
+            // Another Agent with the same session id is another session.
+            assert_eq!(session_marks::get(AgentKind::Codex, "s1"), None);
+
+            // The person's input is cleaned, and what is no mark is refused with the store as it was.
+            let reply = set(Some(mark("e", "teal", "  iOS   发版 "))).unwrap();
+            assert_eq!(reply["mark"]["glyph"], "E");
+            assert_eq!(reply["mark"]["label"], "iOS 发版");
+            assert!(set(Some(mark("🚀", "teal", ""))).is_err());
+            assert!(set(Some(mark("ab", "teal", ""))).is_err());
+            assert!(set(Some(mark("A", "chartreuse", ""))).is_err());
+            assert_eq!(
+                session_marks::get(AgentKind::Claude, "s1").unwrap().glyph,
+                "E"
+            );
+
+            assert_eq!(set(None).unwrap(), json!({"mark": null}));
+            assert_eq!(session_marks::get(AgentKind::Claude, "s1"), None);
+        });
+    }
+
+    #[test]
+    fn a_title_is_pinned_shown_and_written_into_the_agent_and_the_agent_may_no_longer_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let writer = recording(Outcome::Written);
+        let state = super::super::test_state_with_native(dir.path(), writer.clone());
+        let (kind, sid) = (AgentKind::Cursor, "cursor-edit-1");
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 100);
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            let reply = rt
+                .block_on(handle(
+                    &state,
+                    Op::SetTitle {
+                        agent: kind,
+                        session_id: sid.into(),
+                        title: "  My   plan \n".into(),
+                    },
+                ))
+                .unwrap();
+            assert_eq!(reply["title"], "My plan");
+            assert_eq!(
+                layers(&reply),
+                vec![
+                    ("askhuman".into(), "done".into(), "saved".into()),
+                    (
+                        "terminal".into(),
+                        "skipped".into(),
+                        "the Agent is not running".into()
+                    ),
+                    ("native".into(), "done".into(), "written".into()),
+                ]
+            );
+            assert_eq!(reply["layers"][2]["level"], "live");
+
+            let entry = session_titles::get_entry(kind, sid).unwrap();
+            assert_eq!((entry.title.as_str(), entry.pinned), ("My plan", true));
+            assert_eq!(entry.native_synced_title.as_deref(), Some("My plan"));
+            assert_eq!(
+                state.agents.cached_session_title(kind, sid).as_deref(),
+                Some("My plan")
+            );
+            {
+                let requests = writer.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].title, "My plan");
+            }
+
+            // The same title again needs no second write.
+            let again = rt
+                .block_on(handle(
+                    &state,
+                    Op::SetTitle {
+                        agent: kind,
+                        session_id: sid.into(),
+                        title: "My plan".into(),
+                    },
+                ))
+                .unwrap();
+            assert_eq!(
+                layers(&again)[2],
+                (
+                    "native".into(),
+                    "done".into(),
+                    "the Agent shows this title already".into()
+                )
+            );
+            assert_eq!(writer.requests.lock().unwrap().len(), 1);
+
+            // The Agent's own naming is refused, and told to stop, whatever it proposes.
+            let refusal = rt.block_on(super::super::handle_set_session_title(
+                &state,
+                "cursor",
+                sid,
+                None,
+                None,
+                Some("Agent title"),
+                None,
+                false,
+            ));
+            assert!(
+                refusal.starts_with("skipped: Cursor is preserving a manually chosen title."),
+                "{refusal}"
+            );
+            assert!(refusal.contains("Stop automatic naming"));
+            let cleared = rt.block_on(super::super::handle_set_session_title(
+                &state, "cursor", sid, None, None, None, None, false,
+            ));
+            assert_eq!(cleared, refusal, "an Agent cannot clear it either");
+            assert_eq!(
+                session_titles::get_entry(kind, sid).unwrap().title,
+                "My plan"
+            );
+            assert_eq!(writer.requests.lock().unwrap().len(), 1);
+
+            // The person can rename again at any time.
+            let renamed = rt
+                .block_on(handle(
+                    &state,
+                    Op::SetTitle {
+                        agent: kind,
+                        session_id: sid.into(),
+                        title: "Second name".into(),
+                    },
+                ))
+                .unwrap();
+            assert_eq!(renamed["title"], "Second name");
+            assert_eq!(writer.requests.lock().unwrap().len(), 2);
+            assert!(session_titles::is_pinned(kind, sid));
+        });
+    }
+
+    #[test]
+    fn a_title_that_is_empty_is_refused_and_nothing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let writer = recording(Outcome::Written);
+        let state = super::super::test_state_with_native(dir.path(), writer.clone());
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            for (sid, title) in [("s1", "  \n "), ("  ", "Name")] {
+                let result = rt.block_on(handle(
+                    &state,
+                    Op::SetTitle {
+                        agent: AgentKind::Claude,
+                        session_id: sid.into(),
+                        title: title.into(),
+                    },
+                ));
+                assert!(result.is_err(), "{sid:?} {title:?}");
+            }
+            assert!(!session_titles::is_pinned(AgentKind::Claude, "s1"));
+            assert!(writer.requests.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn an_agent_without_a_channel_into_it_is_reported_as_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let writer = recording(Outcome::Written);
+        let state = super::super::test_state_with_native(dir.path(), writer.clone());
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            let reply = rt
+                .block_on(handle(
+                    &state,
+                    Op::SetTitle {
+                        agent: AgentKind::Antigravity,
+                        session_id: "conv-1".into(),
+                        title: "Plan".into(),
+                    },
+                ))
+                .unwrap();
+            let native = &reply["layers"][2];
+            assert_eq!(native["id"], "native");
+            assert_eq!(native["state"], "skipped");
+            assert_eq!(native["level"], "none");
+            assert!(writer.requests.lock().unwrap().is_empty());
+            // The title is still the person's, in AskHuman and for the Agent's naming.
+            assert!(session_titles::is_pinned(AgentKind::Antigravity, "conv-1"));
+        });
+    }
+
+    #[test]
+    fn the_sync_switches_decide_which_layers_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let writer = recording(Outcome::Written);
+        let state = super::super::test_state_with_native(dir.path(), writer.clone());
+        state.config.lock().unwrap().session_title.sync_native = false;
+        state.config.lock().unwrap().session_title.sync_terminal = false;
+        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+            let reply = rt
+                .block_on(handle(
+                    &state,
+                    Op::SetTitle {
+                        agent: AgentKind::Cursor,
+                        session_id: "c1".into(),
+                        title: "Plan".into(),
+                    },
+                ))
+                .unwrap();
+            assert_eq!(
+                layers(&reply)[1..],
+                [
+                    (
+                        "terminal".into(),
+                        "skipped".into(),
+                        "terminal sync is off".into()
+                    ),
+                    (
+                        "native".into(),
+                        "skipped".into(),
+                        "native sync is off".into()
+                    ),
+                ]
+            );
+            assert!(writer.requests.lock().unwrap().is_empty());
+        });
+    }
+
+    /// Set in the environment of a stand-in Agent: the test binary started with it sleeps.
+    #[cfg(target_os = "macos")]
+    const STAND_IN_FLAG: &str = "ASKHUMAN_TEST_STAND_IN_AGENT";
+
+    /// The body of a stand-in Agent. In a normal run of the suite this returns at once; the copy of
+    /// the test binary that [`StandInAgent`] starts sleeps here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stand_in_agent_body() {
+        if std::env::var_os(STAND_IN_FLAG).is_some() {
+            std::thread::sleep(Duration::from_secs(120));
+        }
+    }
+
+    /// A stand-in Agent process with an environment of its own. A system program would not do: its
+    /// environment is hidden from other processes. It is detached from this test (its parent is
+    /// gone), so the environment search cannot climb into the terminal that runs the tests, and it
+    /// is killed when the guard drops.
+    #[cfg(target_os = "macos")]
+    struct StandInAgent(u32);
+
+    #[cfg(target_os = "macos")]
+    impl StandInAgent {
+        fn start(vars: &[(&str, &str)]) -> Self {
+            let exe = std::env::current_exe().unwrap();
+            let name = format!(
+                "{}::stand_in_agent_body",
+                module_path!().split_once("::").unwrap().1
+            );
+            let assignments: String = vars
+                .iter()
+                .map(|(name, value)| format!("{name}='{value}' "))
+                .collect();
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "/usr/bin/env -i {assignments}{STAND_IN_FLAG}=1 '{}' --exact {name} --nocapture >/dev/null 2>&1 & echo $!",
+                    exe.display()
+                ))
+                .output()
+                .unwrap();
+            let pid: u32 = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse()
+                .unwrap();
+            let agent = Self(pid);
+            // The environment is readable once the new image has started.
+            for _ in 0..200 {
+                if crate::agents::detect::process_env(pid)
+                    .is_some_and(|env| env.contains_key(STAND_IN_FLAG))
+                {
+                    return agent;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the stand-in Agent did not start");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for StandInAgent {
+        fn drop(&mut self) {
+            // SAFETY: plain signal delivery to the process this guard started.
+            unsafe {
+                libc::kill(self.0 as i32, libc::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_terminal_of_a_running_agent_is_renamed_from_inside_its_own_container() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("tmux.log");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake_tmux = bin.join("tmux");
+        std::fs::write(
+            &fake_tmux,
+            format!(
+                "#!/bin/sh\nprintf '%s|%s|%s' \"$TMUX\" \"$TMUX_PANE\" \"$*\" > '{}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let agent = StandInAgent::start(&[
+            ("TMUX", "/agent/socket,7,0"),
+            ("TMUX_PANE", "%7"),
+            ("PATH", path.as_str()),
+        ]);
+
+        let rt = runtime();
+        let state = super::super::test_state(dir.path());
+        let (kind, sid) = (AgentKind::Claude, "claude-terminal-1");
+        state.agents.apply_event(
+            kind,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(agent.0),
+            None,
+            100,
+        );
+        let layer = rt.block_on(terminal_layer(&state, kind, sid, "My plan", true));
+        assert_eq!(
+            (layer.state, layer.detail.as_str()),
+            (LayerState::Done, "renamed tmux window (%7)")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "/agent/socket,7,0|%7|rename-window -t %7 -- My plan"
+        );
+
+        // Once the Agent has ended its process id may be anyone's: the terminal is left alone.
+        state.agents.apply_event(
+            kind,
+            LifecycleEvent::SessionEnd,
+            sid,
+            Some(agent.0),
+            None,
+            200,
+        );
+        std::fs::remove_file(&log).unwrap();
+        let layer = rt.block_on(terminal_layer(&state, kind, sid, "Another", true));
+        assert_eq!(layer.state, LayerState::Skipped);
+        assert!(!log.exists());
+    }
+}

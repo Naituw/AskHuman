@@ -172,12 +172,25 @@ fn run_with_timeout(
     program: &Path,
     args: &[&OsStr],
     timeout: Duration,
+    envs: Option<&[(OsString, OsString)]>,
 ) -> Result<Finished, RunError> {
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(envs) = envs {
+        // The container variables this process holds belong to whatever started it, not to the
+        // Agent: only the Agent's own reach the program.
+        for (name, _) in std::env::vars_os() {
+            if is_container_var(&name.to_string_lossy()) {
+                command.env_remove(name);
+            }
+        }
+        command.envs(envs.iter().map(|(name, value)| (name, value)));
+    }
+    let child = command
         .spawn()
         .map_err(|error| RunError::Spawn(error.to_string()))?;
     let pid = child.id();
@@ -237,9 +250,67 @@ pub struct ContainerEnv {
     pub tmux_pane: Option<String>,
     pub zellij: bool,
     pub path: Option<OsString>,
+    /// The environment the container programs run with. `None` (the command itself) lets them
+    /// inherit this process's; the daemon, which runs in no terminal, hands over the Agent's.
+    pub child_env: Option<Vec<(OsString, OsString)>>,
 }
 
+/// The variables that tell a program which Rex block, tmux server or Zellij session it is in.
+fn is_container_var(name: &str) -> bool {
+    name.starts_with("REX_") || name.starts_with("TMUX") || name.starts_with("ZELLIJ")
+}
+
+/// Where the daemon looks for `tmux` and `zellij` after the Agent's own `PATH`: a program started
+/// from the Dock or a login item has no Homebrew in its `PATH`.
+#[cfg(target_os = "macos")]
+const FALLBACK_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+
 impl ContainerEnv {
+    /// The container of the Agent process `pid`, read from that process's own environment, for
+    /// the daemon naming a session on the person's behalf. Rex, tmux and Zellij are exclusive in
+    /// that order, as in [`set_terminal_title`]; none found leaves the terminal itself (OSC 2).
+    #[cfg(target_os = "macos")]
+    pub fn from_agent_process(pid: u32) -> Self {
+        use crate::agents::detect::find_process_env_with;
+        let non_empty = |value: &String| !value.trim().is_empty();
+        let mut env = Self::default();
+        let mut child: Vec<(OsString, OsString)> = Vec::new();
+        let take = |found: &std::collections::HashMap<String, String>,
+                    child: &mut Vec<(OsString, OsString)>| {
+            let mut names: Vec<&String> = found.keys().filter(|n| is_container_var(n)).collect();
+            names.sort();
+            for name in names {
+                child.push((OsString::from(name), OsString::from(&found[name])));
+            }
+        };
+        let mut path = None;
+        if let Some(found) = find_process_env_with(pid, "REX_BLOCK") {
+            env.rex_block = true;
+            env.rex_bin_dir = found
+                .get("REX_BIN_DIR")
+                .filter(|v| non_empty(v))
+                .map(|v| PathBuf::from(v.trim()));
+            path = found.get("PATH").cloned();
+            take(&found, &mut child);
+        } else if let Some(found) = find_process_env_with(pid, "TMUX") {
+            env.tmux_pane = found.get("TMUX_PANE").filter(|v| non_empty(v)).cloned();
+            path = found.get("PATH").cloned();
+            take(&found, &mut child);
+        } else if let Some(found) = find_process_env_with(pid, "ZELLIJ") {
+            env.zellij = true;
+            path = found.get("PATH").cloned();
+            take(&found, &mut child);
+        }
+        let mut joined = path.unwrap_or_default();
+        if !joined.is_empty() {
+            joined.push(':');
+        }
+        joined.push_str(FALLBACK_PATH);
+        env.path = Some(OsString::from(joined));
+        env.child_env = Some(child);
+        env
+    }
+
     pub fn from_process() -> Self {
         let set = |name: &str| {
             std::env::var(name)
@@ -253,6 +324,7 @@ impl ContainerEnv {
             tmux_pane: set("TMUX").and_then(|_| set("TMUX_PANE")),
             zellij: set("ZELLIJ").is_some(),
             path: std::env::var_os("PATH"),
+            child_env: None,
         }
     }
 
@@ -298,9 +370,10 @@ fn run_container(
     timeout: Duration,
     label: &str,
     done: String,
+    envs: Option<&[(OsString, OsString)]>,
 ) -> Layer {
     let seconds = timeout.as_secs_f64();
-    match run_with_timeout(program, args, timeout) {
+    match run_with_timeout(program, args, timeout, envs) {
         Ok(finished) if finished.code == Some(0) => Layer::done("terminal", done),
         Ok(finished) => Layer::failed(
             "terminal",
@@ -345,7 +418,14 @@ pub fn set_terminal_title(
             );
         }
         let refs: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-        return run_container(&rex, &refs, REX_TIMEOUT, "rex", "renamed Rex window".into());
+        return run_container(
+            &rex,
+            &refs,
+            REX_TIMEOUT,
+            "rex",
+            "renamed Rex window".into(),
+            env.child_env.as_deref(),
+        );
     }
     if let Some(pane) = &env.tmux_pane {
         let Some(tmux) = find_on_path("tmux", env.path.as_deref()) else {
@@ -365,6 +445,7 @@ pub fn set_terminal_title(
             MULTIPLEXER_TIMEOUT,
             "tmux",
             format!("renamed tmux window ({pane})"),
+            env.child_env.as_deref(),
         );
     }
     if env.zellij {
@@ -385,6 +466,7 @@ pub fn set_terminal_title(
             MULTIPLEXER_TIMEOUT,
             "zellij",
             "renamed Zellij tab".into(),
+            env.child_env.as_deref(),
         );
     }
     let Some(device) = tty() else {
@@ -507,6 +589,11 @@ fn outermost_tty(
 
 /// The outermost controlling terminal of this process tree, from one `ps` listing.
 pub fn find_outermost_tty() -> Option<PathBuf> {
+    find_outermost_tty_from(std::process::id())
+}
+
+/// The outermost controlling terminal of the process tree `start` belongs to.
+pub fn find_outermost_tty_from(start: u32) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         let ps = find_on_path("ps", std::env::var_os("PATH").as_deref())
@@ -517,15 +604,16 @@ pub fn find_outermost_tty() -> Option<PathBuf> {
             OsString::from("pid=,ppid=,tty="),
         ];
         let refs: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-        let finished = run_with_timeout(&ps, &refs, PROCESS_TABLE_TIMEOUT).ok()?;
+        let finished = run_with_timeout(&ps, &refs, PROCESS_TABLE_TIMEOUT, None).ok()?;
         if finished.code != Some(0) {
             return None;
         }
         let table = parse_process_table(&finished.output);
-        outermost_tty(&table, std::process::id(), &|path| path.exists())
+        outermost_tty(&table, start, &|path| path.exists())
     }
     #[cfg(not(unix))]
     {
+        let _ = start;
         let console = PathBuf::from("CONOUT$");
         std::fs::OpenOptions::new()
             .write(true)
@@ -861,6 +949,31 @@ pub struct Caller {
     pub hint_pid: Option<u32>,
     pub codex_result: Option<CodexTitleResult>,
     pub mcp_codex_result: bool,
+}
+
+impl Caller {
+    /// What the Agent is told when the person chose this session's title in AskHuman. It is
+    /// asked before any layer is touched: the terminal and the Agent's own title are written by
+    /// the caller's process, ahead of the daemon that owns the store.
+    pub fn pinned_refusal(&self) -> Option<String> {
+        use crate::agents::{session_titles, AgentKind};
+        let kind = AgentKind::parse(self.agent_kind.as_deref()?)?;
+        let session = self
+            .session_id
+            .as_deref()
+            .or(self.session_candidate.as_deref())?;
+        session_titles::is_pinned(kind, session).then(|| session_titles::pinned_refusal(kind))
+    }
+
+    /// The report of a title the Agent may not set, `None` when it may.
+    pub fn pinned_report(&self) -> Option<Report> {
+        let reason = self.pinned_refusal()?;
+        let reason = reason.strip_prefix("skipped:").unwrap_or(&reason).trim();
+        Some(Report {
+            layers: vec![Layer::skipped("askhuman", reason.to_string())],
+            truncated: false,
+        })
+    }
 }
 
 /// The daemon's answer to a set-title request as the AskHuman layer of a report. A reply that
@@ -1251,10 +1364,98 @@ mod tests {
             Duration::from_millis(200),
             "tmux",
             "unused".into(),
+            None,
         );
         assert_eq!(layer.status, Status::Failed);
         assert_eq!(layer.detail, "tmux: timed out after 0.2 s");
         assert!(begin.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_run_for_the_agent_gets_the_agents_container_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("seen");
+        let probe = script(
+            dir.path(),
+            "probe",
+            &format!(
+                "printf '%s|%s' \"$TMUX\" \"$REX_SESSION\" > '{}'",
+                out.display()
+            ),
+        );
+        let envs = vec![
+            (OsString::from("TMUX"), OsString::from("/tmp/agent,1,0")),
+            (OsString::from("REX_SESSION"), OsString::from("s9")),
+        ];
+        let finished = run_with_timeout(&probe, &[], Duration::from_secs(5), Some(&envs)).unwrap();
+        assert_eq!(finished.code, Some(0));
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "/tmp/agent,1,0|s9");
+    }
+
+    #[test]
+    fn only_rex_tmux_and_zellij_variables_are_container_variables() {
+        for name in [
+            "REX_BLOCK",
+            "REX_SERVER",
+            "TMUX",
+            "TMUX_PANE",
+            "ZELLIJ",
+            "ZELLIJ_PANE_ID",
+        ] {
+            assert!(is_container_var(name), "{name}");
+        }
+        for name in ["PATH", "HOME", "TERM", "REXX", "MY_TMUX", "SHELL"] {
+            assert!(!is_container_var(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pinned_title_turns_the_agent_away_before_any_layer_runs() {
+        use crate::agents::{session_titles, AgentKind};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        session_titles::with_test_file(&file, || {
+            let caller = Caller {
+                agent_kind: Some("claude".into()),
+                session_id: Some("s1".into()),
+                ..Caller::default()
+            };
+            assert_eq!(caller.pinned_refusal(), None, "nothing is pinned yet");
+            assert!(caller.pinned_report().is_none());
+            session_titles::set_user(AgentKind::Claude, "s1", "Mine", None).unwrap();
+            let refusal = caller.pinned_refusal().expect("a pinned title refuses");
+            assert!(refusal.starts_with(&format!(
+                "skipped: {} is preserving a manually chosen title.",
+                AgentKind::Claude.label()
+            )));
+            let report = caller.pinned_report().expect("and reports it");
+            assert_eq!(report.layers.len(), 1);
+            assert_eq!(report.layers[0].status, Status::Skipped);
+            assert!(report.layers[0]
+                .detail
+                .starts_with(&format!("{} is preserving", AgentKind::Claude.label())));
+            // Another session, another Agent, an unidentified caller: not affected.
+            let other = Caller {
+                session_id: Some("s2".into()),
+                ..caller.clone()
+            };
+            assert_eq!(other.pinned_refusal(), None);
+            let codex = Caller {
+                agent_kind: Some("codex".into()),
+                ..caller.clone()
+            };
+            assert_eq!(codex.pinned_refusal(), None);
+            assert_eq!(Caller::default().pinned_refusal(), None);
+            // An Antigravity caller names its conversation by candidate.
+            session_titles::set_user(AgentKind::Antigravity, "conv-1", "Mine", None).unwrap();
+            let antigravity = Caller {
+                agent_kind: Some("antigravity".into()),
+                session_candidate: Some("conv-1".into()),
+                ..Caller::default()
+            };
+            assert!(antigravity.pinned_refusal().is_some());
+        });
     }
 
     #[test]

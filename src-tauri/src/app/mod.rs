@@ -31,6 +31,7 @@ pub(crate) mod popup_size;
 pub(crate) mod popup_title;
 pub mod popup_transition;
 mod session_exit;
+mod session_marks_watch;
 pub mod terminal_gate;
 pub mod tray_menu;
 

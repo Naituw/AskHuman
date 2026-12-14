@@ -1,0 +1,151 @@
+//! What a person changes about one of their sessions from AskHuman's windows: the mark on its
+//! avatar and the title it shows (`docs/specs/session-marks.md`). The GUI sends one [`Op`] to the
+//! daemon, which owns both stores, and gets the answer as JSON.
+
+use serde::{Deserialize, Serialize};
+
+use super::session_marks::Mark;
+use super::AgentKind;
+
+/// One change to a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Op {
+    /// Put a mark on the session, or take it off (`mark` absent).
+    #[serde(rename_all = "camelCase")]
+    SetMark {
+        agent: AgentKind,
+        session_id: String,
+        #[serde(default)]
+        mark: Option<Mark>,
+    },
+    /// Give the session the title the person typed. It is pinned: the Agent's own naming stops.
+    #[serde(rename_all = "camelCase")]
+    SetTitle {
+        agent: AgentKind,
+        session_id: String,
+        title: String,
+    },
+}
+
+/// Where a title went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerId {
+    /// AskHuman's own windows and lists.
+    Askhuman,
+    /// The terminal, tab or multiplexer window the Agent runs in.
+    Terminal,
+    /// The Agent's own interface.
+    Native,
+}
+
+/// How far one layer got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerState {
+    /// The layer shows the title now.
+    Done,
+    /// The layer takes it up later (the Agent's next message), or the answer is still pending.
+    Queued,
+    /// Nothing to write into, or the person turned the layer off.
+    Skipped,
+    Failed,
+}
+
+/// The result of one layer, for the editor's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerReport {
+    pub id: LayerId,
+    pub state: LayerState,
+    /// Why, in English, for the tooltip and the log; the window words the state in the user's language.
+    pub detail: String,
+    /// Native layer only: when the Agent shows a title written to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<super::native_title::Level>,
+}
+
+impl LayerReport {
+    pub fn new(id: LayerId, state: LayerState, detail: impl Into<String>) -> Self {
+        Self {
+            id,
+            state,
+            detail: detail.into(),
+            level: None,
+        }
+    }
+}
+
+/// The answer to [`Op::SetTitle`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleReport {
+    /// The title as stored (cleaned).
+    pub title: String,
+    pub layers: Vec<LayerReport>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_op_is_tagged_by_name_and_camel_cased() {
+        let op: Op = serde_json::from_str(
+            r#"{"op":"setMark","agent":"claude","sessionId":"s1","mark":{"glyph":"F","color":"blue","label":"前端"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            op,
+            Op::SetMark {
+                agent: AgentKind::Claude,
+                session_id: "s1".into(),
+                mark: Some(Mark {
+                    glyph: "F".into(),
+                    color: "blue".into(),
+                    label: "前端".into()
+                }),
+            }
+        );
+        let clear: Op =
+            serde_json::from_str(r#"{"op":"setMark","agent":"codex","sessionId":"s2"}"#).unwrap();
+        assert_eq!(
+            clear,
+            Op::SetMark {
+                agent: AgentKind::Codex,
+                session_id: "s2".into(),
+                mark: None
+            }
+        );
+        let title: Op = serde_json::from_str(
+            r#"{"op":"setTitle","agent":"cursor","sessionId":"s3","title":"Plan"}"#,
+        )
+        .unwrap();
+        assert!(matches!(title, Op::SetTitle { .. }));
+    }
+
+    #[test]
+    fn a_report_names_its_layer_and_state() {
+        let report = TitleReport {
+            title: "Plan".into(),
+            layers: vec![
+                LayerReport::new(LayerId::Askhuman, LayerState::Done, "saved"),
+                LayerReport {
+                    level: Some(super::super::native_title::Level::Later),
+                    ..LayerReport::new(LayerId::Native, LayerState::Queued, "queued")
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "title": "Plan",
+                "layers": [
+                    {"id": "askhuman", "state": "done", "detail": "saved"},
+                    {"id": "native", "state": "queued", "detail": "queued", "level": "later"},
+                ],
+            })
+        );
+    }
+}
