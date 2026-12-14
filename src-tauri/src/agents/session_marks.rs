@@ -154,7 +154,7 @@ pub fn normalize_label(raw: &str) -> Option<String> {
 /// The mark in its stored form, or why it is not one.
 pub fn validate(raw: &Mark) -> Result<Mark, MarkError> {
     let glyph = normalize_glyph(&raw.glyph).ok_or(MarkError::Glyph)?;
-    if !vocab().colors.iter().any(|color| *color == raw.color) {
+    if !vocab().colors.contains(&raw.color) {
         return Err(MarkError::Color);
     }
     let label = normalize_label(&raw.label).ok_or(MarkError::Label)?;
