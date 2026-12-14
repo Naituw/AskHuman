@@ -114,8 +114,25 @@ function onFindFrameKey(event: Event) {
   find.value.handleFrameKey(key, selection);
 }
 
-// A mixed visit adopts its flat layout with the second visible card.
 const workspace = useWorkspace();
+// The scroller reserves its track even for short messages. Observe the panel so
+// revealing a hidden visit measures the track without reacting to our own padding.
+watch([workspace, contentEl], ([persistent, el], _, onCleanup) => {
+  if (!persistent || !el || typeof ResizeObserver === "undefined") return;
+  const panel = el.parentElement!;
+  const measure = () => {
+    const width = el.offsetWidth;
+    if (width) panel.style.setProperty("--ws-scrollbar", `${width - el.clientWidth}px`);
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(panel);
+  onCleanup(() => {
+    observer.disconnect();
+    panel.style.removeProperty("--ws-scrollbar");
+  });
+}, { flush: "post" });
+
+// A mixed visit adopts its flat layout with the second visible card.
 const flatNotes = computed(() => facePage.value.onGroupPage.value && (!props.questionId || readyMembers.value.length > 1));
 // The visit owns the target even when a different member becomes its first card.
 const visitDockTargetId = newComposerDockTargetId();

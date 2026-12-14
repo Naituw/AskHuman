@@ -77,9 +77,9 @@ function panel() {
   const context = { activateBlock, activeBlockId, activeLinkPaths: ref(new Set()) } as unknown as AttachmentPanelContext;
   return { activateBlock, activeBlockId, context };
 }
-async function render(message = source, context?: AttachmentPanelContext) {
+async function render(message = source, context?: AttachmentPanelContext, attachTo = document.body) {
   const wrapper = mount(MarkdownContent, {
-    props: { source: message }, attrs: { "data-find-seg": "message" }, attachTo: document.body,
+    props: { source: message }, attrs: { "data-find-seg": "message" }, attachTo,
     global: { plugins: [i18n], provide: context ? { [AttachmentPanelKey as symbol]: context } : {} },
   });
   await flushPromises();
@@ -341,6 +341,37 @@ describe("desktop inline wide blocks", () => {
     for (const btn of mermaid.findAll(".blk-bar .blk-btn")) {
       expect(btn.text()).toBe("");
       expect(btn.find("svg.blk-ico").exists()).toBe(true);
+    }
+  });
+
+  it("scrolls all inbox block toolbars with the document but still pins the first column and preview tools", async () => {
+    const style = await loadStyles("src/styles/controls.css");
+    const workspaceStyle = await loadStyles("src/views/popup/workspace.css");
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+    const workspace = document.createElement("div");
+    workspace.className = "inbox-workspace";
+    workspace.style.overflowY = "auto";
+    const content = workspace.appendChild(document.createElement("div"));
+    content.className = "content";
+    content.style.overflowY = "auto";
+    document.body.append(workspace);
+    try {
+      const message = [source, "~~~mermaid\ngraph TD; A-->B\n~~~", "~~~html preview\n<p>chart</p>\n~~~"].join("\n\n");
+      const wrapper = await render(message, panel().context, content);
+      for (const selector of [".table-block", ".code-block", ".mermaid-block", ".html-preview-block"]) {
+        expect(getComputedStyle(wrapper.get(`${selector} > .blk-bar`).element).position).toBe("static");
+      }
+      expect(wrapper.find(".blk-sentinel").exists()).toBe(false);
+      const table = wrapper.get(".table-block");
+      expect(table.find(".blk-bar .blk-expand").exists()).toBe(true);
+      expect(getComputedStyle(table.get("th").element).position).toBe("sticky");
+      const preview = await render(tableSource, undefined, workspace);
+      expect(getComputedStyle(preview.get(".table-block .blk-bar").element).position).toBe("sticky");
+      expect(preview.find(".blk-sentinel").exists()).toBe(true);
+    } finally {
+      workspace.remove();
+      workspaceStyle.remove();
+      style.remove();
     }
   });
 

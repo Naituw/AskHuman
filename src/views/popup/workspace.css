@@ -47,7 +47,7 @@
   --ws-heading: 50px;
   --ws-wordmark: 36px;
   --ws-list-head: calc(var(--ws-heading) + var(--ws-wordmark));
-  --ws-gutter: 20px;
+  --ws-inset: 20px;
   --ws-separator: color-mix(in srgb, var(--text-primary) 17%, transparent);
   --ws-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
   --ws-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
@@ -389,7 +389,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .navbar + .content {
   margin-top:calc(-1 * var(--ws-heading)); padding-top:var(--ws-heading); scroll-padding-top:var(--ws-heading);
 }
-.inbox-workspace .navbar + .content .blk-bar { top:var(--ws-heading); }
+.inbox-workspace .content .blk-bar { position:static; }
 /* Keep the last row reachable even when it scrolls behind the bottom controls. */
 .inbox-workspace .popup-main:has(> .footer) > .content {
   isolation:isolate;
@@ -453,7 +453,15 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .workspace-heading .workspace-session strong { font-size:14px; }
 .inbox-workspace .workspace-heading .workspace-session time { margin-left:5px; }
 .inbox-workspace .workspace-folder svg { color:var(--accent); flex:none; }
-.inbox-workspace .content { padding-inline:var(--ws-gutter); }
+/* Count the track inside the shared inset. Leave room for the editor's 2px focus ring. */
+.inbox-workspace .popup-main > :is(.content,.navbar,.composer-dock,.footer) {
+  --ws-gutter:max(var(--ws-inset), var(--ws-scrollbar, 0px) + 3px);
+}
+.inbox-workspace .popup-main > .content {
+  scrollbar-gutter:stable;
+  padding-inline:var(--ws-gutter) calc(var(--ws-gutter) - var(--ws-scrollbar, 0px));
+}
+.inbox-workspace .popup-main > .composer-dock { padding-inline:var(--ws-gutter); }
 .inbox-workspace .mt-btn { color:var(--text-secondary); background:none; border:none; opacity:1; border-radius:6px; }
 .inbox-workspace .mt-btn:hover { color:var(--text-primary); background:var(--ws-hover); }
 .inbox-workspace .content:not(.ng-flat) > .msg-tools { margin-top:-6px; }
@@ -605,7 +613,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   .inbox-workspace .footer.workspace-navigation .an-chip-label { display:none; }
 }
 @container (max-width:500px) {
-  .inbox-workspace .popup-main > :is(.content,.navbar,.footer) { --ws-gutter:14px; }
+  .inbox-workspace .popup-main > :is(.content,.navbar,.composer-dock,.footer) { --ws-inset:14px; }
   .inbox-workspace .popup-main .footer:not(.note-footer) { row-gap:4px; }
   .inbox-workspace .popup-main .footer:not(.workspace-navigation):not(.note-footer) { column-gap:4px; }
   .inbox-workspace .popup-main .footer .btn:not(.btn-later) { flex:0 0 auto; }

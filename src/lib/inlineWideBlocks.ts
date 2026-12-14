@@ -126,27 +126,37 @@ export function copyBlockButton(
   return copy;
 }
 
-/** Attach a sticky-state sentinel to a block with a `.blk-bar` so stuck headers square their top corners. */
-export function observeStickyBlock(block: HTMLElement): () => void {
+// Inbox block toolbars scroll with the document and never enter the stuck state.
+function createStickyObserver(root: HTMLElement) {
+  if (typeof IntersectionObserver === "undefined" || root.closest(".inbox-workspace .content")) return;
+  const scroller = findScrollContainer(root);
+  if (!scroller) return;
+  return new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const rootTop = entry.rootBounds?.top ?? scroller.getBoundingClientRect().top;
+      const stuck = !entry.isIntersecting && entry.boundingClientRect.top < rootTop;
+      entry.target.parentElement?.classList.toggle("is-stuck", stuck);
+    }
+  }, { root: scroller, threshold: 0 });
+}
+
+function observeBlockStart(block: HTMLElement, observer: IntersectionObserver) {
   const sentinel = document.createElement("span");
   sentinel.className = "blk-sentinel";
   sentinel.setAttribute("aria-hidden", "true");
   sentinel.setAttribute("data-find-skip", "");
   block.prepend(sentinel);
-  const scroller = findScrollContainer(block);
-  let observer: IntersectionObserver | undefined;
-  if (scroller && typeof IntersectionObserver !== "undefined") {
-    observer = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const rootTop = entry.rootBounds?.top ?? scroller.getBoundingClientRect().top;
-        const stuck = !entry.isIntersecting && entry.boundingClientRect.top < rootTop;
-        block.classList.toggle("is-stuck", stuck);
-      }
-    }, { root: scroller, threshold: 0 });
-    observer.observe(sentinel);
-  }
+  observer.observe(sentinel);
+  return sentinel;
+}
+
+/** Observe a standalone diagram or HTML preview. Tables and code share one observer per document. */
+export function observeStickyBlock(block: HTMLElement): () => void {
+  const observer = createStickyObserver(block);
+  if (!observer) return () => {};
+  const sentinel = observeBlockStart(block, observer);
   return () => {
-    observer?.disconnect();
+    observer.disconnect();
     sentinel.remove();
     block.classList.remove("is-stuck");
   };
@@ -310,7 +320,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
   const guardWheelLatch = isWebKitEngine();
   const blocks = root.querySelectorAll<HTMLElement>(".code-block, .table-block");
   const measurements = new Map<Element, Measurement>();
-  const sentinels = new Map<Element, HTMLElement>();
+  const stickyObserver = createStickyObserver(root);
   const cleanups: Array<() => void> = [];
   function measureChange(change: () => void, alwaysAnnounce = false) {
     const before = root.getBoundingClientRect().height;
@@ -407,13 +417,8 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
       const copyDescription = t(table ? "common.wideBlock.copyTable" : "common.copyCode");
       actions.append(copyBlockButton(t, copyDescription, text, cleanups));
       bar.append(caption, actions);
-      sentinel = document.createElement("span");
-      sentinel.className = "blk-sentinel";
-      sentinel.setAttribute("aria-hidden", "true");
-      sentinel.setAttribute("data-find-skip", "");
-      sentinels.set(sentinel, block);
-      stickyObserver?.observe(sentinel);
-      block.prepend(sentinel, bar);
+      block.prepend(bar);
+      if (stickyObserver) sentinel = observeBlockStart(block, stickyObserver);
       return bar;
     }
 
@@ -482,20 +487,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     });
   });
 
-  const scroller = findScrollContainer(root);
-  let stickyObserver: IntersectionObserver | undefined;
-  if (scroller && typeof IntersectionObserver !== "undefined") {
-    stickyObserver = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const block = sentinels.get(entry.target);
-        if (!block) continue;
-        const rootTop = entry.rootBounds?.top ?? scroller.getBoundingClientRect().top;
-        const stuck = !entry.isIntersecting && entry.boundingClientRect.top < rootTop;
-        block.classList.toggle("is-stuck", stuck);
-      }
-    }, { root: scroller, threshold: 0 });
-    cleanups.push(() => stickyObserver?.disconnect());
-  }
+  if (stickyObserver) cleanups.push(() => stickyObserver.disconnect());
 
   if (measurements.size) {
     if (typeof ResizeObserver !== "undefined") {
