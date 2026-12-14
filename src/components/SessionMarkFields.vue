@@ -24,6 +24,8 @@ const props = defineProps<{
   usedColors?: ReadonlySet<MarkColor>;
   /** The marks in use, offered for one click; none, no list. */
   common?: readonly SessionMark[];
+  /** Leave out the caption of the first group, for a host that already says what the fields are. */
+  bare?: boolean;
 }>();
 const emit = defineEmits<{
   "update:modelValue": [draft: MarkDraft];
@@ -96,7 +98,7 @@ function applyCommon(mark: SessionMark) {
 <template>
   <div class="smf" :style="{ '--mk': MARK_COLOR_HEX[modelValue.color] }">
     <div class="smf-field">
-      <div class="smf-lab">{{ t("sessionMarks.editor.mark") }} <em>{{ t("sessionMarks.editor.markHint") }}</em></div>
+      <div v-if="!bare" class="smf-lab">{{ t("sessionMarks.editor.mark") }} <em>{{ t("sessionMarks.editor.markHint") }}</em></div>
       <div class="smf-markrow">
         <div class="smf-gly">
           <input

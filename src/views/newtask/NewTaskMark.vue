@@ -52,7 +52,7 @@ function onProblem(message: string) {
       <svg class="nt-mark-chevron" :class="{ open }" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
     </button>
     <div v-if="open" class="nt-mark-fields">
-      <SessionMarkFields :model-value="effective" :used-colors="usedColors" :common="common" @update:model-value="update" @problem="onProblem" />
+      <SessionMarkFields bare :model-value="effective" :used-colors="usedColors" :common="common" @update:model-value="update" @problem="onProblem" />
     </div>
     <p v-if="problem || error" class="nt-error" role="alert">{{ problem || error }}</p>
     <p class="nt-note">{{ t("sessionMarks.newTask.hint") }}</p>
@@ -80,5 +80,5 @@ function onProblem(message: string) {
 .nt-mark-chevron { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--text-secondary); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
 .nt-mark-chevron.open { transform: rotate(180deg); }
 .nt-mark-fields { padding: 2px 2px 4px; }
-.nt-mark-fields :deep(.smf-field:first-child) { margin-top: 4px; }
+.nt-mark-fields :deep(.smf-field:first-child) { margin-top: 2px; }
 </style>
