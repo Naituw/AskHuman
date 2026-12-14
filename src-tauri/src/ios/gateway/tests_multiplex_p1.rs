@@ -830,3 +830,68 @@ async fn broker_change_does_not_subscribe_replay_or_clear_another_brokers_leaves
         .trace()
         .contains(&(p.topic.clone(), p.payload.clone()))));
 }
+
+#[tokio::test(start_paused = true)]
+async fn mac_icons_sync_over_multiplex_and_allow_local_override() {
+    let net = TestMultiplex::new(&["Home", "Office"]).await;
+    net.pair("Home", "Office").await;
+    let office_id = net.nodes["Office"].mac_id.clone();
+
+    // Wait for both sides to finish the initial uplink hello handshake.
+    net.settle_until(|| {
+        net.nodes["Home"]
+            .host
+            .remote
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, t, v)| id == &office_id && t == "online" && v == true)
+    })
+    .await;
+    let initial_state = net.mac("Home").state().await.unwrap();
+    let office_peer = initial_state
+        .mac_peers
+        .iter()
+        .find(|p| p.host_id == office_id)
+        .expect("office peer");
+    assert_eq!(
+        office_peer.icon.as_deref(),
+        Some(crate::ios::device_icon::detect_local())
+    );
+
+    // Office changes its own icon and broadcasts mac.info to Home.
+    net.mac("Office").update_mac_identity("Office", "mac-mini");
+    net.settle().await;
+    let home_state = net.mac("Home").state().await.unwrap();
+    let office_peer = home_state
+        .mac_peers
+        .iter()
+        .find(|p| p.host_id == office_id)
+        .expect("office peer");
+    assert_eq!(office_peer.icon.as_deref(), Some("mac-mini"));
+    assert_eq!(office_peer.icon_override, None);
+
+    // Home overrides Office's icon locally, then clears back to reported icon.
+    net.mac("Home")
+        .mac_set_icon(&office_id, "server")
+        .await
+        .unwrap();
+    let home_state = net.mac("Home").state().await.unwrap();
+    let office_peer = home_state
+        .mac_peers
+        .iter()
+        .find(|p| p.host_id == office_id)
+        .expect("office peer");
+    assert_eq!(office_peer.icon_override.as_deref(), Some("server"));
+    assert_eq!(office_peer.effective_icon(), Some("server"));
+
+    net.mac("Home").mac_set_icon(&office_id, "").await.unwrap();
+    let home_state = net.mac("Home").state().await.unwrap();
+    let office_peer = home_state
+        .mac_peers
+        .iter()
+        .find(|p| p.host_id == office_id)
+        .expect("office peer");
+    assert_eq!(office_peer.icon_override, None);
+    assert_eq!(office_peer.effective_icon(), Some("mac-mini"));
+}

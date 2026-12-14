@@ -168,9 +168,16 @@
   min-width: 0;
 }
 .brand-mac {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
   color: var(--accent);
+}
+.brand-mac .device-icon {
+  width: 12px;
+  height: 12px;
 }
 .remote-action-banner,
 .remote-body-banner {

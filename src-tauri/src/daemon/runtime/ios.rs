@@ -85,6 +85,13 @@ impl Host for DaemonHost {
     fn on_remote_hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
         if let Some(s) = self.state.upgrade() {
             s.remote.hello(peer, ack);
+            Bridge::publish_hosts(&s);
+        }
+    }
+    fn on_remote_info(&self, peer: &crate::ios::multiplex::store::MacPeer) {
+        if let Some(s) = self.state.upgrade() {
+            s.remote.update_peer(peer);
+            Bridge::publish_hosts(&s);
         }
     }
     fn draft_binding(&self, id: &str) -> Option<crate::history::DraftKey> {
@@ -754,6 +761,10 @@ async fn reconcile_ios_gateway(
             .current()
             .filter(|running| Some(&running.key) == wanted.as_ref())
         {
+            running
+                .gateway
+                .update_mac_identity(&config.channels.ios.mac_name, &config.channels.ios.mac_icon);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
             return Some(running.gateway.clone());
         }
         let old = attempt.clear();
@@ -837,6 +848,7 @@ pub(super) async fn handle_ios_op(
                 | ipc::IosOp::PairDecision { .. }
                 | ipc::IosOp::Revoke { .. }
                 | ipc::IosOp::Rename { .. }
+                | ipc::IosOp::SetPhoneIcon { .. }
         )
     {
         crate::development::routing::require_config_writes()?;
@@ -897,6 +909,16 @@ pub(super) async fn handle_ios_op(
             super::ios_multiplex::RemoteBridge::publish_hosts(state);
             Ok(ipc::IosResult::Done { found: true })
         }
+        ipc::IosOp::MacSetIcon { host_id, icon } => {
+            gateway.mac_set_icon(&host_id, &icon).await?;
+            if let Some(gs) = gateway.state().await {
+                if let Some(peer) = gs.mac_peers.iter().find(|p| p.host_id == host_id) {
+                    state.remote.update_peer(&peer.peer);
+                }
+            }
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            Ok(ipc::IosResult::Done { found: true })
+        }
         ipc::IosOp::MacRevoke { host_id } => {
             gateway.mac_revoke(&host_id).await?;
             state.remote.remove_host(&host_id);
@@ -930,6 +952,10 @@ pub(super) async fn handle_ios_op(
         }),
         ipc::IosOp::Rename { phone_id, name } => {
             gateway.rename(&phone_id, &name);
+            Ok(ipc::IosResult::Done { found: true })
+        }
+        ipc::IosOp::SetPhoneIcon { phone_id, icon } => {
+            gateway.set_phone_icon(&phone_id, &icon);
             Ok(ipc::IosResult::Done { found: true })
         }
     }

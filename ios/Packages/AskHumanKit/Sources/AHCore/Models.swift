@@ -36,6 +36,11 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public var name: String
     public var macName: String
     public var alias: String?
+    /// Hardware icon reported by the Mac itself.
+    public var macIcon: String?
+    /// Local override chosen on this phone for this Mac.
+    public var iconOverride: String?
+    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon, fallback: .imac) }
     public var link: MacLink
     public var caps: Caps
     public var slot: SlotInfo?
@@ -49,14 +54,17 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public var away: AwayState?
 
     public init(
-        id: String, name: String, macName: String, alias: String?, link: MacLink, caps: Caps, slot: SlotInfo?,
-        pairedAt: Date, lastSeenAt: Date?, pendingCount: Int, pushStatus: String?, away: AwayState? = nil, update: String? = nil
+        id: String, name: String, macName: String, alias: String?, macIcon: String? = nil, iconOverride: String? = nil,
+        link: MacLink, caps: Caps, slot: SlotInfo?, pairedAt: Date, lastSeenAt: Date?, pendingCount: Int,
+        pushStatus: String?, away: AwayState? = nil, update: String? = nil
     ) {
         self.update = update
         self.id = id
         self.name = name
         self.macName = macName
         self.alias = alias
+        self.macIcon = macIcon
+        self.iconOverride = iconOverride
         self.link = link
         self.caps = caps
         self.slot = slot

@@ -879,6 +879,7 @@ export function usePopupCore(scope?: PopupScope) {
   const isRemote = computed(() => remoteOrigin.value !== null || !!scope?.remote?.value);
   const remoteHostId = computed(() => remoteOrigin.value?.hostId ?? "");
   const remoteHostName = computed(() => remoteOrigin.value?.hostName || remoteOrigin.value?.hostId || "");
+  const remoteHostIcon = computed(() => remoteOrigin.value?.hostIcon ?? null);
   const remoteInlineAssets = computed<ReadonlyMap<string, import("../../lib/types").InlineAssetRef>>(() => {
     const map = new Map<string, import("../../lib/types").InlineAssetRef>();
     for (const item of remoteOrigin.value?.view?.inlineAssets ?? []) {
@@ -3971,6 +3972,7 @@ export function usePopupCore(scope?: PopupScope) {
     isRemote,
     remoteHostId,
     remoteHostName,
+    remoteHostIcon,
     remoteInlineAssets,
     remoteBodyState,
     remoteBodyError,

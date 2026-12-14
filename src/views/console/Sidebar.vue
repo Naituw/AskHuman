@@ -5,6 +5,7 @@ import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import BrandBadge from "../setup/BrandBadge.vue";
+import DeviceIcon from "../../components/DeviceIcon.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
 import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
@@ -133,7 +134,7 @@ function forkParentLabel(a: AgentRecord): string {
             class="host-pill"
             :data-host-status="g.hostStatus || 'online'"
             :title="g.hostStatus === 'paused' ? t('console.macs.receivePaused') : g.hostStatus === 'offline' ? t('console.macs.offline') : g.hostStatus === 'disconnected' ? t('console.macs.brokerDisconnected') : g.hostName"
-          >{{ g.hostName }}</span>
+          ><DeviceIcon :icon="g.hostIcon" fallback="imac" class="host-pill-icon" />{{ g.hostName }}</span>
           <span v-if="workingCount(g)" class="badge badge-working">{{ workingCount(g) }}</span>
           <!-- 待办徽标：钉在组头行内（working 徽标之后），独立可点（打开该项目待办窗口）。
                嵌套在 toggle 按钮内故用 span + click.stop（避免非法嵌套 button）。 -->
@@ -255,12 +256,19 @@ function forkParentLabel(a: AgentRecord): string {
 }
 .host-pill {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 10px;
   font-weight: 500;
   padding: 0 5px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
+}
+.host-pill-icon {
+  width: 11px;
+  height: 11px;
 }
 .host-pill[data-host-status="offline"],
 .host-pill[data-host-status="disconnected"] {

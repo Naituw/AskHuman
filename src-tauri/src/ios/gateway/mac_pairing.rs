@@ -64,6 +64,10 @@ impl IosGateway {
         self.mac_call(|r| Cmd::MacRename(id.into(), alias.into(), r))
             .await
     }
+    pub async fn mac_set_icon(&self, id: &str, icon: &str) -> Result<(), String> {
+        self.mac_call(|r| Cmd::MacSetIcon(id.into(), icon.into(), r))
+            .await
+    }
     pub async fn mac_set_receive_paused(&self, id: &str, paused: bool) -> Result<(), String> {
         self.mac_call(|r| Cmd::MacSetReceivePaused(id.into(), paused, r))
             .await
@@ -1105,6 +1109,8 @@ fn peer(
         peer_id: id.into(),
         name: name.into(),
         alias: None,
+        icon: None,
+        icon_override: None,
         state,
         created_at_ms: now,
         last_seen_at_ms: now,

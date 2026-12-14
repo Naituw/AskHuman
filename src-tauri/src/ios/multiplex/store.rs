@@ -28,6 +28,10 @@ pub struct MacPeer {
     pub peer_id: String,
     pub name: String,
     pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_override: Option<String>,
     pub state: PeerState,
     pub created_at_ms: i64,
     pub last_seen_at_ms: i64,
@@ -35,6 +39,19 @@ pub struct MacPeer {
     #[serde(default)]
     pub last_enqueue_seq: u64,
     pub sas_verified_at_ms: Option<i64>,
+}
+
+impl MacPeer {
+    pub fn effective_icon(&self) -> Option<&'static str> {
+        self.icon_override
+            .as_deref()
+            .and_then(crate::ios::device_icon::normalize)
+            .or_else(|| {
+                self.icon
+                    .as_deref()
+                    .and_then(crate::ios::device_icon::normalize)
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

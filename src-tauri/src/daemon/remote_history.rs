@@ -112,6 +112,7 @@ pub(crate) fn entry(
         remote: Some(RemoteRecord {
             host_id: origin.host_id,
             host_name: origin.host_name,
+            host_icon: origin.host_icon,
             outcome: how,
             by,
         }),
@@ -223,6 +224,7 @@ mod tests {
             },
             sequence: 3,
             host_name: "Studio Mac".into(),
+            host_icon: None,
             summary,
             view: with_view.then_some(view),
             from_snapshot: false,

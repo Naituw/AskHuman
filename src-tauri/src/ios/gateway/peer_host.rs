@@ -158,6 +158,7 @@ impl Actor {
             nonce: receiver.nonce.clone(),
             epoch: self.epoch.clone(),
             mac_name: self.mac_name(),
+            mac_icon: Some(self.mac_icon().to_string()),
             caps: self.host.caps(),
             slot: self.host.slot(),
         };
@@ -387,6 +388,27 @@ impl Actor {
             }
             if hello.device_kind.as_deref() != Some("mac") || hello.proto != PROTO {
                 return;
+            }
+            if let Some(icon) = hello
+                .device_icon
+                .as_deref()
+                .and_then(super::super::device_icon::normalize)
+            {
+                let changed = self
+                    .store
+                    .mesh
+                    .peers
+                    .get(id)
+                    .is_some_and(|p| p.icon.as_deref() != Some(icon));
+                if changed
+                    && self
+                        .update_mac(id, |p| p.icon = Some(icon.to_string()))
+                        .is_ok()
+                {
+                    if let Some(peer) = self.store.mesh.peers.get(id) {
+                        self.host.on_remote_info(peer);
+                    }
+                }
             }
             if self
                 .mac_receiver(&key)

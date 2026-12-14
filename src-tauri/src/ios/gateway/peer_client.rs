@@ -495,6 +495,7 @@ impl Actor {
                 proto: PROTO,
                 app_ver: env!("CARGO_PKG_VERSION").into(),
                 device_name: self.mac_name(),
+                device_icon: Some(self.mac_icon().to_string()),
                 traffic_usage: false,
                 traffic_sync: false,
                 lifecycle_results: false,
@@ -836,6 +837,21 @@ impl Actor {
         if p.t == t::HELLO_ACK {
             let ack = body!(wire::HelloAck);
             if ack.nonce == s.nonce && s.epoch.as_ref().is_none_or(|e| *e == ack.epoch) {
+                if let Some(icon) = ack
+                    .mac_icon
+                    .as_deref()
+                    .and_then(super::super::device_icon::normalize)
+                {
+                    let changed = self
+                        .store
+                        .mesh
+                        .peers
+                        .get(id)
+                        .is_some_and(|p| p.icon.as_deref() != Some(icon));
+                    if changed {
+                        let _ = self.update_mac(id, |p| p.icon = Some(icon.to_string()));
+                    }
+                }
                 self.host.on_remote_hello(&self.store.mesh.peers[id], &ack);
                 s.epoch = Some(ack.epoch);
                 s.acked = true;
@@ -855,6 +871,30 @@ impl Actor {
             return;
         }
         match p.t.as_str() {
+            t::MAC_INFO => {
+                let info = body!(wire::MacInfo);
+                let name = mac_pairing::mac_name(&info.mac_name);
+                let icon = info
+                    .mac_icon
+                    .as_deref()
+                    .and_then(super::super::device_icon::normalize)
+                    .map(str::to_string);
+                if self
+                    .update_mac(id, |p| {
+                        if !name.is_empty() {
+                            p.name = name;
+                        }
+                        if let Some(icon) = icon {
+                            p.icon = Some(icon);
+                        }
+                    })
+                    .is_ok()
+                {
+                    if let Some(peer) = self.store.mesh.peers.get(id) {
+                        self.host.on_remote_info(peer);
+                    }
+                }
+            }
             t::INBOX_SNAPSHOT => self.receive_snapshot(id, s, body!(wire::InboxSnapshot), paused),
             t::REQUEST_NEW | t::REQUEST_FULL => self.receive_request_view(id, s, &p, paused),
             mx::RequestBodyChunk::TYPE => {

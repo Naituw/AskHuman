@@ -6,6 +6,7 @@ import {
   displayProjectName,
   inboxKind,
   isAwayReport,
+  originHostIcon,
   originHostKey,
   originHostName,
 } from "./inboxQueue";
@@ -29,6 +30,7 @@ export interface PageRow {
   project: string;
   hostId: string | null;
   hostName: string | null;
+  hostIcon: string | null;
   displayProject: string | null;
   firstId: string;
   sortSequence: number;
@@ -55,6 +57,7 @@ export interface ProjectRows {
   path: string;
   hostId: string | null;
   hostName: string | null;
+  hostIcon: string | null;
   displayProject: string | null;
   rows: readonly PageRow[];
 }
@@ -90,8 +93,8 @@ export function groupPages(
   held: HeldPage | null,
   marks: PageMarks,
 ): PageProjection {
-  const projects = new Map<string, { path: string; hostId: string | null; hostName: string | null; displayProject: string | null; rows: PageRow[] }>(
-    projectOrder.map(path => [path, { path, hostId: null, hostName: null, displayProject: null, rows: [] }]),
+  const projects = new Map<string, { path: string; hostId: string | null; hostName: string | null; hostIcon: string | null; displayProject: string | null; rows: PageRow[] }>(
+    projectOrder.map(path => [path, { path, hostId: null, hostName: null, hostIcon: null, displayProject: null, rows: [] }]),
   );
   const sessions = new Map<string, { notes: PopupInboxRequest[]; asks: PopupInboxRequest[] }>();
   const byMember = new Map<string, PageRow>();
@@ -110,10 +113,11 @@ export function groupPages(
     for (let i = members.length - 1; i >= 0 && !sessionTitle; i--) sessionTitle = members[i].agentSessionTitle?.trim() || "";
     const hostId = first.origin?.kind === "remote" ? first.origin.hostId : null;
     const hostName = originHostName(first);
+    const hostIcon = originHostIcon(first);
     const displayProject = displayProjectName(first);
     const row: PageRow = {
       rowKey: JSON.stringify([ask ? "ask" : notes.length ? "notes" : "request", representative.requestId]),
-      sessionKey, project: first.project, hostId, hostName, displayProject, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
+      sessionKey, project: first.project, hostId, hostName, hostIcon, displayProject, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
       memberIds, noteIds, askId: ask?.requestId ?? null, representativeId: representative.requestId,
       latestSequence: Math.max(...members.map(member => member.sequence)),
       faceId: face.requestId, face, faceTime: face.createdAtMs, sessionTitle, noteCount: noteIds.length,
@@ -125,6 +129,7 @@ export function groupPages(
     if (row.project && hostId && !group.hostId) {
       group.hostId = hostId;
       group.hostName = hostName;
+      group.hostIcon = hostIcon;
       group.displayProject = displayProject;
     }
     group.rows.push(row);

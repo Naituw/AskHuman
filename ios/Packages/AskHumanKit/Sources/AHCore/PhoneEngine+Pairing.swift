@@ -153,11 +153,13 @@ extension PhoneEngine {
         pairingFlow?.stage = .finishing
         publish()
         let phoneId = vault.phoneId()
-        var record = PairingRecord(
-            macId: flow.macId, macName: accept.macName.isEmpty ? flow.code.mn : accept.macName, alias: macs[flow.macId]?.record.alias,
+        let existing = macs[flow.macId]?.record
+        let record = PairingRecord(
+            macId: flow.macId, macName: accept.macName.isEmpty ? flow.code.mn : accept.macName, alias: existing?.alias,
+            macIcon: DeviceIcon(wireValue: accept.macIcon)?.rawValue ?? existing?.macIcon,
+            iconOverride: existing?.iconOverride,
             phoneId: phoneId, kid: Wire.kidPair, m2p: flow.keys.m2p, p2m: flow.keys.p2m, pairedAt: clock.now(), caps: accept.caps
         )
-        if let existing = macs[flow.macId]?.record { record.alias = existing.alias }
         do {
             try vault.savePairing(record)
         } catch {

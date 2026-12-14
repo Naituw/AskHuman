@@ -59,7 +59,9 @@ extension PhoneEngine {
         // whether the Mac does too (`MacRuntime.takesBinary`). `messageRefs`: the phone opens the links a message holds to
         // a todo (docs/specs/todo-collaboration.md 6.3); a Mac without it writes them out as plain words.
         let hello = Hello(
-            nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName, lifecycleResults: true, trafficUsage: true,
+            nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName,
+            deviceIcon: DeviceIcon(wireValue: config.deviceIcon)?.rawValue,
+            lifecycleResults: true, trafficUsage: true,
             leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true,
             messageRefs: true
         )
@@ -126,6 +128,7 @@ extension PhoneEngine {
         let previousRecord = mac.record
         mac.record.caps = ack.caps
         if !ack.macName.isEmpty { mac.record.macName = ack.macName }
+        if let icon = DeviceIcon(wireValue: ack.macIcon)?.rawValue { mac.record.macIcon = icon }
         if mac.record != previousRecord { try? vault.savePairing(mac.record) }
         macs[macId] = mac
         var meta = store.meta(macId: macId)
@@ -182,8 +185,11 @@ extension PhoneEngine {
     }
 
     func onMacInfo(_ macId: String, _ info: MacInfo) {
-        guard !info.macName.isEmpty, var mac = macs[macId] else { return }
-        mac.record.macName = info.macName
+        guard var mac = macs[macId] else { return }
+        let previous = mac.record
+        if !info.macName.isEmpty { mac.record.macName = info.macName }
+        if let icon = DeviceIcon(wireValue: info.macIcon)?.rawValue { mac.record.macIcon = icon }
+        guard mac.record != previous else { return }
         macs[macId] = mac
         try? vault.savePairing(mac.record)
     }
@@ -292,10 +298,29 @@ extension PhoneEngine {
         publish()
     }
 
+    public func setMacIcon(macId: String, icon: String?) async {
+        guard var mac = macs[macId] else { return }
+        mac.record.iconOverride = DeviceIcon(wireValue: icon)?.rawValue
+        macs[macId] = mac
+        try? vault.savePairing(mac.record)
+        publish()
+    }
+
     public func setDeviceName(_ name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         config.deviceName = String(trimmed.prefix(60))
+    }
+
+    public func setDeviceIcon(_ icon: String?) async {
+        let normalized = DeviceIcon(wireValue: icon)?.rawValue
+        guard config.deviceIcon != normalized else { return }
+        config.deviceIcon = normalized
+        if case .connected = phase {
+            for id in macs.keys.sorted() where macs[id]?.sync == .synced {
+                await restartHello(id)
+            }
+        }
     }
 
     public func unpair(macId: String) async {

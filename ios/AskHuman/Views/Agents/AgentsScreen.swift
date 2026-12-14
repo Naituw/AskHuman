@@ -354,7 +354,7 @@ private struct AgentFilterMenu: View {
             .pickerStyle(.inline)
             Picker("Mac", selection: $store.agentFilter) {
                 ForEach(store.macs) { mac in
-                    Label(mac.name, systemImage: "desktopcomputer").tag(AgentFilter.mac(mac.id))
+                    Label(mac.name, systemImage: mac.effectiveIcon.sfSymbol).tag(AgentFilter.mac(mac.id))
                 }
             }
             .pickerStyle(.inline)

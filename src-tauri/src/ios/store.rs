@@ -77,6 +77,10 @@ pub struct PhoneRecord {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_override: Option<String>,
     pub created_at: i64,
     #[serde(default)]
     pub last_seen_at: i64,
@@ -703,6 +707,8 @@ mod tests {
             phone_id: id.into(),
             name: "iPhone".into(),
             alias_name: None,
+            icon: None,
+            icon_override: None,
             created_at: 1,
             last_seen_at: 0,
             state,

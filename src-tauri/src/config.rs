@@ -510,6 +510,9 @@ pub struct IosChannelConfig {
     pub relay_url: String,
     /// 本机在手机上的显示名；留空取主机名。
     pub mac_name: String,
+    /// Device icon override for this machine (e.g. `mac-mini`, `macbook`); empty uses auto-detection.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mac_icon: String,
     /// 测试用：用明文 TCP 直连 `host:port`（仅允许回环地址，Debug 联调用）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub insecure_local: bool,
@@ -560,6 +563,12 @@ impl IosChannelConfig {
     pub fn effective_relay_url(&self) -> String {
         effective_relay_url(&self.relay_url)
     }
+
+    /// Effective preset icon of this machine: configured override when valid, else hardware detection.
+    pub fn effective_mac_icon(&self) -> &'static str {
+        crate::ios::device_icon::normalize(&self.mac_icon)
+            .unwrap_or_else(crate::ios::device_icon::detect_local)
+    }
 }
 
 impl Default for IosChannelConfig {
@@ -573,6 +582,7 @@ impl Default for IosChannelConfig {
             password: String::new(),
             relay_url: String::new(),
             mac_name: String::new(),
+            mac_icon: String::new(),
             insecure_local: false,
             alert_after_secs: IOS_ALERT_AFTER_SECS_DEFAULT,
         }

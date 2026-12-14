@@ -360,7 +360,7 @@ private struct InboxFilterMenu: View {
             if store.macs.count > 1 {
                 Picker("Mac", selection: $store.filter) {
                     ForEach(store.macs) { mac in
-                        Label(mac.name, systemImage: "desktopcomputer").tag(InboxFilter.mac(mac.id))
+                        Label(mac.name, systemImage: mac.effectiveIcon.sfSymbol).tag(InboxFilter.mac(mac.id))
                     }
                 }
                 .pickerStyle(.inline)

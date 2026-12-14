@@ -1853,6 +1853,7 @@ async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
             request: remote.clone(),
             sequence: 12,
             host_name: "Office".into(),
+            host_icon: None,
             summary,
             view: None,
             from_snapshot: false,

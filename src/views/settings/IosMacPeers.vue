@@ -4,6 +4,7 @@
 // active 24h Mac invites.
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import DeviceIconPicker from "../../components/DeviceIconPicker.vue";
 import type { IosMacClaim, IosMacPeer } from "../../lib/types";
 import IosAgentBox from "./IosAgentBox.vue";
 import { injectIosChannel } from "./iosChannelContext";
@@ -36,6 +37,7 @@ const {
   setMacReceivePaused,
   beginMacRename,
   commitMacRename,
+  setMacIcon,
 } = injectIosChannel();
 
 const pendingApprovals = computed<Array<{ ticketId: string; claimId: string; claim: IosMacClaim }>>(() => {
@@ -234,6 +236,15 @@ function peerMeta(peer: IosMacPeer): string {
     <ul v-else class="ios-devices" data-testid="mac-peers-list">
       <li v-for="peer in activeMacs" :key="peer.hostId" class="ios-device" data-testid="mac-peer-row">
         <span class="ios-dot" :class="{ on: peer.online && !peer.receivePaused }"></span>
+        <DeviceIconPicker
+          compact
+          :model-value="peer.iconOverride ?? ''"
+          :default-icon="peer.icon ?? null"
+          default-kind="reported"
+          fallback="imac"
+          :testid="`mac-icon-picker-${peer.hostId}`"
+          @select="setMacIcon(peer.hostId, $event)"
+        />
         <div class="ios-device-main">
           <template v-if="macRenameTarget === peer.hostId">
             <input

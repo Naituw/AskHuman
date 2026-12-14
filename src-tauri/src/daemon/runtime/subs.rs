@@ -72,11 +72,22 @@ pub(super) fn console_state_v7(state: &Arc<ServerState>) -> ipc::DesktopEvent {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let connected = ios_gateway(state).is_some_and(|g| g.broker_connected());
     let mut hosts = state.remote.hosts(connected);
+    let local_cfg = state.config_snapshot();
+    let local_name = {
+        let configured = local_cfg.channels.ios.mac_name.trim();
+        if configured.is_empty() {
+            NAME.get_or_init(ios::computer_name).clone()
+        } else {
+            configured.to_string()
+        }
+    };
+    let local_icon = Some(local_cfg.channels.ios.effective_mac_icon().to_string());
     hosts.insert(
         0,
         ipc::ConsoleHost {
             host_id: "local".into(),
-            host_name: NAME.get_or_init(ios::computer_name).clone(),
+            host_name: local_name,
+            host_icon: local_icon,
             online: true,
             agents: agents_snapshot_for_console(state),
             away: away_for_frame(state).map(|a| serde_json::json!(a)),

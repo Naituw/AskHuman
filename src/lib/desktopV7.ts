@@ -49,6 +49,7 @@ export interface RemoteAwayState {
 export interface ConsoleHost {
   hostId: string;
   hostName: string;
+  hostIcon?: string | null;
   online: boolean;
   receivePaused: boolean;
   brokerConnected: boolean;
@@ -214,6 +215,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     activeElapsedSecs: view.activeElapsedSecs ?? null,
     hostId: host.hostId,
     hostName: host.hostName || host.hostId,
+    hostIcon: host.hostIcon ?? null,
     agentKey: view.key || `${view.kind}:${view.sessionId}`,
     canInterject: view.canInterject,
   };

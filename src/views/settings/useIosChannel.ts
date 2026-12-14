@@ -274,6 +274,17 @@ export function useIosChannel() {
     refreshSoon();
   }
 
+  async function setPhoneIcon(phoneId: string, icon: string) {
+    await iosOp({ op: "setPhoneIcon", phoneId, icon }).catch(() => {});
+    refreshSoon();
+  }
+
+  async function setLocalMacIcon(icon: string) {
+    ios.value.macIcon = icon;
+    await persist();
+    refreshSoon();
+  }
+
   // ——— Mac Multiplex pairing & peer management (daemon-owned; never cancelled on unmount) ———
 
   const macInviteBusy = ref(false);
@@ -388,6 +399,16 @@ export function useIosChannel() {
     if (!hostId || !alias) return;
     try {
       await iosOp({ op: "macRename", hostId, alias });
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
+  async function setMacIcon(hostId: string, icon: string) {
+    macNotice.value = null;
+    try {
+      await iosOp({ op: "macSetIcon", hostId, icon });
     } catch (e) {
       macNotice.value = { kind: "error", text: String(e) };
     }
@@ -528,6 +549,7 @@ export function useIosChannel() {
     setMacReceivePaused,
     beginMacRename,
     commitMacRename,
+    setMacIcon,
     confirmMacRevoke,
     pairing,
     pairBusy,
@@ -546,6 +568,8 @@ export function useIosChannel() {
     confirmRevoke,
     beginRename,
     commitRename,
+    setPhoneIcon,
+    setLocalMacIcon,
     testing,
     testMessage,
     testError,

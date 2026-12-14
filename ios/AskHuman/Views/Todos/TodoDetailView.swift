@@ -94,7 +94,7 @@ struct TodoDetailView: View {
                 }
                 sources {
                     if let project = detail.project { Label(project.name, systemImage: "folder") }
-                    Label(macName, systemImage: "desktopcomputer")
+                    Label(macName, systemImage: (mac?.effectiveIcon ?? .imac).sfSymbol)
                     if let agent = detail.agent {
                         Label("Created by \(TodoAgentName.label(agent))", systemImage: "person")
                     }

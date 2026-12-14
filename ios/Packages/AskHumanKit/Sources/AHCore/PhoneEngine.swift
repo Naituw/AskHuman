@@ -7,6 +7,7 @@ import AHTransport
 /// Static configuration of the engine.
 public struct EngineConfig: Sendable {
     public var deviceName: String
+    public var deviceIcon: String?
     public var appVersion: String
     public var bundleId: String
     /// APNs environment of this build: `dev` (Xcode installs) or `prod` (TestFlight, App Store).
@@ -26,11 +27,12 @@ public struct EngineConfig: Sendable {
     public static let defaultFastFallbackTimeout: TimeInterval = 2
 
     public init(
-        deviceName: String, appVersion: String, bundleId: String, pushEnv: String, allowPlainLoopback: Bool,
+        deviceName: String, deviceIcon: String? = nil, appVersion: String, bundleId: String, pushEnv: String, allowPlainLoopback: Bool,
         assetDirectory: URL, trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval,
         fastFallbackTimeout: TimeInterval = EngineConfig.defaultFastFallbackTimeout
     ) {
         self.deviceName = deviceName
+        self.deviceIcon = deviceIcon
         self.appVersion = appVersion
         self.bundleId = bundleId
         self.pushEnv = pushEnv
@@ -890,6 +892,7 @@ public actor PhoneEngine: RemoteBackend {
         let list = macs.values.sorted { $0.record.pairedAt < $1.record.pairedAt }.map { mac in
             MacState(
                 id: mac.record.macId, name: mac.record.displayName, macName: mac.record.macName, alias: mac.record.alias,
+                macIcon: mac.record.macIcon, iconOverride: mac.record.iconOverride,
                 link: link(of: mac), caps: mac.caps ?? mac.record.caps, slot: mac.slot, pairedAt: mac.record.pairedAt,
                 lastSeenAt: mac.lastSeenAt, pendingCount: pending[mac.record.macId] ?? 0, pushStatus: mac.pushStatus,
                 away: mac.away, update: mac.recoveringUpdate ? (mac.presence?.u == "updating" ? "updating" : "recovering") : mac.presence?.u

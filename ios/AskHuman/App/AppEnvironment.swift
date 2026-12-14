@@ -301,6 +301,7 @@ final class AppEnvironment {
                 vault: vault, store: local, broker: MQTTBrokerClient(),
                 config: EngineConfig(
                     deviceName: DeviceName.current,
+                    deviceIcon: DeviceIconPreference.current.rawValue,
                     appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
                     bundleId: Bundle.main.bundleIdentifier ?? "com.naituw.humaninloop.ios",
                     pushEnv: pushEnv == "prod" ? "prod" : "dev", allowPlainLoopback: allowLoopback, assetDirectory: caches
@@ -467,5 +468,24 @@ enum DeviceName {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             UserDefaults.standard.set(trimmed.isEmpty ? nil : trimmed, forKey: key)
         }
+    }
+}
+
+/// The hardware icon reported to Macs for this phone/iPad: user override when set, else auto-detected from device idiom.
+@MainActor
+enum DeviceIconPreference {
+    private static let key = "ah.deviceIcon"
+
+    static var detected: DeviceIcon {
+        UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+    }
+
+    static var override: DeviceIcon? {
+        get { DeviceIcon(wireValue: UserDefaults.standard.string(forKey: key)) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: key) }
+    }
+
+    static var current: DeviceIcon {
+        override ?? detected
     }
 }

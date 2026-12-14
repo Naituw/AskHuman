@@ -485,6 +485,63 @@ async fn push_registration_is_stored_and_acknowledged() {
     assert_eq!(state.status, "ok");
 }
 
+#[tokio::test(start_paused = true)]
+async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    phone.set_presence(true, true).await;
+    phone
+        .send(&wire::Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
+            traffic_usage: false,
+            traffic_sync: false,
+            nonce: crypto::new_msg_id(),
+            proto: wire::PROTO,
+            app_ver: "1.0".into(),
+            device_name: "My iPad".into(),
+            device_icon: Some("ipad".into()),
+            lifecycle_results: true,
+            lean_watch: false,
+            lean_agents: false,
+            compression: false,
+            binary: false,
+            inline_snapshot: false,
+            inline_assets: false,
+            message_refs: false,
+        })
+        .await;
+    let ack: wire::HelloAck = phone.recv_body(t::HELLO_ACK).await;
+    assert_eq!(
+        ack.mac_icon.as_deref(),
+        Some(crate::ios::device_icon::detect_local())
+    );
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].icon.as_deref(), Some("ipad"));
+    assert_eq!(state.phones[0].icon_override, None);
+
+    // Local override and reset back to reported icon.
+    fx.gateway.set_phone_icon(&phone.phone_id, "iphone");
+    fx.settle().await;
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].icon_override.as_deref(), Some("iphone"));
+    fx.gateway.set_phone_icon(&phone.phone_id, "");
+    fx.settle().await;
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].icon_override, None);
+    assert_eq!(state.phones[0].icon.as_deref(), Some("ipad"));
+
+    // Updating local Mac icon broadcasts mac.info to live phones.
+    phone.clear_queue();
+    fx.gateway.update_mac_identity("Studio", "mac-studio");
+    let info: wire::MacInfo = phone.recv_body(t::MAC_INFO).await;
+    assert_eq!(info.mac_name, "Studio");
+    assert_eq!(info.mac_icon.as_deref(), Some("mac-studio"));
+}
+
 use crate::ios::crypto;
 use crate::ios::envelope;
 use crate::ios::store::Store;

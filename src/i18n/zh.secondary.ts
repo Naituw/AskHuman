@@ -1,5 +1,20 @@
 // Split from zh.ts so popup windows only parse popup-facing messages on startup.
 export default {
+  deviceIcons: {
+    choose: "设备图标",
+    detected: "自动识别",
+    reported: "设备默认",
+    macbook: "MacBook",
+    "mac-mini": "Mac mini",
+    "mac-studio": "Mac Studio",
+    imac: "iMac",
+    "mac-pro": "Mac Pro",
+    pc: "PC",
+    server: "服务器",
+    cloud: "云主机",
+    iphone: "iPhone",
+    ipad: "iPad",
+  },
   settings: {
     preferenceSync: "偏好同步",
     search: {
@@ -736,6 +751,8 @@ export default {
           "公共中继仅转发推送：不保存任何数据，也无法读取问题与答案的内容。自行编译、Bundle ID 不同的 App 无法使用公共中继，请选择「使用自建中继」。",
         macName: "本机显示名",
         macNamePlaceholder: "留空使用电脑名称",
+        macIcon: "本机图标",
+        macIconDesc: "默认自动识别硬件机型，并同步至已配对的手机和其他设备。",
         importOpen: "从另一台 Mac 导入…",
         importLabel: "沿用另一台 Mac 的设置",
         importPlaceholder: "粘贴以 ahconn1. 开头的连接串",

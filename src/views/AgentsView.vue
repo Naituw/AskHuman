@@ -29,6 +29,7 @@ import {
 } from "../lib/ipc";
 import { isFocusableTerminal } from "../lib/terminals";
 import { useSessionTitleTimeline } from "../lib/useSessionTitleTimeline";
+import DeviceIcon from "../components/DeviceIcon.vue";
 import TitleHistoryMenu from "../components/TitleHistoryMenu.vue";
 import type {
   AgentDetailFrame,
@@ -78,6 +79,7 @@ const { t } = useI18n();
 const agents = ref<AgentRecord[]>([]);
 const remoteHosts = ref<ConsoleHost[]>([]);
 const localHostName = ref("");
+const localHostIcon = ref<string | null>(null);
 const hostFilter = ref<string>("all");
 const hasRemoteHosts = computed(() => remoteHosts.value.length > 0);
 const allHosts = computed<ConsoleHost[]>(() => {
@@ -86,6 +88,7 @@ const allHosts = computed<ConsoleHost[]>(() => {
     {
       hostId: "local",
       hostName: localHostName.value || t("console.macs.thisMac"),
+      hostIcon: localHostIcon.value,
       online: true,
       receivePaused: false,
       brokerConnected: remoteHosts.value.some((h) => h.brokerConnected),
@@ -312,6 +315,10 @@ const groups = computed<ProjectGroup[]>(() => {
                 ? t("console.macs.thisMac")
                 : undefined
               : remoteHost?.hostName || a.hostName || hostId,
+          hostIcon:
+            hostId === "local"
+              ? localHostIcon.value
+              : remoteHost?.hostIcon ?? a.hostIcon ?? null,
           online: hostId === "local" ? true : remoteHost?.online ?? false,
           hostStatus: hostId === "local" ? "online" : remoteHost ? hostStatusOf(remoteHost) : "offline",
         },
@@ -918,6 +925,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
     case "consoleState": {
       const local = ev.hosts.find((h) => h.hostId === "local");
       if (local?.hostName) localHostName.value = local.hostName;
+      if (local?.hostIcon !== undefined) localHostIcon.value = local.hostIcon ?? null;
       remoteHosts.value = ev.hosts.filter((h) => h.hostId !== "local");
       loaded.value = true;
       if (hostFilter.value !== "all" && hostFilter.value !== "local" && !remoteHosts.value.some((h) => h.hostId === hostFilter.value)) {
@@ -1213,13 +1221,14 @@ onBeforeUnmount(() => {
           {{ t("console.macs.all") }}
         </button>
         <button
-          class="seg-btn"
+          class="seg-btn host-tab"
           :class="{ active: hostFilter === 'local' }"
           role="tab"
           :aria-selected="hostFilter === 'local'"
           data-host-tab="local"
           @click="hostFilter = 'local'"
         >
+          <DeviceIcon :icon="localHostIcon" fallback="imac" class="host-tab-icon" />
           {{ t("console.macs.thisMac") }}
         </button>
         <button
@@ -1235,6 +1244,7 @@ onBeforeUnmount(() => {
           @click="hostFilter = host.hostId"
         >
           <span class="host-dot" :data-host-status="hostStatusOf(host)" />
+          <DeviceIcon :icon="host.hostIcon" fallback="imac" class="host-tab-icon" />
           {{ host.hostName || host.hostId }}
         </button>
       </div>
@@ -1320,7 +1330,7 @@ onBeforeUnmount(() => {
           <div class="dt-head">
             <div class="dt-title-row">
               <BrandBadge :id="resolveAgentBadgeId(sel.kind)" size="detail" class="dt-agent-badge" />
-              <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac">{{ sel.hostName }}</span>
+              <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac"><DeviceIcon :icon="sel.hostIcon" fallback="imac" class="host-tab-icon" />{{ sel.hostName }}</span>
               <span class="kind-badge">{{ kindLabel(sel.kind) }}</span>
               <span class="dt-title">{{ sel.title || t("agents.untitled") }}</span>
               <TitleHistoryMenu
@@ -1467,10 +1477,11 @@ onBeforeUnmount(() => {
 .interact-error { margin: 8px 16px; color: var(--danger, #d70015); font-size: 12px; }
 .host-seg { margin-left: 6px; }
 .host-tab { display: inline-flex; align-items: center; gap: 5px; }
+.host-tab-icon { width: 12px; height: 12px; }
 .host-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; }
 .host-dot[data-host-status="paused"] { background: #ff9f0a; }
 .host-dot[data-host-status="offline"], .host-dot[data-host-status="disconnected"] { background: var(--text-tertiary); }
-.mac-badge { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.mac-badge { display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .remote-status-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 14px; font-size: 12px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-tertiary) 10%, transparent); border-bottom: var(--hairline) solid var(--border); }
 .cross-away-wrap { position: relative; }
 .cross-away-btn { font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text-primary); cursor: pointer; }

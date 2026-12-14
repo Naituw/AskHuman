@@ -438,6 +438,8 @@ msg!(PairReject, t::PAIR_REJECT);
 pub struct PairAccept {
     pub mac_id: String,
     pub mac_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_icon: Option<String>,
     pub caps: Caps,
 }
 msg!(PairAccept, t::PAIR_ACCEPT);
@@ -478,6 +480,8 @@ pub struct Hello {
     pub proto: u32,
     pub app_ver: String,
     pub device_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_icon: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub lifecycle_results: bool,
     /// The phone merges lean watch frames: a latest text it already holds is sent as a reference
@@ -517,6 +521,8 @@ pub struct HelloAck {
     /// Gateway epoch (16 hex chars); changes on every Mac gateway start.
     pub epoch: String,
     pub mac_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_icon: Option<String>,
     pub caps: Caps,
     pub slot: SlotInfo,
 }
@@ -557,6 +563,8 @@ msg!(Pong, t::PONG);
 #[serde(rename_all = "camelCase")]
 pub struct MacInfo {
     pub mac_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_icon: Option<String>,
 }
 msg!(MacInfo, t::MAC_INFO);
 
@@ -2756,6 +2764,7 @@ mod tests {
             proto: PROTO,
             app_ver: "1".into(),
             device_name: "phone".into(),
+            device_icon: None,
             lifecycle_results: true,
             lean_watch,
             lean_agents: false,
@@ -2800,6 +2809,7 @@ mod tests {
             proto: PROTO,
             app_ver: "1".into(),
             device_name: "phone".into(),
+            device_icon: None,
             lifecycle_results: true,
             lean_watch: false,
             lean_agents,

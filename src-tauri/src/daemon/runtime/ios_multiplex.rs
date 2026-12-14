@@ -119,6 +119,7 @@ pub(super) async fn pairing_card(
 #[derive(Default)]
 struct HostView {
     name: String,
+    icon: Option<String>,
     paused: bool,
     online: bool,
     epoch: Option<String>,
@@ -341,6 +342,16 @@ impl RemoteBridge {
             .unwrap()
             .retained
             .remove(&(host.into(), summary.id.clone()));
+        let (host_name, host_icon) = {
+            let inner = state.remote.inner.lock().unwrap();
+            let h = inner.hosts.get(host);
+            let name = h
+                .map(|h| h.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| host.into());
+            let icon = h.and_then(|h| h.icon.clone());
+            (name, icon)
+        };
         let mirror = Mirror {
             request: restored.unwrap_or_else(|| PopupRef {
                 ui_key: format!("remote/{}", uuid::Uuid::new_v4()),
@@ -350,16 +361,8 @@ impl RemoteBridge {
             sequence: existing
                 .as_ref()
                 .map_or_else(|| state.registry.reserve_sequence(), |e| e.sequence),
-            host_name: state
-                .remote
-                .inner
-                .lock()
-                .unwrap()
-                .hosts
-                .get(host)
-                .map(|h| h.name.clone())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| host.into()),
+            host_name,
+            host_icon,
             summary: summary.clone(),
             view: None,
             from_snapshot,
@@ -485,9 +488,23 @@ impl RemoteBridge {
         let mut inner = self.inner.lock().unwrap();
         let host = inner.hosts.entry(peer.host_id.clone()).or_default();
         host.name = peer.alias.clone().unwrap_or_else(|| ack.mac_name.clone());
+        host.icon = peer
+            .effective_icon()
+            .or_else(|| {
+                ack.mac_icon
+                    .as_deref()
+                    .and_then(crate::ios::device_icon::normalize)
+            })
+            .map(str::to_string);
         host.paused = peer.receive_paused;
         host.epoch = Some(ack.epoch.clone());
         host.caps = Some(ack.caps.clone());
+    }
+    pub(super) fn update_peer(&self, peer: &crate::ios::multiplex::store::MacPeer) {
+        let mut inner = self.inner.lock().unwrap();
+        let host = inner.hosts.entry(peer.host_id.clone()).or_default();
+        host.name = peer.alias.clone().unwrap_or_else(|| peer.name.clone());
+        host.icon = peer.effective_icon().map(str::to_string);
     }
     pub(super) fn connection(&self, origin: &str, online: bool) {
         self.inner
@@ -544,6 +561,7 @@ impl RemoteBridge {
                 } else {
                     h.name.clone()
                 },
+                host_icon: h.icon.clone(),
                 online: h.online,
                 agents: json!(h.agents),
                 away: h.away.as_ref().map(|a| json!(a)),
@@ -594,6 +612,7 @@ impl RemoteBridge {
             let h = inner.hosts.entry(peer.host_id.clone()).or_default();
             h.online = peer.hello_ready;
             h.name = peer.alias.clone().unwrap_or_else(|| peer.name.clone());
+            h.icon = peer.effective_icon().map(str::to_string);
             h.paused = peer.receive_paused;
         }
     }

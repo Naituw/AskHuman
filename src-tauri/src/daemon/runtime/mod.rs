@@ -6353,6 +6353,11 @@ async fn on_config_changed(state: &Arc<ServerState>) {
         state.watch.clients.lock().unwrap().clear();
         ensure_inbound_listeners(state).await;
         ensure_ios_gateway(state).await;
+        if old.channels.ios.mac_name != new.channels.ios.mac_name
+            || old.channels.ios.mac_icon != new.channels.ios.mac_icon
+        {
+            ios_multiplex::RemoteBridge::publish_hosts(state);
+        }
     }
     let inbox_changed = old.experimental.persistent_inbox != new.experimental.persistent_inbox
         || old.experimental.inbox_mini_style != new.experimental.inbox_mini_style

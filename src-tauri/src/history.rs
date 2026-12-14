@@ -120,6 +120,9 @@ pub struct RemoteRecord {
     pub host_id: String,
     /// The origin's name as this Mac showed it when the request ended.
     pub host_name: String,
+    /// The origin's device icon as this Mac showed it when the request ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_icon: Option<String>,
     pub outcome: RemoteOutcome,
     /// The device that answered instead of this Mac (`AnsweredElsewhere`), as the origin named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

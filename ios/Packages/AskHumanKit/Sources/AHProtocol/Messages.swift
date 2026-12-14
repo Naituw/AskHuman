@@ -201,6 +201,7 @@ public struct PairAccept: WireMessage {
     public static let type = "pair.accept"
     public var macId: String
     public var macName: String
+    public var macIcon: String?
     public var caps: Caps
 }
 
@@ -227,6 +228,7 @@ public struct Hello: WireMessage {
     public var proto: Int
     public var appVer: String
     public var deviceName: String
+    public var deviceIcon: String?
     @OmitFalse public var trafficUsage: Bool
     @OmitFalse public var lifecycleResults: Bool
     @OmitFalse public var trafficSync: Bool
@@ -253,10 +255,10 @@ public struct Hello: WireMessage {
     @OmitFalse public var messageRefs: Bool
 
     public init(
-        nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, lifecycleResults: Bool = false,
-        trafficSync: Bool = false, trafficUsage: Bool = false, leanWatch: Bool = false, leanAgents: Bool = false,
-        compression: Bool = false, binary: Bool = false, inlineSnapshot: Bool = false, inlineAssets: Bool = false,
-        messageRefs: Bool = false
+        nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, deviceIcon: String? = nil,
+        lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
+        leanWatch: Bool = false, leanAgents: Bool = false, compression: Bool = false, binary: Bool = false,
+        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false
     ) {
         self.binary = binary
         self.inlineSnapshot = inlineSnapshot
@@ -266,6 +268,7 @@ public struct Hello: WireMessage {
         self.proto = proto
         self.appVer = appVer
         self.deviceName = deviceName
+        self.deviceIcon = deviceIcon
         self.lifecycleResults = lifecycleResults
         self.trafficUsage = trafficUsage
         self.trafficSync = trafficSync
@@ -281,6 +284,7 @@ public struct HelloAck: WireMessage {
     /// Gateway epoch; changes on every Mac gateway start.
     public var epoch: String
     public var macName: String
+    public var macIcon: String?
     public var caps: Caps
     public var slot: SlotInfo
 }
@@ -317,6 +321,7 @@ public struct Pong: WireMessage {
 public struct MacInfo: WireMessage {
     public static let type = "mac.info"
     public var macName: String
+    public var macIcon: String?
 }
 
 public struct Unpair: WireMessage {

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import DeviceIcon from "../components/DeviceIcon.vue";
 import { applyTheme } from "../lib/theme";
 import { applyLanguage } from "../i18n";
 import {
@@ -1368,7 +1369,7 @@ onBeforeUnmount(() => {
                   class="host-badge"
                   :title="t('history.remote.fromTitle', { host: e.remote.hostName })"
                 >
-                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+                  <DeviceIcon :icon="e.remote.hostIcon" fallback="imac" />
                   <span class="host-name">{{ e.remote.hostName }}</span>
                 </span>
                 <span v-if="agentLabelOf(e) && !hasAgentBadge(agentKindOf(e))" class="agent-badge">{{ agentLabelOf(e) }}</span>

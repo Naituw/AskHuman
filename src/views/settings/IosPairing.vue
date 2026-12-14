@@ -4,6 +4,7 @@
 // "Paired phones" section of a finished setup.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import DeviceIconPicker from "../../components/DeviceIconPicker.vue";
 import type { IosPhone } from "../../lib/types";
 import { injectIosChannel } from "./iosChannelContext";
 
@@ -31,6 +32,7 @@ const {
   renameText,
   beginRename,
   commitRename,
+  setPhoneIcon,
 } = injectIosChannel();
 
 // While a phone's request waits for an answer the instructions have done their job.
@@ -134,6 +136,15 @@ function pushWarning(phone: IosPhone): string {
   <ul v-else-if="activePhones.length" class="ios-devices">
     <li v-for="phone in activePhones" :key="phone.phoneId" class="ios-device">
       <span class="ios-dot" :class="{ on: phone.online }"></span>
+      <DeviceIconPicker
+        compact
+        :model-value="phone.iconOverride ?? ''"
+        :default-icon="phone.icon ?? null"
+        default-kind="reported"
+        fallback="iphone"
+        :testid="`phone-icon-picker-${phone.phoneId}`"
+        @select="setPhoneIcon(phone.phoneId, $event)"
+      />
       <div class="ios-device-main">
         <template v-if="renameTarget === phone.phoneId">
           <input

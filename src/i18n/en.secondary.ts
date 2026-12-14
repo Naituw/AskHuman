@@ -1,5 +1,20 @@
 // Split from en.ts so popup windows only parse popup-facing messages on startup.
 export default {
+  deviceIcons: {
+    choose: "Device icon",
+    detected: "detected",
+    reported: "device default",
+    macbook: "MacBook",
+    "mac-mini": "Mac mini",
+    "mac-studio": "Mac Studio",
+    imac: "iMac",
+    "mac-pro": "Mac Pro",
+    pc: "PC",
+    server: "Server",
+    cloud: "Cloud VM",
+    iphone: "iPhone",
+    ipad: "iPad",
+  },
   settings: {
     preferenceSync: "Preference sync",
     search: {
@@ -737,8 +752,10 @@ export default {
         relayOwnEmpty: "No address yet: the public relay is used until you enter one.",
         relayPublicNote:
           "The public relay only forwards pushes: it stores nothing and cannot read questions or answers. An app you build yourself with a different Bundle ID cannot use it; choose \"Use a self-hosted relay\".",
-        macName: "Name on the phone",
+        macName: "Name on other devices",
         macNamePlaceholder: "Leave empty to use the computer name",
+        macIcon: "This device's icon",
+        macIconDesc: "Auto-detected from hardware by default and synced to paired devices.",
         importOpen: "Import from another Mac…",
         importLabel: "Reuse another Mac's settings",
         importPlaceholder: "Paste a connection string starting with ahconn1.",

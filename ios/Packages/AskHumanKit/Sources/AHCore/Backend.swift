@@ -30,6 +30,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
     /// The name the Macs show for this phone (used by pairings made and sessions opened from now on).
     func setDeviceName(_ name: String) async
+    /// The icon reported to Macs for this phone/iPad (canonical kebab-case value, or `nil` for auto-detected).
+    func setDeviceIcon(_ icon: String?) async
 
     // pairing
     func startPairing(code: String) async
@@ -38,6 +40,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func finishPairing() async
     func unpair(macId: String) async
     func renameMac(macId: String, alias: String?) async
+    func setMacIcon(macId: String, icon: String?) async
     /// Removes every pairing and the broker account (the phone is as after a fresh install).
     func forgetAll() async
 

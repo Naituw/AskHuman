@@ -25,6 +25,16 @@ struct MacDetailScreen: View {
                     if mac.alias != nil {
                         LabeledContent("Mac's own name", value: mac.macName)
                     }
+                    DeviceIconMenuRow(
+                        title: "Icon",
+                        selected: DeviceIcon(wireValue: mac.iconOverride),
+                        defaultIcon: DeviceIcon(wireValue: mac.macIcon),
+                        defaultBadge: String(localized: "Default"),
+                        fallback: .imac
+                    ) { chosen in
+                        Task { await store.setIcon(mac, to: chosen?.rawValue) }
+                    }
+                    .accessibilityIdentifier("mac-icon-picker")
                     LabeledContent("Status") {
                         HStack(spacing: 6) {
                             StatusDot(color: mac.isUpdating ? .secondary : mac.link.color)
@@ -36,7 +46,7 @@ struct MacDetailScreen: View {
                     }
                     LabeledContent("Paired") { Text(mac.pairedAt, format: .dateTime.year().month().day()) }
                 } footer: {
-                    Text("The name is only changed on this phone.")
+                    Text("The name and icon are only changed on this phone.")
                         .accessibilityIdentifier("mac-detail")
                 }
 

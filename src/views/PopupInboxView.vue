@@ -280,8 +280,12 @@ const macFilters = computed<MacFilterOption[]>(() => {
     if (row.hostId) {
       const id = row.hostId;
       const cur = counts.get(id);
-      if (cur) cur.count++;
-      else counts.set(id, { id, label: row.hostName || id, count: 1 });
+      if (cur) {
+        cur.count++;
+        if (!cur.icon && row.hostIcon) cur.icon = row.hostIcon;
+      } else {
+        counts.set(id, { id, label: row.hostName || id, icon: row.hostIcon, count: 1 });
+      }
     } else {
       localCount++;
     }

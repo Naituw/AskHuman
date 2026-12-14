@@ -7,6 +7,7 @@ import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // A remote popup keeps both shortcuts: the Agents button opens the origin Mac's session, and the todo button goes to
 // the page's own todo list (that Mac's project has no Todos window here), offered only while the page has one.
 import { computed } from "vue";
+import DeviceIcon from "../../components/DeviceIcon.vue";
 import SessionIcon from "../../components/SessionIcon.vue";
 import TitleHistoryMenu from "../../components/TitleHistoryMenu.vue";
 import { isMac } from "../../lib/platform";
@@ -26,6 +27,7 @@ const {
   request,
   isRemote,
   remoteHostName,
+  remoteHostIcon,
   scrolled,
   agentInline,
   headerPrefix,
@@ -109,7 +111,10 @@ const titles = useSessionTitleTimeline({
           <time v-if="popupTimeRel && !grouped">{{ popupTimeRel }}</time>
         </button>
       </SourcePopover>
-      <span v-if="remoteHostName" class="workspace-host">{{ remoteHostName }}</span>
+      <span v-if="remoteHostName" class="workspace-host">
+        <DeviceIcon :icon="remoteHostIcon" fallback="imac" />
+        <span>{{ remoteHostName }}</span>
+      </span>
       <SourcePopover v-if="projectName" kind="project" :request-id="popupRequestId" :active="popupActive"
         :label="projectName" :project="projectPath" :caller-cwd="callerCwd" :remote="remoteHostName || undefined"
         click-only @open-project="onOpenWorkspace" v-slot="{open}">
@@ -140,6 +145,7 @@ const titles = useSessionTitleTimeline({
         data-testid="popup-mac-badge"
         :title="remoteHostName"
       >
+        <DeviceIcon :icon="remoteHostIcon" fallback="imac" />
         <span class="chip-text">{{ remoteHostName }}</span>
       </span>
       <SourcePopover v-if="agentLabel && !isRemote" kind="agent" :request-id="popupRequestId" :active="popupActive" :enabled="!!agentSessionId" :label="agentLabel" :agent-kind="agentKind" :session-id="agentSessionId" :session-title="agentSessionTitle">

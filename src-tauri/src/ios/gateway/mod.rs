@@ -129,6 +129,7 @@ pub trait Host: Send + Sync + 'static {
         true
     }
     fn on_remote_hello(&self, _peer: &mesh::MacPeer, _ack: &wire::HelloAck) {}
+    fn on_remote_info(&self, _peer: &mesh::MacPeer) {}
     fn draft_binding(&self, _id: &str) -> Option<crate::history::DraftKey> {
         None
     }
@@ -379,6 +380,10 @@ pub struct PhoneView {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_override: Option<String>,
     /// `pendingConfirm` or `active`.
     pub state: String,
     pub online: bool,
@@ -437,6 +442,10 @@ pub struct GatewayState {
     pub failed_subscriptions: BTreeMap<String, String>,
     pub mac_id: String,
     pub mac_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_mac_icon: Option<String>,
     pub phones: Vec<PhoneView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mac_peers: Vec<MacPeerView>,
@@ -496,6 +505,7 @@ pub(crate) enum Cmd {
     ),
     MacRevoke(String, mac_pairing::Reply<()>),
     MacRename(String, String, mac_pairing::Reply<()>),
+    MacSetIcon(String, String, mac_pairing::Reply<()>),
     MacSetReceivePaused(String, bool, mac_pairing::Reply<()>),
     PairStart(oneshot::Sender<Result<PairInfo, String>>),
     PairCancel,
@@ -510,6 +520,14 @@ pub(crate) enum Cmd {
     Rename {
         phone_id: String,
         name: String,
+    },
+    SetPhoneIcon {
+        phone_id: String,
+        icon: String,
+    },
+    UpdateMacIdentity {
+        name: String,
+        icon: String,
     },
     State(oneshot::Sender<GatewayState>),
     Deliver(Box<DeliverRequest>),
@@ -665,6 +683,21 @@ impl IosGateway {
         let _ = self.cmd.send(Cmd::Rename {
             phone_id: phone_id.to_string(),
             name: name.to_string(),
+        });
+    }
+
+    pub fn set_phone_icon(&self, phone_id: &str, icon: &str) {
+        let _ = self.cmd.send(Cmd::SetPhoneIcon {
+            phone_id: phone_id.to_string(),
+            icon: icon.to_string(),
+        });
+    }
+
+    /// Update this Mac's configured name/icon without reconnecting and push `mac.info` to live peers.
+    pub fn update_mac_identity(&self, name: &str, icon: &str) {
+        let _ = self.cmd.send(Cmd::UpdateMacIdentity {
+            name: name.to_string(),
+            icon: icon.to_string(),
         });
     }
 
@@ -1196,6 +1229,10 @@ impl Actor {
         }
     }
 
+    pub(crate) fn mac_icon(&self) -> &'static str {
+        self.cfg.effective_mac_icon()
+    }
+
     async fn run(
         mut self,
         mut cmds: UnboundedReceiver<Cmd>,
@@ -1283,6 +1320,10 @@ impl Actor {
                 let _ = reply
                     .send(self.update_mac(&id, |p| p.alias = (!alias.is_empty()).then_some(alias)));
             }
+            Cmd::MacSetIcon(id, icon, reply) => {
+                let normalized = super::device_icon::normalize(&icon).map(str::to_string);
+                let _ = reply.send(self.update_mac(&id, |p| p.icon_override = normalized));
+            }
             Cmd::MacSetReceivePaused(id, paused, reply) => {
                 let result = self.update_mac(&id, |p| p.receive_paused = paused);
                 if result.is_ok() {
@@ -1304,6 +1345,30 @@ impl Actor {
                 if let Some(phone) = self.store.state.phone_mut(&phone_id) {
                     phone.alias_name = Some(name);
                     self.store.save_state();
+                }
+            }
+            Cmd::SetPhoneIcon { phone_id, icon } => {
+                let normalized = super::device_icon::normalize(&icon).map(str::to_string);
+                if let Some(phone) = self.store.state.phone_mut(&phone_id) {
+                    phone.icon_override = normalized;
+                    self.store.save_state();
+                }
+            }
+            Cmd::UpdateMacIdentity { name, icon } => {
+                let prev_name = self.mac_name();
+                let prev_icon = self.mac_icon();
+                self.cfg.mac_name = name;
+                self.cfg.mac_icon = icon;
+                let next_name = self.mac_name();
+                let next_icon = self.mac_icon();
+                if next_name != prev_name || next_icon != prev_icon {
+                    let info = wire::MacInfo {
+                        mac_name: next_name,
+                        mac_icon: Some(next_icon.to_string()),
+                    };
+                    for target in self.live_recipients() {
+                        self.send(&target, &info);
+                    }
                 }
             }
             Cmd::State(reply) => {
@@ -1339,6 +1404,8 @@ impl Actor {
                     phone_id: p.phone_id.clone(),
                     name: p.name.clone(),
                     alias_name: p.alias_name.clone(),
+                    icon: p.icon.clone(),
+                    icon_override: p.icon_override.clone(),
                     state: match p.state {
                         PhoneState::PendingConfirm => "pendingConfirm",
                         PhoneState::Active => "active",
@@ -1369,6 +1436,8 @@ impl Actor {
                 .or_else(|| self.last_error.clone()),
             mac_id: self.mac_id.clone(),
             mac_name: self.mac_name(),
+            mac_icon: Some(self.mac_icon().to_string()),
+            detected_mac_icon: Some(super::device_icon::detect_local().to_string()),
             phones,
             failed_subscriptions: self.failed_subscriptions.clone(),
             mac_peers: self
@@ -2076,6 +2145,13 @@ impl Actor {
         let now = self.now();
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
             phone.lifecycle_results = hello.lifecycle_results;
+            if let Some(icon) = hello
+                .device_icon
+                .as_deref()
+                .and_then(super::device_icon::normalize)
+            {
+                phone.icon = Some(icon.to_string());
+            }
             self.store.save_state();
         }
         let caps = self.host.caps();
@@ -2114,6 +2190,7 @@ impl Actor {
             nonce: nonce.to_string(),
             epoch: self.epoch.clone(),
             mac_name: self.mac_name(),
+            mac_icon: Some(self.mac_icon().to_string()),
             caps: self.host.caps(),
             slot: self.host.slot(),
         };

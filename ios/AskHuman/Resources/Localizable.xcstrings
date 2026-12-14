@@ -2036,6 +2036,16 @@
         }
       }
     },
+    "Cloud VM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云主机"
+          }
+        }
+      }
+    },
     "Code" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2558,6 +2568,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "描述任务"
+          }
+        }
+      }
+    },
+    "Detected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动识别"
           }
         }
       }
@@ -3371,6 +3391,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我已检查原聊天"
+          }
+        }
+      }
+    },
+    "Icon" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图标"
           }
         }
       }
@@ -6336,6 +6366,16 @@
         }
       }
     },
+    "Server" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器"
+          }
+        }
+      }
+    },
     "Session ID" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7556,12 +7596,12 @@
         }
       }
     },
-    "The name is only changed on this phone." : {
+    "The name and icon are only changed on this phone." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称只在这部手机上修改。"
+            "value" : "名称和图标只在这部手机上修改。"
           }
         }
       }
@@ -7832,6 +7872,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个配对码所属的 Broker 账号与你已配对的 Mac 不同。请先在“Mac”标签页中忘记所有配对。"
+          }
+        }
+      }
+    },
+    "This device's icon" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机图标"
           }
         }
       }

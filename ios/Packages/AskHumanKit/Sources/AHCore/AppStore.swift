@@ -1537,6 +1537,10 @@ public final class AppStore {
     public func finishPairing() async { await backend.finishPairing() }
     public func unpair(_ mac: MacState) async { await backend.unpair(macId: mac.id) }
     public func rename(_ mac: MacState, to alias: String?) async { await backend.renameMac(macId: mac.id, alias: alias) }
+    public func setIcon(_ mac: MacState, to icon: String?) async { await backend.setMacIcon(macId: mac.id, icon: icon) }
+    public func macIcon(for macId: String) -> DeviceIcon {
+        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .imac
+    }
     public func forgetAll() async {
         cancelAdvance()
         inboxPath = []
@@ -1548,4 +1552,5 @@ public final class AppStore {
 
     public func updatePushToken(_ token: Data?) async { await backend.updatePushToken(token) }
     public func setDeviceName(_ name: String) async { await backend.setDeviceName(name) }
+    public func setDeviceIcon(_ icon: String?) async { await backend.setDeviceIcon(icon) }
 }

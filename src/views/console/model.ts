@@ -14,6 +14,7 @@ export interface ProjectGroup {
   /** Multi-Mac host identity (`"local"` or remote hostId). Absent = local. */
   hostId?: string;
   hostName?: string;
+  hostIcon?: string | null;
   online?: boolean;
   hostStatus?: "online" | "paused" | "offline" | "disconnected";
 }

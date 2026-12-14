@@ -4,6 +4,7 @@
 // (docs/specs/ios-setup-experience.md §4.3). The password is always typed here, by the person.
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
+import DeviceIconPicker from "../../components/DeviceIconPicker.vue";
 import { useSettingsContext } from "./context";
 import { injectIosChannel } from "./iosChannelContext";
 
@@ -14,6 +15,8 @@ const { t } = useI18n();
 const { persist, secretsPresent, SECRET_PLACEHOLDER, clearSecret } = useSettingsContext();
 const {
   ios,
+  state,
+  setLocalMacIcon,
   defaultRelayUrl,
   relayMode,
   setRelayMode,
@@ -172,6 +175,17 @@ async function doImport() {
           v-model="ios.macName"
           :placeholder="t('settings.channels.ios.macNamePlaceholder')"
           @change="persist"
+        />
+      </div>
+      <div class="field">
+        <label>{{ t("settings.channels.ios.macIcon") }}</label>
+        <DeviceIconPicker
+          :model-value="ios.macIcon ?? ''"
+          :default-icon="state?.detectedMacIcon ?? state?.macIcon ?? null"
+          default-kind="detected"
+          fallback="imac"
+          testid="ios-form-mac-icon"
+          @select="setLocalMacIcon"
         />
       </div>
     </details>

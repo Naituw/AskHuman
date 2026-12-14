@@ -735,6 +735,7 @@ export interface RemoteOrigin {
   kind: "remote";
   hostId: string;
   hostName: string;
+  hostIcon?: string | null;
   originRequestId: string;
   originProjectKey: string;
   /** The normalized git remote the origin Mac names its project by (todo sync identity); absent while its sync is off. */
@@ -1091,6 +1092,7 @@ export type RemoteOutcome = "answered" | "answeredElsewhere" | "cancelled" | "ex
 export interface RemoteHistory {
   hostId: string;
   hostName: string;
+  hostIcon?: string | null;
   outcome: RemoteOutcome;
   /** The device that answered instead of this Mac, when the asking Mac named it. */
   by?: string | null;
@@ -1272,6 +1274,7 @@ export interface AgentRecord {
   /** Multi-Mac host identity (`"local"` or paired remote Mac host ID). Absent = local. */
   hostId?: string;
   hostName?: string;
+  hostIcon?: string | null;
   /** Authoritative wire agent key (`"{kind}:{sessionId}"`) for remote Watch/Transcript/Interject. */
   agentKey?: string;
   /** Remote interject capability reported by Origin. */
@@ -1557,6 +1560,8 @@ export interface IosChannelConfig {
   relayUrl: string;
   /** 本机在手机上的显示名；留空取主机名。 */
   macName: string;
+  /** Local machine hardware icon override (empty string = auto-detected hardware icon). */
+  macIcon?: string;
   /**
    * 手机没在看某个问题时，Mac 键盘/鼠标空闲满这么多秒才推送通知（`0` = 问题一到就推）。
    * 问题本身随时可在手机 App 里看到，与此无关（docs/specs/ios-alert-timing.md）。
@@ -1907,6 +1912,10 @@ export interface IosPhone {
   phoneId: string;
   name: string;
   aliasName?: string;
+  /** Peer-reported device icon (e.g. `iphone`, `ipad`). */
+  icon?: string | null;
+  /** Local manual override for this phone's icon on this machine. */
+  iconOverride?: string | null;
   /** `pendingConfirm` | `active` */
   state: string;
   online: boolean;
@@ -1957,6 +1966,10 @@ export interface IosMacPeer {
   peerId: string;
   name: string;
   alias?: string | null;
+  /** Peer-reported device icon. */
+  icon?: string | null;
+  /** Local manual override for this peer's icon on this machine. */
+  iconOverride?: string | null;
   state: "pendingConfirm" | "active" | string;
   createdAtMs: number;
   lastSeenAtMs: number;
@@ -2002,6 +2015,8 @@ export interface IosGatewayState {
   lastError?: string;
   macId: string;
   macName: string;
+  macIcon?: string | null;
+  detectedMacIcon?: string | null;
   phones: IosPhone[];
   macPeers?: IosMacPeer[];
   macInvites?: IosMacInvite[];
@@ -2024,6 +2039,7 @@ export type IosOp =
   | { op: "pairDecision"; ticketId: string; allow: boolean }
   | { op: "revoke"; phoneId: string }
   | { op: "rename"; phoneId: string; name: string }
+  | { op: "setPhoneIcon"; phoneId: string; icon: string }
   | { op: "macInvite" }
   | { op: "macInviteCancel"; ticketId: string }
   | { op: "macJoin"; code: string }
@@ -2031,6 +2047,7 @@ export type IosOp =
   | { op: "macDecision"; ticketId: string; claimId: string; allow: boolean }
   | { op: "macSetReceivePaused"; hostId: string; paused: boolean }
   | { op: "macRename"; hostId: string; alias: string }
+  | { op: "macSetIcon"; hostId: string; icon: string }
   | { op: "macRevoke"; hostId: string };
 
 export type IosResult =

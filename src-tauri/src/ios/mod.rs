@@ -5,6 +5,7 @@
 
 pub mod connstr;
 pub mod crypto;
+pub mod device_icon;
 pub mod envelope;
 pub mod gateway;
 pub mod history_view;

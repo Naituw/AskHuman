@@ -43,7 +43,11 @@ struct TodoProjectScreen: View {
                     )
                 }
             }
-            TodoProjectHeader(row: target.row, mac: todos.macs.count > 1 ? todos.openedMacName : nil)
+            TodoProjectHeader(
+                row: target.row,
+                mac: todos.macs.count > 1 ? todos.openedMacName : nil,
+                macSymbol: store.macIcon(for: target.macId).sfSymbol
+            )
             if let list {
                 queue(list)
                 history(list)
@@ -194,6 +198,7 @@ private struct TodoProjectHeader: View {
     let row: TodoProjectRow
     /// The Mac that has the project, named when more than one Mac is paired.
     var mac: String?
+    var macSymbol: String = DeviceIcon.imac.sfSymbol
 
     var body: some View {
         let lines = self.lines
@@ -224,10 +229,10 @@ private struct TodoProjectHeader: View {
             out.append(Line(symbol: "icloud", text: Text("Only in iCloud: no Mac has a folder for it")))
         case "localOnly":
             let text = mac.map { Text("Only on \($0), not synced") } ?? Text("Only on this Mac, not synced")
-            out.append(Line(symbol: "desktopcomputer", text: text))
+            out.append(Line(symbol: macSymbol, text: text))
         default:
             if !row.macs.isEmpty {
-                out.append(Line(symbol: "desktopcomputer", text: Text("On \(row.macs.joined(separator: ", "))")))
+                out.append(Line(symbol: row.macs.count == 1 ? macSymbol : "desktopcomputer", text: Text("On \(row.macs.joined(separator: ", "))")))
             }
         }
         return out

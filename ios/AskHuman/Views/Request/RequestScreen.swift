@@ -593,6 +593,7 @@ private struct LoadingRequest: View {
 struct RequestHeader: View {
     let item: InboxItem
     var showsDate = true
+    @Environment(AppStore.self) private var store
     @State private var showSessionInfo = false
 
     private var sessionInfo: RequestSessionInfo? { item.view?.sessionInfo }
@@ -636,7 +637,7 @@ struct RequestHeader: View {
                                 Text(item.summary.project.name)
                                 Text("·")
                             }
-                            Image(systemName: "desktopcomputer").imageScale(.small)
+                            Image(systemName: store.macIcon(for: item.macId).sfSymbol).imageScale(.small)
                             Text(item.macName)
                         }
                         .font(.footnote)

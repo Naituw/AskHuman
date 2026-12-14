@@ -9,6 +9,8 @@ pub struct Mirror {
     pub request: ipc::PopupRef,
     pub sequence: u64,
     pub host_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_icon: Option<String>,
     pub summary: wire::RequestSummary,
     pub view: Option<wire::RequestView>,
     #[serde(default)]
@@ -176,6 +178,7 @@ impl RemoteEntry {
         let origin = ipc::RemoteOrigin {
             host_id: self.request.target_host.clone(),
             host_name: m.host_name.clone(),
+            host_icon: m.host_icon.clone(),
             origin_request_id: s.id.clone(),
             origin_project_key: s.project.key.clone(),
             origin_repo: s
@@ -283,6 +286,7 @@ mod tests {
             },
             sequence: 7,
             host_name: "Studio Mac".into(),
+            host_icon: None,
             summary,
             view: Some(view),
             from_snapshot: false,
@@ -323,6 +327,7 @@ mod tests {
             },
             sequence: 1,
             host_name: "Studio Mac".into(),
+            host_icon: None,
             summary,
             view: Some(view),
             from_snapshot: false,

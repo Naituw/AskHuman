@@ -24,6 +24,9 @@ export function originHostKey(request: PopupInboxRequest): string {
 export function originHostName(request: PopupInboxRequest): string | null {
   return request.origin?.kind === "remote" ? request.origin.hostName || request.origin.hostId : null;
 }
+export function originHostIcon(request: PopupInboxRequest): string | null {
+  return request.origin?.kind === "remote" ? request.origin.hostIcon ?? null : null;
+}
 export function displayProjectName(request: PopupInboxRequest): string | null {
   return request.origin?.kind === "remote" && request.origin.displayProject
     ? request.origin.displayProject

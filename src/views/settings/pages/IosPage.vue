@@ -11,6 +11,7 @@
 // of the page read it through iosChannelContext.ts.
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import DeviceIconPicker from "../../../components/DeviceIconPicker.vue";
 import { openPath } from "../../../lib/ipc";
 import { channelTone } from "../../setup/channelDefs";
 import AgentTasksLinkRow from "../AgentTasksLinkRow.vue";
@@ -58,6 +59,7 @@ const {
   confirmRevoke,
   macRevokeTarget,
   confirmMacRevoke,
+  setLocalMacIcon,
 } = channel;
 
 const STEPS = [
@@ -209,6 +211,21 @@ function onSettingsAction(event: Event) {
         :label="t('settings.channels.ios.title')"
         testid="channel-toggle-ios"
         @change="toggleEnabled"
+      />
+    </SRow>
+    <SRow
+      v-if="ios.enabled"
+      :title="t('settings.channels.ios.macIcon')"
+      :desc="t('settings.channels.ios.macIconDesc')"
+    >
+      <DeviceIconPicker
+        align="end"
+        :model-value="ios.macIcon ?? ''"
+        :default-icon="state?.detectedMacIcon ?? state?.macIcon ?? null"
+        default-kind="detected"
+        fallback="imac"
+        testid="ios-local-icon-picker"
+        @select="setLocalMacIcon"
       />
     </SRow>
     <!-- Off: nothing to fill in yet, so only the two ways to begin. -->

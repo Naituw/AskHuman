@@ -404,6 +404,10 @@ pub enum IosOp {
         host_id: String,
         alias: String,
     },
+    MacSetIcon {
+        host_id: String,
+        icon: String,
+    },
     MacRevoke {
         host_id: String,
     },
@@ -424,6 +428,10 @@ pub enum IosOp {
         phone_id: String,
         name: String,
     },
+    SetPhoneIcon {
+        phone_id: String,
+        icon: String,
+    },
 }
 
 impl IosOp {
@@ -436,6 +444,7 @@ impl IosOp {
                 | Self::PairDecision { .. }
                 | Self::Revoke { .. }
                 | Self::Rename { .. }
+                | Self::SetPhoneIcon { .. }
         )
     }
 }

@@ -29,7 +29,7 @@ public enum MockData {
     ) -> [MacState] {
         [
             MacState(
-                id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, link: link,
+                id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, macIcon: DeviceIcon.macbook.rawValue, link: link,
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
@@ -41,7 +41,7 @@ public enum MockData {
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
             ),
             MacState(
-                id: officeMacId, name: "Office iMac", macName: "dev's iMac", alias: "Office iMac", link: link,
+                id: officeMacId, name: "Office iMac", macName: "dev's iMac", alias: "Office iMac", macIcon: DeviceIcon.imac.rawValue, link: link,
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(officeMacId),

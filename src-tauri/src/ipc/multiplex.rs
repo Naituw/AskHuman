@@ -29,6 +29,8 @@ pub enum PopupOrigin {
 pub struct RemoteOrigin {
     pub host_id: String,
     pub host_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_icon: Option<String>,
     pub origin_request_id: String,
     pub origin_project_key: String,
     /// The origin project's repository as todo sync names it (`wire::ProjectRef::repo`), present when the
@@ -222,6 +224,8 @@ impl DesktopOp {
 pub struct ConsoleHost {
     pub host_id: String,
     pub host_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_icon: Option<String>,
     pub online: bool,
     pub receive_paused: bool,
     pub broker_connected: bool,

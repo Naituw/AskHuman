@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "./MarkdownContent.vue";
+import DeviceIcon from "./DeviceIcon.vue";
 import HistoryAttachments from "./HistoryAttachments.vue";
 import BrandBadge from "../views/setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../views/setup/brandBadges";
@@ -457,7 +458,7 @@ const thumbs = images.urls;
         class="meta-chip meta-host"
         :title="t('history.remote.fromTitle', { host: remote.hostName })"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+        <DeviceIcon :icon="remote.hostIcon" fallback="imac" />
         <span class="meta-host-name">{{ t("history.remote.from", { host: remote.hostName }) }}</span>
       </span>
       <span v-if="isNote" class="meta-chip note-chip" :data-away-report="entry.awayReport || undefined">

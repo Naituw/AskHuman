@@ -274,6 +274,8 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .workspace-heading :is(.workspace-session,.workspace-folder):active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
 
 .workspace-session strong, .workspace-folder span, .workspace-host { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.workspace-host { display:inline-flex; align-items:center; gap:4px; }
+.workspace-host .device-icon { width:12px; height:12px; }
 .workspace-session strong { color:var(--text-primary); font-size:13px; font-weight:600; }
 .workspace-heading .workspace-session svg { width:12px; height:12px; }
 .workspace-session time, .workspace-host { color:var(--text-secondary); font-size:11px; white-space:nowrap; }
@@ -353,7 +355,11 @@ button.workspace-counts:active { background:var(--ws-selected); }
   flex:none; max-width:62%; font-size:11px; font-weight:400; color:var(--text-secondary); opacity:1;
 }
 .inbox-workspace .device-source {
+  display:inline-flex; align-items:center; gap:4px;
   cursor:pointer; border:none; background:none; border-radius:6px; padding:4px 7px; margin-right:-7px;
+}
+.inbox-workspace .device-source-static {
+  display:inline-flex; align-items:center; gap:4px;
 }
 .inbox-workspace .inbox-group h2 .device-source:hover { color:var(--text-primary); background:var(--ws-hover); }
 .inbox-workspace .device-source:active { background:var(--ws-selected); }

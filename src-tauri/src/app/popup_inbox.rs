@@ -1748,6 +1748,7 @@ mod tests {
             crate::ipc::RemoteOrigin {
                 host_id: "mac-a".into(),
                 host_name: "Mac A".into(),
+                host_icon: None,
                 origin_request_id: "orig-1".into(),
                 origin_project_key: "/repo".into(),
                 origin_repo: None,

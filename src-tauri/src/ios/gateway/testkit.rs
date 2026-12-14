@@ -1131,6 +1131,7 @@ pub fn test_config() -> IosChannelConfig {
         password: "pw".into(),
         relay_url: "https://relay.test".into(),
         mac_name: String::new(),
+        mac_icon: String::new(),
         insecure_local: false,
         // The gateway reads the push timing from the host (`TestHost::set_alert_after`), not here.
         alert_after_secs: 0,
@@ -1689,6 +1690,7 @@ impl TestPhone {
             proto: wire::PROTO,
             app_ver: "1.0".into(),
             device_name: "Test iPhone".into(),
+            device_icon: None,
             lifecycle_results: true,
             lean_watch: self.lean_watch,
             lean_agents: self.lean_agents,

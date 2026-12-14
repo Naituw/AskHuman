@@ -63,6 +63,7 @@ private struct MacsList: View {
     var selection: Binding<String?>?
     @State private var confirmForget = false
     @State private var deviceName = DeviceName.current
+    @State private var deviceIconOverride = DeviceIconPreference.override
 
     var body: some View {
         @Bindable var store = store
@@ -107,6 +108,18 @@ private struct MacsList: View {
                         .submitLabel(.done)
                         .onSubmit { saveDeviceName() }
                 }
+                DeviceIconMenuRow(
+                    title: "This device's icon",
+                    selected: deviceIconOverride,
+                    defaultIcon: DeviceIconPreference.detected,
+                    defaultBadge: String(localized: "Detected"),
+                    fallback: DeviceIconPreference.detected
+                ) { chosen in
+                    deviceIconOverride = chosen
+                    DeviceIconPreference.override = chosen
+                    Task { await store.setDeviceIcon(DeviceIconPreference.current.rawValue) }
+                }
+                .accessibilityIdentifier("this-device-icon-picker")
             } header: {
                 Text("General")
             } footer: {
@@ -200,7 +213,7 @@ private struct MacRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer")
+            Image(systemName: mac.effectiveIcon.sfSymbol)
                 .font(.title3)
                 .foregroundStyle(.white)
                 .frame(width: 38, height: 38)

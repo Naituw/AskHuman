@@ -526,9 +526,14 @@ public actor MockBackend: RemoteBackend {
     }
 
     public private(set) var deviceName = "iPhone"
+    public private(set) var deviceIcon: String?
 
     public func setDeviceName(_ name: String) async {
         deviceName = name
+    }
+
+    public func setDeviceIcon(_ icon: String?) async {
+        deviceIcon = DeviceIcon(wireValue: icon)?.rawValue
     }
 
     // MARK: pairing
@@ -622,6 +627,12 @@ public actor MockBackend: RemoteBackend {
         state.macs[index].alias = (trimmed?.isEmpty ?? true) ? nil : trimmed
         state.macs[index].name = state.macs[index].alias ?? state.macs[index].macName
         for item in state.inbox.indices where state.inbox[item].macId == macId { state.inbox[item].macName = state.macs[index].name }
+        publish()
+    }
+
+    public func setMacIcon(macId: String, icon: String?) async {
+        guard let index = state.macs.firstIndex(where: { $0.id == macId }) else { return }
+        state.macs[index].iconOverride = DeviceIcon(wireValue: icon)?.rawValue
         publish()
     }
 

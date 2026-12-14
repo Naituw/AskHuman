@@ -103,7 +103,7 @@ struct HistoryDetailScreen: View {
                                     Text(entry.request.project.name)
                                     Text("·")
                                 }
-                                Image(systemName: "desktopcomputer").imageScale(.small)
+                                Image(systemName: store.macIcon(for: entry.macId).sfSymbol).imageScale(.small)
                                 Text(entry.macName)
                             }
                             .font(.footnote)

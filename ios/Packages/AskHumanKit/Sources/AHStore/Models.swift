@@ -45,6 +45,10 @@ public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
     public var macId: String
     public var macName: String
     public var alias: String?
+    /// Icon reported by the Mac itself (e.g. `mac-studio`, `macbook`).
+    public var macIcon: String?
+    /// Local override chosen on this phone for this Mac.
+    public var iconOverride: String?
     public var phoneId: String
     public var kid: Int
     /// Key for messages from the Mac.
@@ -56,14 +60,17 @@ public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
 
     public var id: String { macId }
     public var displayName: String { (alias?.isEmpty == false ? alias : nil) ?? macName }
+    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon, fallback: .imac) }
 
     public init(
-        macId: String, macName: String, alias: String? = nil, phoneId: String, kid: Int, m2p: Data, p2m: Data,
-        pairedAt: Date, caps: Caps
+        macId: String, macName: String, alias: String? = nil, macIcon: String? = nil, iconOverride: String? = nil,
+        phoneId: String, kid: Int, m2p: Data, p2m: Data, pairedAt: Date, caps: Caps
     ) {
         self.macId = macId
         self.macName = macName
         self.alias = alias
+        self.macIcon = macIcon
+        self.iconOverride = iconOverride
         self.phoneId = phoneId
         self.kid = kid
         self.m2p = m2p

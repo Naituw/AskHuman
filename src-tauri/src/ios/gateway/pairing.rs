@@ -281,6 +281,8 @@ impl Actor {
             phone_id: phone_id.clone(),
             name,
             alias_name: None,
+            icon: None,
+            icon_override: None,
             created_at: now,
             last_seen_at: now,
             state: PhoneState::PendingConfirm,
@@ -301,6 +303,7 @@ impl Actor {
         let accept = wire::PairAccept {
             mac_id: self.mac_id.clone(),
             mac_name: self.mac_name(),
+            mac_icon: Some(self.mac_icon().to_string()),
             caps: self.host.caps(),
         };
         self.send(&phone_id, &accept);
