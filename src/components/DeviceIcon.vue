@@ -50,5 +50,7 @@ const pathData = computed(() => ICON_PATHS[resolved.value]);
   height: 1em;
   flex-shrink: 0;
   vertical-align: middle;
+  fill: currentColor !important;
+  stroke: none !important;
 }
 </style>

@@ -109,7 +109,7 @@ onBeforeUnmount(() => {
   background: transparent; color: inherit; font: inherit; line-height: 1.35; text-align: left; white-space: nowrap; cursor: default; outline: none;
 }
 .irm-item.danger { color: var(--accent-red, #e2524d); }
-.irm-item.danger svg { stroke: currentColor; }
+.irm-item.danger svg:not(.device-icon) { stroke: currentColor; }
 .irm-item:hover, .irm-item:focus-visible { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
-.irm-item svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--text-secondary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.irm-item svg:not(.device-icon) { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--text-secondary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 </style>
