@@ -106,30 +106,6 @@ describe("request page visits", () => {
     expect(before.focusLoss).not.toHaveBeenCalled();
   }
 
-  it("shares the visible document's scrollbar width with its fixed controls", async () => {
-    const measurements = new Map<Element, () => void>();
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(private measure: () => void) {}
-      observe(el: Element) { measurements.set(el, this.measure); }
-      unobserve(el: Element) { measurements.delete(el); }
-      disconnect() {}
-    });
-    rig.workspace();
-    rig.initialFocus("q");
-    await mountInbox(ask("q", 1));
-    const content = scroller("q");
-    const panel = pane("q").get(".popup-main").element as HTMLElement;
-    const width = () => panel.style.getPropertyValue("--ws-scrollbar");
-    const resize = measurements.get(panel)!;
-    Object.defineProperty(content, "offsetWidth", { value: 420 });
-    Object.defineProperty(content, "clientWidth", { value: 403, configurable: true });
-    resize();
-    expect(width()).toBe("17px");
-    Object.defineProperty(content, "clientWidth", { value: 420 });
-    resize();
-    expect(width()).toBe("0px");
-  });
-
   it("a note visit acquires a question in place", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     await mountInbox(note("n1", 1), note("n2", 2));

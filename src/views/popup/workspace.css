@@ -47,7 +47,7 @@
   --ws-heading: 50px;
   --ws-wordmark: 36px;
   --ws-list-head: calc(var(--ws-heading) + var(--ws-wordmark));
-  --ws-inset: 20px;
+  --ws-gutter: 23px;
   --ws-separator: color-mix(in srgb, var(--text-primary) 17%, transparent);
   --ws-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
   --ws-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
@@ -387,15 +387,17 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 /* Give the scrolling document room under the header. Notices and search keep their own rows. */
 .inbox-workspace .navbar + .content {
-  margin-top:calc(-1 * var(--ws-heading)); padding-top:var(--ws-heading); scroll-padding-top:var(--ws-heading);
+  --ws-under-top:var(--ws-heading);
+  margin-top:calc(-1 * var(--ws-under-top)); padding-top:var(--ws-under-top); scroll-padding-top:var(--ws-under-top);
 }
 .inbox-workspace .content .blk-bar { position:static; }
 /* Keep the last row reachable even when it scrolls behind the bottom controls. */
 .inbox-workspace .popup-main:has(> .footer) > .content {
+  --ws-under-bottom:var(--ws-bar);
   isolation:isolate;
-  margin-bottom:calc(-1 * var(--ws-bar));
-  padding-bottom:calc(var(--ws-bar) + var(--space-3));
-  scroll-padding-bottom:var(--ws-bar);
+  margin-bottom:calc(-1 * var(--ws-under-bottom));
+  padding-bottom:calc(var(--ws-under-bottom) + var(--space-3));
+  scroll-padding-bottom:var(--ws-under-bottom);
 }
 /* Let the document pass under the controls. The two masks progressively dissolve
    the strong blur and then the lighter blur towards the reading area. Keep both
@@ -413,7 +415,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   position:relative; isolation:isolate; background:transparent; border:0;
   --edge-surface:var(--ws-paper);
   --edge-direction:to top;
-  --edge-inset:-24px 0 0;
+  --edge-inset:-24px var(--ws-scrollbar, 0px) 0;
 }
 .inbox-workspace .inbox-sidebar :is(.workspace-bottom,.workspace-list-head) {
   --edge-surface:var(--ws-sidebar); --edge-blur:2.5px;
@@ -422,7 +424,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .popup-main > .footer { --edge-blur:2.5px; }
 .inbox-workspace :is(.navbar.scrolled,.workspace-list-head) {
   --edge-direction:to bottom;
-  --edge-inset:0 0 -24px;
+  --edge-inset:0 var(--ws-scrollbar, 0px) -24px;
 }
 .inbox-workspace :is(.navbar.scrolled, .workspace-list-head, .workspace-bottom, .popup-main > :is(.footer,.composer-dock,.setup-hint))::before,
 .inbox-workspace :is(.navbar.scrolled, .workspace-list-head, .workspace-bottom, .popup-main > :is(.footer,.composer-dock,.setup-hint))::after {
@@ -453,13 +455,30 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .workspace-heading .workspace-session strong { font-size:14px; }
 .inbox-workspace .workspace-heading .workspace-session time { margin-left:5px; }
 .inbox-workspace .workspace-folder svg { color:var(--accent); flex:none; }
-/* Count the track inside the shared inset. Leave room for the editor's 2px focus ring. */
-.inbox-workspace .popup-main > :is(.content,.navbar,.composer-dock,.footer) {
-  --ws-gutter:max(var(--ws-inset), var(--ws-scrollbar, 0px) + 3px);
-}
+/* Reserve the same space even for short messages and keep the blur off the thumb. */
+.inbox-workspace .popup-main { --ws-scrollbar:13px; }
 .inbox-workspace .popup-main > .content {
-  scrollbar-gutter:stable;
-  padding-inline:var(--ws-gutter) calc(var(--ws-gutter) - var(--ws-scrollbar, 0px));
+  overflow-y:scroll;
+  padding-inline:var(--ws-gutter) calc(var(--ws-gutter) - var(--ws-scrollbar));
+}
+.inbox-workspace .popup-main > .content::-webkit-scrollbar {
+  width:var(--ws-scrollbar); background:transparent;
+}
+/* Only the document scrolls under the bars. Both ends of the thumb stay visible. */
+.inbox-workspace .popup-main > .content::-webkit-scrollbar-track {
+  background:transparent;
+  margin-top:calc(var(--ws-under-top, 0px) + 6px);
+  margin-bottom:calc(var(--ws-under-bottom, 0px) + 6px);
+}
+.inbox-workspace .popup-main > .content::-webkit-scrollbar-thumb {
+  min-height:28px; border:3px solid transparent; border-radius:10px;
+  background:color-mix(in srgb,var(--text-primary) 36%,transparent) padding-box;
+}
+.inbox-workspace .popup-main > .content::-webkit-scrollbar-thumb:hover {
+  background-color:color-mix(in srgb,var(--text-primary) 48%,transparent);
+}
+.inbox-workspace .popup-main > .content::-webkit-scrollbar-thumb:active {
+  background-color:color-mix(in srgb,var(--text-primary) 60%,transparent);
 }
 .inbox-workspace .popup-main > .composer-dock { padding-inline:var(--ws-gutter); }
 .inbox-workspace .mt-btn { color:var(--text-secondary); background:none; border:none; opacity:1; border-radius:6px; }
@@ -613,7 +632,6 @@ button.workspace-counts:active { background:var(--ws-selected); }
   .inbox-workspace .footer.workspace-navigation .an-chip-label { display:none; }
 }
 @container (max-width:500px) {
-  .inbox-workspace .popup-main > :is(.content,.navbar,.composer-dock,.footer) { --ws-inset:14px; }
   .inbox-workspace .popup-main .footer:not(.note-footer) { row-gap:4px; }
   .inbox-workspace .popup-main .footer:not(.workspace-navigation):not(.note-footer) { column-gap:4px; }
   .inbox-workspace .popup-main .footer .btn:not(.btn-later) { flex:0 0 auto; }
