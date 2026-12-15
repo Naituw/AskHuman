@@ -1,0 +1,66 @@
+name: nix
+
+# Verify Nix flake checks, Home Manager module evaluation, and devShell on supported platforms.
+# Path filters keep unrelated business, docs, and iOS PRs fast while running weekly against unstable nixpkgs.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "packaging/nix/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - ".github/workflows/nix.yml"
+  pull_request:
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "packaging/nix/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - ".github/workflows/nix.yml"
+  schedule:
+    # Weekly check on Monday at 04:00 UTC to catch upstream nixpkgs or toolchain regressions.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    name: nix (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            system: x86_64-linux
+          - os: macos-latest
+            system: aarch64-darwin
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Build checks validate materialized Git LFS icon assets via packaging/nix/check-lfs.py.
+          lfs: true
+
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Check flake (${{ matrix.system }})
+        run: nix flake check '.?lfs=1' --print-build-logs
+
+      - name: Verify devShell (${{ matrix.system }})
+        run: nix develop '.?lfs=1' --command sh -c "rustc --version && pnpm --version"
