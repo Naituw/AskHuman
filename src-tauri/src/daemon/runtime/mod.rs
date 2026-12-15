@@ -1202,6 +1202,21 @@ async fn serve(
     if super::spawn::is_macos_headless() {
         log("running headless outside the Aqua launchd job");
     }
+    // A throwaway instance leaves its launchd job registered after its daemon exits. The daemons a person works with
+    // release the jobs of instances that are gone for good, off the startup path.
+    #[cfg(target_os = "macos")]
+    if super::spawn::sweeps_orphaned_instance_jobs() {
+        let _ = std::thread::Builder::new()
+            .name("launchd-orphan-sweep".into())
+            .spawn(|| {
+                let released = super::spawn::release_orphaned_instance_jobs();
+                if released > 0 {
+                    log(&format!(
+                        "released {released} launchd job(s) left by instances that no longer exist"
+                    ));
+                }
+            });
+    }
 
     // Ensure the user hooks directory exists and includes a sample script.
     crate::hooks::ensure_sample();
@@ -6502,6 +6517,8 @@ fn start_cmd() -> i32 {
 
 fn stop_cmd(force: bool) -> i32 {
     restart_guard::clear();
+    // Which process launchd runs for this instance, read before the stop: see `release_stopped_instance_job`.
+    let stopping = super::spawn::instance_job_pid();
     block_on(async {
         if !client::request_stop(force).await {
             // `false` is also what a daemon that accepts the connection and never answers gives,
@@ -6521,11 +6538,15 @@ fn stop_cmd(force: bool) -> i32 {
                 );
                 return 1;
             }
+            // Nothing answers, but an earlier stop or an idle exit may have left the instance's launchd job registered.
+            // Whatever process the job lists is not one that was stopped just now, so it is not named.
+            super::spawn::release_stopped_instance_job(None);
             println!("askhuman daemon: not running");
             return 0;
         }
         println!("askhuman daemon: stopping");
         wait_stopped(force).await;
+        super::spawn::release_stopped_instance_job(stopping);
         println!("askhuman daemon: stopped");
         0
     })
@@ -6555,18 +6576,19 @@ fn restart_cmd(force: bool) -> i32 {
 /// 等 Daemon 下线。force：限时即可；graceful：可能在排空（等在途请求完结），
 /// 无限等待并周期性打印进度与强制提示。
 ///
-/// "Down" is judged per instance: the daemon we asked to stop is gone once nothing answers *or a
-/// different pid answers*. Another client routinely spawns the successor within a second of the
-/// old one exiting, and a loop keyed on connectivity alone would then spin forever (silently, as
-/// the successor is not draining).
+/// "Down" is judged per instance: the daemon we asked to stop is gone once nothing accepts on its
+/// endpoint *or a different pid answers*. Another client routinely spawns the successor within a
+/// second of the old one exiting, and a loop keyed on connectivity alone would then spin forever
+/// (silently, as the successor is not draining).
 async fn wait_stopped(force: bool) {
     if force {
         client::wait_until_down(Duration::from_secs(5)).await;
         return;
     }
-    let Some(initial) = client::request_status().await else {
-        return; // 已下线。
-    };
+    // The pid of the daemon that was asked to stop, as long as it still answers. One that has gone silent already is
+    // either gone or in its shutdown sequence, and the loop below tells those apart: taking "no answer" for "gone"
+    // here would end the wait while the daemon still holds its endpoint.
+    let initial = client::request_status().await.map(|info| info.pid);
     let mut last_hint: Option<Instant> = None;
     loop {
         match client::request_status().await {
@@ -6576,7 +6598,8 @@ async fn wait_stopped(force: bool) {
                     return; // 已下线。
                 }
             }
-            Some(info) if info.pid != initial.pid => return, // 已由新实例接替。
+            // Another instance answers (any, if the one asked to stop had gone silent before): it took over.
+            Some(info) if initial.is_none_or(|pid| info.pid != pid) => return,
             Some(info) => {
                 if info.draining && last_hint.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
                 {

@@ -471,6 +471,8 @@ fn cmd_disable(args: &[String]) {
         }
     }
 
+    // Which process launchd runs for this instance, read before the stop: see `release_stopped_instance_job`.
+    let stopping = crate::daemon::spawn::instance_job_pid();
     // Best-effort stop the daemon in this instance partition before removing its marker/data.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -491,6 +493,8 @@ fn cmd_disable(args: &[String]) {
             }
         });
     }
+    // The instance is going away; its launchd job must not outlive it.
+    crate::daemon::spawn::release_stopped_instance_job(stopping);
 
     #[cfg(windows)]
     {

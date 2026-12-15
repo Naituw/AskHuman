@@ -386,7 +386,13 @@ fn launchd_label(config_dir: &std::path::Path, isolated: bool) -> String {
     for byte in &digest[..8] {
         write!(&mut suffix, "{byte:02x}").expect("writing to String cannot fail");
     }
-    format!("{DAEMON_LAUNCHD_LABEL}.instance.{suffix}")
+    format!("{}{suffix}", instance_label_prefix())
+}
+
+/// What every per-instance label starts with; the production label does not.
+#[cfg(target_os = "macos")]
+fn instance_label_prefix() -> String {
+    format!("{DAEMON_LAUNCHD_LABEL}.instance.")
 }
 
 #[cfg(target_os = "macos")]
@@ -459,12 +465,7 @@ fn spawn_via_gui_launchd(
 
     // 自清理：先 bootout 上次残留的任务（正常已退出；`Replace` 时可能仍在跑，SIGTERM 由 daemon 的
     // 信号处理走 graceful 退出），再 bootstrap 新的（RunAtLoad 立即启动）。
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootout", &format!("{domain}/{label}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    launchd_bootout(domain, &label);
     let output = Command::new("/bin/launchctl")
         .args(["bootstrap", domain])
         .arg(&plist_path)
@@ -573,12 +574,13 @@ fn launchd_job_alive(domain: &str, label: &str) -> bool {
         .is_some_and(launchd_print_reports_alive)
 }
 
+/// `launchctl print <target>` for a domain or a service in it; `None` when launchd does not know the target.
 #[cfg(target_os = "macos")]
-fn launchd_job(domain: &str, label: &str) -> Option<String> {
+fn launchctl_print(target: &str) -> Option<String> {
     use std::process::{Command, Stdio};
 
     let out = Command::new("/bin/launchctl")
-        .args(["print", &format!("{domain}/{label}")])
+        .args(["print", target])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -589,9 +591,36 @@ fn launchd_job(domain: &str, label: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn launchd_job(domain: &str, label: &str) -> Option<String> {
+    launchctl_print(&format!("{domain}/{label}"))
+}
+
+/// Remove a job from the domain, ending its process if it still runs. Whether launchd reported success;
+/// a job that is not loaded is an error to `launchctl` and nothing to undo here.
+#[cfg(target_os = "macos")]
+fn launchd_bootout(domain: &str, label: &str) -> bool {
+    use std::process::{Command, Stdio};
+
+    Command::new("/bin/launchctl")
+        .args(["bootout", &format!("{domain}/{label}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "macos")]
 fn launchd_print_pid(text: &str) -> Option<u32> {
     text.lines()
         .find_map(|line| line.strip_prefix("\tpid = ")?.trim().parse().ok())
+}
+
+/// The plist a job was loaded from (`path = …` at the job's top level).
+#[cfg(target_os = "macos")]
+fn launchd_print_path(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("\tpath = ").map(str::trim))
 }
 
 /// Parse `launchctl print <service>` output. Only the service's own top-level `state = …` line
@@ -613,6 +642,221 @@ fn launchd_print_reports_alive(text: &str) -> bool {
         }
     }
     matches!(top_level_state, Some(state) if state != "not running")
+}
+
+// ===== Releasing the launchd jobs of instances that are gone =====
+//
+// launchd keeps a job registered after its process has exited. The only thing that ever removed one was the next spawn
+// under the same label (`spawn_via_gui_launchd` boots the previous residue out first), and a throwaway instance has a label
+// of its own that is never spawned again. Each one therefore left a dead job in the user's launchd domain until the next
+// logout: hundreds after a stretch of testing. Two things release them now, and neither needs a timer or a retry:
+// the stop commands unload the job of the instance they stopped, and the daemons a person works with sweep the jobs
+// whose plist is gone for good.
+//
+// A stop is confirmed when the daemon's endpoint is gone, and launchd notices that the process has exited a few
+// milliseconds later. A stop command that looks at the job right away can therefore still find the daemon it just
+// stopped listed as running. It reads the pid of that daemon before it asks for the stop, and recognises the process
+// when it looks again.
+
+/// The process launchd runs as the daemon of this instance, for an instance that has a job of its own. Read before the
+/// daemon is asked to stop and handed to [`release_stopped_instance_job`] afterwards.
+pub fn instance_job_pid() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        instance_job_pid_in(&gui_domain())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn instance_job_pid_in(domain: &str) -> Option<u32> {
+    let label = instance_launchd_label(&crate::paths::config_dir());
+    if !label.starts_with(&instance_label_prefix()) {
+        return None;
+    }
+    launchd_job(domain, &label)
+        .as_deref()
+        .and_then(launchd_print_pid)
+}
+
+/// Unload the launchd job of an instance whose daemon was just stopped on purpose (`daemon stop`, `dev disable`).
+/// `stopped` is what [`instance_job_pid`] returned before the stop was asked for.
+///
+/// The production label is never touched: it is a single job that every start reuses. An instance's job goes only
+/// when the daemon no longer accepts connections, nothing can be starting a daemon under the label (the spawn lock is
+/// free), and the only process launchd still lists for the job, if any, is the daemon that was stopped. A job that
+/// runs another process is a successor that a sibling client started right after the stop, and is left alone.
+pub fn release_stopped_instance_job(stopped: Option<u32>) {
+    #[cfg(target_os = "macos")]
+    release_instance_job(&gui_domain(), stopped);
+    #[cfg(not(target_os = "macos"))]
+    let _ = stopped;
+}
+
+#[cfg(target_os = "macos")]
+fn release_instance_job(domain: &str, stopped: Option<u32>) -> bool {
+    let config_dir = crate::paths::config_dir();
+    // Taking the lock would create a directory that is already gone, and the job of an instance that is gone is
+    // swept anyway.
+    if !config_dir.is_dir() {
+        return false;
+    }
+    // A daemon that still accepts connections has not stopped, whatever launchd lists for it.
+    if accepts_connections(&crate::ipc::transport::socket_path()) {
+        return false;
+    }
+    release_idle_job(
+        &instance_launchd_label(&config_dir),
+        &super::lifecycle::spawn_lock_path(),
+        stopped,
+        |label| launchd_job(domain, label),
+        |label| launchd_bootout(domain, label),
+    )
+}
+
+/// Whether something is listening on the unix socket at `socket`. A daemon that is shutting down keeps its listener
+/// until it has cleaned up, and a socket file that nobody listens on any more refuses the connection.
+#[cfg(target_os = "macos")]
+fn accepts_connections(socket: &std::path::Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_ok()
+}
+
+/// The decision behind [`release_stopped_instance_job`], with launchd behind two closures.
+#[cfg(target_os = "macos")]
+fn release_idle_job(
+    label: &str,
+    spawn_lock: &std::path::Path,
+    stopped: Option<u32>,
+    job: impl FnOnce(&str) -> Option<String>,
+    bootout: impl FnOnce(&str) -> bool,
+) -> bool {
+    if !label.starts_with(&instance_label_prefix()) {
+        return false;
+    }
+    // A starter holds this lock from before it writes the plist until its daemon answers or it gives up. The job it
+    // is starting is the one that is wanted, so never wait for it: not getting the lock means leaving the job alone.
+    let Ok(Some(_no_starter)) = crate::file_lock::FileLock::try_exclusive(spawn_lock) else {
+        return false;
+    };
+    match job(label) {
+        // Not loaded.
+        None => false,
+        // A process is (about to be) running under it, and it is not the daemon that was stopped.
+        Some(text) if launchd_print_reports_alive(&text) && !lists_process(&text, stopped) => false,
+        // Nothing runs under it, or only the daemon that was stopped, which is on its way out: unloading the job
+        // ends that process if it is still there and waits for it.
+        Some(_) => bootout(label),
+    }
+}
+
+/// Whether `launchctl print <job>` lists the process `pid` as the job's own.
+#[cfg(target_os = "macos")]
+fn lists_process(text: &str, pid: Option<u32>) -> bool {
+    pid.is_some() && launchd_print_pid(text) == pid
+}
+
+/// Whether this daemon looks after the jobs of instances that are gone: the ones a person works with do, the
+/// production daemon and a Dev Instance. A throwaway sandbox does not. A test run starts many of those, and each would
+/// repeat a scan that costs one `launchctl` call per job that is left.
+#[cfg(target_os = "macos")]
+pub(super) fn sweeps_orphaned_instance_jobs() -> bool {
+    use crate::development::routing::{inherited, TargetKind};
+
+    let dev_instance = inherited()
+        .ok()
+        .flatten()
+        .is_some_and(|target| target.kind == TargetKind::Dev);
+    sweeps_for(
+        &instance_launchd_label(&crate::paths::config_dir()),
+        dev_instance,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn sweeps_for(own_label: &str, dev_instance: bool) -> bool {
+    dev_instance || !own_label.starts_with(&instance_label_prefix())
+}
+
+/// Unload every instance job that nothing can bring back, and say how many that was.
+///
+/// A job is released when it has no process and the plist it was loaded from no longer exists. Every spawn writes that
+/// plist before it bootstraps, so no spawn can be about to use the label of a job like that. The one window is a
+/// directory that is deleted and created again at the same path within the few milliseconds between two `launchctl`
+/// calls.
+#[cfg(target_os = "macos")]
+pub(super) fn release_orphaned_instance_jobs() -> usize {
+    let domain = gui_domain();
+    let Some(listing) = launchctl_print(&domain) else {
+        return 0;
+    };
+    release_orphaned_jobs(
+        &listing,
+        |label| launchd_job(&domain, label),
+        path_is_gone,
+        |label| launchd_bootout(&domain, label),
+    )
+}
+
+/// The sweep behind [`release_orphaned_instance_jobs`], with launchd and the file system behind closures.
+#[cfg(target_os = "macos")]
+fn release_orphaned_jobs(
+    listing: &str,
+    job: impl Fn(&str) -> Option<String>,
+    path_is_gone: impl Fn(&std::path::Path) -> bool,
+    mut bootout: impl FnMut(&str) -> bool,
+) -> usize {
+    let mut released = 0;
+    for label in idle_instance_labels(listing) {
+        let orphaned = job(label).is_some_and(|text| job_is_orphaned(&text, &path_is_gone));
+        if orphaned && bootout(label) {
+            released += 1;
+        }
+    }
+    released
+}
+
+/// The instance jobs that the services table of `launchctl print <domain>` shows without a process.
+///
+/// A row of that table is `<pid> <last exit status> <label>`, with a pid of 0 for a job that has no process.
+#[cfg(target_os = "macos")]
+fn idle_instance_labels(listing: &str) -> Vec<&str> {
+    let prefix = instance_label_prefix();
+    let mut labels = Vec::new();
+    let mut in_table = false;
+    for line in listing.lines() {
+        if !in_table {
+            in_table = line == "\tservices = {";
+            continue;
+        }
+        if line == "\t}" {
+            break;
+        }
+        let mut cells = line.split_whitespace();
+        if let (Some("0"), Some(_status), Some(label)) = (cells.next(), cells.next(), cells.next())
+        {
+            if label.starts_with(&prefix) {
+                labels.push(label);
+            }
+        }
+    }
+    labels
+}
+
+/// Whether `launchctl print <job>` describes a job that nothing can bring back: it has no process (a job that was just
+/// bootstrapped counts as running, the same test the spawn path uses) and its plist is gone.
+#[cfg(target_os = "macos")]
+fn job_is_orphaned(text: &str, path_is_gone: impl Fn(&std::path::Path) -> bool) -> bool {
+    !launchd_print_reports_alive(text)
+        && launchd_print_path(text).is_some_and(|path| path_is_gone(std::path::Path::new(path)))
+}
+
+/// Whether `path` is known not to exist. Any other failure to look is not an answer.
+#[cfg(target_os = "macos")]
+fn path_is_gone(path: &std::path::Path) -> bool {
+    matches!(std::fs::metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -811,6 +1055,257 @@ mod tests {
         // Just bootstrapped by a sibling: process not yet forked, but tearing it down would race.
         let text = "com.naituw.humaninloop.daemon = {\n\tstate = spawn scheduled\n\tprogram = /x/AskHuman\n}\n";
         assert!(launchd_print_reports_alive(text));
+    }
+
+    const INSTANCE_A: &str = "com.naituw.humaninloop.daemon.instance.aaaaaaaaaaaaaaaa";
+    const INSTANCE_B: &str = "com.naituw.humaninloop.daemon.instance.bbbbbbbbbbbbbbbb";
+    const INSTANCE_C: &str = "com.naituw.humaninloop.daemon.instance.cccccccccccccccc";
+    const INSTANCE_D: &str = "com.naituw.humaninloop.daemon.instance.dddddddddddddddd";
+
+    /// What `launchctl print gui/<uid>` prints, cut down to the parts the sweep reads.
+    fn domain_listing() -> String {
+        format!(
+            "gui/501 = {{\n\ttype = login\n\n\tservices = {{\n\
+             \t\t       0      0 \t{INSTANCE_A}\n\
+             \t\t   69318      - \t{INSTANCE_B}\n\
+             \t\t       0    (pe) \t{INSTANCE_C}\n\
+             \t\t       0      - \t{DAEMON_LAUNCHD_LABEL}\n\
+             \t\t       0      0 \tcom.apple.example\n\
+             \t}}\n\n\tendpoints = {{\n\
+             \t\t       0      0 \t{INSTANCE_D}\n\
+             \t}}\n}}\n"
+        )
+    }
+
+    fn dead_job(plist: &str) -> String {
+        format!("x = {{\n\tactive count = 0\n\tpath = {plist}\n\tstate = not running\n\n\tstdout path = /x/daemon.log\n}}\n")
+    }
+
+    #[test]
+    fn the_sweep_lists_only_instance_jobs_without_a_process() {
+        // The running instance, the production job, other services and rows after the table do not count.
+        assert_eq!(
+            idle_instance_labels(&domain_listing()),
+            [INSTANCE_A, INSTANCE_C]
+        );
+        assert!(idle_instance_labels("gui/501 = {\n\ttype = login\n}\n").is_empty());
+        assert!(idle_instance_labels("").is_empty());
+    }
+
+    #[test]
+    fn a_jobs_plist_is_its_top_level_path() {
+        let text = "x = {\n\tactive count = 0\n\tpath = /tmp/a/daemon-launchd.plist\n\tstate = not running\n\n\tstdout path = /tmp/a/daemon.log\n\tendpoints = {\n\t\t\"a\" = {\n\t\t\tpath = nested\n\t\t}\n\t}\n}\n";
+        assert_eq!(
+            launchd_print_path(text),
+            Some("/tmp/a/daemon-launchd.plist")
+        );
+        assert_eq!(
+            launchd_print_path("x = {\n\tstdout path = /tmp/a/daemon.log\n}\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_dead_job_without_its_plist_is_orphaned() {
+        let gone = |_: &Path| true;
+        let present = |_: &Path| false;
+        assert!(job_is_orphaned(&dead_job("/gone"), gone));
+        assert!(!job_is_orphaned(&dead_job("/there"), present));
+        // A process, or a start that is about to happen, keeps the job even when the plist is gone.
+        assert!(!job_is_orphaned(
+            "x = {\n\tpath = /gone\n\tstate = running\n\tpid = 7\n}\n",
+            gone
+        ));
+        assert!(!job_is_orphaned(
+            "x = {\n\tpath = /gone\n\tstate = spawn scheduled\n}\n",
+            gone
+        ));
+        // No plist to look for: not a reason to remove anything.
+        assert!(!job_is_orphaned("x = {\n\tstate = not running\n}\n", gone));
+    }
+
+    #[test]
+    fn a_missing_path_is_gone_and_an_unreadable_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon-launchd.plist");
+        assert!(path_is_gone(&file));
+        std::fs::write(&file, "").unwrap();
+        assert!(!path_is_gone(&file));
+        // Looking *through* a file is a different failure than "not there".
+        assert!(!path_is_gone(&file.join("inner")));
+    }
+
+    #[test]
+    fn the_sweep_boots_out_only_the_orphans() {
+        let job = |label: &str| match label {
+            INSTANCE_A => Some(dead_job("/gone/a")),
+            // C was just bootstrapped by a starter: its plist is the one in use.
+            INSTANCE_C => {
+                Some("x = {\n\tpath = /gone/c\n\tstate = spawn scheduled\n}\n".to_owned())
+            }
+            other => panic!("{other} must not be examined"),
+        };
+        let mut booted_out = Vec::new();
+        let released = release_orphaned_jobs(
+            &domain_listing(),
+            job,
+            |path| path.starts_with("/gone"),
+            |label| {
+                booted_out.push(label.to_owned());
+                true
+            },
+        );
+        assert_eq!(released, 1);
+        assert_eq!(booted_out, [INSTANCE_A]);
+    }
+
+    #[test]
+    fn a_job_that_is_not_loaded_or_will_not_go_is_not_counted() {
+        let released = release_orphaned_jobs(
+            &domain_listing(),
+            |label| (label == INSTANCE_A).then(|| dead_job("/gone/a")),
+            |_| true,
+            |_| false,
+        );
+        assert_eq!(released, 0);
+    }
+
+    #[test]
+    fn a_stopped_instances_idle_job_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("spawn.lock");
+        let mut booted_out = None;
+        let released = release_idle_job(
+            INSTANCE_A,
+            &lock,
+            None,
+            |_| Some(dead_job("/there")),
+            |label| {
+                booted_out = Some(label.to_owned());
+                true
+            },
+        );
+        assert!(released);
+        assert_eq!(booted_out.as_deref(), Some(INSTANCE_A));
+        // The lock was only held for the call.
+        assert!(crate::file_lock::FileLock::try_exclusive(&lock)
+            .unwrap()
+            .is_some());
+    }
+
+    fn running_job(pid: u32) -> String {
+        format!("x = {{\n\tpath = /there\n\tstate = running\n\tpid = {pid}\n}}\n")
+    }
+
+    #[test]
+    fn the_daemon_that_was_stopped_is_released_while_launchd_still_lists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("spawn.lock");
+        let mut booted_out = false;
+        // The stop is confirmed a few milliseconds before launchd sees the process exit.
+        assert!(release_idle_job(
+            INSTANCE_A,
+            &lock,
+            Some(7),
+            |_| Some(running_job(7)),
+            |_| {
+                booted_out = true;
+                true
+            }
+        ));
+        assert!(booted_out);
+    }
+
+    #[test]
+    fn a_job_that_cannot_be_released_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("spawn.lock");
+        let never = |_: &str| -> bool { panic!("the job must stay") };
+
+        // The production job is one label that every start reuses.
+        assert!(!release_idle_job(
+            DAEMON_LAUNCHD_LABEL,
+            &lock,
+            Some(7),
+            |_| Some(dead_job("/there")),
+            never
+        ));
+        // Not loaded.
+        assert!(!release_idle_job(
+            INSTANCE_A,
+            &lock,
+            Some(7),
+            |_| None,
+            never
+        ));
+        // A successor that is running, or about to run: another process than the one that was stopped, or no pid read
+        // before the stop to recognise one by.
+        for (text, stopped) in [
+            (running_job(9), Some(7)),
+            (running_job(7), None),
+            (
+                "x = {\n\tpath = /there\n\tstate = spawn scheduled\n}\n".to_owned(),
+                Some(7),
+            ),
+        ] {
+            assert!(!release_idle_job(
+                INSTANCE_A,
+                &lock,
+                stopped,
+                |_| Some(text.clone()),
+                never
+            ));
+        }
+        // A starter holds the spawn lock: its job is the one that is wanted, so the job is not even looked at.
+        let _starter = crate::file_lock::FileLock::try_exclusive(&lock)
+            .unwrap()
+            .unwrap();
+        assert!(!release_idle_job(
+            INSTANCE_A,
+            &lock,
+            Some(7),
+            |_| -> Option<String> { panic!("must not look while a starter holds the lock") },
+            never
+        ));
+    }
+
+    #[test]
+    fn a_failed_unload_is_reported_as_not_released() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!release_idle_job(
+            INSTANCE_A,
+            &dir.path().join("spawn.lock"),
+            None,
+            |_| Some(dead_job("/there")),
+            |_| false
+        ));
+    }
+
+    #[test]
+    fn only_a_socket_with_a_listener_accepts_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("daemon.sock");
+        assert!(!accepts_connections(&socket), "no file");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(accepts_connections(&socket), "a daemon is listening");
+        // A daemon that died without cleaning up leaves its socket file behind.
+        drop(listener);
+        assert!(socket.exists());
+        assert!(!accepts_connections(&socket), "a stale socket file");
+    }
+
+    #[test]
+    fn sandboxes_do_not_sweep_and_the_daemons_a_person_uses_do() {
+        let production = launchd_label(Path::new("/Users/test/.askhuman"), false);
+        let instance = launchd_label(Path::new("/work/a/.askhuman-dev/home"), true);
+        assert!(sweeps_for(&production, false));
+        assert!(sweeps_for(&instance, true), "a Dev Instance sweeps");
+        assert!(
+            !sweeps_for(&instance, false),
+            "a throwaway sandbox does not"
+        );
+        assert!(instance.starts_with(&instance_label_prefix()));
+        assert!(!production.starts_with(&instance_label_prefix()));
     }
 }
 
