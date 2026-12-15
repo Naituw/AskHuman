@@ -61,6 +61,9 @@ public final class TaskComposer {
     /// Cursor only, and likewise an opt-in for this form: on the old request-based plan Max mode is
     /// billed at API rates, so it starts off for every task and is never remembered.
     public private(set) var allowMax = false
+    /// The mark the task's session will wear, as the mark page holds it (`docs/specs/session-marks.md` D16). Like the Max
+    /// switch it belongs to this form only: the next task starts without one. Read it through `mark(in:)`.
+    public var markInput: MarkDraft?
     public var text = ""
     public private(set) var attachments: [DraftAttachment] = []
     public private(set) var selectedSkills: [String] = []
@@ -206,6 +209,7 @@ public final class TaskComposer {
         permissionChoice = nil
         modelId = nil
         pickedEffortId = nil
+        markInput = nil
         restoredAgentKind = nil
         preserveUnavailablePreference = false
     }
@@ -325,6 +329,25 @@ public final class TaskComposer {
         return fastMode && supportsFast(in: options) ? .fast : .standard
     }
 
+    // MARK: mark
+
+    /// The form has a mark row when a task on the picked Agent would run in a terminal, the only route whose session the Mac
+    /// can find again to mark it (`AgentOption.markPreset`).
+    public func offersMark(in options: TaskOptions) -> Bool {
+        agent(in: options)?.markPreset == true
+    }
+
+    /// The mark the task goes out with, `nil` when none was made or the Agent cannot carry one.
+    public func mark(in options: TaskOptions) -> MarkView? {
+        offersMark(in: options) ? markInput?.mark : nil
+    }
+
+    /// Whether what the mark page holds is a mark the Mac would take (it says so before the task goes out).
+    public func markIsValid(in options: TaskOptions) -> Bool {
+        guard offersMark(in: options), let markInput else { return true }
+        return markInput.glyphIsValid && markInput.labelIsValid
+    }
+
     // MARK: Max mode (Cursor)
 
     /// The form shows the Max switch and marks only when the Mac controls Max for Cursor tasks.
@@ -396,6 +419,7 @@ public final class TaskComposer {
         guard options.enabled, workspace(in: options) != nil, let agent = agent(in: options), agent.ready else { return false }
         guard !overLimit else { return false }
         guard !isBlockedByMax(in: options) else { return false }
+        guard markIsValid(in: options) else { return false }
         guard !hasUnavailableSkills(skillsSupported: skillsSupported, catalogState: skillsState) else { return false }
         if offersPermissionChoice(in: options), permissionChoice == nil { return false }
         return !trimmedText.isEmpty || todoId != nil || !selectedSkills.isEmpty
@@ -410,7 +434,7 @@ public final class TaskComposer {
             workspaceId: workspace.id, workspaceName: workspace.label, agentKind: agent.kind, agentLabel: agent.label,
             permission: permission(in: options), todoId: todoId, model: model?.id, effort: effort(in: options),
             modelLabel: model?.label, speed: speed(in: options), allowMax: allowsMax(in: options),
-            skills: selectedSkills, text: trimmedText
+            skills: selectedSkills, mark: mark(in: options), text: trimmedText
         )
     }
 }

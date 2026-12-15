@@ -1734,10 +1734,14 @@ public struct AgentOption: Codable, Equatable, Hashable, Sendable {
     /// = it does not (a new-plan account, the "follow Cursor" policy, or an older Mac): the form shows
     /// nothing about Max.
     public var maxControl: Bool?
+    /// A task started now on this Agent can carry a mark (`TaskCreate.mark`): it would run in a terminal, the only
+    /// route whose session the Mac can find again. Absent = the form shows no mark row (another route, or an older Mac).
+    public var markPreset: Bool?
 
     public init(
         kind: String, label: String, ready: Bool, subtitle: String, permissionSelectable: Bool, reason: String? = nil,
-        models: [ModelOption]? = nil, defaultModel: DefaultModel? = nil, speedControl: Bool? = nil, maxControl: Bool? = nil
+        models: [ModelOption]? = nil, defaultModel: DefaultModel? = nil, speedControl: Bool? = nil, maxControl: Bool? = nil,
+        markPreset: Bool? = nil
     ) {
         self.kind = kind
         self.label = label
@@ -1749,6 +1753,7 @@ public struct AgentOption: Codable, Equatable, Hashable, Sendable {
         self.defaultModel = defaultModel
         self.speedControl = speedControl
         self.maxControl = maxControl
+        self.markPreset = markPreset
     }
 
     /// A model entry that does not decode is skipped instead of failing the whole `task.options`:
@@ -1764,6 +1769,7 @@ public struct AgentOption: Codable, Equatable, Hashable, Sendable {
         models = try? c.decodeIfPresent([Lossy<ModelOption>].self, forKey: .models)?.compactMap(\.value)
         speedControl = try? c.decodeIfPresent(Bool.self, forKey: .speedControl)
         maxControl = try? c.decodeIfPresent(Bool.self, forKey: .maxControl)
+        markPreset = try? c.decodeIfPresent(Bool.self, forKey: .markPreset)
         defaultModel = try? c.decodeIfPresent(DefaultModel.self, forKey: .defaultModel)
     }
 }
@@ -1911,6 +1917,9 @@ public struct TaskCreate: WireMessage {
     /// and the Mac then keeps Max off).
     public var allowMax: Bool?
     public var files: [String]?
+    /// The mark the task's session wears from its first report (`docs/specs/session-marks.md` D16). Only offered for an
+    /// Agent whose option says `markPreset`; the Mac checks it and arms it with the launch. Absent = none.
+    public var mark: MarkView?
     @OmitEmpty private var skillNames: [String] = []
     public var skills: [String]? {
         get { skillNames.isEmpty ? nil : skillNames }
@@ -1918,14 +1927,14 @@ public struct TaskCreate: WireMessage {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case clientMsgId, workspaceId, agentKind, permission, todoId, text, model, effort, speed, allowMax, files
+        case clientMsgId, workspaceId, agentKind, permission, todoId, text, model, effort, speed, allowMax, files, mark
         case skillNames = "skills"
     }
 
     public init(
         clientMsgId: String, workspaceId: String, agentKind: String, permission: String, todoId: String? = nil,
         model: String? = nil, effort: String? = nil, speed: TaskSpeed? = nil, allowMax: Bool? = nil,
-        files: [String]? = nil, skills: [String]? = nil, text: String
+        files: [String]? = nil, skills: [String]? = nil, mark: MarkView? = nil, text: String
     ) {
         self.clientMsgId = clientMsgId
         self.workspaceId = workspaceId
@@ -1939,6 +1948,7 @@ public struct TaskCreate: WireMessage {
         self.allowMax = allowMax
         self.files = files
         self.skills = skills
+        self.mark = mark
     }
 }
 

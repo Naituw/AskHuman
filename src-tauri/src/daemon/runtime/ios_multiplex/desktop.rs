@@ -666,6 +666,7 @@ async fn local_task(
                     skills: t.skills,
                     model: t.model,
                     effort: t.effort,
+                    mark: t.mark,
                 },
             )
             .await?;

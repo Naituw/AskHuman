@@ -18,7 +18,7 @@ use crate::ios::wire::{self, SessionEditOp};
 /// which the other Mac bounds at eight seconds.
 const REMOTE_EDIT_WAIT: Duration = Duration::from_secs(20);
 
-fn mark_of(view: &wire::MarkView) -> Mark {
+pub(super) fn mark_of(view: &wire::MarkView) -> Mark {
     Mark {
         glyph: view.glyph.clone(),
         color: view.color.clone(),

@@ -347,11 +347,13 @@ public struct TaskDraft: Sendable, Equatable {
     public var skills: [String]
     /// The display name of the picked model (the progress page shows it).
     public var modelLabel: String?
+    /// The mark the task's session wears from its first report; only an Agent that offers `markPreset` takes one.
+    public var mark: MarkView?
 
     public init(
         workspaceId: String, workspaceName: String, agentKind: String, agentLabel: String, permission: String, todoId: String? = nil,
         model: String? = nil, effort: String? = nil, modelLabel: String? = nil, speed: TaskSpeed? = nil, allowMax: Bool = false,
-        files: [UploadSource] = [], skills: [String] = [], text: String
+        files: [UploadSource] = [], skills: [String] = [], mark: MarkView? = nil, text: String
     ) {
         self.workspaceId = workspaceId
         self.workspaceName = workspaceName
@@ -367,6 +369,7 @@ public struct TaskDraft: Sendable, Equatable {
         self.files = files
         self.skills = skills
         self.modelLabel = modelLabel
+        self.mark = mark
     }
 }
 

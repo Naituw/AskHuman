@@ -310,7 +310,8 @@ const dshLaunch = ref<DshLaunchStatus | null>(null);
 const operationId = ref<string>(crypto.randomUUID());
 
 // The mark the task's session will wear (docs/specs/session-marks.md §7). It is put on the session when the Agent first
-// reports, which needs a launch id: only a terminal task has one. A desktop task, and a task of another Mac, start without.
+// reports, which needs a launch id: only a terminal task has one. A desktop task starts without. Another Mac says whether
+// its task would run in a terminal (`markPreset` of its options) and arms the mark itself; one that does not say is older.
 const markDraft = ref(draftOf(null, "red"));
 // A new epoch closes the section and forgets what was opened in it.
 const markEpoch = ref(0);
@@ -328,7 +329,11 @@ const desktopRoute = computed(() => {
       return false;
   }
 });
-const markAllowed = computed(() => !isRemoteHost.value && !!selectedKind.value && !desktopRoute.value);
+const markAllowed = computed(() => {
+  if (!selectedKind.value) return false;
+  if (!isRemoteHost.value) return !desktopRoute.value;
+  return remoteOptions.value?.agents.find((agent) => agent.kind === selectedKind.value)?.markPreset === true;
+});
 const markError = computed(() =>
   markAllowed.value && normalizeLabel(markDraft.value.label) === null ? t("sessionMarks.editor.labelInvalid", { n: MAX_LABEL_CHARS }) : "",
 );
@@ -795,7 +800,8 @@ const canLaunch = computed(() => {
       (finalTask.value.length > 0 || selectedSkills.value.length > 0) &&
       !tooLong.value &&
       !hasUnavailable.value &&
-      !maxBlocked.value
+      !maxBlocked.value &&
+      !markError.value
     );
   }
   return (
@@ -842,6 +848,7 @@ async function launch(): Promise<void> {
       rememberPermission(selectedKind.value, permissionChoice.value);
       try { localStorage.setItem(lastAgentStorageKey(), selectedKind.value); } catch { /* optional */ }
       const gen = hostGeneration;
+      const remoteMark = markAllowed.value ? markOfDraft(markDraft.value) : null;
       const created = {
         workspaceId: selectedProject.value,
         agentKind: selectedKind.value,
@@ -853,6 +860,7 @@ async function launch(): Promise<void> {
         ...(effortId.value ? { effort: effortId.value } : {}),
         ...(speed.value ? { speed: speed.value } : {}),
         ...(maxControl.value && allowMax.value ? { allowMax: true } : {}),
+        ...(remoteMark ? { mark: remoteMark } : {}),
       };
       const asked = JSON.stringify(created);
       if (unansweredCreate !== null && unansweredCreate !== asked) operationId.value = crypto.randomUUID();

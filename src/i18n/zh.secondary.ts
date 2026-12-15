@@ -1832,6 +1832,7 @@ export default {
       effortUnavailable: "所选模型不支持这个强度，请刷新设置并重新选择。",
       speedUnavailable: "当前模型或工作区不支持所选速度，请刷新设置并重新选择。",
       skillUnavailable: "有已选 Skill 已不可用，请刷新列表并移除不可用项。",
+      markInvalid: "那台 Mac 不接受这个任务的标记，请检查它的符号和标签。",
     },
     cursorModelLabel: "Cursor 模型",
     cursorModelDefault: "沿用 Cursor 默认",

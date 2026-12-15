@@ -32,6 +32,7 @@ enum TaskTexts {
         case "attachmentsUnsupported": String(localized: "Update AskHuman on this Mac to start tasks with attachments.")
         case "maxRequired": String(localized: "That model needs Max, which this task does not allow. Turn on Allow Max or choose another model.")
         case "speedUnavailable": String(localized: "That speed is no longer available on the Mac. Open the form again and choose another.")
+        case "markInvalid": String(localized: "The Mac did not accept the mark of this task. Check its symbol and label.")
         case "terminalFailed": String(localized: "The Mac could not open a terminal for the Agent.")
         case "invalid": String(localized: "The Mac did not accept this task.")
         case .some(let text) where !text.isEmpty: text

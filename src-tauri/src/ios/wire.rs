@@ -1431,6 +1431,10 @@ pub struct AgentOption {
     pub models: Option<Vec<ModelOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<DefaultModel>,
+    /// `Some(true)` = a task started now on this Agent can carry a mark (`TaskCreate::mark`): it would run in a
+    /// terminal, the only route whose session the Mac can find again. Absent = the form shows no mark row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_preset: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1525,6 +1529,11 @@ pub struct TaskCreate {
     /// A reasoning effort offered for that model (or for "Default"); absent = the Agent's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The mark the task's session wears from its first report (docs/specs/session-marks.md D16). The Mac arms it with
+    /// the launch, as its own New Task window does, so only a task that runs in a terminal can carry one
+    /// (`AgentOption::mark_preset`); on any other route it is left unused. Absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<MarkView>,
 }
 msg!(TaskCreate, t::TASK_CREATE);
 

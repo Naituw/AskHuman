@@ -850,6 +850,7 @@ fn create_task(op_id: &str, client_msg_id: &str, origin: &str) -> DesktopOp {
             text: "do it".into(),
             model: None,
             effort: None,
+            mark: None,
         })),
     }
 }

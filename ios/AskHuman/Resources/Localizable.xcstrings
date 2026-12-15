@@ -1999,6 +1999,16 @@
         }
       }
     },
+    "Check the mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查标记"
+          }
+        }
+      }
+    },
     "Check this number" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4424,6 +4434,16 @@
         }
       }
     },
+    "New session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新会话"
+          }
+        }
+      }
+    },
     "New task" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5202,6 +5222,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开启后，Agent 的提问会自动得到回复：你不在，请按它自己的判断继续。只有它确实无法继续时才会再次向你提问，那时你的手机和 Mac 会提醒你。"
+          }
+        }
+      }
+    },
+    "Once the task starts, its session wears this mark so you can tell it apart from the others." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任务启动后，它的会话会带着这个标记，方便和其他会话区分。"
           }
         }
       }
@@ -7865,6 +7895,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 只能发送部分技能列表。"
+          }
+        }
+      }
+    },
+    "The Mac did not accept the mark of this task. Check its symbol and label." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 不接受这个任务的标记，请检查它的符号和标签。"
           }
         }
       }

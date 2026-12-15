@@ -136,7 +136,7 @@ extension PhoneEngine {
             todoId: draft.todoId, model: draft.model, effort: draft.effort, speed: draft.speed,
             // Absent rather than false: the Mac then sees exactly what an older phone would send.
             allowMax: draft.allowMax ? true : nil, files: uploadIds.isEmpty ? nil : uploadIds,
-            skills: draft.skills, text: draft.text
+            skills: draft.skills, mark: draft.mark, text: draft.text
         )
         taskBodies[id] = body
         tasks.insert(

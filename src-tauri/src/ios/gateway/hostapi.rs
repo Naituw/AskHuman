@@ -129,6 +129,8 @@ pub struct TaskLaunch {
     pub model: Option<String>,
     /// A reasoning effort the phone picked; `None` leaves it to the Agent. Same status as `model`.
     pub effort: Option<String>,
+    /// The mark the new session wears; the host checks it against the vocabulary and arms it with the launch.
+    pub mark: Option<crate::ios::wire::MarkView>,
 }
 
 /// Todos offered for a workspace.

@@ -367,6 +367,7 @@ fn create(id: &str, text: &str) -> wire::TaskCreate {
         text: text.into(),
         model: None,
         effort: None,
+        mark: None,
     }
 }
 
@@ -525,6 +526,53 @@ async fn a_skill_only_task_replays_but_reordering_its_skills_conflicts() {
     assert_eq!(failed.stage, "failed");
     assert_eq!(failed.reason.as_deref(), Some("conflict"));
     assert_eq!(fx.host.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_carries_its_mark_to_the_host_and_a_different_mark_conflicts() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    let mark = wire::MarkView {
+        glyph: "R".into(),
+        color: "green".into(),
+        label: "发布".into(),
+    };
+    let mut task = create("marked", "build it");
+    task.mark = Some(mark.clone());
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    let launched = status(&mut phone).await;
+    assert_eq!(launched.stage, "launched");
+
+    // The same task asked again is the same launch, mark included.
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await, launched);
+    assert_eq!(fx.host.launches.lock().unwrap().len(), 1);
+    assert_eq!(fx.host.launches.lock().unwrap()[0].mark, Some(mark.clone()));
+
+    // Another mark, or none, under the same id is another task.
+    task.mark = Some(wire::MarkView {
+        color: "blue".into(),
+        ..mark
+    });
+    phone.send(&task).await;
+    let failed = status(&mut phone).await;
+    assert_eq!(failed.stage, "failed");
+    assert_eq!(failed.reason.as_deref(), Some("conflict"));
+    task.mark = None;
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await.reason.as_deref(), Some("conflict"));
+    assert_eq!(fx.host.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_without_a_mark_launches_without_one() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    phone.send(&create("plain", "build it")).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    assert_eq!(status(&mut phone).await.stage, "launched");
+    assert_eq!(fx.host.launches.lock().unwrap()[0].mark, None);
 }
 
 #[tokio::test(start_paused = true)]

@@ -111,6 +111,8 @@ export interface RemoteAgentOption {
   speedControl?: boolean;
   supportsFast?: boolean;
   maxControl?: boolean;
+  /** A task started now on this Agent can carry a mark (`mark` of the create body): it runs in a terminal. */
+  markPreset?: boolean;
 }
 
 export interface RemoteTaskOptions {

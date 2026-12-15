@@ -41,6 +41,16 @@ extension AppStore {
         )
     }
 
+    /// The mark page of the new task form: what it starts from and the marks to offer. The task has no session yet, so
+    /// the colour suggested is one no session of the Mac wears and the marks offered are all those in use.
+    public func newTaskMarkContext(_ composer: TaskComposer) -> MarkEditorContext {
+        MarkEditorContext(
+            current: composer.markInput?.mark,
+            suggestedColor: marksSlice.nextFreeColor(macId: composer.macId),
+            common: marksSlice.commonMarks(macId: composer.macId, skip: nil)
+        )
+    }
+
     /// Puts a mark on a session, or takes it off; returns the mark as the Mac stored it.
     @discardableResult
     public func setMark(_ mark: MarkView?, macId: String, agentKey: String) async throws -> MarkView? {

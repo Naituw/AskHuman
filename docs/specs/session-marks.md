@@ -28,7 +28,7 @@
 | D13 | 改标题 | 弹窗会话详情里可以改标题（与标记同一个编辑器）。你改的标题**钉住**：Agent 之后再命名会被拒绝并被告知停止命名 |
 | D14 | 不提供「恢复自动命名」 | 钉住后 Agent 上下文里已有「停止命名」的指令，解除钉住会让 AskHuman 与终端失去同步。标题随时可再编辑；编辑器的「还原」只撤销未保存的修改 |
 | D15 | 标题同步范围 | AskHuman → 终端（Rex / tmux / Zellij / OSC 2）→ Agent 原生界面（沿用 `native_title` 的各宿主能力）。Antigravity（语言服务器只认 Agent 自己的进程）与 Codex 桌面版线程（只有桌面版自己的工具能改打开中的线程）没有 Daemon 侧通道，不写；终端同步仅 macOS（Daemon 靠读取 Agent 进程的环境找到终端），Linux / Windows 上标记与改标题照常可用，只是不同步终端 |
-| D16 | 新任务预填 | 新建任务表单「Agent」下方一行「标记（可选）」，复用编辑器的字符 + 颜色 + 标签 + 常用标记；不含标题。只有**终端任务**有 launch id 可以追踪到会话，所以目标是另一台 Mac、或任务走桌面版（Codex / Cursor / Antigravity 桌面版、DeepSeek Harness）时整行隐藏 |
+| D16 | 新任务预填 | 新建任务表单「Agent」下方一行「标记（可选）」，复用编辑器的字符 + 颜色 + 标签 + 常用标记；不含标题。只有**终端任务**有 launch id 可以追踪到会话，所以任务走桌面版（Codex / Cursor / Antigravity 桌面版、DeepSeek Harness）时整行隐藏。目标是另一台 Mac、或在 iPhone 上新建任务时，标记随 `task.create` 的可选字段 `mark` 发给归属 Mac，由它走本机同一条「启动标记」路径；归属 Mac 在 `task.options` 里按 Agent 声明 `markPreset`（现在启动会走终端），表单据此决定显示不显示这一行，不认识这个字段的旧 Mac 也就不会显示（§9.2） |
 
 ## 3. 数据模型
 
@@ -98,6 +98,7 @@
 | P4 | Mac 互联：`marks` 能力位、`marks.state` 流、对端的 `session.edit`；接收端的镜像存储、`Op::OnMac`、远端会话的显示与编辑（§9.1–9.3）；不能带标记的行给出说明 |
 | P5 | iPhone 显示：协议与词表（Swift）、引擎里的表与持久化、角标 / 标签胶囊 / 24 个图标资源、所有显示面（§9.4） |
 | P6 | iPhone 编辑：`session.edit` 的发送、编辑器 sheet、长按菜单与 Agent 详情页入口（§9.4） |
+| P7 | 新任务预填跨设备：`task.create.mark` 与 `task.options` 的 `markPreset`；iPhone 与 Mac 的新建任务表单（目标为另一台 Mac 时）都能预设标记（§9.2、§9.4） |
 
 验收：`pnpm test`、`cargo test`、`cargo clippy -D warnings`、iOS 的 `swift test` 与 `AskHumanMarkUITests` 全绿；Dev Instance 下用假 Agent（伪造 `rex` / `tmux` / `zellij` 与 pty）验证标题同步的逐层结果；不在测试里碰真实会话或真实 home。真实会话的终端与原生标题同步由你挑一个会话改名再改回来验证。
 
@@ -106,7 +107,7 @@
 - 到达提示、小窗消息 toast、插话窗、fork 窗、待办认领徽章上的标记。
 - 其他设备本地修改自己持有的副本，或把它当成一份可离线编辑的数据：副本只读，改动一律发给归属 Mac（§9.1）。
 - 手机上编辑 Agent 的名字、或在手机上给还没有会话 ID 的请求加标记。
-- 桌面版任务（Codex / Cursor / Antigravity 桌面版、DeepSeek Harness）的新任务预填：它们用 `operation_id` 走四套不同的后端，没有 launch id，表单里该行隐藏。要支持，得先让各后端把会话 id 回给表单。
+- 桌面版任务（Codex / Cursor / Antigravity 桌面版、DeepSeek Harness）的新任务预填：它们用 `operation_id` 走四套不同的后端，没有 launch id，表单里该行隐藏（手机与另一台 Mac 的表单也一样，由 `markPreset` 决定）。要支持，得先让各后端把会话 id 回给表单。
 - Windows 上的终端标题同步。
 - Codex 桌面版的实时改名：先出内部 IPC 的评估报告，批准后才实现。
 
@@ -127,10 +128,12 @@
 | `marks.state` `{rev, marks[]}` | 本机 → 对端 | 流 `marks` 的整张表：`{key, glyph, color, label, updatedAtMs}`，最近写入的 ≤ 300 条（`MAX_SYNCED_MARKS`），按 key 排序；握手后**一定**发一次（空表也发，接收端据此清除旧副本），之后每次变化与 `resync` 时发；`rev` 单调，旧的与重复的被丢弃 |
 | `session.edit` | 对端 → 本机 | `{clientMsgId, agentKey, op: setMark \| setTitle, mark?, title?}`；`setMark` 的 `mark` 缺省表示清除；`setTitle` 带 `title`（≤ 4096 字节，空白由归属 Mac 折叠）；`agentKey` ≤ 512 字节 |
 | `session.edit.result` | 本机 → 对端 | `{clientMsgId, agentKey, op, ok, error?, mark?, title?}`：成功时 `mark` 是归属 Mac 实际保存的（大写规范化后），`title` 是 `{title, layers[]}`，`layers` 是 §5 的逐层同步结果；失败时 `error` 是一句话原因 |
+| `task.options` 的 `agents[].markPreset` | 本机 → 对端 | `true` = 现在在这个 Agent 上启动任务会走终端，可以带标记；其它情况省略。判断与启动用同一条路由规则（`agent_start::route`），所以表单显示这一行时 Mac 一定能处理 |
+| `task.create` 的 `mark` | 对端 → 本机 | `{glyph, color, label?}`，与 `marks.state` 里的字段同形。归属 Mac 先按词表校验（不合法则整个任务以 `markInvalid` 失败，什么都不会启动），再在打开终端**之前**登记为这次启动的标记，Agent 以该 launch id 上报会话时落盘（与桌面表单同一条 `LaunchMarks` 路径）。属于任务内容：同一个 `clientMsgId` 带不同的 `mark` 回 `conflict` |
 
 - 幂等：`session.edit` 走与 `task.create`、`follow.set` 同一份网关日志（`clientMsgId` + 内容哈希）。重复消息回放原结果；同 ID 不同内容回 `conflict`；原请求仍在执行时不重复执行；日志里有记录却没有结果（Mac 重启过）回 `interrupted`。
 - 不认识这些消息的旧 Mac / 旧 App 看不到能力位，什么也不会收到；新的一端对旧 Mac 的行为是置灰并说明「版本较旧」，不发送。
-- 夹具在 `ios/Fixtures/wire-v1/messages.json`（hello / hello.ack、`marks.state` 空表与有表、`session.edit` 设置 / 清除标记与改标题、`session.edit.result` 各种结果），Rust 与 Swift 都跑。
+- 夹具在 `ios/Fixtures/wire-v1/messages.json`（hello / hello.ack、`marks.state` 空表与有表、`session.edit` 设置 / 清除标记与改标题、`session.edit.result` 各种结果、带 `markPreset` 的 `task.options` 与带 `mark` 的 `task.create`），Rust 与 Swift 都跑。
 
 ### 9.3 其他 Mac（接收端）
 
@@ -145,4 +148,5 @@
 - **词表**：Swift 的颜色 / 图标 / 长度由 `scripts/gen-session-mark-vocab-swift.mjs` 从 `sessionMarkVocab.json` 生成（`--check` 在 `lint-repo-invariants` 里跑），`SessionMarkCases` 测试在 Swift 里跑 `sessionMarkCases.json` 的全部用例。
 - **编辑**：长按任意一行（收件箱、Agent、历史、请求页头、历史详情头）→「编辑标记与标题…」「清除标记」；Agent 详情页右上角的标签按钮点一下打开编辑器，长按出同一个菜单。编辑器是一个 sheet：预览行、标题、符号输入、24 个内置图标、10 个颜色、标签、常用标记（本机已在用的、按次数排序，不含当前这条）、清除；没有标记时建议一个本机还没人用的颜色。**保存只发改动的部分**：先标记、后标题；标题保存后 sheet 保持打开，展示 AskHuman / 终端 / Agent 原生三层的同步结果，点「完成」关闭；只改标记则直接关闭。失败时错误留在 sheet 里（归属 Mac 的拒绝原因原样显示），已经成功的那一半不会重发。
 - 手机不能编辑时（Mac 离线、版本较旧、已取消配对）长按菜单里是一条置灰的说明；点 Agent 详情页的按钮会弹出同样的说明。
+- **新任务**：新建任务表单在「Agent」之后有一行「标记」，只在所选 Agent 的 `markPreset` 为 true 时出现；点进去是和编辑器共用的字段页（`SessionMarkFields`：符号、24 个图标、颜色、标签、常用标记、清除），改动即时写进表单（`TaskComposer.markInput`），行上显示结果。标记只属于这一个表单（和「允许 Max」一样，不会记到下一个任务）；符号或标签 Mac 不会接受时，行上提示「检查标记」并且不能开始。换 Agent 后标记留在表单里，只是对不能带标记的 Agent 不发送；换 Mac 清空。Mock 后端会在任务匹配到会话时把标记落到新会话上，供 UI 测试验证。
 - 对应的 `RemoteBackend` 接口与 `MockBackend` 的 `marks` 场景（`-AHMock YES -AHScenario marks`，另有 `-AHFailSessionEdit <原因>` 让下一次编辑被拒绝）供预览与 UI 测试使用。

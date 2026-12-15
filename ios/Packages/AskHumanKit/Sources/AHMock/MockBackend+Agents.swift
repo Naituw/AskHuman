@@ -208,6 +208,14 @@ extension MockBackend {
         publish()
         await pause(0.5)
         var options = MockData.taskOptions(macId: macId, models: offersModels, maxControl: offersMaxControl)
+        if state.macs.first(where: { $0.id == macId })?.caps.sessionMarks == true {
+            // A Mac that draws marks arms one for a task that runs in a terminal: not for the Codex App.
+            options.agents = options.agents.map { agent in
+                var agent = agent
+                if agent.ready, agent.kind != "codex" { agent.markPreset = true }
+                return agent
+            }
+        }
         options.attachmentsSupported = offersTaskAttachments ? true : nil
         state.taskOptions[macId] = .ready(options)
         publish()
@@ -320,6 +328,12 @@ extension MockBackend {
         let item = AgentItem(macId: task.macId, macName: mac?.name ?? "Mac", view: view)
         launchedDrafts[item.id] = draft
         state.agents.insert(item, at: 0)
+        if let mark = draft.mark {
+            // The Mac puts the mark of the launch on the session when its Agent first reports.
+            var entries = state.marks.entries(macId: task.macId)
+            entries.append(MarkEntry(key: key, glyph: mark.glyph, color: mark.color, label: mark.label, updatedAtMs: UInt64(ms)))
+            state.marks.set(macId: task.macId, entries: entries)
+        }
         state.tasks[index].stage = "watching"
         state.tasks[index].agentKey = key
         publish()

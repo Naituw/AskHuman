@@ -251,6 +251,80 @@ final class AskHumanMarkUITests: XCTestCase {
         XCTAssertTrue(gone("mark-editor"))
     }
 
+    // MARK: the mark of a new task
+
+    func testTheNewTaskFormOffersAMarkForAnAgentThatRunsInATerminal() throws {
+        launch(extra: ["-AHNewTask", "YES"])
+        requireElement("task-agent-claude")
+        XCTAssertTrue(element("task-mark").waitForExistence(timeout: 20), "Claude would start in a terminal")
+        XCTAssertTrue(element("task-mark").label.contains(localized("None", "无")), element("task-mark").label)
+        shot("task-form-mark-row")
+        requireElement("task-agent-codex").tap()
+        XCTAssertTrue(gone("task-mark"), "the Codex App has no launch id to find the session by")
+        requireElement("task-agent-claude").tap()
+        XCTAssertTrue(element("task-mark").waitForExistence(timeout: 20), "the row is back with an Agent that can carry a mark")
+    }
+
+    func testAnOldMacOffersNoMarkInTheNewTaskForm() throws {
+        launch(scenario: "demo", extra: ["-AHNewTask", "YES"])
+        requireElement("task-agent-claude")
+        XCTAssertFalse(element("task-mark").waitForExistence(timeout: 3), "a Mac that predates marks does not say it can carry one")
+    }
+
+    func testAMarkMadeInTheFormGoesOnTheSessionOfTheTask() throws {
+        launch(extra: ["-AHNewTask", "YES"])
+        requireElement("task-agent-claude")
+        requireElement("task-mark").tap()
+        requireElement("task-mark-page")
+        shot("task-mark-page")
+        reveal("mark-icon-rocket").tap()
+        reveal("mark-color-violet").tap()
+        reveal("mark-editor-label")
+        replaceText(in: element("mark-editor-label"), with: "Beta")
+        shot("task-mark-page-filled")
+        app.navigationBars[localized("Mark", "标记")].buttons.firstMatch.tap()
+
+        // The form shows the mark that was made.
+        XCTAssertTrue(element("task-mark").waitForExistence(timeout: 20))
+        XCTAssertTrue(element("task-mark").label.contains("Beta"), element("task-mark").label)
+        shot("task-form-with-mark")
+
+        reveal("task-permission-default")
+        requireElement("task-permission-default").tap()
+        let field = reveal("task-text")
+        field.tap()
+        field.typeText("Write the release notes")
+        requireElement("task-start").tap()
+        _ = requireElement("task-progress")
+        requireElement("task-close").tap()
+
+        // The session the task became wears the mark as soon as the Mac knows it.
+        XCTAssertTrue(text("Beta").waitForExistence(timeout: 30), "the new session's row carries the label of the mark")
+        shot("task-session-with-mark")
+    }
+
+    func testAMarkTheMacWouldRefuseKeepsTheTaskFromStarting() throws {
+        launch(extra: ["-AHNewTask", "YES"])
+        requireElement("task-agent-claude")
+        requireElement("task-mark").tap()
+        requireElement("task-mark-page")
+        let glyph = reveal("mark-editor-glyph")
+        glyph.tap()
+        glyph.typeText("ab")
+        XCTAssertTrue(element("mark-editor-glyph-invalid").waitForExistence(timeout: 10), "the page says why")
+        app.navigationBars[localized("Mark", "标记")].buttons.firstMatch.tap()
+        XCTAssertTrue(element("task-mark").waitForExistence(timeout: 20))
+        XCTAssertTrue(element("task-mark").label.contains(localized("Check the mark", "检查标记")), element("task-mark").label)
+        shot("task-form-bad-mark")
+        reveal("task-permission-default")
+        requireElement("task-permission-default").tap()
+        let field = reveal("task-text")
+        field.tap()
+        field.typeText("Write the release notes")
+        requireElement("task-start")
+        XCTAssertFalse(button("task-start").isEnabled, "two characters are not a symbol")
+    }
+
     // MARK: the menu of a row
 
     func testALongPressOnARowOffersTheEditor() throws {

@@ -482,7 +482,10 @@
       {"id": "terminal", "state": "skipped", "detail": "the Agent is not running"},
       {"id": "native", "state": "queued", "detail": "the Agent takes it up by itself", "level": "later"}
     ]}}},
-    {"type": "session.edit.result", "name": "refused", "body": {"clientMsgId": "m4", "agentKey": "claude:s1", "op": "setTitle", "ok": false, "error": "the title is empty"}}
+    {"type": "session.edit.result", "name": "refused", "body": {"clientMsgId": "m4", "agentKey": "claude:s1", "op": "setTitle", "ok": false, "error": "the title is empty"}},
+    {"type": "task.options", "name": "mark-preset", "body": {"enabled": true, "permissionMode": "ask", "workspaces": [], "agents": [{"kind": "claude", "label": "Claude Code", "ready": true, "subtitle": "hooks", "permissionSelectable": true, "markPreset": true}, {"kind": "antigravity", "label": "Antigravity", "ready": true, "subtitle": "App", "permissionSelectable": true}]}},
+    {"type": "task.create", "name": "with-mark", "body": {"clientMsgId": "c15", "workspaceId": "w1", "agentKind": "claude", "permission": "default", "text": "Do the thing", "mark": {"glyph": "R", "color": "green", "label": "发布"}}},
+    {"type": "task.create", "name": "with-icon-mark", "body": {"clientMsgId": "c16", "workspaceId": "w1", "agentKind": "claude", "permission": "yolo", "text": "Do the thing", "mark": {"glyph": "i:rocket", "color": "teal"}}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
   "trafficUsageSamples": [

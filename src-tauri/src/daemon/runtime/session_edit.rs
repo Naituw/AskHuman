@@ -96,7 +96,7 @@ impl LaunchMarks {
     }
 }
 
-fn arm_launch_mark(
+pub(super) fn arm_launch_mark(
     state: &Arc<ServerState>,
     kind: AgentKind,
     launch_id: &str,

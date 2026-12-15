@@ -859,6 +859,7 @@ pub fn sample_choices() -> TaskChoices {
             agents: vec![wire::AgentOption {
                 speed_control: None,
                 max_control: None,
+                mark_preset: None,
                 kind: "claude".into(),
                 label: "Claude Code".into(),
                 ready: true,
