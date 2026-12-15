@@ -4,6 +4,8 @@
 > 宿主环境：macOS (`darwin-arm64`) · Cursor `3.33.23`（commit `2e11a4762cfadb754c867325465bb36973a214ed`，buildDate `2026-12-04T06:34:24.000Z`）· AskHuman `v0.20.0`
 > 调查方式：本机真实会话/日志取证 + Cursor 安装包只读静态分析（未执行任何 Cursor Agent 任务，未绕过任何安全机制）
 
+> **2026-12-15 更新（Cursor 3.34.8，离线验证）**。下文 §3.3–3.6 关于无法阻止唤醒的结论需要区分消息来源。Cursor 界面没有全局开关，但 AskHuman 自己调用 Molten 的 `SendMessage` 时可以设置 §3.3 提到的 `turnOptions.singleTurn`。开启会话防护后，AskHuman 新建任务和追发消息都传 `true`，关闭时省略该字段。宿主在安排新回合前过滤后台 Shell 完成通知，保留子 Agent 通知和 Stop 钩子的继续消息，同时停用 `/goal` 自动续跑。在 Cursor 输入框直接发起下一轮时，界面会重新生成参数，原有命令接管和结束后拦截仍有必要。
+
 ---
 
 ## 1. 现象与时间线复盘

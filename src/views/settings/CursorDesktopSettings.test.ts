@@ -48,6 +48,8 @@ it("defaults off with nothing under the switch, and keeps the global Desktop sco
   expect((row.get("input").element as HTMLInputElement).checked).toBe(false);
   expect(row.find('#cursor-desktop [role="status"]').exists()).toBe(false);
   expect(shown(row)).toContain("all local Cursor Desktop chats");
+  expect(shown(row)).toContain("stops /goal from continuing automatically");
+  expect(shown(row)).toContain("tasks and follow-ups sent through AskHuman");
   expect(shown(row)).toContain("Terminal CLI is not covered");
   expect(shown(row)).toContain("experimental");
   expect(shown(row)).toContain("after checks pass");
@@ -61,6 +63,8 @@ it("says behind the \"i\" that taking over long commands may add permission appr
   expect(shown(row)).toContain("outside Run Everything mode it may add permission approvals");
   i18n.global.locale.value = "zh";
   await flushPromises();
+  expect(shown(row)).toContain("通过 AskHuman 新建任务或追发消息");
+  expect(shown(row)).toContain("/goal 也不会自动继续");
   expect(shown(row)).toContain("等待时间超过 10 秒");
   expect(shown(row)).toContain("AskHuman 会接管等待");
   expect(shown(row)).toContain("「Run Everything」以外的权限模式下可能增加权限审批");

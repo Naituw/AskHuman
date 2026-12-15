@@ -1102,6 +1102,25 @@ async fn best_effort_delete_session(socket_path: &Path, session_id: &str) -> boo
     .is_ok()
 }
 
+#[cfg(target_os = "macos")]
+fn single_turn_enabled() -> bool {
+    super::configured(&crate::config::AppConfig::load_without_secrets().cursor_desktop)
+}
+
+/// Molten replaces these options on each send. On 3.34.8 singleTurn filters shell
+/// completions before they can start a turn and also disables automatic goal continuation.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn turn_options(single_turn: bool) -> Value {
+    let mut options = json!({
+        "hostFiresTurnHooks": true,
+        "enableAgentRetries": true,
+    });
+    if single_turn {
+        options["singleTurn"] = json!(true);
+    }
+    options
+}
+
 /// Create a new task in Cursor 3.33+ Molten via `agent-host-daemon` (`daemon.sock`) using the
 /// normalized request payload produced by [`super::create`].
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -1110,6 +1129,7 @@ pub(super) async fn create_at(
     molten_dir: Option<&Path>,
     request: Value,
     deadline: Instant,
+    single_turn: bool,
 ) -> super::create::Reply {
     use super::create::Reply;
 
@@ -1415,10 +1435,7 @@ pub(super) async fn create_at(
         "clientInstanceId": endpoint.client_instance_id,
         "text": text,
         "messageId": session_id,
-        "turnOptions": {
-            "hostFiresTurnHooks": true,
-            "enableAgentRetries": true,
-        },
+        "turnOptions": turn_options(single_turn),
     });
     if let Some(mid) = &resolved_model_id {
         send_body["modelId"] = json!(mid);
@@ -1478,7 +1495,14 @@ pub(super) async fn create(request: Value, deadline: Instant) -> super::create::
         crate::paths::cursor_agent_host_dirs(),
         molten_dir.as_deref(),
     );
-    create_at(endpoint, molten_dir.as_deref(), request, deadline).await
+    create_at(
+        endpoint,
+        molten_dir.as_deref(),
+        request,
+        deadline,
+        single_turn_enabled(),
+    )
+    .await
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -1698,6 +1722,7 @@ pub(super) async fn send_message_at(
     session_id: &str,
     id: &str,
     text: &str,
+    single_turn: bool,
 ) -> super::MessageResult {
     let Some(endpoint) = endpoint else {
         return super::MessageResult::Rejected("nativeUnavailable".into());
@@ -1742,10 +1767,7 @@ pub(super) async fn send_message_at(
         "clientInstanceId": endpoint.client_instance_id,
         "text": text,
         "messageId": id,
-        "turnOptions": {
-            "hostFiresTurnHooks": true,
-            "enableAgentRetries": true,
-        },
+        "turnOptions": turn_options(single_turn),
     });
     if let Some(mid) = &resolved_model_id {
         send_body["modelId"] = json!(mid);
@@ -1792,7 +1814,15 @@ pub(super) async fn send_message(session_id: &str, id: &str, text: &str) -> supe
         molten_dir.as_deref(),
         Some(session_id),
     );
-    send_message_at(endpoint, molten_dir.as_deref(), session_id, id, text).await
+    send_message_at(
+        endpoint,
+        molten_dir.as_deref(),
+        session_id,
+        id,
+        text,
+        single_turn_enabled(),
+    )
+    .await
 }
 
 // ---- Model Catalog Conversion (`ListModels` -> `MaxCatalog` & `AgentCatalog`) ----
@@ -2515,6 +2545,7 @@ mod tests {
             Some(&molten_dir),
             dry_req,
             Instant::now() + Duration::from_secs(5),
+            true,
         )
         .await;
         assert!(matches!(dry_reply, super::super::create::Reply::DryRun(_)));
@@ -2545,6 +2576,7 @@ mod tests {
             Some(&molten_dir),
             start_req,
             Instant::now() + Duration::from_secs(5),
+            true,
         )
         .await;
         match started {
@@ -2561,6 +2593,7 @@ mod tests {
             "22222222-2222-2222-2222-222222222222",
             "msg-2",
             "follow up prompt",
+            false,
         )
         .await;
         assert!(matches!(
@@ -2613,6 +2646,7 @@ mod tests {
             Some(&molten_dir),
             default_model_req,
             Instant::now() + Duration::from_secs(5),
+            false,
         )
         .await;
         assert!(matches!(
@@ -2647,6 +2681,7 @@ mod tests {
             "44444444-4444-4444-4444-444444444444",
             "msg-4",
             "follow up without ListSessions model",
+            true,
         )
         .await;
         assert!(matches!(
@@ -2690,6 +2725,7 @@ mod tests {
             "44444444-4444-4444-4444-444444444444",
             "msg-5",
             "must not queue while running",
+            true,
         )
         .await;
         assert!(matches!(
@@ -2697,6 +2733,18 @@ mod tests {
             super::super::MessageResult::Rejected(ref reason) if reason == "stateChanged"
         ));
 
+        // Opening and follow-up messages both use the preference at send time. A dry run
+        // and a busy session must not send any message, even with protection enabled.
+        let recorded = calls.lock().unwrap();
+        let options: Vec<_> = recorded
+            .iter()
+            .filter(|(path, _)| path == "/agent.v1.AgentHostService/SendMessage")
+            .map(|(_, body)| body.pointer("/turnOptions/singleTurn"))
+            .collect();
+        assert_eq!(
+            options,
+            [Some(&json!(true)), None, None, Some(&json!(true))]
+        );
         server.abort();
     }
 
