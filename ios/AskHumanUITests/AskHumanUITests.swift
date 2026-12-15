@@ -477,6 +477,53 @@ final class AskHumanUITests: XCTestCase {
         )
     }
 
+    /// Answering out of order: "Next" skips already-answered questions and switches straight to
+    /// "Send" once no unanswered question remains ahead (including when scrolled back up).
+    func testNextSkipsAlreadyAnsweredQuestionsAndShowsSendWhenDone() {
+        launch()
+        openRequest("req-migration")
+        _ = requireElement("next-button")
+        // Answer Q1 first, then scroll back to Q0 and answer Q0.
+        tapOption("option-1-0")
+        scrollToTop()
+        tapOption("option-0-0")
+        // Q1 is already answered: tapping Next from Q0 must skip Q1 and land directly on Q2.
+        requireElement("next-button").tap()
+        XCTAssertTrue(
+            waitUntil { self.isBetweenTheBars("answer-text-2") && self.element("send-button").exists },
+            "tapping Next from Q0 skips already-answered Q1 and lands on Q2 with Send"
+        )
+        // Answer Q2 so all three questions are answered, then scroll back to the top.
+        type("Final answer.", into: "answer-text-2")
+        XCTAssertTrue(answeredCount().contains("3/3"))
+        scrollToTop()
+        XCTAssertTrue(
+            element("send-button").waitForExistence(timeout: 3),
+            "scrolling back up when all questions are answered keeps Send instead of reverting to Next"
+        )
+        XCTAssertFalse(element("next-button").exists)
+    }
+
+    /// Typing in Q0 when Q1 is already answered and Q2 is plain text hands the keyboard straight to Q2.
+    func testNextCarriesKeyboardAcrossAnsweredMiddleQuestion() {
+        launch()
+        openRequest("req-migration")
+        _ = requireElement("next-button")
+        tapOption("option-1-0")
+        scrollToTop()
+        type("Question one.", into: "answer-text-0")
+        XCTAssertTrue(keyboardIsUp())
+        requireElement("next-button").tap()
+        XCTAssertTrue(
+            waitUntil { self.isBetweenTheBars("answer-text-2") && self.element("send-button").exists },
+            "Next carries focus from Q0 past answered Q1 straight to plain-text Q2"
+        )
+        XCTAssertTrue(keyboardIsUp(), "keyboard stays up for plain-text Q2")
+        app.typeText("Skipped middle.")
+        XCTAssertTrue(typedText("answer-text-2").contains("Skipped middle"))
+        XCTAssertTrue(answeredCount().contains("3/3"))
+    }
+
     func testTheHintOfAnIncompleteSelectOnlyFormLeadsToTheFirstOpenQuestion() {
         launch("strict")
         openRequest("req-strict")

@@ -188,4 +188,99 @@ final class QuestionNavigatorTests: XCTestCase {
         XCTAssertEqual(QuestionNavigator.reveal(1, in: tall), Target(question: 1, anchor: .top))
         XCTAssertNil(QuestionNavigator.reveal(5, in: below))
     }
+
+    // MARK: skipping already-answered questions
+
+    func testNextUnansweredFindsFirstUnansweredStrictlyAfterAnchor() {
+        XCTAssertEqual(QuestionNavigator.nextUnanswered(after: 0, count: 4, answered: [1]), 2)
+        XCTAssertEqual(QuestionNavigator.nextUnanswered(after: 1, count: 4, answered: [1]), 2)
+        XCTAssertEqual(QuestionNavigator.nextUnanswered(after: 2, count: 4, answered: [1]), 3)
+        XCTAssertNil(QuestionNavigator.nextUnanswered(after: 3, count: 4, answered: [1]))
+        XCTAssertNil(QuestionNavigator.nextUnanswered(after: 0, count: 4, answered: [1, 2, 3]))
+        XCTAssertEqual(QuestionNavigator.nextUnanswered(after: 0, count: 4, answered: [0, 2, 3]), 1)
+        XCTAssertNil(QuestionNavigator.nextUnanswered(after: 1, count: 4, answered: [0, 2, 3]))
+        XCTAssertNil(QuestionNavigator.nextUnanswered(after: 0, count: 1, answered: []))
+        XCTAssertNil(QuestionNavigator.nextUnanswered(after: -1, count: 3, answered: []))
+        XCTAssertNil(QuestionNavigator.nextUnanswered(after: 5, count: 3, answered: []))
+    }
+
+    func testAnchoredNextSkipsAlreadyAnsweredQuestions() {
+        // Q1 is already answered; from Q0, Next skips Q1 and lands directly on Q2.
+        XCTAssertEqual(
+            QuestionNavigator.next(after: 0, in: three(first: 110), count: 3, answered: [1]),
+            Target(question: 2, anchor: .top)
+        )
+        // When the skipped-to unanswered target is already top-aligned and fully visible, stay and flash.
+        let aligned = viewport([card(-580, 330), card(-234, 330), card(112, 300)])
+        XCTAssertEqual(
+            QuestionNavigator.next(after: 0, in: aligned, count: 3, answered: [1]),
+            Target(question: 2, anchor: .stay)
+        )
+        // When every subsequent question is answered, even a tall unanswered non-last anchor has no target.
+        let tallFirst = viewport([card(112, 900), card(1028, 300), card(1344, 300)])
+        XCTAssertNil(
+            QuestionNavigator.next(after: 0, in: tallFirst, count: 3, answered: [1, 2], hasReachedEnd: false)
+        )
+        // Forward-only: an earlier unanswered Q0 is not wrapped back to from Q2, and an answered tall last
+        // question does not scroll to its bottom.
+        let tallLast = viewport([card(-234, 330), card(112, 900)])
+        XCTAssertNil(
+            QuestionNavigator.next(after: 1, in: tallLast, count: 2, answered: [1], hasReachedEnd: false)
+        )
+    }
+
+    func testViewportNextSkipsAlreadyAnsweredQuestions() {
+        // Q0 is at top, Q1 is answered, Q2 is unanswered below: skip Q1 and land on Q2.
+        XCTAssertEqual(
+            QuestionNavigator.next(in: three(first: 110), count: 3, answered: [1]),
+            Target(question: 2, anchor: .top)
+        )
+        // Long message hides all cards; Q0 is already answered so Next jumps straight to unanswered Q1.
+        XCTAssertEqual(
+            QuestionNavigator.next(in: three(first: 900), count: 3, answered: [0]),
+            Target(question: 1, anchor: .top)
+        )
+        // When all questions are answered, Next has no target even from the top of the page.
+        XCTAssertNil(QuestionNavigator.next(in: three(first: 110), count: 3, answered: [0, 1, 2], hasReachedEnd: false))
+        XCTAssertNil(QuestionNavigator.next(in: three(first: 900), count: 3, answered: [0, 1, 2], hasReachedEnd: false))
+        // An already-answered tall last question does not require a bottom scroll.
+        let tallLast = viewport([card(-234, 330), card(112, 900)])
+        XCTAssertNil(QuestionNavigator.next(in: tallLast, count: 2, answered: [1], hasReachedEnd: false))
+    }
+
+    func testShowsSendSwitchesDirectlyWhenNoUnansweredQuestionRemainsAhead() {
+        // All questions answered: Send stays shown even when editing Q0 or scrolled back to top.
+        XCTAssertTrue(
+            QuestionNavigator.showsSend(in: three(first: 110), count: 3, anchor: 0, answered: [0, 1, 2], lastReady: true)
+        )
+        XCTAssertTrue(
+            QuestionNavigator.showsSend(in: three(first: 110), count: 3, anchor: nil, answered: [0, 1, 2], lastReady: true)
+        )
+        XCTAssertTrue(
+            QuestionNavigator.showsSend(in: three(first: 900), count: 3, anchor: nil, answered: [0, 1, 2], lastReady: true)
+        )
+        // Q1 and Q2 already answered, Q0 unanswered: editing Q0 shows Send (nothing unanswered ahead),
+        // while scrolling above a long message that hides Q0 still shows Next to reveal Q0.
+        XCTAssertTrue(
+            QuestionNavigator.showsSend(in: three(first: 110), count: 3, anchor: 0, answered: [1, 2], lastReady: true)
+        )
+        XCTAssertFalse(
+            QuestionNavigator.showsSend(in: three(first: 900), count: 3, anchor: nil, answered: [1, 2], lastReady: true)
+        )
+        // Q0 and Q2 answered, Q1 still unanswered: Next stays shown on Q0, then switches to Send once Q1 is answered.
+        XCTAssertFalse(
+            QuestionNavigator.showsSend(in: three(first: 110), count: 3, anchor: 0, answered: [0, 2], lastReady: true)
+        )
+        XCTAssertTrue(
+            QuestionNavigator.showsSend(in: three(first: -236), count: 3, anchor: 1, answered: [0, 1, 2], lastReady: true)
+        )
+        // Q0 and Q1 answered, Q2 still unanswered: Next stays shown on Q0 so tapping it skips Q1 to Q2.
+        XCTAssertFalse(
+            QuestionNavigator.showsSend(in: three(first: 110), count: 3, anchor: 0, answered: [0, 1], lastReady: false)
+        )
+        // Forward-only on last question: Q0 unanswered, Q1 and Q2 answered shows Send without wrapping.
+        XCTAssertTrue(
+            QuestionNavigator.showsSend(in: three(first: -500), count: 3, anchor: 2, answered: [1, 2], lastReady: true)
+        )
+    }
 }

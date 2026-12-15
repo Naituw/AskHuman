@@ -3,14 +3,17 @@ import CoreGraphics
 /// Where the "Next" button of a multi-question form leads (spec `ios-answer-flow.md` F1–F7, F12–F13).
 ///
 /// The model keeps one unified rule:
+/// - **Only unanswered questions are targeted**: already-answered questions are skipped, matching the
+///   Mac popup's forward `Cmd+Return` search (`nextUnansweredAfter`).
 /// - **When the user has a current question anchor** (from toggling an option, typing or focusing a
 ///   text field—even after dismissing the keyboard—adding/removing an attachment, picking a todo,
-///   or landing via a prior "Next" tap), "Next" strictly advances to `anchor + 1` and aligns its
-///   top below the navigation bar. It never bounces back to the question just worked on.
+///   or landing via a prior "Next" tap), "Next" strictly advances to the first unanswered question
+///   after `anchor` and aligns its top below the navigation bar. It never bounces back to the
+///   question just worked on.
 /// - **When there is no anchor** (fresh open, or after the user deliberately scrolled away), "Next"
-///   skips cards whose top is already at/above the reading zone (`minY <= top + topLeadIn`) or
-///   whose bottom is already comfortably on screen (`maxY <= bottom + bottomTolerance`), and leads
-///   to the first card after them, top-aligned.
+///   skips answered cards, cards whose top is already at/above the reading zone
+///   (`minY <= top + topLeadIn`), and cards whose bottom is already comfortably on screen
+///   (`maxY <= bottom + bottomTolerance`), and leads to the first remaining card, top-aligned.
 /// - **One tap, one question**: tall cards are no longer split into a two-step top-then-bottom
 ///   scroll that flashes the same card twice. The sole bottom-scroll exception is an unanswered
 ///   tall *last* question whose bottom has not been seen yet (`!hasReachedEnd`): tapping "Next"
@@ -68,16 +71,35 @@ public enum QuestionNavigator {
     /// Tolerance around `viewport.top + topPadding` to treat a card as already top-aligned.
     private static let alignedTolerance: CGFloat = 8
 
+    /// The first unanswered question strictly after `question`, or `nil` when every subsequent
+    /// question is already answered (or `question` is the last question).
+    public static func nextUnanswered(
+        after question: Int,
+        count: Int,
+        answered: Set<Int>
+    ) -> Int? {
+        guard count > 1, (0..<count).contains(question), question + 1 < count else { return nil }
+        return ((question + 1)..<count).first { !answered.contains($0) }
+    }
+
     /// The target of "Next" when no interaction anchor is active (fresh open or after manual scroll).
-    public static func next(in viewport: Viewport, count: Int, hasReachedEnd: Bool = true) -> Target? {
+    /// Skips questions already in `answered`.
+    public static func next(
+        in viewport: Viewport,
+        count: Int,
+        answered: Set<Int> = [],
+        hasReachedEnd: Bool = true
+    ) -> Target? {
         guard count > 1 else { return nil }
         for question in 0..<count {
+            if answered.contains(question) { continue }
             guard let frame = viewport.cards[question] else { continue }
             if frame.minY <= viewport.top + topLeadIn { continue }
             if frame.maxY <= viewport.bottom + bottomTolerance { continue }
             return Target(question: question, anchor: .top)
         }
         if !hasReachedEnd,
+           !answered.contains(count - 1),
            let last = viewport.cards[count - 1],
            last.maxY > viewport.bottom + bottomTolerance {
             return Target(question: count - 1, anchor: .bottom, flash: false)
@@ -88,23 +110,26 @@ public enum QuestionNavigator {
     /// The target of "Next" when the user's current question anchor is known (e.g. option tapped,
     /// text typed or focused, attachment changed, or previous "Next" landing).
     ///
-    /// Always advances strictly past `question` (never bounces back to `question`), except when
-    /// `question` is an unanswered tall last question whose bottom still blocks "Send".
+    /// Always advances strictly past `question` to the next unanswered question (never bouncing back
+    /// to `question` or landing on an already-answered question), except when `question` is an
+    /// unanswered tall last question whose bottom still blocks "Send".
     public static func next(
         after question: Int,
         in viewport: Viewport,
         count: Int,
+        answered: Set<Int> = [],
         hasReachedEnd: Bool = true
     ) -> Target? {
         guard count > 1, (0..<count).contains(question) else { return nil }
-        let target = question + 1
-        if target < count {
+        if let target = nextUnanswered(after: question, count: count, answered: answered) {
             guard let frame = viewport.cards[target] else { return nil }
             let alreadyTopAligned = abs(frame.minY - (viewport.top + topPadding)) <= alignedTolerance
             let bottomVisible = frame.maxY <= viewport.bottom + bottomTolerance
             return Target(question: target, anchor: alreadyTopAligned && bottomVisible ? .stay : .top)
         }
-        if !hasReachedEnd,
+        if question == count - 1,
+           !hasReachedEnd,
+           !answered.contains(question),
            let last = viewport.cards[question],
            last.maxY > viewport.bottom + bottomTolerance {
             return Target(question: question, anchor: .bottom, flash: false)
@@ -117,29 +142,42 @@ public enum QuestionNavigator {
     ///
     /// Unlike the old one-way latch, this dynamically follows where the user actually is so tapping
     /// the bottom-right button while reading or editing an earlier question can never accidentally
-    /// submit an incomplete form:
+    /// submit an incomplete form, while never forcing the user to step through already-answered
+    /// questions:
     /// - Single question (`count <= 1`): always `true`.
-    /// - Active anchor before the last question (`anchor < count - 1`): `false` ("Next"), even if
-    ///   the last question happens to be visible further down on a tall screen.
+    /// - Active anchor with an unanswered question after it: `false` ("Next"), even if that
+    ///   question happens to peek into view on a tall screen.
+    /// - Active anchor before the last question with every subsequent question already answered:
+    ///   `true` ("Send"), matching Mac popup's `cmdEnterWillSubmit`.
     /// - Active anchor on the last question (`anchor == count - 1`): `true` ("Send") when the last
     ///   question is ready (`lastReady`: answered or focused) or its bottom is within
     ///   `bottomTolerance` of `viewport.bottom`.
     /// - No anchor (`anchor == nil`, fresh open or after scrolling back): `true` iff no unreached
-    ///   question remains below (`next(in:count:hasReachedEnd: false) == nil`).
+    ///   unanswered question remains below (`next(in:count:answered:hasReachedEnd: lastReady) == nil`).
     public static func showsSend(
         in viewport: Viewport,
         count: Int,
         anchor: Int?,
+        answered: Set<Int> = [],
         lastReady: Bool
     ) -> Bool {
         guard count > 1 else { return true }
         if let anchor {
-            guard anchor >= count - 1 else { return false }
-            if lastReady { return true }
+            guard (0..<count).contains(anchor) else {
+                return next(in: viewport, count: count, answered: answered, hasReachedEnd: lastReady) == nil
+            }
+            if nextUnanswered(after: anchor, count: count, answered: answered) != nil {
+                return false
+            }
+            if anchor < count - 1 {
+                // Every subsequent question (including the last) is already answered.
+                return true
+            }
+            if lastReady || answered.contains(count - 1) { return true }
             guard let last = viewport.cards[count - 1] else { return false }
             return last.maxY <= viewport.bottom + bottomTolerance
         }
-        return next(in: viewport, count: count, hasReachedEnd: false) == nil
+        return next(in: viewport, count: count, answered: answered, hasReachedEnd: lastReady) == nil
     }
 
     /// How to bring a given question into view (e.g. the select-only "Every question needs a

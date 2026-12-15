@@ -106,6 +106,9 @@ struct SessionRequestPage: View {
                 tracker.setAnchor(owner: owner.id, question: q)
             }
         }
+        .onChange(of: composer.answeredQuestions) { _, _ in
+            tracker.refreshNavigation()
+        }
         .onChange(of: focused) { _, active in
             if let active {
                 tracker.setFocused(owner: active.requestID, question: active.subquestion)
@@ -516,9 +519,10 @@ struct SessionRequestPage: View {
     /// "Next" (spec `ios-answer-flow.md` F1–F7, F12–F13).
     ///
     /// Uses the unified current-question anchor (keyboard focus, last edited question, or last
-    /// "Next" landing) so it strictly advances past what the user just worked on and aligns each
-    /// target to the top below the navigation bar. Only falls back to viewport position when no
-    /// anchor is active (fresh open or after deliberate manual scrolling).
+    /// "Next" landing) so it strictly advances past what the user just worked on to the next
+    /// unanswered question (skipping already-answered ones) and aligns each target to the top below
+    /// the navigation bar. Only falls back to viewport position when no anchor is active (fresh open
+    /// or after deliberate manual scrolling).
     private func next(_ composer: AnswerComposer, owner: String) {
         // A second press while the keyboard is still being taken away would work out the same step twice.
         guard !tracker.advancing else { return }
@@ -528,25 +532,34 @@ struct SessionRequestPage: View {
         let startAnchor = typing ?? tracker.anchor(for: owner)
         Task {
             defer { tracker.advancing = false }
-            if let typing, typing + 1 < composer.questionCount, composer.isTextOnly(typing + 1),
-               carryTheKeyboard(to: typing + 1, owner: owner) {
-                tracker.setAnchor(owner: owner, question: typing + 1)
+            if let typing,
+               let nextIndex = QuestionNavigator.nextUnanswered(
+                   after: typing,
+                   count: composer.questionCount,
+                   answered: composer.answeredQuestions
+               ),
+               composer.isTextOnly(nextIndex),
+               carryTheKeyboard(to: nextIndex, owner: owner) {
+                tracker.setAnchor(owner: owner, question: nextIndex)
                 return
             }
             await putTheKeyboardAway()
             guard let viewport = tracker.viewport() else { return }
+            let answered = composer.answeredQuestions
             let target: QuestionNavigator.Target?
             if let startAnchor {
                 target = QuestionNavigator.next(
                     after: startAnchor,
                     in: viewport,
                     count: composer.questionCount,
+                    answered: answered,
                     hasReachedEnd: false
                 )
             } else {
                 target = QuestionNavigator.next(
                     in: viewport,
                     count: composer.questionCount,
+                    answered: answered,
                     hasReachedEnd: false
                 )
             }

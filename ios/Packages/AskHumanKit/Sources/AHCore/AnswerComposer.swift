@@ -120,6 +120,8 @@ public final class AnswerComposer {
         return !answers[question].isEmpty
     }
 
+    public var answeredQuestions: Set<Int> { Set(answers.indices.filter(isAnswered)) }
+
     public var answeredCount: Int { answers.indices.filter(isAnswered).count }
 
     /// Whether a question is a bare input: the form takes free text and the question offers no options,

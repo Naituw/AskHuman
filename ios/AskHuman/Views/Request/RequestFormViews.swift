@@ -150,18 +150,30 @@ final class ReadingTracker {
         refreshNavigation()
     }
 
-    private func refreshNavigation() {
+    func refreshNavigation() {
         guard questionCount > 1 else {
             if !showsSend { showsSend = true }
             return
         }
         let activeAnchor = ownerID.flatMap { anchor(for: $0) }
+        let answered = composer?.answeredQuestions ?? []
         let lastIndex = questionCount - 1
         let lastFocused = ownerID != nil && focusedQuestion?.owner == ownerID && focusedQuestion?.question == lastIndex
-        let lastReady = (composer?.isAnswered(lastIndex) ?? false) || lastFocused
+        let lastReady = answered.contains(lastIndex) || lastFocused
         let send = viewport().map {
-            QuestionNavigator.showsSend(in: $0, count: questionCount, anchor: activeAnchor, lastReady: lastReady)
-        } ?? lastReady
+            QuestionNavigator.showsSend(
+                in: $0,
+                count: questionCount,
+                anchor: activeAnchor,
+                answered: answered,
+                lastReady: lastReady
+            )
+        } ?? (
+            activeAnchor.map {
+                QuestionNavigator.nextUnanswered(after: $0, count: questionCount, answered: answered) == nil
+                    && ($0 < lastIndex || lastReady)
+            } ?? (answered.count == questionCount)
+        )
         if send != showsSend { showsSend = send }
     }
 
