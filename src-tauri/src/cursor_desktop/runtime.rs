@@ -1,6 +1,9 @@
 //! Current-user process discovery, authenticated bootstrap, and daemon-owned reconciliation.
 
-use super::{now_ms, status_path, Status, WindowStatus};
+use super::{
+    molten_rpc::{self, queue},
+    now_ms, status_path, Status, WindowStatus,
+};
 use crate::i18n::Lang;
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -547,7 +550,8 @@ fn parse_processes(text: &str, uid: u32) -> Vec<Process> {
             }
             let executable = PathBuf::from(parts[7..].join(" "));
             if !executable.is_absolute()
-                || !executable.ends_with("Cursor.app/Contents/MacOS/Cursor")
+                || !(executable.ends_with("Cursor.app/Contents/MacOS/Cursor")
+                    || executable.ends_with("Grok Build.app/Contents/MacOS/Cursor"))
             {
                 return None;
             }
@@ -984,6 +988,7 @@ async fn restore_disabled_messages() {
 
 pub(super) async fn run() {
     let mut manifests = load_manifests();
+    let mut queue_guard = queue::Guard::default();
     let mut retries = HashMap::<u32, Retry>::new();
     let mut last_error = None;
     loop {
@@ -1003,7 +1008,14 @@ pub(super) async fn run() {
             updated_at: now_ms(),
             ..Status::default()
         };
-        let result = reconcile(enabled, &mut manifests, &mut retries, &mut status).await;
+        let result = reconcile(
+            enabled,
+            &mut manifests,
+            &mut retries,
+            &mut status,
+            &mut queue_guard,
+        )
+        .await;
         if let Err(error) = result {
             status.error = Some(error.to_string().chars().take(240).collect());
             status.phase = "error".into();
@@ -1027,7 +1039,11 @@ async fn reconcile(
     manifests: &mut HashMap<u32, Manifest>,
     retries: &mut HashMap<u32, Retry>,
     status: &mut Status,
+    queue_guard: &mut queue::Guard,
 ) -> Result<()> {
+    if !enabled {
+        queue_guard.sync(None);
+    }
     if !enabled && manifests.is_empty() {
         return Ok(());
     }
@@ -1061,9 +1077,12 @@ async fn reconcile(
     }
     status.processes = processes.len();
     let mut all_active = !processes.is_empty();
+    let mut queue_state = None;
     for process in processes {
         if let Some(package) = app_package_json(&process.executable) {
             if matches!(inspector_fuse_enabled(&package), Ok(false)) {
+                let state = *queue_state
+                    .get_or_insert_with(|| queue_guard.sync(molten_rpc::discover_endpoint()));
                 if let Some(stale) = manifests.remove(&process.pid) {
                     remove_manifest(&stale, false);
                 } else {
@@ -1082,15 +1101,32 @@ async fn reconcile(
                             status.cursor_versions.push(version);
                         }
                     }
+                    use queue::Phase::{Live, Starting, Unavailable};
+                    let (phase, error) = match (state.queue, state.turns) {
+                        (Live, Live) => ("active", None),
+                        (Starting, _) | (_, Starting) => ("attaching", None),
+                        (Live, Unavailable) => ("error", Some(match Lang::current() {
+                            Lang::Zh => "仍可撤销排队通知，但无法在回合结束时静默停止后台 Shell。",
+                            Lang::En => "Queued notifications can still be removed, but background shells cannot be stopped silently at turn end.",
+                        }.into())),
+                        (Unavailable, Live) => ("error", Some(match Lang::current() {
+                            Lang::Zh => "回合结束时仍可静默停止后台 Shell，但无法撤销排队通知。",
+                            Lang::En => "Background shells can still be stopped silently at turn end, but queued notifications cannot be removed.",
+                        }.into())),
+                        (Unavailable, Unavailable) => ("error", Some(match Lang::current() {
+                            Lang::Zh => "命令防护仍有效，但无法撤销排队通知或静默停止后台 Shell。",
+                            Lang::En => "Command protection remains active, but queue cancellation and silent shell stops are unavailable.",
+                        }.into())),
+                    };
                     status.windows.push(WindowStatus {
                         pid: process.pid,
                         id: 0,
-                        phase: "active".into(),
+                        phase: phase.into(),
                         surface: Some("molten".into()),
-                        suppressed: 0,
-                        verified: true,
+                        suppressed: state.suppressed,
+                        verified: phase == "active",
                         checks: 6,
-                        error: None,
+                        error,
                         retention: Some(super::RetentionStatus {
                             state: "notApplicable".into(),
                             checks: 6,
@@ -1188,6 +1224,9 @@ async fn reconcile(
             }
         }
     }
+    if queue_state.is_none() {
+        queue_guard.sync(None);
+    }
     // A window's guards are judged independently. An unavailable guard leaves other guards working.
     let (active, phase) = super::overall(all_active, status.error.is_some(), &status.windows);
     status.active = active;
@@ -1259,12 +1298,13 @@ mod tests {
              13 502 Tue Oct 13 08:00:00 2026 /Applications/Cursor.app/Contents/MacOS/Cursor\n\
              14 501 Tue Oct 13 08:00:00 2026 /Applications/Cursor.app/Contents/MacOS/Cursor Helper\n\
              15 501 Tue Oct 13 08:00:00 2026 /Users/me/.local/bin/cursor-agent\n\
-             16 501 Tue Oct 13 08:00:00 2026 /Users/me/My Apps/Cursor.app/Contents/MacOS/Cursor",
+             16 501 Tue Oct 13 08:00:00 2026 /Users/me/My Apps/Cursor.app/Contents/MacOS/Cursor\n\
+             17 501 Tue Oct 13 08:00:00 2026 /Applications/Grok Build.app/Contents/MacOS/Cursor",
             501,
         );
         assert_eq!(
             processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
-            [12, 16]
+            [12, 16, 17]
         );
         assert_eq!(processes[0].started, "Tue Oct 13 08:00:00 2026");
     }

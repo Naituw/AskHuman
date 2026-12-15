@@ -6,6 +6,12 @@
 
 > **2026-12-15 更新（Cursor 3.34.8，离线验证）**。下文 §3.3–3.6 关于无法阻止唤醒的结论需要区分消息来源。Cursor 界面没有全局开关，但 AskHuman 自己调用 Molten 的 `SendMessage` 时可以设置 §3.3 提到的 `turnOptions.singleTurn`。开启会话防护后，AskHuman 新建任务和追发消息都传 `true`，关闭时省略该字段。宿主在安排新回合前过滤后台 Shell 完成通知，保留子 Agent 通知和 Stop 钩子的继续消息，同时停用 `/goal` 自动续跑。在 Cursor 输入框直接发起下一轮时，界面会重新生成参数，原有命令接管和结束后拦截仍有必要。
 
+> **手动发送的补充防护（2026-12-15）**。离线回放 Cursor 3.34.8、3.34.14 和 3.34.23 的宿主逻辑，确认正常结束回合时，宿主不会等待 Stop 钩子返回便开始下一轮。在兼容的本地宿主上，AskHuman 通过 `WatchSessions` 接收队列变化。只有非空队列发生变化且会话归属当前桌面客户端时，才调用 `ListQueuedTurns`。仅对所有条目均为 `SHELL` 和 `TASK_FINISHED` 的完成通知按 ID 调用 `CancelQueuedTurn`。用户消息、混合通知、进度和子 Agent 均保留。若会话空闲时才收到完成通知或撤销前已经开始执行，仍可能产生额外请求。实现和本地模拟服务测试见 [queue.rs](../../src-tauri/src/cursor_desktop/molten_rpc/queue.rs) 和 [tests.rs](../../src-tauri/src/cursor_desktop/molten_rpc/queue/tests.rs)。
+
+> **回合结束时的静默停止（2026-12-15，离线验证）**。开启同一个防护开关时，只有 `GetDaemonInfo` 声明 `agent_host_abort_without_wakeup.v1` 的本地桌面宿主才启用这一步。`WatchTurns` 按桌面客户端标识订阅。必须在本次监听中收到同一会话、同一回合的开始和正常完成事件。AskHuman 根据 `SendMessage` 的回执跳过已设置 `singleTurn` 的回合。中途接入、失败、中断、已开始下一轮或会话归属不明时均跳过。
+>
+> 先读一次 `WatchSessionBackgroundWork` 快照。只有全部工作都是可停止的运行中 Shell，且都在本轮结束前已开始，才用 `ListSessions` 复核会话仍然空闲、正常结束、没有排队消息且不是子会话。此时仅调用一次 `AbortAllBackgroundWork`，限定当前会话、`SHELL`、`RUNNING` 和 `suppressWakeups=true`。**这会停止尚未完成的原生后台构建**。不影响 AskHuman 托管的 `__bg` 作业。接口不支持按回合原子判断，最后一次检查与停止之间仍有竞态，已经发出的模型请求无法撤回。能力缺失时保留队列监听并显示部分防护，不发送普通终止信号。旧窗口和终端 CLI 继续走各自的路径。实现和边界测试见 [quiet.rs](../../src-tauri/src/cursor_desktop/molten_rpc/queue/quiet.rs)。
+
 ---
 
 ## 1. 现象与时间线复盘
