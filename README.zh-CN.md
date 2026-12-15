@@ -50,6 +50,8 @@ AskHuman "能用了吗？" -o! "能用" -o "不能用"  # 试问一句
 
 支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。
 
+Nix 用户（`x86_64-linux` 与 `aarch64-darwin`）可直接运行 `nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1'` 或用 `nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'` 安装。Flake、Overlay、Home Manager 与开发环境配置见 [Nix 指南](packaging/nix/README.md)。
+
 ## 文档
 
 - [设置](docs/wiki/settings.md) · [环境变量](docs/wiki/environment-variables.md)

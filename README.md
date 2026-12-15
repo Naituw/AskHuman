@@ -50,6 +50,8 @@ AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 
 AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`).
 
+On Nix (`x86_64-linux` and `aarch64-darwin`), run `nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1'` or install with `nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'`. See the [Nix guide](packaging/nix/README.md) for flakes, overlays, Home Manager, and dev shells.
+
 ## Documentation
 
 - [Settings](docs/wiki/settings.en.md) · [Environment variables](docs/wiki/environment-variables.en.md)
