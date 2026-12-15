@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh" class="macos material-translucent">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AskHuman · Agent 窗口预览</title>
+  </head>
+  <body>
+    <div id="review">
+      <nav id="scenes" aria-label="场景">
+        <div>
+          <button data-scene="default">默认</button><button data-scene="multi">多台 Mac</button><button data-scene="waiting">等待回答</button><button data-scene="many">会话很多</button><button data-scene="empty">空态</button><button data-scene="loading">加载中</button>
+        </div>
+        <div>
+          <button id="newtask">新建任务</button><button id="narrow">窄窗口</button><button id="dark">深色</button><button id="lang">English</button>
+        </div>
+      </nav>
+      <main id="desk">
+        <div id="frame">
+          <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div id="app"></div>
+        </div>
+      </main>
+      <div id="caption" role="status">示例数据 · 所有操作只在本页生效。</div>
+    </div>
+    <script type="module" src="./agent-window-main.ts"></script>
+  </body>
+</html>

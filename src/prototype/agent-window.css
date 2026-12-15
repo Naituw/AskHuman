@@ -1,0 +1,27 @@
+/* The review surface supplies the desktop and the native window frame only. */
+body { margin:0; overflow:hidden; }
+#review { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100dvh; background:#ebedf2; color:#394154; font:13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.theme-dark #review { background:#1c1f26; color:#c3c8d4; }
+#review [hidden] { display:none!important; }
+#scenes { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:10px 18px; flex-wrap:wrap; }
+#scenes div { display:flex; flex-wrap:wrap; gap:2px; }
+#scenes button { border:none; outline-offset:-2px; background:transparent; color:inherit; border-radius:7px; font:500 13px inherit; padding:7px 12px; cursor:pointer; white-space:nowrap; }
+#scenes button:hover { background:#82859921; }
+#scenes button.on { background:var(--bg); color:var(--text-primary); box-shadow:0 1px 3px #1c213926,0 0 0 1px #1c213910; }
+#desk { position:relative; overflow:hidden; margin:0 16px; border-radius:16px; display:grid; place-items:center; background:linear-gradient(128deg,#dcdde1,#c3c6cd 70%,#b9bcc6); }
+.theme-dark #desk { background:linear-gradient(128deg,#34363c,#222328 70%,#17181c); }
+/* The Agent window opens at 980 by 640 and shrinks to 760 by 480. */
+#frame { width:980px; height:640px; max-width:calc(100% - 24px); max-height:calc(100% - 24px); position:relative; border-radius:12px; overflow:hidden; box-shadow:0 16px 44px -14px #1c264562, 0 2px 6px #1c26451a,0 0 0 1px #0001; isolation:isolate; background:color-mix(in srgb,var(--bg) 22%, transparent); }
+#desk.narrow #frame { width:760px; height:480px; }
+#frame .lights { display:flex; gap:8px; position:absolute; top:19px; left:18px; z-index:50; pointer-events:none; }
+.lights i { display:block; width:12px; height:12px; border-radius:50%; background:#ff6058; box-shadow: inset 0 0 0 .5px #0002; }
+.lights i:nth-child(2) { background:#ffbd2e; }
+.lights i:nth-child(3) { background:#28c840; }
+#app { width:100%; height:100%; margin:0; isolation:isolate; }
+#caption { text-align:center; padding:10px; font-size:12px; opacity:.8; min-height:34px; }
+/* A capture of the window alone: no scene bar, no caption, no desk. */
+.capture #scenes, .capture #caption { display:none; }
+.capture #review { grid-template-rows:minmax(0,1fr); }
+/* The page is as large as the window, so that menus drawn in the body place themselves as they do in the app. */
+.capture #desk { margin:0; border-radius:0; display:block; }
+.capture #frame, .capture #desk.narrow #frame { width:100%; height:100%; max-width:none; max-height:none; border-radius:0; box-shadow:none; }
