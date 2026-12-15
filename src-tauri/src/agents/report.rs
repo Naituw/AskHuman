@@ -92,13 +92,6 @@ pub fn run(args: &[String]) {
         .flatten()
         .map(|prompt| format!("{:x}", Sha256::digest(prompt.as_bytes())));
 
-    // 仅 activity 事件（Pre/PostToolUse）才尝试解析工具信息；其余事件无工具。
-    let tool = if matches!(event, super::LifecycleEvent::Activity) {
-        extract_tool(stdin.as_ref())
-    } else {
-        None
-    };
-
     let cursor_pre_tool_protection =
         cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
             crate::config::AppConfig::load_without_secrets()
@@ -107,15 +100,36 @@ pub fn run(args: &[String]) {
         });
 
     // Cursor preToolUse guard: block post-end wakeups and native/unawaited background shells.
-    let cursor_guard_deny = if cursor_pre_tool_protection {
+    let cursor_guard = if cursor_pre_tool_protection {
         let program_name = crate::cli::help::program_name();
-        cursor_pre_tool_guard_denial(
+        cursor_pre_tool_guard(
             &session_id,
             cwd.as_deref(),
             transcript_path.as_deref(),
             stdin.as_ref(),
             &program_name,
         )
+    } else {
+        CursorPreToolGuard::Allow
+    };
+
+    // Suppressed post-end wakeups never report Activity or poll interjections, including direct
+    // AskHuman handoff calls that pass through to receive `[cursor_away_report_saved]`.
+    if let CursorPreToolGuard::BlockedPostEnd { deny } = cursor_guard {
+        if let Some(deny_val) = deny {
+            println!("{deny_val}");
+        }
+        return;
+    }
+
+    let cursor_guard_deny = match cursor_guard {
+        CursorPreToolGuard::DeniedBackgroundShell(deny_val) => Some(deny_val),
+        CursorPreToolGuard::Allow | CursorPreToolGuard::BlockedPostEnd { .. } => None,
+    };
+
+    // Only activity events carry tool metadata; omit it when a guard denied tool execution.
+    let tool = if matches!(event, super::LifecycleEvent::Activity) && cursor_guard_deny.is_none() {
+        extract_tool(stdin.as_ref())
     } else {
         None
     };
@@ -352,14 +366,21 @@ fn cursor_deny_value(reason: &str) -> Value {
     })
 }
 
-fn cursor_pre_tool_guard_denial(
+#[derive(Debug, PartialEq)]
+enum CursorPreToolGuard {
+    Allow,
+    BlockedPostEnd { deny: Option<Value> },
+    DeniedBackgroundShell(Value),
+}
+
+fn cursor_pre_tool_guard(
     session_id: &str,
     cwd: Option<&str>,
     transcript_path: Option<&str>,
     stdin: Option<&Value>,
     program_name: &str,
-) -> Option<Value> {
-    cursor_pre_tool_guard_denial_in(
+) -> CursorPreToolGuard {
+    cursor_pre_tool_guard_in(
         &crate::paths::state_dir(),
         session_id,
         cwd,
@@ -425,7 +446,7 @@ fn is_direct_askhuman_handoff_call(stdin: Option<&Value>) -> bool {
     }
 }
 
-fn cursor_pre_tool_guard_denial_in(
+fn cursor_pre_tool_guard_in(
     state_dir: &std::path::Path,
     session_id: &str,
     cwd: Option<&str>,
@@ -433,7 +454,7 @@ fn cursor_pre_tool_guard_denial_in(
     stdin: Option<&Value>,
     program_name: &str,
     fallback_transcript: &dyn Fn(&str) -> Option<std::path::PathBuf>,
-) -> Option<Value> {
+) -> CursorPreToolGuard {
     // Step A: B1+ post-end wakeup first-hop short-circuit on side-effecting tool calls.
     // Direct AskHuman `ask` / `whats_next` MCP or lone literal CLI calls pass through to the
     // MCP/CLI post-end wakeup guard so they receive a clean `[cursor_away_report_saved]` receipt.
@@ -458,16 +479,20 @@ fn cursor_pre_tool_guard_denial_in(
     if post_end.block {
         if !is_direct_askhuman_handoff_call(stdin) {
             audit.log(&post_end);
-            return Some(cursor_deny_value(
-                &crate::cursor_bg::post_end_pre_tool_denial_reason(),
-            ));
+            return CursorPreToolGuard::BlockedPostEnd {
+                deny: Some(cursor_deny_value(
+                    &crate::cursor_bg::post_end_pre_tool_denial_reason(),
+                )),
+            };
         }
-        return None;
+        return CursorPreToolGuard::BlockedPostEnd { deny: None };
     }
     audit.log(&post_end);
 
     // Step B: Intercept native background shells and unawaited foreground `&` escapes.
-    let v = stdin?;
+    let Some(v) = stdin else {
+        return CursorPreToolGuard::Allow;
+    };
     if tool_name(v).as_deref() == Some("Shell")
         && !v
             .get("toolInputTruncated")
@@ -476,11 +501,11 @@ fn cursor_pre_tool_guard_denial_in(
     {
         if let Some(ti) = tool_input(v) {
             if let Some(reason) = crate::cursor_bg::pre_tool_use_shell_denial(&ti, program_name) {
-                return Some(cursor_deny_value(&reason));
+                return CursorPreToolGuard::DeniedBackgroundShell(cursor_deny_value(&reason));
             }
         }
     }
-    None
+    CursorPreToolGuard::Allow
 }
 
 /// 构造 deny JSON（纯函数，供单测）。Claude / Codex 同构（`hookSpecificOutput`）；
@@ -1301,7 +1326,7 @@ mod tests {
             "tool_name": "Shell",
             "tool_input": {"command": "npm run dev"}
         });
-        let deny_bg = cursor_pre_tool_guard_denial_in(
+        let CursorPreToolGuard::DeniedBackgroundShell(deny_bg) = cursor_pre_tool_guard_in(
             state_dir,
             sid,
             None,
@@ -1309,8 +1334,9 @@ mod tests {
             Some(&native_bg),
             "AskHuman",
             &lookup,
-        )
-        .expect("native BackgroundShell should be denied");
+        ) else {
+            panic!("native BackgroundShell should be denied");
+        };
         assert_eq!(deny_bg["permission"], "deny");
         assert_eq!(deny_bg["agent_message"], deny_bg["user_message"]);
         assert!(deny_bg["user_message"]
@@ -1324,7 +1350,7 @@ mod tests {
             "tool_name": "Shell",
             "tool_input": {"command": "sleep 10 &", "timeout": 30000}
         });
-        let deny_escape = cursor_pre_tool_guard_denial_in(
+        let CursorPreToolGuard::DeniedBackgroundShell(deny_escape) = cursor_pre_tool_guard_in(
             state_dir,
             sid,
             None,
@@ -1332,8 +1358,9 @@ mod tests {
             Some(&fg_escape),
             "AskHuman",
             &lookup,
-        )
-        .expect("foreground unawaited & escape should be denied");
+        ) else {
+            panic!("foreground unawaited & escape should be denied");
+        };
         assert_eq!(deny_escape["permission"], "deny");
         assert!(deny_escape["user_message"]
             .as_str()
@@ -1347,8 +1374,8 @@ mod tests {
                 "tool_name": "Shell",
                 "tool_input": {"command": cmd, "timeout": 30000}
             });
-            assert!(
-                cursor_pre_tool_guard_denial_in(
+            assert_eq!(
+                cursor_pre_tool_guard_in(
                     state_dir,
                     sid,
                     None,
@@ -1356,8 +1383,8 @@ mod tests {
                     Some(&fg_sync),
                     "AskHuman",
                     &lookup,
-                )
-                .is_none(),
+                ),
+                CursorPreToolGuard::Allow,
                 "expected pass-through for {cmd}"
             );
         }
@@ -1373,7 +1400,9 @@ mod tests {
             json!({"hook_event_name": "preToolUse", "tool_name": "Read", "tool_input": {"path": "/tmp/a"}}),
             json!({"hook_event_name": "preToolUse", "tool_name": "MCP:foo", "tool_input": {}}),
         ] {
-            let deny_post = cursor_pre_tool_guard_denial_in(
+            let CursorPreToolGuard::BlockedPostEnd {
+                deny: Some(deny_post),
+            } = cursor_pre_tool_guard_in(
                 state_dir,
                 sid,
                 None,
@@ -1382,7 +1411,9 @@ mod tests {
                 "AskHuman",
                 &lookup,
             )
-            .expect("post-end wakeup should deny any tool");
+            else {
+                panic!("post-end wakeup should deny any tool");
+            };
             assert_eq!(deny_post["permission"], "deny");
             assert_eq!(deny_post["agent_message"], deny_post["user_message"]);
             assert!(deny_post["user_message"]
@@ -1395,10 +1426,10 @@ mod tests {
                 .contains(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
         }
 
-        // Direct AskHuman `ask` / `whats_next` MCP and lone literal CLI handoff calls pass through
-        // `preToolUse` so the MCP/CLI wakeup guard can deliver a clean success receipt instead of
-        // an error-shaped hook denial. `whats_next` is the old tool of the handoff, `async` the old
-        // name of `no_reply`; both are still sent by sessions that learned them.
+        // Direct AskHuman `ask` / `whats_next` MCP and lone literal CLI handoff calls print no
+        // hook denial so the MCP/CLI wakeup guard can deliver a clean success receipt, while still
+        // staying marked `BlockedPostEnd` so lifecycle reporting and interjection polling stay off.
+        // `whats_next` is the old tool of the handoff, `async` the old name of `no_reply`.
         for direct_handoff in [
             json!({"hook_event_name": "preToolUse", "tool_name": "MCP:whats_next", "tool_input": {"message": "done"}}),
             json!({"hook_event_name": "preToolUse", "tool_name": "MCP:ask", "tool_input": {"message": "done", "whats_next": {}}}),
@@ -1406,8 +1437,8 @@ mod tests {
             json!({"hook_event_name": "preToolUse", "tool_name": "MCP:ask", "tool_input": {"message": "note", "async": true}}),
             json!({"hook_event_name": "preToolUse", "tool_name": "Shell", "tool_input": {"command": "AskHuman --whats-next 'done'", "timeout": 86400000}}),
         ] {
-            assert!(
-                cursor_pre_tool_guard_denial_in(
+            assert_eq!(
+                cursor_pre_tool_guard_in(
                     state_dir,
                     sid,
                     None,
@@ -1415,9 +1446,9 @@ mod tests {
                     Some(&direct_handoff),
                     "AskHuman",
                     &lookup,
-                )
-                .is_none(),
-                "expected direct AskHuman handoff to pass through preToolUse: {direct_handoff}"
+                ),
+                CursorPreToolGuard::BlockedPostEnd { deny: None },
+                "expected direct AskHuman handoff to suppress Activity without hook deny: {direct_handoff}"
             );
         }
     }
@@ -1456,8 +1487,8 @@ mod tests {
             "tool_name": "Read",
             "tool_input": {"path": "/tmp/a"}
         });
-        assert!(
-            cursor_pre_tool_guard_denial_in(
+        assert_eq!(
+            cursor_pre_tool_guard_in(
                 state_dir,
                 sid,
                 None,
@@ -1465,8 +1496,8 @@ mod tests {
                 Some(&read_tool),
                 "AskHuman",
                 &lookup,
-            )
-            .is_none(),
+            ),
+            CursorPreToolGuard::Allow,
             "a human turn on a rebuilt transcript must not be denied"
         );
         assert!(!crate::cursor_bg::is_session_ended_in(state_dir, sid));

@@ -233,6 +233,83 @@ fn stop_active(rec: &mut AgentRecord, end: u64) -> bool {
     true
 }
 
+/// Clears transient per-turn display fields when a session stops working or ends.
+/// Authoritative turn identity (`active_turn_id`, `pending_turn_result`) is preserved so inferred
+/// timeouts and manual force-idle keep deduplicating and correlating the underlying turn.
+fn clear_turn_display(rec: &mut AgentRecord) {
+    rec.current_tool = None;
+    rec.turn_steps = 0;
+    rec.turn_started_at = None;
+}
+
+/// Whether `kind` supplies authoritative native turn IDs on `TurnStart` and `TurnEnd`.
+/// Anonymous activity or missing-start events for these agents must not synthesize a random
+/// `active_turn_id`, which would later reject the real `TurnEnd` as a mismatch.
+fn uses_native_turn_ids(kind: AgentKind) -> bool {
+    matches!(
+        kind,
+        AgentKind::Cursor | AgentKind::Codex | AgentKind::Grok | AgentKind::Pi | AgentKind::Dsh
+    )
+}
+
+/// Clears process-derived terminal metadata while keeping explicit launch or app identities.
+fn clear_process_terminal(rec: &mut AgentRecord) {
+    if rec.launch_id.is_none() && rec.terminal.as_deref() != Some("codex-app") {
+        rec.terminal = None;
+    }
+}
+
+/// Revives an ended `(kind, session_id)` record into `active`, sanitizing its PID so revival never
+/// re-attaches a process already owned by another session (and, for `upsert_working`, never keeps
+/// a dead process while awaiting async PID resolution).
+#[allow(clippy::too_many_arguments)]
+fn revive_ended(
+    inner: &mut Inner,
+    kind: AgentKind,
+    session_id: &str,
+    pid: Option<u32>,
+    cwd: Option<String>,
+    now: u64,
+    reason: &str,
+    overwrite_cwd: bool,
+    clear_dead_pid: bool,
+) -> Option<usize> {
+    let pos = inner
+        .ended
+        .iter()
+        .position(|r| r.session_id == session_id && r.kind == kind)?;
+    let mut r = inner.ended.remove(pos).expect("position is valid");
+    note(format_args!("{} came back: {reason}", tag(&r)));
+    r.state = AgentState::Idle;
+    r.ended_at = None;
+    r.active_since = None;
+    let prev_pid = r.pid;
+    if let Some(new_pid) = pid {
+        r.pid = Some(new_pid);
+    } else if let Some(old_pid) = r.pid {
+        // DeepSeek Harness shares one host PID across live sessions; other agents own one PID.
+        let owned_elsewhere = kind != AgentKind::Dsh
+            && inner
+                .active
+                .iter()
+                .any(|active| active.pid == Some(old_pid) && active.session_id != session_id);
+        if owned_elsewhere || (clear_dead_pid && !pid_alive(old_pid)) {
+            r.pid = None;
+        }
+    }
+    if r.pid != prev_pid {
+        clear_process_terminal(&mut r);
+    }
+    if let Some(cwd) = cwd {
+        if overwrite_cwd || r.cwd.is_none() {
+            r.cwd = Some(cwd);
+        }
+    }
+    r.last_activity = now;
+    inner.active.push(r);
+    Some(inner.active.len() - 1)
+}
+
 /// 「已结束孪生」并账（spec agent-lifecycle-tracking 2026-07-25）：历史版本在 resume 前不继承
 /// 累计时长，同一会话被拆成多条记录、时长归零重计（用户实证：跑一上午只显示 30 分钟）。
 /// 活动记录吸收全部同 (kind, session) 孪生的时长与最早起点；纯已结束的孪生合并到最新一条。
@@ -514,6 +591,12 @@ impl AgentRegistry {
         let now = if ts == 0 { now_secs() } else { ts };
         let mut inner = self.inner.lock().unwrap();
 
+        // Cursor Molten tool hooks emit `rootSessionId` (when hooks run in the daemon) or a
+        // per-retry `requestId` as `generation_id`, neither of which equals the turn ID emitted by
+        // `beforeSubmitPrompt` / `stop`. Treat it only as a weak hint for rejecting closed turns.
+        let authoritative_turn_id =
+            !(kind == AgentKind::Cursor && event == LifecycleEvent::Activity);
+
         if let Some(observation) = observation {
             if observation.subagent {
                 // A sub-agent is not a session of its own: its events never change the session's
@@ -567,72 +650,88 @@ impl AgentRegistry {
                     }
                 }
             }
-            if let Some(record) = inner
+            let effective_turn_id = authoritative_turn_id
+                .then_some(())
+                .and(observation.turn_id.as_deref());
+            let existing = inner
                 .active
                 .iter()
                 .chain(inner.ended.iter())
-                .find(|r| r.kind == kind && r.session_id == session_id)
+                .find(|r| r.kind == kind && r.session_id == session_id);
+
+            // An anonymous or non-authoritative post-tool event can only sustain an open turn or
+            // an already-working round; it must never create a session or revive a finished one.
+            if event == LifecycleEvent::Activity
+                && observation.tool_finished
+                && effective_turn_id.is_none()
+                && existing.is_none_or(|record| {
+                    record.active_turn_id.is_none() && record.state != AgentState::Working
+                })
             {
-                if observation.turn_id.is_none()
+                return AppliedObservation::default();
+            }
+
+            if let Some(record) = existing {
+                if effective_turn_id.is_none()
                     && record.active_turn_id.is_none()
                     && record.last_turn_result.is_some()
+                    && event == LifecycleEvent::TurnEnd
+                    && observation.result.as_ref().is_none_or(|new| {
+                        !new.outcome
+                            .supersedes(record.last_turn_result.as_ref().unwrap().outcome)
+                    })
                 {
-                    if event == LifecycleEvent::Activity && observation.tool_finished {
-                        return AppliedObservation::default();
-                    }
-                    if event == LifecycleEvent::TurnEnd
-                        && observation.result.as_ref().is_none_or(|new| {
-                            !new.outcome
-                                .supersedes(record.last_turn_result.as_ref().unwrap().outcome)
-                        })
-                    {
-                        return AppliedObservation::default();
-                    }
+                    return AppliedObservation::default();
                 }
-                if let Some(turn_id) = observation.turn_id.as_deref() {
-                    let closed = record.closed_turn_ids.iter().any(|id| id == turn_id);
-                    if event == LifecycleEvent::TurnEnd
-                        && record.active_turn_id.is_none()
-                        && record
-                            .last_turn_result
-                            .as_ref()
-                            .and_then(|result| result.turn_id.as_deref())
-                            .is_some_and(|last| last != turn_id)
-                    {
-                        // An unstarted terminal cannot displace a known later round, even after
-                        // its old ID has fallen outside the bounded terminal-before-start cache.
-                        return AppliedObservation::default();
-                    }
-
+                if let Some(raw_turn_id) = observation.turn_id.as_deref() {
+                    let closed = record.closed_turn_ids.iter().any(|id| id == raw_turn_id);
                     if closed
                         && matches!(event, LifecycleEvent::TurnStart | LifecycleEvent::Activity)
                     {
                         return AppliedObservation::default();
                     }
-                    if matches!(event, LifecycleEvent::Activity | LifecycleEvent::TurnEnd)
-                        && record
-                            .active_turn_id
-                            .as_deref()
-                            .is_some_and(|id| id != turn_id)
-                    {
-                        return AppliedObservation::default();
-                    }
-                    if event == LifecycleEvent::TurnStart
-                        && record.active_turn_id.as_deref() == Some(turn_id)
-                    {
-                        return AppliedObservation::default();
-                    }
-                    if event == LifecycleEvent::TurnEnd
-                        && closed
-                        && record.last_turn_result.as_ref().is_some_and(|old| {
-                            old.turn_id.as_deref() != Some(turn_id)
-                                || observation
-                                    .result
-                                    .as_ref()
-                                    .is_some_and(|new| !new.outcome.supersedes(old.outcome))
-                        })
-                    {
-                        return AppliedObservation::default();
+                    if let Some(turn_id) = effective_turn_id {
+                        if event == LifecycleEvent::TurnEnd
+                            && record.active_turn_id.is_none()
+                            && record
+                                .last_turn_result
+                                .as_ref()
+                                .and_then(|result| result.turn_id.as_deref())
+                                .is_some_and(|last| last != turn_id)
+                        {
+                            // An unstarted terminal cannot displace a known later round, even after
+                            // its old ID has fallen outside the bounded terminal-before-start cache.
+                            return AppliedObservation::default();
+                        }
+                        if matches!(event, LifecycleEvent::Activity | LifecycleEvent::TurnEnd)
+                            && record
+                                .active_turn_id
+                                .as_deref()
+                                .is_some_and(|id| id != turn_id)
+                        {
+                            return AppliedObservation::default();
+                        }
+                        if event == LifecycleEvent::TurnStart
+                            && record.active_turn_id.as_deref() == Some(turn_id)
+                        {
+                            return AppliedObservation::default();
+                        }
+                        if event == LifecycleEvent::TurnEnd && closed {
+                            // Reject duplicate closed terminals even after a newer round cleared
+                            // `last_turn_result`; allow only a same-turn outcome upgrade while idle.
+                            let allow_upgrade = record.active_turn_id.is_none()
+                                && record.state != AgentState::Working
+                                && record.last_turn_result.as_ref().is_some_and(|old| {
+                                    old.turn_id.as_deref() == Some(turn_id)
+                                        && observation
+                                            .result
+                                            .as_ref()
+                                            .is_some_and(|new| new.outcome.supersedes(old.outcome))
+                                });
+                            if !allow_upgrade {
+                                return AppliedObservation::default();
+                            }
+                        }
                     }
                 }
             }
@@ -655,6 +754,7 @@ impl AgentRegistry {
                     session_id.chars().take(8).collect::<String>()
                 ));
                 stop_active(&mut r, now);
+                clear_turn_display(&mut r);
                 r.state = AgentState::Ended;
                 r.ended_at = Some(now);
                 push_ended(&mut inner.ended, r);
@@ -663,7 +763,10 @@ impl AgentRegistry {
         }
 
         // 幂等登记 + 更新（任何事件都能建，不依赖 session-start）。
-        let idx = inner.active.iter().position(|r| r.session_id == session_id);
+        let idx = inner
+            .active
+            .iter()
+            .position(|r| r.kind == kind && r.session_id == session_id);
         let (idx, created) = match idx {
             Some(i) => {
                 let r = &mut inner.active[i];
@@ -689,27 +792,18 @@ impl AgentRegistry {
                 // 记录 → **复活并继承**累计工作时长/起点/编号。此前每次「结束→事件再来」都新建
                 // 零时长记录，重启存活复核 + pid 误判会把同一会话拆成多条、累计时长归零重计
                 // （用户实证：跑一上午只显示 30 分钟）。
-                if let Some(pos) = inner
-                    .ended
-                    .iter()
-                    .position(|r| r.session_id == session_id && r.kind == kind)
-                {
-                    let mut r = inner.ended.remove(pos).expect("position is valid");
-                    note(format_args!(
-                        "{} came back: an event arrived after it had ended",
-                        tag(&r)
-                    ));
-                    r.state = AgentState::Idle;
-                    r.ended_at = None;
-                    r.active_since = None;
-                    if pid.is_some() {
-                        r.pid = pid;
-                    }
-                    if cwd.is_some() {
-                        r.cwd = cwd;
-                    }
-                    r.last_activity = now;
-                    inner.active.push(r);
+                let idx = if let Some(idx) = revive_ended(
+                    &mut inner,
+                    kind,
+                    session_id,
+                    pid,
+                    cwd.clone(),
+                    now,
+                    "an event arrived after it had ended",
+                    true,
+                    false,
+                ) {
+                    idx
                 } else {
                     note(format_args!(
                         "{}:{} begins, watched through process {:?}",
@@ -755,8 +849,9 @@ impl AgentRegistry {
                         pending_turn_result: None,
                         closed_turn_ids: VecDeque::new(),
                     });
-                }
-                (inner.active.len() - 1, true)
+                    inner.active.len() - 1
+                };
+                (idx, true)
             }
         };
         changed |= created;
@@ -766,6 +861,9 @@ impl AgentRegistry {
         // 相对时间由前端 ticker + 15s 轮询广播兜底）。
         let prev = inner.active[idx].state;
         if let Some(observation) = observation {
+            let effective_turn_id = authoritative_turn_id
+                .then_some(())
+                .and(observation.turn_id.as_deref());
             let record = &mut inner.active[idx];
             if event == LifecycleEvent::Activity && observation.tool_started {
                 changed |= record.pending_turn_result.take().is_some();
@@ -783,19 +881,22 @@ impl AgentRegistry {
             if event == LifecycleEvent::TurnStart {
                 changed |= record.last_turn_result.take().is_some()
                     | record.pending_turn_result.take().is_some();
-                record.active_turn_id = Some(
-                    observation
-                        .turn_id
-                        .clone()
-                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                );
-            } else if event == LifecycleEvent::Activity && record.active_turn_id.is_none() {
-                record.active_turn_id = observation.turn_id.clone().or_else(|| {
-                    (observation.tool_started && record.last_turn_result.is_none())
-                        .then(|| uuid::Uuid::new_v4().to_string())
+                let new_turn_id = observation.turn_id.clone().or_else(|| {
+                    (!uses_native_turn_ids(kind)).then(|| uuid::Uuid::new_v4().to_string())
                 });
-                if record.active_turn_id.is_some() {
+                changed |= record.active_turn_id != new_turn_id;
+                record.active_turn_id = new_turn_id;
+            } else if event == LifecycleEvent::Activity && record.active_turn_id.is_none() {
+                if let Some(turn_id) = effective_turn_id {
+                    record.active_turn_id = Some(turn_id.to_string());
+                    changed = true;
+                    record.last_turn_result = None;
+                } else if observation.tool_started {
                     changed |= record.last_turn_result.take().is_some();
+                    if !uses_native_turn_ids(kind) {
+                        record.active_turn_id = Some(uuid::Uuid::new_v4().to_string());
+                        changed = true;
+                    }
                 }
             } else if event == LifecycleEvent::TurnEnd {
                 let mut result = observation.result.clone();
@@ -1103,22 +1204,46 @@ impl AgentRegistry {
         }
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
-        if let Some(r) = inner
+        let existing = inner
             .active
-            .iter_mut()
-            .find(|r| r.session_id == session_id && r.kind == kind)
-        {
+            .iter()
+            .position(|r| r.session_id == session_id && r.kind == kind)
+            .map(|idx| (idx, false))
+            .or_else(|| {
+                revive_ended(
+                    &mut inner,
+                    kind,
+                    session_id,
+                    pid,
+                    cwd.clone(),
+                    now,
+                    "an AskHuman request arrived after it had ended",
+                    false,
+                    true,
+                )
+                .map(|idx| (idx, true))
+            });
+        if let Some((idx, revived)) = existing {
+            let r = &mut inner.active[idx];
             let was_working = r.state == AgentState::Working;
             r.state = AgentState::Working;
             r.last_activity = now;
             let timing_changed = start_active(r, now);
-            if r.pid.is_none() && pid.is_some() {
-                r.pid = pid;
+            let mut result_cleared = false;
+            // Retiring the previous round's result lets an anonymous working turn end cleanly
+            // under its real TurnEnd ID without weakening stale-terminal guards.
+            if !was_working && r.active_turn_id.is_none() {
+                result_cleared = r.last_turn_result.take().is_some();
             }
-            if r.cwd.is_none() && cwd.is_some() {
-                r.cwd = cwd;
+            if !revived {
+                if r.pid.is_none() && pid.is_some() {
+                    r.pid = pid;
+                }
+                if r.cwd.is_none() && cwd.is_some() {
+                    r.cwd = cwd;
+                }
             }
-            !was_working || timing_changed
+            revived || !was_working || timing_changed || result_cleared
         } else {
             let seq = inner.alloc_seq();
             let explicit_entry =
@@ -1182,6 +1307,7 @@ impl AgentRegistry {
                 }
             ));
             stop_active(&mut r, now);
+            clear_turn_display(&mut r);
             r.state = AgentState::Ended;
             r.ended_at = Some(now);
             push_ended(&mut inner.ended, r);
@@ -1207,6 +1333,7 @@ impl AgentRegistry {
             ));
             let active_end = r.last_activity.min(now);
             stop_active(&mut r, active_end);
+            clear_turn_display(&mut r);
             r.state = AgentState::Ended;
             r.ended_at = Some(now);
             push_ended(&mut inner.ended, r);
@@ -1273,6 +1400,7 @@ impl AgentRegistry {
                 ));
                 let active_end = r.last_activity.min(now);
                 stop_active(r, active_end);
+                clear_turn_display(r);
                 r.state = AgentState::Idle;
                 changed = true;
             }
@@ -1293,6 +1421,7 @@ impl AgentRegistry {
             let now = now_secs();
             let active_end = r.last_activity.min(now);
             stop_active(r, active_end);
+            clear_turn_display(r);
             r.state = AgentState::Idle;
             r.last_activity = now;
             return true;
@@ -3605,7 +3734,7 @@ mod tests {
         assert_eq!(s2["seq"], 2);
         // 结束一个再新建：编号不复用（单调）。
         r.apply_event(
-            AgentKind::Codex,
+            AgentKind::Cursor,
             LifecycleEvent::SessionEnd,
             "s1",
             None,
@@ -4450,5 +4579,808 @@ mod tests {
         assert_eq!(r.active_session_by_pid(Some(AgentKind::Codex), 5001), None);
         assert_eq!(r.active_session_by_pid(None, 0), None);
         assert_eq!(r.active_session_by_pid(None, 9999), None);
+    }
+
+    #[test]
+    fn cursor_molten_tool_hooks_with_session_or_retry_generation_sustain_working_and_close() {
+        use super::super::result::{observation, TurnOutcome};
+        let r = reg();
+        let sid = "4c45aa68-df3e-46b5-916d-427475f1c037";
+        let turn_a = "326186bf-12d6-4db8-8d45-473296f1599b";
+        let retry_req = "cf9aa5e3-abde-4371-8790-ae196d8c0952";
+
+        let submit = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            Some(&serde_json::json!({
+                "hook_event_name": "beforeSubmitPrompt",
+                "conversation_id": sid,
+                "generation_id": turn_a,
+                "model": "claude-sonnet-5-5"
+            })),
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::TurnStart,
+                sid,
+                None,
+                None,
+                100,
+                Some(&submit),
+            )
+            .accepted
+        );
+
+        // Molten headless tool hooks carry `rootSessionId` as `generation_id`, and retried
+        // window-hook streams carry a fresh `requestId`. Both must refresh activity without
+        // displacing the authoritative turn ID.
+        for (gen_id, pre_ts, post_ts) in [(sid, 200, 210), (retry_req, 300, 310)] {
+            let pre = observation(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                Some(&serde_json::json!({
+                    "hook_event_name": "preToolUse",
+                    "conversation_id": sid,
+                    "generation_id": gen_id,
+                    "model": "headless",
+                    "tool_name": "Shell"
+                })),
+            );
+            assert!(
+                r.apply_observed(
+                    AgentKind::Cursor,
+                    LifecycleEvent::Activity,
+                    sid,
+                    None,
+                    None,
+                    pre_ts,
+                    Some(&pre),
+                )
+                .accepted
+            );
+            let post = observation(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                Some(&serde_json::json!({
+                    "hook_event_name": "postToolUse",
+                    "conversation_id": sid,
+                    "generation_id": gen_id,
+                    "model": "headless",
+                    "tool_name": "Shell"
+                })),
+            );
+            assert!(
+                r.apply_observed(
+                    AgentKind::Cursor,
+                    LifecycleEvent::Activity,
+                    sid,
+                    None,
+                    None,
+                    post_ts,
+                    Some(&post),
+                )
+                .accepted
+            );
+        }
+
+        {
+            let inner = r.inner.lock().unwrap();
+            assert_eq!(inner.active.len(), 1);
+            assert_eq!(inner.active[0].last_activity, 310);
+            assert_eq!(inner.active[0].active_turn_id.as_deref(), Some(turn_a));
+        }
+
+        let stop = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnEnd,
+            Some(&serde_json::json!({
+                "hook_event_name": "stop",
+                "conversation_id": sid,
+                "generation_id": turn_a,
+                "status": "completed"
+            })),
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                400,
+                Some(&stop),
+            )
+            .accepted
+        );
+        assert_eq!(r.idle_count(), 1);
+        assert_eq!(
+            r.last_turn_result(AgentKind::Cursor, sid).unwrap().outcome,
+            TurnOutcome::Completed
+        );
+
+        // Late IDE preToolUse carrying the closed native turn ID is still rejected.
+        let late_pre_closed = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::Activity,
+            Some(&serde_json::json!({
+                "hook_event_name": "preToolUse",
+                "conversation_id": sid,
+                "generation_id": turn_a,
+                "tool_name": "Shell"
+            })),
+        );
+        assert!(
+            !r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                405,
+                Some(&late_pre_closed),
+            )
+            .accepted
+        );
+
+        // Late Molten postToolUse carrying rootSessionId or retry requestId is also rejected.
+        for gen_id in [sid, retry_req] {
+            let late_post = observation(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                Some(&serde_json::json!({
+                    "hook_event_name": "postToolUse",
+                    "conversation_id": sid,
+                    "generation_id": gen_id,
+                    "tool_name": "Shell"
+                })),
+            );
+            assert!(
+                !r.apply_observed(
+                    AgentKind::Cursor,
+                    LifecycleEvent::Activity,
+                    sid,
+                    None,
+                    None,
+                    410,
+                    Some(&late_post),
+                )
+                .accepted
+            );
+        }
+        assert_eq!(r.idle_count(), 1);
+        assert_eq!(
+            r.last_turn_result(AgentKind::Cursor, sid)
+                .unwrap()
+                .turn_id
+                .as_deref(),
+            Some(turn_a)
+        );
+    }
+
+    #[test]
+    fn cursor_anonymous_round_without_turn_start_runs_tools_and_closes_under_real_stop() {
+        use super::super::result::{observation, TurnOutcome};
+        let r = reg();
+        let sid = "cursor-anon";
+        let pre = |ts| {
+            let obs = observation(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                Some(&serde_json::json!({
+                    "hook_event_name": "preToolUse",
+                    "conversation_id": sid,
+                    "generation_id": sid,
+                    "tool_name": "Shell"
+                })),
+            );
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                ts,
+                Some(&obs),
+            )
+        };
+        let post = |ts| {
+            let obs = observation(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                Some(&serde_json::json!({
+                    "hook_event_name": "postToolUse",
+                    "conversation_id": sid,
+                    "generation_id": sid,
+                    "tool_name": "Shell"
+                })),
+            );
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                ts,
+                Some(&obs),
+            )
+        };
+        let stop = |turn_id: &str, status: &str, ts| {
+            let obs = observation(
+                AgentKind::Cursor,
+                LifecycleEvent::TurnEnd,
+                Some(&serde_json::json!({
+                    "hook_event_name": "stop",
+                    "conversation_id": sid,
+                    "generation_id": turn_id,
+                    "status": status
+                })),
+            );
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                ts,
+                Some(&obs),
+            )
+        };
+
+        // Round 1 starts without beforeSubmitPrompt: pre must not poison active_turn_id.
+        assert!(pre(100).accepted);
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+        assert!(post(110).accepted);
+        assert!(stop("turn-a", "completed", 120).accepted);
+        assert_eq!(r.idle_count(), 1);
+
+        // Round 2 starts via anonymous pre after End(A): retires A's result so post passes,
+        // while closed turn-a (even upgraded to error) cannot terminate the new working round.
+        assert!(pre(200).accepted);
+        assert!(r.last_turn_result(AgentKind::Cursor, sid).is_none());
+        assert!(post(210).accepted);
+        assert!(!stop("turn-a", "completed", 215).accepted);
+        assert!(!stop("turn-a", "error", 216).accepted);
+        assert_eq!(r.working_count(), 1);
+        assert!(stop("turn-b", "completed", 220).accepted);
+        assert_eq!(r.idle_count(), 1);
+        assert_eq!(
+            r.last_turn_result(AgentKind::Cursor, sid)
+                .unwrap()
+                .turn_id
+                .as_deref(),
+            Some("turn-b")
+        );
+        assert_eq!(
+            r.last_turn_result(AgentKind::Cursor, sid).unwrap().outcome,
+            TurnOutcome::Completed
+        );
+
+        // Late TurnStart binding an already-working anonymous round marks changed for persistence.
+        assert!(pre(300).accepted);
+        let start_c = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            Some(&serde_json::json!({
+                "hook_event_name": "beforeSubmitPrompt",
+                "conversation_id": sid,
+                "generation_id": "turn-c"
+            })),
+        );
+        let applied = r.apply_observed(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            sid,
+            None,
+            None,
+            305,
+            Some(&start_c),
+        );
+        assert!(applied.accepted && applied.changed);
+        assert_eq!(
+            r.inner.lock().unwrap().active[0].active_turn_id.as_deref(),
+            Some("turn-c")
+        );
+    }
+
+    #[test]
+    fn anonymous_post_never_creates_or_revives_finished_session_but_revives_timed_out_turn() {
+        use super::super::result::observation;
+        let r = reg();
+        let make_post = |sid: &str| {
+            observation(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                Some(&serde_json::json!({
+                    "hook_event_name": "postToolUse",
+                    "conversation_id": sid,
+                    "generation_id": sid,
+                    "tool_name": "Shell"
+                })),
+            )
+        };
+
+        // Unknown session: anonymous post must not create a record.
+        assert!(
+            !r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                "ghost",
+                None,
+                None,
+                100,
+                Some(&make_post("ghost")),
+            )
+            .accepted
+        );
+        assert!(!r.knows_session(AgentKind::Cursor, "ghost"));
+
+        // Finished session with no last_turn_result: anonymous post must still be rejected.
+        let sid = "cursor-timed";
+        let start = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            Some(&serde_json::json!({
+                "hook_event_name": "beforeSubmitPrompt",
+                "conversation_id": sid,
+                "generation_id": "turn-1"
+            })),
+        );
+        r.apply_observed(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            sid,
+            None,
+            None,
+            100,
+            Some(&start),
+        );
+        r.apply_observed(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnEnd,
+            sid,
+            None,
+            None,
+            110,
+            Some(&Observation::default()),
+        );
+        assert!(r.last_turn_result(AgentKind::Cursor, sid).is_none());
+        assert!(
+            !r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                115,
+                Some(&make_post(sid)),
+            )
+            .accepted
+        );
+        assert_eq!(r.idle_count(), 1);
+
+        // Open turn demoted by working_backstop_sweep preserves active_turn_id so a long tool's
+        // postToolUse revives it cleanly, and TTL expiry followed by preToolUse revives without
+        // dropping the active turn ID.
+        let start2 = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            Some(&serde_json::json!({
+                "hook_event_name": "beforeSubmitPrompt",
+                "conversation_id": sid,
+                "generation_id": "turn-2"
+            })),
+        );
+        r.apply_observed(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            sid,
+            None,
+            None,
+            120,
+            Some(&start2),
+        );
+        r.set_current_tool(AgentKind::Cursor, sid, None, "Shell".into(), None);
+        {
+            let mut inner = r.inner.lock().unwrap();
+            inner.active[0].last_activity = now_secs().saturating_sub(WORKING_BACKSTOP_SECS + 10);
+        }
+        assert!(r.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+        {
+            let inner = r.inner.lock().unwrap();
+            assert_eq!(inner.active[0].state, AgentState::Idle);
+            assert!(inner.active[0].current_tool.is_none());
+            assert_eq!(inner.active[0].turn_steps, 0);
+            assert_eq!(inner.active[0].active_turn_id.as_deref(), Some("turn-2"));
+        }
+        assert!(
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                now_secs(),
+                Some(&make_post(sid)),
+            )
+            .accepted
+        );
+        assert_eq!(r.working_count(), 1);
+
+        // After TTL expiry, Molten preToolUse revives the ended record and keeps active_turn_id.
+        {
+            let mut inner = r.inner.lock().unwrap();
+            inner.active[0].last_activity = now_secs().saturating_sub(TTL_SECS + 10);
+        }
+        assert!(r.ttl_sweep());
+        assert_eq!(r.ended_session_ids(), vec![sid.to_string()]);
+        let pre = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::Activity,
+            Some(&serde_json::json!({
+                "hook_event_name": "preToolUse",
+                "conversation_id": sid,
+                "generation_id": sid,
+                "tool_name": "Shell"
+            })),
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                now_secs(),
+                Some(&pre),
+            )
+            .accepted
+        );
+        assert_eq!(r.working_count(), 1);
+        assert!(r.ended_session_ids().is_empty());
+        assert_eq!(
+            r.inner.lock().unwrap().active[0].active_turn_id.as_deref(),
+            Some("turn-2")
+        );
+    }
+
+    #[test]
+    fn upsert_working_revives_ended_session_retires_result_and_sanitizes_pid() {
+        use super::super::result::observation;
+        let r = reg();
+        let sid = "cursor-upsert";
+        let start = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            Some(&serde_json::json!({
+                "hook_event_name": "beforeSubmitPrompt",
+                "conversation_id": sid,
+                "generation_id": "turn-1"
+            })),
+        );
+        let end = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnEnd,
+            Some(&serde_json::json!({
+                "hook_event_name": "stop",
+                "conversation_id": sid,
+                "generation_id": "turn-1",
+                "status": "completed"
+            })),
+        );
+        r.apply_observed(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            sid,
+            None,
+            Some("/repo".into()),
+            100,
+            Some(&start),
+        );
+        r.apply_observed(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnEnd,
+            sid,
+            None,
+            None,
+            160,
+            Some(&end),
+        );
+        let original_seq = r.inner.lock().unwrap().active[0].seq;
+        {
+            let mut inner = r.inner.lock().unwrap();
+            inner.active[0].last_activity = now_secs().saturating_sub(TTL_SECS + 10);
+        }
+        assert!(r.ttl_sweep());
+        assert_eq!(r.ended_session_ids(), vec![sid.to_string()]);
+
+        // Upsert revives the ended record in place instead of spawning a twin, and retires the
+        // completed turn-1 result so turn-2's Stop is accepted cleanly.
+        assert!(r.upsert_working(AgentKind::Cursor, sid, None, None));
+        {
+            let inner = r.inner.lock().unwrap();
+            assert_eq!(inner.active.len(), 1);
+            assert!(inner.ended.is_empty());
+            assert_eq!(inner.active[0].seq, original_seq);
+            assert_eq!(inner.active[0].active_elapsed_secs, 60);
+            assert_eq!(inner.active[0].state, AgentState::Working);
+            assert!(inner.active[0].last_turn_result.is_none());
+        }
+        let end2 = observation(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnEnd,
+            Some(&serde_json::json!({
+                "hook_event_name": "stop",
+                "conversation_id": sid,
+                "generation_id": "turn-2",
+                "status": "completed"
+            })),
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Cursor,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                now_secs(),
+                Some(&end2),
+            )
+            .accepted
+        );
+
+        // Revival without an incoming PID drops a dead or rotated PID, while preserving a shared
+        // DeepSeek Harness host PID and non-process terminal identities.
+        let own_pid = std::process::id();
+        r.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::SessionStart,
+            "rot-old",
+            Some(own_pid),
+            None,
+            100,
+        );
+        r.set_terminal_for_test("rot-old", "iterm2");
+        r.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::SessionStart,
+            "rot-new",
+            Some(own_pid),
+            None,
+            110,
+        );
+        assert!(r.upsert_working(AgentKind::Codex, "rot-old", None, None));
+        {
+            let inner = r.inner.lock().unwrap();
+            let old = inner
+                .active
+                .iter()
+                .find(|rec| rec.session_id == "rot-old")
+                .unwrap();
+            assert_eq!(old.pid, None);
+            assert_eq!(old.terminal, None);
+        }
+
+        // Shared Dsh host PID stays intact across revival.
+        r.apply_event(
+            AgentKind::Dsh,
+            LifecycleEvent::SessionStart,
+            "dsh-a",
+            Some(own_pid),
+            None,
+            100,
+        );
+        r.apply_event(
+            AgentKind::Dsh,
+            LifecycleEvent::SessionStart,
+            "dsh-b",
+            Some(own_pid),
+            None,
+            105,
+        );
+        r.apply_event(
+            AgentKind::Dsh,
+            LifecycleEvent::SessionEnd,
+            "dsh-a",
+            Some(own_pid),
+            None,
+            110,
+        );
+        assert!(r.upsert_working(AgentKind::Dsh, "dsh-a", None, None));
+        {
+            let inner = r.inner.lock().unwrap();
+            let dsh_a = inner
+                .active
+                .iter()
+                .find(|rec| rec.session_id == "dsh-a")
+                .unwrap();
+            assert_eq!(dsh_a.pid, Some(own_pid));
+        }
+    }
+
+    #[test]
+    fn force_idle_and_backstop_preserve_turn_identity_and_provisional_stop() {
+        use super::super::result::TurnOutcome;
+        let r = reg();
+
+        // Codex Desktop force_idle clears display fields but keeps active_turn_id so the 2-second
+        // refresh observing the same in-progress turn stays deduplicated.
+        r.apply_observed(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            "codex-1",
+            None,
+            None,
+            100,
+            Some(&observed("t-codex", None)),
+        );
+        r.set_current_tool(AgentKind::Codex, "codex-1", None, "Shell".into(), None);
+        assert!(r.force_idle("codex-1"));
+        {
+            let inner = r.inner.lock().unwrap();
+            let rec = &inner.active[0];
+            assert_eq!(rec.state, AgentState::Idle);
+            assert!(rec.current_tool.is_none());
+            assert_eq!(rec.turn_steps, 0);
+            assert_eq!(rec.active_turn_id.as_deref(), Some("t-codex"));
+        }
+        assert!(
+            !r.apply_observed(
+                AgentKind::Codex,
+                LifecycleEvent::TurnStart,
+                "codex-1",
+                None,
+                None,
+                102,
+                Some(&observed("t-codex", None)),
+            )
+            .accepted
+        );
+        assert_eq!(r.working_count(), 0);
+
+        // Grok provisional Stop survives working_backstop_sweep until idle_observed settles it.
+        r.apply_observed(
+            AgentKind::Grok,
+            LifecycleEvent::TurnStart,
+            "grok-1",
+            None,
+            None,
+            100,
+            Some(&observed("t-grok", None)),
+        );
+        let mut provisional = observed("t-grok", Some(TurnOutcome::Completed));
+        provisional.provisional = true;
+        r.apply_observed(
+            AgentKind::Grok,
+            LifecycleEvent::TurnEnd,
+            "grok-1",
+            None,
+            None,
+            101,
+            Some(&provisional),
+        );
+        {
+            let mut inner = r.inner.lock().unwrap();
+            let rec = inner
+                .active
+                .iter_mut()
+                .find(|rec| rec.session_id == "grok-1")
+                .unwrap();
+            rec.last_activity = now_secs().saturating_sub(WORKING_BACKSTOP_SECS + 10);
+        }
+        assert!(r.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+        let idle = super::super::result::observation(
+            AgentKind::Grok,
+            LifecycleEvent::TurnEnd,
+            Some(&serde_json::json!({"hook_event_name": "Notification"})),
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Grok,
+                LifecycleEvent::TurnEnd,
+                "grok-1",
+                None,
+                None,
+                now_secs(),
+                Some(&idle),
+            )
+            .accepted
+        );
+        let result = r.last_turn_result(AgentKind::Grok, "grok-1").unwrap();
+        assert_eq!(result.outcome, TurnOutcome::Completed);
+        assert_eq!(result.turn_id.as_deref(), Some("t-grok"));
+    }
+
+    #[test]
+    fn claude_anonymous_pre_after_end_synthesizes_fresh_turn_id() {
+        use super::super::result::observation;
+        let r = reg();
+        let sid = "claude-anon";
+        let start = observation(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            Some(&serde_json::json!({"hook_event_name": "UserPromptSubmit"})),
+        );
+        let stop = observation(
+            AgentKind::Claude,
+            LifecycleEvent::TurnEnd,
+            Some(&serde_json::json!({"hook_event_name": "Stop"})),
+        );
+        let pre = observation(
+            AgentKind::Claude,
+            LifecycleEvent::Activity,
+            Some(&serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"})),
+        );
+        let post = observation(
+            AgentKind::Claude,
+            LifecycleEvent::Activity,
+            Some(&serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"})),
+        );
+        r.apply_observed(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            sid,
+            None,
+            None,
+            100,
+            Some(&start),
+        );
+        r.apply_observed(
+            AgentKind::Claude,
+            LifecycleEvent::TurnEnd,
+            sid,
+            None,
+            None,
+            110,
+            Some(&stop),
+        );
+        let first_turn = r
+            .last_turn_result(AgentKind::Claude, sid)
+            .unwrap()
+            .turn_id
+            .unwrap();
+
+        assert!(
+            r.apply_observed(
+                AgentKind::Claude,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                200,
+                Some(&pre),
+            )
+            .accepted
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Claude,
+                LifecycleEvent::Activity,
+                sid,
+                None,
+                None,
+                205,
+                Some(&post),
+            )
+            .accepted
+        );
+        assert!(
+            r.apply_observed(
+                AgentKind::Claude,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                210,
+                Some(&stop),
+            )
+            .accepted
+        );
+        let second_turn = r
+            .last_turn_result(AgentKind::Claude, sid)
+            .unwrap()
+            .turn_id
+            .unwrap();
+        assert_ne!(first_turn, second_turn);
     }
 }
