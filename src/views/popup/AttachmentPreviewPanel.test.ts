@@ -417,4 +417,36 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     expect(wrapper.get(".attachment-preview-text").text()).toBe("hello");
     expect(wrapper.find('[data-testid="attachment-degraded-notice"]').exists()).toBe(false);
   });
+
+  it("clears imageFailed when panelContent reloads under the same previewKey", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const panelContent = shallowRef<Record<string, unknown> | null>({
+      kind: "image",
+      url: "askhuman-image://localhost/token-1",
+      width: 40,
+      height: 30,
+    });
+    const { wrapper } = setup({
+      previewFile: ref<FileAttachment>({ path: "remote:mac-a:a1", name: "shot.png", size: 120, isImage: true }),
+      previewName: ref("shot.png"),
+      previewKey: ref("question-0"),
+      panelContent,
+    });
+    await flushPromises();
+
+    await wrapper.get("img").trigger("error");
+    await flushPromises();
+    expect(wrapper.get(".attachment-preview-status").text()).toContain(i18n.global.t("popup.preview.imageFailed"));
+
+    panelContent.value = null;
+    await flushPromises();
+    panelContent.value = {
+      kind: "image",
+      url: "askhuman-image://localhost/token-1",
+      width: 40,
+      height: 30,
+    };
+    await flushPromises();
+    expect(wrapper.get("img").attributes("src")).toBe("askhuman-image://localhost/token-1");
+  });
 });

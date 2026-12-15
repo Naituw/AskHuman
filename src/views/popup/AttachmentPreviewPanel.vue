@@ -144,6 +144,9 @@ watch(previewKey, () => {
   docSelection.value = null;
   docEditor.value = null;
 }, { flush: "sync" });
+watch(previewContent, () => {
+  imageFailed.value = false;
+}, { flush: "sync" });
 watch([body, previewContent], () => { if (popupActive.value) void restoreScroll(); }, { flush: "post" });
 watch(popupActive, value => { if (value) void restoreScroll(); else saveScroll(); }, { flush: "sync" });
 onBeforeUnmount(() => { saveScroll(); restoreVersion++; });
