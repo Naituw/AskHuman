@@ -209,6 +209,12 @@ export default {
       progress: "{n} / {total} answered",
       empty: "All caught up",
       detail: "No requests waiting for you.",
+      notifications: {
+        enable: "Enable system notifications", hint: "Get notified about new questions while using other apps",
+        waiting: "Choose Allow in the macOS prompt.", missed: "Missed the prompt?",
+        unavailable: "System notifications aren’t enabled yet.", retry: "Try again", settings: "Notification settings",
+        denied: "System notifications are off.", openSettings: "Open notification settings", dismiss: "Don’t show again",
+      },
       toggle: "Toggle sidebar",
       menu: "List actions",
       close: "Hide compact window",

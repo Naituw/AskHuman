@@ -834,6 +834,7 @@ export type ReloadDraftPayload =
 export interface PopupInboxSnapshot {
   pinPreference?: boolean;
   raiseOnAsk?: boolean;
+  systemNotifications?: boolean;
   settingsTab?: string;
   persistent?: boolean;
   restoreFocus?: boolean;

@@ -174,7 +174,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .workspace-empty, .workspace-filtered { margin: auto; padding: 26px; color: var(--text-secondary); font-size: 13px; text-align:center; }
 .workspace-empty { flex:1; margin:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
-.workspace-empty svg { fill: none; stroke: currentColor; color: var(--accent); width: 44px; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.workspace-empty > svg { fill: none; stroke: currentColor; color: var(--accent); width: 44px; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .workspace-empty h2 { color: var(--text-primary); font-size: 17px; font-weight: 600; margin: 12px 0 5px; }
 .workspace-empty p { margin: 0; }
 .workspace-toggle { position: absolute; top: 11px; left: 10px; font-size: 11px; height: 28px; z-index: 10; }

@@ -29,6 +29,7 @@ import { useRequestPage } from "./popup/useRequestPage";
 import type { MixedSendPlan } from "./popup/useMixedPageSend";
 import { cancelMembers, discardCategories, totalDiscard, type PageCancelTarget } from "./popup/mixedPageCancel";
 import InboxSettings from "./popup/InboxSettings.vue";
+import InboxNotificationHint from "./popup/InboxNotificationHint.vue";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
@@ -63,6 +64,7 @@ const sessionTitles = new Map<string, string>();
 const groupOrder = ref<string[]>([]);
 const persistent = ref(false);
 const raiseOnAsk = ref(false);
+const systemNotifications = ref(false);
 provide(workspaceKey, persistent);
 const mainOpen = ref(false);
 const minimized = ref(false);
@@ -2279,13 +2281,14 @@ onMounted(async () => {
   let activityHeard = false;
   // Register all inbox Tauri event listeners concurrently before fetching the initial snapshot.
   const registered = await Promise.all([
-    listen<{ inboxRaiseOnAsk?: boolean; alwaysOnTop?: boolean }>("settings-updated", ({ payload }) => {
+    listen<{ inboxRaiseOnAsk?: boolean; inboxSystemNotifications?: boolean; alwaysOnTop?: boolean }>("settings-updated", ({ payload }) => {
       if (payload.alwaysOnTop !== undefined && payload.alwaysOnTop !== pinPreference) {
         pinPreference = payload.alwaysOnTop;
         deferredPin = false;
         if (!persistent.value) pin.value = pinPreference;
       }
       if (payload.inboxRaiseOnAsk !== undefined) raiseOnAsk.value = payload.inboxRaiseOnAsk;
+      if (payload.inboxSystemNotifications !== undefined) systemNotifications.value = payload.inboxSystemNotifications;
     }),
     listen<string[]>("popup-flight-targets", ({ payload }) => { void enqueue(() => aimWorkspace(payload)); }),
     listen<[string, boolean]>("popup-flight-settled", ({ payload: [id, landed] }) => {
@@ -2433,6 +2436,7 @@ onMounted(async () => {
     .catch(() => {});
   const snapshot = await popupInboxInit();
   raiseOnAsk.value = snapshot.raiseOnAsk ?? false;
+  systemNotifications.value = snapshot.systemNotifications ?? false;
   pinPreference = snapshot.pinPreference ?? false;
   if (snapshot.persistent) {
     setWorkspace(true);
@@ -2565,7 +2569,9 @@ onBeforeUnmount(() => {
       <div v-if="persistent && (!requests.length || enteringEmpty)" class="workspace-empty" :data-answer-phase="enteringEmpty ? 'in' : undefined" data-tauri-drag-region="deep">
         <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20"/><path d="m15 24 6 6 12-13"/></svg>
         <h2>{{ t(updating ? "popup.workspace.offline" : "popup.workspace.empty") }}</h2>
-        <p v-if="!updating">{{ t("popup.workspace.detail") }}</p>
+        <InboxNotificationHint v-if="isMac && systemNotifications && !updating && !requests.length && !loadingInitialSnapshot && mainOpen"
+          :active="workspaceFront && !blocked" />
+        <p v-else-if="!updating">{{ t("popup.workspace.detail") }}</p>
       </div>
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
