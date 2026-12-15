@@ -66,10 +66,12 @@ async function show() {
   const token = ++generation, requestId = props.requestId;
   try {
     if (props.kind === "agent") {
-      const history = readTitles();
+      const current = () => !disposed && token === generation && props.requestId === requestId;
+      // The history and the Agent's facts come from different sources. Each is drawn when it arrives, so a slow or a
+      // failing one neither delays nor hides the other.
+      void readTitles().then(periods => { if (current()) titles.value = periods; });
       const value = await popupAgentInfo(requestId);
-      const periods = await history;
-      if (!disposed && token === generation && props.requestId === requestId) { agent.value = value; titles.value = periods; }
+      if (current()) agent.value = value;
     } else {
       const value = await popupProjectInfo(requestId);
       if (!disposed && token === generation && props.requestId === requestId) git.value = value;
