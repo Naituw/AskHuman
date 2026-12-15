@@ -57,6 +57,7 @@ struct Inner {
     persistent: bool,
     preferred_persistent: bool,
     raise_on_ask: bool,
+    system_notifications: bool,
     frontend_ready: bool,
     settings_open: bool,
     pending_settings: Option<String>,
@@ -231,6 +232,7 @@ pub struct Snapshot {
     persistent: bool,
     pin_preference: bool,
     raise_on_ask: bool,
+    system_notifications: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings_tab: Option<String>,
     restore_focus: bool,
@@ -300,6 +302,7 @@ impl Inbox {
         Snapshot {
             persistent: state.persistent,
             raise_on_ask: state.raise_on_ask,
+            system_notifications: state.system_notifications,
             pin_preference: state.pin_preference,
             settings_tab: state.pending_settings.take(),
             restore_focus: state.reload_focus_pending,
@@ -1158,6 +1161,7 @@ impl Inbox {
                     .get("inboxSystemNotifications")
                     .and_then(serde_json::Value::as_bool)
                 {
+                    self.inner.lock().unwrap().system_notifications = enabled;
                     if enabled {
                         super::macos_notify::warmup(app, self.persistent());
                     } else {
@@ -1247,6 +1251,11 @@ pub(super) fn setup(
         state.persistent = persistent;
         state.preferred_persistent = persistent;
         state.raise_on_ask = raise_on_ask;
+        state.system_notifications = app
+            .state::<super::AppState>()
+            .config
+            .experimental
+            .inbox_system_notifications;
         state.pin_preference = pin_preference;
     }
     let app = app.handle().clone();
@@ -1328,6 +1337,17 @@ mod tests {
         queue.insert(note);
         assert!(!queue.requests.values().all(quiet_note));
     }
+    #[test]
+    fn workspace_snapshot_includes_the_notification_preference() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        for enabled in [true, false] {
+            inbox.inner.lock().unwrap().system_notifications = enabled;
+            let snapshot = serde_json::to_value(inbox.snapshot()).unwrap();
+            assert_eq!(snapshot["systemNotifications"], enabled);
+        }
+    }
+
     #[test]
     fn settings_destination_is_consumed_by_the_first_snapshot_only() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();

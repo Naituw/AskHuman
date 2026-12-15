@@ -8,6 +8,11 @@ import { arrivalTiming } from "./inboxArrival";
 
 const landedAt = arrivalTiming.appear + arrivalTiming.first + arrivalTiming.second + arrivalTiming.fly;
 
+const platform = vi.hoisted(() => ({ mac: false }));
+vi.mock("../../lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/platform")>()),
+  get isMac() { return platform.mac; },
+}));
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), focus: vi.fn(), pin: vi.fn(), handlers: new Map<string, (e: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: (e: { payload: unknown }) => void) => {
@@ -42,6 +47,7 @@ describe("inbox arrival lifecycle", () => {
   let snapshot: PopupInboxSnapshot;
   const frames = new Map<number, FrameRequestCallback>();
   beforeEach(() => {
+    platform.mac = false;
     vi.clearAllMocks(); mocks.handlers.clear(); frames.clear();
     now = 0; frameId = 0; mainWidth = 560; hidden = false; reduced = false;
     snapshot = { requests: [request("a", 1)], recovered: false, presented: true };
@@ -69,6 +75,7 @@ describe("inbox arrival lifecycle", () => {
     });
     mocks.invoke.mockImplementation(async (command: string, args?: { sidebar?: boolean }) => {
       if (command === "popup_inbox_init") return snapshot;
+      if (command === "inbox_notification_status") return { supported: true, status: "notDetermined" };
       if (command === "popup_inbox_layout" || command === "popup_inbox_finish") return { revision: 1, mainWidth, mainHeight: 620,
         sidebarWidth: command === "popup_inbox_finish" ? 240 : args?.sidebar ? 240 : 0, previewWidth: 0, limited: false,
         frame: { x: 0, y: 0, width: 806, height: 620 }, canvas: { left: 606, frozen: false } };
@@ -160,6 +167,21 @@ describe("inbox arrival lifecycle", () => {
       expect(view.find("dialog").exists()).toBe(false);
       expect(view.get('[data-inbox-row="c"]').classes()).toContain("selected");
     });
+  });
+
+  it("offers macOS notifications only when idle and follows the live preference without prompting", async () => {
+    platform.mac = true;
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "", systemNotifications: true };
+    const view = await open();
+    const hint = () => view.find(".notification-actions").exists();
+    expect(hint()).toBe(true);
+    await emit("settings-updated", { inboxSystemNotifications: false });
+    expect(hint()).toBe(false);
+    await emit("settings-updated", { inboxSystemNotifications: true });
+    expect(hint()).toBe(true);
+    await emit("popup-inbox-show", request("a", 1));
+    expect(hint()).toBe(false);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("inbox_notification_request_permission");
   });
 
   it("opens the empty workspace, keeps its tools after a round and never submits on close", async () => {

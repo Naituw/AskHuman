@@ -6365,7 +6365,10 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     let inbox_changed = old.experimental.persistent_inbox != new.experimental.persistent_inbox
         || old.experimental.inbox_mini_style != new.experimental.inbox_mini_style
         || old.experimental.inbox_raise_on_ask != new.experimental.inbox_raise_on_ask;
-    if general_changed || inbox_changed {
+    // A notification preference update needs delivery but no window rebuild.
+    let notifications_changed =
+        old.experimental.inbox_system_notifications != new.experimental.inbox_system_notifications;
+    if general_changed || inbox_changed || notifications_changed {
         let mut general = new_general.unwrap_or(serde_json::Value::Null);
         general["persistentInbox"] = serde_json::Value::Bool(new.experimental.persistent_inbox);
         general["inboxRaiseOnAsk"] = serde_json::json!(new.experimental.inbox_raise_on_ask);
