@@ -54,7 +54,9 @@
   --ws-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
   --ws-rim: inset 0 var(--hairline) 0 #ffffff27, inset 0 calc(-1 * var(--hairline)) 0 #ffffff10, 0 1px 3px #07091b12;
 }
-.windows :is(.inbox-workspace, .agent-ws) { --ws-radius: 5px; }
+/* Windows draws its controls with tighter corners. The page carries a `macos` class on a Mac and no class that names another
+   platform, so anything that is not a Mac is matched by the absence of `macos`, as popup/workspace.css does. */
+:root:not(.macos) :is(.inbox-workspace, .agent-ws) { --ws-radius: 5px; }
 /* The menus that hang off a workspace sidebar: the device list (`device-menu`, whose first item is "all devices", set apart
    by a rule) and the other menus of the same look (`ws-menu`). */
 .inbox-row-menu:is(.device-menu, .ws-menu) {
