@@ -77,4 +77,6 @@ gh release view "$tag" --json body --template '{{.body}}' | tr -d '\r' | diff -u
 ```
 
 If the body needs correction after publication, update both the file on `main` and the
-GitHub Release text. Verify them again. Keep the tag and release assets unchanged.
+GitHub Release text. Verify them again. Keep the tag and release assets unchanged. Published
+npm tarballs are immutable, so the in-app updater picks up the corrected entry starting with
+the next published release's bundled `release-notes.json`.

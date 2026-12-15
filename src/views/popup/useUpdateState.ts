@@ -62,10 +62,7 @@ export function useUpdateState(deps: {
       await updateApply();
       updateStarted.value = true;
     } catch (e) {
-      const s = String(e);
-      updateError.value = /rate-limited|\b403\b|\b429\b/i.test(s)
-        ? t("popup.update.rateLimited")
-        : `${t("popup.update.failed")}: ${s}`;
+      updateError.value = `${t("popup.update.failed")}: ${String(e)}`;
     } finally {
       updating.value = false;
     }
@@ -99,6 +96,9 @@ export function useUpdateState(deps: {
       updateAvailable.value = e.payload.available;
       if (!e.payload.available) updatePopoverOpen.value = false;
       updatePending.value = e.payload.pending;
+      if (e.payload.latestVersion !== updateLatest.value) {
+        updateNotesHtml.value = "";
+      }
       updateLatest.value = e.payload.latestVersion;
       updateApplyMode.value = e.payload.applyMode;
     });

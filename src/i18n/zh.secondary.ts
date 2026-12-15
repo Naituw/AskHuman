@@ -1036,8 +1036,6 @@ export default {
       currentNotesTitle: "当前版本更新日志",
       notesLoading: "加载中…",
       notesFailed: "加载更新日志失败",
-      rateLimited:
-        "GitHub 请求受限（通常是共享网络或代理出口 IP 的额度被占满），请稍后重试，或点击「查看全部发布」手动下载。设置环境变量 GITHUB_TOKEN 可大幅提高额度。",
     },
   },
   setup: {

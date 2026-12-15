@@ -1,14 +1,11 @@
-//! NpmUpdater：npm 全局安装的更新器。
+//! NpmUpdater: applies updates for npm global installations via `npm i -g askhuman@latest`.
 //!
-//! 检查：npm registry 的 `latest` 元数据（HTTP，不依赖本地 npm，保证「检查」始终可用）。
-//! 应用：跑 `npm i -g askhuman@latest`；npm 不可用 / 执行失败 → 返回带手动命令的错误，
-//! 由前端回显命令让用户手动执行。日志（notes）仍按 tag 从 GitHub 取（best-effort）。
-//! **不 restart**：npm 替换 node_modules 内二进制后，daemon drain 在答完后换新。
+//! Version checks and release notes are handled by the shared npm registry client in
+//! [`super::registry`] and [`super::notes`]. This module only handles applying the update
+//! without restarting the daemon (daemon graceful-drain switches over once active requests end).
 
-use super::{http_client, NPM_PACKAGE};
-use super::{ProgressCb, RemoteLatest, Updater};
+use super::{ProgressCb, Updater, NPM_PACKAGE};
 use anyhow::{anyhow, Context, Result};
-use serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +16,7 @@ impl NpmUpdater {
         Self
     }
 
-    /// 手动更新命令提示（npm 不可用时回显给用户）。
+    /// Manual npm upgrade command surfaced when automatic npm execution is unavailable.
     pub fn manual_command() -> String {
         format!("npm i -g {}@latest", NPM_PACKAGE)
     }
@@ -27,19 +24,6 @@ impl NpmUpdater {
 
 #[async_trait::async_trait]
 impl Updater for NpmUpdater {
-    async fn check_latest(&self, fresh: bool) -> Result<RemoteLatest> {
-        let version = npm_latest_version(fresh).await?;
-        // 日志按 tag 从 GitHub 取（best-effort，取不到则空，前端显示占位）。
-        let notes = super::notes::notes_for_tag(&version)
-            .await
-            .unwrap_or_default();
-        Ok(RemoteLatest {
-            source_url: super::release_url(&version),
-            version,
-            notes,
-        })
-    }
-
     async fn apply(&self, _progress: Option<ProgressCb>) -> Result<()> {
         #[cfg(windows)]
         {
@@ -51,27 +35,6 @@ impl Updater for NpmUpdater {
             run_npm_install().await
         }
     }
-}
-
-/// 从 npm registry 取主包最新版本（`https://registry.npmjs.org/<pkg>/latest`）。
-async fn npm_latest_version(fresh: bool) -> Result<String> {
-    let url = format!("https://registry.npmjs.org/{}/latest", NPM_PACKAGE);
-    let mut request = http_client().get(url).header("Accept", "application/json");
-    if fresh {
-        request = request
-            .header(reqwest::header::CACHE_CONTROL, "no-cache")
-            .header(reqwest::header::PRAGMA, "no-cache");
-    }
-    let resp = request.send().await.context("npm registry 请求失败")?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("npm registry 返回 {}", resp.status()));
-    }
-    let meta = resp.json::<Value>().await.context("解析 npm 元数据失败")?;
-    let v = super::normalize_version(meta["version"].as_str().unwrap_or(""));
-    if v.is_empty() {
-        return Err(anyhow!("无法解析 npm 最新版本号"));
-    }
-    Ok(v)
 }
 
 /// 执行 `npm i -g <pkg>@latest`。npm 缺失 / 失败 → Err（含手动命令提示）。
@@ -107,7 +70,7 @@ struct NpmLaunch {
 /// nvm、fnm、asdf、mise 等 shell 初始化脚本时，PATH 中找不到 npm。
 #[cfg(not(windows))]
 fn run_npm_install_blocking() -> std::io::Result<std::process::Output> {
-    let exe = std::env::current_exe().ok();
+    let exe = super::resolve_install_target().ok();
     let current_path = std::env::var_os("PATH");
     let launch = npm_launch(exe.as_deref(), current_path.as_deref());
     let result = run_npm_command(&launch);
@@ -217,8 +180,9 @@ async fn stage_windows_npm_worker() -> Result<()> {
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
     super::cleanup_stale_windows_workdirs();
-    let target = std::env::current_exe().context("failed to locate current AskHuman.exe")?;
-    let expected_version = npm_latest_version(true).await?;
+    let target =
+        super::resolve_install_target().context("failed to locate current AskHuman.exe")?;
+    let expected_version = super::registry::fetch_latest_main(true).await?.version;
     let work = std::env::temp_dir().join(format!("askhuman_npm_update_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&work)?;
     let worker = work.join("AskHuman-npm-update-worker.exe");
