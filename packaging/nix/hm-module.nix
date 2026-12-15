@@ -179,12 +179,17 @@ in
 
               tmp=$(mktemp "$dir/config.json.XXXXXX")
               if [ -f "$target" ] && [ -s "$target" ]; then
-                if ! ${pkgs.jq}/bin/jq -s '.[0] * .[1]' "$target" "${nixSettings}" > "$tmp"; then
+                if ! ${pkgs.jq}/bin/jq -s --slurpfile nix "${nixSettings}" '
+                  if length == 0 then {}
+                  elif length == 1 and (.[0] | type == "object") then .[0]
+                  else error("AskHuman settings merge expects a single JSON object")
+                  end | . * $nix[0]
+                ' "$target" > "$tmp"; then
                   rm -f "$tmp"
                   exit 1
                 fi
               else
-                if ! printf '{}' | ${pkgs.jq}/bin/jq -s '.[0] * .[1]' - "${nixSettings}" > "$tmp"; then
+                if ! ${pkgs.jq}/bin/jq -n --slurpfile nix "${nixSettings}" '$nix[0]' > "$tmp"; then
                   rm -f "$tmp"
                   exit 1
                 fi

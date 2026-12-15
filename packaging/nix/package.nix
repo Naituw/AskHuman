@@ -150,6 +150,7 @@ rustPlatform.buildRustPackage {
   preFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
     gappsWrapperArgs+=(
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.libayatana-appindicator ]}"
+      --prefix PATH : "${lib.makeBinPath [ pkgs.procps ]}"
     )
   '';
 

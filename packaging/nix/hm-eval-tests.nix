@@ -546,5 +546,25 @@ pkgs.runCommand "askhuman-hm-module-eval"
     HOME="$home_dry" DRY_RUN=1 bash -euo pipefail "$activationScriptPath" >/dev/null
     test ! -e "$home_dry/.askhuman"
 
+    # Scenario 4f: whitespace-only config.json merges as an empty object instead of null.
+    home_ws=$(mktemp -d)
+    mkdir -p "$home_ws/.askhuman"
+    printf '   \n\t ' > "$home_ws/.askhuman/config.json"
+    chmod 600 "$home_ws/.askhuman/config.json"
+    HOME="$home_ws" bash -euo pipefail "$activationScriptPath"
+    jq -e 'type == "object" and .general.theme == "dark" and .nixManaged == true' \
+      "$home_ws/.askhuman/config.json" >/dev/null
+
+    # Scenario 4g: non-object JSON in config.json aborts without overwriting the file.
+    home_bad=$(mktemp -d)
+    mkdir -p "$home_bad/.askhuman"
+    printf '[]\n' > "$home_bad/.askhuman/config.json"
+    chmod 600 "$home_bad/.askhuman/config.json"
+    if HOME="$home_bad" bash -euo pipefail "$activationScriptPath" 2>/dev/null; then
+      echo "expected non-object config.json to fail activation" >&2
+      exit 1
+    fi
+    test "$(cat "$home_bad/.askhuman/config.json")" = "[]"
+
     touch "$out"
   ''
