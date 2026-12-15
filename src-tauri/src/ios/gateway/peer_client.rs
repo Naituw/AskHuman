@@ -1022,9 +1022,13 @@ impl Actor {
             }
             t::MARKS_STATE => {
                 let state = body!(wire::MarksState);
-                if s.marks_rev.is_none_or(|rev| state.rev >= rev) {
+                // An older table and a repeated one are dropped, as the phone does: a revision only grows within one
+                // session of that Mac, and its next `hello` starts a new one. The revision moves on only once the copy is
+                // kept, so a table that could not be written is taken when it comes again.
+                if s.marks_rev.is_none_or(|rev| state.rev > rev)
+                    && self.host.on_remote_marks(id, &state)
+                {
                     s.marks_rev = Some(state.rev);
-                    self.host.on_remote_marks(id, &state);
                 }
             }
             t::SESSION_EDIT_RESULT => {

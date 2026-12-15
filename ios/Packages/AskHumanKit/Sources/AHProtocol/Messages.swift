@@ -2107,9 +2107,11 @@ public struct MarkEntry: Codable, Equatable, Hashable, Sendable {
     public var mark: MarkView { MarkView(glyph: glyph, color: color, label: label) }
 }
 
-/// The marks on the sessions of the Mac, newest 300, in the order of their keys. Sent after `hello`, on every change and on
-/// `resync` of the `marks` stream, to a phone that said `Hello.sessionMarks`. It is the whole table each time, so the phone
-/// has nothing to merge and a mark taken off disappears with the next state.
+/// The marks on the sessions of the Mac that are still in use (the sessions its Agent list shows plus the marks written in the
+/// last 15 days, at most 1000), in the order of their keys. Sent after `hello`, on every change and on `resync` of the
+/// `marks` stream, to a phone that said `Hello.sessionMarks`; compressed when the phone said it opens compressed lists. It is
+/// the whole table each time, so the phone has nothing to merge and a mark taken off, or one that has aged out of the Mac's
+/// table, disappears with the next state.
 public struct MarksState: WireMessage {
     public static let type = "marks.state"
     public var rev: UInt64

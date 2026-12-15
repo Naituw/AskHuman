@@ -291,6 +291,19 @@ pub(crate) fn with_test_file<T>(path: &Path, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// The key a session's mark is stored and sent under (`{agent}:{session id}`), for a caller that knows the session and
+/// wants to look it up in a table. `None` for an id that cannot be one.
+pub fn key_of(kind: AgentKind, session_id: &str) -> Option<String> {
+    key(kind, session_id)
+}
+
+/// How many marks the store keeps, and so the most a table of this Mac's marks can hold. Read by the test that holds the
+/// size of what is synced equal to it.
+#[cfg(test)]
+pub(crate) fn capacity() -> usize {
+    vocab().max_entries
+}
+
 /// The mark of one session.
 pub fn get(kind: AgentKind, session_id: &str) -> Option<Mark> {
     let key = key(kind, session_id)?;
@@ -377,8 +390,9 @@ pub fn all_stored_cached() -> Arc<BTreeMap<String, StoredMark>> {
     marks
 }
 
-/// How many marks of one other Mac are kept: what that Mac sends at most (`wire::MAX_SYNCED_MARKS`).
-const MAX_REMOTE_PER_HOST: usize = 300;
+/// How many marks of one other Mac are kept: what that Mac sends at most (`wire::MAX_SYNCED_MARKS`, which a test holds
+/// equal to this and to the capacity of the store the other Mac sends from).
+pub(crate) const MAX_REMOTE_PER_HOST: usize = 1000;
 /// The longest host id a copy is kept under.
 const MAX_HOST_ID_CHARS: usize = 128;
 

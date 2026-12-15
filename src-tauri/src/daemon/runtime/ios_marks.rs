@@ -6,6 +6,8 @@
 //! Mac, applies an edit a device asked for through the same code as this Mac's own editor, or does the same in the
 //! other direction.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use super::session_edit as local;
@@ -34,19 +36,42 @@ fn view_of(mark: &Mark) -> wire::MarkView {
     }
 }
 
-/// The marks of this Mac that `marks.state` carries: the newest [`wire::MAX_SYNCED_MARKS`] written, in the order of
-/// their keys, so the same table is always the same message. Answers from a cache the store keeps while its file does
-/// not change, because the gateway asks at every tick.
-pub(super) fn table() -> Vec<wire::MarkEntry> {
-    let all = session_marks::all_stored_cached();
-    let mut newest: Vec<(&String, &StoredMark)> = all.iter().collect();
-    newest.sort_by(|a, b| {
-        b.1.updated_at_ms
-            .cmp(&a.1.updated_at_ms)
-            .then_with(|| a.0.cmp(b.0))
-    });
-    newest.truncate(wire::MAX_SYNCED_MARKS);
-    let mut rows: Vec<wire::MarkEntry> = newest
+/// How many days after it was written a mark still goes to other devices when its session is no longer listed
+/// (docs/specs/session-marks.md D17). Long enough for every row the other devices keep of a session that ended: their
+/// histories are counted in requests, not days, and run for a week or two.
+const SYNC_RECENT_DAYS: u64 = 15;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The start of the oldest day whose writes still count as recent. Whole days, so a mark ages out of the table once a day
+/// (one new table) and not at the minute it was written.
+fn recent_since(now_ms: u64) -> u64 {
+    (now_ms / DAY_MS).saturating_sub(SYNC_RECENT_DAYS) * DAY_MS
+}
+
+/// The marks other devices need, in the order of their keys, so the same table is always the same message: those of the
+/// sessions this Mac lists (running, idle and the last that ended: what the Agents list of a device shows, however old
+/// the mark), and those written recently (what the rows of the history show). The store keeps every mark, up to its
+/// capacity; a mark that is neither leaves the table and stays here, and is back when its session is listed again or the
+/// mark is written again. `listed` are the keys of the listed sessions that have a mark, sorted.
+fn select(all: &BTreeMap<String, StoredMark>, listed: &[&str], since: u64) -> Vec<wire::MarkEntry> {
+    let is_listed = |key: &str| listed.binary_search(&key).is_ok();
+    let mut chosen: Vec<(&String, &StoredMark)> = all
+        .iter()
+        .filter(|(key, stored)| stored.updated_at_ms >= since || is_listed(key))
+        .collect();
+    if chosen.len() > wire::MAX_SYNCED_MARKS {
+        // The store never holds more than the table can; a file somebody edited by hand might. The listed sessions stay,
+        // then the newest writes.
+        chosen.sort_by(|a, b| {
+            is_listed(b.0)
+                .cmp(&is_listed(a.0))
+                .then_with(|| b.1.updated_at_ms.cmp(&a.1.updated_at_ms))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        chosen.truncate(wire::MAX_SYNCED_MARKS);
+        chosen.sort_by(|a, b| a.0.cmp(b.0));
+    }
+    chosen
         .into_iter()
         .map(|(key, stored)| wire::MarkEntry {
             key: key.clone(),
@@ -55,9 +80,83 @@ pub(super) fn table() -> Vec<wire::MarkEntry> {
             label: stored.mark.label.clone(),
             updated_at_ms: stored.updated_at_ms,
         })
+        .collect()
+}
+
+/// What the table was made from, so the gateway's look at every tick costs a comparison and not a new table.
+struct Memo {
+    listing: Option<Arc<BTreeMap<String, StoredMark>>>,
+    since: u64,
+    listed: Vec<String>,
+    table: Option<Arc<Vec<wire::MarkEntry>>>,
+}
+
+impl Memo {
+    const fn new() -> Self {
+        Memo {
+            listing: None,
+            since: 0,
+            listed: Vec::new(),
+            table: None,
+        }
+    }
+
+    /// The table of `all` (see [`select`]) for the listed sessions and the day. The same `Arc` comes back until the
+    /// store, the listed sessions that have a mark or the day change: nothing is sorted, cloned or compared when
+    /// nothing changed, however many marks the store holds.
+    fn table(
+        &mut self,
+        all: &Arc<BTreeMap<String, StoredMark>>,
+        listed_sessions: &[String],
+        since: u64,
+    ) -> Arc<Vec<wire::MarkEntry>> {
+        let mut listed: Vec<&str> = listed_sessions
+            .iter()
+            .map(String::as_str)
+            .filter(|key| all.contains_key(*key))
+            .collect();
+        listed.sort_unstable();
+        listed.dedup();
+        if let (Some(listing), Some(table)) = (&self.listing, &self.table) {
+            if Arc::ptr_eq(listing, all)
+                && self.since == since
+                && self
+                    .listed
+                    .iter()
+                    .map(String::as_str)
+                    .eq(listed.iter().copied())
+            {
+                return table.clone();
+            }
+        }
+        let table = Arc::new(select(all, &listed, since));
+        self.listing = Some(all.clone());
+        self.since = since;
+        self.listed = listed.into_iter().map(String::from).collect();
+        self.table = Some(table.clone());
+        table
+    }
+}
+
+/// The marks of this Mac that `marks.state` carries at `now_ms`, when `listed_sessions` are the keys of the sessions
+/// this Mac lists. Reads the store from the cache it keeps while its file does not change.
+fn table_at(listed_sessions: &[String], now_ms: u64) -> Arc<Vec<wire::MarkEntry>> {
+    static MEMO: std::sync::Mutex<Memo> = std::sync::Mutex::new(Memo::new());
+    let all = session_marks::all_stored_cached();
+    MEMO.lock()
+        .unwrap()
+        .table(&all, listed_sessions, recent_since(now_ms))
+}
+
+/// The marks of this Mac that `marks.state` carries now.
+pub(super) fn table(state: &ServerState) -> Arc<Vec<wire::MarkEntry>> {
+    let listed: Vec<String> = state
+        .agents
+        .listed_sessions()
+        .into_iter()
+        .filter_map(|(kind, session_id)| session_marks::key_of(kind, &session_id))
         .collect();
-    rows.sort_by(|a, b| a.key.cmp(&b.key));
-    rows
+    table_at(&listed, now_ms())
 }
 
 /// Applies the edit a device sent the way this Mac's own editor does, and says what came of it.
@@ -114,8 +213,8 @@ pub(super) async fn edit(
 }
 
 /// Keeps the marks another Mac sent for its own sessions, replacing the copy of the last table it sent. The windows
-/// read the copy from the file and are told by the file watcher.
-pub(super) fn receive(origin: &str, state: &wire::MarksState) {
+/// read the copy from the file and are told by the file watcher. `false` when the copy could not be written.
+pub(super) fn receive(origin: &str, state: &wire::MarksState) -> bool {
     let marks = state.marks.iter().map(|entry| {
         (
             entry.key.clone(),
@@ -129,10 +228,14 @@ pub(super) fn receive(origin: &str, state: &wire::MarksState) {
             },
         )
     });
-    if let Err(error) = session_marks::replace_remote(origin, marks) {
-        log(&format!(
-            "session marks: cannot keep the marks of {origin}: {error}"
-        ));
+    match session_marks::replace_remote(origin, marks) {
+        Ok(_) => true,
+        Err(error) => {
+            log(&format!(
+                "session marks: cannot keep the marks of {origin}: {error}"
+            ));
+            false
+        }
     }
 }
 
@@ -227,23 +330,225 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_table_is_the_newest_marks_in_the_order_of_their_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        session_marks::with_test_file(&dir.path().join("marks.json"), || {
-            for n in 0..(wire::MAX_SYNCED_MARKS + 5) {
-                session_marks::set(AgentKind::Claude, &format!("s{n:04}"), &stored("A", 0).mark)
-                    .unwrap();
-            }
-            let rows = table();
-            assert_eq!(rows.len(), wire::MAX_SYNCED_MARKS);
-            let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
-            let mut sorted = keys.clone();
-            sorted.sort_unstable();
-            assert_eq!(keys, sorted, "the same table is always the same message");
-            assert!(rows
+    const NOW: u64 = 40 * DAY_MS + 5 * 3_600_000;
+
+    fn store_of(marks: &[(&str, u64)]) -> Arc<BTreeMap<String, StoredMark>> {
+        Arc::new(
+            marks
                 .iter()
-                .all(|row| row.glyph == "A" && row.color == "blue"));
+                .map(|(key, at)| (key.to_string(), stored("A", *at)))
+                .collect(),
+        )
+    }
+
+    fn keys(rows: &[wire::MarkEntry]) -> Vec<&str> {
+        rows.iter().map(|row| row.key.as_str()).collect()
+    }
+
+    #[test]
+    fn what_other_devices_get_is_one_table_size_for_the_store_and_the_copy_of_another_mac() {
+        assert_eq!(wire::MAX_SYNCED_MARKS, session_marks::capacity());
+        assert_eq!(wire::MAX_SYNCED_MARKS, session_marks::MAX_REMOTE_PER_HOST);
+    }
+
+    #[test]
+    fn a_write_counts_as_recent_from_the_start_of_the_day_fifteen_days_back() {
+        // Five hours into day 40: day 25 is the oldest one that counts.
+        assert_eq!(recent_since(NOW), 25 * DAY_MS);
+        assert_eq!(recent_since(40 * DAY_MS), 25 * DAY_MS);
+        assert_eq!(recent_since(41 * DAY_MS - 1), 25 * DAY_MS);
+        assert_eq!(recent_since(41 * DAY_MS), 26 * DAY_MS);
+        // A clock near the start of time does not wrap.
+        assert_eq!(recent_since(3 * DAY_MS), 0);
+        assert_eq!(recent_since(0), 0);
+    }
+
+    #[test]
+    fn a_session_that_is_listed_keeps_its_mark_however_old_and_an_unlisted_one_ages_out() {
+        let since = recent_since(NOW);
+        let all = store_of(&[
+            ("claude:written-today", NOW),
+            ("claude:written-at-the-edge", since),
+            ("claude:written-before", since - 1),
+            ("claude:old-and-listed", 1_000),
+            ("codex:old-and-gone", 2_000),
+        ]);
+        let rows = select(&all, &["claude:old-and-listed"], since);
+        assert_eq!(
+            keys(&rows),
+            [
+                "claude:old-and-listed",
+                "claude:written-at-the-edge",
+                "claude:written-today"
+            ],
+            "in the order of the keys; what is neither listed nor recent stays on this Mac only"
+        );
+        // The store itself is not touched: the old mark is still there for this Mac's own windows.
+        assert_eq!(all.len(), 5);
+    }
+
+    #[test]
+    fn a_table_that_cannot_hold_every_candidate_keeps_the_listed_sessions_and_then_the_newest_writes(
+    ) {
+        // Only a store somebody edited by hand can hold more than a table does.
+        let total = wire::MAX_SYNCED_MARKS + 7;
+        let marks: Vec<(String, u64)> = (0..total)
+            .map(|n| (format!("claude:s{n:04}"), NOW - 1_000 + n as u64))
+            .collect();
+        let all = Arc::new(
+            marks
+                .iter()
+                .map(|(key, at)| (key.clone(), stored("A", *at)))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        // The oldest write is listed: it stays, and the next-oldest writes are what goes.
+        let listed = ["claude:s0000"];
+        let rows = select(&all, &listed, recent_since(NOW));
+        assert_eq!(rows.len(), wire::MAX_SYNCED_MARKS);
+        let held = keys(&rows);
+        assert!(held.contains(&"claude:s0000"));
+        assert!(!held.contains(&"claude:s0001"));
+        assert!(held.contains(&format!("claude:s{:04}", total - 1).as_str()));
+        let mut sorted = held.clone();
+        sorted.sort_unstable();
+        assert_eq!(held, sorted, "the same table is always the same message");
+    }
+
+    #[test]
+    fn the_same_table_comes_back_until_the_store_the_listed_sessions_or_the_day_change() {
+        let since = recent_since(NOW);
+        let all = store_of(&[("claude:new", NOW), ("claude:old", 1_000)]);
+        let mut memo = Memo::new();
+        let first = memo.table(&all, &[], since);
+        assert_eq!(keys(&first), ["claude:new"]);
+        assert!(
+            Arc::ptr_eq(&first, &memo.table(&all, &[], since)),
+            "nothing changed: not a new table"
+        );
+        // Listed sessions without a mark change nothing, whatever order they come in.
+        let noise = ["codex:no-mark".to_string(), "claude:no-mark".to_string()];
+        assert!(Arc::ptr_eq(&first, &memo.table(&all, &noise, since)));
+
+        // A session with a mark is listed.
+        let listed = memo.table(&all, &["claude:old".to_string()], since);
+        assert_eq!(keys(&listed), ["claude:new", "claude:old"]);
+        assert!(!Arc::ptr_eq(&first, &listed));
+        assert!(Arc::ptr_eq(
+            &listed,
+            &memo.table(
+                &all,
+                &["claude:old".to_string(), "claude:old".to_string()],
+                since
+            )
+        ));
+        // It is not listed any more.
+        assert_eq!(keys(&memo.table(&all, &[], since)), ["claude:new"]);
+
+        // The store was written: a new look at the file.
+        let written = store_of(&[
+            ("claude:new", NOW),
+            ("claude:old", 1_000),
+            ("claude:newer", NOW),
+        ]);
+        assert_eq!(
+            keys(&memo.table(&written, &[], since)),
+            ["claude:new", "claude:newer"]
+        );
+        // The next day.
+        let later = memo.table(&written, &[], since + DAY_MS);
+        assert_eq!(keys(&later), ["claude:new", "claude:newer"]);
+        assert!(!Arc::ptr_eq(&later, &memo.table(&written, &[], since)));
+    }
+
+    #[test]
+    fn the_sessions_the_registry_lists_are_the_ones_whose_old_marks_other_devices_get() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let file = dir.path().join("marks.json");
+        let entry = |at: u64| serde_json::json!({ "glyph": "A", "color": "blue", "label": "", "updatedAtMs": at });
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "version": 1,
+                "entries": {
+                    "claude:running": entry(1_000),
+                    "claude:ended": entry(2_000),
+                    "claude:forgotten": entry(3_000),
+                    "codex:running": entry(4_000)
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        session_marks::with_test_file(&file, || {
+            assert!(
+                table(&state).is_empty(),
+                "no session is listed, every mark is old"
+            );
+
+            for (kind, id) in [(AgentKind::Claude, "running"), (AgentKind::Claude, "ended")] {
+                state
+                    .agents
+                    .apply_event(kind, LifecycleEvent::SessionStart, id, None, None, 0);
+            }
+            state.agents.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionEnd,
+                "ended",
+                None,
+                None,
+                0,
+            );
+            // A session of another Agent with the same id is another session.
+            assert_eq!(
+                keys(&table(&state)),
+                ["claude:ended", "claude:running"],
+                "a session that is running and one that ended last are both listed"
+            );
+        });
+    }
+
+    #[test]
+    fn a_mark_ages_out_of_the_table_with_the_day_and_comes_back_when_it_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("marks.json");
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "version": 1,
+                "entries": {
+                    "claude:s1": {
+                        "glyph": "A", "color": "blue", "label": "",
+                        "updatedAtMs": 30 * DAY_MS + 1
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        session_marks::with_test_file(&file, || {
+            // A write of day 30 is recent through day 45, and aged out from the first millisecond of day 46.
+            let fresh = table_at(&[], 46 * DAY_MS - 1);
+            assert_eq!(keys(&fresh), ["claude:s1"]);
+            let aged = table_at(&[], 46 * DAY_MS);
+            assert!(aged.is_empty(), "{aged:?}");
+            // Its session is listed again (a person resumed it): the mark is back with it.
+            let back = table_at(&["claude:s1".to_string()], 46 * DAY_MS);
+            assert_eq!(keys(&back), ["claude:s1"]);
+            // Written again: it counts from now. Nothing else in the file changed.
+            session_marks::set(
+                AgentKind::Claude,
+                "s1",
+                &Mark {
+                    glyph: "B".into(),
+                    color: "red".into(),
+                    label: String::new(),
+                },
+            )
+            .unwrap();
+            let rewritten = table_at(&[], now_ms());
+            assert_eq!(keys(&rewritten), ["claude:s1"]);
+            assert_eq!(rewritten[0].glyph, "B");
         });
     }
 
@@ -277,7 +582,7 @@ mod tests {
                 vec!["claude:s1", "codex:s2"]
             );
             // The copy never reaches this Mac's own table.
-            assert!(table().is_empty());
+            assert!(table_at(&[], now_ms()).is_empty());
 
             receive(
                 "host-b",

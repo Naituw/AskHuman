@@ -144,8 +144,12 @@ pub trait Host: Send + Sync + 'static {
     fn on_remote_watch(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_transcript(&self, _origin: &str, _page: &mx::TranscriptPage) {}
     fn on_remote_away(&self, _origin: &str, _state: &wire::AwayState) {}
-    /// A Mac this one lists sent the marks on its sessions (`marks.state`), the whole table.
-    fn on_remote_marks(&self, _origin: &str, _state: &wire::MarksState) {}
+    /// A Mac this one lists sent the marks on its sessions (`marks.state`), the whole table. `true` when the copy of it
+    /// is kept: the table counts as received only then, so one that could not be written is taken again when it is sent
+    /// again.
+    fn on_remote_marks(&self, _origin: &str, _state: &wire::MarksState) -> bool {
+        true
+    }
     /// A Mac this one lists answered a `session.edit` it was sent.
     fn on_remote_session_edit(&self, _origin: &str, _result: &wire::SessionEditResult) {}
     fn on_remote_task_result(&self, _reply: RemoteReply<'_>) {}
@@ -297,11 +301,13 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
-    /// The marks on the sessions of this Mac that phones and other Macs get: the newest
-    /// [`wire::MAX_SYNCED_MARKS`] written, in the order of their keys (docs/specs/session-marks.md). Looked at on
-    /// every tick, so a host answers from a cache and reads the store again only when it changed.
-    fn session_marks(&self) -> Vec<wire::MarkEntry> {
-        Vec::new()
+    /// The marks on the sessions of this Mac that phones and other Macs get, in the order of their keys: those of the
+    /// sessions the Agents list shows and those written recently, at most [`wire::MAX_SYNCED_MARKS`]
+    /// (docs/specs/session-marks.md D17). Looked at on every tick, so a host hands out the same `Arc` while nothing
+    /// changed, and the gateway compares nothing then. `None` when the host cannot tell now (it is going away): the
+    /// gateway keeps the table it has and tells nobody anything, since an empty table would read as "no marks".
+    fn session_marks(&self) -> Option<Arc<Vec<wire::MarkEntry>>> {
+        Some(Arc::new(Vec::new()))
     }
     /// Applies a validated `session.edit` of a device the way the editor of this Mac would, and says what became of it
     /// (docs/specs/session-marks.md). `edit.agent_key` is whatever the device sent: the host checks it.
@@ -1042,7 +1048,7 @@ pub(crate) struct Actor {
     last_mute_all: Option<bool>,
     mac_away_rev: u64,
     /// The marks table as the last tick read it (`None` until the first look).
-    last_marks: Option<Vec<wire::MarkEntry>>,
+    last_marks: Option<Arc<Vec<wire::MarkEntry>>>,
 
     pub dirty: bool,
     pub last_flush_ms: i64,

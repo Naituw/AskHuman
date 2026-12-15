@@ -256,12 +256,14 @@ pub mod t {
 }
 
 /// The messages the Mac compresses for a phone that said `Hello::compression`: the list streams, which are
-/// titles, projects, states and previews. Not the text of an Agent's question, a request or the history, which
-/// can carry attacker-chosen text next to a secret (docs/specs/ios-traffic-reduction.md §3.3, T5).
+/// titles, projects, states and previews, and the table of marks (session ids, which the agents list carries too, and a
+/// symbol, a colour and a short label a person chose: no free text from an Agent and no secret). Not the text of an
+/// Agent's question, a request or the history, which can carry attacker-chosen text next to a secret
+/// (docs/specs/ios-traffic-reduction.md §3.3, T5).
 pub fn is_compressible(msg_type: &str) -> bool {
     matches!(
         msg_type,
-        t::AGENTS_SNAPSHOT | t::AGENTS_DELTA | t::INBOX_SNAPSHOT
+        t::AGENTS_SNAPSHOT | t::AGENTS_DELTA | t::INBOX_SNAPSHOT | t::MARKS_STATE
     )
 }
 
@@ -1644,10 +1646,12 @@ msg!(AwaySessionSet, t::AWAY_SESSION_SET);
 
 // ---------------------------------------------------------------- session marks (docs/specs/session-marks.md)
 
-/// How many marks `marks.state` carries at most: the most recently written. The Mac keeps more (a thousand) for
-/// itself; a device only draws marks on the sessions it lists, which are recent ones, and the state has to stay small
-/// enough for one broker message.
-pub const MAX_SYNCED_MARKS: usize = 300;
+/// How many marks `marks.state` carries at most: as many as the store of the Mac keeps, which is the most the Mac can
+/// have to send (a test holds the two, and the copy another Mac keeps of them, equal). Which of them it sends is the
+/// Mac's own choice (docs/specs/session-marks.md D17), so the table follows what a person did lately, not how long the
+/// app has been used. A thousand marks are about 120 KB of JSON, and the table is compressed, within the size of one
+/// broker message.
+pub const MAX_SYNCED_MARKS: usize = 1000;
 
 /// What a person put on a session: one text character or a built-in icon (`i:<name>`), a colour and a short label.
 /// The Mac that owns the session validates every mark before it stores one; a device draws what it is sent.
@@ -1676,10 +1680,12 @@ pub struct MarkEntry {
     pub updated_at_ms: u64,
 }
 
-/// The marks on the sessions of the Mac, newest [`MAX_SYNCED_MARKS`], in the order of their keys. Sent after `hello`, on
-/// every change and on `resync` of the `marks` stream, and only to a device that said `Hello::session_marks`. It is the
-/// whole table each time: it changes when a person edits, which is rare, so a device has nothing to merge and a mark
-/// taken off disappears with the next state.
+/// The marks on the sessions of the Mac that a device may need, in the order of their keys: those of the sessions the
+/// Mac lists and those written lately, at most [`MAX_SYNCED_MARKS`] (docs/specs/session-marks.md D17). Sent after
+/// `hello`, to a device that is behind after a change, and on `resync` of the `marks` stream, and only to a device that
+/// said `Hello::session_marks`. It is the whole table each time, compressed like the other list streams
+/// (`is_compressible`): it changes when a person edits, which is rare, and the table follows recent use, so a device has
+/// nothing to merge and a mark taken off (or aged out) disappears with the next state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarksState {
     pub rev: u64,
@@ -3115,8 +3121,9 @@ mod tests {
         assert!(!old.lean_agents);
     }
 
-    /// Only the list streams are compressed (docs/specs/ios-traffic-reduction.md T5): never the text of a question,
-    /// a request or the history, which may carry attacker-chosen text beside a secret.
+    /// Only the list streams and the table of marks are compressed (docs/specs/ios-traffic-reduction.md T5): never the
+    /// text of a question, a request or the history, which may carry attacker-chosen text beside a secret. The marks
+    /// are chosen by a person and no Agent can set one, and the table holds no secret.
     #[test]
     fn only_the_list_streams_are_compressible() {
         let mut compressible: Vec<&str> = ALL_TYPES
@@ -3125,7 +3132,12 @@ mod tests {
             .filter(|ty| is_compressible(ty))
             .collect();
         compressible.sort_unstable();
-        let mut expected = [t::INBOX_SNAPSHOT, t::AGENTS_SNAPSHOT, t::AGENTS_DELTA];
+        let mut expected = [
+            t::INBOX_SNAPSHOT,
+            t::AGENTS_SNAPSHOT,
+            t::AGENTS_DELTA,
+            t::MARKS_STATE,
+        ];
         expected.sort_unstable();
         assert_eq!(compressible, expected);
     }

@@ -121,6 +121,10 @@ pub struct TestHost {
     pub marks_supported: std::sync::atomic::AtomicBool,
     /// The marks table `session_marks` answers; a test changes it to simulate a person editing on this Mac.
     pub marks: Mutex<Vec<wire::MarkEntry>>,
+    /// Whether the host fails to keep the copy of the marks another Mac sent (a disk that cannot be written).
+    pub remote_marks_unkept: std::sync::atomic::AtomicBool,
+    /// Whether `session_marks` can tell nothing now, as a host that is going away.
+    pub marks_unavailable: std::sync::atomic::AtomicBool,
     /// Every `session.edit` that reached the host, and the refusal the next ones get (`None` = they succeed and the
     /// mark lands in `marks`).
     pub session_edits: Mutex<Vec<wire::SessionEdit>>,
@@ -277,6 +281,8 @@ impl TestHost {
             binary_supported: std::sync::atomic::AtomicBool::new(true),
             preview_supported: std::sync::atomic::AtomicBool::new(true),
             marks_supported: std::sync::atomic::AtomicBool::new(true),
+            remote_marks_unkept: std::sync::atomic::AtomicBool::new(false),
+            marks_unavailable: std::sync::atomic::AtomicBool::new(false),
             marks: Mutex::new(Vec::new()),
             session_edits: Mutex::new(Vec::new()),
             session_edit_refusal: Mutex::new(None),
@@ -386,8 +392,9 @@ impl Host for TestHost {
     fn on_remote_away(&self, id: &str, state: &wire::AwayState) {
         self.remote_event(id, wire::t::AWAY_STATE, state.to_value());
     }
-    fn on_remote_marks(&self, id: &str, state: &wire::MarksState) {
+    fn on_remote_marks(&self, id: &str, state: &wire::MarksState) -> bool {
         self.remote_event(id, wire::t::MARKS_STATE, state.to_value());
+        !self.remote_marks_unkept.load(Ordering::SeqCst)
     }
     fn on_remote_session_edit(&self, id: &str, result: &wire::SessionEditResult) {
         self.remote_event(id, wire::t::SESSION_EDIT_RESULT, result.to_value());
@@ -557,8 +564,11 @@ impl Host for TestHost {
         Some(crate::ios::gateway::AwayView::from_snapshot(&snapshot))
     }
 
-    fn session_marks(&self) -> Vec<wire::MarkEntry> {
-        self.marks.lock().unwrap().clone()
+    fn session_marks(&self) -> Option<Arc<Vec<wire::MarkEntry>>> {
+        if self.marks_unavailable.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(Arc::new(self.marks.lock().unwrap().clone()))
     }
 
     async fn session_edit(&self, edit: &wire::SessionEdit) -> wire::SessionEditResult {

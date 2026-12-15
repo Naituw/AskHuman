@@ -161,6 +161,115 @@ async fn resync_repeats_the_table_of_the_marks_stream() {
     assert_eq!(state.marks, [entry("claude:s1", "F", "blue")]);
 }
 
+// ---------------------------------------------------------------- what the table costs
+
+/// A table that is worth compressing: keys the length of a session id, well past the size under which a message goes
+/// out as it is.
+fn big_table() -> Vec<wire::MarkEntry> {
+    (0..60)
+        .map(|i| {
+            entry(
+                &format!("claude:0b5f3c1e-{i:04}-4d2a-9c11-2f8a6e7d1b00"),
+                "F",
+                "blue",
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_table_goes_compressed_to_a_device_that_asked_and_as_it_is_to_one_that_did_not() {
+    let fx = Fixture::new().await;
+    *fx.host.marks.lock().unwrap() = big_table();
+    let mut asked = fx.pair_phone().await;
+    asked.session_marks = true;
+    asked.compression = true;
+    asked.set_presence(true, true).await;
+    asked.hello().await;
+    let state: wire::MarksState = asked.recv_body(t::MARKS_STATE).await;
+    assert_eq!(state.marks, big_table(), "what was compressed is the table");
+
+    let mut plain = fx.pair_phone().await;
+    plain.session_marks = true;
+    plain.set_presence(true, true).await;
+    plain.hello().await;
+    let same: wire::MarksState = plain.recv_body(t::MARKS_STATE).await;
+    assert_eq!(same.marks, state.marks);
+
+    let sent = |phone: &TestPhone| {
+        phone
+            .received
+            .iter()
+            .find(|r| r.ty == t::MARKS_STATE)
+            .cloned()
+            .expect("the table came")
+    };
+    let (compressed, uncompressed) = (sent(&asked), sent(&plain));
+    assert!(compressed.compressed, "{compressed:?}");
+    assert!(!uncompressed.compressed, "{uncompressed:?}");
+    assert!(
+        compressed.bytes * 2 < uncompressed.bytes,
+        "the table is made of what repeats: {} against {} bytes",
+        compressed.bytes,
+        uncompressed.bytes
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_table_comes_once_with_the_hello_and_not_again_while_nothing_changes() {
+    let fx = Fixture::new().await;
+    // The Mac's own resync a second after it connected is over, so what comes is what the phone's hello brings.
+    tokio::time::sleep(2 * SECOND).await;
+    fx.host
+        .marks
+        .lock()
+        .unwrap()
+        .push(entry("claude:s1", "F", "blue"));
+    let mut phone = fx.pair_phone().await;
+    phone.session_marks = true;
+    phone.set_presence(true, true).await;
+    phone.hello().await;
+    phone.recv(t::SLOT_STATE).await;
+    tokio::time::sleep(10 * SECOND).await;
+    phone.clear_queue();
+    let sent = phone
+        .received
+        .iter()
+        .filter(|r| r.ty == t::MARKS_STATE)
+        .count();
+    assert_eq!(
+        sent, 1,
+        "the hello brings the table, and the ticks that follow find the phone holding it: {:?}",
+        phone.received
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_cannot_tell_the_table_tells_nobody_that_there_are_no_marks() {
+    let (fx, mut phone) = live().await;
+    fx.host
+        .marks
+        .lock()
+        .unwrap()
+        .push(entry("claude:s1", "F", "blue"));
+    tokio::time::sleep(2 * SECOND).await;
+    let state: wire::MarksState = phone.recv_body(t::MARKS_STATE).await;
+    assert_eq!(state.marks.len(), 1);
+
+    // The host is going away: it has no table now, which is not an empty one.
+    fx.host.marks_unavailable.store(true, Ordering::SeqCst);
+    fx.host.marks.lock().unwrap().clear();
+    phone.clear_queue();
+    tokio::time::sleep(3 * SECOND).await;
+    assert!(!phone.gets(t::MARKS_STATE, SECOND).await);
+
+    // When it can tell again, a device is told what changed meanwhile.
+    fx.host.marks_unavailable.store(false, Ordering::SeqCst);
+    let state: wire::MarksState = phone.recv_body(t::MARKS_STATE).await;
+    assert!(state.marks.is_empty());
+    assert_eq!(state.rev, 2);
+}
+
 // ---------------------------------------------------------------- changes from elsewhere
 
 #[tokio::test(start_paused = true)]
@@ -388,6 +497,7 @@ async fn the_same_id_with_another_body_is_a_conflict() {
 mod between_macs {
     use super::super::test_multiplex::TestMultiplex;
     use super::*;
+    use crate::ios::envelope::{self, Opened};
 
     /// Pairs `peer` as a receiver of `origin`'s inbox and waits until it is online and has had its first state.
     async fn ready_pair(net: &TestMultiplex, origin: &str, peer: &str) {
@@ -510,5 +620,137 @@ mod between_macs {
             "unsupported_type"
         );
         assert!(origin.host.session_edits.lock().unwrap().is_empty());
+    }
+
+    /// The tables the origin sent to a receiving Mac, read from the broker's trace.
+    fn tables_sent(net: &TestMultiplex, origin: &str, peer: &str) -> Vec<serde_json::Value> {
+        let peer_id = &net.nodes[peer].mac_id;
+        let key = net.disk(origin).mesh_peer_keys(peer_id).unwrap().m2p;
+        let topic = wire::topic_down(USER, peer_id);
+        net.broker
+            .trace()
+            .into_iter()
+            .filter(|(on, _)| on == &topic)
+            .filter_map(|(_, bytes)| {
+                let frame = envelope::parse_frame(&bytes).ok()?;
+                match envelope::open_downlink(&key, &topic, &frame, true).ok()? {
+                    Opened::Message(plain) | Opened::Blob { head: plain, .. } => {
+                        (plain.t == t::MARKS_STATE).then_some(plain.b)
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// The keys of the table the receiving Mac was told last.
+    fn held(peer: &Fixture) -> Vec<String> {
+        peer.host
+            .remote_values(t::MARKS_STATE)
+            .last()
+            .and_then(|state| state["marks"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|mark| mark["key"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    async fn resync_marks(net: &TestMultiplex, from: &str, to: &str) {
+        net.mac(from)
+            .remote_send(
+                &net.nodes[to].mac_id,
+                &wire::Resync {
+                    stream: "marks".into(),
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(3 * SECOND).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_receiving_mac_is_caught_up_after_the_origin_lost_the_broker_for_a_moment() {
+        let net = TestMultiplex::new(&["origin", "peer"]).await;
+        ready_pair(&net, "origin", "peer").await;
+        let origin = &net.nodes["origin"];
+        let peer = &net.nodes["peer"];
+        origin
+            .host
+            .marks
+            .lock()
+            .unwrap()
+            .push(entry("claude:s1", "F", "blue"));
+        net.settle_until(|| held(peer) == ["claude:s1"]).await;
+
+        // The origin's link dies and comes back before the broker notices. The receiver sees no change of presence, so it
+        // has no reason to say hello again, and what changed in between is a change nobody was told.
+        net.broker
+            .drop_connection_unnoticed(&format!("mac-{}", origin.mac_id));
+        net.settle().await;
+        origin
+            .host
+            .marks
+            .lock()
+            .unwrap()
+            .push(entry("codex:s2", "i:rocket", "teal"));
+        tokio::time::sleep(3 * SECOND).await;
+        assert_eq!(held(peer), ["claude:s1"], "nothing could be sent meanwhile");
+        origin.transport.reconnect();
+        net.settle_until(|| held(peer) == ["claude:s1", "codex:s2"])
+            .await;
+        assert!(
+            peer.host
+                .remote_values("error")
+                .iter()
+                .all(|e| e["reason"] != "unsupported_type"),
+            "{:?}",
+            peer.host.remote_values("error")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_receiving_mac_does_not_take_a_table_it_already_holds() {
+        let net = TestMultiplex::new(&["origin", "peer"]).await;
+        ready_pair(&net, "origin", "peer").await;
+        let peer = &net.nodes["peer"];
+        let sent = tables_sent(&net, "origin", "peer").len();
+        let taken = peer.host.remote_values(t::MARKS_STATE).len();
+        assert!(sent >= 1 && taken >= 1, "the sync brought the first table");
+
+        resync_marks(&net, "peer", "origin").await;
+        assert_eq!(
+            tables_sent(&net, "origin", "peer").len(),
+            sent + 1,
+            "the origin answers a resync with the table"
+        );
+        assert_eq!(
+            peer.host.remote_values(t::MARKS_STATE).len(),
+            taken,
+            "the same revision is the copy it holds: the receiving Mac has nothing to do"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_receiving_mac_counts_a_table_as_held_only_once_the_host_has_kept_it() {
+        let net = TestMultiplex::new(&["origin", "peer"]).await;
+        let peer = &net.nodes["peer"];
+        // A disk that cannot be written: the host is handed the table and cannot keep it.
+        peer.host.remote_marks_unkept.store(true, Ordering::SeqCst);
+        ready_pair(&net, "origin", "peer").await;
+        let handed = peer.host.remote_values(t::MARKS_STATE).len();
+        assert!(handed >= 1, "the sync brought the first table");
+
+        resync_marks(&net, "peer", "origin").await;
+        assert_eq!(
+            peer.host.remote_values(t::MARKS_STATE).len(),
+            handed + 1,
+            "a table that was not kept is handed over again when it comes again"
+        );
+
+        // The disk is back: the next one is kept, and the one after that is a copy of it.
+        peer.host.remote_marks_unkept.store(false, Ordering::SeqCst);
+        resync_marks(&net, "peer", "origin").await;
+        assert_eq!(peer.host.remote_values(t::MARKS_STATE).len(), handed + 2);
+        resync_marks(&net, "peer", "origin").await;
+        assert_eq!(peer.host.remote_values(t::MARKS_STATE).len(), handed + 2);
     }
 }

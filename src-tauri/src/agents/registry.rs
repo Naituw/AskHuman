@@ -443,6 +443,19 @@ impl AgentRegistry {
         cache.retain(|(sid, _), _| sid != session_id);
     }
 
+    /// The sessions this registry lists, running or idle and the few that ended last ([`MAX_ENDED`]): the sessions the
+    /// Agents list of a phone or of the console shows. Cheap (no title is read), for a caller that asks every few
+    /// hundred milliseconds.
+    pub fn listed_sessions(&self) -> Vec<(AgentKind, String)> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .map(|record| (record.kind, record.session_id.clone()))
+            .collect()
+    }
+
     /// Whether a hook has reported this session with the path of its transcript. A record made
     /// ahead of the first hook (a task an app just created) has not been reported yet.
     pub fn has_transcript(&self, kind: AgentKind, session_id: &str) -> bool {

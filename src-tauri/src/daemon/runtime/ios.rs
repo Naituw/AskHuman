@@ -151,8 +151,8 @@ impl Host for DaemonHost {
             Bridge::publish_hosts(&state);
         }
     }
-    fn on_remote_marks(&self, origin: &str, marks: &wire::MarksState) {
-        super::ios_marks::receive(origin, marks);
+    fn on_remote_marks(&self, origin: &str, marks: &wire::MarksState) -> bool {
+        super::ios_marks::receive(origin, marks)
     }
     fn on_remote_session_edit(&self, origin: &str, result: &wire::SessionEditResult) {
         if let Some(state) = self.state.upgrade() {
@@ -596,8 +596,12 @@ impl Host for DaemonHost {
         true
     }
 
-    fn session_marks(&self) -> Vec<wire::MarkEntry> {
-        super::ios_marks::table()
+    fn session_marks(&self) -> Option<Arc<Vec<wire::MarkEntry>>> {
+        // The daemon is going away when its state is gone: no table, rather than an empty one a device would take for
+        // "no marks".
+        self.state
+            .upgrade()
+            .map(|state| super::ios_marks::table(&state))
     }
 
     async fn session_edit(&self, edit: &wire::SessionEdit) -> wire::SessionEditResult {

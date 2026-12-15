@@ -3,6 +3,8 @@
 //! The Mac that owns a session owns its mark and title. Phones and other Macs get the table of marks as a stream,
 //! like the slot and the away picture, and send their edits back as commands, like `follow.set` and `task.create`.
 
+use std::sync::Arc;
+
 use super::tasks::body_hash;
 use super::Actor;
 use crate::ios::store::JournalLookup;
@@ -15,24 +17,56 @@ const MAX_EDIT_TITLE_BYTES: usize = 4_096;
 const MAX_EDIT_KEY_BYTES: usize = 512;
 
 impl Actor {
-    /// Looks at the table of marks; when it changed, bumps the revision of the stream and tells everyone who draws marks.
-    /// The first look only remembers: nobody was told anything before it, so nothing changed for them.
+    /// Looks at the table of marks, and tells everyone who draws marks and was last sent an older one.
     pub(super) fn tick_marks(&mut self) {
-        let table = self.host.session_marks();
-        if self.last_marks.as_ref() == Some(&table) {
+        self.refresh_marks();
+        self.reconcile_marks();
+    }
+
+    /// Looks at the table of marks; when it changed, bumps the revision of the stream. The first look only remembers:
+    /// nobody was told anything before it, so nothing changed for them.
+    fn refresh_marks(&mut self) {
+        let Some(table) = self.host.session_marks() else {
+            return;
+        };
+        // The host hands out the same table while nothing changed, so this is a pointer comparison on almost every tick.
+        if self
+            .last_marks
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, &table) || **last == *table)
+        {
             return;
         }
         let first_look = self.last_marks.is_none();
         self.last_marks = Some(table);
-        if first_look {
+        if !first_look {
+            self.revs.marks += 1;
+        }
+    }
+
+    /// Sends the table to every live device that draws marks and last got an older one: after a change, and also to a
+    /// device that was not live then, or whose last send did not go out, or a Mac that was out of reach while this one
+    /// lost the broker. What a device last got is what it holds (`sent_streams`), whatever kept it from the newer table.
+    fn reconcile_marks(&mut self) {
+        if self.last_marks.is_none() {
             return;
         }
-        self.revs.marks += 1;
         for key in self.live_recipients() {
-            if self.rt.get(&key).is_some_and(|rt| rt.session_marks) {
+            if self.rt.get(&key).is_some_and(|rt| rt.session_marks)
+                && !self.holds_current_marks(&key)
+            {
                 self.send_marks(&key, false);
             }
         }
+    }
+
+    /// Whether the last table sent to the device is the one of the current revision.
+    fn holds_current_marks(&self, device: &str) -> bool {
+        self.rt
+            .get(device)
+            .and_then(|rt| rt.sent_streams.get("marks"))
+            .and_then(|body| body["rev"].as_u64())
+            == Some(self.revs.marks)
     }
 
     /// The `marks` stream for one device: sent after `hello`, when the device became live again and on `resync`. A device
@@ -42,14 +76,14 @@ impl Actor {
             return;
         }
         // What the device is sent is what the store holds now, never an older look.
-        self.tick_marks();
+        self.refresh_marks();
         self.send_marks(phone_id, only_changed);
     }
 
     fn send_marks(&mut self, phone_id: &str, only_changed: bool) {
         let state = wire::MarksState {
             rev: self.revs.marks,
-            marks: self.last_marks.clone().unwrap_or_default(),
+            marks: self.last_marks.as_deref().cloned().unwrap_or_default(),
         };
         self.send_baselined(phone_id, "marks", &state, only_changed);
     }
