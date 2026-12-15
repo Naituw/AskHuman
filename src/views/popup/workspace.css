@@ -218,6 +218,11 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .workspace-heading .workspace-folder:is(:hover, [aria-expanded="true"]) { background:color-mix(in srgb,var(--text-primary) 11%,transparent); }
 .workspace-heading :is(.workspace-session,.workspace-folder):active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
+/* The "more" button ends the heading as a plain icon, so that the chips keep the weight of the strip. It pushes itself to the
+   right edge, except after a project chip, which takes the spare room itself. */
+.workspace-heading .workspace-more { flex:none; width:32px; height:32px; padding:0; margin-inline-start:auto; }
+.workspace-heading .source-popover-anchor:has(.workspace-folder) + .workspace-more { margin-inline-start:0; }
+.workspace-heading .workspace-more[aria-expanded="true"] { color:var(--text-primary); background:var(--ws-hover); }
 
 .workspace-session strong, .workspace-folder span, .workspace-host { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .workspace-host { display:inline-flex; align-items:center; gap:4px; }

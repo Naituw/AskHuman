@@ -225,6 +225,7 @@ export default {
       },
       toggle: "Toggle sidebar",
       menu: "List actions",
+      more: "More",
       close: "Hide compact window",
       next: "New messages ↓",
       back: "Reply",

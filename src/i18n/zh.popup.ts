@@ -225,6 +225,7 @@ export default {
       },
       toggle: "切换侧栏",
       menu: "列表操作",
+      more: "更多",
       close: "隐藏小窗",
       next: "新消息 ↓",
       back: "作答",
