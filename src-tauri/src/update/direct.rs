@@ -1,15 +1,27 @@
-//! DirectUpdater：直装二进制（install.sh / 手动下载）的更新器。
+//! DirectUpdater: applies in-place updates for standalone binary installations (`install.sh`,
+//! manual downloads, `~/.local/bin/AskHuman`) by fetching the platform npm tarball directly over
+//! HTTPS without requiring Node.js or the npm CLI.
 //!
-//! 检查：GitHub Releases `/releases/latest`。
-//! 应用：下载平台资产（`AskHuman-<目标三元组>-v<版本>.{tar.gz,zip}`）→ 解压 →
-//! 找可执行文件 → (macOS) 校验 Developer ID/TeamID → 备份当前 `.bak` → 原子替换
-//! `current_exe`。**不 restart**：盘上一变，daemon drain 在答完后换新。
-//!
-//! 移植自参考实现 `humanInLoop-rust/src/rust/ui/updater.rs`，去掉其 `app.restart()`。
+//! Flow: fetch `askhuman/latest` -> reject downgrade/stale metadata -> fetch exact
+//! `@humaninloop/<platform>/<version>` -> stream-download `.tgz` with fail-closed SHA-512 SRI ->
+//! bounded pure-Rust single-file extraction -> (macOS) Apple Developer ID `codesign -R` ->
+//! backup `.bak` -> atomic rename. Does not restart; daemon graceful-drain handles switchover.
 
-use super::{github_api_url, target_triple, DownloadProgress, ProgressCb, RemoteLatest, Updater};
+use super::registry::{
+    download_verified_tarball_from, extract_single_file_from_tgz, fetch_latest_main_from,
+    fetch_package_version_from, platform_package_and_entry, NPM_REGISTRY_ORIGIN,
+};
+use super::{ProgressCb, Updater};
 use anyhow::{anyhow, Context, Result};
-use serde_json::Value;
+use std::io::{Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// Maximum downloaded compressed platform `.tgz` size (256 MiB).
+const MAX_PLATFORM_TARBALL_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum total uncompressed bytes allowed while scanning the platform `.tgz` (320 MiB).
+const MAX_PLATFORM_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 320 * 1024 * 1024;
+/// Maximum extracted executable size (256 MiB).
+const MAX_PLATFORM_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 
 pub struct DirectUpdater;
 
@@ -21,24 +33,6 @@ impl DirectUpdater {
 
 #[async_trait::async_trait]
 impl Updater for DirectUpdater {
-    async fn check_latest(&self, fresh: bool) -> Result<RemoteLatest> {
-        let release = fetch_latest_release(fresh).await?;
-        let version = super::normalize_version(release["tag_name"].as_str().unwrap_or(""));
-        if version.is_empty() {
-            return Err(anyhow!("无法解析最新版本号"));
-        }
-        let notes = release["body"].as_str().unwrap_or("").to_string();
-        // 优先平台资产直链；找不到回退到 release 页面（apply 时据此判定需手动下载）。
-        let source_url = asset_url_for_current(&release)
-            .or_else(|| release["html_url"].as_str().map(|s| s.to_string()))
-            .unwrap_or_default();
-        Ok(RemoteLatest {
-            version,
-            notes,
-            source_url,
-        })
-    }
-
     async fn apply(&self, progress: Option<ProgressCb>) -> Result<()> {
         #[cfg(unix)]
         {
@@ -57,268 +51,134 @@ impl Updater for DirectUpdater {
     }
 }
 
-/// 拉取 `/releases/latest` 的 JSON（用带 token 的 GitHub API 客户端）。
-async fn fetch_latest_release(fresh: bool) -> Result<Value> {
-    let mut request = super::github_client()
-        .get(github_api_url("releases/latest"))
-        .header("Accept", "application/vnd.github+json");
-    if fresh {
-        request = request
-            .header(reqwest::header::CACHE_CONTROL, "no-cache")
-            .header(reqwest::header::PRAGMA, "no-cache");
-    }
-    let resp = request.send().await.context("GitHub API 请求失败")?;
-    if !resp.status().is_success() {
-        return Err(super::github_status_error(resp.status()));
-    }
-    resp.json::<Value>().await.context("解析 release JSON 失败")
-}
-
-/// 在 release.assets 里找当前平台的资产下载直链（按目标三元组匹配）。
-fn asset_url_for_current(release: &Value) -> Option<String> {
-    let triple = target_triple()?;
-    asset_url_for_triple(release, triple)
-}
-
-/// 纯函数：按目标三元组在 assets 数组里找 `browser_download_url`（便于单测）。
-fn asset_url_for_triple(release: &Value, triple: &str) -> Option<String> {
-    let assets = release.get("assets")?.as_array()?;
-    for a in assets {
-        let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if name.contains(triple) {
-            if let Some(url) = a.get("browser_download_url").and_then(|v| v.as_str()) {
-                return Some(url.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// 纯函数：按资产名精确匹配 `browser_download_url`。
-fn asset_url_by_name(release: &Value, name: &str) -> Option<String> {
-    let assets = release.get("assets")?.as_array()?;
-    assets
-        .iter()
-        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some(name))
-        .and_then(|a| a.get("browser_download_url").and_then(|v| v.as_str()))
-        .map(|s| s.to_string())
-}
-
-fn is_allowed_release_url(url: &reqwest::Url) -> bool {
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
-        return false;
-    };
-    host == "github.com"
-        || host.ends_with(".github.com")
-        || host == "githubusercontent.com"
-        || host.ends_with(".githubusercontent.com")
-}
-
-fn validate_release_asset_url(raw: &str) -> Result<reqwest::Url> {
-    let parsed = reqwest::Url::parse(raw.trim()).map_err(|_| anyhow!("无效的发布资产地址"))?;
-    if !is_allowed_release_url(&parsed) {
-        return Err(anyhow!("拒绝非官方 GitHub HTTPS 发布资产地址"));
-    }
-    Ok(parsed)
-}
-
-fn release_http_client() -> Result<&'static reqwest::Client> {
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
-        std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(format!("AskHuman/{}", super::current_version()))
-                .timeout(std::time::Duration::from_secs(120))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() >= 10 {
-                        return attempt.error("too many redirects");
-                    }
-                    if is_allowed_release_url(attempt.url()) {
-                        attempt.follow()
-                    } else {
-                        attempt.error("blocked redirect to untrusted update host")
-                    }
-                }))
-                .build()
-                .map_err(|e| format!("构造更新下载客户端失败：{e}"))
-        })
-        .as_ref()
-        .map_err(|e| anyhow!("{e}"))
-}
-
-#[cfg_attr(windows, allow(dead_code))]
-fn validate_archive_entry_path(entry: &str) -> Result<()> {
-    let trimmed = entry.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('\\')
-    {
-        return Err(anyhow!("压缩包包含非法路径：{entry}"));
-    }
-    for component in std::path::Path::new(trimmed).components() {
-        match component {
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => {
-                return Err(anyhow!("压缩包包含越界路径：{entry}"));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-#[cfg_attr(windows, allow(dead_code))]
-fn validate_tar_verbose_listing(listing: &str) -> Result<()> {
-    for line in listing.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let first = trimmed.as_bytes()[0];
-        if first != b'-' && first != b'd' {
-            return Err(anyhow!(
-                "拒绝包含符号链接或特殊节点的 tar 压缩包条目：{trimmed}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// 下载 SHA256SUMS 并校验已下载压缩包的哈希（`sha256sum` 输出格式：`<hex>  <文件名>`）。
-async fn verify_archive_sha256(
-    archive: &std::path::Path,
-    file_name: &str,
-    sums_url: &str,
+/// Refuses downgrades and stale registry responses older than an already-observed release.
+fn validate_apply_candidate(
+    candidate: &str,
+    running_version: &str,
+    persisted_latest: &str,
 ) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    let parsed_url = validate_release_asset_url(sums_url)?;
-    let resp = release_http_client()?
-        .get(parsed_url)
-        .send()
-        .await
-        .context("下载 SHA256SUMS 失败")?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("下载 SHA256SUMS 失败：HTTP {}", resp.status()));
-    }
-    let text = resp.text().await.context("读取 SHA256SUMS 失败")?;
-    let expected = expected_sha256(&text, file_name)
-        .ok_or_else(|| anyhow!("SHA256SUMS 中没有 {file_name} 的条目"))?;
-    let bytes = std::fs::read(archive).context("读取下载文件失败")?;
-    let actual = format!("{:x}", Sha256::digest(&bytes));
-    if !actual.eq_ignore_ascii_case(&expected) {
+    if super::compare_versions(candidate, running_version) <= 0 {
         return Err(anyhow!(
-            "下载文件校验和不符（期望 {expected}，实际 {actual}），已中止更新"
+            "refusing update to {candidate}: already running {running_version}"
+        ));
+    }
+    if !persisted_latest.is_empty() && super::compare_versions(candidate, persisted_latest) < 0 {
+        return Err(anyhow!(
+            "registry returned {candidate}, which is older than observed {persisted_latest}; recheck updates and retry"
         ));
     }
     Ok(())
 }
 
-/// 纯函数：从 `sha256sum` 格式文本中取指定文件的 64 位十六进制 SHA-256 哈希（容忍 `*` 二进制标记）。
-fn expected_sha256(sums: &str, file_name: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let (hash, name) = line.trim().split_once(char::is_whitespace)?;
-        let name = name.trim().trim_start_matches('*');
-        let valid_hash = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
-        (name == file_name && valid_hash).then(|| hash.to_string())
-    })
+/// Downloads the verified platform `.tgz` from `origin` and extracts `expected_entry` directly
+/// into `staged_file`, returning the verified version string.
+#[allow(clippy::too_many_arguments)]
+async fn download_and_extract_platform_binary_from(
+    origin: &str,
+    require_https: bool,
+    platform_pkg: &str,
+    expected_entry: &str,
+    running_version: &str,
+    persisted_latest: &str,
+    staged_file: &mut std::fs::File,
+    progress: Option<ProgressCb>,
+) -> Result<String> {
+    let main_dist = fetch_latest_main_from(origin, require_https, true).await?;
+    validate_apply_candidate(&main_dist.version, running_version, persisted_latest)?;
+
+    let pkg_dist = fetch_package_version_from(
+        origin,
+        require_https,
+        platform_pkg,
+        &main_dist.version,
+        true,
+    )
+    .await?;
+
+    let mut archive_file =
+        tempfile::NamedTempFile::new().context("failed to create temporary archive file")?;
+    download_verified_tarball_from(
+        origin,
+        require_https,
+        &pkg_dist,
+        archive_file.as_file_mut(),
+        MAX_PLATFORM_TARBALL_BYTES,
+        progress,
+    )
+    .await?;
+
+    archive_file
+        .as_file_mut()
+        .seek(SeekFrom::Start(0))
+        .context("failed to rewind downloaded archive")?;
+
+    let extracted = extract_single_file_from_tgz(
+        archive_file.as_file_mut(),
+        expected_entry,
+        MAX_PLATFORM_ARCHIVE_UNCOMPRESSED_BYTES,
+        MAX_PLATFORM_BINARY_BYTES,
+        staged_file,
+    )?;
+    match extracted {
+        Some(n) if n > 0 => Ok(pkg_dist.version),
+        Some(_) => Err(anyhow!(
+            "extracted executable {expected_entry} is empty; aborting update"
+        )),
+        None => Err(anyhow!(
+            "platform package {platform_pkg} missing executable entry {expected_entry}"
+        )),
+    }
 }
 
 #[cfg(unix)]
 async fn apply_unix(progress: Option<ProgressCb>) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
-    // 取新鲜的资产直链（避免用陈旧的 check 结果）。
-    let release = fetch_latest_release(true).await?;
-    let url = asset_url_for_current(&release)
-        .ok_or_else(|| anyhow!("未找到当前平台的发布资产，请手动下载"))?;
-    if url.contains("/releases/tag/") || !url.contains("://") {
-        return Err(anyhow!("未找到平台预编译资产，请手动下载最新版本"));
-    }
-    validate_release_asset_url(&url)?;
-    let sums_url = asset_url_by_name(&release, "SHA256SUMS")
-        .ok_or_else(|| anyhow!("发布资产缺少 SHA256SUMS 校验文件，已中止更新"))?;
-    validate_release_asset_url(&sums_url)?;
-
-    let work = std::env::temp_dir().join(format!("askhuman_update_{}", uuid::Uuid::new_v4()));
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&work)
-        .context("创建临时目录失败")?;
-    // 收尾清理临时目录（best-effort）。
-    let _guard = scopeguard(work.clone());
-
-    // 下载资产到临时文件（带进度回调）。
-    let file_name = url
-        .rsplit('/')
-        .next()
-        .filter(|name| {
-            !name.is_empty()
-                && !name.contains("..")
-                && !name.contains('/')
-                && !name.contains('\\')
-                && !name.contains('\0')
-        })
-        .ok_or_else(|| anyhow!("无效的发布资产文件名"))?
-        .to_string();
-    let archive = work.join(&file_name);
-    download_with_progress(&url, &archive, progress).await?;
-
-    // 完整性校验（fail-closed）：SHA256SUMS 必须存在且与下载产物精确匹配。
-    verify_archive_sha256(&archive, &file_name, &sums_url).await?;
-
-    // 解压（先校验条目路径不越界）。
-    let extract = work.join("extract");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&extract)
-        .context("创建解压目录失败")?;
-    extract_archive(&archive, &extract)?;
-
-    // 找解压出的可执行文件 AskHuman（不跟随符号链接）。
-    let new_exe =
-        find_executable(&extract).ok_or_else(|| anyhow!("压缩包中未找到 AskHuman 可执行文件"))?;
-
-    let current = std::env::current_exe().context("无法获取当前可执行文件路径")?;
-
-    // 原子替换：先复制到目标同目录临时文件、chmod 0755，在最终落盘位置完成验签后再 rename，
-    // 消除临时目录验签与复制之间的 TOCTOU 竞态窗口。
+    let (platform_pkg, expected_entry) = platform_package_and_entry()
+        .ok_or_else(|| anyhow!("auto-update is unsupported on this platform"))?;
+    let current = super::resolve_install_target().context("failed to resolve install target")?;
     let dir = current
         .parent()
-        .ok_or_else(|| anyhow!("无法定位安装目录"))?;
-    let staged = dir.join(format!(".AskHuman.new-{}", uuid::Uuid::new_v4()));
-    std::fs::copy(&new_exe, &staged).context("暂存新二进制失败")?;
-    let prep_result = (|| -> Result<()> {
-        let mut perms = std::fs::metadata(&staged)?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&staged, perms).context("设置可执行权限失败")?;
-        // macOS：在目标目录 staged 文件上校验 Apple 代码签名要求（TeamID + Identifier + 非 ad-hoc）。
-        #[cfg(target_os = "macos")]
-        verify_macos_signature(&staged)?;
-        Ok(())
-    })();
-    if let Err(err) = prep_result {
-        let _ = std::fs::remove_file(&staged);
-        return Err(err);
-    }
+        .ok_or_else(|| anyhow!("failed to locate installation directory"))?;
 
-    // 备份当前二进制为 <exe>.<版本>.bak（同名冲突追加序号）。
+    let staged_path = dir.join(format!(".AskHuman.new-{}", uuid::Uuid::new_v4()));
+    let mut staged_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged_path)
+        .context("failed to create staged executable")?;
+    let mut staged_guard = FileCleanupGuard::new(staged_path.clone());
+
+    let running_version = super::current_version();
+    let persisted_latest = super::state::load().latest_version;
+    download_and_extract_platform_binary_from(
+        NPM_REGISTRY_ORIGIN,
+        true,
+        platform_pkg,
+        expected_entry,
+        &running_version,
+        &persisted_latest,
+        &mut staged_file,
+        progress,
+    )
+    .await?;
+    drop(staged_file);
+
+    let mut perms = std::fs::metadata(&staged_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&staged_path, perms).context("failed to chmod staged executable")?;
+
+    // macOS: verify Apple Developer ID TeamID and Identifier on the same-directory staged file
+    // immediately before atomic rename to prevent TOCTOU swaps.
+    #[cfg(target_os = "macos")]
+    verify_macos_signature(&staged_path)?;
+
     if let Some(bak) = backup_path(&current) {
         let _ = std::fs::copy(&current, &bak);
     }
 
-    if let Err(err) = std::fs::rename(&staged, &current) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(err).context("替换二进制失败");
-    }
-
+    std::fs::rename(&staged_path, &current).context("failed to replace executable")?;
+    staged_guard.disarm();
     Ok(())
 }
 
@@ -326,8 +186,8 @@ async fn apply_unix(progress: Option<ProgressCb>) -> Result<()> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowsUpdateTransaction {
-    target: std::path::PathBuf,
-    worker: std::path::PathBuf,
+    target: PathBuf,
+    worker: PathBuf,
     expected_version: String,
     #[serde(default)]
     expected_sha256: Option<String>,
@@ -345,53 +205,55 @@ async fn apply_windows(progress: Option<ProgressCb>) -> Result<()> {
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
     super::cleanup_stale_windows_workdirs();
-    let release = fetch_latest_release(true).await?;
-    let expected_version = super::normalize_version(release["tag_name"].as_str().unwrap_or(""));
-    let url = asset_url_for_current(&release)
-        .ok_or_else(|| anyhow!("未找到当前 Windows 平台的发布资产，请手动下载"))?;
-    if !url.contains("://") {
-        return Err(anyhow!("发布资产地址无效"));
-    }
-    validate_release_asset_url(&url)?;
-    let sums_url = asset_url_by_name(&release, "SHA256SUMS")
-        .ok_or_else(|| anyhow!("发布资产缺少 SHA256SUMS 校验文件，已中止更新"))?;
-    validate_release_asset_url(&sums_url)?;
+    let (platform_pkg, expected_entry) = platform_package_and_entry()
+        .ok_or_else(|| anyhow!("auto-update is unsupported on this platform"))?;
 
     let work = std::env::temp_dir().join(format!("askhuman_update_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&work).context("创建临时目录失败")?;
-    let file_name = url
-        .rsplit('/')
-        .next()
-        .filter(|name| {
-            !name.is_empty()
-                && !name.contains("..")
-                && !name.contains('/')
-                && !name.contains('\\')
-                && !name.contains('\0')
-        })
-        .ok_or_else(|| anyhow!("无效的发布资产文件名"))?
-        .to_string();
-    let archive = work.join(&file_name);
-    download_with_progress(&url, &archive, progress).await?;
-    verify_archive_sha256(&archive, &file_name, &sums_url).await?;
+    std::fs::create_dir_all(&work).context("failed to create temporary update directory")?;
+    let worker = work.join("AskHuman.exe");
+    let mut worker_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&worker)
+        .context("failed to create staged Windows executable")?;
 
-    let extract = work.join("extract");
-    std::fs::create_dir_all(&extract).context("创建解压目录失败")?;
-    extract_archive(&archive, &extract)?;
-    let worker = find_executable(&extract).ok_or_else(|| anyhow!("压缩包中未找到 AskHuman.exe"))?;
+    let running_version = super::current_version();
+    let persisted_latest = super::state::load().latest_version;
+    let expected_version = match download_and_extract_platform_binary_from(
+        NPM_REGISTRY_ORIGIN,
+        true,
+        platform_pkg,
+        expected_entry,
+        &running_version,
+        &persisted_latest,
+        &mut worker_file,
+        progress,
+    )
+    .await
+    {
+        Ok(version) => version,
+        Err(err) => {
+            drop(worker_file);
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(err);
+        }
+    };
+    drop(worker_file);
+
     verify_windows_authenticode(&worker)?;
     let version = Command::new(&worker)
         .arg("--version")
         .stdin(Stdio::null())
         .output()
-        .context("无法验证下载的 AskHuman.exe")?;
+        .context("failed to verify downloaded AskHuman.exe")?;
     if !version.status.success()
         || !String::from_utf8_lossy(&version.stdout).contains(&expected_version)
     {
-        return Err(anyhow!("下载的 AskHuman.exe 版本验证失败"));
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(anyhow!("downloaded AskHuman.exe version check failed"));
     }
 
-    let target = std::env::current_exe().context("无法获取当前可执行文件路径")?;
+    let target = super::resolve_install_target().context("failed to resolve AskHuman.exe path")?;
     let transaction = WindowsUpdateTransaction {
         target,
         worker: worker.clone(),
@@ -419,7 +281,9 @@ async fn apply_windows(progress: Option<ProgressCb>) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(worker_stdout))
         .stderr(Stdio::from(worker_stderr));
-    command.spawn().context("无法启动 Windows 更新 worker")?;
+    command
+        .spawn()
+        .context("failed to spawn Windows update worker")?;
     Ok(())
 }
 
@@ -427,7 +291,7 @@ async fn apply_windows(progress: Option<ProgressCb>) -> Result<()> {
 /// The release workflow timestamps every Windows artifact, so WinVerifyTrust also validates the
 /// timestamped signature when the short-lived signing certificate has expired.
 #[cfg(windows)]
-pub(crate) fn verify_windows_authenticode(path: &std::path::Path) -> Result<()> {
+pub(crate) fn verify_windows_authenticode(path: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Security::WinTrust::{
         WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
@@ -487,7 +351,7 @@ pub fn run_windows_worker(args: &[String]) -> Result<()> {
 
     let transaction_path = args
         .first()
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
         .ok_or_else(|| anyhow!("missing update transaction"))?;
     let claimed_path = transaction_path.with_extension("claimed");
     std::fs::rename(&transaction_path, &claimed_path)
@@ -631,7 +495,7 @@ pub fn run_windows_worker(args: &[String]) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn file_sha256(path: &std::path::Path) -> Result<String> {
+fn file_sha256(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
 
@@ -655,163 +519,10 @@ pub fn run_windows_worker(_args: &[String]) -> Result<()> {
     ))
 }
 
-/// 流式下载到文件，按内容长度回调进度。
-async fn download_with_progress(
-    url: &str,
-    dest: &std::path::Path,
-    progress: Option<ProgressCb>,
-) -> Result<()> {
-    use std::io::Write;
-    let parsed_url = validate_release_asset_url(url)?;
-    let mut resp = release_http_client()?
-        .get(parsed_url)
-        .send()
-        .await
-        .context("下载请求失败")?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("下载失败：HTTP {}", resp.status()));
-    }
-    let total = resp.content_length();
-    let mut file = std::fs::File::create(dest).context("创建下载文件失败")?;
-    let mut downloaded: u64 = 0;
-    while let Some(chunk) = resp.chunk().await.context("下载数据失败")? {
-        file.write_all(&chunk).context("写入下载文件失败")?;
-        downloaded += chunk.len() as u64;
-        if let Some(cb) = &progress {
-            let percentage = match total {
-                Some(t) if t > 0 => (downloaded as f64 / t as f64) * 100.0,
-                _ => 0.0,
-            };
-            cb(DownloadProgress {
-                downloaded,
-                total,
-                percentage,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// 安全解压 tar.gz / zip：拒绝路径穿越与符号链接。
-fn extract_archive(archive: &std::path::Path, dest: &std::path::Path) -> Result<()> {
-    let name = archive
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        #[cfg(windows)]
-        return Err(anyhow!("Windows release assets must use zip archives"));
-        #[cfg(not(windows))]
-        {
-            use std::process::Command;
-            let listing = Command::new("tar")
-                .args(["-tzf", &archive.to_string_lossy()])
-                .output()
-                .context("列出 tar 条目失败")?;
-            if !listing.status.success() {
-                return Err(anyhow!(
-                    "校验 tar 压缩包失败：{}",
-                    String::from_utf8_lossy(&listing.stderr)
-                ));
-            }
-            for line in String::from_utf8_lossy(&listing.stdout).lines() {
-                if !line.trim().is_empty() {
-                    validate_archive_entry_path(line)?;
-                }
-            }
-            let verbose = Command::new("tar")
-                .args(["-tvzf", &archive.to_string_lossy()])
-                .output()
-                .context("检查 tar 条目类型失败")?;
-            if !verbose.status.success() {
-                return Err(anyhow!(
-                    "检查 tar 压缩包条目类型失败：{}",
-                    String::from_utf8_lossy(&verbose.stderr)
-                ));
-            }
-            validate_tar_verbose_listing(&String::from_utf8_lossy(&verbose.stdout))?;
-            let out = Command::new("tar")
-                .args([
-                    "-xzf",
-                    &archive.to_string_lossy(),
-                    "-C",
-                    &dest.to_string_lossy(),
-                ])
-                .output()
-                .context("执行 tar 失败")?;
-            if !out.status.success() {
-                return Err(anyhow!(
-                    "解压失败：{}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            Ok(())
-        }
-    } else if name.ends_with(".zip") {
-        let file = std::fs::File::open(archive).context("打开 zip 压缩包失败")?;
-        let mut zip = zip::ZipArchive::new(file).context("解析 zip 压缩包失败")?;
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).context("读取 zip 条目失败")?;
-            if entry.is_symlink() {
-                return Err(anyhow!("拒绝包含符号链接的更新压缩包"));
-            }
-            let Some(enclosed) = entry.enclosed_name() else {
-                return Err(anyhow!("zip 压缩包包含非法路径"));
-            };
-            let out_path = dest.join(enclosed);
-            if entry.is_dir() {
-                std::fs::create_dir_all(&out_path).context("创建解压目录失败")?;
-            } else {
-                if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent).context("创建解压父目录失败")?;
-                }
-                let mut out_file = std::fs::File::create(&out_path).context("写入解压文件失败")?;
-                std::io::copy(&mut entry, &mut out_file).context("解压文件内容失败")?;
-            }
-        }
-        Ok(())
-    } else {
-        Err(anyhow!("不支持的压缩格式：{name}"))
-    }
-}
-
-/// 递归查找名为 `AskHuman` 的常规可执行文件（不跟随符号链接，确保路径位于解压目录内）。
-fn find_executable(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let canonical_root = dir.canonicalize().ok()?;
-    let target_name = if cfg!(windows) {
-        "AskHuman.exe"
-    } else {
-        "AskHuman"
-    };
-    let mut stack = vec![canonical_root.clone()];
-    while let Some(d) = stack.pop() {
-        let entries = std::fs::read_dir(&d).ok()?;
-        for e in entries.flatten() {
-            let p = e.path();
-            let Ok(meta) = std::fs::symlink_metadata(&p) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(p);
-            } else if meta.is_file()
-                && p.file_name().and_then(|n| n.to_str()) == Some(target_name)
-                && p.canonicalize()
-                    .is_ok_and(|resolved| resolved.starts_with(&canonical_root))
-            {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
-/// macOS：使用 `/usr/bin/codesign` 严格校验 Apple 代码签名要求（锚定 Apple 根证书、TeamID
-/// 与 Bundle Identifier），阻止 ad-hoc 签名或伪造 Identifier 绕过。
+/// macOS: enforces Apple Developer ID TeamID and Identifier via `/usr/bin/codesign -R`,
+/// blocking ad-hoc signatures or forged identifiers.
 #[cfg(target_os = "macos")]
-fn verify_macos_signature(path: &std::path::Path) -> Result<()> {
+fn verify_macos_signature(path: &Path) -> Result<()> {
     use std::process::Command;
     let requirement = format!(
         "=anchor apple generic and certificate leaf[subject.OU] = \"{}\" and identifier \"{}\"",
@@ -822,24 +533,25 @@ fn verify_macos_signature(path: &std::path::Path) -> Result<()> {
         .args(["--verify", "--strict", "-R", &requirement, "--"])
         .arg(path)
         .output()
-        .context("执行 /usr/bin/codesign 校验失败")?;
+        .context("failed to execute /usr/bin/codesign verification")?;
     if !verify.status.success() {
         return Err(anyhow!(
-            "签名校验失败：{}",
+            "code signature verification failed: {}",
             String::from_utf8_lossy(&verify.stderr).trim()
         ));
     }
     Ok(())
 }
 
-/// 生成备份路径 `<exe>.<版本>.bak`（同名冲突追加序号）。
-fn backup_path(current: &std::path::Path) -> Option<std::path::PathBuf> {
+/// Allocates a backup path `<exe>.<ver>.bak` (with numeric suffix on collision).
+/// Uses `symlink_metadata` so a dangling symlink is treated as occupied rather than followed.
+fn backup_path(current: &Path) -> Option<PathBuf> {
     let dir = current.parent()?;
     let stem = current.file_name()?.to_str()?;
     let ver = super::current_version();
     let mut p = dir.join(format!("{stem}.{ver}.bak"));
     let mut i = 1;
-    while p.exists() {
+    while p.symlink_metadata().is_ok() {
         p = dir.join(format!("{stem}.{ver}.bak.{i}"));
         i += 1;
         if i > 100 {
@@ -849,22 +561,37 @@ fn backup_path(current: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(p)
 }
 
-/// 极简「作用域退出时删目录」守卫（避免引入 scopeguard crate）。
 #[cfg(unix)]
-fn scopeguard(dir: std::path::PathBuf) -> impl Drop {
-    struct CleanupGuard(std::path::PathBuf);
-    impl Drop for CleanupGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+struct FileCleanupGuard {
+    path: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl FileCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FileCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
-    CleanupGuard(dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::registry::testkit;
     use serde_json::json;
+    use std::collections::HashMap;
 
     #[cfg(windows)]
     #[tokio::test]
@@ -874,115 +601,177 @@ mod tests {
     }
 
     #[test]
-    fn asset_match_by_triple() {
-        let release = json!({
-            "assets": [
-                { "name": "AskHuman-x86_64-unknown-linux-gnu-v0.6.0.tar.gz",
-                  "browser_download_url": "https://example.com/linux.tar.gz" },
-                { "name": "AskHuman-aarch64-apple-darwin-v0.6.0.tar.gz",
-                  "browser_download_url": "https://example.com/mac-arm.tar.gz" },
-                { "name": "AskHuman-x86_64-pc-windows-msvc-v0.6.0.zip",
-                  "browser_download_url": "https://example.com/win.zip" }
-            ]
-        });
-        assert_eq!(
-            asset_url_for_triple(&release, "aarch64-apple-darwin").as_deref(),
-            Some("https://example.com/mac-arm.tar.gz")
-        );
-        assert_eq!(
-            asset_url_for_triple(&release, "x86_64-unknown-linux-gnu").as_deref(),
-            Some("https://example.com/linux.tar.gz")
-        );
-        assert_eq!(
-            asset_url_for_triple(&release, "riscv64-unknown-linux-gnu"),
-            None
-        );
+    fn validate_apply_candidate_rejects_downgrade_and_stale_registry() {
+        assert!(validate_apply_candidate("0.21.2", "0.21.1", "0.21.2").is_ok());
+        assert!(validate_apply_candidate("0.21.2", "0.21.2-rc.1", "").is_ok());
+        assert!(validate_apply_candidate("0.21.1", "0.21.1", "0.21.1").is_err());
+        assert!(validate_apply_candidate("0.21.0", "0.21.1", "").is_err());
+        // Registry rolled back below persisted monotonic latest_version.
+        assert!(validate_apply_candidate("0.21.2", "0.21.1", "0.21.3").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn sha256sums_lookup_matches_exact_file() {
-        let hash_a = "a".repeat(64);
-        let hash_b = "b".repeat(64);
-        let sums = format!(
-            "{hash_a}  AskHuman-aarch64-apple-darwin-v0.9.1.tar.gz\n\
-             {hash_b} *AskHuman-x86_64-pc-windows-msvc-v0.9.1.zip\n\
-             short  AskHuman-bad.tar.gz\n"
-        );
-        assert_eq!(
-            expected_sha256(&sums, "AskHuman-aarch64-apple-darwin-v0.9.1.tar.gz").as_deref(),
-            Some(hash_a.as_str())
-        );
-        assert_eq!(
-            expected_sha256(&sums, "AskHuman-x86_64-pc-windows-msvc-v0.9.1.zip").as_deref(),
-            Some(hash_b.as_str()),
-            "binary-mode `*` marker must be tolerated"
-        );
-        assert_eq!(expected_sha256(&sums, "AskHuman-bad.tar.gz"), None);
-        assert_eq!(expected_sha256(&sums, "other.tar.gz"), None);
+    fn backup_path_skips_dangling_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("AskHuman");
+        std::fs::write(&exe, b"bin").unwrap();
+        let ver = super::super::current_version();
+        let first = dir.path().join(format!("AskHuman.{ver}.bak"));
+        std::os::unix::fs::symlink(dir.path().join("nonexistent"), &first).unwrap();
+
+        let allocated = backup_path(&exe).unwrap();
+        assert_eq!(allocated, dir.path().join(format!("AskHuman.{ver}.bak.1")));
     }
 
-    #[test]
-    fn release_asset_url_enforces_github_https() {
-        assert!(validate_release_asset_url(
-            "https://github.com/Naituw/AskHuman/releases/download/v0.18.3/AskHuman.tar.gz"
-        )
-        .is_ok());
-        assert!(validate_release_asset_url(
-            "https://objects.githubusercontent.com/github-production-release-asset/foo"
-        )
-        .is_ok());
-        assert!(validate_release_asset_url("http://github.com/Naituw/AskHuman").is_err());
-        assert!(validate_release_asset_url("https://evil-github.com/AskHuman.tar.gz").is_err());
-        assert!(validate_release_asset_url("https://attacker.example/AskHuman.tar.gz").is_err());
-    }
+    #[tokio::test]
+    async fn download_and_extract_platform_binary_succeeds_and_rejects_empty_or_missing() {
+        let main_tgz = testkit::build_tgz(&[("package/package.json", b"{}")]);
+        let main_sri = testkit::sha512_sri(&main_tgz);
+        let plat_tgz = testkit::build_tgz(&[
+            ("package/package.json", b"{}"),
+            ("package/bin/AskHuman", b"#!/bin/sh\necho ok\n"),
+        ]);
+        let plat_sri = testkit::sha512_sri(&plat_tgz);
+        let empty_tgz = testkit::build_tgz(&[("package/bin/AskHuman", b"")]);
+        let empty_sri = testkit::sha512_sri(&empty_tgz);
+        let missing_tgz = testkit::build_tgz(&[("package/package.json", b"{}")]);
+        let missing_sri = testkit::sha512_sri(&missing_tgz);
 
-    #[test]
-    fn archive_entry_validation_blocks_path_traversal_and_symlinks() {
-        assert!(validate_archive_entry_path("AskHuman").is_ok());
-        assert!(validate_archive_entry_path("bin/AskHuman").is_ok());
-        assert!(validate_archive_entry_path("../AskHuman").is_err());
-        assert!(validate_archive_entry_path("a/../../AskHuman").is_err());
-        assert!(validate_archive_entry_path("/etc/passwd").is_err());
+        let (origin, server) = testkit::spawn_mock_http(move |origin| {
+            let mut r = HashMap::new();
+            r.insert(
+                "/askhuman/latest".to_string(),
+                (
+                    200,
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "name": "askhuman",
+                        "version": "0.99.0",
+                        "dist": {
+                            "tarball": format!("{origin}/askhuman/-/askhuman-0.99.0.tgz"),
+                            "integrity": main_sri,
+                        }
+                    }))
+                    .unwrap(),
+                ),
+            );
+            r.insert(
+                "/@humaninloop/darwin-arm64/0.99.0".to_string(),
+                (
+                    200,
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "name": "@humaninloop/darwin-arm64",
+                        "version": "0.99.0",
+                        "dist": {
+                            "tarball": format!("{origin}/@humaninloop/darwin-arm64/-/darwin-arm64-0.99.0.tgz"),
+                            "integrity": plat_sri,
+                        }
+                    }))
+                    .unwrap(),
+                ),
+            );
+            r.insert(
+                "/@humaninloop/darwin-arm64/-/darwin-arm64-0.99.0.tgz".to_string(),
+                (200, "application/octet-stream".to_string(), plat_tgz),
+            );
+            r.insert(
+                "/@humaninloop/empty-pkg/0.99.0".to_string(),
+                (
+                    200,
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "name": "@humaninloop/empty-pkg",
+                        "version": "0.99.0",
+                        "dist": {
+                            "tarball": format!("{origin}/@humaninloop/empty-pkg/-/empty-pkg-0.99.0.tgz"),
+                            "integrity": empty_sri,
+                        }
+                    }))
+                    .unwrap(),
+                ),
+            );
+            r.insert(
+                "/@humaninloop/empty-pkg/-/empty-pkg-0.99.0.tgz".to_string(),
+                (200, "application/octet-stream".to_string(), empty_tgz),
+            );
+            r.insert(
+                "/@humaninloop/missing-pkg/0.99.0".to_string(),
+                (
+                    200,
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "name": "@humaninloop/missing-pkg",
+                        "version": "0.99.0",
+                        "dist": {
+                            "tarball": format!("{origin}/@humaninloop/missing-pkg/-/missing-pkg-0.99.0.tgz"),
+                            "integrity": missing_sri,
+                        }
+                    }))
+                    .unwrap(),
+                ),
+            );
+            r.insert(
+                "/@humaninloop/missing-pkg/-/missing-pkg-0.99.0.tgz".to_string(),
+                (200, "application/octet-stream".to_string(), missing_tgz),
+            );
+            r
+        })
+        .await;
 
-        assert!(validate_tar_verbose_listing(
-            "drwxr-xr-x  0 root wheel 0 Jan 1 00:00 bin/\n\
-             -rwxr-xr-x  0 root wheel 123 Jan 1 00:00 bin/AskHuman\n"
+        let dir = tempfile::tempdir().unwrap();
+        let staged_path = dir.path().join("staged");
+        let mut staged = std::fs::File::create(&staged_path).unwrap();
+        let ver = download_and_extract_platform_binary_from(
+            &origin,
+            false,
+            "@humaninloop/darwin-arm64",
+            "package/bin/AskHuman",
+            "0.21.1",
+            "0.99.0",
+            &mut staged,
+            None,
         )
-        .is_ok());
-        assert!(validate_tar_verbose_listing(
-            "lrwxr-xr-x  0 root wheel 0 Jan 1 00:00 link -> /etc/passwd\n"
+        .await
+        .unwrap();
+        assert_eq!(ver, "0.99.0");
+        drop(staged);
+        assert_eq!(
+            std::fs::read(&staged_path).unwrap(),
+            b"#!/bin/sh\necho ok\n"
+        );
+
+        // Empty executable is rejected.
+        let mut staged_empty = std::fs::File::create(dir.path().join("empty")).unwrap();
+        assert!(download_and_extract_platform_binary_from(
+            &origin,
+            false,
+            "@humaninloop/empty-pkg",
+            "package/bin/AskHuman",
+            "0.21.1",
+            "",
+            &mut staged_empty,
+            None,
         )
+        .await
         .is_err());
-        assert!(validate_tar_verbose_listing(
-            "hrwxr-xr-x  0 root wheel 0 Jan 1 00:00 hard -> /etc/passwd\n"
+
+        // Missing executable entry is rejected.
+        let mut staged_missing = std::fs::File::create(dir.path().join("missing")).unwrap();
+        assert!(download_and_extract_platform_binary_from(
+            &origin,
+            false,
+            "@humaninloop/missing-pkg",
+            "package/bin/AskHuman",
+            "0.21.1",
+            "",
+            &mut staged_missing,
+            None,
         )
+        .await
         .is_err());
-    }
 
-    #[test]
-    fn asset_lookup_by_name_is_exact() {
-        let release = json!({
-            "assets": [
-                { "name": "SHA256SUMS", "browser_download_url": "https://example.com/sums" },
-                { "name": "AskHuman-x.tar.gz", "browser_download_url": "https://example.com/x" }
-            ]
-        });
-        assert_eq!(
-            asset_url_by_name(&release, "SHA256SUMS").as_deref(),
-            Some("https://example.com/sums")
-        );
-        assert_eq!(asset_url_by_name(&release, "missing"), None);
-    }
-
-    #[test]
-    fn asset_match_handles_missing_assets() {
-        assert_eq!(
-            asset_url_for_triple(&json!({}), "aarch64-apple-darwin"),
-            None
-        );
-        assert_eq!(
-            asset_url_for_triple(&json!({"assets": []}), "aarch64-apple-darwin"),
-            None
-        );
+        server.abort();
     }
 }

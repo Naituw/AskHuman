@@ -520,13 +520,7 @@ fn in_npm_package(path: &Path) -> bool {
 
 /// The platform package directory name npm uses (`packaging/npm/humaninloop/index.js`).
 fn platform_key() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Some("darwin-arm64"),
-        ("macos", "x86_64") => Some("darwin-x64"),
-        ("linux", "x86_64") => Some("linux-x64"),
-        ("windows", "x86_64") => Some("win32-x64"),
-        _ => None,
-    }
+    crate::update::platform_key()
 }
 
 /// The native binary the shim of `package` would spawn: nested in the package's own

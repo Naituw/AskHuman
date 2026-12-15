@@ -26,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# Serialize release publication so out-of-order runs cannot race on the npm `latest` dist-tag.
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
 jobs:
   todo-sync-helper:
     name: build and notarize universal todo sync helper
@@ -33,6 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Check release version before Apple uploads
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERIFY_ONLY: ${{ github.event.inputs.verify_only }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -40,8 +48,11 @@ jobs:
           package_version = json.load(open('packaging/npm/humaninloop/package.json'))['version']
           if version != package_version:
               raise SystemExit('frontend and npm package versions differ')
-          if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ['GITHUB_REF_NAME'] != f'v{version}':
+          ref_type = os.environ.get('GITHUB_REF_TYPE')
+          if ref_type == 'tag' and os.environ['GITHUB_REF_NAME'] != f'v{version}':
               raise SystemExit('release tag does not match the source version')
+          if os.environ.get('EVENT_NAME') == 'workflow_dispatch' and os.environ.get('VERIFY_ONLY') == 'false' and ref_type != 'tag':
+              raise SystemExit('real publication requires a matching v<version> tag; branch dispatch supports verify_only=true only')
           PY
       - name: Build and notarize the Production helper
         env:
@@ -232,13 +243,14 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/AskHuman.exe
 
   publish:
-    name: publish npm + GitHub Release
+    name: verify & publish npm + GitHub Release
     needs: build
-    if: github.event_name == 'push' || github.event.inputs.verify_only == 'false'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
       id-token: write
+    env:
+      SHOULD_PUBLISH: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.event.inputs.verify_only == 'false') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -270,6 +282,10 @@ jobs:
             echo "::error::tag ($TAG) 与主包版本 ($VERSION) 不一致，请先运行 scripts/bump-version.mjs"
             exit 1
           fi
+          if [ "$SHOULD_PUBLISH" = "true" ] && [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::real publication requires a matching v${VERSION} tag"
+            exit 1
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
           mkdir -p release-assets
@@ -287,17 +303,77 @@ jobs:
             mkdir -p "$dest"
             cp "$src" "$dest/$exe"
             chmod +x "$dest/$exe"
+            # Preserve exact legacy GitHub Release asset filenames and SHA256SUMS for <= v0.21.1 clients.
             if [ "$exe" = "AskHuman.exe" ]; then
               (cd "$dest" && zip -q "$GITHUB_WORKSPACE/release-assets/AskHuman-$target-v$VERSION.zip" "$exe")
             else
               tar -czf "release-assets/AskHuman-$target-v$VERSION.tar.gz" -C "$dest" "$exe"
             fi
           done
-          # 供 self-update 下载后做完整性校验（见 src-tauri/src/update/direct.rs）。
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           ls -la release-assets
 
-      - name: Publish to npm (OIDC Trusted Publishing)
+      # Build single-release changelog.md and multi-version release-notes.json BEFORE packing or
+      # publishing npm so both the npm main package and GitHub Release share the exact same notes.
+      - name: Build release notes and npm notes index
+        run: |
+          set -euo pipefail
+          NOTES_ARGS=(
+            --version "$VERSION"
+            --changelog-out changelog.md
+            --index-out packaging/npm/humaninloop/release-notes.json
+          )
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            NOTES_ARGS+=(--target-ref HEAD)
+          fi
+          node scripts/build-release-notes.mjs "${NOTES_ARGS[@]}"
+          echo "----- release notes -----"
+          cat changelog.md
+          echo "-------------------------"
+
+      # Inspect actual npm pack outputs on every run (including verify_only branch dispatch).
+      - name: Verify packed npm package contents
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const fs = require("node:fs");
+
+          const version = JSON.parse(fs.readFileSync("packaging/npm/humaninloop/package.json", "utf8")).version;
+          const isStable = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(version);
+
+          const indexRaw = fs.readFileSync("packaging/npm/humaninloop/release-notes.json", "utf8");
+          if (Buffer.byteLength(indexRaw, "utf8") > 2 * 1024 * 1024) {
+            throw new Error("release-notes.json exceeds 2 MiB limit");
+          }
+          const index = JSON.parse(indexRaw);
+          if (index.schemaVersion !== 1 || !Array.isArray(index.entries)) {
+            throw new Error("invalid release-notes.json schema");
+          }
+          if (isStable && !index.entries.some((e) => e.version === version && String(e.body || "").trim())) {
+            throw new Error(`release-notes.json missing non-empty entry for stable version ${version}`);
+          }
+
+          const checks = [
+            ["packaging/npm/platforms/darwin-arm64", "bin/AskHuman"],
+            ["packaging/npm/platforms/darwin-x64", "bin/AskHuman"],
+            ["packaging/npm/platforms/linux-x64", "bin/AskHuman"],
+            ["packaging/npm/platforms/win32-x64", "bin/AskHuman.exe"],
+            ["packaging/npm/humaninloop", "release-notes.json"],
+          ];
+          for (const [dir, requiredPath] of checks) {
+            const out = execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: dir, encoding: "utf8" });
+            const packed = JSON.parse(out);
+            const files = (packed[0]?.files || []).map((f) => f.path);
+            if (!files.includes(requiredPath)) {
+              throw new Error(`${dir} npm pack missing ${requiredPath}; got: ${files.join(", ")}`);
+            }
+            console.log(`verified pack ${dir}: ${files.length} files (includes ${requiredPath})`);
+          }
+          NODE
+
+      - name: Pre-publish npm checks and platform packages
+        if: env.SHOULD_PUBLISH == 'true'
         run: |
           set -euo pipefail
           NPM_VER=$(npm --version)
@@ -309,53 +385,138 @@ jobs:
               process.exit(1);
             }
           ' "$NPM_VER"
-          NPM_TAG="latest"
-          case "$VERSION" in *-*) NPM_TAG="next";; esac
-          echo "publishing with dist-tag: $NPM_TAG"
 
-          # 幂等发布：已存在的版本跳过（便于失败后重试，不会因 E409 中断）；
-          # 每个之间留间隔，错开节奏以规避 npm 反垃圾的频率检测。
+          # Guard stable publications against downgrading askhuman/latest.
+          node - <<'NODE'
+          const version = process.env.VERSION;
+          const sha = process.env.GITHUB_SHA;
+          const isStable = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(version);
+          if (!isStable) process.exit(0);
+
+          const cmp = (a, b) => {
+            const pa = a.split(".").map(Number);
+            const pb = b.split(".").map(Number);
+            for (let i = 0; i < 3; i += 1) {
+              if (pa[i] !== pb[i]) return pa[i] - pb[i];
+            }
+            return 0;
+          };
+
+          (async () => {
+            const resp = await fetch("https://registry.npmjs.org/askhuman/latest", {
+              headers: { Accept: "application/json" },
+            });
+            if (resp.status === 404) return;
+            if (!resp.ok) {
+              throw new Error(`failed to query askhuman/latest: HTTP ${resp.status}`);
+            }
+            const meta = await resp.json();
+            const current = String(meta.version || "");
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(current)) {
+              throw new Error(`unexpected askhuman/latest version: ${current}`);
+            }
+            const order = cmp(version, current);
+            if (order < 0) {
+              throw new Error(`refusing to publish older stable version ${version} behind npm latest ${current}`);
+            }
+            if (order === 0 && meta.gitHead && meta.gitHead !== sha) {
+              throw new Error(`askhuman@${version} already exists on npm for commit ${meta.gitHead} != ${sha}`);
+            }
+          })().catch((err) => {
+            console.error(err.message || err);
+            process.exit(1);
+          });
+          NODE
+
           publish_one() {
-            local dir="$1" name existing
+            local dir="$1" name status
             name=$(node -p "require('./$dir/package.json').name")
-            existing=$(npm view "$name@$VERSION" version 2>/dev/null || true)
-            if [ -n "$existing" ]; then
-              echo "skip $name@$VERSION (registry 已存在)"
+            status=$(node - "$name" "$VERSION" "$GITHUB_SHA" <<'NODE'
+          const [name, version, sha] = process.argv.slice(2);
+          (async () => {
+            const resp = await fetch(`https://registry.npmjs.org/${name}/${version}`, {
+              headers: { Accept: "application/json" },
+            });
+            if (resp.status === 404) {
+              process.stdout.write("absent");
+              return;
+            }
+            if (!resp.ok) {
+              throw new Error(`registry lookup for ${name}@${version} failed: HTTP ${resp.status}`);
+            }
+            const meta = await resp.json();
+            if (meta.gitHead && meta.gitHead !== sha) {
+              throw new Error(`${name}@${version} already exists for commit ${meta.gitHead} != ${sha}`);
+            }
+            process.stdout.write("present");
+          })().catch((err) => {
+            console.error(err.message || err);
+            process.exit(1);
+          });
+          NODE
+            )
+            if [ "$status" = "present" ]; then
+              echo "skip $name@$VERSION (already published for commit $GITHUB_SHA)"
               return 0
             fi
-            (cd "$dir" && npm publish --access public --tag "$NPM_TAG")
+            # Omit explicit --tag latest for stable releases so npm's implicit downgrade guard stays active.
+            case "$VERSION" in
+              *-*) (cd "$dir" && npm publish --access public --tag next) ;;
+              *)   (cd "$dir" && npm publish --access public) ;;
+            esac
             sleep 10
           }
 
-          # 先发平台子包，主包最后发（主包 optionalDependencies 指向子包，需子包先就位）。
+          # Publish all four platform packages first while askhuman/latest remains unchanged.
           for subdir in darwin-arm64 darwin-x64 win32-x64 linux-x64; do
             publish_one "packaging/npm/platforms/$subdir"
           done
-          publish_one "packaging/npm/humaninloop"
-
-      # 生成面向用户的 release notes：优先用人工/AI 覆盖文件 docs/release-notes/v<版本>.md；
-      # 否则用 git-cliff 从本版本区间的 conventional commits 自动生成（见 cliff.toml / AGENTS.md）。
-      - name: Build release notes
-        run: |
-          set -euo pipefail
-          OVERRIDE="docs/release-notes/v${VERSION}.md"
-          if [ -f "$OVERRIDE" ]; then
-            echo "using override release notes: $OVERRIDE"
-            cp "$OVERRIDE" changelog.md
-          else
-            echo "generating release notes via git-cliff for ${GITHUB_REF_NAME}"
-            git-cliff --latest --tag "${GITHUB_REF_NAME}" --output changelog.md
-            # 去掉模板可能产生的前导空行，让 release 顶部更干净。
-            awk 'NF{found=1} found' changelog.md > changelog.tmp && mv changelog.tmp changelog.md
-          fi
-          echo "----- release notes -----"
-          cat changelog.md
-          echo "-------------------------"
 
       - name: Create GitHub Release
+        if: env.SHOULD_PUBLISH == 'true'
         uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*
           body_path: changelog.md
           generate_release_notes: false
+          overwrite_files: false
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+      # Publish the askhuman main package LAST so askhuman/latest advances only after all four
+      # platform packages and the GitHub Release are already live.
+      - name: Publish main askhuman npm package
+        if: env.SHOULD_PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          status=$(node - "askhuman" "$VERSION" "$GITHUB_SHA" <<'NODE'
+          const [name, version, sha] = process.argv.slice(2);
+          (async () => {
+            const resp = await fetch(`https://registry.npmjs.org/${name}/${version}`, {
+              headers: { Accept: "application/json" },
+            });
+            if (resp.status === 404) {
+              process.stdout.write("absent");
+              return;
+            }
+            if (!resp.ok) {
+              throw new Error(`registry lookup for ${name}@${version} failed: HTTP ${resp.status}`);
+            }
+            const meta = await resp.json();
+            if (meta.gitHead && meta.gitHead !== sha) {
+              throw new Error(`${name}@${version} already exists for commit ${meta.gitHead} != ${sha}`);
+            }
+            process.stdout.write("present");
+          })().catch((err) => {
+            console.error(err.message || err);
+            process.exit(1);
+          });
+          NODE
+          )
+          if [ "$status" = "present" ]; then
+            echo "skip askhuman@$VERSION (already published for commit $GITHUB_SHA)"
+            exit 0
+          fi
+          case "$VERSION" in
+            *-*) (cd packaging/npm/humaninloop && npm publish --access public --tag next) ;;
+            *)   (cd packaging/npm/humaninloop && npm publish --access public) ;;
+          esac

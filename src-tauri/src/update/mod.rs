@@ -1,19 +1,20 @@
-//! 版本自更新：检查最新版本、按安装方式选择更新器、应用更新。
+//! Self-update: checks the npm registry for the latest stable version, selects the install-mode
+//! updater, and applies the update on disk without restarting (daemon graceful-drain switches
+//! over after active requests finish).
 //!
-//! 核心约定（见 `docs/specs/self-update.md`）：**apply 只把新二进制落盘**，
-//! 「答完所有在途弹窗后再换新、不打断作答」由既有 daemon graceful-drain 完成——
-//! 本模块**不调用任何进程 restart**。
-//!
-//! 两套实现（按 `current_exe()` 路径判定安装方式，运行时择一）：
-//! - [`direct::DirectUpdater`]：GitHub Releases 查版本 + 下载平台资产原子替换；
-//! - [`npm::NpmUpdater`]：npm registry 查版本 + 跑 `npm i -g askhuman@latest`。
+//! Two apply implementations selected from the canonicalized executable path:
+//! - [`direct::DirectUpdater`]: downloads the platform npm tarball (`@humaninloop/*`), verifies
+//!   SHA-512 SRI and code signature, and atomically replaces the installed executable;
+//! - [`npm::NpmUpdater`]: runs `npm i -g askhuman@latest`.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 pub mod direct;
 pub mod notes;
 pub mod npm;
+pub mod registry;
 pub mod state;
 
 #[cfg(windows)]
@@ -122,18 +123,7 @@ pub struct UpdateInfo {
     pub manual_command: String,
 }
 
-/// 更新器内部的「远端最新版」查询结果。
-#[derive(Debug, Clone)]
-pub struct RemoteLatest {
-    /// 规范化版本号（去掉前缀 `v` 与非数字字符）。
-    pub version: String,
-    /// 最新版更新日志（markdown），可空。
-    pub notes: String,
-    /// 直装资产 URL / release 页（兜底）/ npm 命令提示。
-    pub source_url: String,
-}
-
-/// 下载进度（apply 期间回调给调用方，用于前端进度条）。
+/// Download progress reported during `apply` for frontend progress indicators.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
@@ -142,40 +132,45 @@ pub struct DownloadProgress {
     pub percentage: f64,
 }
 
-/// 下载进度回调（由调用方提供，如向 webview emit 事件）。
+/// Callback invoked with download progress updates during `apply`.
 pub type ProgressCb = Box<dyn Fn(DownloadProgress) + Send + Sync>;
 
-/// 统一更新器抽象：查最新版 + 应用更新（落盘，不 restart）。
+/// Unified updater apply interface (writes the new binary to disk without restarting).
 // async_trait adds a redundant must_use attribute to each boxed Future it generates.
 #[allow(clippy::double_must_use)]
 #[async_trait::async_trait]
 pub trait Updater: Send + Sync {
-    /// 查询远端最新正式版（不做版本比较、不落盘）。
-    async fn check_latest(&self, fresh: bool) -> Result<RemoteLatest>;
-    /// 应用更新：把新二进制写到盘上（DirectUpdater 替换文件 / NpmUpdater 跑 npm）。
-    /// **不** restart；换新交给 daemon drain。
+    /// Applies the latest update to disk without restarting the daemon.
     async fn apply(&self, progress: Option<ProgressCb>) -> Result<()>;
 }
 
-/// 本地当前版本（编译期嵌入）。
+/// Local version embedded at compile time.
 pub fn current_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// 当前平台对应的 rust 目标三元组（用于匹配 Release 资产名）。非预期平台返回 None。
-pub fn target_triple() -> Option<&'static str> {
-    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "aarch64-apple-darwin",
-        ("macos", "x86_64") => "x86_64-apple-darwin",
-        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
-        ("windows", "x86_64") => "x86_64-pc-windows-msvc",
-        _ => return None,
-    })
+/// Shared npm platform package directory key (`darwin-arm64`, `darwin-x64`, `linux-x64`,
+/// `win32-x64`). Also reused by `cli::install_check`.
+pub fn platform_key() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some("darwin-arm64"),
+        ("macos", "x86_64") => Some("darwin-x64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("windows", "x86_64") => Some("win32-x64"),
+        _ => None,
+    }
 }
 
-/// 当前安装方式（读 `current_exe()` 路径）。
+/// Resolves the canonical installation binary path once for install-kind classification and
+/// Direct replacement (follows symlinks and honors Linux `launch_path()`).
+pub fn resolve_install_target() -> Result<PathBuf> {
+    let launch = crate::executable::launch_path()?;
+    Ok(std::fs::canonicalize(&launch).unwrap_or(launch))
+}
+
+/// Detects the current installation mode from the canonicalized executable path.
 pub fn detect_install_kind() -> InstallKind {
-    match std::env::current_exe() {
+    match resolve_install_target() {
         Ok(p) => install_kind_from_path(&p.to_string_lossy()),
         Err(_) => InstallKind::Direct,
     }
@@ -266,21 +261,17 @@ pub async fn check_fresh() -> Result<UpdateInfo> {
 
 async fn check_with_freshness(fresh: bool) -> Result<UpdateInfo> {
     let kind = detect_install_kind();
-    let updater = select_updater();
-    let latest = updater.check_latest(fresh).await?;
+    let latest = registry::fetch_latest_main(fresh).await?;
     let current = current_version();
     let available = compare_versions(&latest.version, &current) > 0;
     let apply_mode = apply_mode_for(std::env::consts::OS, kind);
-    let source_url = if apply_mode == UpdateApplyMode::ManualDirect {
-        release_url(&latest.version)
-    } else {
-        latest.source_url
-    };
+    let source_url = release_url(&latest.version);
     Ok(UpdateInfo {
         available,
         current_version: current,
         latest_version: latest.version,
-        release_notes: latest.notes,
+        // Release notes are loaded lazily by the UI from the npm notes index.
+        release_notes: String::new(),
         source_url,
         is_npm: matches!(kind, InstallKind::Npm),
         apply_mode,
@@ -315,10 +306,40 @@ pub fn normalize_version(tag: &str) -> String {
         .collect()
 }
 
-/// 逐段数字比较：a>b → 1，a<b → -1，相等 → 0。非数字段按 0 处理。
+fn split_semver(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+        Some((core, _)) => (core, None),
+        None => (without_build, None),
+    }
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa: Vec<&str> = a.split('.').collect();
+    let pb: Vec<&str> = b.split('.').collect();
+    for (x, y) in pa.iter().zip(pb.iter()) {
+        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    pa.len().cmp(&pb.len())
+}
+
+/// SemVer-aware comparison: returns 1 if `a > b`, -1 if `a < b`, 0 if equal.
+/// Handles numeric core segments and `-prerelease` ordering (`0.21.1 < 0.21.2-rc.1 < 0.21.2`).
 pub fn compare_versions(a: &str, b: &str) -> i32 {
-    let pa: Vec<u64> = a.split('.').map(|s| s.parse().unwrap_or(0)).collect();
-    let pb: Vec<u64> = b.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let (core_a, pre_a) = split_semver(a);
+    let (core_b, pre_b) = split_semver(b);
+    let pa: Vec<u64> = core_a.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let pb: Vec<u64> = core_b.split('.').map(|s| s.parse().unwrap_or(0)).collect();
     let n = pa.len().max(pb.len());
     for i in 0..n {
         let x = pa.get(i).copied().unwrap_or(0);
@@ -330,69 +351,16 @@ pub fn compare_versions(a: &str, b: &str) -> i32 {
             return -1;
         }
     }
-    0
-}
-
-/// 共享 HTTP 客户端（带 UA 与超时；GitHub API 要求 UA）。
-/// 仅用于**非 GitHub-API**请求（npm registry / release 资产下载）——不带任何鉴权头，
-/// 避免把 GitHub token 泄露给 npmjs / 资产 CDN。
-pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent("AskHuman-self-update")
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
-/// 读取可选 GitHub token（`ASKHUMAN_GITHUB_TOKEN` 优先，回退 `GITHUB_TOKEN`）。
-/// 设置后未认证额度 60/时/IP → 认证 5000/时/账号，根治共享出口 IP（如代理）被占满的 403。
-pub(crate) fn github_token() -> Option<String> {
-    for key in ["ASKHUMAN_GITHUB_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(v) = std::env::var(key) {
-            let v = v.trim().to_string();
-            if !v.is_empty() {
-                return Some(v);
-            }
-        }
+    match (pre_a, pre_b) {
+        (None, None) => 0,
+        (None, Some(_)) => 1,
+        (Some(_), None) => -1,
+        (Some(xa), Some(xb)) => match compare_prerelease(xa, xb) {
+            std::cmp::Ordering::Greater => 1,
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+        },
     }
-    None
-}
-
-/// GitHub **API** 专用客户端：UA + 超时 +（若有 token）`Authorization: Bearer`。
-/// token 头标记为 sensitive，不进调试日志。
-pub(crate) fn github_client() -> reqwest::Client {
-    use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
-    let mut headers = HeaderMap::new();
-    if let Some(token) = github_token() {
-        if let Ok(mut val) = HeaderValue::from_str(&format!("Bearer {token}")) {
-            val.set_sensitive(true);
-            headers.insert(AUTHORIZATION, val);
-        }
-    }
-    reqwest::Client::builder()
-        .user_agent("AskHuman-self-update")
-        .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
-/// 把 GitHub API 的失败状态码归类为可识别错误：403/429（限流）统一带 `rate-limited` 标记，
-/// 供前端映射为友好文案（共享 IP 额度用尽、引导手动下载 / 设 token）。
-pub(crate) fn github_status_error(status: reqwest::StatusCode) -> anyhow::Error {
-    if matches!(status.as_u16(), 403 | 429) {
-        anyhow::anyhow!("rate-limited (HTTP {})", status)
-    } else {
-        anyhow::anyhow!("GitHub API 返回 {}", status)
-    }
-}
-
-/// 拼 GitHub API URL（`repos/{owner}/{repo}/{path}`）。
-pub(crate) fn github_api_url(path: &str) -> String {
-    format!(
-        "https://api.github.com/repos/{}/{}/{}",
-        GITHUB_OWNER, GITHUB_REPO, path
-    )
 }
 
 #[cfg(test)]
@@ -492,16 +460,45 @@ mod tests {
     }
 
     #[test]
-    fn target_triple_present_on_supported_platforms() {
-        // 至少在三个一期目标上有值（CI/本地都覆盖其一）。
-        let t = target_triple();
+    fn compare_versions_handles_prereleases() {
+        assert_eq!(compare_versions("0.21.1", "0.21.2-rc.1"), -1);
+        assert_eq!(compare_versions("0.21.2-rc.1", "0.21.2"), -1);
+        assert_eq!(compare_versions("0.21.2", "0.21.2-rc.1"), 1);
+        assert_eq!(compare_versions("0.21.2-rc.1", "0.21.2-rc.2"), -1);
+        assert_eq!(compare_versions("0.21.2-rc.2", "0.21.2-rc.10"), -1);
+        assert_eq!(compare_versions("0.21.2-alpha.1", "0.21.2-beta.1"), -1);
+        assert_eq!(compare_versions("v0.21.2-rc.1", "0.21.2-rc.1"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalized_symlink_into_npm_is_classified_as_npm() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm_bin = dir
+            .path()
+            .join("lib/node_modules/@humaninloop/darwin-arm64/bin/AskHuman");
+        std::fs::create_dir_all(npm_bin.parent().unwrap()).unwrap();
+        std::fs::write(&npm_bin, b"bin").unwrap();
+        let link = dir.path().join("AskHuman");
+        std::os::unix::fs::symlink(&npm_bin, &link).unwrap();
+
+        let resolved = std::fs::canonicalize(&link).unwrap();
+        assert_eq!(
+            install_kind_from_path(&resolved.to_string_lossy()),
+            InstallKind::Npm
+        );
+    }
+
+    #[test]
+    fn platform_key_present_on_supported_platforms() {
+        let key = platform_key();
         if cfg!(any(
             all(target_os = "macos", target_arch = "aarch64"),
             all(target_os = "macos", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "windows", target_arch = "x86_64"),
         )) {
-            assert!(t.is_some());
+            assert!(key.is_some());
         }
     }
 }

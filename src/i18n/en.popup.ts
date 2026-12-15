@@ -425,8 +425,6 @@ export default {
       pendingBanner:
         "A new version is installed. The background service updates automatically while keeping your questions and input.",
       failed: "Update failed",
-      rateLimited:
-        "GitHub requests are rate-limited (shared IP quota exhausted). Try again later or download manually.",
       manualHint:
         "Windows automatic update is currently unavailable. View the manual steps without interrupting this answer.",
       manualButton: "View manual update steps",

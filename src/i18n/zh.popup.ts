@@ -416,7 +416,6 @@ export default {
       startedHint: "更新已开始，问题和输入会保留，连接将自动恢复。",
       pendingBanner: "新版已安装，后台将自动更新。当前问题和输入会保留。",
       failed: "更新失败",
-      rateLimited: "GitHub 请求受限（共享 IP 额度用尽），请稍后重试或手动下载。",
       manualHint: "Windows 自动更新当前不可用。查看手动更新步骤不会打断当前作答。",
       manualButton: "查看手动更新步骤",
       npmHint: "请在终端执行：{cmd}",

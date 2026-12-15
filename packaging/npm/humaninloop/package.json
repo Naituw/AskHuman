@@ -19,7 +19,8 @@
     "index.js",
     "index.d.ts",
     "bin",
-    "README.md"
+    "README.md",
+    "release-notes.json"
   ],
   "engines": {
     "node": ">=16"

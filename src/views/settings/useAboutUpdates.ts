@@ -41,14 +41,8 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
   const currentNotesError = ref("");
   const currentNotesLoaded = ref(false);
 
-  // 把后端错误转可读文案：限流（403/429，后端带 rate-limited 标记）→ 友好提示并引导手动下载 /
-  // 设 token；其余沿用「<前缀>: <原始错误>」。
   function updateErrText(e: unknown, prefixKey: string): string {
-    const s = String(e);
-    if (/rate-limited|\b403\b|\b429\b/i.test(s)) {
-      return t("settings.about.rateLimited");
-    }
-    return `${t(`settings.about.${prefixKey}`)}: ${s}`;
+    return `${t(`settings.about.${prefixKey}`)}: ${String(e)}`;
   }
 
   async function toggleCurrentNotes() {

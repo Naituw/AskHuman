@@ -1047,8 +1047,6 @@ export default {
       currentNotesTitle: "This version's release notes",
       notesLoading: "Loading…",
       notesFailed: "Failed to load release notes",
-      rateLimited:
-        "GitHub requests are rate-limited (often a shared network/proxy IP exhausting the quota). Try again later, or click \u201cView all releases\u201d to download manually. Set the GITHUB_TOKEN environment variable to raise the limit.",
     },
   },
   setup: {

@@ -69,8 +69,9 @@ describe("skipping an update version from the popup", () => {
     state.disposeUpdateState();
   });
 
-  it("shows the prompt again when a newer version is announced", async () => {
+  it("shows the prompt again and invalidates cached notes when a newer version is announced", async () => {
     const state = await started();
+    state.updateNotesHtml.value = "<p>notes for 1.2.0</p>";
     await state.dismissUpdateVersion();
     expect(state.updateAvailable.value).toBe(false);
 
@@ -80,6 +81,7 @@ describe("skipping an update version from the popup", () => {
 
     expect(state.updateAvailable.value).toBe(true);
     expect(state.updateLatest.value).toBe("1.3.0");
+    expect(state.updateNotesHtml.value).toBe("");
     state.disposeUpdateState();
   });
 
