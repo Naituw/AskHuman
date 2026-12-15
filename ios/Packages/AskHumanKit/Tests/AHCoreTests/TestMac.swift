@@ -91,6 +91,13 @@ final class TestMac: @unchecked Sendable {
     var awayEscalated = 0
     /// Whether the Mac replies to a change with a fresh `away.state` (a Mac that lost the message does not).
     var answersAway = true
+    // Session marks and titles: see `TestMac+Marks.swift`.
+    var marksRev: UInt64 = 0
+    var marks: [MarkEntry] = []
+    /// Whether the Mac answers a `session.edit` (a Mac that lost the message does not).
+    var answersSessionEdits = true
+    /// The Mac refuses every `session.edit` with this reason (nil = it takes them).
+    var refusesSessionEdits: String?
     /// What the Mac answers to `interject.send` (nil = no answer at all).
     var interjectReply: (status: String, reason: String?, pending: UInt64)? = ("queued", nil, 1)
     var interjectQueue: [String] = []
@@ -493,6 +500,7 @@ final class TestMac: @unchecked Sendable {
                 case "follow": await sendFollowState(to: phoneId)
                 case "slot": await sendDown(SlotState(rev: slotRev, active: slotActive, autoActivation: false), to: phoneId)
                 case "away": await sendAwayState(to: phoneId)
+                case "marks": await sendMarksState(to: phoneId)
                 default: break
                 }
             }
@@ -537,6 +545,8 @@ final class TestMac: @unchecked Sendable {
             }
         case AwaySet.type, AwaySessionSet.type:
             await handleAway(plain, from: phoneId)
+        case SessionEdit.type:
+            await handleSessionEdit(plain, from: phoneId)
         case SessionHistoryGet.type:
             await handleSessionHistory(plain, from: phoneId)
         case HistoryExchangeGet.type:
@@ -562,6 +572,8 @@ final class TestMac: @unchecked Sendable {
         await sendFollowState(to: phoneId)
         await sendDown(SlotState(rev: slotRev, active: slotActive, autoActivation: false), to: phoneId)
         if caps.away { await sendAwayState(to: phoneId) }
+        // The real Mac sends its table to a phone that announced `sessionMarks`, even an empty one.
+        if caps.sessionMarks, hello(of: phoneId)?.sessionMarks == true { await sendMarksState(to: phoneId) }
     }
 
     func sendInboxSnapshot(to phoneId: String) async {

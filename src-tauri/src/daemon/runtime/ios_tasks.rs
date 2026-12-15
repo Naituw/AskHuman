@@ -16,6 +16,7 @@ use super::*;
 use crate::agents::model_catalog::cache::{CatalogCache, CATALOG_TTL, FAILURE_RETRY};
 use crate::agents::model_catalog::source::{self, CatalogSource};
 use crate::agents::model_catalog::{resolve_choice, AgentCatalog, ModelChoice};
+use crate::agents::session_marks;
 use crate::agents::skill_catalog;
 use crate::codex_desktop::{self, LaunchTarget};
 use crate::config::AgentTaskPermission;
@@ -330,6 +331,10 @@ fn agent_options(
                 reason: reason.filter(|reason| !reason.is_empty()),
                 models,
                 default_model,
+                // The Mac finds a session again by the id of its launch, which only a terminal task has.
+                mark_preset: (ready
+                    && agent_start::route(item, &probes.statuses) == Some(LaunchTarget::Terminal))
+                .then_some(true),
             }
         })
         .collect()
@@ -552,6 +557,34 @@ fn register_pending(
         });
 }
 
+/// The mark a `task.create` asks for, checked against the vocabulary and cleaned the way every mark is. One that cannot be
+/// stored is refused now, before anything starts: the person can still change it.
+fn launch_mark(launch: &TaskLaunch) -> Result<Option<session_marks::Mark>, &'static str> {
+    launch
+        .mark
+        .as_ref()
+        .map(|view| {
+            session_marks::validate(&super::ios_marks::mark_of(view)).map_err(|_| "markInvalid")
+        })
+        .transpose()
+}
+
+/// Puts the mark chosen for a task on the launch that is about to open its terminal: the first report of the Agent
+/// under that launch id claims it (`session_edit::apply_launch_mark`).
+fn arm_task_mark(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    launch_id: &str,
+    mark: Option<&session_marks::Mark>,
+) {
+    let Some(mark) = mark else {
+        return;
+    };
+    if let Err(error) = super::session_edit::arm_launch_mark(state, kind, launch_id, mark) {
+        log(&format!("ios: task mark not armed: {error}"));
+    }
+}
+
 /// Matches what the phone picked against the Agent's own model list and returns what the launch
 /// should carry. A default pick never looks at a list. `Err` is `modelUnavailable` or
 /// `effortUnavailable`: nothing is started with a model the Agent does not offer.
@@ -620,6 +653,7 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
     if !Path::new(&launch.workspace).is_dir() {
         return Err("workspaceGone".into());
     }
+    let mark = launch_mark(&launch)?;
     // The catalog and the launcher must use the same route.
     let wanted = ModelChoice {
         speed: launch.speed,
@@ -734,7 +768,10 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         allow_max: launch.allow_max,
     };
     let result = start_task(state, spec, |record| {
-        register_pending(state, record, &phone_id, &client_msg_id)
+        register_pending(state, record, &phone_id, &client_msg_id);
+        // Armed before the terminal opens, so the Agent's first report finds it. Only a terminal launch gets here: a
+        // task on another route starts without the mark, which `AgentOption::mark_preset` told the phone beforehand.
+        arm_task_mark(state, kind, &record.id, mark.as_ref());
     })
     .await;
     state.watch.notify.notify_one();
@@ -934,6 +971,7 @@ mod tests {
         AgentOption {
             max_control: None,
             speed_control: None,
+            mark_preset: None,
             kind: kind.into(),
             label: kind.into(),
             ready,
@@ -1054,5 +1092,76 @@ mod tests {
         let clipped = clip(&"x".repeat(50), 10);
         assert_eq!(clipped.chars().count(), 10);
         assert!(clipped.ends_with('…'));
+    }
+
+    fn launch_with(mark: Option<crate::ios::wire::MarkView>) -> TaskLaunch {
+        TaskLaunch {
+            files: Vec::new(),
+            speed: None,
+            allow_max: false,
+            phone_id: "phone".into(),
+            client_msg_id: "task-1".into(),
+            workspace: "/tmp".into(),
+            agent_kind: "claude".into(),
+            permission: "default".into(),
+            todo_id: None,
+            text: "build it".into(),
+            skills: Vec::new(),
+            model: None,
+            effort: None,
+            mark,
+        }
+    }
+
+    fn view(glyph: &str, color: &str, label: &str) -> crate::ios::wire::MarkView {
+        crate::ios::wire::MarkView {
+            glyph: glyph.into(),
+            color: color.into(),
+            label: label.into(),
+        }
+    }
+
+    #[test]
+    fn a_mark_is_checked_and_cleaned_before_a_task_starts() {
+        assert_eq!(launch_mark(&launch_with(None)), Ok(None));
+        let cleaned = launch_mark(&launch_with(Some(view("f", "blue", " 前端 "))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                cleaned.glyph.as_str(),
+                cleaned.color.as_str(),
+                cleaned.label.as_str()
+            ),
+            ("F", "blue", "前端")
+        );
+        // What the vocabulary does not have is refused with a code the phone can show.
+        for bad in [
+            view("🚀", "blue", ""),
+            view("ab", "blue", ""),
+            view("F", "chartreuse", ""),
+            view("F", "blue", "123456789"),
+        ] {
+            assert_eq!(launch_mark(&launch_with(Some(bad))), Err("markInvalid"));
+        }
+    }
+
+    #[test]
+    fn the_mark_of_a_task_goes_on_the_session_that_reports_under_its_launch_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        crate::agents::session_marks::with_test_file(&dir.path().join("marks.json"), || {
+            let mark = launch_mark(&launch_with(Some(view("R", "green", "发布"))))
+                .unwrap()
+                .unwrap();
+            // Nothing chosen, nothing armed.
+            arm_task_mark(&state, AgentKind::Claude, "L0", None);
+            super::super::session_edit::apply_launch_mark(&state, AgentKind::Claude, "s0", "L0");
+            assert_eq!(session_marks::get(AgentKind::Claude, "s0"), None);
+
+            arm_task_mark(&state, AgentKind::Claude, "L1", Some(&mark));
+            super::super::session_edit::apply_launch_mark(&state, AgentKind::Claude, "s1", "L1");
+            assert_eq!(session_marks::get(AgentKind::Claude, "s1"), Some(mark));
+        });
     }
 }

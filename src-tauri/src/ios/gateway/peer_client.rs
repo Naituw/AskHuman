@@ -49,6 +49,7 @@ pub(super) struct HostSession {
     inbox_rev: Option<u64>,
     agents_rev: Option<u64>,
     away_rev: Option<u64>,
+    marks_rev: Option<u64>,
     agents: BTreeMap<String, AgentView>,
     pending_at_origin: BTreeSet<String>,
     held: BTreeSet<String>,
@@ -80,6 +81,7 @@ impl HostSession {
         self.pending_at_origin.clear();
         self.agents_rev = None;
         self.away_rev = None;
+        self.marks_rev = None;
         self.activity = None;
         self.bodies.clear();
         self.assets.clear();
@@ -507,6 +509,8 @@ impl Actor {
                 inline_assets: true,
                 // Keep todo links and the origin's `refs` sidecar so a receiving Mac can resolve them against synced local todos.
                 message_refs: true,
+                // A receiving Mac keeps the marks of the sessions it lists, and its popups, Console and History draw them.
+                session_marks: true,
             };
             let mut body = hello.to_value();
             body["receiveRev"] = s.receive_rev.into();
@@ -1015,6 +1019,21 @@ impl Actor {
                         self.host.on_remote_error(id, op, reason);
                     }
                 }
+            }
+            t::MARKS_STATE => {
+                let state = body!(wire::MarksState);
+                // An older table and a repeated one are dropped, as the phone does: a revision only grows within one
+                // session of that Mac, and its next `hello` starts a new one. The revision moves on only once the copy is
+                // kept, so a table that could not be written is taken when it comes again.
+                if s.marks_rev.is_none_or(|rev| state.rev > rev)
+                    && self.host.on_remote_marks(id, &state)
+                {
+                    s.marks_rev = Some(state.rev);
+                }
+            }
+            t::SESSION_EDIT_RESULT => {
+                self.host
+                    .on_remote_session_edit(id, &body!(wire::SessionEditResult));
             }
             t::TASK_OPTIONS | t::TASK_SKILLS | t::TASK_TODOS | t::TASK_STATUS => {
                 self.host.on_remote_task_result(reply())

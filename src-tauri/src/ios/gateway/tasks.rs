@@ -72,6 +72,9 @@ fn task_identity(create: &wire::TaskCreate) -> serde_json::Value {
     if let Some(effort) = &create.effort {
         identity["effort"] = json!(effort);
     }
+    if let Some(mark) = &create.mark {
+        identity["mark"] = json!(mark);
+    }
     identity
 }
 
@@ -577,6 +580,7 @@ impl Actor {
             skills: create.skills,
             model: create.model,
             effort: create.effort,
+            mark: create.mark,
         };
         let host = self.host.clone();
         let phone = phone_id.to_string();
@@ -675,6 +679,7 @@ mod tests {
             text: "build it".into(),
             model: None,
             effort: None,
+            mark: None,
         }
     }
 

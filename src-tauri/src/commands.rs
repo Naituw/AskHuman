@@ -5995,18 +5995,55 @@ pub async fn session_marks_load(
         .map_err(|error| error.to_string())
 }
 
-/// Put a mark on a session, or take it off (`mark` absent). The daemon validates and stores it.
+/// The marks on the sessions of the other paired Macs, by host id and then `<agent>:<session id>`: what each Mac last
+/// sent of its own table. Read from the same file as [`session_marks_load`].
+#[tauri::command]
+pub async fn session_marks_remote_load() -> Result<
+    std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, crate::agents::session_marks::StoredMark>,
+    >,
+    String,
+> {
+    tokio::task::spawn_blocking(crate::agents::session_marks::all_remote)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The edit as the daemon is asked for it: on this Mac, or, when `host_id` names another paired Mac, on that Mac, which
+/// owns the session.
+fn session_edit_on(
+    op: crate::agents::session_edit::Op,
+    host_id: Option<String>,
+) -> crate::agents::session_edit::Op {
+    match host_id.map(|id| id.trim().to_string()) {
+        Some(host_id) if !host_id.is_empty() && host_id != "local" => {
+            crate::agents::session_edit::Op::OnMac {
+                host_id,
+                edit: Box::new(op),
+            }
+        }
+        _ => op,
+    }
+}
+
+/// Put a mark on a session, or take it off (`mark` absent). The daemon validates and stores it; for a session of another
+/// paired Mac (`host_id`) that Mac does.
 #[tauri::command]
 pub async fn session_edit_mark(
     agent: crate::agents::AgentKind,
     session_id: String,
     mark: Option<crate::agents::session_marks::Mark>,
+    host_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    crate::client::session_edit(crate::agents::session_edit::Op::SetMark {
-        agent,
-        session_id,
-        mark,
-    })
+    crate::client::session_edit(session_edit_on(
+        crate::agents::session_edit::Op::SetMark {
+            agent,
+            session_id,
+            mark,
+        },
+        host_id,
+    ))
     .await
 }
 
@@ -6032,12 +6069,16 @@ pub async fn session_edit_title(
     agent: crate::agents::AgentKind,
     session_id: String,
     title: String,
+    host_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    crate::client::session_edit(crate::agents::session_edit::Op::SetTitle {
-        agent,
-        session_id,
-        title,
-    })
+    crate::client::session_edit(session_edit_on(
+        crate::agents::session_edit::Op::SetTitle {
+            agent,
+            session_id,
+            title,
+        },
+        host_id,
+    ))
     .await
 }
 

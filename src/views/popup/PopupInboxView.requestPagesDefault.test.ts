@@ -49,8 +49,8 @@ describe("the default request-page module", () => {
       ["popup_set_session_title", { title: null }],
       ...layout(true, false), showWindow("q"),
       showWindow("n1"), showWindow("n2"),
-      // The marks of the sessions are read once the page is up (docs/specs/session-marks.md).
-      ["session_marks_load"],
+      // The marks of the sessions, this Mac's and the copy of the other Macs', are read once the page is up (docs/specs/session-marks.md).
+      ["session_marks_load"], ["session_marks_remote_load"],
     ]);
     expect(rig.windowFocus).toHaveBeenCalledTimes(1);
   });

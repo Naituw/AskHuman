@@ -156,3 +156,98 @@ async fn unpairing_a_mac_ends_the_waiting_of_its_task_requests_only() {
     assert_eq!(waiting(&state, "gone", "task.options/"), None);
     assert_eq!(waiting(&state, "kept", "msg"), Some(("op-kept".into(), 1)));
 }
+
+fn edit_result(id: &str) -> wire::SessionEditResult {
+    wire::SessionEditResult {
+        client_msg_id: id.into(),
+        agent_key: "claude:s1".into(),
+        op: wire::SessionEditOp::SetMark,
+        ok: true,
+        error: None,
+        mark: None,
+        title: None,
+    }
+}
+
+fn host(state: &ServerState, id: &str, online: bool, session_marks: bool) {
+    let caps: wire::Caps = serde_json::from_value(json!({
+        "newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true,
+        "sessionMarks": session_marks,
+    }))
+    .unwrap();
+    let mut inner = state.remote.inner.lock().unwrap();
+    let host = inner.hosts.entry(id.to_owned()).or_default();
+    host.online = online;
+    host.caps = Some(caps);
+}
+
+#[tokio::test]
+async fn an_edit_can_be_sent_to_a_mac_that_is_online_and_takes_session_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = new_state(dir.path());
+    assert_eq!(
+        state.remote.session_edit_ready("nobody"),
+        Err("That Mac is not paired".to_string())
+    );
+    host(&state, "offline", false, true);
+    assert_eq!(
+        state.remote.session_edit_ready("offline"),
+        Err("That Mac is offline".to_string())
+    );
+    host(&state, "old", true, false);
+    assert!(state
+        .remote
+        .session_edit_ready("old")
+        .unwrap_err()
+        .contains("too old"));
+    host(&state, "ready", true, true);
+    assert_eq!(state.remote.session_edit_ready("ready"), Ok(()));
+}
+
+#[tokio::test]
+async fn the_answer_of_a_mac_reaches_the_edit_that_waits_for_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = new_state(dir.path());
+    let mut first = state.remote.expect_session_edit("mac", "m1");
+    let mut second = state.remote.expect_session_edit("mac", "m2");
+    let mut elsewhere = state.remote.expect_session_edit("other", "m1");
+
+    state.remote.session_edit_result("mac", &edit_result("m1"));
+    assert_eq!(first.try_recv().unwrap(), edit_result("m1"));
+    assert!(
+        second.try_recv().is_err() && elsewhere.try_recv().is_err(),
+        "only the edit that was answered, on the Mac that answered, hears it"
+    );
+
+    // A second answer to the same edit, and an answer nobody waits for, are dropped.
+    state.remote.session_edit_result("mac", &edit_result("m1"));
+    state
+        .remote
+        .session_edit_result("mac", &edit_result("unknown"));
+
+    state.remote.forget_session_edit("mac", "m2");
+    state.remote.session_edit_result("mac", &edit_result("m2"));
+    assert!(second.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn unpairing_a_mac_ends_the_waiting_of_the_edits_sent_to_it_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = new_state(dir.path());
+    let mut gone = state.remote.expect_session_edit("gone", "m1");
+    let mut kept = state.remote.expect_session_edit("kept", "m1");
+
+    RemoteBridge::unpaired(&state, "gone");
+
+    assert!(
+        matches!(
+            gone.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ),
+        "nothing will answer it"
+    );
+    assert!(matches!(
+        kept.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+}

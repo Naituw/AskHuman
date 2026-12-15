@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 控制台边栏（spec gui-agent-console C5/C6/R3）：项目分组会话 + 「最近项目」折叠区 + 「＋」。
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
@@ -10,6 +10,7 @@ import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import InboxRowMenu from "../popup/InboxRowMenu.vue";
 import { useSessionMarks } from "../../lib/useSessionMarks";
+import { markBlockOf } from "../../lib/sessionMarkHosts";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
 import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
@@ -44,16 +45,23 @@ const emit = defineEmits<{
   editMark: [record: AgentRecord, at: { x: number; y: number }];
 }>();
 
-// The mark of a session of this Mac: a chip on its avatar, its label under the title, and a right-click menu.
+// The mark of a session: a chip on its avatar, its label under the title, and a right-click menu. A session of another Mac
+// wears the mark that Mac sent, and that Mac applies a change to it, so the menu says why it cannot while that Mac is
+// offline or too old. A session that has not reported its id yet cannot carry one; the menu says so.
 const { markOf } = useSessionMarks();
 const isLocal = (a: AgentRecord) => !a.hostId || a.hostId === "local";
-const markFor = (a: AgentRecord) => (isLocal(a) && a.sessionId ? markOf(a.kind, a.sessionId) : null);
+const markFor = (a: AgentRecord) => (a.sessionId ? markOf(a.kind, a.sessionId, isLocal(a) ? null : a.hostId) : null);
 const markMenu = ref<{ record: AgentRecord; x: number; y: number } | null>(null);
 function openMarkMenu(event: MouseEvent, a: AgentRecord): void {
-  if (!isLocal(a) || !a.sessionId) return;
   event.preventDefault();
   markMenu.value = { record: a, x: event.clientX, y: event.clientY };
 }
+const markMenuBlocked = computed(() => {
+  const record = markMenu.value?.record;
+  if (!record || isLocal(record)) return undefined;
+  const block = markBlockOf(props.remoteHosts?.find((host) => host.hostId === record.hostId));
+  return block ? t(`sessionMarks.remote.${block}`, { mac: record.hostName || record.hostId }) : undefined;
+});
 function editMark(): void {
   const open = markMenu.value;
   markMenu.value = null;
@@ -263,7 +271,18 @@ function forkParentLabel(a: AgentRecord): string {
       </ul>
     </section>
     <InboxRowMenu v-if="markMenu" :x="markMenu.x" :y="markMenu.y" :row-actions="false" @close="markMenu = null">
-      <SessionMarkMenuItems :agent-kind="markMenu.record.kind" :session-id="markMenu.record.sessionId" @edit="editMark" @done="markMenu = null" />
+      <SessionMarkMenuItems
+        v-if="markMenu.record.sessionId"
+        :agent-kind="markMenu.record.kind"
+        :session-id="markMenu.record.sessionId"
+        :host-id="isLocal(markMenu.record) ? null : markMenu.record.hostId"
+        :blocked="markMenuBlocked"
+        @edit="editMark"
+        @done="markMenu = null"
+      />
+      <button v-else class="irm-item" type="button" role="menuitem" disabled data-testid="mark-unavailable">
+        {{ t("sessionMarks.menu.noSessionId") }}
+      </button>
     </InboxRowMenu>
   </aside>
 </template>

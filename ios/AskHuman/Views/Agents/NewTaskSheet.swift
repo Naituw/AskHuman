@@ -180,6 +180,8 @@ private struct NewTaskForm: View {
             Text("Agent")
         }
 
+        markSection(options)
+
         modelSection(options)
 
         if composer.agentKind == "codex" {
@@ -420,6 +422,25 @@ private struct NewTaskForm: View {
                     : Color(.secondarySystemGroupedBackground)
             )
             .attachmentDropSurface(intake: intake, highlight: dropHighlight, zone: "task-attachments", limitReachedMessage: taskAttachmentLimitMessage)
+        }
+    }
+
+    /// The mark the task's session will wear: only for an Agent whose task would run in a terminal, the one route whose
+    /// session the Mac can find again (`docs/specs/session-marks.md` D16).
+    @ViewBuilder
+    private func markSection(_ options: TaskOptions) -> some View {
+        if composer.offersMark(in: options), let agent = composer.agent(in: options) {
+            Section {
+                NavigationLink {
+                    NewTaskMarkScreen(
+                        composer: composer, agent: AgentRef(kind: agent.kind, label: agent.label),
+                        context: store.newTaskMarkContext(composer)
+                    )
+                } label: {
+                    NewTaskMarkRow(mark: composer.mark(in: options), invalid: !composer.markIsValid(in: options))
+                }
+                .accessibilityIdentifier("task-mark")
+            }
         }
     }
 

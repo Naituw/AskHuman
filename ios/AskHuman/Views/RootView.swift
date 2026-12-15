@@ -35,6 +35,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var presentation = presentation
         @Bindable var wideBlocks = wideBlocks
+        @Bindable var markStore = store
         let inboxCount = store.inboxRowCount
         // The first inbox snapshot and notification authorization can arrive in either order.
         let appBadge = store.hasState && push.authorization == .authorized ? inboxCount : nil
@@ -57,6 +58,9 @@ struct RootView: View {
         }
         #endif
         .sheet(isPresented: $presentation.showPairing) { PairingSheet() }
+        .sheet(item: $markStore.markEditor) { target in
+            SessionMarkEditor(target: target, context: store.markEditorContext(macId: target.macId, agentKey: target.agentKey))
+        }
         .fullScreenCover(isPresented: $arrivalFullscreenFixture) {
             // A mock-only layout fixture verifies the no-navigation-bar presentation boundary.
             VStack(spacing: 24) {

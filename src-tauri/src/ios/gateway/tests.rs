@@ -512,6 +512,7 @@ async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
             inline_snapshot: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         })
         .await;
     let ack: wire::HelloAck = phone.recv_body(t::HELLO_ACK).await;

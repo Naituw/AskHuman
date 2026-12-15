@@ -123,6 +123,16 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Sets or clears what one Agent session does on its own (`sessionId` is the Agent's own id).
     func setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) async throws
 
+    // session marks and titles
+    /// Puts a mark on a session of a Mac, or takes it off (`mark == nil`); the Mac that owns the session is the one that
+    /// writes it. Returns the mark as the Mac stored it (`nil` when it was taken off); the new table follows as
+    /// `EngineState.marks`. Throws `.macOffline`, `.rejected("unsupported")` for a Mac that does not announce
+    /// `Caps.sessionMarks`, `.rejected(reason)` with the Mac's own words when it refused, and `.timedOut`.
+    func editSessionMark(macId: String, agentKey: String, mark: MarkView?) async throws -> MarkView?
+    /// Gives a session of a Mac the title the person typed: the title is pinned, so the Agent's own naming stops. Returns
+    /// the title as the Mac stored it and how far each layer got. Throws like `editSessionMark`.
+    func editSessionTitle(macId: String, agentKey: String, title: String) async throws -> SessionTitleView
+
     // todos
     /// The projects a Mac lists for its todos (`mode`, sync facts, rows).
     func todoProjects(macId: String) async throws -> TodoProjects
@@ -169,6 +179,15 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
 public extension RemoteBackend {
     func prioritizeRequest(macId: String, requestId: String) async {}
+
+    /// A backend that does not edit sessions (the Macs it talks to predate marks).
+    func editSessionMark(macId: String, agentKey: String, mark: MarkView?) async throws -> MarkView? {
+        throw BackendError.rejected("unsupported")
+    }
+
+    func editSessionTitle(macId: String, agentKey: String, title: String) async throws -> SessionTitleView {
+        throw BackendError.rejected("unsupported")
+    }
 
     /// A backend that does not serve single todos (the Macs it talks to predate the link to a todo).
     func todoDetail(macId: String, todoId: String) async throws -> TodoDetail {

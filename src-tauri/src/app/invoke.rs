@@ -249,6 +249,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::speech_available,
         crate::commands::popup_update_state,
         crate::commands::session_marks_load,
+        crate::commands::session_marks_remote_load,
         crate::commands::session_edit_mark,
         crate::commands::session_edit_title,
         crate::commands::session_title_pinned,

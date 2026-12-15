@@ -143,6 +143,43 @@ fn probes_of(readiness: Vec<AgentReadiness>, target: Option<LaunchTarget>) -> Ag
 // ---------------------------------------------------------------- what the phone is offered
 
 #[test]
+fn only_an_agent_that_would_run_in_a_terminal_offers_a_mark() {
+    let ready = |kind, executable| readiness(kind, true, executable);
+    let probes = probes_of(
+        vec![
+            ready(AgentKind::Claude, Some("/bin/claude")),
+            ready(AgentKind::Cursor, Some("/bin/cursor-agent")),
+            ready(AgentKind::Codex, Some("/bin/codex")),
+            ready(AgentKind::Antigravity, None),
+            ready(AgentKind::Dsh, None),
+            readiness(AgentKind::Pi, false, Some("/bin/pi")),
+        ],
+        Some(LaunchTarget::Desktop),
+    );
+    let options = agent_options(&probes, "ask", Lang::En, &HashMap::new());
+    let preset = |kind: &str| options.iter().find(|o| o.kind == kind).unwrap().mark_preset;
+    assert_eq!(preset("claude"), Some(true));
+    assert_eq!(preset("cursor"), Some(true), "Cursor's terminal route");
+    // The apps have no launch id to find the session by.
+    assert_eq!(preset("codex"), None, "the Codex App");
+    assert_eq!(preset("antigravity"), None);
+    assert_eq!(preset("dsh"), None);
+    assert_eq!(
+        preset("pi"),
+        None,
+        "an Agent that cannot start offers nothing"
+    );
+
+    // The same Codex, started in a terminal, can carry one.
+    let probes = probes_of(
+        vec![readiness(AgentKind::Codex, true, Some("/bin/codex"))],
+        Some(LaunchTarget::Terminal),
+    );
+    let options = agent_options(&probes, "ask", Lang::En, &HashMap::new());
+    assert_eq!(options[0].mark_preset, Some(true));
+}
+
+#[test]
 fn a_list_is_only_asked_for_agents_that_can_start() {
     let probes = probes_of(
         vec![

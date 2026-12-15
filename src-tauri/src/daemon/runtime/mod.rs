@@ -53,6 +53,7 @@ mod inherited;
 mod ios;
 mod ios_agents;
 mod ios_history;
+mod ios_marks;
 mod ios_multiplex;
 mod ios_tasks;
 mod ios_todos;

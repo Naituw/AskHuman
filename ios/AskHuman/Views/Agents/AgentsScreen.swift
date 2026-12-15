@@ -210,9 +210,11 @@ private struct AgentsList: View {
                 selection.wrappedValue = item.id
             }
             .accessibilityIdentifier("agent-row-\(item.agentKey)")
+            .sessionMarkMenu(SessionMarkTarget(agent: item))
         } else {
             NavigationLink(value: item.id) { content }
                 .accessibilityIdentifier("agent-row-\(item.agentKey)")
+                .sessionMarkMenu(SessionMarkTarget(agent: item))
         }
     }
 

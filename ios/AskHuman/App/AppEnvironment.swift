@@ -33,6 +33,8 @@ struct LaunchOptions {
     var maxControl = false
     /// The next new task of the mock fails with this reason (the texts of the progress page).
     var failTask: String?
+    /// The next change of a session's mark or title is refused by the mock Mac with this reason (the editor's error line).
+    var failSessionEdit: String?
     /// A followed Agent reports `done`, `failed` or `waiting` a moment after launch (the follow banner).
     var followEvent: String?
     /// A request arrives a moment after launch (the arrival animation), from a session with this title;
@@ -153,6 +155,7 @@ struct LaunchOptions {
         noModels = defaults.bool(forKey: "AHNoModels")
         maxControl = defaults.bool(forKey: "AHMaxControl")
         failTask = defaults.string(forKey: "AHFailTask")
+        failSessionEdit = defaults.string(forKey: "AHFailSessionEdit")
         followEvent = defaults.string(forKey: "AHFollowEvent")
         arrival = defaults.string(forKey: "AHArrival")
         arrivalCount = min(20, max(1, defaults.integer(forKey: "AHArrivalCount")))
@@ -336,6 +339,7 @@ final class AppEnvironment {
             if launch.noModels { await backend.setOffersModels(false) }
             if launch.maxControl { await backend.setOffersMaxControl(true) }
             if let reason = launch.failTask { await backend.setFailNextTask(reason) }
+            if let reason = launch.failSessionEdit { await backend.setFailNextSessionEdit(reason) }
             await backend.setTaskAttachmentOptions(supported: !launch.noTaskAttachments, failUpload: launch.failTaskUpload)
             if let request = launch.failNote {
                 await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, request), reason: launch.failNoteReason)

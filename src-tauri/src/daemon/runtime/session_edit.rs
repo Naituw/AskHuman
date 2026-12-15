@@ -45,6 +45,8 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
             launch_id,
             mark,
         } => arm_launch_mark(state, agent, &launch_id, &mark),
+        // The Mac that owns the session applies it: the answer comes back in the same shape.
+        Op::OnMac { host_id, edit } => super::ios_marks::edit_on_mac(state, &host_id, *edit).await,
     }
 }
 
@@ -94,7 +96,7 @@ impl LaunchMarks {
     }
 }
 
-fn arm_launch_mark(
+pub(super) fn arm_launch_mark(
     state: &Arc<ServerState>,
     kind: AgentKind,
     launch_id: &str,

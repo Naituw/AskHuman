@@ -68,6 +68,10 @@ public struct Caps: Codable, Equatable, Sendable {
     /// `Hello.messageRefs`, resolves them into `refs` sidecars and answers `todo.get` (docs/specs/todo-collaboration.md
     /// 6.3). Left out of the wire when false; a Mac without it writes each such link as plain text.
     @OmitFalse public var messageRefs: Bool
+    /// The Mac sends the marks on its sessions (`marks.state`) to a phone that said `Hello.sessionMarks`, and takes
+    /// `session.edit` for the mark and the title of a session (docs/specs/session-marks.md). A Mac without it has no
+    /// marks to show and takes no edit, so the phone offers none for it. Left out of the wire when false.
+    @OmitFalse public var sessionMarks: Bool
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
@@ -75,8 +79,9 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
-        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false
+        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) {
+        self.sessionMarks = sessionMarks
         self.assetPreview = assetPreview
         self.htmlBlocks = htmlBlocks
         self.attachmentLinks = attachmentLinks
@@ -129,6 +134,7 @@ public struct Caps: Codable, Equatable, Sendable {
         assetPreview = try c.decodeIfPresent(Bool.self, forKey: .assetPreview) ?? false
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
         messageRefs = try c.decodeIfPresent(Bool.self, forKey: .messageRefs) ?? false
+        sessionMarks = try c.decodeIfPresent(Bool.self, forKey: .sessionMarks) ?? false
     }
 }
 
@@ -253,13 +259,17 @@ public struct Hello: WireMessage {
     /// The phone opens the links to todos in a message (`askhuman://todo/<id>`) and renders `refs` sidecars. The Mac
     /// answers with `Caps.messageRefs`; without both the Mac writes each such link as plain text, as before.
     @OmitFalse public var messageRefs: Bool
+    /// The phone draws marks on sessions and edits them: the Mac sends it `marks.state` after `hello` and on every change,
+    /// and takes its `session.edit`. The Mac answers with `Caps.sessionMarks`; a Mac without it sends and takes nothing.
+    @OmitFalse public var sessionMarks: Bool
 
     public init(
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, deviceIcon: String? = nil,
         lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanWatch: Bool = false, leanAgents: Bool = false, compression: Bool = false, binary: Bool = false,
-        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false
+        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) {
+        self.sessionMarks = sessionMarks
         self.binary = binary
         self.inlineSnapshot = inlineSnapshot
         self.inlineAssets = inlineAssets
@@ -300,7 +310,7 @@ public struct ErrorBody: WireMessage {
 
 public struct Resync: WireMessage {
     public static let type = "resync"
-    /// `inbox`, `agents`, `follow` or `slot`.
+    /// `inbox`, `agents`, `follow`, `slot`, `away` or `marks`.
     public var stream: String
 
     public init(stream: String) { self.stream = stream }
@@ -1724,10 +1734,14 @@ public struct AgentOption: Codable, Equatable, Hashable, Sendable {
     /// = it does not (a new-plan account, the "follow Cursor" policy, or an older Mac): the form shows
     /// nothing about Max.
     public var maxControl: Bool?
+    /// A task started now on this Agent can carry a mark (`TaskCreate.mark`): it would run in a terminal, the only
+    /// route whose session the Mac can find again. Absent = the form shows no mark row (another route, or an older Mac).
+    public var markPreset: Bool?
 
     public init(
         kind: String, label: String, ready: Bool, subtitle: String, permissionSelectable: Bool, reason: String? = nil,
-        models: [ModelOption]? = nil, defaultModel: DefaultModel? = nil, speedControl: Bool? = nil, maxControl: Bool? = nil
+        models: [ModelOption]? = nil, defaultModel: DefaultModel? = nil, speedControl: Bool? = nil, maxControl: Bool? = nil,
+        markPreset: Bool? = nil
     ) {
         self.kind = kind
         self.label = label
@@ -1739,6 +1753,7 @@ public struct AgentOption: Codable, Equatable, Hashable, Sendable {
         self.defaultModel = defaultModel
         self.speedControl = speedControl
         self.maxControl = maxControl
+        self.markPreset = markPreset
     }
 
     /// A model entry that does not decode is skipped instead of failing the whole `task.options`:
@@ -1754,6 +1769,7 @@ public struct AgentOption: Codable, Equatable, Hashable, Sendable {
         models = try? c.decodeIfPresent([Lossy<ModelOption>].self, forKey: .models)?.compactMap(\.value)
         speedControl = try? c.decodeIfPresent(Bool.self, forKey: .speedControl)
         maxControl = try? c.decodeIfPresent(Bool.self, forKey: .maxControl)
+        markPreset = try? c.decodeIfPresent(Bool.self, forKey: .markPreset)
         defaultModel = try? c.decodeIfPresent(DefaultModel.self, forKey: .defaultModel)
     }
 }
@@ -1901,6 +1917,9 @@ public struct TaskCreate: WireMessage {
     /// and the Mac then keeps Max off).
     public var allowMax: Bool?
     public var files: [String]?
+    /// The mark the task's session wears from its first report (`docs/specs/session-marks.md` D16). Only offered for an
+    /// Agent whose option says `markPreset`; the Mac checks it and arms it with the launch. Absent = none.
+    public var mark: MarkView?
     @OmitEmpty private var skillNames: [String] = []
     public var skills: [String]? {
         get { skillNames.isEmpty ? nil : skillNames }
@@ -1908,14 +1927,14 @@ public struct TaskCreate: WireMessage {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case clientMsgId, workspaceId, agentKind, permission, todoId, text, model, effort, speed, allowMax, files
+        case clientMsgId, workspaceId, agentKind, permission, todoId, text, model, effort, speed, allowMax, files, mark
         case skillNames = "skills"
     }
 
     public init(
         clientMsgId: String, workspaceId: String, agentKind: String, permission: String, todoId: String? = nil,
         model: String? = nil, effort: String? = nil, speed: TaskSpeed? = nil, allowMax: Bool? = nil,
-        files: [String]? = nil, skills: [String]? = nil, text: String
+        files: [String]? = nil, skills: [String]? = nil, mark: MarkView? = nil, text: String
     ) {
         self.clientMsgId = clientMsgId
         self.workspaceId = workspaceId
@@ -1929,6 +1948,7 @@ public struct TaskCreate: WireMessage {
         self.allowMax = allowMax
         self.files = files
         self.skills = skills
+        self.mark = mark
     }
 }
 
@@ -2045,6 +2065,149 @@ public struct AwaySessionSet: WireMessage {
         self.sessionId = sessionId
         self.setting = setting.rawValue
         self.note = note
+    }
+}
+
+// MARK: session marks (docs/specs/session-marks.md)
+
+/// A mark as the Mac that owns the session validated it; the phone draws what it is sent.
+public struct MarkView: Codable, Equatable, Hashable, Sendable {
+    /// One text character, or `i:<name>` for one of the built-in icons.
+    public var glyph: String
+    /// One of the colour ids of the vocabulary (`MarkColorID`).
+    public var color: String
+    /// Left out of the wire when empty.
+    @OmitEmptyString public var label: String
+
+    public init(glyph: String, color: String, label: String = "") {
+        self.glyph = glyph
+        self.color = color
+        self.label = label
+    }
+}
+
+/// One row of the marks table: the mark and the session it is on.
+public struct MarkEntry: Codable, Equatable, Hashable, Sendable {
+    /// `{kind}:{sessionId}`: the same string as `AgentView.key` and `RequestView.agentKey`.
+    public var key: String
+    public var glyph: String
+    public var color: String
+    @OmitEmptyString public var label: String
+    /// Unix milliseconds: when the Mac wrote the mark.
+    public var updatedAtMs: UInt64
+
+    public init(key: String, glyph: String, color: String, label: String = "", updatedAtMs: UInt64) {
+        self.key = key
+        self.glyph = glyph
+        self.color = color
+        self.label = label
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public var mark: MarkView { MarkView(glyph: glyph, color: color, label: label) }
+}
+
+/// The marks on the sessions of the Mac that are still in use (the sessions its Agent list shows plus the marks written in the
+/// last 15 days, at most 1000), in the order of their keys. Sent after `hello`, on every change and on `resync` of the
+/// `marks` stream, to a phone that said `Hello.sessionMarks`; compressed when the phone said it opens compressed lists. It is
+/// the whole table each time, so the phone has nothing to merge and a mark taken off, or one that has aged out of the Mac's
+/// table, disappears with the next state.
+public struct MarksState: WireMessage {
+    public static let type = "marks.state"
+    public var rev: UInt64
+    public var marks: [MarkEntry]
+
+    public init(rev: UInt64, marks: [MarkEntry] = []) {
+        self.rev = rev
+        self.marks = marks
+    }
+}
+
+/// What one `session.edit` changes.
+public enum SessionEditOp: String, Codable, Equatable, Hashable, Sendable {
+    /// Put a mark on the session, or take it off.
+    case setMark
+    /// Give the session the title the person typed (it is pinned: the Agent's own naming stops).
+    case setTitle
+}
+
+/// The person changes the mark or the title of a session of the Mac, the way the Mac's own editor does. The Mac validates it,
+/// applies it and answers with `session.edit.result`.
+public struct SessionEdit: WireMessage {
+    public static let type = "session.edit"
+    public var clientMsgId: String
+    /// `{kind}:{sessionId}`.
+    public var agentKey: String
+    public var op: SessionEditOp
+    /// `setMark`: the mark to put on the session; left out to take the mark off.
+    public var mark: MarkView?
+    /// `setTitle`: the title the person typed.
+    public var title: String?
+
+    public init(clientMsgId: String, agentKey: String, op: SessionEditOp, mark: MarkView? = nil, title: String? = nil) {
+        self.clientMsgId = clientMsgId
+        self.agentKey = agentKey
+        self.op = op
+        self.mark = mark
+        self.title = title
+    }
+}
+
+/// Where a title went, as the Mac's own editor lists it.
+public struct SessionTitleLayer: Codable, Equatable, Hashable, Sendable {
+    /// `askhuman`, `terminal` or `native`.
+    public var id: String
+    /// `done`, `queued`, `skipped` or `failed`.
+    public var state: String
+    /// Why, in English, for a tooltip or a log.
+    public var detail: String
+    /// `native` only: when the Agent shows a title written to it (`live`, `later` or `none`).
+    public var level: String?
+
+    public init(id: String, state: String, detail: String, level: String? = nil) {
+        self.id = id
+        self.state = state
+        self.detail = detail
+        self.level = level
+    }
+}
+
+/// The title as the Mac stored it (cleaned) and how far each layer got.
+public struct SessionTitleView: Codable, Equatable, Hashable, Sendable {
+    public var title: String
+    public var layers: [SessionTitleLayer]
+
+    public init(title: String, layers: [SessionTitleLayer] = []) {
+        self.title = title
+        self.layers = layers
+    }
+}
+
+/// What became of a `session.edit`.
+public struct SessionEditResult: WireMessage {
+    public static let type = "session.edit.result"
+    public var clientMsgId: String
+    public var agentKey: String
+    public var op: SessionEditOp
+    public var ok: Bool
+    /// Why it was refused, in plain English.
+    public var error: String?
+    /// `setMark`: the mark as stored; left out when it was taken off.
+    public var mark: MarkView?
+    /// `setTitle`: the title as stored and where it went.
+    public var title: SessionTitleView?
+
+    public init(
+        clientMsgId: String, agentKey: String, op: SessionEditOp, ok: Bool, error: String? = nil,
+        mark: MarkView? = nil, title: SessionTitleView? = nil
+    ) {
+        self.clientMsgId = clientMsgId
+        self.agentKey = agentKey
+        self.op = op
+        self.ok = ok
+        self.error = error
+        self.mark = mark
+        self.title = title
     }
 }
 
@@ -2931,7 +3094,7 @@ public enum MessageRegistry {
         InterjectAck.self, InterjectClear.self, InterjectQuery.self, InterjectState.self,
         InterjectConsumed.self, TaskOptionsGet.self, TaskOptions.self, TaskTodosGet.self,
         TaskTodos.self, TaskSkillsGet.self, TaskSkills.self, TaskCreate.self, TaskStatus.self, SlotTake.self, SlotState.self,
-        AwayState.self, AwaySet.self, AwaySessionSet.self,
+        AwayState.self, AwaySet.self, AwaySessionSet.self, MarksState.self, SessionEdit.self, SessionEditResult.self,
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
         TodoAck.self, TodoGet.self, TodoDetail.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
         HistoryExchangeGet.self, HistoryExchange.self, AssetLinkGet.self, AssetLink.self,

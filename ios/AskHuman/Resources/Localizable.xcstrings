@@ -47,6 +47,16 @@
         }
       }
     },
+    "%@ is no longer paired, so its session marks and titles cannot be changed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 已不再配对，无法修改它的会话标记和标题。"
+          }
+        }
+      }
+    },
     "%@ is not reachable right now." : {
       "localizations" : {
         "zh-Hans" : {
@@ -97,12 +107,32 @@
         }
       }
     },
+    "%@ is offline. Its session marks and titles can be changed once it is back online." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 当前离线，在线后才能修改它的会话标记和标题。"
+          }
+        }
+      }
+    },
     "%@ needs Max. Turn on Allow Max, or choose another model." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 需要 Max。请打开「允许 Max」，或换一个模型。"
+          }
+        }
+      }
+    },
+    "%@ runs an older AskHuman. Update it to change its session marks and titles from here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 的 AskHuman 版本较旧，升级后才能在这里修改它的会话标记和标题。"
           }
         }
       }
@@ -1038,6 +1068,16 @@
         }
       }
     },
+    "A" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "符"
+          }
+        }
+      }
+    },
     "A Mac did not answer. Away mode is still on there." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1560,6 +1600,9 @@
         }
       }
     },
+    "AskHuman" : {
+      "shouldTranslate" : false
+    },
     "AskHuman in this session" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1740,6 +1783,46 @@
         }
       }
     },
+    "Blue" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "蓝色"
+          }
+        }
+      }
+    },
+    "Bolt" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "闪电"
+          }
+        }
+      }
+    },
+    "Book" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书本"
+          }
+        }
+      }
+    },
+    "Bookmark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书签"
+          }
+        }
+      }
+    },
     "Broker" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1760,6 +1843,16 @@
         }
       }
     },
+    "Bug" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虫子"
+          }
+        }
+      }
+    },
     "Built-in" : {
       "localizations" : {
         "en" : {
@@ -1772,6 +1865,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内置"
+          }
+        }
+      }
+    },
+    "Built-in icons" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置图标"
           }
         }
       }
@@ -1872,6 +1975,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更改筛选条件以查看其他请求。"
+          }
+        }
+      }
+    },
+    "Chart" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图表"
+          }
+        }
+      }
+    },
+    "Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对话"
+          }
+        }
+      }
+    },
+    "Check the mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查标记"
           }
         }
       }
@@ -1996,12 +2129,32 @@
         }
       }
     },
+    "Clear Mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除标记"
+          }
+        }
+      }
+    },
     "Clear history" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "清空历史"
+          }
+        }
+      }
+    },
+    "Clear mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除标记"
           }
         }
       }
@@ -2092,6 +2245,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已折叠"
+          }
+        }
+      }
+    },
+    "Colour" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "颜色"
+          }
+        }
+      }
+    },
+    "Common marks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "常用标记"
           }
         }
       }
@@ -2378,6 +2551,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法打开链接指向的 Mac 文件。"
+          }
+        }
+      }
+    },
+    "Could not save" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存"
           }
         }
       }
@@ -2672,6 +2855,16 @@
         }
       }
     },
+    "Diamond" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "菱形"
+          }
+        }
+      }
+    },
     "DingTalk" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2792,6 +2985,16 @@
         }
       }
     },
+    "Dot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圆点"
+          }
+        }
+      }
+    },
     "Downloading from your Mac…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2828,6 +3031,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "编辑"
+          }
+        }
+      }
+    },
+    "Edit Mark and Title" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑标记与标题"
+          }
+        }
+      }
+    },
+    "Edit Mark and Title…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑标记与标题…"
+          }
+        }
+      }
+    },
+    "Edit Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑会话"
           }
         }
       }
@@ -3222,12 +3455,42 @@
         }
       }
     },
+    "Fire" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "火焰"
+          }
+        }
+      }
+    },
     "Fit to width" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "适应宽度"
+          }
+        }
+      }
+    },
+    "Flag" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旗帜"
+          }
+        }
+      }
+    },
+    "Flask" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "烧瓶"
           }
         }
       }
@@ -3292,6 +3555,16 @@
         }
       }
     },
+    "Gear" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "齿轮"
+          }
+        }
+      }
+    },
     "General" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3312,12 +3585,42 @@
         }
       }
     },
+    "Globe" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地球"
+          }
+        }
+      }
+    },
     "Go with your best judgement; ask again if you are stuck" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "按你的判断推进；卡住了再问我"
+          }
+        }
+      }
+    },
+    "Gold" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "金色"
+          }
+        }
+      }
+    },
+    "Green" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "绿色"
           }
         }
       }
@@ -3361,6 +3664,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "尚未报到"
+          }
+        }
+      }
+    },
+    "Heart" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "爱心"
           }
         }
       }
@@ -3481,6 +3794,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任务未完成"
+          }
+        }
+      }
+    },
+    "Indigo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "靛色"
           }
         }
       }
@@ -3655,6 +3978,16 @@
         }
       }
     },
+    "Label, e.g. Frontend / iOS release" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签，如 前端 / iOS发版"
+          }
+        }
+      }
+    },
     "Last seen" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3811,6 +4144,16 @@
         }
       }
     },
+    "Mac offline: marks can't be edited" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 离线，暂时不能修改标记"
+          }
+        }
+      }
+    },
     "Mac popup" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3847,6 +4190,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "生效的 Mac"
+          }
+        }
+      }
+    },
+    "Mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标记"
           }
         }
       }
@@ -3991,6 +4344,16 @@
         }
       }
     },
+    "Moon" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "月亮"
+          }
+        }
+      }
+    },
     "More" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4067,6 +4430,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有新内容"
+          }
+        }
+      }
+    },
+    "New session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新会话"
           }
         }
       }
@@ -4453,6 +4826,16 @@
         }
       }
     },
+    "No write channel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无写入通道"
+          }
+        }
+      }
+    },
     "None" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4549,6 +4932,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未启动"
+          }
+        }
+      }
+    },
+    "Not synced" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未同步"
           }
         }
       }
@@ -4833,6 +5226,16 @@
         }
       }
     },
+    "Once the task starts, its session wears this mark so you can tell it apart from the others." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任务启动后，它的会话会带着这个标记，方便和其他会话区分。"
+          }
+        }
+      }
+    },
     "Online" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5049,6 +5452,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "或粘贴配对码"
+          }
+        }
+      }
+    },
+    "Orange" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "橙色"
           }
         }
       }
@@ -5312,6 +5725,16 @@
         }
       }
     },
+    "Phone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手机"
+          }
+        }
+      }
+    },
     "Photo Library" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5378,6 +5801,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "随回复发送待办链接，完成后移入历史。右滑完成，左滑删除。"
+          }
+        }
+      }
+    },
+    "Pink" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粉色"
+          }
+        }
+      }
+    },
+    "Pinned once saved · the Agent’s later naming is skipped" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存后钉住 · Agent 的后续命名将被跳过"
+          }
+        }
+      }
+    },
+    "Pinned · the Agent’s later naming is skipped" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标题已钉住 · Agent 的后续命名已被跳过"
           }
         }
       }
@@ -5740,6 +6193,16 @@
         }
       }
     },
+    "Red" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "红色"
+          }
+        }
+      }
+    },
     "Refresh skills" : {
       "localizations" : {
         "en" : {
@@ -6066,6 +6529,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试取消"
+          }
+        }
+      }
+    },
+    "Rocket" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "火箭"
           }
         }
       }
@@ -6426,6 +6899,16 @@
         }
       }
     },
+    "Session title" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话标题"
+          }
+        }
+      }
+    },
     "Set by the Agent" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6442,6 +6925,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分享"
+          }
+        }
+      }
+    },
+    "Shield" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "盾牌"
           }
         }
       }
@@ -6608,6 +7101,16 @@
         }
       }
     },
+    "Slate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "灰色"
+          }
+        }
+      }
+    },
     "Some files were not added because the attachment limit was reached." : {
       "localizations" : {
         "zh-Hans" : {
@@ -6638,12 +7141,32 @@
         }
       }
     },
+    "Square" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "方块"
+          }
+        }
+      }
+    },
     "Standard" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "标准"
+          }
+        }
+      }
+    },
+    "Star" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "星标"
           }
         }
       }
@@ -6764,6 +7287,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "提交"
+          }
+        }
+      }
+    },
+    "Symbol" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "符号"
+          }
+        }
+      }
+    },
+    "Symbol · colour · label (optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "符号 · 颜色 · 标签（可选）"
           }
         }
       }
@@ -6914,6 +7457,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任务未完成：%@"
+          }
+        }
+      }
+    },
+    "Teal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "青色"
+          }
+        }
+      }
+    },
+    "Terminal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端"
           }
         }
       }
@@ -7240,6 +7803,16 @@
         }
       }
     },
+    "The Agent shows it later" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 稍后显示"
+          }
+        }
+      }
+    },
     "The Agent starts on your Mac." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7326,6 +7899,16 @@
         }
       }
     },
+    "The Mac did not accept the mark of this task. Check its symbol and label." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 不接受这个任务的标记，请检查它的符号和标签。"
+          }
+        }
+      }
+    },
     "The Mac did not accept this task." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7352,6 +7935,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 未及时响应。"
+          }
+        }
+      }
+    },
+    "The Mac did not answer in time. Check that it is online and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 没有及时响应。请确认它在线后再试。"
           }
         }
       }
@@ -7576,6 +8169,26 @@
         }
       }
     },
+    "The label can have up to %lld characters and no emoji." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签最多 %lld 个字符，不支持 emoji。"
+          }
+        }
+      }
+    },
+    "The mark could not be cleared" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法清除标记"
+          }
+        }
+      }
+    },
     "The message may have been sent. Check the original chat before sending another message." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7692,6 +8305,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "该会话已结束。"
+          }
+        }
+      }
+    },
+    "The symbol must be one letter, digit, character or text symbol. Colour emoji are not supported; pick a built-in icon below instead." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "符号只能是字母、数字、汉字或文字类符号，不支持彩色 emoji；要图标请从下面的内置图标里选。"
           }
         }
       }
@@ -7852,6 +8475,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这台 Mac 需要更新"
+          }
+        }
+      }
+    },
+    "This Mac runs an older AskHuman that cannot change marks or titles." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 的 AskHuman 版本较旧，不能修改标记或标题。"
           }
         }
       }
@@ -8034,6 +8667,16 @@
         }
       }
     },
+    "This request has no Agent session to mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条请求没有可标记的 Agent 会话"
+          }
+        }
+      }
+    },
     "This request is no longer available." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8114,12 +8757,32 @@
         }
       }
     },
+    "Title" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标题"
+          }
+        }
+      }
+    },
     "Title History" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "标题历史"
+          }
+        }
+      }
+    },
+    "Title synced" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标题已同步"
           }
         }
       }
@@ -8230,6 +8893,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "流量统计保存失败，重启后的估算可能不完整。"
+          }
+        }
+      }
+    },
+    "Triangle" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "三角"
           }
         }
       }
@@ -8414,6 +9087,26 @@
         }
       }
     },
+    "Update the Mac to edit marks and titles" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "升级这台 Mac 才能修改标记和标题"
+          }
+        }
+      }
+    },
+    "Updated" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新"
+          }
+        }
+      }
+    },
     "Updated %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8506,6 +9199,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看 Agent 实时状态"
+          }
+        }
+      }
+    },
+    "Violet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紫色"
           }
         }
       }
@@ -8746,6 +9449,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "换行"
+          }
+        }
+      }
+    },
+    "Wrench" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扳手"
           }
         }
       }

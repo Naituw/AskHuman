@@ -330,11 +330,15 @@ public struct MacMeta: Codable, Equatable, Sendable {
     public var lastSeenAt: Date?
     public var lastEpoch: String?
     public var follow: [String]
+    /// The marks the Mac last put on its sessions (`marks.state`), so a list drawn before the Mac answers shows them
+    /// (docs/specs/session-marks.md §4). `nil` until the Mac sent a table; the next table replaces it.
+    public var marks: [MarkEntry]?
 
-    public init(lastSeenAt: Date? = nil, lastEpoch: String? = nil, follow: [String] = []) {
+    public init(lastSeenAt: Date? = nil, lastEpoch: String? = nil, follow: [String] = [], marks: [MarkEntry]? = nil) {
         self.lastSeenAt = lastSeenAt
         self.lastEpoch = lastEpoch
         self.follow = follow
+        self.marks = marks
     }
 }
 

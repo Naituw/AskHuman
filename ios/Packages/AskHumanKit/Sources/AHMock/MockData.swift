@@ -25,7 +25,7 @@ public enum MockData {
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
         assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true,
-        inlineAssets: Bool = false, messageRefs: Bool = false
+        inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) -> [MacState] {
         [
             MacState(
@@ -35,7 +35,8 @@ public enum MockData {
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs
+                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs,
+                    sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
@@ -45,7 +46,8 @@ public enum MockData {
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(officeMacId),
-                    historyPictures: historyPictureMacs.contains(officeMacId), messageRefs: messageRefs
+                    historyPictures: historyPictureMacs.contains(officeMacId), messageRefs: messageRefs,
+                    sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: true, autoActivation: false),
                 pairedAt: now.addingTimeInterval(-86_400 * 3), lastSeenAt: now.addingTimeInterval(link == .online ? 0 : -3_600),

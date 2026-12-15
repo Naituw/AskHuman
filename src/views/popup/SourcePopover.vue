@@ -9,13 +9,14 @@ import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import { markOf } from "../../lib/sessionMarkStore";
 const props = withDefaults(defineProps<{ kind: "agent" | "project"; requestId: string; active: boolean;
-  clickOnly?: boolean; canFocusTerminal?: boolean; remote?: string; receivedAt?: number; enabled?: boolean; label: string; agentKind?: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
+  clickOnly?: boolean; canFocusTerminal?: boolean; remote?: string; hostId?: string; receivedAt?: number; enabled?: boolean; label: string; agentKind?: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
 const emit = defineEmits<{ openProject: []; focusTerminal: []; editSession: [at: { x: number; y: number }] }>();
 const { t, te } = useI18n();
 const sessionCard = computed(() => props.clickOnly && props.kind === "agent");
-// The mark and the editor of a session of this Mac (docs/specs/session-marks.md): the card carries both.
-const editable = computed(() => sessionCard.value && !props.remote && !!props.agentKind && !!props.sessionId?.trim());
-const mark = computed(() => (editable.value ? markOf(props.agentKind, props.sessionId) : null));
+// The mark and the editor of a session (docs/specs/session-marks.md): the card carries both. A session of another Mac
+// needs that Mac's id, since that Mac owns the mark and applies a change to it.
+const editable = computed(() => sessionCard.value && (!props.remote || !!props.hostId) && !!props.agentKind && !!props.sessionId?.trim());
+const mark = computed(() => (editable.value ? markOf(props.agentKind, props.sessionId, props.remote ? props.hostId : null) : null));
 // The card gives way to the editor, which opens where the card was.
 function editSession() {
   const box = card.value?.getBoundingClientRect();

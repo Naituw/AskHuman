@@ -151,6 +151,14 @@ impl Host for DaemonHost {
             Bridge::publish_hosts(&state);
         }
     }
+    fn on_remote_marks(&self, origin: &str, marks: &wire::MarksState) -> bool {
+        super::ios_marks::receive(origin, marks)
+    }
+    fn on_remote_session_edit(&self, origin: &str, result: &wire::SessionEditResult) {
+        if let Some(state) = self.state.upgrade() {
+            state.remote.session_edit_result(origin, result);
+        }
+    }
     fn on_remote_asset_ready(
         &self,
         origin: &str,
@@ -587,6 +595,21 @@ impl Host for DaemonHost {
         super::away_ops::apply_away_op(&state, op);
         true
     }
+
+    fn session_marks(&self) -> Option<Arc<Vec<wire::MarkEntry>>> {
+        // The daemon is going away when its state is gone: no table, rather than an empty one a device would take for
+        // "no marks".
+        self.state
+            .upgrade()
+            .map(|state| super::ios_marks::table(&state))
+    }
+
+    async fn session_edit(&self, edit: &wire::SessionEdit) -> wire::SessionEditResult {
+        match self.state.upgrade() {
+            Some(state) => super::ios_marks::edit(&state, edit).await,
+            None => wire::SessionEditResult::refused(edit, "unavailable"),
+        }
+    }
 }
 
 pub(super) fn desktop_caps() -> Caps {
@@ -615,6 +638,7 @@ pub(super) fn desktop_caps() -> Caps {
         notes: true,
         inline_assets: true,
         message_refs: true,
+        session_marks: true,
     }
 }
 
@@ -808,6 +832,11 @@ async fn reconcile_ios_gateway(
             log("iOS gateway started");
             if let Some(gs) = gw.state().await {
                 state.remote.seed_peers(&gs.mac_peers);
+                // The marks kept for a Mac that was unpaired while this daemon was not running are gone with it.
+                let paired: Vec<String> = gs.mac_peers.iter().map(|p| p.host_id.clone()).collect();
+                if let Err(error) = crate::agents::session_marks::retain_remote(&paired) {
+                    log(&format!("session marks: cannot drop stale copies: {error}"));
+                }
                 super::ios_multiplex::RemoteBridge::publish_hosts(state);
             }
         }

@@ -79,10 +79,14 @@ struct HistoryDetailScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             let showsModelLine = compactModel != nil || isMaxMode
             HStack(spacing: 12) {
-                AgentBadge(agent: entry.request.agent, size: 44)
+                let mark = store.mark(of: entry)
+                AgentBadge(agent: entry.request.agent, size: 44, mark: mark, cutout: Color(.systemGroupedBackground))
                 VStack(alignment: .leading, spacing: 2) {
                     if let title = entry.sessionTitle {
-                        Text(verbatim: title).font(.headline).lineLimit(2).accessibilityIdentifier("history-title")
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(verbatim: title).font(.headline).lineLimit(2).accessibilityIdentifier("history-title")
+                            if let mark { MarkLabelPill(mark: mark) }
+                        }
                         HStack(alignment: .center, spacing: 4) {
                             Text(verbatim: [entry.request.agent.label, entry.request.project.name, entry.macName].filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.footnote)
@@ -95,7 +99,10 @@ struct HistoryDetailScreen: View {
                             }
                         }
                     } else {
-                        Text(entry.request.agent.label).font(.headline)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(entry.request.agent.label).font(.headline)
+                            if let mark { MarkLabelPill(mark: mark) }
+                        }
                         HStack(alignment: .center, spacing: 4) {
                             HStack(spacing: 5) {
                                 if !entry.request.project.name.isEmpty {
@@ -138,6 +145,7 @@ struct HistoryDetailScreen: View {
             }
             .contentShape(.rect)
             .onTapGesture { showSessionInfo = true }
+            .sessionMarkMenu(SessionMarkTarget(history: entry))
             Label(entry.outcome.title(by: entry.by), systemImage: entry.outcome.symbol)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(entry.outcome.color)

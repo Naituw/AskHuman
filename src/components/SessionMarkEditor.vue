@@ -3,17 +3,18 @@
 // the title the person gives the session. A title is carried to AskHuman's lists, the terminal and the Agent, and the window
 // shows how far each of them got. It is drawn in the body so that no clipped ancestor can cut it, and it stays until it is
 // closed: edits are not thrown away by a press elsewhere.
+// A session of another Mac (`hostId`) is changed by that Mac, which owns it, and the report says how far each layer got
+// there. Whether that Mac pinned the title is not known here, so the hints about pinning are left out until it is.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import BrandBadge from "../views/setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../views/setup/brandBadges";
 import SessionMarkFields from "./SessionMarkFields.vue";
 import { sessionEditTitle, sessionTitlePinned, type SessionTitleLayer, type SessionTitleReport } from "../lib/ipc";
-import { commonSessionMarks, freeMarkColor, markOf, sessionMarks, setSessionMark } from "../lib/sessionMarkStore";
+import { colorsInUse, commonSessionMarks, freeMarkColor, isOtherMac, markOf, setSessionMark } from "../lib/sessionMarkStore";
 import {
   MAX_LABEL_CHARS,
   draftOf,
-  markKey,
   markOfDraft,
   normalizeLabel,
   type MarkColor,
@@ -26,6 +27,9 @@ import "./sessionMarks.css";
 const props = defineProps<{
   agentKind: AgentKind;
   sessionId: string;
+  /** The paired Mac the session belongs to, when it is not this one; and how the person calls it. */
+  hostId?: string | null;
+  hostName?: string | null;
   /** The title the session shows now; empty when it has none. */
   title: string;
   /** Where the window opens: the pointer, or the corner of what opened it. */
@@ -38,7 +42,8 @@ const { t } = useI18n();
 const MARGIN = 8;
 const MAX_TITLE_CHARS = 200;
 
-const stored = markOf(props.agentKind, props.sessionId);
+const onOtherMac = isOtherMac(props.hostId);
+const stored = markOf(props.agentKind, props.sessionId, props.hostId);
 const draft = ref<MarkDraft>(draftOf(stored, freeMarkColor()));
 const titleDraft = ref(props.title);
 
@@ -63,19 +68,24 @@ const titleChanged = computed(() => trimmedTitle.value !== "" && trimmedTitle.va
 const draftMark = computed<SessionMark | null>(() => markOfDraft(draft.value));
 const hasMark = computed(() => draftMark.value !== null);
 
-// The colours other sessions wear: a dot on the swatch tells which are taken.
-const usedColors = computed(() => {
-  const own = markKey(props.agentKind, props.sessionId);
-  const used = new Set<MarkColor>();
-  for (const [key, mark] of Object.entries(sessionMarks.value)) if (key !== own) used.add(mark.color);
-  return used as ReadonlySet<MarkColor>;
-});
+// The colours other sessions wear, on any of the person's Macs: a dot on the swatch tells which are taken.
+const usedColors = computed<ReadonlySet<MarkColor>>(() =>
+  colorsInUse({ agentKind: props.agentKind, sessionId: props.sessionId, hostId: props.hostId }),
+);
 const common = computed(() => commonSessionMarks(stored, 6));
 
+// Another Mac's pinning is not known here: say something about it only once the person changes the title.
 const pinHint = computed(() =>
-  titleChanged.value ? t("sessionMarks.editor.willPin") : pinned.value ? t("sessionMarks.editor.pinned") : t("sessionMarks.editor.follow"),
+  titleChanged.value
+    ? t("sessionMarks.editor.willPin")
+    : onOtherMac && !pinned.value
+      ? ""
+      : pinned.value
+        ? t("sessionMarks.editor.pinned")
+        : t("sessionMarks.editor.follow"),
 );
 const titleIsManual = computed(() => pinned.value || titleChanged.value);
+const titleKindKnown = computed(() => !onOtherMac || titleIsManual.value);
 const finished = computed(() => phase.value === "done");
 const saveText = computed(() =>
   t(finished.value ? "sessionMarks.editor.done" : titleChanged.value ? "sessionMarks.editor.saveAndSync" : "sessionMarks.editor.save"),
@@ -108,7 +118,7 @@ async function save() {
   phase.value = "saving";
   const next = draftMark.value;
   try {
-    if (!sameMark(next, stored)) await setSessionMark(props.agentKind, props.sessionId, next);
+    if (!sameMark(next, stored)) await setSessionMark(props.agentKind, props.sessionId, next, props.hostId);
   } catch (cause) {
     phase.value = "edit";
     error.value = t("sessionMarks.editor.saveFailed", { reason: reasonOf(cause) });
@@ -119,7 +129,7 @@ async function save() {
     return;
   }
   try {
-    report.value = await sessionEditTitle(props.agentKind, props.sessionId, trimmedTitle.value);
+    report.value = await sessionEditTitle(props.agentKind, props.sessionId, trimmedTitle.value, props.hostId);
     pinned.value = true;
     phase.value = "done";
   } catch (cause) {
@@ -131,7 +141,7 @@ async function save() {
 async function clearMark() {
   error.value = "";
   try {
-    await setSessionMark(props.agentKind, props.sessionId, null);
+    await setSessionMark(props.agentKind, props.sessionId, null, props.hostId);
     if (!titleChanged.value) {
       emit("close");
       return;
@@ -180,6 +190,7 @@ onMounted(async () => {
   await nextTick();
   place();
   titleInput.value?.focus({ preventScroll: true });
+  if (onOtherMac) return;
   try {
     pinned.value = await sessionTitlePinned(props.agentKind, props.sessionId);
   } catch {
@@ -207,7 +218,7 @@ onBeforeUnmount(() => {
         <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="md" :mark="draftMark" />
         <div class="sme-who">
           <b>{{ t("sessionMarks.editor.heading") }}</b>
-          <span>{{ agentLabel }}<template v-if="title"> · {{ title }}</template></span>
+          <span>{{ agentLabel }}<template v-if="title"> · {{ title }}</template><template v-if="onOtherMac && hostName"> · {{ hostName }}</template></span>
         </div>
         <button type="button" class="sme-x" :aria-label="t('sessionMarks.editor.close')" @click="emit('close')">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
@@ -215,7 +226,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="sme-field">
-        <label for="sme-title">{{ t("sessionMarks.editor.title") }} <em>{{ t(titleIsManual ? "sessionMarks.editor.titleManual" : "sessionMarks.editor.titleAuto") }}</em></label>
+        <label for="sme-title">{{ t("sessionMarks.editor.title") }} <em v-if="titleKindKnown">{{ t(titleIsManual ? "sessionMarks.editor.titleManual" : "sessionMarks.editor.titleAuto") }}</em></label>
         <input
           id="sme-title"
           ref="titleInput"
@@ -226,7 +237,7 @@ onBeforeUnmount(() => {
           :disabled="phase !== 'edit'"
           @keydown.enter="onEnter"
         />
-        <div class="sme-pin">
+        <div v-if="pinHint" class="sme-pin">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 3 17 7.5l-2.6.9-3.2 3.2.2 3.6-1.4 1.4-3.1-3.1-4 4M7.7 7.2l-1 .3 6.1 6.1" /></svg>
           {{ pinHint }}
           <button v-if="titleChanged && phase === 'edit'" type="button" class="sme-link" @click="revertTitle">{{ t("sessionMarks.editor.revert") }}</button>

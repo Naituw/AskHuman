@@ -30,6 +30,7 @@ const { t } = useI18n();
 const {
   request,
   isRemote,
+  remoteHostId,
   remoteHostName,
   remoteHostIcon,
   scrolled,
@@ -81,14 +82,22 @@ const persistent = useWorkspace();
 const sourceBadgeId = computed(() => resolveAgentBadgeId(agentKind?.value));
 
 // The mark of this page's session, drawn on the avatar of the strip chip, and its editor (docs/specs/session-marks.md).
-// A session of another Mac has no mark here.
+// A session of another Mac wears the mark that Mac sent, and that Mac applies a change to it.
 const { markOf } = useSessionMarks();
-const sessionMark = computed(() => (isRemote?.value || !agentKind?.value || !agentSessionId?.value ? null : markOf(agentKind.value, agentSessionId.value)));
-const editing = ref<{ agentKind: AgentKind; sessionId: string; title: string; x: number; y: number } | null>(null);
+// The Mac this page's session belongs to: none for this one, and `undefined` for a remote page that does not say which.
+const sessionHost = computed(() => (isRemote?.value ? remoteHostId?.value || undefined : null));
+const sessionMark = computed(() => (sessionHost.value === undefined || !agentKind?.value || !agentSessionId?.value ? null : markOf(agentKind.value, agentSessionId.value, sessionHost.value)));
+const editing = ref<{ agentKind: AgentKind; sessionId: string; hostId?: string; hostName?: string; title: string; x: number; y: number } | null>(null);
 function editSession(at: { x: number; y: number }) {
   const sessionId = agentSessionId?.value?.trim();
-  if (!agentKind?.value || !sessionId || isRemote?.value) return;
-  editing.value = { agentKind: agentKind.value as AgentKind, sessionId, title: (agentSessionTitle?.value || "").trim(), ...at };
+  if (!agentKind?.value || !sessionId || sessionHost.value === undefined) return;
+  editing.value = {
+    agentKind: agentKind.value as AgentKind,
+    sessionId,
+    ...(sessionHost.value ? { hostId: sessionHost.value, hostName: remoteHostName?.value || undefined } : {}),
+    title: (agentSessionTitle?.value || "").trim(),
+    ...at,
+  };
 }
 const directSourceLabel = computed(() => (!agentLabel?.value ? (sourceName?.value || "").trim() : ""));
 
@@ -117,7 +126,7 @@ const titles = useSessionTitleTimeline({
     <!-- macOS only (CSS): the Agent session title in the title strip beside the traffic lights. It is out of flow, so it adds no height and a late title shifts nothing. -->
     <div v-if="persistent" class="workspace-heading" data-tauri-drag-region="deep">
       <SourcePopover kind="agent" :request-id="popupRequestId" :active="popupActive" :label="agentLabel || directSourceLabel || 'AskHuman'"
-        :agent-kind="agentKind" :session-id="agentSessionId" :session-title="sessionTitle" :remote="remoteHostName || undefined" :received-at="grouped ? undefined : createdAtMs"
+        :agent-kind="agentKind" :session-id="agentSessionId" :session-title="sessionTitle" :remote="remoteHostName || undefined" :host-id="remoteHostId || undefined" :received-at="grouped ? undefined : createdAtMs"
         :can-focus-terminal="agentFocusable" @focus-terminal="onFocusAgentTerminal" @edit-session="editSession" click-only v-slot="{open}">
         <button type="button" class="brand-chip workspace-session" aria-haspopup="dialog" :aria-expanded="open">
           <BrandBadge :id="sourceBadgeId" size="list" :mark="sessionMark" />

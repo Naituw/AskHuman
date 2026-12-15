@@ -1855,6 +1855,7 @@ export default {
       effortUnavailable: "This effort is not available for the selected model. Refresh the settings and choose another.",
       speedUnavailable: "The selected speed is unavailable for this model or workspace. Refresh the settings and choose again.",
       skillUnavailable: "A selected skill is no longer available. Refresh the skill list and remove any unavailable skills.",
+      markInvalid: "That Mac does not accept the mark of this task. Check its symbol and label.",
     },
     cursorModelLabel: "Cursor model",
     cursorModelDefault: "Follow Cursor's default",

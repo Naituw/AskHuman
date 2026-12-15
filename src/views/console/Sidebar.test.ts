@@ -1,20 +1,26 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
-import { resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
+import { remoteSessionMarks, resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
+import type { ConsoleHost } from "../../lib/desktopV7";
 import type { StoredSessionMark } from "../../lib/sessionMarks";
 import type { AgentRecord } from "../../lib/types";
 import Sidebar from "./Sidebar.vue";
 
 /** What the store file holds: the sidebar reads it when it starts, so what a test seeds must be there to be read. */
 let storedMarks: Record<string, StoredSessionMark> = {};
+let storedRemote: Record<string, Record<string, StoredSessionMark>> = {};
 const markEdits: unknown[][] = [];
+/** What the Mac that owns a session answers to an edit; a string refuses it. */
+let refusal: string | null = null;
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("../../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/ipc")>()),
   sessionMarksLoad: vi.fn(async () => storedMarks),
+  sessionMarksRemoteLoad: vi.fn(async () => storedRemote),
   sessionEditMark: vi.fn(async (...args: unknown[]) => {
     markEdits.push(args);
+    if (args[3] && refusal) throw new Error(refusal);
     return { mark: args[2] };
   }),
 }));
@@ -132,7 +138,9 @@ describe("Agent console Sidebar", () => {
       sessionMarks.value = marks;
     };
     const frontend: StoredSessionMark = { glyph: "F", color: "blue", label: "前端", updatedAtMs: 1 };
-    function mountMarked(items: AgentRecord[]) {
+    const studio = (patch: Partial<ConsoleHost> = {}): ConsoleHost =>
+      ({ hostId: "mac2", name: "Studio", online: true, caps: { sessionMarks: true }, ...patch }) as ConsoleHost;
+    function mountMarked(items: AgentRecord[], remoteHosts: ConsoleHost[] = []) {
       return mount(Sidebar, {
         attachTo: document.body,
         props: {
@@ -142,6 +150,7 @@ describe("Agent console Sidebar", () => {
           newTaskSupported: true,
           todoCounts: {},
           nowMs: 1_700_000_020_000,
+          remoteHosts,
         },
         global: { plugins: [i18n] },
       });
@@ -156,6 +165,8 @@ describe("Agent console Sidebar", () => {
     beforeEach(() => {
       markEdits.length = 0;
       storedMarks = {};
+      storedRemote = {};
+      refusal = null;
       resetSessionMarksForTest();
     });
     afterEach(() => {
@@ -174,19 +185,85 @@ describe("Agent console Sidebar", () => {
       wrapper.unmount();
     });
 
-    it("does not mark a session of another Mac, nor one that has not reported its id", () => {
+    it("wears the copy of the mark another Mac sent on its session, and not this Mac's mark of the same id", async () => {
       seed({ "claude:s-mark": frontend });
-      const wrapper = mountMarked([
-        record({ kind: "claude", sessionId: "s-mark", hostId: "mac2" }),
-        record({ kind: "claude", sessionId: "", seq: 6 }),
-      ]);
-      expect(wrapper.findAll(".session-mark-chip")).toHaveLength(0);
-      for (const row of wrapper.findAll(".sess")) {
-        const event = rightClick(row.element);
-        expect(event.defaultPrevented).toBe(false);
-      }
-      expect(menu()).toBeNull();
+      storedRemote = { mac2: { "claude:s-other": { glyph: "S", color: "green", label: "Studio", updatedAtMs: 2 } } };
+      remoteSessionMarks.value = storedRemote;
+      const wrapper = mountMarked(
+        [record({ kind: "claude", sessionId: "s-mark", hostId: "mac2" }), record({ kind: "claude", sessionId: "s-other", hostId: "mac2", seq: 6 })],
+        [studio()],
+      );
+      const [sameId, other] = wrapper.findAll(".sess");
+      expect(sameId.find(".session-mark-chip").exists()).toBe(false);
+      expect(other.get(".session-mark-chip").text()).toBe("S\uFE0E");
+      expect(other.get(".sess-sub .mark-pill").text()).toBe("Studio");
       wrapper.unmount();
+    });
+
+    it("answers a right click on a session that has not reported its id with the reason, and offers no colour", async () => {
+      const wrapper = mountMarked([record({ kind: "claude", sessionId: "", seq: 6 })]);
+      const event = rightClick(wrapper.get(".sess").element);
+      await flushPromises();
+      expect(event.defaultPrevented).toBe(true);
+      const entry = menu()!.querySelector<HTMLButtonElement>("[data-testid='mark-unavailable']")!;
+      expect(entry.disabled).toBe(true);
+      expect(entry.textContent!.trim()).toBe(i18n.global.t("sessionMarks.menu.noSessionId"));
+      expect(menu()!.querySelectorAll("[role='menuitemradio']")).toHaveLength(0);
+      wrapper.unmount();
+    });
+
+    describe("on a session of another Mac", () => {
+      const remote = () => record({ kind: "claude", sessionId: "s-r", hostId: "mac2", hostName: "Studio" });
+
+      it("offers the colours, and has that Mac apply one", async () => {
+        const wrapper = mountMarked([remote()], [studio()]);
+        rightClick(wrapper.get(".sess").element);
+        await flushPromises();
+        expect(menu()!.querySelectorAll("[role='menuitemradio']")).toHaveLength(10);
+        menu()!.querySelector<HTMLButtonElement>("[role='menuitemradio']")!.click();
+        await flushPromises();
+        expect(markEdits).toEqual([["claude", "s-r", { glyph: "i:circle", color: "red", label: "" }, "mac2"]]);
+        expect(wrapper.find(".session-mark-chip").exists()).toBe(true);
+        expect(sessionMarks.value).toEqual({});
+        wrapper.unmount();
+      });
+
+      it("hands the editor to the page with the session of that Mac", async () => {
+        const wrapper = mountMarked([remote()], [studio()]);
+        rightClick(wrapper.get(".sess").element);
+        await flushPromises();
+        const edit = Array.from(menu()!.querySelectorAll<HTMLButtonElement>("[role='menuitem']")).find((item) => item.textContent!.includes(i18n.global.t("sessionMarks.menu.edit")))!;
+        edit.click();
+        await flushPromises();
+        expect(wrapper.emitted("editMark")).toEqual([[remote(), { x: 41, y: 52 }]]);
+        wrapper.unmount();
+      });
+
+      it("keeps the menu open with the Mac's refusal, and the mark it had", async () => {
+        refusal = "That Mac is offline";
+        const wrapper = mountMarked([remote()], [studio()]);
+        rightClick(wrapper.get(".sess").element);
+        await flushPromises();
+        menu()!.querySelector<HTMLButtonElement>("[role='menuitemradio']")!.click();
+        await flushPromises();
+        expect(menu()!.querySelector("[data-testid='mark-failure']")!.textContent).toContain("That Mac is offline");
+        expect(wrapper.find(".session-mark-chip").exists()).toBe(false);
+        wrapper.unmount();
+      });
+
+      it.each([
+        ["offline", studio({ online: false }), "sessionMarks.remote.offline"],
+        ["too old", studio({ caps: {} as ConsoleHost["caps"] }), "sessionMarks.remote.tooOld"],
+        ["no longer paired", null, "sessionMarks.remote.notPaired"],
+      ])("says why nothing can change while that Mac is %s", async (_state, host, key) => {
+        const wrapper = mountMarked([remote()], host ? [host] : []);
+        rightClick(wrapper.get(".sess").element);
+        await flushPromises();
+        expect(menu()!.querySelector("[data-testid='mark-blocked']")!.textContent).toBe(i18n.global.t(key, { mac: "Studio" }));
+        expect(menu()!.querySelectorAll("[role='menuitemradio']")).toHaveLength(0);
+        expect(markEdits).toEqual([]);
+        wrapper.unmount();
+      });
     });
 
     it("opens the menu of marks on a right click and hands the editor to the page, with where it was asked", async () => {

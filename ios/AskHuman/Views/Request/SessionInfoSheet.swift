@@ -156,12 +156,16 @@ struct SessionInfoSheet: View {
     private var headerSection: some View {
         Section {
             HStack(alignment: .top, spacing: 12) {
-                AgentBadge(agent: detail.agent, size: 40)
+                let mark = store.mark(macId: detail.macId, agentKey: detail.agentKey)
+                AgentBadge(agent: detail.agent, size: 40, mark: mark, cutout: Color(.secondarySystemGroupedBackground))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: detail.sessionTitle ?? detail.agent.label)
-                        .font(.headline)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("session-info-title")
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: detail.sessionTitle ?? detail.agent.label)
+                            .font(.headline)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("session-info-title")
+                        if let mark { MarkLabelPill(mark: mark) }
+                    }
                     Text(verbatim: originLine)
                         .font(.footnote)
                         .foregroundStyle(.secondary)

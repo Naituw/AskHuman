@@ -10,6 +10,10 @@ struct AgentBadge: View {
     /// Say the Agent's name to VoiceOver. Beside a text that already names the Agent the badge stays
     /// silent; where a session's title took the name's place, the badge is the only one left to tell.
     var spoken = false
+    /// The mark on the session this badge stands for (docs/specs/session-marks.md): a chip over its bottom right corner.
+    var mark: MarkView?
+    /// The colour behind the badge, which the ring round the chip takes.
+    var cutout: Color = Color(.systemBackground)
 
     var body: some View {
         let style = AgentStyle(kind: agent.kind)
@@ -22,6 +26,9 @@ struct AgentBadge: View {
             mark(style)
         }
         .frame(width: size, height: size)
+        .overlay(alignment: .bottomTrailing) {
+            if let mark { SessionMarkChip(mark: mark, avatar: size, cutout: cutout) }
+        }
         .accessibilityHidden(!spoken)
         .accessibilityLabel(spoken ? agent.label : "")
     }

@@ -549,12 +549,13 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(menu()!.contains(document.activeElement)).toBe(true);
     });
 
-    it("is left to the browser on a row that is not a folded group and has no session to mark", async () => {
+    it("answers a row that is not a folded group and has no session to mark with the reason alone, not with the browser's menu", async () => {
       const w = sidebar({ grouped: false });
       const event = rightClick(w.get('[data-inbox-row="q1"]').element);
       await w.vm.$nextTick();
-      expect(event.defaultPrevented).toBe(false);
-      expect(menu()).toBeNull();
+      expect(event.defaultPrevented).toBe(true);
+      expect(menu()).not.toBeNull();
+      expect(everyItem().map(item => [item.textContent!.trim(), item.disabled])).toEqual([["This request belongs to no Agent session, so it cannot carry a mark", true]]);
     });
 
     it("shows only Later for a mixed row in either window form", async () => {

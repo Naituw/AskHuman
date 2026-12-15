@@ -6,6 +6,19 @@
     "terminal", "rocket", "flask", "book", "chat", "shield", "gear", "globe",
     "phone", "chart", "fire", "moon"
   ],
+  "_colorHex": "The fills of the colour ids. They share one luminance, so white on any of them reads alike and no colour shouts over the others.",
+  "colorHex": {
+    "red": "#DD313D",
+    "orange": "#C45413",
+    "gold": "#9E6C08",
+    "green": "#2A8549",
+    "teal": "#178479",
+    "blue": "#1E75D8",
+    "indigo": "#646ADB",
+    "violet": "#965ACB",
+    "pink": "#D03984",
+    "slate": "#6A7787"
+  },
   "maxLabelChars": 8,
   "maxEntries": 1000,
   "_emojiRanges": "Code points shown as colour emoji by default (Emoji_Presentation), widened to the whole pictograph planes. [low, high] inclusive, decimal.",

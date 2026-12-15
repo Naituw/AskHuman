@@ -130,6 +130,7 @@ public final class AppStore {
     var inboxSlice: [InboxItem] = []
     var agentsSlice: [AgentItem] = []
     var watchesSlice: [String: WatchState] = [:]
+    var marksSlice = MarkBook()
     var syncStatusSlice: SyncStatus = EngineState().syncStatus
     var listReadinessSlice: ListReadiness = EngineState().listReadiness
     var foregroundSlice = false
@@ -220,6 +221,8 @@ public final class AppStore {
     public var agentFilter: AgentFilter = .all
     /// When the Agent of an Agent page last picked up the messages sent to it (by `AgentItem.id`).
     public private(set) var consumed: [String: Date] = [:]
+    /// The session whose mark and title the editor is open on (docs/specs/session-marks.md §6), or `nil`.
+    public var markEditor: SessionMarkTarget?
     /// The new task form while its sheet is open.
     public var taskComposer: TaskComposer? {
         didSet { lastTaskSkillsKey = nil }
@@ -452,6 +455,7 @@ public final class AppStore {
         if inboxSlice != next.inbox { inboxSlice = next.inbox }
         if agentsSlice != next.agents { agentsSlice = next.agents }
         if watchesSlice != next.watches { watchesSlice = next.watches }
+        if marksSlice != next.marks { marksSlice = next.marks }
         let nextSync = next.syncStatus
         if syncStatusSlice != nextSync { syncStatusSlice = nextSync }
         let nextReadiness = next.listReadiness

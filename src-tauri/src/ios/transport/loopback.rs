@@ -147,6 +147,16 @@ impl LoopbackBroker {
         Self::drop_locked(&mut inner, client_id, "connection lost");
     }
 
+    /// Simulates a link that dies for a moment: the client is told it was dropped, but the broker has not noticed yet,
+    /// so no will is published and the others see no change of presence. [`LoopbackTransport::reconnect`] brings it back.
+    pub fn drop_connection_unnoticed(&self, client_id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(client) = inner.clients.get_mut(client_id) {
+            client.will = None;
+        }
+        Self::drop_locked(&mut inner, client_id, "connection lost");
+    }
+
     fn drop_locked(inner: &mut BrokerInner, client_id: &str, reason: &str) {
         let Some(client) = inner.clients.remove(client_id) else {
             return;

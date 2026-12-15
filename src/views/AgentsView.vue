@@ -29,6 +29,7 @@ import {
 } from "../lib/ipc";
 import { isFocusableTerminal } from "../lib/terminals";
 import { useSessionMarks } from "../lib/useSessionMarks";
+import { markBlockOf } from "../lib/sessionMarkHosts";
 import { useSessionTitleTimeline } from "../lib/useSessionTitleTimeline";
 import DeviceIcon from "../components/DeviceIcon.vue";
 import MarkLabelPill from "../components/MarkLabelPill.vue";
@@ -403,11 +404,18 @@ const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "
 
 // The mark of the selected session (docs/specs/session-marks.md) and its editor, which a row's menu and the header both open.
 const { markOf } = useSessionMarks();
-const selMark = computed(() => (sel.value && !isRemoteSel.value && sel.value.sessionId ? markOf(sel.value.kind, sel.value.sessionId) : null));
-const editingMark = ref<{ agentKind: AgentKind; sessionId: string; title: string; x: number; y: number } | null>(null);
+const selMark = computed(() => (sel.value?.sessionId ? markOf(sel.value.kind, sel.value.sessionId, isRemoteSel.value ? sel.value.hostId : null) : null));
+const editingMark = ref<{ agentKind: AgentKind; sessionId: string; hostId?: string; hostName?: string; title: string; x: number; y: number } | null>(null);
 function onEditMark(record: AgentRecord, at: { x: number; y: number }): void {
-  if (!record.sessionId || (record.hostId && record.hostId !== "local")) return;
-  editingMark.value = { agentKind: record.kind, sessionId: record.sessionId, title: record.title || "", ...at };
+  if (!record.sessionId) return;
+  const other = !!record.hostId && record.hostId !== "local";
+  editingMark.value = {
+    agentKind: record.kind,
+    sessionId: record.sessionId,
+    ...(other ? { hostId: record.hostId, hostName: record.hostName || record.hostId } : {}),
+    title: record.title || "",
+    ...at,
+  };
 }
 function onEditSelectedMark(event: MouseEvent): void {
   if (!sel.value) return;
@@ -427,6 +435,12 @@ const selHost = computed<ConsoleHost | null>(() =>
     : null
 );
 const selHostOnline = computed(() => (isRemoteSel.value ? selHost.value?.online ?? false : true));
+// Why the mark and the title of the selected session of another Mac cannot be changed now (that Mac applies the change).
+const selMarkBlocked = computed(() => {
+  if (!sel.value || !isRemoteSel.value) return "";
+  const block = markBlockOf(selHost.value);
+  return block ? t(`sessionMarks.remote.${block}`, { mac: sel.value.hostName || sel.value.hostId }) : "";
+});
 const frame = ref<AgentDetailFrame | null>(null);
 // 收到当前帧的时刻（累计时长本地走秒的基准）。
 const frameAtMs = ref(0);
@@ -1363,10 +1377,11 @@ onBeforeUnmount(() => {
               />
               <span class="spacer" />
               <button
-                v-if="!isRemoteSel && sel.sessionId"
+                v-if="sel.sessionId"
                 class="icon-btn"
-                :title="t('sessionMarks.edit')"
+                :title="selMarkBlocked || t('sessionMarks.edit')"
                 :aria-label="t('sessionMarks.edit')"
+                :disabled="!!selMarkBlocked"
                 data-testid="console-edit-mark"
                 @click="onEditSelectedMark"
               >
@@ -1661,9 +1676,13 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   cursor: pointer;
 }
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: var(--text-primary);
+}
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .icon-btn.warn:hover {
   background: color-mix(in srgb, #ff9f0a 18%, transparent);

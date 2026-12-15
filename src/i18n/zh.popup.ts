@@ -24,6 +24,14 @@ export default {
       common: "常用标记",
       edit: "编辑标记与标题…",
       clear: "清除标记",
+      unavailable: "这条请求不属于任何 Agent 会话，不能添加标记",
+      noSessionId: "这个会话还没有报告会话 ID，暂时不能添加标记",
+    },
+    // 另一台 Mac 的会话由那台 Mac 改：它需要配对、在线，并且 AskHuman 版本支持。
+    remote: {
+      notPaired: "{mac} 已不再配对，无法修改它的会话标记和标题。",
+      offline: "{mac} 当前离线，在线后才能修改它的会话标记和标题。",
+      tooOld: "{mac} 的 AskHuman 版本较旧，升级后才能在这里修改它的会话标记和标题。",
     },
     editor: {
       dialog: "编辑会话标记与标题",
