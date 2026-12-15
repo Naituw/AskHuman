@@ -405,6 +405,19 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   border: 0;
   background: transparent;
 }
+/* An auto preview is seamless: no frame of its own, so it reads as a part of the message. The frame reaches past the
+   text column by the paint gutter on every side (the page pads itself by the same width), so a shadow or an outline
+   at the page's edge is not clipped, and shows no edge of its own. */
+.html-preview-block.is-seamless > .html-preview-canvas {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+}
+.html-preview-block.is-seamless .html-preview-frame {
+  width: calc(100% + 10px);
+  min-height: 0;
+  margin: -5px;
+}
 .html-preview-status {
   color: var(--fg2);
   font-size: 0.8em;

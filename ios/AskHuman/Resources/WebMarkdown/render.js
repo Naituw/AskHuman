@@ -1149,6 +1149,14 @@
   var HTML_MIN_HEIGHT = 80;
   var HTML_MAX_HEIGHT = 520;
   var HTML_DEFAULT_HEIGHT = 220;
+  // A seamless page (an auto ```html preview) has no frame of its own: it may be as small as its content and grows
+  // with it up to a cap; a page taller than the cap scrolls inside its block. Keep these in step with
+  // src/lib/htmlSandbox.ts, which draws the same page on the Mac.
+  var HTML_SEAMLESS_MIN_HEIGHT = 24;
+  var HTML_SEAMLESS_MAX_HEIGHT = 1600;
+  // Paint margin around a seamless page: the frame reaches this far past the text column on every side, so a shadow
+  // or an outline at the page's edge is not clipped; the page's own padding is the same width.
+  var HTML_SEAMLESS_GUTTER = 5;
   var HTML_CSP =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
     "img-src data:; font-src data:; connect-src 'none'; media-src 'none'; " +
@@ -1215,14 +1223,170 @@
     return btn;
   }
 
-  function buildSandboxedHtml(source, dark, nonce) {
+  // ---- Theme tokens of the sandboxed pages ----
+  // A page written for an agent host that publishes theme variables (--background, --foreground, --primary,
+  // --viz-series-1, --font-size-base, ...) draws itself in the app's own colours and type instead of browser
+  // defaults. The names are that convention; the values are this page's own, read when a document is built.
+  // src/lib/htmlSandboxTokens.ts does the same on the Mac: same names, same meaning (a test keeps them in step).
+  // Only plain values travel into the document; nothing inside the sandbox is ever read back.
+  var SANDBOX_FONT_SANS = '-apple-system, "SF Pro Text", system-ui, "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif';
+  var SANDBOX_FONT_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+  // Where this page cannot be read (a missing property): the static values of each theme.
+  var SANDBOX_TOKENS = {
+    light: {
+      surface: '#ffffff', text: '#303033', textSecondary: 'rgba(60, 60, 67, 0.6)', link: '#1857c8',
+      border: 'rgba(0, 0, 0, 0.08)', controlBorder: 'rgba(60, 60, 67, 0.29)',
+      cardBg: 'rgba(0, 0, 0, 0.05)', bgElevated: 'rgba(0, 0, 0, 0.045)',
+      accent: '#007aff', orange: '#ff9500', green: '#34c759', greenInk: '#1c9b41', purple: '#af52de', teal: '#2fa8bf',
+      fontSans: SANDBOX_FONT_SANS, fontMono: SANDBOX_FONT_MONO, fontSize: '17px',
+      radiusSm: '6px', radius: '8px', radiusLg: '10px'
+    },
+    dark: {
+      surface: '#1c1c1e', text: '#dedee2', textSecondary: 'rgba(235, 235, 245, 0.6)', link: '#75b2ff',
+      border: 'rgba(255, 255, 255, 0.09)', controlBorder: 'rgba(84, 84, 88, 0.65)',
+      cardBg: 'rgba(255, 255, 255, 0.085)', bgElevated: 'rgba(255, 255, 255, 0.08)',
+      accent: '#0a84ff', orange: '#ff9f0a', green: '#30d158', greenInk: '#30d158', purple: '#bf5af2', teal: '#4cc3d9',
+      fontSans: SANDBOX_FONT_SANS, fontMono: SANDBOX_FONT_MONO, fontSize: '17px',
+      radiusSm: '6px', radius: '8px', radiusLg: '10px'
+    }
+  };
+  // The system palette this page has no variable for. `redInk` and `orangeInk` are the steps for text and rules (the
+  // semantic --red / --orange): on the light surface the vivid system colours are too pale to read as small text.
+  var SANDBOX_SYSTEM_COLORS = {
+    light: { red: '#ff3b30', redInk: '#e02e2a', orangeInk: '#e25507', yellow: '#ffcc00', pink: '#ff2d55' },
+    dark: { red: '#ff453a', redInk: '#ff453a', orangeInk: '#ff9f0a', yellow: '#ffd60a', pink: '#ff375f' }
+  };
+  // Which custom property of this page fills which token.
+  var SANDBOX_HOST_PROPERTIES = [
+    ['text', '--fg'], ['textSecondary', '--fg2'], ['link', '--link'], ['border', '--row-line'],
+    ['controlBorder', '--border'], ['cardBg', '--code-bg'], ['green', '--ok'], ['purple', '--note'],
+    ['orange', '--wait'], ['fontMono', '--mono']
+  ];
+
+  // A value goes into a <style> element of a document handed to an agent's page, so only a plain CSS value is let
+  // through. Nothing a real token needs (colours, font lists, lengths) uses these characters.
+  function isSafeTokenValue(value) {
+    return typeof value === 'string' && value.trim().length > 0 && value.length <= 400 && !/[<>{};\\]|\/\*/.test(value);
+  }
+
+  // The tokens as they are in effect on this page. Whatever cannot be read keeps the static value of the theme.
+  function readHostTokens(theme) {
+    var tokens = {};
+    Object.keys(SANDBOX_TOKENS[theme]).forEach(function (key) { tokens[key] = SANDBOX_TOKENS[theme][key]; });
+    if (!content || typeof getComputedStyle !== 'function') return tokens;
+    var style = getComputedStyle(content);
+    SANDBOX_HOST_PROPERTIES.forEach(function (pair) {
+      var value = style.getPropertyValue(pair[1]).trim();
+      if (isSafeTokenValue(value)) tokens[pair[0]] = value;
+    });
+    // The surface behind the text is what the app paints under this (transparent) page: the card the message sits
+    // on, over the base surface. A page that fills itself with --background then blends into it instead of showing
+    // a rectangle of another shade. The expression is resolved to a plain colour in place, on the content element,
+    // whose inline background is put back at once (find.js watches the children of this element, not its style).
+    var inline = content.style.backgroundColor;
+    content.style.backgroundColor = 'var(--table-surface, var(--surface))';
+    var surface = getComputedStyle(content).backgroundColor;
+    content.style.backgroundColor = inline;
+    // (An expression that does not resolve paints nothing: the static surface of the theme stays then.)
+    if (isSafeTokenValue(surface) && /^(rgba?|color)\(/i.test(surface) && !/^rgba\(\s*0,\s*0,\s*0,\s*0\s*\)$/i.test(surface)) {
+      tokens.surface = surface;
+    }
+    // The type scale is the one of the message text the page sits in (it follows Dynamic Type).
+    var size = document.body ? getComputedStyle(document.body).fontSize : '';
+    if (/^\d+(\.\d+)?px$/.test(size)) tokens.fontSize = size;
+    return tokens;
+  }
+
+  // The custom properties (`--name: value;` declarations, no selector) a sandbox document gets on :root.
+  function sandboxTokenDeclarations(theme, t) {
+    var system = SANDBOX_SYSTEM_COLORS[theme];
+    return [
+      '--background: ' + t.surface,
+      '--foreground: ' + t.text,
+      '--card: ' + t.cardBg,
+      '--card-foreground: ' + t.text,
+      '--popover: ' + t.surface,
+      '--popover-foreground: ' + t.text,
+      '--primary: ' + t.accent,
+      '--primary-foreground: #ffffff',
+      '--secondary: ' + t.bgElevated,
+      '--secondary-foreground: ' + t.text,
+      '--muted: ' + t.bgElevated,
+      '--muted-foreground: ' + t.textSecondary,
+      '--accent: color-mix(in srgb, ' + t.accent + ' 14%, transparent)',
+      '--accent-foreground: ' + t.text,
+      '--destructive: ' + system.redInk,
+      '--border: ' + t.border,
+      '--input: ' + t.controlBorder,
+      '--ring: color-mix(in srgb, ' + t.accent + ' 45%, transparent)',
+      '--blue: ' + t.accent,
+      '--orange: ' + system.orangeInk,
+      '--green: ' + t.greenInk,
+      '--red: ' + system.redInk,
+      '--purple: ' + t.purple,
+      '--yellow: ' + system.yellow,
+      '--viz-series-1: ' + t.accent,
+      '--viz-series-2: ' + t.orange,
+      '--viz-series-3: ' + t.green,
+      '--viz-series-4: ' + t.purple,
+      '--viz-series-5: ' + system.pink,
+      '--viz-series-6: ' + t.teal,
+      '--link: ' + t.link,
+      '--font-sans: ' + t.fontSans,
+      '--font-mono: ' + t.fontMono,
+      '--font-size-base: ' + t.fontSize,
+      '--radius: ' + t.radius,
+      '--radius-sm: ' + t.radiusSm,
+      '--radius-lg: ' + t.radiusLg
+    ].join('; ') + ';';
+  }
+
+  // A page's measured height by a cheap digest of its source: a seamless page that is built again (a theme change, the
+  // message is drawn again) starts at the height it had instead of jumping from the default.
+  var MAX_REMEMBERED_HEIGHTS = 64;
+  var rememberedHtmlHeights = {};
+  var rememberedHtmlOrder = [];
+
+  function sourceHeightKey(source) {
+    var hash = 5381;
+    for (var i = 0; i < source.length; i += 1) hash = ((hash << 5) + hash + source.charCodeAt(i)) | 0;
+    return source.length + ':' + (hash >>> 0).toString(36);
+  }
+
+  function rememberHtmlHeight(key, height) {
+    var at = rememberedHtmlOrder.indexOf(key);
+    if (at >= 0) rememberedHtmlOrder.splice(at, 1);
+    rememberedHtmlOrder.push(key);
+    rememberedHtmlHeights[key] = height;
+    if (rememberedHtmlOrder.length > MAX_REMEMBERED_HEIGHTS) delete rememberedHtmlHeights[rememberedHtmlOrder.shift()];
+  }
+
+  function clampHtmlHeight(value, seamless) {
+    var min = seamless ? HTML_SEAMLESS_MIN_HEIGHT : HTML_MIN_HEIGHT;
+    var max = seamless ? HTML_SEAMLESS_MAX_HEIGHT : HTML_MAX_HEIGHT;
+    return Math.max(min, Math.min(max, Math.ceil(value)));
+  }
+
+  // `seamless` is the look of an auto preview: no frame of its own, the message's own type and colours, and a height
+  // that follows the content; otherwise the page keeps the card look it always had. Both get the tokens.
+  function buildSandboxedHtml(source, dark, nonce, seamless) {
     var theme = dark ? 'dark' : 'light';
+    var tokens = sandboxTokenDeclarations(theme, readHostTokens(theme));
     var vars = dark
       ? '--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;'
       : '--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;';
-    var css = ':root{color-scheme:' + theme + ';' + vars + '}' +
-      ':where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;line-height:1.5;height:auto;min-height:0;}' +
-      ':where(body){display:flow-root;margin:0;padding:12px;}:where(a){color:var(--ah-accent);}';
+    var css = ':root{color-scheme:' + theme + ';' + vars + ' ' + tokens + '}' + (seamless
+      // The page takes the message's own type, colours and link colour; its background stays transparent so the
+      // message shows through. `overflow-y` stays hidden until the page outgrows the cap (see the bridge).
+      ? ':where(html,body){background:transparent;color:var(--foreground);font-family:var(--font-sans);font-size:var(--font-size-base);line-height:1.5;height:auto;min-height:0;}' +
+        ':where(html){overflow-y:hidden;}' +
+        ':where(body){display:flow-root;margin:0;padding:' + HTML_SEAMLESS_GUTTER + 'px;}:where(a){color:var(--link);}'
+      : ':where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;line-height:1.5;height:auto;min-height:0;}' +
+        ':where(body){display:flow-root;margin:0;padding:12px;}:where(a){color:var(--ah-accent);}');
+    // A seamless page has no scrollbar of its own until it is taller than its block can grow.
+    var scrollCap = seamless
+      ? 'if(document.documentElement)document.documentElement.style.overflowY=h>' + HTML_SEAMLESS_MAX_HEIGHT + '?"auto":"hidden";'
+      : '';
     var bridge = '(function(){"use strict";var N=' + JSON.stringify(nonce) + ';' +
       'var P=window.parent&&window.parent!==window?window.parent.postMessage.bind(window.parent):function(){};' +
       'if(document.documentElement)document.documentElement.setAttribute("data-theme",' + JSON.stringify(theme) + ');' +
@@ -1232,7 +1396,7 @@
       'e.preventDefault();if(!e.isTrusted)return;if(/^(https?:|mailto:)/i.test(h))P({type:"ah-html-open-link",nonce:N,href:h},"*");},true);' +
       'var lh=0;function rh(){if(!document.body)return;var s=getComputedStyle(document.body);var m=(parseFloat(s.marginTop)||0)+(parseFloat(s.marginBottom)||0);' +
       'var sh=document.compatMode==="CSS1Compat"?(document.body.scrollHeight||0):0;' +
-      'var h=Math.ceil(Math.max(document.body.getBoundingClientRect().height+m,sh));' +
+      'var h=Math.ceil(Math.max(document.body.getBoundingClientRect().height+m,sh));' + scrollCap +
       'if(h>0&&h!==lh){lh=h;P({type:"ah-html-height",nonce:N,height:h},"*");}}' +
       'function start(){rh();if(typeof ResizeObserver!=="undefined"&&document.body){new ResizeObserver(rh).observe(document.body);}window.addEventListener("load",rh);setTimeout(rh,50);}' +
       'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start,{once:true});else start();})();';
@@ -1272,9 +1436,10 @@
     return btoa(unescape(encodeURIComponent(value)));
   }
 
-  function mountSandboxedHtmlCanvas(source, dark, block) {
+  function mountSandboxedHtmlCanvas(source, dark, block, seamless) {
     var canvas = document.createElement('div');
     canvas.className = 'html-preview-canvas';
+    var heightKey = seamless ? sourceHeightKey(source) : '';
     var iframe = null;
     var nonce = '';
     var lastLinkAt = 0;
@@ -1298,7 +1463,8 @@
         post('expand', { kind: 'html', title: word('htmlPreview'), text: source,
           blockIndex: Number(block.getAttribute('data-html-block-index')), selection: data });
       } else if (data.type === 'ah-html-height' && typeof data.height === 'number' && isFinite(data.height) && data.height > 0) {
-        var clamped = Math.max(HTML_MIN_HEIGHT, Math.min(HTML_MAX_HEIGHT, Math.ceil(data.height)));
+        var clamped = clampHtmlHeight(data.height, seamless);
+        if (seamless) rememberHtmlHeight(heightKey, clamped);
         iframe.style.height = clamped + 'px';
         reportHeight();
       } else if (data.type === 'ah-html-open-link' && typeof data.href === 'string') {
@@ -1314,13 +1480,14 @@
     function ensureFrame() {
       if (iframe) return;
       nonce = 'ah-' + Math.random().toString(36).slice(2) + '-' + Date.now();
-      var doc = buildSandboxedHtml(source, dark, nonce);
+      var doc = buildSandboxedHtml(source, dark, nonce, seamless);
       iframe = document.createElement('iframe');
       iframe.className = 'html-preview-frame';
       iframe.setAttribute('sandbox', 'allow-scripts');
       iframe.setAttribute('referrerpolicy', 'no-referrer');
       iframe.setAttribute('title', word('htmlPreview'));
-      iframe.style.height = HTML_DEFAULT_HEIGHT + 'px';
+      // A page that was drawn before starts at the height it had; otherwise the default until it reports its own.
+      iframe.style.height = (seamless && rememberedHtmlHeights[heightKey] ? rememberedHtmlHeights[heightKey] : HTML_DEFAULT_HEIGHT) + 'px';
       canvas.appendChild(iframe);
       if (window.AHFind) window.AHFind.cardCreated(iframe, nonce);
       window.addEventListener('message', onMessage);
@@ -1362,7 +1529,7 @@
       return false;
     }
     var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    var mounted = mountSandboxedHtmlCanvas(source, dark, block);
+    var mounted = mountSandboxedHtmlCanvas(source, dark, block, false);
     block.insertBefore(mounted.canvas, pre);
     mounted.ensureFrame();
     block.classList.add('is-html-previewing');
@@ -1386,10 +1553,10 @@
         return;
       }
       var overLimit = index >= HTML_MAX_AUTO;
-      var mounted = mountSandboxedHtmlCanvas(source, dark, block);
+      var mounted = mountSandboxedHtmlCanvas(source, dark, block, true);
 
       block.insertBefore(mounted.canvas, block.firstChild);
-      block.classList.add('html-preview-rendered', 'has-bar');
+      block.classList.add('html-preview-rendered', 'is-seamless', 'has-bar');
       var noticeEl = null;
       if (overLimit) {
         block.classList.add('show-source');
