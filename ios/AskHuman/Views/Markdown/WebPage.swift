@@ -243,7 +243,7 @@ struct WebPage: UIViewRepresentable {
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
-        "ready", "height", "rendered", "copy", "expand", "openLink", "openInlineAsset", "registerHtml", "htmlSelection", "htmlBlocks", "failed", "log", "selection", "noteTap", "notes", "find",
+        "ready", "height", "rendered", "copy", "expand", "openLink", "openInlineAsset", "registerHtml", "htmlSelection", "failed", "log", "selection", "noteTap", "notes", "find",
     ]
 
     /// Passes the page's script errors and policy violations on to the log, from before any of its own
@@ -301,9 +301,6 @@ struct WebPage: UIViewRepresentable {
         private var sentAllowsHtmlAnnotations = false
         private var sentInlineCounts: [String: Int] = [:]
         private var sentHtmlAnnotationCounts: [String: Int] = [:]
-        /// The buttons on the auto HTML previews of the page (`HtmlPreviewControls.swift`), made when the page first says
-        /// where a preview is.
-        private var htmlOverlay: HtmlPreviewOverlay?
 
         private var webView: WKWebView? { entry?.webView }
         /// The page's part in the search of its screen.
@@ -347,7 +344,6 @@ struct WebPage: UIViewRepresentable {
             watchdog = nil
             hasHtmlSelection = false
             renderRevision &+= 1
-            removeHtmlOverlay()
             if page?.notes?.host.page === self {
                 page?.notes?.host.page = nil
             }
@@ -382,8 +378,6 @@ struct WebPage: UIViewRepresentable {
             sentPending = nil
             sentAllowsHtmlAnnotations = false
             sentHtmlAnnotationCounts = [:]
-            // The page that said where its previews were is gone.
-            htmlOverlay?.set(blocks: [])
             guard WebAssets.directory != nil else {
                 fail("the page is not part of the app")
                 return
@@ -457,37 +451,6 @@ struct WebPage: UIViewRepresentable {
                 let allows = page.allowsHtmlAnnotations ? "true" : "false"
                 webView.evaluateJavaScript("window.AH && window.AH.setHtmlAnnotationState && window.AH.setHtmlAnnotationState(\(allows), \(countsJSON))", completionHandler: nil)
             }
-            htmlOverlay?.set(annotationsAllowed: page.allowsHtmlAnnotations, counts: page.htmlAnnotationCounts)
-        }
-
-        // MARK: the buttons on the HTML previews (see `HtmlPreviewControls.swift`)
-
-        /// The page says where its auto HTML previews are: each one gets a button, at its top right corner.
-        private func showHtmlPreviews(_ blocks: [HtmlPreviewBlock]) {
-            guard let webView, let page else { return }
-            guard !blocks.isEmpty || htmlOverlay != nil else { return }
-            let overlay: HtmlPreviewOverlay
-            if let existing = htmlOverlay {
-                overlay = existing
-            } else {
-                overlay = HtmlPreviewOverlay(frame: webView.bounds)
-                overlay.perform = { [weak self] action, index in self?.performHtmlPreview(action, index: index) }
-                webView.addSubview(overlay)
-                htmlOverlay = overlay
-            }
-            overlay.set(annotationsAllowed: page.allowsHtmlAnnotations, counts: page.htmlAnnotationCounts)
-            overlay.set(blocks: blocks)
-        }
-
-        private func removeHtmlOverlay() {
-            htmlOverlay?.removeFromSuperview()
-            htmlOverlay = nil
-        }
-
-        /// A menu entry of a preview's button: the page does it, as it did for the buttons of the bar it used to have.
-        private func performHtmlPreview(_ action: HtmlPreviewAction, index: Int) {
-            guard ready, let webView else { return }
-            webView.evaluateJavaScript("window.AH && window.AH.htmlAction && window.AH.htmlAction(\(index), \(WebStrings.literal(action.rawValue)))", completionHandler: nil)
         }
 
         /// What the selection menu offers for the passage the page last said was selected.
@@ -572,7 +535,6 @@ struct WebPage: UIViewRepresentable {
         private func fail(_ reason: String) {
             failed = true
             watchdog?.cancel()
-            removeHtmlOverlay()
             logger.notice("using the native renderer: \(reason, privacy: .public)")
             let expectedLease = leaseID
             Task { [weak self] in
@@ -645,11 +607,6 @@ struct WebPage: UIViewRepresentable {
                 guard let dict = body as? [String: Any], (dict["lease"] as? NSNumber)?.uint64Value == leaseID,
                       (dict["rev"] as? NSNumber)?.uint64Value == renderRevision else { return }
                 hasHtmlSelection = dict["selected"] as? Bool == true
-            case "htmlBlocks":
-                guard let dict = body as? [String: Any], (dict["lease"] as? NSNumber)?.uint64Value == leaseID,
-                      (dict["rev"] as? NSNumber)?.uint64Value == renderRevision,
-                      let raw = dict["blocks"] as? [Any] else { return }
-                showHtmlPreviews(raw.compactMap(HtmlPreviewBlock.init))
             case "registerHtml":
                 if let dict = body as? [String: Any],
                    let token = dict["token"] as? String,
@@ -778,7 +735,7 @@ final class ScriptProxy: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        if !message.frameInfo.isMainFrame, ["openInlineAsset", "htmlSelection", "htmlBlocks", "expand"].contains(message.name) { return }
+        if !message.frameInfo.isMainFrame, ["openInlineAsset", "htmlSelection", "expand"].contains(message.name) { return }
         if message.name == "ready" {
             entry?.isReady = true
             entry?.isLoading = false
@@ -987,7 +944,7 @@ enum WebStrings {
             "showHtmlSource": String(localized: "Show HTML source"),
             "showHtmlPreview": String(localized: "Show HTML preview"),
             "htmlTooLarge": String(localized: "HTML preview exceeds the 256 KB safety limit; showing source"),
-            "htmlTooMany": String(localized: "Auto-preview limit reached; use the ⋯ menu to show the preview"),
+            "htmlTooMany": String(localized: "Auto-preview limit reached; tap Preview to render"),
             "todoPending": String(localized: "To do"),
             "todoClaimed": String(localized: "In progress"),
             "todoWaiting": String(localized: "Waiting for your reply"),

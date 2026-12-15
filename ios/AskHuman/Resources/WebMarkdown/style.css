@@ -412,14 +412,7 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   overflow: visible;
   border: 0;
   border-radius: 0;
-  /* The app puts its round button (36 pt, 4 pt in from the corner) on the top right of the block: a page shorter than
-     that still has the room for it. */
-  min-height: 44px;
 }
-/* An auto preview has no bar: its actions are that button. The bar is the title of the source view, and leaves the room
-   for the button at its end. */
-.html-preview-block.is-seamless:not(.show-source) > .blk-bar { display: none; }
-.html-preview-block.is-seamless.show-source > .blk-bar { min-height: 44px; padding-right: 48px; }
 .html-preview-block.is-seamless .html-preview-frame {
   width: calc(100% + 10px);
   min-height: 0;

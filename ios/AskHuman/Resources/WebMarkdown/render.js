@@ -231,7 +231,7 @@
     showHtmlSource: 'Show HTML source',
     showHtmlPreview: 'Show HTML preview',
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
-    htmlTooMany: 'Auto-preview limit reached; use the \u22EF menu to show the preview',
+    htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
     todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
     todoDone: 'Done', todoGone: 'Not on this Mac'
   };
@@ -996,8 +996,6 @@
       lastHeight = height;
       post('height', heightPayload(height));
     }
-    // A change of the layout is what moves the previews, and every one of them comes through here.
-    reportHtmlBlocks();
   }
 
   // ---- Mermaid ----
@@ -1175,10 +1173,6 @@
   var htmlAnnotateButtons = [];
   var allowsHtmlAnnotations = false;
   var htmlAnnotationCounts = {};
-  // The auto previews, which have no toolbar in the page: the app puts its own button (HtmlPreviewControls.swift) on
-  // top of each. The page tells the app where they are (`htmlBlocks`) and does what the app asks (`AH.htmlAction`).
-  var htmlControls = [];
-  var lastHtmlBlocks = '';
 
   function clearHtmlPreviews() {
     htmlCleanups.forEach(function (fn) { try { fn(); } catch (_) {} });
@@ -1186,51 +1180,6 @@
     setSelectedHtml(null);
     pendingHtmlFrames = {};
     htmlAnnotateButtons = [];
-    htmlControls = [];
-  }
-
-  // Where the auto previews are on the page (the page is as tall as its text, so these are also places in the web view),
-  // told to the app when they change. Half a point is the precision: a finer one would only report layout noise.
-  function reportHtmlBlocks() {
-    if (!htmlControls.length && lastHtmlBlocks === '') return;
-    var scrollX = window.pageXOffset || 0;
-    var scrollY = window.pageYOffset || 0;
-    var half = function (value) { return Math.round(value * 2) / 2; };
-    var blocks = htmlControls.map(function (control) {
-      var rect = control.block.getBoundingClientRect();
-      return {
-        index: control.idx,
-        x: half(rect.left + scrollX), y: half(rect.top + scrollY), width: half(rect.width), height: half(rect.height),
-        source: control.block.classList.contains('show-source')
-      };
-    });
-    var json = JSON.stringify(blocks);
-    if (json === lastHtmlBlocks) return;
-    lastHtmlBlocks = json;
-    post('htmlBlocks', { lease: activeLease, rev: activeRev, blocks: blocks });
-  }
-
-  // What the app's button on a preview asks for. The answers are those the buttons of a block's bar always gave.
-  function htmlAction(index, action) {
-    var control = null;
-    for (var i = 0; i < htmlControls.length; i += 1) {
-      if (htmlControls[i].idx === index) { control = htmlControls[i]; break; }
-    }
-    if (!control) return 0;
-    var message = { kind: 'html', title: word('htmlPreview'), text: control.source, blockIndex: control.idx };
-    if (action === 'expand') {
-      post('expand', message);
-    } else if (action === 'annotate') {
-      message.initialTool = 'element';
-      post('expand', message);
-    } else if (action === 'source') {
-      control.toggleSource();
-    } else if (action === 'copy') {
-      post('copy', control.source);
-    } else {
-      return 0;
-    }
-    return 1;
   }
 
   function updateHtmlAnnotateButtons() {
@@ -1619,22 +1568,26 @@
         mounted.ensureFrame();
       }
 
-      // The bar is only the title of the source view. A preview has none, and its actions are the app's button on top
-      // of it (expand, annotate, source, copy; see `htmlAction`).
-      blockBar(block, word('htmlPreview'));
-      var rawIdx = block.getAttribute('data-html-block-index');
-      var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
-      htmlControls.push({
-        block: block, idx: isNaN(idx) ? 0 : idx, source: source,
-        toggleSource: function () {
-          var showingSource = block.classList.toggle('show-source');
-          if (!showingSource) {
-            mounted.ensureFrame();
-            if (noticeEl) { noticeEl.remove(); noticeEl = null; }
-          }
-          reportHeight();
+      var bar = blockBar(block, word('htmlPreview'));
+      // Keep the Source icon constant so aria-pressed="true" highlights Source mode unambiguously.
+      var toggle = iconButton(bar, word(overLimit ? 'showHtmlPreview' : 'showHtmlSource'), SOURCE_ICON, function () {
+        var showingSource = block.classList.toggle('show-source');
+        if (!showingSource) {
+          mounted.ensureFrame();
+          if (noticeEl) { noticeEl.remove(); noticeEl = null; }
         }
+        toggle.setAttribute('aria-label', word(showingSource ? 'showHtmlPreview' : 'showHtmlSource'));
+        toggle.setAttribute('aria-pressed', showingSource);
+        reportHeight();
       });
+      toggle.setAttribute('aria-pressed', overLimit);
+      addHtmlAnnotateButton(bar, block, function () { return source; });
+      iconButton(bar, word('expand'), EXPAND_ICON, function () {
+        var rawIdx = block.getAttribute('data-html-block-index');
+        var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
+        post('expand', {kind: 'html', title: word('htmlPreview'), text: source, blockIndex: isNaN(idx) ? 0 : idx});
+      });
+      copyBarButton(bar, function () { return source; });
       reportHeight();
     });
   }
@@ -1877,7 +1830,6 @@
     captureHtmlSelection: function () {
       if (allowsHtmlAnnotations && selectedHtml) selectedHtml();
     },
-    htmlAction: htmlAction,
     setHtmlAnnotationState: function (allows, counts) {
       if (!allows) setSelectedHtml(null);
       allowsHtmlAnnotations = !!allows;
@@ -1901,8 +1853,6 @@
       fitters.forEach(function (ro) { ro.disconnect(); });
       fitters = [];
       clearHtmlPreviews();
-      // The next message this page draws starts from nothing: whatever the app held of the previous one is gone.
-      lastHtmlBlocks = '';
       clearInlineImages();
       inlineMap = {};
       attachmentLinks = false;

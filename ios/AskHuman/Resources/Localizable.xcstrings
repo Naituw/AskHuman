@@ -1673,12 +1673,12 @@
         }
       }
     },
-    "Auto-preview limit reached; use the ⋯ menu to show the preview" : {
+    "Auto-preview limit reached; tap Preview to render" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已达自动预览上限。点「⋯」菜单，选「显示 HTML 预览」即可查看。"
+            "value" : "已达自动预览上限。轻点「预览」即可查看。"
           }
         }
       }
@@ -2435,16 +2435,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制"
-          }
-        }
-      }
-    },
-    "Copy HTML source" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制 HTML 源码"
           }
         }
       }
