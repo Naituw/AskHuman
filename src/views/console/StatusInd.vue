@@ -47,7 +47,9 @@ const phase = sweepPhase();
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-/* One sweep takes 1.2 s: the highlight runs over the three dots in about half of it and the dots rest in the rest. */
+/* One sweep takes 1.2 s: each dot swells for 0.3 s and fades for 0.3 s, a dot after the other 0.2 s apart, so the highlight
+   runs over the three dots in about 1 s and the dots rest for the last 0.2 s. The levels are those of the rows of Rex,
+   measured on its sidebar: a resting dot is a third of the text colour and the highlight is nearly all of it. */
 .sweep {
   display: inline-flex;
   align-items: center;
@@ -59,20 +61,20 @@ const phase = sweepPhase();
   height: 4px;
   border-radius: 50%;
   background: currentColor;
-  opacity: 0.16;
+  opacity: 0.3;
   animation: dot-sweep 1.2s ease-in-out infinite;
-  animation-delay: calc(var(--phase) + var(--i) * 0.26s);
+  animation-delay: calc(var(--phase) + var(--i) * 0.2s);
 }
 @keyframes dot-sweep {
   0% {
-    opacity: 0.16;
+    opacity: 0.3;
   }
-  15% {
-    opacity: 0.44;
+  25% {
+    opacity: 0.85;
   }
-  32%,
+  50%,
   100% {
-    opacity: 0.16;
+    opacity: 0.3;
   }
 }
 @keyframes bell-bounce {

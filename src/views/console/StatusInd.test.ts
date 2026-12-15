@@ -33,6 +33,19 @@ describe("StatusInd", () => {
     }
   });
 
+  it("draws its dots at the levels of the rows of Rex, not fainter", async () => {
+    // Vitest hands style blocks no styles to compute, so the component's source is read from disk.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const source = readFileSync("src/views/console/StatusInd.vue", "utf8");
+    const keyframes = source.slice(source.indexOf("@keyframes dot-sweep"), source.indexOf("@keyframes bell-bounce"));
+    const levels = [...keyframes.matchAll(/opacity: ([\d.]+);/g)].map((match) => Number(match[1]));
+    // Measured on Rex's sidebar: a resting dot is 30% of the text colour and the highlight 85% of it. At 16% and 44% the
+    // sweep was so faint that the working rows looked as if they showed nothing.
+    expect(Math.min(...levels)).toBe(0.3);
+    expect(Math.max(...levels)).toBe(0.85);
+    expect(source).toMatch(/\.sweep i \{[^}]*\n {2}opacity: 0\.3;/);
+  });
+
   it("starts every sweep on the same beat of the page clock", () => {
     const now = vi.spyOn(performance, "now");
     now.mockReturnValue(5 * SWEEP_MS + 300);
