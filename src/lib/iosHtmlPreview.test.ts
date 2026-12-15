@@ -4,7 +4,7 @@
  * own. Here the real script runs in jsdom (without the app behind it: the frame then carries its document as a data
  * URL) and the document it hands to the page is read back.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import markdownHtmlScript from "../../ios/AskHuman/Resources/WebMarkdown/markdownHtml.js?raw";
 import markdownItScript from "../../ios/AskHuman/Resources/WebMarkdown/markdown-it.min.js?raw";
 import renderScript from "../../ios/AskHuman/Resources/WebMarkdown/render.js?raw";
@@ -62,7 +62,11 @@ function reportHeight(frame: HTMLIFrameElement, height: number): void {
 
 const autoFrame = (): HTMLIFrameElement => document.querySelector(".html-preview-block iframe") as HTMLIFrameElement;
 
-beforeEach(() => {
+/** The page measures itself in the frame after it is drawn; a test waits for that, and starts without what an earlier one left. */
+const nextFrame = (): Promise<unknown> => new Promise(resolve => requestAnimationFrame(resolve));
+
+beforeEach(async () => {
+  await nextFrame();
   document.body.innerHTML = "";
 });
 
@@ -178,6 +182,155 @@ describe("an auto html preview on the phone", () => {
     const page = boot();
     page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false });
     expect(documentOf(autoFrame())).toContain('document.documentElement.style.overflowY=h>1600?"auto":"hidden";');
+  });
+});
+
+/**
+ * The page tells the app where each auto preview is, and the app puts its button there (`HtmlPreviewControls.swift`):
+ * here the app is a few recording handlers, and the layout is whatever the test says it is (jsdom has none).
+ */
+describe("the app's button on an auto html preview", () => {
+  type Rect = { left: number; top: number; width: number; height: number };
+  let sent: Record<string, unknown[]>;
+  let rects: Map<Element, Rect>;
+  let original: typeof HTMLElement.prototype.getBoundingClientRect;
+
+  const messages = (name: string): Array<Record<string, unknown>> => (sent[name] ?? []) as Array<Record<string, unknown>>;
+  const last = <T,>(list: T[]): T | undefined => list[list.length - 1];
+  const lastBlocks = (): Array<Record<string, unknown>> => (last(messages("htmlBlocks"))?.blocks ?? []) as Array<Record<string, unknown>>;
+
+  beforeEach(() => {
+    sent = {};
+    rects = new Map();
+    // Only the handlers the page is expected to call: with `registerHtml` it would hand its documents to the app, which
+    // is not here.
+    const handler = (name: string) => ({ postMessage: (body: unknown) => (sent[name] ??= []).push(body) });
+    (window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { htmlBlocks: handler("htmlBlocks"), expand: handler("expand"), copy: handler("copy"), height: handler("height") },
+    };
+    original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
+      const r = rects.get(this) ?? { left: 0, top: 0, width: 0, height: 0 };
+      return { ...r, x: r.left, y: r.top, right: r.left + r.width, bottom: r.top + r.height, toJSON() {} } as DOMRect;
+    };
+  });
+
+  afterEach(async () => {
+    await nextFrame();
+    HTMLElement.prototype.getBoundingClientRect = original;
+    delete (window as unknown as { webkit?: unknown }).webkit;
+  });
+
+  const twoPreviews = `${fence("html preview", "<p>one</p>")}\n\nbetween\n\n${fence("html preview", "<p>two</p>")}`;
+  const blocksOf = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".html-preview-block")];
+
+  it("has no toolbar in the page, only the title of its source view", () => {
+    const page = boot();
+    page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false });
+    const block = blocksOf()[0];
+    expect(block.querySelectorAll(".blk-bar button")).toHaveLength(0);
+    expect(block.querySelector(".blk-bar")?.textContent).toBe("HTML preview");
+    expect(block.hasAttribute("data-html-preview")).toBe(true);
+  });
+
+  it("is told where every preview is, and again when one of them moves or turns to its source", () => {
+    const page = boot();
+    page.AH.render(twoPreviews, { dark: false, lease: 7, rev: 3 });
+    const [first, second] = blocksOf();
+    rects.set(first, { left: 16, top: 120.26, width: 358, height: 221.9 });
+    rects.set(second, { left: 16, top: 400, width: 358, height: 90 });
+    reportHeight(first.querySelector("iframe") as HTMLIFrameElement, 340);
+    // Half a point is the precision: this is what the app lays its buttons out by.
+    expect(lastBlocks()).toEqual([
+      { index: 0, x: 16, y: 120.5, width: 358, height: 222, source: false },
+      { index: 1, x: 16, y: 400, width: 358, height: 90, source: false },
+    ]);
+    expect(last(messages("htmlBlocks"))).toMatchObject({ lease: 7, rev: 3 });
+
+    // Nothing moved: nothing is told again.
+    const told = messages("htmlBlocks").length;
+    reportHeight(first.querySelector("iframe") as HTMLIFrameElement, 341);
+    expect(messages("htmlBlocks")).toHaveLength(told);
+
+    rects.set(second, { left: 16, top: 520, width: 358, height: 90 });
+    reportHeight(first.querySelector("iframe") as HTMLIFrameElement, 342);
+    expect(lastBlocks()[1]).toMatchObject({ index: 1, y: 520 });
+  });
+
+  it("does what the button's menu asks for", () => {
+    const page = boot();
+    const ah = (page as unknown as { AH: { htmlAction(index: number, action: string): number } }).AH;
+    page.AH.render(twoPreviews, { dark: false });
+    // The source is the text of the code block, which ends with its line break.
+    const html = (index: number) => ({ kind: "html", title: "HTML preview", text: ["<p>one</p>\n", "<p>two</p>\n"][index], blockIndex: index });
+
+    expect(ah.htmlAction(1, "expand")).toBe(1);
+    expect(last(messages("expand"))).toEqual(html(1));
+    expect(ah.htmlAction(0, "annotate")).toBe(1);
+    expect(last(messages("expand"))).toEqual({ ...html(0), initialTool: "element" });
+    expect(ah.htmlAction(0, "copy")).toBe(1);
+    expect(last(messages("copy"))).toBe("<p>one</p>\n");
+
+    // A preview that is not there, or a request that is not one: nothing happens.
+    const asked = messages("expand").length;
+    expect(ah.htmlAction(9, "expand")).toBe(0);
+    expect(ah.htmlAction(0, "burn")).toBe(0);
+    expect(messages("expand")).toHaveLength(asked);
+  });
+
+  it("turns a preview to its source and back, and says so", () => {
+    const page = boot();
+    const ah = (page as unknown as { AH: { htmlAction(index: number, action: string): number } }).AH;
+    page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false });
+    const block = blocksOf()[0];
+    rects.set(block, { left: 0, top: 10, width: 300, height: 100 });
+    expect(ah.htmlAction(0, "source")).toBe(1);
+    expect(block.classList.contains("show-source")).toBe(true);
+    expect(lastBlocks()).toEqual([{ index: 0, x: 0, y: 10, width: 300, height: 100, source: true }]);
+    expect(ah.htmlAction(0, "source")).toBe(1);
+    expect(block.classList.contains("show-source")).toBe(false);
+    expect(lastBlocks()).toEqual([{ index: 0, x: 0, y: 10, width: 300, height: 100, source: false }]);
+  });
+
+  it("starts the fifth preview of a message as source, and draws it when asked", () => {
+    const page = boot();
+    const ah = (page as unknown as { AH: { htmlAction(index: number, action: string): number } }).AH;
+    const five = Array.from({ length: 5 }, (_, i) => fence("html preview", `<p>${i}</p>`)).join("\n\n");
+    page.AH.render(five, { dark: false });
+    const blocks = blocksOf();
+    blocks.forEach((b, i) => rects.set(b, { left: 0, top: 100 * i, width: 300, height: 90 }));
+    reportHeight(blocks[0].querySelector("iframe") as HTMLIFrameElement, 200);
+    expect(lastBlocks().map(b => b.source)).toEqual([false, false, false, false, true]);
+    expect(blocks[4].querySelector("iframe")).toBeNull();
+    expect(blocks[4].querySelector(".html-preview-status")?.textContent).toContain("menu");
+
+    ah.htmlAction(4, "source");
+    expect(blocks[4].querySelector("iframe")).not.toBeNull();
+    expect(blocks[4].querySelector(".html-preview-status")).toBeNull();
+    expect(lastBlocks()[4]).toMatchObject({ index: 4, source: false });
+  });
+
+  it("takes its buttons away when the message is drawn without a preview", async () => {
+    const page = boot();
+    page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false });
+    await nextFrame();
+    expect(lastBlocks()).toHaveLength(1);
+    page.AH.render("just text", { dark: false });
+    await nextFrame();
+    expect(lastBlocks()).toEqual([]);
+    // And nothing more is said while there is nothing to say.
+    const told = messages("htmlBlocks").length;
+    page.AH.render("still just text", { dark: false });
+    await nextFrame();
+    expect(messages("htmlBlocks")).toHaveLength(told);
+  });
+
+  it("does not number a manual block among the buttons, and keeps its bar", () => {
+    const page = boot();
+    page.AH.render(fence("html", "<p>manual</p>"), { dark: false });
+    const block = document.querySelector(".html-code-block") as HTMLElement;
+    expect(block.querySelectorAll(".blk-bar button").length).toBeGreaterThan(0);
+    expect(messages("htmlBlocks")).toHaveLength(0);
   });
 });
 

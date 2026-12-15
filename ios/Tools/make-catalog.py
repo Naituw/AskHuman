@@ -930,10 +930,11 @@ ZH = {
     # Session details, search, and attachment controls.
     "%lld found": "找到 %lld 处",
     "%lld%% left": "剩余 %lld%%",
-    "Auto-preview limit reached; tap Preview to render": "已达自动预览上限。轻点「预览」即可查看。",
+    "Auto-preview limit reached; use the ⋯ menu to show the preview": "已达自动预览上限。点「⋯」菜单，选「显示 HTML 预览」即可查看。",
     "Automatic title": "自动标题",
     "Context": "上下文",
     "Copied": "已复制",
+    "Copy HTML source": "复制 HTML 源码",
     "Estimated": "估算",
     "Fast": "快速",
     "Find": "查找",

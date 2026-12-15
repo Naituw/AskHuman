@@ -77,7 +77,7 @@
       },
       "phone": {
         "status": "shipped",
-        "behavior": "Sandboxed web view with the same automatic or manual rule; annotations need the html_annotations capability. Keeps the framed card look for now."
+        "behavior": "Sandboxed web view with the same automatic or manual rule; annotations need the html_annotations capability. An automatic preview is drawn like the desktop one (no frame of its own, the app's theme tokens published to the page as variables, up to 1600 px tall, the first four of a message drawn at once and later ones starting as source) and has no bar in the page: the app puts one round glass button at its top right (the system's Liquid Glass on iOS 26, a material before it) that stays at the top of what is shown while a preview taller than the screen scrolls, with a menu of expand, annotate, show the source or the preview, and copy the source, and a purple count when the preview has notes. A manual preview of a plain html block keeps the framed card with its own bar. The expanded full-screen view does not publish the theme tokens yet."
       },
       "im": {
         "status": "shipped",
@@ -96,7 +96,8 @@
         "src/lib/htmlSandboxTokens.ts",
         "src/components/MarkdownContent.vue",
         "src/components/HtmlSandboxFrame.vue",
-        "ios/AskHuman/Resources/WebMarkdown/render.js"
+        "ios/AskHuman/Resources/WebMarkdown/render.js",
+        "ios/AskHuman/Views/Markdown/HtmlPreviewControls.swift"
       ]
     },
     {
