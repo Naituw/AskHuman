@@ -16,13 +16,14 @@ import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, confirmPopupReady, openConsoleTarget, openHistory, openSettings, openTodos, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, openAgentConsole, openConsoleTarget, openHistory, openPath, openSettings, openTodos, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
 import { groupPages, type HeldPage, type PageRow } from "./popup/requestPageProjection";
+import type { SessionTool } from "./popup/sessionTools";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useRequestPage } from "./popup/useRequestPage";
@@ -585,6 +586,33 @@ async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "setting
   }
   if (ctx?.todosShortcutAvailable.value) return ctx.onTodosShortcut();
   return openTodos(null);
+}
+// What the page says when one of those tools fails; the others open a window, which says for itself that it did not open.
+const ROW_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {
+  terminal: "sourceInfo.terminalFailed", folder: "popup.sessionTools.folderFailed", copyId: "popup.sessionTools.copyFailed",
+};
+// The general actions of a list row's right-click menu (docs/specs/persistent-popup-inbox.md). Each one is addressed by the
+// request the row shows, so the row need not be the open one; the menu offers only what that request can do (sessionTools.ts).
+async function openRowTool(tool: SessionTool, id: string) {
+  const row = pageController.rowFor(id);
+  if (!row) return;
+  const { face, faceId } = row;
+  if (tool !== "copyId") drawer.value = false;
+  try {
+    if (tool === "console") await (row.hostId ? openConsoleTarget(row.hostId, face.agentSessionId) : openAgentConsole(faceId));
+    else if (tool === "history") await openHistory(faceId);
+    else if (tool === "todos") await openTodos(face.project);
+    else if (tool === "folder") await openPath(face.project, faceId);
+    else if (tool === "terminal") await popupOpenTerminal(faceId, "project");
+    else {
+      await navigator.clipboard.writeText(face.agentSessionId?.trim() ?? "");
+      say(t("popup.sessionTools.copied"));
+    }
+  } catch (cause) {
+    console.warn("session tool failed", tool, cause);
+    const failure = ROW_TOOL_FAILURE[tool];
+    if (failure) say(t(failure), "warn");
+  }
 }
 function openFromList(id: string) {
   if (!requests.value.some(r => r.requestId === id && !terminals.has(id))) return;
@@ -2551,7 +2579,7 @@ onBeforeUnmount(() => {
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"
-      @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event">
+      @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @row-tool="openRowTool" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event">
       <PopupHostNotice v-if="dockedNotice" workspace :kind="dockedNotice" :busy="reloadBusy" :detail="reloadFailure" @reload="requestHostReload" @dismiss="dismissHostNotice" />
     </InboxSidebar>
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>

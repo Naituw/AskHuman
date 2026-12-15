@@ -243,6 +243,18 @@ export default {
       enter: "打开 AskHuman",
       new: "有未读消息",
     },
+    // The general actions of a session's menus: the right-click menu of a list row and the page's "more" menu.
+    sessionTools: {
+      console: "在 Agent 窗口中查看",
+      history: "在历史记录中查看",
+      todos: "项目待办",
+      folder: { mac: "在访达中显示项目", windows: "在资源管理器中显示项目", linux: "在文件管理器中显示项目" },
+      terminal: "在终端中打开项目",
+      copyId: "复制会话 ID",
+      copied: "已复制会话 ID",
+      copyFailed: "未能复制会话 ID",
+      folderFailed: "无法打开该目录。",
+    },
     inbox: {
       updating: "正在更新 AskHuman，输入已保留，提交会自动继续。",
       hostOutdated: "已安装新版本，重新加载弹窗以生效（将保留当前草稿）。",
