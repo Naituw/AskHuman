@@ -50,6 +50,9 @@ it("defaults off with nothing under the switch, and keeps the global Desktop sco
   expect(shown(row)).toContain("all local Cursor Desktop chats");
   expect(shown(row)).toContain("stops /goal from continuing automatically");
   expect(shown(row)).toContain("tasks and follow-ups sent through AskHuman");
+  expect(shown(row)).toContain("remove queued shell completion notifications");
+  expect(shown(row)).toContain("silently stops remaining native background shell commands, including builds");
+  expect(shown(row)).toContain("no follow-up or subagent is pending");
   expect(shown(row)).toContain("Terminal CLI is not covered");
   expect(shown(row)).toContain("experimental");
   expect(shown(row)).toContain("after checks pass");
@@ -65,6 +68,9 @@ it("says behind the \"i\" that taking over long commands may add permission appr
   await flushPromises();
   expect(shown(row)).toContain("通过 AskHuman 新建任务或追发消息");
   expect(shown(row)).toContain("/goal 也不会自动继续");
+  expect(shown(row)).toContain("撤销还在排队的 Shell 完成通知");
+  expect(shown(row)).toContain("静默停止仍在运行的原生后台 Shell 命令，包括未完成的构建");
+  expect(shown(row)).toContain("没有待发消息或子 Agent");
   expect(shown(row)).toContain("等待时间超过 10 秒");
   expect(shown(row)).toContain("AskHuman 会接管等待");
   expect(shown(row)).toContain("「Run Everything」以外的权限模式下可能增加权限审批");

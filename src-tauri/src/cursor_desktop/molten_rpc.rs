@@ -24,6 +24,8 @@ use crate::agents::cursor_max::catalog::{
 };
 use crate::agents::model_catalog::{AgentCatalog, DefaultInfo, ModelEntry};
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) mod queue;
 mod stop_turn;
 pub(crate) use stop_turn::StopReply;
 
@@ -635,18 +637,11 @@ pub fn read_session_first_user_text(session_id: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-async fn call_json(
-    socket_path: &Path,
-    method: &str,
-    body: &Value,
-    rpc_timeout: Duration,
-) -> Result<Value, RpcFailure> {
-    use bytes::Bytes;
-    use http_body_util::{BodyExt, Full, Limited};
-    use hyper_util::rt::{TokioExecutor, TokioIo};
+type Sender = hyper::client::conn::http2::SendRequest<http_body_util::Full<bytes::Bytes>>;
 
-    let payload = serde_json::to_vec(body)
-        .map_err(|e| RpcFailure::NotSent(format!("failed to encode request JSON: {e}")))?;
+#[cfg(unix)]
+async fn connect(socket_path: &Path, rpc_timeout: Duration) -> Result<Sender, RpcFailure> {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
 
     let connect_and_handshake = async {
         let stream = tokio::net::UnixStream::connect(socket_path)
@@ -675,11 +670,35 @@ async fn call_json(
         Ok::<_, RpcFailure>(sender)
     };
 
-    let deadline = Instant::now() + rpc_timeout;
-    let mut sender = tokio::time::timeout(rpc_timeout, connect_and_handshake)
+    tokio::time::timeout(rpc_timeout, connect_and_handshake)
         .await
-        .map_err(|_| RpcFailure::NotSent("timed out connecting to agent-host-daemon".into()))??;
+        .map_err(|_| RpcFailure::NotSent("timed out connecting to agent-host-daemon".into()))?
+}
 
+#[cfg(unix)]
+async fn call_json(
+    socket_path: &Path,
+    method: &str,
+    body: &Value,
+    rpc_timeout: Duration,
+) -> Result<Value, RpcFailure> {
+    let deadline = Instant::now() + rpc_timeout;
+    let mut sender = connect(socket_path, rpc_timeout).await?;
+    call_json_on(&mut sender, method, body, deadline).await
+}
+
+#[cfg(unix)]
+async fn call_json_on(
+    sender: &mut Sender,
+    method: &str,
+    body: &Value,
+    deadline: Instant,
+) -> Result<Value, RpcFailure> {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full, Limited};
+
+    let payload = serde_json::to_vec(body)
+        .map_err(|e| RpcFailure::NotSent(format!("failed to encode request JSON: {e}")))?;
     let uri = format!("http://localhost{SERVICE_PREFIX}/{method}");
     let request = http::Request::builder()
         .method(http::Method::POST)
@@ -1447,14 +1466,17 @@ pub(super) async fn create_at(
     let send_timeout = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_secs(2));
-    match call_json(
+    let response = call_json(
         &endpoint.socket_path,
         "SendMessage",
         &send_body,
         send_timeout,
     )
-    .await
-    {
+    .await;
+    if let Ok(reply) = &response {
+        queue::note_filtered(session_id, single_turn, reply);
+    }
+    match response {
         Ok(res) => Reply::Started(json!({
             "status": "started",
             "turnId": res.get("turnId").cloned().unwrap_or(Value::Null),
@@ -1775,14 +1797,17 @@ pub(super) async fn send_message_at(
     if let Some(rm) = &resolved_requested_model {
         send_body["requestedModel"] = rm.clone();
     }
-    match call_json(
+    let response = call_json(
         &endpoint.socket_path,
         "SendMessage",
         &send_body,
         Duration::from_secs(15),
     )
-    .await
-    {
+    .await;
+    if let Ok(reply) = &response {
+        queue::note_filtered(session_id, single_turn, reply);
+    }
+    match response {
         // Note: `agent-host-daemon` always returns `deliveredAs: "AGENT_HOST_SEND_DELIVERY_QUEUE"`
         // for normal turn submissions (even on an idle session whose turn starts immediately;
         // `NOW` is only a request-side steer/interrupt flag). Busy-session rejection is enforced
