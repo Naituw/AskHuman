@@ -176,6 +176,40 @@ pub fn detect_install_kind() -> InstallKind {
     }
 }
 
+const NIX_BASE32_ALPHABET: &[u8] = b"0123456789abcdfghijklmnpqrsvwxyz";
+
+/// Returns whether `path` points inside `<store_dir>/<32-char-nix-base32>-<name>`.
+pub fn is_nix_store_path(path: &str, store_dir: &str) -> bool {
+    let normalized_store = store_dir.replace('\\', "/");
+    let store_prefix = normalized_store.trim_end_matches('/');
+    if store_prefix.is_empty() {
+        return false;
+    }
+    let normalized_path = path.replace('\\', "/");
+    let Some(rest) = normalized_path
+        .strip_prefix(store_prefix)
+        .and_then(|s| s.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let component = rest.split('/').next().unwrap_or("");
+    let Some((hash, name)) = component.split_once('-') else {
+        return false;
+    };
+    !name.is_empty() && hash.len() == 32 && hash.bytes().all(|b| NIX_BASE32_ALPHABET.contains(&b))
+}
+
+fn is_nix_managed_path(path: &str) -> bool {
+    let store_dir = option_env!("ASKHUMAN_NIX_STORE_DIR").unwrap_or("/nix/store");
+    is_nix_store_path(path, store_dir)
+}
+
+/// Returns whether the running installation is managed by Nix.
+pub fn is_nix_managed_install() -> bool {
+    option_env!("ASKHUMAN_NIX_STORE_DIR").is_some()
+        || resolve_install_target().is_ok_and(|p| is_nix_managed_path(&p.to_string_lossy()))
+}
+
 pub fn apply_mode_for(platform: &str, kind: InstallKind) -> UpdateApplyMode {
     if platform != "windows" || WINDOWS_AUTOMATIC_APPLY_ENABLED {
         return UpdateApplyMode::Automatic;
@@ -186,18 +220,39 @@ pub fn apply_mode_for(platform: &str, kind: InstallKind) -> UpdateApplyMode {
     }
 }
 
-pub fn apply_mode() -> UpdateApplyMode {
-    apply_mode_for(std::env::consts::OS, detect_install_kind())
+fn apply_mode_for_install(platform: &str, kind: InstallKind, nix_managed: bool) -> UpdateApplyMode {
+    if nix_managed {
+        UpdateApplyMode::ManualDirect
+    } else {
+        apply_mode_for(platform, kind)
+    }
 }
 
-pub fn ensure_automatic_apply_allowed() -> Result<()> {
-    if apply_mode() == UpdateApplyMode::Automatic {
+pub fn apply_mode() -> UpdateApplyMode {
+    apply_mode_for_install(
+        std::env::consts::OS,
+        detect_install_kind(),
+        is_nix_managed_install(),
+    )
+}
+
+fn ensure_apply_allowed_for(mode: UpdateApplyMode, nix_managed: bool) -> Result<()> {
+    if nix_managed {
+        anyhow::bail!(
+            "This installation is managed by Nix; update AskHuman through your flake or Nix profile instead of in-place self-update."
+        );
+    }
+    if mode == UpdateApplyMode::Automatic {
         Ok(())
     } else {
         anyhow::bail!(
             "Windows automatic update is currently unavailable; prepare and install the update manually"
         )
     }
+}
+
+pub fn ensure_automatic_apply_allowed() -> Result<()> {
+    ensure_apply_allowed_for(apply_mode(), is_nix_managed_install())
 }
 
 pub fn release_url(version: &str) -> String {
@@ -264,7 +319,7 @@ async fn check_with_freshness(fresh: bool) -> Result<UpdateInfo> {
     let latest = registry::fetch_latest_main(fresh).await?;
     let current = current_version();
     let available = compare_versions(&latest.version, &current) > 0;
-    let apply_mode = apply_mode_for(std::env::consts::OS, kind);
+    let apply_mode = apply_mode_for_install(std::env::consts::OS, kind, is_nix_managed_install());
     let source_url = release_url(&latest.version);
     Ok(UpdateInfo {
         available,
@@ -500,5 +555,139 @@ mod tests {
         )) {
             assert!(key.is_some());
         }
+    }
+
+    #[test]
+    fn nix_store_path_detection() {
+        let valid_hash = "0123456789abcdfghijklmnpqrsvwxyz";
+        assert_eq!(valid_hash.len(), 32);
+
+        // Valid Nix store paths (direct binary, wrapped binary, and store entry root).
+        assert!(is_nix_store_path(
+            &format!("/nix/store/{valid_hash}-askhuman/bin/AskHuman"),
+            "/nix/store",
+        ));
+        assert!(is_nix_store_path(
+            &format!("/nix/store/{valid_hash}-askhuman-0.21.1/bin/.AskHuman-wrapped"),
+            "/nix/store",
+        ));
+        assert!(is_nix_store_path(
+            &format!("/nix/store/{valid_hash}-askhuman"),
+            "/nix/store",
+        ));
+
+        // Custom store_dir, trailing slash, and backslash normalization.
+        assert!(is_nix_store_path(
+            &format!("/custom/nix/store/{valid_hash}-askhuman/bin/AskHuman"),
+            "/custom/nix/store",
+        ));
+        assert!(is_nix_store_path(
+            &format!("/custom/nix/store/{valid_hash}-askhuman/bin/AskHuman"),
+            "/custom/nix/store/",
+        ));
+        assert!(is_nix_store_path(
+            &format!(r"\custom\nix\store\{valid_hash}-askhuman\bin\AskHuman"),
+            r"\custom\nix\store\",
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/nix/store/{valid_hash}-askhuman/bin/AskHuman"),
+            "/custom/nix/store",
+        ));
+
+        // Invalid hashes: wrong length and disallowed Nix base32 characters (e, o, t, u, uppercase).
+        assert!(!is_nix_store_path(
+            "/nix/store/0123456789abcdfghijklmnpqrsvwxy-askhuman/bin/AskHuman",
+            "/nix/store",
+        ));
+        assert!(!is_nix_store_path(
+            "/nix/store/0123456789abcdfghijklmnpqrsvwxyz0-askhuman/bin/AskHuman",
+            "/nix/store",
+        ));
+        for bad_char in ['e', 'o', 't', 'u', 'A'] {
+            let bad_hash = format!("{bad_char}123456789abcdfghijklmnpqrsvwxyz");
+            assert!(
+                !is_nix_store_path(
+                    &format!("/nix/store/{bad_hash}-askhuman/bin/AskHuman"),
+                    "/nix/store",
+                ),
+                "disallowed char {bad_char} should fail Nix base32 check"
+            );
+        }
+
+        // Missing package name or separator.
+        assert!(!is_nix_store_path(
+            &format!("/nix/store/{valid_hash}-/bin/AskHuman"),
+            "/nix/store",
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/nix/store/{valid_hash}/bin/AskHuman"),
+            "/nix/store",
+        ));
+
+        // Non-store paths and prefix traps.
+        assert!(!is_nix_store_path(
+            "/home/user/.local/bin/AskHuman",
+            "/nix/store"
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/nix/store-backup/{valid_hash}-askhuman/bin/AskHuman"),
+            "/nix/store",
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/nix/store/nested/{valid_hash}-askhuman/bin/AskHuman"),
+            "/nix/store",
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/nix/store//{valid_hash}-askhuman/bin/AskHuman"),
+            "/nix/store",
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/{valid_hash}-askhuman/bin/AskHuman"),
+            "",
+        ));
+        assert!(!is_nix_store_path(
+            &format!("/{valid_hash}-askhuman/bin/AskHuman"),
+            "/",
+        ));
+    }
+
+    #[test]
+    fn nix_managed_install_uses_manual_direct_apply_mode() {
+        for platform in ["linux", "macos"] {
+            assert_eq!(
+                apply_mode_for_install(platform, InstallKind::Direct, true),
+                UpdateApplyMode::ManualDirect
+            );
+            assert_eq!(
+                apply_mode_for_install(platform, InstallKind::Npm, true),
+                UpdateApplyMode::ManualDirect
+            );
+            assert_eq!(
+                apply_mode_for_install(platform, InstallKind::Direct, false),
+                UpdateApplyMode::Automatic
+            );
+        }
+        assert_eq!(
+            apply_mode_for_install("windows", InstallKind::Npm, true),
+            UpdateApplyMode::ManualDirect
+        );
+        assert_eq!(
+            apply_mode_for_install("windows", InstallKind::Npm, false),
+            UpdateApplyMode::ManualNpm
+        );
+    }
+
+    #[test]
+    fn nix_managed_install_rejects_in_place_apply() {
+        let expected_err = "This installation is managed by Nix; update AskHuman through your flake or Nix profile instead of in-place self-update.";
+
+        let err = ensure_apply_allowed_for(UpdateApplyMode::Automatic, true).unwrap_err();
+        assert_eq!(err.to_string(), expected_err);
+
+        let err_manual = ensure_apply_allowed_for(UpdateApplyMode::ManualDirect, true).unwrap_err();
+        assert_eq!(err_manual.to_string(), expected_err);
+
+        assert!(ensure_apply_allowed_for(UpdateApplyMode::Automatic, false).is_ok());
+        assert!(ensure_apply_allowed_for(UpdateApplyMode::ManualDirect, false).is_err());
     }
 }

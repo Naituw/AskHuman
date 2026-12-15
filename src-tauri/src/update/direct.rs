@@ -134,6 +134,8 @@ async fn download_and_extract_platform_binary_from(
 async fn apply_unix(progress: Option<ProgressCb>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
+    super::ensure_automatic_apply_allowed()?;
+
     let (platform_pkg, expected_entry) = platform_package_and_entry()
         .ok_or_else(|| anyhow!("auto-update is unsupported on this platform"))?;
     let current = super::resolve_install_target().context("failed to resolve install target")?;
