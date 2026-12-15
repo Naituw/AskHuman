@@ -5,6 +5,11 @@ import AHCore
 // Marks and titles of sessions, as a Mac that owns them takes the edits of a phone (docs/specs/session-marks.md §4).
 
 extension MockBackend {
+    /// Makes the next session edit be refused with this reason, as a Mac would; `nil` takes it back.
+    public func setFailNextSessionEdit(_ reason: String?) {
+        failNextSessionEdit = reason
+    }
+
     public func editSessionMark(macId: String, agentKey: String, mark: MarkView?) async throws -> MarkView? {
         try requireMarksMac(macId)
         sessionEditCalls.append(SessionEditCall(macId: macId, agentKey: agentKey, mark: mark, title: nil))

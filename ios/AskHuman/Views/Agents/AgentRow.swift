@@ -10,6 +10,8 @@ struct AgentRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isWaiting: Bool { item.view.state == "waiting" }
+    /// The mark the Mac put on this session (docs/specs/session-marks.md).
+    private var mark: MarkView? { store.mark(of: item) }
 
     private var statusDotColor: Color? {
         switch item.view.state {
@@ -27,16 +29,17 @@ struct AgentRow: View {
                 let bounce: CGFloat = isWaiting && !reduceMotion
                     ? -2.5 * (sin(context.date.timeIntervalSinceReferenceDate * (.pi / 0.65)) * 0.5 + 0.5)
                     : 0
-                AgentBadge(agent: item.badgeAgent)
+                AgentBadge(agent: item.badgeAgent, mark: mark, cutout: cutoutColor)
                     .offset(y: bounce)
-                    .overlay(alignment: .bottomTrailing) {
+                    // The corner below the avatar is the mark's, so the state sits at the top (as on the Mac).
+                    .overlay(alignment: .topTrailing) {
                         if let statusDotColor {
                             Circle()
                                 .fill(statusDotColor)
                                 .frame(width: 9, height: 9)
                                 .padding(1.5)
                                 .background(Circle().fill(cutoutColor))
-                                .offset(x: 3, y: 3)
+                                .offset(x: 3, y: -3)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -46,6 +49,7 @@ struct AgentRow: View {
                     Text(verbatim: item.displayTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                    if let mark { MarkLabelPill(mark: mark) }
                     Spacer(minLength: 6)
                     // Read only: the Mac tells the phone about this Agent's first result.
                     if item.view.followed, !item.isEnded {

@@ -129,8 +129,10 @@ private struct HistoryList: View {
                 ) {
                     selection.wrappedValue = entry.id
                 }
+                .sessionMarkMenu(SessionMarkTarget(history: entry))
         } else {
             NavigationLink(value: entry.id) { HistoryRow(entry: entry, now: referenceDate, formerName: formerName) }
+                .sessionMarkMenu(SessionMarkTarget(history: entry))
         }
     }
 
@@ -188,13 +190,18 @@ private struct HistoryRow: View {
     /// The earlier title of the session that a search matched, shown under the row.
     var formerName: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         let isNote = entry.ask?.isNote == true
         let title = entry.sessionTitle ?? entry.request.agent.label
         let timestamp = HistoryTimestamp.format(entry.finishedAt, now: now)
+        let mark = store.mark(of: entry)
         HStack(alignment: .top, spacing: 12) {
-            AgentBadge(agent: entry.request.agent, size: 34, spoken: entry.sessionTitle != nil)
+            AgentBadge(
+                agent: entry.request.agent, size: 34, spoken: entry.sessionTitle != nil, mark: mark,
+                cutout: Color(.secondarySystemGroupedBackground)
+            )
             VStack(alignment: .leading, spacing: 4) {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 2) {
@@ -213,6 +220,7 @@ private struct HistoryRow: View {
                         Text(verbatim: title)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
+                        if let mark { MarkLabelPill(mark: mark) }
                         Spacer(minLength: 6)
                         Text(verbatim: timestamp)
                             .font(.caption)

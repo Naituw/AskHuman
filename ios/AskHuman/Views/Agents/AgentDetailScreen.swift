@@ -71,6 +71,9 @@ private struct AgentDetailContent: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(item.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { markButton }
+        }
         .actionBar {
             bottomBar(live: live)
         }
@@ -102,6 +105,25 @@ private struct AgentDetailContent: View {
             Text(problem ?? "")
         }
         .sensoryFeedback(.success, trigger: sentTick)
+    }
+
+    /// Opens the editor of the session's mark and title; a long press offers the rest of the menu, and a Mac that cannot be
+    /// asked says why.
+    private var markButton: some View {
+        let target = SessionMarkTarget(agent: item)
+        return Menu {
+            SessionMarkMenuContent(target: target)
+        } label: {
+            Image(systemName: store.mark(of: item) == nil ? "tag" : "tag.fill")
+        } primaryAction: {
+            if let block = store.sessionEditBlock(macId: item.macId) {
+                store.show(Banner(kind: .info, title: block.reason(macName: item.macName)))
+            } else {
+                store.markEditor = target
+            }
+        }
+        .accessibilityLabel("Edit Mark and Title")
+        .accessibilityIdentifier("agent-mark-button")
     }
 
     @ViewBuilder
@@ -164,15 +186,20 @@ private struct AgentHeader: View {
     let model: String?
     let reasoning: String?
     let speed: TaskSpeed?
+    @Environment(AppStore.self) private var store
 
     var body: some View {
+        let mark = store.mark(of: item)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                AgentBadge(agent: item.badgeAgent, size: 44)
+                AgentBadge(agent: item.badgeAgent, size: 44, mark: mark, cutout: Color(.systemGroupedBackground))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: item.displayTitle)
-                        .font(.headline)
-                        .lineLimit(3)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: item.displayTitle)
+                            .font(.headline)
+                            .lineLimit(3)
+                        if let mark { MarkLabelPill(mark: mark) }
+                    }
                     Text(verbatim: subtitle)
                         .font(.footnote)
                         .foregroundStyle(.secondary)

@@ -271,8 +271,10 @@ private struct InboxList: View {
             ) {
                 selection.wrappedValue = row.id
             }
+            .sessionMarkMenu(SessionMarkTarget(request: row.displayed), hidden: row.displayed.view == nil)
         } else {
             NavigationLink(value: row.id) { content }
+                .sessionMarkMenu(SessionMarkTarget(request: row.displayed), hidden: row.displayed.view == nil)
         }
     }
 

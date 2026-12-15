@@ -368,6 +368,19 @@ export function checkRetiredEnvNames(root = REPO_ROOT, files = undefined) {
   return errors;
 }
 
+// The mark icons of the iOS asset catalog are generated from the shapes the desktop windows draw.
+export function checkIosMarkIcons(root = REPO_ROOT) {
+  const script = path.join(root, "ios/Tools/mark-icons/make-mark-icons.mjs");
+  if (!existsSync(script)) return [];
+  try {
+    execFileSync(process.execPath, [script, "--check"], { cwd: root, encoding: "utf8", stdio: "pipe" });
+    return [];
+  } catch (error) {
+    const report = String(error.stderr || error.message).trim();
+    return report.split(/\r?\n/).filter(Boolean);
+  }
+}
+
 export function checkRustfmt(root = REPO_ROOT) {
   try {
     execFileSync(
@@ -393,6 +406,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["ios-webkit-overlay", () => checkIosWebKitOverlay(root)],
     ["retired-env-names", () => checkRetiredEnvNames(root)],
     ["session-mark-vocab-swift", () => checkVocabSwift(root)],
+    ["ios-mark-icons", () => checkIosMarkIcons(root)],
   ];
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);

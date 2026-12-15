@@ -597,6 +597,8 @@ struct RequestHeader: View {
     @State private var showSessionInfo = false
 
     private var sessionInfo: RequestSessionInfo? { item.view?.sessionInfo }
+    /// The mark the Mac put on the session that asks (docs/specs/session-marks.md).
+    private var mark: MarkView? { store.mark(of: item) }
     private var compactModel: String? {
         TaskTexts.compactModel(model: sessionInfo?.model, reasoning: sessionInfo?.reasoning)
     }
@@ -608,14 +610,17 @@ struct RequestHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AgentBadge(agent: item.summary.agent, size: 44)
+            AgentBadge(agent: item.summary.agent, size: 44, mark: mark, cutout: Color(.systemGroupedBackground))
             VStack(alignment: .leading, spacing: 2) {
                 if let title = item.sessionTitle {
                     // The session's title leads; who asks and where from moves into a small line beneath it.
-                    Text(verbatim: title)
-                        .font(.headline)
-                        .lineLimit(2)
-                        .accessibilityIdentifier("request-title")
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: title)
+                            .font(.headline)
+                            .lineLimit(2)
+                            .accessibilityIdentifier("request-title")
+                        if let mark { MarkLabelPill(mark: mark) }
+                    }
                     HStack(alignment: .center, spacing: 4) {
                         Text(verbatim: [item.summary.agent.label, item.summary.project.name, item.macName].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.footnote)
@@ -629,7 +634,10 @@ struct RequestHeader: View {
                         }
                     }
                 } else {
-                    Text(item.summary.agent.label).font(.headline)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(item.summary.agent.label).font(.headline)
+                        if let mark { MarkLabelPill(mark: mark) }
+                    }
                     HStack(alignment: .center, spacing: 4) {
                         HStack(spacing: 5) {
                             if !item.summary.project.name.isEmpty {
@@ -670,6 +678,7 @@ struct RequestHeader: View {
         }
         .contentShape(.rect)
         .onTapGesture { showSessionInfo = true }
+        .sessionMarkMenu(SessionMarkTarget(request: item), hidden: item.view == nil)
         .sheet(isPresented: $showSessionInfo) {
             SessionInfoSheet(detail: SessionInfoDetail(item: item))
                 .coversFind()

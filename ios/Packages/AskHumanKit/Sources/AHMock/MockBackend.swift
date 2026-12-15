@@ -380,13 +380,13 @@ public actor MockBackend: RemoteBackend {
                     notes: scenario.servesNotes, taskSkills: scenario != .outdated,
                     inlineAssets: scenario == .inlineAssets || scenario == .demo, messageRefs: scenario == .todoCollab,
                     sessionMarks: scenario == .marks
-                ), inbox: inbox,
+                ), inbox: scenario == .marks ? MockData.naming(sessionsOf: inbox) : inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,
                 brokerHost: "broker.example.com", agents: MockData.agents(now: date),
                 marks: scenario == .marks ? MockData.marks(now: date) : MarkBook()
             )
-            entries = MockData.history(now: date)
+            entries = scenario == .marks ? MockData.naming(sessionsOf: MockData.history(now: date)) : MockData.history(now: date)
             if scenario == .historyPictures { entries.insert(MockData.picturesHistoryEntry(now: date), at: 0) }
             if scenario == .find { entries.insert(MockData.findHistoryEntry(now: date), at: 0) }
         case .empty:

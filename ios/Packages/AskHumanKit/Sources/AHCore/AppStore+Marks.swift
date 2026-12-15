@@ -54,6 +54,27 @@ extension AppStore {
     }
 }
 
+/// The session a mark and title editor works on.
+public struct SessionMarkTarget: Identifiable, Equatable, Sendable {
+    public var macId: String
+    public var macName: String
+    /// `{kind}:{sessionId}`.
+    public var agentKey: String
+    public var agent: AgentRef
+    /// The title the lists show for the session now, when it has one.
+    public var title: String?
+
+    public init(macId: String, macName: String, agentKey: String, agent: AgentRef, title: String?) {
+        self.macId = macId
+        self.macName = macName
+        self.agentKey = agentKey
+        self.agent = agent
+        self.title = title
+    }
+
+    public var id: String { macId + "|" + agentKey }
+}
+
 /// Why a session of a Mac cannot be edited from the phone right now.
 public enum SessionEditBlock: Sendable, Equatable {
     case unknownMac

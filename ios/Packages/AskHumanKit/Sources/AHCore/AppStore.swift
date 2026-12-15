@@ -221,6 +221,8 @@ public final class AppStore {
     public var agentFilter: AgentFilter = .all
     /// When the Agent of an Agent page last picked up the messages sent to it (by `AgentItem.id`).
     public private(set) var consumed: [String: Date] = [:]
+    /// The session whose mark and title the editor is open on (docs/specs/session-marks.md §6), or `nil`.
+    public var markEditor: SessionMarkTarget?
     /// The new task form while its sheet is open.
     public var taskComposer: TaskComposer? {
         didSet { lastTaskSkillsKey = nil }

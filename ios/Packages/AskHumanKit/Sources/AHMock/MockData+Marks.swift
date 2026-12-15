@@ -1,5 +1,6 @@
 import Foundation
 import AHProtocol
+import AHStore
 import AHCore
 
 /// Sample marks for the `marks` scenario (docs/specs/session-marks.md).
@@ -19,5 +20,31 @@ extension MockData {
             MarkEntry(key: officeAgentKey, glyph: "M", color: "violet", label: "migration", updatedAtMs: at - 1_000),
         ])
         return book
+    }
+
+    /// The session each request of the demo comes from, for the `marks` scenario: the demo's requests name none, so the
+    /// inbox and the History would show no marks.
+    private static let sessionOfRequest: [String: String] = [
+        "req-permission": workingAgentKey,
+        "req-migration": waitingAgentKey,
+        "req-select": officeAgentKey,
+        "req-next": idleAgentKey,
+        "req-old-1": workingAgentKey,
+    ]
+
+    public static func naming(sessionsOf inbox: [InboxItem]) -> [InboxItem] {
+        inbox.map { item in
+            var item = item
+            if let key = sessionOfRequest[item.requestId] { item.view?.agentKey = key }
+            return item
+        }
+    }
+
+    public static func naming(sessionsOf history: [HistoryEntry]) -> [HistoryEntry] {
+        history.map { entry in
+            var entry = entry
+            if let key = sessionOfRequest[entry.request.id] { entry.request.agentKey = key }
+            return entry
+        }
     }
 }

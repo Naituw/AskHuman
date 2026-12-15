@@ -13,6 +13,8 @@ struct InboxRow: View {
     var group: RequestPageRow?
     private var memberIDs: Set<String> { group.map { Set($0.members.map(\.id)) } ?? [item.id] }
     private var unread: Bool { group?.unread ?? item.unread }
+    /// The mark the Mac put on the session that asked (docs/specs/session-marks.md).
+    private var mark: MarkView? { store.mark(of: item) }
 
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -40,7 +42,7 @@ struct InboxRow: View {
                         }
                         .frame(width: 36, height: 36)
                 }
-                AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil)
+                AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil, mark: mark, cutout: cutoutColor)
                     .opacity(dotHeld && group == nil ? 0 : 1)
                     .animation(.easeOut(duration: 0.15), value: dotHeld)
             }
@@ -96,6 +98,7 @@ struct InboxRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // Reserve a readable piece of a long title when deciding whether the metadata fits.
                 title.frame(idealWidth: titleRoom, alignment: .leading)
+                if let mark { MarkLabelPill(mark: mark) }
                 if let group, group.question != nil { attachedCounts(group) }
                 Spacer(minLength: 0)
                 time
@@ -103,6 +106,7 @@ struct InboxRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 title
                 FlowLayout(spacing: 10, lineSpacing: 2) {
+                    if let mark { MarkLabelPill(mark: mark) }
                     if let group, group.question != nil { attachedCounts(group) }
                     time
                 }
