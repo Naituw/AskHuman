@@ -225,6 +225,7 @@ export default {
       },
       toggle: "Toggle sidebar",
       menu: "List actions",
+      more: "More",
       close: "Hide compact window",
       next: "New messages ↓",
       back: "Reply",
@@ -242,6 +243,18 @@ export default {
       copy: "Copy",
       enter: "Open AskHuman",
       new: "Unread messages",
+    },
+    // The general actions of a session's menus: the right-click menu of a list row and the page's "more" menu.
+    sessionTools: {
+      console: "View in Agent Window",
+      history: "View in History",
+      todos: "Project Todos",
+      folder: { mac: "Show Project in Finder", windows: "Show Project in File Explorer", linux: "Show Project in file manager" },
+      terminal: "Open Project in Terminal",
+      copyId: "Copy Session ID",
+      copied: "Session ID copied",
+      copyFailed: "Could not copy the session ID",
+      folderFailed: "Could not open this folder.",
     },
     inbox: {
       updating: "Updating AskHuman. Your input stays here, and submissions resume automatically.",

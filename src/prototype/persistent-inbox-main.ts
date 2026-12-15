@@ -78,6 +78,8 @@ function item(session: string, text: string, questions: Question[], minutes: num
   return {
     requestId: id, sequence, project: (remote ? "mac:" + remote + ":" : "") + "/Projects/" + project, lang: "zh", source: agent === "claude" ? "Claude Code" : "Codex",
     agentKind: agent, agentSessionId: sessions.get(session), agentSessionTitle: session, createdAtMs: Date.now() - minutes * 60_000,
+    // The daemon matches a session of this Mac strictly, which is what the Agent window opens on; another Mac's is not matched here.
+    ...(remote ? {} : { agentConsoleSessionId: sessions.get(session) }),
     ...(remote ? { origin: { kind: "remote", hostId: remote, hostName: remote, originRequestId: id,
       originProjectKey: project, displayProject: project, popupKind: "ask", bodyState:"ready" } as const } : {}),
     interaction: { type: "ask", request: { id, single: true, isMarkdown: true, selectOnly: note,
@@ -268,7 +270,7 @@ function mock() {
       case "popup_workspace": return workspace(args.action);
       case "popup_init": return { callerCwd: request.project, interaction: request.interaction, theme, alwaysOnTop:false,
         sourceName:request.source, project:request.project, projectName:request.project.split("/").pop(), agentKind:request.agentKind,
-        agentSessionId:request.agentSessionId, agentSessionTitle:request.agentSessionTitle, agentPid:1234, language:"zh",
+        agentSessionId:request.agentSessionId, agentConsoleSessionId:request.agentConsoleSessionId, agentSessionTitle:request.agentSessionTitle, agentPid:1234, language:"zh",
         speechLanguage:"auto", speechShortcut:"", popupSubmitKey:"cmdEnter", verticalQuestions:true, warm:false,
         createdAtMs:request.createdAtMs, origin:request.origin };
       case "popup_app_active": case "speech_available": return true;

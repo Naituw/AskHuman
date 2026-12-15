@@ -14,11 +14,13 @@ import { useI18n } from "vue-i18n";
 import InboxFadeText from "./InboxFadeText.vue";
 import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
+import SessionToolMenuItems from "./SessionToolMenuItems.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { AgentKind, PopupInboxRequest } from "../../lib/types";
 import { useSessionMarks } from "../../lib/useSessionMarks";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { pageCounts, type PageRow, type ProjectRows } from "./requestPageProjection";
+import { rowSessionTools, type SessionTool } from "./sessionTools";
 import type { InboxMotion } from "./inboxTransition";
 
 export interface MacFilterOption {
@@ -58,6 +60,8 @@ const emit = defineEmits<{
   unmark: [id: string];
   /** "All received" on a folded row: the id is the row's. */
   acknowledge: [id: string];
+  /** A general action chosen in the right-click menu of a row (the persistent window's): the id is the row's. */
+  rowTool: [tool: SessionTool, id: string];
   /** The small window's way back to the expanded one. */
   expand: [];
   /** A peek's way back to the small window. */
@@ -160,11 +164,13 @@ const rowMark = (row: PageRow) => {
   return target ? markOf(target.agentKind, target.sessionId, target.hostId) : null;
 };
 // A folded row has a right-click menu with the actions of its hover icons (H3), and a row of a session has the menu of its mark.
-// A row with neither still answers, with the reason there is no mark to set, rather than doing nothing.
+// The persistent window's menu begins with the general actions of the session (sessionTools.ts), the page's own tools for any
+// row. A row with no mark to set still answers, with the reason, rather than doing nothing.
 const hasRowActions = (row: PageRow) => isFolded(row) && (!props.persistent || row.canAcknowledgeAll);
 const menu = ref<{ key: string; x: number; y: number } | null>(null);
 const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => row.rowKey === menu.value?.key));
 const menuTarget = computed(() => (menuRow.value ? markTarget(menuRow.value) : null));
+const menuTools = computed(() => (props.persistent && menuRow.value ? rowSessionTools(menuRow.value.face, menuRow.value.hostId) : []));
 function openMenu(event: MouseEvent, row: PageRow) {
   if (props.blocked) return;
   event.preventDefault();
@@ -386,6 +392,8 @@ function onNavigationMouseDown(event: MouseEvent) {
     </div>
     <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll" :row-actions="hasRowActions(menuRow)"
       @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))">
+      <SessionToolMenuItems v-if="menuTools.length" :tools="menuTools" @choose="tool => chooseFromMenu(row => emit('rowTool', tool, row.representativeId))" />
+      <div v-if="menuTools.length && (menuTarget || !hasRowActions(menuRow))" class="irm-separator" role="separator" />
       <SessionMarkMenuItems v-if="menuTarget" :agent-kind="menuTarget.agentKind" :session-id="menuTarget.sessionId" :host-id="menuTarget.hostId" @edit="editMark" @done="menu = null" />
       <button v-else-if="!hasRowActions(menuRow)" class="irm-item" type="button" role="menuitem" disabled data-testid="mark-unavailable">
         {{ t("sessionMarks.menu.unavailable") }}

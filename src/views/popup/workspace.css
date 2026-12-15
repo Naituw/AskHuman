@@ -202,7 +202,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .inbox-workspace:not(.inbox-expanded) .navbar { padding-left:70px; }
 .macos .inbox-workspace:not(.inbox-expanded) .navbar { padding-left:142px; }
-.workspace-heading { min-width:0; flex:1; gap:6px; container-type:inline-size; }
+.workspace-heading { --heading-gap:6px; min-width:0; flex:1; gap:var(--heading-gap); container-type:inline-size; }
 .inbox-workspace .workspace-heading .source-popover-anchor { display:flex; min-width:0; flex-shrink:1; }
 .workspace-heading .brand-chip, .workspace-heading button { max-width:100%; pointer-events:auto; border:0; box-shadow:none; font-size:12px; padding:4px; }
 .workspace-heading .source-popover-anchor:has(.workspace-session) { margin-inline-start:-5px; }
@@ -218,6 +218,21 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .workspace-heading .workspace-folder:is(:hover, [aria-expanded="true"]) { background:color-mix(in srgb,var(--text-primary) 11%,transparent); }
 .workspace-heading :is(.workspace-session,.workspace-folder):active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
+/* The "more" button ends the heading. Beside a project chip it is the second half of one capsule, drawn the way the footer's
+   previous / next control is: both halves share one fill and an inset rule runs between them, so the pair weighs what the chip
+   alone did. With no project chip it stays a plain icon, like the session chip, and pushes itself to the right edge. */
+.workspace-heading .workspace-more { flex:none; width:32px; height:32px; padding:0; margin-inline-start:auto; }
+.workspace-heading .workspace-more[aria-expanded="true"] { color:var(--text-primary); background:var(--ws-hover); }
+.workspace-heading .workspace-more.joined {
+  position:relative; margin-inline-start:calc(-1 * var(--heading-gap)); border-radius:0 var(--ws-radius) var(--ws-radius) 0; background:var(--ws-hover);
+}
+.workspace-heading .workspace-more.joined:is(:hover, [aria-expanded="true"]) { background:color-mix(in srgb,var(--text-primary) 11%,transparent); }
+.workspace-heading .workspace-more.joined:active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
+.workspace-heading .workspace-more.joined::before {
+  position:absolute; content:""; top:8px; bottom:8px; left:0; width:var(--hairline); background:var(--ws-rule);
+}
+/* The project chip is the first half of that capsule: its right corners are the button's to give. */
+.workspace-heading .workspace-folder { border-radius:var(--ws-radius) 0 0 var(--ws-radius); }
 
 .workspace-session strong, .workspace-folder span, .workspace-host { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .workspace-host { display:inline-flex; align-items:center; gap:4px; }

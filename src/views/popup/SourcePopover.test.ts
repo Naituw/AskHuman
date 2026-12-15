@@ -133,6 +133,36 @@ describe("source information cards",()=>{
       const project=start("project");await hover(project);
       expect(mocks.timeline).not.toHaveBeenCalled();
     });
+    it("keeps the history when the Agent's facts cannot be read",async()=>{
+      mocks.timeline.mockResolvedValue(periods);
+      mocks.agent.mockRejectedValue(new Error("popup request is no longer pending"));
+      const wrapper=start();await hover(wrapper);
+      const section=document.querySelector('[data-testid="source-titles"]')!;
+      expect([...section.querySelectorAll(".stl-title")].map(node=>node.textContent)).toEqual(["Native task name","Hopper analysis","Fix popup"]);
+      expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("current-model");
+    });
+    it("draws the history without waiting for slow facts, and the facts when they arrive",async()=>{
+      mocks.timeline.mockResolvedValue(periods);
+      let resolve!:(value:unknown)=>void;
+      mocks.agent.mockReturnValueOnce(new Promise(r=>{resolve=r;}));
+      const wrapper=start();await hover(wrapper);
+      expect(document.querySelector('[data-testid="source-titles"]')).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("late-model");
+      resolve({ model:"late-model" });await flushPromises();
+      expect(document.querySelector('[data-testid="source-titles"]')).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("late-model");
+    });
+    it("drops a history that arrives after the card has closed",async()=>{
+      let resolve!:(value:unknown)=>void;
+      mocks.timeline.mockReturnValueOnce(new Promise(r=>{resolve=r;}));
+      const wrapper=start();await hover(wrapper);
+      await wrapper.setProps({active:false});
+      resolve(periods);await flushPromises();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      await wrapper.setProps({active:true});mocks.timeline.mockResolvedValue([]);
+      await hover(wrapper);
+      expect(document.querySelector('[data-testid="source-titles"]')).toBeNull();
+    });
     it("closes the card once it has opened History",async()=>{
       mocks.timeline.mockResolvedValue(periods);
       const wrapper=start();await hover(wrapper);
