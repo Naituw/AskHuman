@@ -57,8 +57,9 @@
   flex: none; display: flex; align-items: center; gap: 9px; height: var(--ws-heading); padding: 0 12px 0 var(--ws-gutter);
   box-sizing: border-box;
 }
-.agent-ws.side-hidden .ws-head { padding-left: 150px; }
-.windows .agent-ws.side-hidden .ws-head { padding-left: 90px; }
+/* With the sidebar hidden the header gives way to the two buttons at the left edge, and on a Mac also to the traffic lights. */
+.agent-ws.side-hidden .ws-head { padding-left: 90px; }
+.macos .agent-ws.side-hidden .ws-head { padding-left: 150px; }
 .ws-head > * { min-width: 0; }
 .ws-head .ws-head-badge.brand-badge { --size: 26px; flex: none; }
 .ws-head-title {
