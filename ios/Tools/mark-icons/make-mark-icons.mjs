@@ -56,7 +56,8 @@ function listFiles(dir, base = dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) listFiles(full, base, out);
-    else out.push(path.relative(base, full));
+    // Forward slashes on every platform: the keys of `wanted` are written that way.
+    else out.push(path.relative(base, full).split(path.sep).join("/"));
   }
   return out;
 }
@@ -70,7 +71,7 @@ export async function checkMarkIcons(root = REPO_ROOT) {
     if (!existsSync(full) || readFileSync(full, "utf8") !== text) errors.push(`${path.relative(root, full)} is stale`);
   }
   for (const file of listFiles(catalog)) {
-    if (!want.has(file)) errors.push(`${path.join("ios/AskHuman/Resources/Assets.xcassets/MarkIcons", file)} is not an icon of the vocabulary`);
+    if (!want.has(file)) errors.push(`${path.posix.join("ios/AskHuman/Resources/Assets.xcassets/MarkIcons", file)} is not an icon of the vocabulary`);
   }
   return errors.length
     ? [...errors, "run `node ios/Tools/mark-icons/make-mark-icons.mjs` after changing src/lib/sessionMarkIcons.ts"]
