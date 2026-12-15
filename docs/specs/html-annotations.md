@@ -74,7 +74,7 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 - **桌面端**：继续使用 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（无 `allow-same-origin`、`allow-top-navigation`、`allow-popups`、`allow-forms`、`allow-modals`），继续使用离线 CSP（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; ...`）。
 - **iOS 端**：
   - `.html` 附件与全屏内联 HTML（`WideBlockViewer`）：继续使用 `.nonPersistent()` `WKWebView` + 离线 CSP + `baseURL: nil`（opaque origin）。
-  - 消息流内联 ```` ```html preview ```` 卡片：内联卡片保持紧凑只读浏览，顶栏显示「标注」图标按钮与紫色数量角标（`N`），点击即以「元素」模式直接打开全屏 `WideBlockViewer`（全功能四段 Liquid Glass 工具栏 + 键盘上方悬浮 Liquid Glass 输入卡），退出后角标立即同步回消息流卡片（避免在嵌套 `WKWebView` + `iframe` 里与外层消息滚动手势打架）。
+  - 消息流内联 ```` ```html preview ```` 块：内联页面保持紧凑只读浏览（无痕呈现，页面里不画工具栏），页面上方一行安静的页眉里有「标注」图标按钮与紫色数量角标（`N`），点击即以「元素」模式直接打开全屏 `WideBlockViewer`（全功能四段 Liquid Glass 工具栏 + 键盘上方悬浮 Liquid Glass 输入卡），退出后角标立即同步回消息流（避免在嵌套 `WKWebView` + `iframe` 里与外层消息滚动手势打架）。手动展开的普通 ```` ```html ```` 块仍是带框卡片，顶栏保留原先的按钮。
 - **标注编辑器在宿主渲染（Host-Rendered Editor）**：输入批注的浮窗（桌面端 macOS 毛玻璃气泡 / iOS 端键盘上方悬浮 Monochrome Liquid Glass 输入卡）**严格渲染在沙箱外部的宿主视图树中**。沙箱内只上报高亮锚点矩形与文档坐标，由宿主计算避让摆放或平滑滚动避让并承载输入框。作者 HTML 的 CSS/JS 永远看不到、也无法伪造批注输入框。
 
 ### 3.2 抗作者脚本篡改的注入层
@@ -569,8 +569,11 @@ user_annotations:
     - `元素`：`scrollView.isScrollEnabled = true`（允许滚动找元素），**单指轻点**（通过 `touchstart`/`touchend` 直接拾取，兼容 Mobile WebKit 非交互节点）命中目标元素高亮并弹出底部输入卡；再次轻点已标注元素或点按 `①②③` 徽章（44pt 触控热区 + `touchend` 直连）直接重开该条编辑/删除卡。
     - `框选`：临时锁滚动（禁用 `isScrollEnabled` 与 `panGestureRecognizer`）并启用 `.interactiveDismissDisabled`，**单指拖曳**即可流畅画虚线框，松手即弹出底部输入卡；编辑态或切回其他工具立即恢复滚动。
     - `划字`：`scrollView.isScrollEnabled = true`，激活 `user-select: text !important` + `selectstart` 捕获拦截并监听 `selectionchange` 同步 `hasTextSelection`；用户长按唤起 iOS 原生选字放大镜与手柄，选定后通过自定义 `AnnotatableHtmlWKWebView.buildMenu` 菜单项 **「添加附注」** 触发底部输入卡并自动清空选区。
-- **内联 ```` ```html preview ```` 块（`WebMarkdownView.swift` + `WebPage.swift` + `render.js` + `WideBlockViewer.swift`）**：
-  - 消息流内联卡片顶栏显示「标注」图标按钮及实时紫色数量角标（`N`）；点按「标注」图标以「元素」模式直接拉起全屏 `WideBlockViewer`（点「展开」仍默认「浏览」模式），在全屏 `HtmlAnnotationWorkspaceView` 中使用与 `.html` 附件完全一致的 Liquid Glass Dock 与底部输入卡；关闭全屏返回消息流，内联卡片角标与底部「附注」列表（含每行一键删除图标与左滑删除）自动更新。
+- **内联 ```` ```html preview ```` 块（`WebMarkdownView.swift` + `render.js` + `style.css` + `WideBlockViewer.swift`）**：
+  - **无痕呈现（自动预览专属）**：与桌面同一套规则——页面没有自己的外壳，沿用消息的字体（随 Dynamic Type）与颜色，背景透明，高度随内容自适应（上限 1600，更高时在块内滚动），页面拿到与桌面同名的主题变量（`--background` 取该块背后实际绘制的底色）；一条消息里前 4 个自动预览立即绘制，之后的以源码态开始并给出提示。手动展开的普通 ```` ```html ```` 块仍是带框卡片，顶栏保留原先的四个按钮。
+  - **静态页眉行（自动预览专属）**：每个自动预览上方一行小字——左边是说明文字「HTML 预览」，右边直接是图标按钮 `[ 源码 | 标注 (N) | 展开 | 复制 ]`（「源码」切换预览与源码，处于源码态时高亮；「标注」仅当 `annotatable && !readonly` 或已有标注时出现，有标注时带紫色数量角标）。这一行没有卡片的填充与分隔线，**不吸顶、不悬浮、不跟随**，随正文一起滚走，所以连续几个预览读起来是「正文 + 每块上方一行小字」，而不是几个各带控件的卡片。按钮热区 40 × 36pt（图标 17pt），最右一个与正文右缘对齐；页眉行就是页内的 DOM 栏（与代码块、表格的栏同一套按钮与手势），只在样式上更安静。比屏幕还高的预览，页眉只在块顶：读到中段时要回到块顶，或随时点「展开」。
+  - **为什么不用悬浮控件**：试过两版后定下的取舍（2026-12，真机上看过）。先做过 App 在网页上叠一层原生圆形玻璃按钮 +「⋯」菜单，高块里还吸附跟随；结果是连续三个预览就有三个圆钮，显得杂乱，吸附跟随的按钮打扰阅读。这也不合 Liquid Glass 的用法——Apple 建议玻璃只用于浮在内容之上的导航层，避免与内容在静止时相交。动作直接摆出来而不收进菜单，是因为只有四个，且「标注」要让人一眼找到（系统的下拉菜单指南也不建议把主要动作藏进菜单）。
+  - 点「标注」以「元素」模式直接拉起全屏 `WideBlockViewer`（点「展开」仍默认「浏览」模式），在全屏 `HtmlAnnotationWorkspaceView` 中使用与 `.html` 附件完全一致的 Liquid Glass Dock 与底部输入卡；关闭全屏返回消息流，页眉上的数量与底部「附注」列表（含每行一键删除图标与左滑删除）自动更新。展开的全屏视图暂未提供这些主题变量，用了变量的页面展开后样式会与消息里的预览不同。
 
 - **浏览选字（H11）**。长按网页文字后，系统菜单在「复制」旁提供「添加附注」。从内联预览进入全屏时继承选区。已展开的网页和 HTML 附件直接打开当前页的编辑卡。
 

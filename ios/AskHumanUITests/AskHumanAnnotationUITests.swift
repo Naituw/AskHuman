@@ -234,6 +234,116 @@ final class AskHumanAnnotationUITests: XCTestCase {
         shot("file-saved")
     }
 
+    // MARK: the bar over an auto HTML preview
+
+    /// The buttons of the bars the page puts over its previews, by name (the page is in English in these tests).
+    private func barButtons(_ name: String) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "label == %@", name))
+    }
+
+    /// The source button is a toggle (pressed while the source is up), which the accessibility tree has as a switch
+    /// whose value is 0 or 1.
+    private func sourceSwitches(_ name: String) -> XCUIElementQuery {
+        app.switches.matching(NSPredicate(format: "label == %@", name))
+    }
+
+    /// `req-html-run` has three previews in a row, then one taller than the screen. Each has its own quiet line over it
+    /// (docs/specs/html-annotations.md §7.2): the buttons are as big as a finger needs, and line up at the right edge.
+    func testARunOfPreviewsHasOneQuietBarOverEach() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html-run", "-AHWebMarkdown", "YES"])
+        XCTAssertTrue(barButtons("Expand").element(boundBy: 0).waitForExistence(timeout: 30), "the first bar did not appear")
+        XCTAssertTrue(eventually { barButtons("Expand").count == 4 }, "the four previews do not have four bars")
+        XCTAssertEqual(sourceSwitches("Show HTML source").count, 4, "the source button is not on every bar")
+        for name in ["Annotate", "Expand", "Copy"] {
+            XCTAssertEqual(barButtons(name).count, 4, "\(name) is not on every bar")
+        }
+        let first = barButtons("Expand").element(boundBy: 0).frame
+        XCTAssertGreaterThanOrEqual(first.width, 39.5, "a button is narrower than a finger")
+        XCTAssertGreaterThanOrEqual(first.height, 35.5, "a button is lower than a finger")
+        let edges = (0..<3).map { barButtons("Copy").element(boundBy: $0).frame.maxX }
+        XCTAssertLessThan((edges.max() ?? 0) - (edges.min() ?? 0), 1, "the bars do not end at the same edge")
+        shot("preview-bars")
+    }
+
+    /// A bar is a line of the message: it goes with the text, and nothing of it stays on the screen while the preview
+    /// under it (taller than the screen) is read. The tree has the elements that are off the screen too, with their
+    /// frames, so the bar is followed up to the top of the page and past it.
+    func testTheBarOfATallPreviewGoesWithTheText() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html-run", "-AHWebMarkdown", "YES"])
+        XCTAssertTrue(eventually(30) { barButtons("Expand").count == 4 })
+        let tall = barButtons("Expand").element(boundBy: 3)
+        let start = tall.frame.minY
+        var passed = false
+        for step in 1...16 {
+            app.swipeUp(velocity: .slow)
+            Thread.sleep(forTimeInterval: 0.4)
+            // About where the preview is being read, in the middle of the screen.
+            if step == 4 { shot("preview-bar-tall-read") }
+            if tall.frame.maxY < 110 { passed = true; break }
+        }
+        XCTAssertTrue(passed, "the bar stayed on the screen while the preview was read")
+        XCTAssertFalse(inReach(tall), "the bar is still where the message is read")
+        XCTAssertLessThan(tall.frame.minY, start, "the bar did not go up with the text")
+    }
+
+    /// Expand opens the preview in the full-screen view, and so does Annotate (with the element tool up, which the
+    /// screenshot shows: the dock has no state a test can read).
+    func testTheButtonsOfTheBarOpenTheFullScreenView() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html-run", "-AHWebMarkdown", "YES"])
+        let expand = barButtons("Expand").element(boundBy: 0)
+        XCTAssertTrue(expand.waitForExistence(timeout: 30))
+        expand.tap()
+        XCTAssertTrue(element("html-tool-browse").waitForExistence(timeout: 10), "Expand did not open the preview")
+        shot("preview-expanded")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(gone("html-tool-browse"), "the full-screen view did not close")
+        let annotate = barButtons("Annotate").element(boundBy: 0)
+        XCTAssertTrue(annotate.waitForExistence(timeout: 10))
+        annotate.tap()
+        XCTAssertTrue(element("html-tool-element").waitForExistence(timeout: 10), "Annotate did not open the preview")
+        shot("preview-annotate")
+    }
+
+    /// The source button swaps a preview for its source and back, and the button says which way it goes.
+    func testTheSourceButtonSwitchesAPreviewToItsSource() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html-run", "-AHWebMarkdown", "YES"])
+        let source = sourceSwitches("Show HTML source").element(boundBy: 0)
+        XCTAssertTrue(source.waitForExistence(timeout: 30))
+        XCTAssertEqual(source.value as? String, "0", "the source is up before it was asked for")
+        source.tap()
+        let code = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", ".kpis")).firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 6), "the source did not appear")
+        shot("preview-source")
+        let back = sourceSwitches("Show HTML preview").element(boundBy: 0)
+        XCTAssertTrue(back.exists, "the button does not offer the preview")
+        XCTAssertEqual(back.value as? String, "1", "the button is not pressed while the source is up")
+        back.tap()
+        XCTAssertTrue(eventually(8) { !code.exists }, "the source is still there")
+        XCTAssertEqual(sourceSwitches("Show HTML source").count, 4, "the button does not offer the source again")
+    }
+
+    /// A note written on a preview is on its Annotate button, in its name and as a number.
+    func testAnnotateSaysHowManyNotesItsPreviewHas() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html", "-AHWebMarkdown", "YES"])
+        XCTAssertTrue(barButtons("Annotate").element(boundBy: 0).waitForExistence(timeout: 30))
+        XCTAssertEqual(barButtons("Annotate (1)").count, 0, "the button has a count before any note")
+        let preview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "点击右上角展开")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 14))
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.25)).press(forDuration: 1.2)
+        // The first press after a cold start of the simulator can take a while to raise its menu.
+        guard let add = pollFor("Add annotation", seconds: 8) else { return XCTFail("Missing inline annotation menu") }
+        add.tap()
+        let field = requireElement("html-note-field", timeout: 8)
+        field.tap()
+        field.typeText("A note")
+        requireElement("html-note-save").tap()
+        XCTAssertTrue(element("html-tool-browse").waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
+        let said = eventually(8) { barButtons("Annotate (1)").count == 1 }
+        shot("preview-count")
+        XCTAssertTrue(said, "the button does not say that its preview has a note")
+    }
+
     // MARK: the bar's button
 
     func testTheBarHasNoAnnotationsButtonUntilANoteIsWritten() {

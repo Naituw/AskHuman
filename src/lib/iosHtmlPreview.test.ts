@@ -4,7 +4,7 @@
  * own. Here the real script runs in jsdom (without the app behind it: the frame then carries its document as a data
  * URL) and the document it hands to the page is read back.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import markdownHtmlScript from "../../ios/AskHuman/Resources/WebMarkdown/markdownHtml.js?raw";
 import markdownItScript from "../../ios/AskHuman/Resources/WebMarkdown/markdown-it.min.js?raw";
 import renderScript from "../../ios/AskHuman/Resources/WebMarkdown/render.js?raw";
@@ -178,6 +178,115 @@ describe("an auto html preview on the phone", () => {
     const page = boot();
     page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false });
     expect(documentOf(autoFrame())).toContain('document.documentElement.style.overflowY=h>1600?"auto":"hidden";');
+  });
+});
+
+/**
+ * An auto preview carries the same kind of bar as the other blocks of a message; `style.css` makes it a quiet line above
+ * the page (no card, nothing floating). Here the app is a few recording handlers.
+ */
+describe("the bar of an auto html preview on the phone", () => {
+  let sent: Record<string, unknown[]>;
+
+  beforeEach(() => {
+    sent = {};
+    // Only the handlers the buttons reach: with `registerHtml` the page would hand its documents to the app, which is
+    // not here.
+    const handler = (name: string) => ({ postMessage: (body: unknown) => (sent[name] ??= []).push(body) });
+    (window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { expand: handler("expand"), copy: handler("copy"), height: handler("height") },
+    };
+  });
+
+  afterEach(() => {
+    delete (window as unknown as { webkit?: unknown }).webkit;
+  });
+
+  const last = <T,>(list: T[] | undefined): T | undefined => list?.[list.length - 1];
+  const blocksOf = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".html-preview-block")];
+  const buttonsOf = (block: HTMLElement): HTMLButtonElement[] => [...block.querySelectorAll<HTMLButtonElement>(".blk-bar > button")];
+  const labelsOf = (block: HTMLElement): Array<string | null> => buttonsOf(block).map(b => b.getAttribute("aria-label"));
+  const threePreviews = [0, 1, 2].map(i => fence("html preview", `<p>${i}</p>`)).join("\n\n");
+
+  it("is a line above the page: the caption, then source, annotate, expand and copy", () => {
+    const page = boot();
+    page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false, allowsHtmlAnnotations: true });
+    const block = blocksOf()[0];
+    const bar = block.querySelector(".blk-bar") as HTMLElement;
+    expect(block.firstElementChild).toBe(bar);
+    expect(bar.querySelector("span")?.textContent).toBe("HTML preview");
+    expect(labelsOf(block)).toEqual(["Show HTML source", "Annotate", "Expand", "Copy"]);
+    expect(block.classList.contains("is-seamless")).toBe(true);
+    expect(block.classList.contains("has-bar")).toBe(true);
+  });
+
+  it("is on every one of a run of previews, and each asks for its own", () => {
+    const page = boot();
+    page.AH.render(threePreviews, { dark: false, allowsHtmlAnnotations: true });
+    const blocks = blocksOf();
+    expect(blocks).toHaveLength(3);
+    blocks.forEach(block => expect(labelsOf(block)).toEqual(["Show HTML source", "Annotate", "Expand", "Copy"]));
+    buttonsOf(blocks[2])[2].click();
+    expect(last(sent.expand)).toEqual({ kind: "html", title: "HTML preview", text: "<p>2</p>\n", blockIndex: 2 });
+  });
+
+  it("opens the full-screen view in the element tool for Annotate, and copies the source for Copy", () => {
+    const page = boot();
+    page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false, allowsHtmlAnnotations: true });
+    const [, annotate, , copy] = buttonsOf(blocksOf()[0]);
+    annotate.click();
+    expect(last(sent.expand)).toEqual({ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0, initialTool: "element" });
+    copy.click();
+    expect(last(sent.copy)).toBe("<p>hello</p>\n");
+  });
+
+  it("turns a preview to its source and back, and says so on the button", () => {
+    const page = boot();
+    page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false });
+    const block = blocksOf()[0];
+    const toggle = buttonsOf(block)[0];
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    toggle.click();
+    expect(block.classList.contains("show-source")).toBe(true);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Show HTML preview");
+    toggle.click();
+    expect(block.classList.contains("show-source")).toBe(false);
+    expect(toggle.getAttribute("aria-label")).toBe("Show HTML source");
+  });
+
+  it("starts the fifth preview of a message as source, and draws it when its source button is turned off", () => {
+    const page = boot();
+    const five = Array.from({ length: 5 }, (_, i) => fence("html preview", `<p>${i}</p>`)).join("\n\n");
+    page.AH.render(five, { dark: false });
+    const blocks = blocksOf();
+    expect(blocks.map(b => b.classList.contains("show-source"))).toEqual([false, false, false, false, true]);
+    expect(blocks[4].querySelector("iframe")).toBeNull();
+    expect(blocks[4].querySelector(".html-preview-status")).not.toBeNull();
+    const toggle = buttonsOf(blocks[4])[0];
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    toggle.click();
+    expect(blocks[4].querySelector("iframe")).not.toBeNull();
+    expect(blocks[4].querySelector(".html-preview-status")).toBeNull();
+  });
+
+  it("shows the number of notes on Annotate, and has no Annotate while there is nothing to annotate with", () => {
+    const page = boot();
+    page.AH.render(threePreviews, { dark: false, allowsHtmlAnnotations: false, htmlAnnotationCounts: { "1": 3 } });
+    const [first, second] = blocksOf();
+    const annotate = (block: HTMLElement) => block.querySelector<HTMLButtonElement>(".html-annotate-btn") as HTMLButtonElement;
+    // Annotating is not allowed: only a preview that already has notes keeps the button, to read them.
+    expect(annotate(first).hidden).toBe(true);
+    expect(annotate(second).hidden).toBe(false);
+    expect(annotate(second).getAttribute("aria-label")).toBe("Annotate (3)");
+    expect(annotate(second).querySelector(".blk-btn-badge")?.textContent).toBe("3");
+    expect(annotate(second).classList.contains("has-count")).toBe(true);
+  });
+
+  it("is only in the page: nothing is told to the app to float over a preview", () => {
+    const page = boot();
+    page.AH.render(threePreviews, { dark: false, allowsHtmlAnnotations: true });
+    expect(Object.keys(sent).filter(name => name !== "height")).toEqual([]);
   });
 });
 

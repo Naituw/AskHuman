@@ -418,6 +418,42 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   min-height: 0;
   margin: -5px;
 }
+/* The bar of an auto preview is a line above it, not the header of a card: the caption on the left, the actions on the
+   right, no fill and no rule. It scrolls with the text and never floats, so a run of previews reads as text with one
+   quiet row over each. The buttons are 40 x 36 pt to be hit; the glyphs are smaller and the last one ends at the right
+   edge of the text column. Every selector names the three classes of this block so that it outranks the rules all bars
+   share (`.has-bar > .blk-bar`, the file-type icon that link-icons.css puts on the caption of an html block) without
+   `!important`, and leaves the bars of code blocks and tables as they are. */
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar {
+  position: static;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span {
+  font-family: inherit;
+  font-size: 1em;
+}
+/* The file-type icon the bar of an html code block carries is dropped: the caption already says what this is, and the row
+   stays in one colour. */
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span:first-child::before {
+  content: none;
+  padding: 0;
+  background: none;
+}
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar button {
+  width: 40px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 10px;
+}
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar button:last-child { margin-right: -11px; }
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar .blk-ico { width: 17px; height: 17px; }
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar .blk-btn-badge { top: 2px; right: 3px; }
+/* The source is a block of its own below the bar, not the body of an attached card. */
+.html-preview-block.html-preview-rendered.is-seamless > pre { border-radius: 10px; }
 .html-preview-status {
   color: var(--fg2);
   font-size: 0.8em;
