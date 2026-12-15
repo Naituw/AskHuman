@@ -330,6 +330,8 @@ public struct EngineState: Sendable, Equatable {
     public var taskTodos: [String: [TodoOption]]
     /// Tasks created from this phone, newest first.
     public var tasks: [TaskProgress]
+    /// The marks the Macs put on their sessions (docs/specs/session-marks.md).
+    public var marks: MarkBook
 
     public init(
         phase: ConnectionPhase = .idle, foreground: Bool = false, macs: [MacState] = [], inbox: [InboxItem] = [],
@@ -337,7 +339,7 @@ public struct EngineState: Sendable, Equatable {
         pairing: PairingState? = nil, clockSkew: Bool = false, push: PushStatus = .noToken, historyRevision: Int = 0,
         traffic: TrafficStats? = nil, brokerTraffic: BrokerTraffic? = nil, trafficStorageIssue: Bool = false, brokerHost: String? = nil, agents: [AgentItem] = [], watches: [String: WatchState] = [:],
         taskOptions: [String: TaskOptionsState] = [:], taskSkills: [TaskSkillsKey: TaskSkillsState] = [:],
-        taskTodos: [String: [TodoOption]] = [:], tasks: [TaskProgress] = []
+        taskTodos: [String: [TodoOption]] = [:], tasks: [TaskProgress] = [], marks: MarkBook = MarkBook()
     ) {
         self.phase = phase
         self.foreground = foreground
@@ -358,6 +360,7 @@ public struct EngineState: Sendable, Equatable {
         self.taskSkills = taskSkills
         self.taskTodos = taskTodos
         self.tasks = tasks
+        self.marks = marks
     }
 }
 

@@ -57,13 +57,14 @@ extension PhoneEngine {
         // (`AppStore.showsLiveActivity`). `compression`: the list streams may arrive compressed (`AHEnvelope.open`).
         // `binary`: the phone opens binary envelopes and blob frames; the hello itself is JSON, because only its ack tells
         // whether the Mac does too (`MacRuntime.takesBinary`). `messageRefs`: the phone opens the links a message holds to
-        // a todo (docs/specs/todo-collaboration.md 6.3); a Mac without it writes them out as plain words.
+        // a todo (docs/specs/todo-collaboration.md 6.3); a Mac without it writes them out as plain words. `sessionMarks`:
+        // the phone draws the marks on sessions and edits them (docs/specs/session-marks.md §4).
         let hello = Hello(
             nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName,
             deviceIcon: DeviceIcon(wireValue: config.deviceIcon)?.rawValue,
             lifecycleResults: true, trafficUsage: true,
             leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true,
-            messageRefs: true
+            messageRefs: true, sessionMarks: true
         )
         if var plain = try? Plain(hello, nowMs: clock.nowMs()) {
             // The Mac references the envelope ID when it rejects hello for clock skew.
@@ -112,6 +113,10 @@ extension PhoneEngine {
         mac.slotRev = nil
         mac.away = nil
         mac.awayRev = nil
+        mac.marksRev = nil
+        // A Mac that says nothing of marks (an older build) has none to show: what the phone kept of its table is stale.
+        let droppedMarks = !ack.caps.sessionMarks && !mac.marks.isEmpty
+        if droppedMarks { mac.marks = [:] }
         // A Mac that restarted answers none of what was asked of its earlier self, and has not been told
         // what the user saw or received.
         mac.fetching = []
@@ -134,6 +139,7 @@ extension PhoneEngine {
         var meta = store.meta(macId: macId)
         meta.lastEpoch = ack.epoch
         meta.lastSeenAt = clock.now()
+        if droppedMarks { meta.marks = nil }
         store.saveMeta(meta, macId: macId)
         // Every session starts with the Mac getting the handle again: a message sent while the link was
         // going down, or dropped on the way, is otherwise lost for good, and nothing tells the phone.
@@ -210,6 +216,24 @@ extension PhoneEngine {
         mac.awayRev = state.rev
         mac.away = state
         macs[macId] = mac
+    }
+
+    /// The Mac's table of marks on its sessions (docs/specs/session-marks.md §4): the whole table each time, so a mark taken
+    /// off is simply missing from the next one. Revisions only grow within a session (`hello.ack` starts a new one), so an
+    /// older or repeated table is dropped. The Mac sends one right after `hello.ack` even when it has no marks, which is
+    /// how the phone drops a copy of a table that has since been emptied.
+    func onMarksState(_ macId: String, _ state: MarksState) {
+        guard var mac = macs[macId], mac.epoch != nil, mac.caps?.sessionMarks == true else { return }
+        if let last = mac.marksRev, state.rev <= last { return }
+        mac.marksRev = state.rev
+        let table = Dictionary(state.marks.map { ($0.key, $0) }, uniquingKeysWith: { _, later in later })
+        let changed = table != mac.marks
+        mac.marks = table
+        macs[macId] = mac
+        guard changed else { return }
+        var meta = store.meta(macId: macId)
+        meta.marks = state.marks
+        store.saveMeta(meta, macId: macId)
     }
 
     func onError(_ macId: String, _ error: ErrorBody) async {

@@ -26,22 +26,8 @@ export const ICON_PREFIX = "i:";
 /** The glyph of a mark that only has a colour. */
 export const DEFAULT_GLYPH = `${ICON_PREFIX}circle`;
 
-/**
- * The fills of the colour ids. They share one luminance, so white on any of them reads alike and no colour shouts
- * over the others.
- */
-export const MARK_COLOR_HEX: Record<MarkColor, string> = {
-  red: "#DD313D",
-  orange: "#C45413",
-  gold: "#9E6C08",
-  green: "#2A8549",
-  teal: "#178479",
-  blue: "#1E75D8",
-  indigo: "#646ADB",
-  violet: "#965ACB",
-  pink: "#D03984",
-  slate: "#6A7787",
-};
+/** The fills of the colour ids: `colorHex` of the vocabulary (it explains why they share one luminance). */
+export const MARK_COLOR_HEX = vocab.colorHex as Record<MarkColor, string>;
 
 type Range = [number, number];
 const EMOJI = vocab.emojiRanges as Range[];

@@ -99,6 +99,9 @@ public actor MockBackend: RemoteBackend {
         /// The demo with one request left, and a finished one in the History tab, whose texts and attachments (Markdown, text, HTML,
         /// a diff, a PDF, a file of 9 MB) all say "lighthouse" a known number of times (`MockData+Find.swift`): for the search.
         case find
+        /// The demo, with both Macs on an AskHuman that marks sessions (`caps.sessionMarks`; docs/specs/session-marks.md):
+        /// five sessions carry a mark (a letter, an icon, with and without a label) and the others can be given one.
+        case marks
 
         var servesNotes: Bool {
             switch self {
@@ -187,6 +190,18 @@ public actor MockBackend: RemoteBackend {
         public var note: String?
     }
     public internal(set) var awayCalls: [AwayCall] = []
+
+    // Session marks and titles (`MockBackend+Marks.swift`).
+    /// A change of a mark or a title as the mock received it (for tests).
+    public struct SessionEditCall: Equatable, Sendable {
+        public var macId: String
+        public var agentKey: String
+        public var mark: MarkView?
+        public var title: String?
+    }
+    public internal(set) var sessionEditCalls: [SessionEditCall] = []
+    /// Makes the next session edit be refused with this reason, as a Mac would (a one-shot).
+    public var failNextSessionEdit: String?
 
     // Todos (`MockBackend+Todos.swift`).
     var todoRows: [String: [TodoProjectRow]] = [:]
@@ -314,7 +329,7 @@ public actor MockBackend: RemoteBackend {
         case .demo, .agentResults, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
              .todoPick, .todoCollab, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
-             .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews, .find:
+             .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews, .find, .marks:
             let inbox: [InboxItem]
             switch scenario {
             case .caughtUp: inbox = []
@@ -363,11 +378,13 @@ public actor MockBackend: RemoteBackend {
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
                     notes: scenario.servesNotes, taskSkills: scenario != .outdated,
-                    inlineAssets: scenario == .inlineAssets || scenario == .demo, messageRefs: scenario == .todoCollab
+                    inlineAssets: scenario == .inlineAssets || scenario == .demo, messageRefs: scenario == .todoCollab,
+                    sessionMarks: scenario == .marks
                 ), inbox: inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,
-                brokerHost: "broker.example.com", agents: MockData.agents(now: date)
+                brokerHost: "broker.example.com", agents: MockData.agents(now: date),
+                marks: scenario == .marks ? MockData.marks(now: date) : MarkBook()
             )
             entries = MockData.history(now: date)
             if scenario == .historyPictures { entries.insert(MockData.picturesHistoryEntry(now: date), at: 0) }

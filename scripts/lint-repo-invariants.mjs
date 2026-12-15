@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkVocabSwift } from "./gen-session-mark-vocab-swift.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, "..");
@@ -391,6 +392,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["agent-doc-links", () => checkAgentDocLinks(root)],
     ["ios-webkit-overlay", () => checkIosWebKitOverlay(root)],
     ["retired-env-names", () => checkRetiredEnvNames(root)],
+    ["session-mark-vocab-swift", () => checkVocabSwift(root)],
   ];
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);

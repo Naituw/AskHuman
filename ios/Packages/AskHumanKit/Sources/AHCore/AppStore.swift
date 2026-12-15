@@ -130,6 +130,7 @@ public final class AppStore {
     var inboxSlice: [InboxItem] = []
     var agentsSlice: [AgentItem] = []
     var watchesSlice: [String: WatchState] = [:]
+    var marksSlice = MarkBook()
     var syncStatusSlice: SyncStatus = EngineState().syncStatus
     var listReadinessSlice: ListReadiness = EngineState().listReadiness
     var foregroundSlice = false
@@ -452,6 +453,7 @@ public final class AppStore {
         if inboxSlice != next.inbox { inboxSlice = next.inbox }
         if agentsSlice != next.agents { agentsSlice = next.agents }
         if watchesSlice != next.watches { watchesSlice = next.watches }
+        if marksSlice != next.marks { marksSlice = next.marks }
         let nextSync = next.syncStatus
         if syncStatusSlice != nextSync { syncStatusSlice = nextSync }
         let nextReadiness = next.listReadiness

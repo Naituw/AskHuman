@@ -199,7 +199,10 @@ public actor PhoneEngine: RemoteBackend {
         started = true
         settings = vault.broker
         for record in vault.pairings() {
-            macs[record.macId] = MacRuntime(record: record, lastSeenAt: store.meta(macId: record.macId).lastSeenAt)
+            let meta = store.meta(macId: record.macId)
+            var runtime = MacRuntime(record: record, lastSeenAt: meta.lastSeenAt)
+            runtime.marks = Dictionary((meta.marks ?? []).map { ($0.key, $0) }, uniquingKeysWith: { _, later in later })
+            macs[record.macId] = runtime
         }
         // If setForeground(true) ran before start() finished loading vault settings/pairings, connect now.
         if foreground || !assetExports.isEmpty {
@@ -671,7 +674,10 @@ public actor PhoneEngine: RemoteBackend {
         mac.presence = presence
         if presence.o == 1 {
             mac.lastSeenAt = clock.now()
-            store.saveMeta(MacMeta(lastSeenAt: mac.lastSeenAt, lastEpoch: mac.epoch, follow: store.meta(macId: device).follow), macId: device)
+            var meta = store.meta(macId: device)
+            meta.lastSeenAt = mac.lastSeenAt
+            meta.lastEpoch = mac.epoch
+            store.saveMeta(meta, macId: device)
         }
         macs[device] = mac
         await evaluateHello(device)
@@ -749,6 +755,8 @@ public actor PhoneEngine: RemoteBackend {
             case ConfirmAck.type: await onConfirmAck(macId, try plain.body(as: ConfirmAck.self))
             case SlotState.type: onSlotState(macId, try plain.body(as: SlotState.self))
             case AwayState.type: onAwayState(macId, try plain.body(as: AwayState.self))
+            case MarksState.type: onMarksState(macId, try plain.body(as: MarksState.self))
+            case SessionEditResult.type: onSessionEditResult(macId, try plain.body(as: SessionEditResult.self))
             case AgentsSnapshot.type: await onAgentsSnapshot(macId, try plain.body(as: AgentsSnapshot.self))
             case AgentsDelta.type: await onAgentsDelta(macId, try plain.body(as: AgentsDelta.self))
             case FollowState.type: onFollowState(macId, try plain.body(as: FollowState.self))
@@ -913,7 +921,8 @@ public actor PhoneEngine: RemoteBackend {
             clockSkew: macs.values.contains(where: \.clockSkew),
             push: pushStatus, historyRevision: historyRevision, traffic: traffic, brokerTraffic: brokerTraffic(), trafficStorageIssue: trafficStorageIssue, brokerHost: activeSettings?.host,
             agents: agentItems(), watches: watches, taskOptions: taskOptions, taskSkills: taskSkills,
-            taskTodos: taskTodos, tasks: tasks
+            taskTodos: taskTodos, tasks: tasks,
+            marks: MarkBook(tables: macs.compactMapValues { $0.marks.isEmpty ? nil : $0.marks })
         )
     }
 
@@ -955,6 +964,11 @@ struct MacRuntime {
     /// The Mac's away state and its revision; both void with the session.
     var away: AwayState?
     var awayRev: UInt64?
+    /// The marks the Mac put on its sessions by key, as of its last table (docs/specs/session-marks.md §4). The table is
+    /// kept across sessions and across restarts (`MacMeta.marks`) as the last known copy; only its revision is void with
+    /// the session, so the first table of the next session is taken whatever its number.
+    var marks: [String: MarkEntry] = [:]
+    var marksRev: UInt64?
     var inboxRev: UInt64?
     /// Requests whose `request.get` is in the air. A question belongs to the session it was asked in: the
     /// answer to one that was still on its way when the session ended is not coming, so `resetSession()`
@@ -1010,6 +1024,7 @@ struct MacRuntime {
         slotRev = nil
         away = nil
         awayRev = nil
+        marksRev = nil
         inboxRev = nil
         fetching = []
         seenSent = []
