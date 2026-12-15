@@ -222,6 +222,10 @@ pub mod t {
     pub const AWAY_SET: &str = "away.set";
     pub const AWAY_SESSION_SET: &str = "away.session.set";
 
+    pub const MARKS_STATE: &str = "marks.state";
+    pub const SESSION_EDIT: &str = "session.edit";
+    pub const SESSION_EDIT_RESULT: &str = "session.edit.result";
+
     pub const TODO_PROJECTS_GET: &str = "todo.projects.get";
     pub const TODO_PROJECTS: &str = "todo.projects";
     pub const TODO_LIST_GET: &str = "todo.list.get";
@@ -378,6 +382,11 @@ pub struct Caps {
     /// (docs/specs/todo-collaboration.md 6.3). Older Macs do not send it. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub message_refs: bool,
+    /// The Mac sends the marks on its sessions (`marks.state`) to a device that said `Hello::session_marks`, and takes
+    /// `session.edit` for the mark and the title of a session (docs/specs/session-marks.md). Older Macs do not send
+    /// it, and the device then shows no marks and offers no way to edit one. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub session_marks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +520,10 @@ pub struct Hello {
     /// it the Mac writes each such link as plain text (`📌 label (#id)`), as before.
     #[serde(default, skip_serializing_if = "is_false")]
     pub message_refs: bool,
+    /// The device draws marks on sessions: the Mac sends it `marks.state`, on `hello` and on every change. Without it
+    /// the Mac sends none, so a device that predates marks hears nothing new.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub session_marks: bool,
 }
 msg!(Hello, t::HELLO);
 
@@ -542,7 +555,7 @@ msg!(ErrorBody, t::ERROR);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resync {
-    /// `inbox`, `agents`, `follow`, `slot` or `away`.
+    /// `inbox`, `agents`, `follow`, `slot`, `away` or `marks`.
     pub stream: String,
 }
 msg!(Resync, t::RESYNC);
@@ -1620,6 +1633,138 @@ pub struct AwaySessionSet {
 }
 msg!(AwaySessionSet, t::AWAY_SESSION_SET);
 
+// ---------------------------------------------------------------- session marks (docs/specs/session-marks.md)
+
+/// How many marks `marks.state` carries at most: the most recently written. The Mac keeps more (a thousand) for
+/// itself; a device only draws marks on the sessions it lists, which are recent ones, and the state has to stay small
+/// enough for one broker message.
+pub const MAX_SYNCED_MARKS: usize = 300;
+
+/// What a person put on a session: one text character or a built-in icon (`i:<name>`), a colour and a short label.
+/// The Mac that owns the session validates every mark before it stores one; a device draws what it is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkView {
+    pub glyph: String,
+    /// One of the colour ids of `src/lib/sessionMarkVocab.json`.
+    pub color: String,
+    /// Left out when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
+/// One row of the marks table: the mark and the session it is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkEntry {
+    /// `{kind}:{sessionId}`: the same string as `AgentView::key` and `RequestView::agent_key`.
+    pub key: String,
+    pub glyph: String,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Unix milliseconds: when the Mac wrote the mark.
+    pub updated_at_ms: u64,
+}
+
+/// The marks on the sessions of the Mac, newest [`MAX_SYNCED_MARKS`], in the order of their keys. Sent after `hello`, on
+/// every change and on `resync` of the `marks` stream, and only to a device that said `Hello::session_marks`. It is the
+/// whole table each time: it changes when a person edits, which is rare, so a device has nothing to merge and a mark
+/// taken off disappears with the next state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarksState {
+    pub rev: u64,
+    pub marks: Vec<MarkEntry>,
+}
+msg!(MarksState, t::MARKS_STATE);
+
+/// What one `session.edit` changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionEditOp {
+    /// Put a mark on the session, or take it off.
+    SetMark,
+    /// Give the session the title the person typed (it is pinned: the Agent's own naming stops).
+    SetTitle,
+}
+
+/// A person changes the mark or the title of a session of this Mac from another device, the way the editor of the
+/// Mac itself does. The Mac validates it, applies it and answers with `session.edit.result`; a device whose Mac did
+/// not say `Caps::session_marks` does not send it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEdit {
+    pub client_msg_id: String,
+    /// `{kind}:{sessionId}`.
+    pub agent_key: String,
+    pub op: SessionEditOp,
+    /// `setMark`: the mark to put on the session; left out to take the mark off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<MarkView>,
+    /// `setTitle`: the title the person typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+msg!(SessionEdit, t::SESSION_EDIT);
+
+/// Where a title went, as the Mac's own editor lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTitleLayer {
+    /// `askhuman`, `terminal` or `native`.
+    pub id: String,
+    /// `done`, `queued`, `skipped` or `failed`.
+    pub state: String,
+    /// Why, in English, for a tooltip or a log.
+    pub detail: String,
+    /// `native` only: when the Agent shows a title written to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+}
+
+/// The title as the Mac stored it (cleaned) and how far each layer got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTitleView {
+    pub title: String,
+    pub layers: Vec<SessionTitleLayer>,
+}
+
+/// What became of a `session.edit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEditResult {
+    pub client_msg_id: String,
+    pub agent_key: String,
+    pub op: SessionEditOp,
+    pub ok: bool,
+    /// Why it was refused, in plain English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `setMark`: the mark as stored; left out when it was taken off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<MarkView>,
+    /// `setTitle`: the title as stored and where it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<SessionTitleView>,
+}
+msg!(SessionEditResult, t::SESSION_EDIT_RESULT);
+
+impl SessionEditResult {
+    /// The refusal of `edit`.
+    pub fn refused(edit: &SessionEdit, error: impl Into<String>) -> Self {
+        Self {
+            client_msg_id: edit.client_msg_id.clone(),
+            agent_key: edit.agent_key.clone(),
+            op: edit.op,
+            ok: false,
+            error: Some(error.into()),
+            mark: None,
+            title: None,
+        }
+    }
+}
+
 // ---------------------------------------------------------------- todos (docs/specs/ios-todos.md §5)
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2574,6 +2719,9 @@ registry!(
     AwayState,
     AwaySet,
     AwaySessionSet,
+    MarksState,
+    SessionEdit,
+    SessionEditResult,
     TodoProjectsGet,
     TodoProjects,
     TodoListGet,
@@ -2773,6 +2921,7 @@ mod tests {
             inline_snapshot: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         assert!(serde_json::to_value(hello(false))
             .unwrap()
@@ -2790,6 +2939,86 @@ mod tests {
         let new: Hello =
             serde_json::from_value(serde_json::to_value(hello(true)).unwrap()).unwrap();
         assert!(new.lean_watch);
+    }
+
+    /// Marks are additive: a device that draws them says so in its hello and a Mac that sends them says so in its ack.
+    /// Both leave the bit out when it is false, so a peer from before marks reads these messages as it always did.
+    #[test]
+    fn the_session_marks_bit_is_additive_in_both_directions() {
+        let hello_of = |extra: serde_json::Value| -> Hello {
+            let mut body = serde_json::json!({
+                "nonce": "n", "proto": PROTO, "appVer": "1", "deviceName": "phone", "lifecycleResults": true
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(body).unwrap()
+        };
+        let old = hello_of(serde_json::json!({}));
+        assert!(!old.session_marks);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("sessionMarks")
+            .is_none());
+        let new = hello_of(serde_json::json!({"sessionMarks": true}));
+        assert!(new.session_marks);
+        assert_eq!(serde_json::to_value(&new).unwrap()["sessionMarks"], true);
+
+        let caps_of = |extra: serde_json::Value| -> Caps {
+            let mut body = serde_json::json!({
+                "newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(body).unwrap()
+        };
+        let old = caps_of(serde_json::json!({}));
+        assert!(!old.session_marks);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("sessionMarks")
+            .is_none());
+        let new = caps_of(serde_json::json!({"sessionMarks": true}));
+        assert!(new.session_marks);
+        assert_eq!(serde_json::to_value(&new).unwrap()["sessionMarks"], true);
+    }
+
+    /// What is empty is left out, so a table of marks stays small and a mark without a label has none on the wire.
+    #[test]
+    fn the_messages_of_session_marks_leave_out_what_is_empty() {
+        let state = MarksState {
+            rev: 3,
+            marks: vec![MarkEntry {
+                key: "claude:s1".into(),
+                glyph: "F".into(),
+                color: "blue".into(),
+                label: String::new(),
+                updated_at_ms: 1,
+            }],
+        };
+        assert!(serde_json::to_value(&state).unwrap()["marks"][0]
+            .get("label")
+            .is_none());
+
+        let take_off = SessionEdit {
+            client_msg_id: "m".into(),
+            agent_key: "claude:s1".into(),
+            op: SessionEditOp::SetMark,
+            mark: None,
+            title: None,
+        };
+        let body = serde_json::to_value(&take_off).unwrap();
+        assert_eq!(body["op"], "setMark");
+        assert!(body.get("mark").is_none() && body.get("title").is_none());
+
+        let refused = SessionEditResult::refused(&take_off, "the title is empty");
+        let body = serde_json::to_value(&refused).unwrap();
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "the title is empty");
+        assert!(body.get("mark").is_none() && body.get("title").is_none());
+        let back: SessionEditResult = serde_json::from_value(body).unwrap();
+        assert_eq!(back, refused);
     }
 
     /// The traffic reduction bits are additive (docs/specs/ios-traffic-reduction.md §4): a phone that shows the Agent
@@ -2818,6 +3047,7 @@ mod tests {
             inline_snapshot: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         let plain = serde_json::to_value(hello(false, false)).unwrap();
         assert!(plain.get("leanAgents").is_none() && plain.get("compression").is_none());
@@ -2859,6 +3089,7 @@ mod tests {
             notes: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2978,6 +3209,7 @@ mod tests {
             notes: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3142,6 +3374,7 @@ mod tests {
             notes: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3411,6 +3644,7 @@ mod tests {
             notes: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3567,6 +3801,7 @@ mod tests {
             notes: false,
             inline_assets: false,
             message_refs: false,
+            session_marks: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()

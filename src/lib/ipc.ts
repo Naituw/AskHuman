@@ -532,13 +532,21 @@ export interface SessionTitleReport {
 /** Every session mark, keyed `{agent}:{session id}`, with the time each was written. */
 export const sessionMarksLoad = () => invoke<Record<string, StoredSessionMark>>("session_marks_load");
 
-/** Put a mark on a session, or take it off (`null`). Rejects with the reason when it is no valid mark. */
-export const sessionEditMark = (agent: AgentKind, sessionId: string, mark: SessionMark | null) =>
-  invoke<{ mark: SessionMark | null }>("session_edit_mark", { agent, sessionId, mark });
+/** The marks on the sessions of the other paired Macs: by host id, then `{agent}:{session id}`; what each Mac last sent. */
+export const sessionMarksRemoteLoad = () =>
+  invoke<Record<string, Record<string, StoredSessionMark>>>("session_marks_remote_load");
+
+/**
+ * Put a mark on a session, or take it off (`null`). Rejects with the reason when it is no valid mark. `hostId` names the
+ * paired Mac a session belongs to when it is not this one: that Mac applies the change, and the reason may be that it
+ * is offline or too old.
+ */
+export const sessionEditMark = (agent: AgentKind, sessionId: string, mark: SessionMark | null, hostId?: string | null) =>
+  invoke<{ mark: SessionMark | null }>("session_edit_mark", { agent, sessionId, mark, ...(hostId ? { hostId } : {}) });
 
 /** Give a session the title the person typed: pinned, shown everywhere, carried to the terminal and the Agent. */
-export const sessionEditTitle = (agent: AgentKind, sessionId: string, title: string) =>
-  invoke<SessionTitleReport>("session_edit_title", { agent, sessionId, title });
+export const sessionEditTitle = (agent: AgentKind, sessionId: string, title: string, hostId?: string | null) =>
+  invoke<SessionTitleReport>("session_edit_title", { agent, sessionId, title, ...(hostId ? { hostId } : {}) });
 
 /** Whether the person chose this session's title in AskHuman (so the Agent's own naming of it is refused). */
 export const sessionTitlePinned = (agent: AgentKind, sessionId: string) =>

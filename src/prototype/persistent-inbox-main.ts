@@ -55,6 +55,8 @@ const option = (text: string, recommended = false) => ({ text, recommended });
 const sessions = new Map<string, string>();
 // `?marks` puts marks on some of the sample sessions. They are read and written through the same commands as in the app.
 const marks = new Map<string, StoredSessionMark>();
+// The marks another Mac sent, by its id (the demo's remote rows are edited like this Mac's own, with the Mac's reply faked).
+const remoteMarks = new Map<string, Map<string, StoredSessionMark>>();
 const sampleMarks: Record<string, SessionMark> = {
   "优化附件预览": { glyph: "i:fire", color: "orange", label: "" },
   "调整相册布局": { glyph: "F", color: "blue", label: "前端" },
@@ -287,10 +289,12 @@ function mock() {
         tasks = tasks.filter(task => task.id !== (data as { id:string }).id);
         return true;
       case "session_marks_load": return Object.fromEntries(marks);
+      case "session_marks_remote_load": return Object.fromEntries([...remoteMarks].map(([host, table]) => [host, Object.fromEntries(table)]));
       case "session_edit_mark": {
-        const edit = data as { agent: string; sessionId: string; mark: SessionMark | null };
-        if (edit.mark) marks.set(`${edit.agent}:${edit.sessionId}`, { ...edit.mark, updatedAtMs: Date.now() });
-        else marks.delete(`${edit.agent}:${edit.sessionId}`);
+        const edit = data as { agent: string; sessionId: string; mark: SessionMark | null; hostId?: string | null };
+        const table = edit.hostId ? (remoteMarks.get(edit.hostId) ?? remoteMarks.set(edit.hostId, new Map()).get(edit.hostId)!) : marks;
+        if (edit.mark) table.set(`${edit.agent}:${edit.sessionId}`, { ...edit.mark, updatedAtMs: Date.now() });
+        else table.delete(`${edit.agent}:${edit.sessionId}`);
         void emit("session-marks-updated");
         return { mark: edit.mark };
       }

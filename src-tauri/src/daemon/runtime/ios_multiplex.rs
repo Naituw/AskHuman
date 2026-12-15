@@ -146,6 +146,9 @@ struct BridgeState {
     uploads: Map<(String, String), PopupRef>,
     assets: AssetTargets,
     away_replies: Map<(String, String), tokio::sync::oneshot::Sender<ipc::AwayResult>>,
+    /// The edits of the mark or the title of another Mac's session that wait for that Mac's answer, by `(host, client_msg_id)`.
+    session_edit_replies:
+        Map<(String, String), tokio::sync::oneshot::Sender<wire::SessionEditResult>>,
     transcript: Map<(String, String), u64>,
     /// The desktop operation (and host generation) waiting for the answer to a task request, by
     /// `(host, key)`. The key is the id the origin answers under: the `clientMsgId` of a create, the
@@ -536,6 +539,56 @@ impl RemoteBridge {
     pub(super) fn host_ids(&self) -> Vec<String> {
         self.inner.lock().unwrap().hosts.keys().cloned().collect()
     }
+    /// Whether an edit of a mark or a title can be sent to `host` now: it is online and its AskHuman takes
+    /// `session.edit`. `Err` says why not, for the window.
+    pub(super) fn session_edit_ready(&self, host: &str) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        let Some(h) = inner.hosts.get(host) else {
+            return Err("That Mac is not paired".into());
+        };
+        if !h.online {
+            return Err("That Mac is offline".into());
+        }
+        if !h.caps.as_ref().is_some_and(|caps| caps.session_marks) {
+            return Err(
+                "That Mac's AskHuman is too old to change marks and titles; update it first".into(),
+            );
+        }
+        Ok(())
+    }
+    /// Starts waiting for the answer of `host` to the edit `id`.
+    pub(super) fn expect_session_edit(
+        &self,
+        host: &str,
+        id: &str,
+    ) -> tokio::sync::oneshot::Receiver<wire::SessionEditResult> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.inner
+            .lock()
+            .unwrap()
+            .session_edit_replies
+            .insert((host.to_owned(), id.to_owned()), tx);
+        rx
+    }
+    pub(super) fn forget_session_edit(&self, host: &str, id: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .session_edit_replies
+            .remove(&(host.to_owned(), id.to_owned()));
+    }
+    /// The answer of `origin` to an edit: handed to the window that waits for it, if one still does.
+    pub(super) fn session_edit_result(&self, origin: &str, result: &wire::SessionEditResult) {
+        let waiting = self
+            .inner
+            .lock()
+            .unwrap()
+            .session_edit_replies
+            .remove(&(origin.to_owned(), result.client_msg_id.clone()));
+        if let Some(tx) = waiting {
+            let _ = tx.send(result.clone());
+        }
+    }
     /// Paired Macs whose global away switch is on as last heard of, online or not. A Mac that has
     /// not reported its away state since this daemon started is not listed: nothing is known.
     pub(super) fn away_host_ids(&self) -> Vec<String> {
@@ -620,7 +673,15 @@ impl RemoteBridge {
         self.inner.lock().unwrap().hosts.clear();
     }
     pub(super) fn remove_host(&self, origin: &str) {
-        self.inner.lock().unwrap().hosts.remove(origin);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.hosts.remove(origin);
+            // Nothing is answered once the pairing is gone: the edits that wait for the Mac stop waiting.
+            inner
+                .session_edit_replies
+                .retain(|(host, _), _| host != origin);
+        }
+        super::ios_marks::forget(origin);
     }
     pub(super) fn tray_peers(&self) -> Vec<ipc::TrayMacPeerInfo> {
         self.inner
@@ -1012,6 +1073,7 @@ impl RemoteBridge {
         inner.retained.clear();
     }
     pub(super) fn unpaired(state: &Arc<ServerState>, host: &str) {
+        super::ios_marks::forget(host);
         {
             let mut inner = state.remote.inner.lock().unwrap();
             inner.hosts.remove(host);
@@ -1021,6 +1083,7 @@ impl RemoteBridge {
             inner.accepted.retain(|((h, _), _)| h != host);
             // Nothing is answered once the pairing is gone.
             inner.task.retain(|(h, _), _| h != host);
+            inner.session_edit_replies.retain(|(h, _), _| h != host);
         }
         for id in state.remote.held_ids(&state.registry, host) {
             Self::resolved(

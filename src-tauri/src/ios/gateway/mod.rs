@@ -12,6 +12,7 @@ mod history;
 mod hostapi;
 mod html_blocks;
 mod mac_pairing;
+mod marks;
 mod pairing;
 mod peer_client;
 mod peer_host;
@@ -36,6 +37,8 @@ mod tests_binary;
 mod tests_counts;
 #[cfg(test)]
 mod tests_history;
+#[cfg(test)]
+mod tests_marks;
 #[cfg(test)]
 mod tests_multiplex_p1;
 #[cfg(test)]
@@ -141,6 +144,10 @@ pub trait Host: Send + Sync + 'static {
     fn on_remote_watch(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_transcript(&self, _origin: &str, _page: &mx::TranscriptPage) {}
     fn on_remote_away(&self, _origin: &str, _state: &wire::AwayState) {}
+    /// A Mac this one lists sent the marks on its sessions (`marks.state`), the whole table.
+    fn on_remote_marks(&self, _origin: &str, _state: &wire::MarksState) {}
+    /// A Mac this one lists answered a `session.edit` it was sent.
+    fn on_remote_session_edit(&self, _origin: &str, _result: &wire::SessionEditResult) {}
     fn on_remote_task_result(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_todos(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_interject(&self, _reply: RemoteReply<'_>) {}
@@ -288,6 +295,18 @@ pub trait Host: Send + Sync + 'static {
     /// a second while phones are live, like the slot.
     fn away(&self) -> Option<AwayView> {
         None
+    }
+
+    /// The marks on the sessions of this Mac that phones and other Macs get: the newest
+    /// [`wire::MAX_SYNCED_MARKS`] written, in the order of their keys (docs/specs/session-marks.md). Looked at on
+    /// every tick, so a host answers from a cache and reads the store again only when it changed.
+    fn session_marks(&self) -> Vec<wire::MarkEntry> {
+        Vec::new()
+    }
+    /// Applies a validated `session.edit` of a device the way the editor of this Mac would, and says what became of it
+    /// (docs/specs/session-marks.md). `edit.agent_key` is whatever the device sent: the host checks it.
+    async fn session_edit(&self, edit: &wire::SessionEdit) -> wire::SessionEditResult {
+        wire::SessionEditResult::refused(edit, "unsupported")
     }
     /// Applies one away operation a phone asked for; `false` when this host has no away mode.
     fn away_apply(&self, _op: &crate::daemon::away::AwayOp) -> bool {
@@ -917,6 +936,9 @@ pub(crate) struct PhoneRt {
     /// (`wire::Hello::message_refs`), and this Mac agreed (`Caps::message_refs`). Without it the links are written
     /// out as plain words.
     pub message_refs: bool,
+    /// The phone or Mac said in its last `hello` that it draws marks on sessions (`wire::Hello::session_marks`), and this
+    /// Mac agreed (`Caps::session_marks`): it is sent the `marks` stream and may send `session.edit`.
+    pub session_marks: bool,
     pub device_name: String,
     pub dedup: Dedup,
     /// Revision of this phone's `agents` stream (the stream differs per phone: `followed`).
@@ -964,6 +986,7 @@ pub(crate) struct Revs {
     pub follow: u64,
     pub slot: u64,
     pub away: u64,
+    pub marks: u64,
 }
 
 pub(crate) struct Actor {
@@ -1018,6 +1041,8 @@ pub(crate) struct Actor {
     pub last_away: Option<AwayView>,
     last_mute_all: Option<bool>,
     mac_away_rev: u64,
+    /// The marks table as the last tick read it (`None` until the first look).
+    last_marks: Option<Vec<wire::MarkEntry>>,
 
     pub dirty: bool,
     pub last_flush_ms: i64,
@@ -1151,6 +1176,7 @@ impl Actor {
             last_away: None,
             last_mute_all: None,
             mac_away_rev: 0,
+            last_marks: None,
             dirty: false,
             last_flush_ms: now,
             traffic_storage_issue: false,
@@ -1924,6 +1950,10 @@ impl Actor {
                 let set = body!(wire::AwaySessionSet);
                 self.on_away_session_set(phone_id, &plain.i, set);
             }
+            t::SESSION_EDIT => {
+                let edit = body!(wire::SessionEdit);
+                self.on_session_edit(phone_id, edit);
+            }
             t::TODO_PROJECTS_GET => self.on_todo_projects_get(phone_id),
             t::TODO_LIST_GET => {
                 let get = body!(wire::TodoListGet);
@@ -2165,6 +2195,7 @@ impl Actor {
             rt.inline_snapshot = hello.inline_snapshot;
             rt.inline_assets = hello.inline_assets && caps.inline_assets;
             rt.message_refs = hello.message_refs && caps.message_refs;
+            rt.session_marks = hello.session_marks && caps.session_marks;
             rt.device_name = sanitize_name(&hello.device_name);
             // A hello starts a session: the phone dropped what it held and what it had open. It asks for its live
             // views again after the snapshot it is sent now, and the snapshots below become the baseline that
@@ -2205,7 +2236,7 @@ impl Actor {
 
     /// The current state of every stream, as the phone gets it after `hello`.
     fn send_snapshots(&mut self, phone_id: &str) {
-        for stream in ["inbox", "agents", "follow", "slot", "away"] {
+        for stream in ["inbox", "agents", "follow", "slot", "away", "marks"] {
             self.send_stream_snapshot(phone_id, stream);
         }
     }
@@ -2219,7 +2250,7 @@ impl Actor {
             "phone {} became live: catching up",
             agents::short_id(phone_id)
         ));
-        for stream in ["inbox", "agents", "follow", "slot", "away"] {
+        for stream in ["inbox", "agents", "follow", "slot", "away", "marks"] {
             self.sync_stream(phone_id, stream, true);
         }
     }
@@ -2295,6 +2326,7 @@ impl Actor {
                     self.send_baselined(phone_id, "away", &state, only_changed);
                 }
             }
+            "marks" => self.sync_marks(phone_id, only_changed),
             _ => {}
         }
     }
@@ -2394,6 +2426,7 @@ impl Actor {
         self.prune_uploads(now);
         self.tick_slot();
         self.tick_away();
+        self.tick_marks();
         self.tick_agents(now);
         self.tick_follow(now);
         self.flush_follow_notices(now);
@@ -2421,7 +2454,7 @@ impl Actor {
                         "phone {} gets fresh snapshots after the broker link came back (live: {live})",
                         agents::short_id(&phone_id)
                     ));
-                    for stream in ["inbox", "agents", "follow", "slot"] {
+                    for stream in ["inbox", "agents", "follow", "slot", "marks"] {
                         self.send_stream_snapshot(&phone_id, stream);
                     }
                 }

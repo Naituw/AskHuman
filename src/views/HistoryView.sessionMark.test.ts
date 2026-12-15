@@ -1,5 +1,5 @@
 // The marks of sessions on the History rows (docs/specs/session-marks.md §6): the chip on the avatar of a request and the label
-// at the end of its footer line, for this Mac's sessions only.
+// at the end of its footer line. A request another Mac asked shows the mark that Mac last sent for its session.
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   entries: [] as unknown[],
   projects: [] as unknown[],
   marks: {} as Record<string, unknown>,
+  remoteMarks: {} as Record<string, Record<string, unknown>>,
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -36,6 +37,7 @@ vi.mock("../lib/ipc", () => ({
   resolveHistoryTitleTimelines: vi.fn(async () => []),
   searchSessionTitles: vi.fn(async () => []),
   sessionMarksLoad: vi.fn(async () => mocks.marks),
+  sessionMarksRemoteLoad: vi.fn(async () => mocks.remoteMarks),
   fileIconDataUrl: vi.fn(async () => ""),
   openPath: vi.fn(async () => {}),
   readImageDataUrl: vi.fn(async () => ""),
@@ -74,6 +76,7 @@ describe("HistoryView with session marks", () => {
     mocks.listeners.clear();
     mocks.projects = [{ key: "/work/HumanInLoop", name: "HumanInLoop", count: 3, lastMs: 200 }] as ProjectInfo[];
     mocks.marks = { "codex:session-1": { glyph: "F", color: "blue", label: "前端", updatedAtMs: 1 } };
+    mocks.remoteMarks = {};
     mocks.entries = [];
     resetSessionMarksForTest();
     i18n.global.locale.value = "en";
@@ -104,12 +107,26 @@ describe("HistoryView with session marks", () => {
     expect(plain.find(".mark-pill").exists()).toBe(false);
   });
 
-  it("leaves a request another Mac asked unmarked, whatever its session id is here", async () => {
-    mocks.entries = [
-      entry({ id: "remote", remote: { hostId: "studio", hostName: "Mac Studio", outcome: "answered", by: null } as HistoryEntry["remote"] }),
-    ];
+  const fromStudio = { hostId: "studio", hostName: "Mac Studio", outcome: "answered", by: null } as HistoryEntry["remote"];
+
+  it("leaves a request another Mac asked unmarked until that Mac marks its session, whatever the id is here", async () => {
+    mocks.entries = [entry({ id: "remote", remote: fromStudio })];
     const view = await mountHistory();
     expect(view.find(".entry .session-mark-chip").exists()).toBe(false);
     expect(view.find(".entry .mark-pill").exists()).toBe(false);
+  });
+
+  it("shows the mark that Mac sent on the requests it asked, and this Mac's own mark on its own", async () => {
+    mocks.remoteMarks = { studio: { "codex:session-1": { glyph: "S", color: "green", label: "Studio", updatedAtMs: 2 } } };
+    mocks.entries = [
+      entry({ id: "remote", timestampMs: 300, remote: fromStudio }),
+      entry({ id: "mine", timestampMs: 200 }),
+    ];
+    const view = await mountHistory();
+    const [remote, mine] = view.findAll(".entry");
+    expect(remote.get(".session-mark-chip").text()).toBe("S\uFE0E");
+    expect(remote.get(".entry-workspace .mark-pill").text()).toBe("Studio");
+    expect(mine.get(".session-mark-chip").text()).toBe("F\uFE0E");
+    expect(mine.get(".entry-workspace .mark-pill").text()).toBe("前端");
   });
 });

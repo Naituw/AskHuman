@@ -62,8 +62,8 @@ export function compactList(groups: readonly ProjectRows[], droppable: ReadonlyS
     arrived: row.faceTime,
     agent: row.face.source,
     badge: resolveAgentBadgeId(row.face.agentKind),
-    // The mark of a session of this Mac (docs/specs/session-marks.md); the small window has no store of its own.
-    mark: row.hostId ? null : markOf(row.face.agentKind, row.face.agentSessionId),
+    // The mark of a session (docs/specs/session-marks.md), of another Mac's too; the small window has no store of its own.
+    mark: markOf(row.face.agentKind, row.face.agentSessionId, row.hostId),
     kind: isAwayReport(row.face) ? "report" : inboxKind(row.face),
     session: row.sessionTitle,
     project: row.displayProject || row.project.split(/[\\/]/).filter(Boolean).pop(),

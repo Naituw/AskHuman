@@ -117,6 +117,16 @@ pub struct TestHost {
     pub binary_supported: std::sync::atomic::AtomicBool,
     /// Whether the host declares `Caps::asset_preview`; false makes it act like a Mac that predates previews.
     pub preview_supported: std::sync::atomic::AtomicBool,
+    /// Whether the host declares `Caps::session_marks`; false makes it act like a Mac that predates marks.
+    pub marks_supported: std::sync::atomic::AtomicBool,
+    /// The marks table `session_marks` answers; a test changes it to simulate a person editing on this Mac.
+    pub marks: Mutex<Vec<wire::MarkEntry>>,
+    /// Every `session.edit` that reached the host, and the refusal the next ones get (`None` = they succeed and the
+    /// mark lands in `marks`).
+    pub session_edits: Mutex<Vec<wire::SessionEdit>>,
+    pub session_edit_refusal: Mutex<Option<String>>,
+    /// Virtual time `session_edit` takes (a title waits for the Agent's terminal).
+    pub session_edit_delay_ms: AtomicU64,
     /// What makes the previews (`Host::preview_maker`): counts, can be held back and scripted.
     pub previews: Arc<FakePreviews>,
 }
@@ -266,6 +276,11 @@ impl TestHost {
             away_ops: Mutex::new(Vec::new()),
             binary_supported: std::sync::atomic::AtomicBool::new(true),
             preview_supported: std::sync::atomic::AtomicBool::new(true),
+            marks_supported: std::sync::atomic::AtomicBool::new(true),
+            marks: Mutex::new(Vec::new()),
+            session_edits: Mutex::new(Vec::new()),
+            session_edit_refusal: Mutex::new(None),
+            session_edit_delay_ms: AtomicU64::new(0),
             previews: FakePreviews::new(),
         })
     }
@@ -370,6 +385,12 @@ impl Host for TestHost {
     }
     fn on_remote_away(&self, id: &str, state: &wire::AwayState) {
         self.remote_event(id, wire::t::AWAY_STATE, state.to_value());
+    }
+    fn on_remote_marks(&self, id: &str, state: &wire::MarksState) {
+        self.remote_event(id, wire::t::MARKS_STATE, state.to_value());
+    }
+    fn on_remote_session_edit(&self, id: &str, result: &wire::SessionEditResult) {
+        self.remote_event(id, wire::t::SESSION_EDIT_RESULT, result.to_value());
     }
     fn mute_all(&self) -> bool {
         self.muted.load(Ordering::SeqCst)
@@ -494,6 +515,7 @@ impl Host for TestHost {
             notes: true,
             inline_assets: true,
             message_refs: true,
+            session_marks: self.marks_supported.load(Ordering::SeqCst),
         }
     }
 
@@ -533,6 +555,59 @@ impl Host for TestHost {
         let mut snapshot = self.away_engine.snapshot();
         snapshot.escalated_waiting = self.escalated_waiting.load(Ordering::SeqCst);
         Some(crate::ios::gateway::AwayView::from_snapshot(&snapshot))
+    }
+
+    fn session_marks(&self) -> Vec<wire::MarkEntry> {
+        self.marks.lock().unwrap().clone()
+    }
+
+    async fn session_edit(&self, edit: &wire::SessionEdit) -> wire::SessionEditResult {
+        self.session_edits.lock().unwrap().push(edit.clone());
+        let delay = self.session_edit_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        if let Some(reason) = self.session_edit_refusal.lock().unwrap().clone() {
+            return wire::SessionEditResult::refused(edit, reason);
+        }
+        let mut result = wire::SessionEditResult {
+            client_msg_id: edit.client_msg_id.clone(),
+            agent_key: edit.agent_key.clone(),
+            op: edit.op,
+            ok: true,
+            error: None,
+            mark: None,
+            title: None,
+        };
+        match edit.op {
+            wire::SessionEditOp::SetMark => {
+                let mut table = self.marks.lock().unwrap();
+                table.retain(|entry| entry.key != edit.agent_key);
+                if let Some(mark) = &edit.mark {
+                    table.push(wire::MarkEntry {
+                        key: edit.agent_key.clone(),
+                        glyph: mark.glyph.clone(),
+                        color: mark.color.clone(),
+                        label: mark.label.clone(),
+                        updated_at_ms: self.now_ms() as u64,
+                    });
+                    table.sort_by(|a, b| a.key.cmp(&b.key));
+                }
+                result.mark = edit.mark.clone();
+            }
+            wire::SessionEditOp::SetTitle => {
+                result.title = Some(wire::SessionTitleView {
+                    title: edit.title.clone().unwrap_or_default().trim().to_string(),
+                    layers: vec![wire::SessionTitleLayer {
+                        id: "askhuman".into(),
+                        state: "done".into(),
+                        detail: "saved".into(),
+                        level: None,
+                    }],
+                });
+            }
+        }
+        result
     }
 
     fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> bool {
@@ -1300,6 +1375,8 @@ pub struct TestPhone {
     pub compression: bool,
     /// Whether its `hello` says that it opens the links to todos in a message and renders `refs`.
     pub message_refs: bool,
+    /// Whether its `hello` says that it draws marks on sessions (`marks.state`, `session.edit`).
+    pub session_marks: bool,
     /// Whether its `hello` says that it takes full views inline in `inbox.snapshot`.
     pub inline_snapshot: bool,
     /// Whether its `hello` says that it opens binary envelopes and blob frames. Once the Mac's `hello.ack` declares
@@ -1370,6 +1447,7 @@ impl TestPhone {
             lean_agents: false,
             compression: false,
             message_refs: false,
+            session_marks: false,
             inline_snapshot: false,
             binary: false,
             mac_binary: false,
@@ -1699,6 +1777,7 @@ impl TestPhone {
             inline_snapshot: self.inline_snapshot,
             inline_assets: true,
             message_refs: self.message_refs,
+            session_marks: self.session_marks,
         })
         .await;
         let ack: wire::HelloAck = self.recv_body(t::HELLO_ACK).await;

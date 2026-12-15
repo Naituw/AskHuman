@@ -62,6 +62,8 @@ pub(crate) struct Live {
     pub task_inflight: HashMap<String, wire::TaskStatus>,
     /// Messages being handed to a native app or hook; duplicates await the first result.
     pub interject_inflight: HashSet<String>,
+    /// `session.edit` messages being applied (a title can take seconds); a repeat awaits the first answer.
+    pub session_edit_inflight: HashSet<String>,
     /// `task.create` message → Agent session that showed up before the launcher returned.
     pub task_early: HashMap<String, String>,
 }

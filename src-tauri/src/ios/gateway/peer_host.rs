@@ -413,7 +413,8 @@ impl Actor {
                     }
                 }
             }
-            let caps_message_refs = self.host.caps().message_refs;
+            let caps = self.host.caps();
+            let (caps_message_refs, caps_session_marks) = (caps.message_refs, caps.session_marks);
             if self
                 .mac_receiver(&key)
                 .is_none_or(|m| m.nonce != hello.nonce)
@@ -425,6 +426,7 @@ impl Actor {
                 rt.binary = hello.binary;
                 rt.compression = hello.compression;
                 rt.message_refs = hello.message_refs && caps_message_refs;
+                rt.session_marks = hello.session_marks && caps_session_marks;
                 rt.mac_receiver = Some(MacReceiver {
                     nonce: hello.nonce.clone(),
                     paused: hello.receive_paused || !hello.mac_full_view || !hello.binary,
@@ -436,6 +438,7 @@ impl Actor {
             let rt = self.rt.get_mut(&key).unwrap();
             rt.online = true;
             rt.message_refs = hello.message_refs && caps_message_refs;
+            rt.session_marks = hello.session_marks && caps_session_marks;
             let receiver = rt.mac_receiver.as_mut().unwrap();
             if revision < receiver.receive_rev {
                 return;
@@ -452,6 +455,7 @@ impl Actor {
             self.send_mac_snapshot(&key);
             self.send_stream_snapshot(&key, "agents");
             self.send_stream_snapshot(&key, "away");
+            self.send_stream_snapshot(&key, "marks");
             return;
         }
         let Some(receiver) = self
@@ -605,7 +609,8 @@ impl Actor {
             | t::TASK_OPTIONS_GET
             | t::TASK_SKILLS_GET
             | t::TASK_TODOS_GET
-            | t::TASK_CREATE => self.dispatch(&key, plain, blob, wire_len).await,
+            | t::TASK_CREATE
+            | t::SESSION_EDIT => self.dispatch(&key, plain, blob, wire_len).await,
             _ => self.send_error(&key, &plain.i, "unknown_type", None),
         }
     }

@@ -6,6 +6,10 @@
 //! writer (atomic replace under a lock) and the GUI hosts read the file directly. Marks never
 //! expire. The store keeps the [`Vocab::max_entries`] most recently written ones.
 //!
+//! The same file also holds a copy of the marks other Macs put on their own sessions (`remote`,
+//! by host id): the Mac that owns a session owns its mark, and the daemon replaces a host's copy
+//! each time that Mac sends its table.
+//!
 //! What a glyph, a colour and a label may be lives in `src/lib/sessionMarkVocab.json`, which the
 //! frontend reads too, and the cases in `src/lib/sessionMarkCases.json` hold both sides to the
 //! same answers.
@@ -13,7 +17,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -192,6 +197,10 @@ struct Persisted {
     version: u32,
     #[serde(default)]
     entries: BTreeMap<String, Entry>,
+    /// What other Macs last sent of the marks on their own sessions, by host id and then
+    /// `{agent}:{session id}`. A copy, never an authority: left out of the file while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    remote: BTreeMap<String, BTreeMap<String, Entry>>,
 }
 
 fn write_lock() -> &'static Mutex<()> {
@@ -220,6 +229,10 @@ fn read_persisted(path: &Path) -> Persisted {
         .unwrap_or_default()
 }
 
+/// How many times this process replaced a marks file: part of what tells a cached listing it is stale, for a file system
+/// whose time stamps are too coarse to tell two writes of the same size apart.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
 fn write_persisted(path: &Path, data: &Persisted) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -232,6 +245,7 @@ fn write_persisted(path: &Path, data: &Persisted) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    WRITES.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 
@@ -303,8 +317,12 @@ pub fn all() -> BTreeMap<String, Mark> {
 
 /// [`all`] with the time each mark was written.
 pub fn all_stored() -> BTreeMap<String, StoredMark> {
-    read_persisted(&store_path())
-        .entries
+    stored_of(read_persisted(&store_path()).entries)
+}
+
+/// The entries that are valid marks.
+fn stored_of(entries: BTreeMap<String, Entry>) -> BTreeMap<String, StoredMark> {
+    entries
         .into_iter()
         .filter_map(|(key, entry)| {
             validate(&entry.mark()).ok().map(|mark| {
@@ -318,6 +336,153 @@ pub fn all_stored() -> BTreeMap<String, StoredMark> {
             })
         })
         .collect()
+}
+
+/// What tells that the marks file is the one a listing was made from.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+    writes: u64,
+}
+
+struct Listing {
+    stamp: Stamp,
+    marks: Arc<BTreeMap<String, StoredMark>>,
+}
+
+/// [`all_stored`] for a caller that looks every few hundred milliseconds: the file is read again only when it changed
+/// (its size, its time of last change, or a write by this process).
+pub fn all_stored_cached() -> Arc<BTreeMap<String, StoredMark>> {
+    static CACHE: Mutex<Option<Listing>> = Mutex::new(None);
+    let path = store_path();
+    // The stamp is taken before the file is read: a write in between makes the next look read it again.
+    let meta = fs::metadata(&path).ok();
+    let stamp = Stamp {
+        modified: meta.as_ref().and_then(|meta| meta.modified().ok()),
+        len: meta.as_ref().map_or(0, |meta| meta.len()),
+        writes: WRITES.load(Ordering::SeqCst),
+        path,
+    };
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(listing) = cache.as_ref().filter(|listing| listing.stamp == stamp) {
+        return listing.marks.clone();
+    }
+    let marks = Arc::new(stored_of(read_persisted(&stamp.path).entries));
+    *cache = Some(Listing {
+        stamp,
+        marks: marks.clone(),
+    });
+    marks
+}
+
+/// How many marks of one other Mac are kept: what that Mac sends at most (`wire::MAX_SYNCED_MARKS`).
+const MAX_REMOTE_PER_HOST: usize = 300;
+/// The longest host id a copy is kept under.
+const MAX_HOST_ID_CHARS: usize = 128;
+
+/// Whether `key` names a session the way every table does: a known Agent, a colon and a session id.
+fn valid_key(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(agent, session_id)| {
+        AgentKind::parse(agent).is_some()
+            && !session_id.trim().is_empty()
+            && session_id.chars().count() <= MAX_SESSION_ID_CHARS
+    })
+}
+
+/// The marks of the sessions of other Macs, by host id and then `{agent}:{session id}`: a copy of what each Mac sent last.
+pub fn all_remote() -> BTreeMap<String, BTreeMap<String, StoredMark>> {
+    read_persisted(&store_path())
+        .remote
+        .into_iter()
+        .map(|(host, entries)| (host, stored_of(entries)))
+        .filter(|(_, marks)| !marks.is_empty())
+        .collect()
+}
+
+/// Replaces the copy of the marks of one other Mac with what it just sent. What is no valid mark, or no valid session
+/// key, is left out, and only the newest [`MAX_REMOTE_PER_HOST`] are kept. Returns whether the copy changed: the file
+/// is not rewritten for the same table sent again.
+pub fn replace_remote(
+    host_id: &str,
+    marks: impl IntoIterator<Item = (String, StoredMark)>,
+) -> Result<bool, MarkError> {
+    replace_remote_at(&store_path(), host_id, marks)
+}
+
+fn replace_remote_at(
+    path: &Path,
+    host_id: &str,
+    marks: impl IntoIterator<Item = (String, StoredMark)>,
+) -> Result<bool, MarkError> {
+    if host_id.is_empty() || host_id.chars().count() > MAX_HOST_ID_CHARS {
+        return Err(MarkError::Session);
+    }
+    let mut kept: Vec<(String, Entry)> = marks
+        .into_iter()
+        .filter(|(key, _)| valid_key(key))
+        .filter_map(|(key, stored)| {
+            let mark = validate(&stored.mark).ok()?;
+            Some((
+                key,
+                Entry {
+                    glyph: mark.glyph,
+                    color: mark.color,
+                    label: mark.label,
+                    updated_at_ms: stored.updated_at_ms,
+                },
+            ))
+        })
+        .collect();
+    kept.sort_by(|a, b| {
+        b.1.updated_at_ms
+            .cmp(&a.1.updated_at_ms)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    kept.truncate(MAX_REMOTE_PER_HOST);
+    let copy: BTreeMap<String, Entry> = kept.into_iter().collect();
+
+    let _guard = write_lock().lock().unwrap();
+    let mut persisted = read_persisted(path);
+    let unchanged = match persisted.remote.get(host_id) {
+        Some(held) => *held == copy,
+        None => copy.is_empty(),
+    };
+    if unchanged {
+        return Ok(false);
+    }
+    if copy.is_empty() {
+        persisted.remote.remove(host_id);
+    } else {
+        persisted.remote.insert(host_id.to_string(), copy);
+    }
+    persisted.version = VERSION;
+    write_persisted(path, &persisted).map_err(|err| MarkError::Write(err.to_string()))?;
+    Ok(true)
+}
+
+/// Forgets the copy of the marks of one other Mac (it was unpaired). Returns whether there was one.
+pub fn purge_remote(host_id: &str) -> Result<bool, MarkError> {
+    retain_remote_at(&store_path(), |host| host != host_id)
+}
+
+/// Forgets the copies of every Mac that is not in `paired`.
+pub fn retain_remote(paired: &[String]) -> Result<bool, MarkError> {
+    retain_remote_at(&store_path(), |host| paired.iter().any(|id| id == host))
+}
+
+fn retain_remote_at(path: &Path, keep: impl Fn(&str) -> bool) -> Result<bool, MarkError> {
+    let _guard = write_lock().lock().unwrap();
+    let mut persisted = read_persisted(path);
+    let before = persisted.remote.len();
+    persisted.remote.retain(|host, _| keep(host));
+    if persisted.remote.len() == before {
+        return Ok(false);
+    }
+    persisted.version = VERSION;
+    write_persisted(path, &persisted).map_err(|err| MarkError::Write(err.to_string()))?;
+    Ok(true)
 }
 
 /// Put `raw` on a session. Returns the mark as stored.
@@ -564,6 +729,185 @@ mod tests {
                 })
             );
             assert_eq!(all()["claude:s1"], mark);
+        });
+    }
+
+    fn stored(glyph: &str, color: &str, updated_at_ms: u64) -> StoredMark {
+        StoredMark {
+            mark: mark(glyph, color, ""),
+            updated_at_ms,
+        }
+    }
+
+    fn remote_of(host: &str) -> Vec<String> {
+        all_remote()
+            .remove(host)
+            .map(|marks| marks.into_keys().collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_remote_copy_is_kept_per_host_apart_from_the_local_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            set(AgentKind::Claude, "s1", &mark("L", "red", "")).unwrap();
+            let table = vec![
+                ("claude:s1".to_string(), stored("f", "blue", 5)),
+                ("codex:s2".to_string(), stored("i:rocket", "teal", 6)),
+            ];
+            assert_eq!(replace_remote("host-a", table.clone()), Ok(true));
+            assert_eq!(replace_remote("host-b", table[..1].to_vec()), Ok(true));
+
+            assert_eq!(remote_of("host-a"), ["claude:s1", "codex:s2"]);
+            assert_eq!(remote_of("host-b"), ["claude:s1"]);
+            assert_eq!(
+                all_remote()["host-a"]["claude:s1"].mark,
+                mark("F", "blue", ""),
+                "the copy is what validation makes of it"
+            );
+            // The local mark of the same session key is a different mark: the two never mix.
+            assert_eq!(all()["claude:s1"], mark("L", "red", ""));
+            assert_eq!(all().len(), 1);
+
+            // The same table again changes nothing and does not rewrite the file.
+            let before = fs::read(&file).unwrap();
+            assert_eq!(replace_remote("host-a", table), Ok(false));
+            assert_eq!(fs::read(&file).unwrap(), before);
+
+            // A table that dropped a mark replaces the copy; an empty one removes it.
+            assert_eq!(
+                replace_remote(
+                    "host-a",
+                    vec![("codex:s2".to_string(), stored("i:rocket", "teal", 6))]
+                ),
+                Ok(true)
+            );
+            assert_eq!(remote_of("host-a"), ["codex:s2"]);
+            assert_eq!(replace_remote("host-a", Vec::new()), Ok(true));
+            assert!(remote_of("host-a").is_empty());
+            assert_eq!(replace_remote("host-a", Vec::new()), Ok(false));
+            assert_eq!(remote_of("host-b"), ["claude:s1"]);
+            // The local marks were never touched.
+            assert_eq!(all()["claude:s1"], mark("L", "red", ""));
+        });
+    }
+
+    #[test]
+    fn a_file_without_remote_copies_has_no_remote_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            set(AgentKind::Claude, "s1", &mark("L", "red", "")).unwrap();
+            replace_remote(
+                "host-a",
+                vec![("claude:s2".to_string(), stored("A", "red", 1))],
+            )
+            .unwrap();
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert!(json["remote"]["host-a"]["claude:s2"].is_object());
+            purge_remote("host-a").unwrap();
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert!(json.get("remote").is_none(), "{json}");
+            assert!(json["entries"]["claude:s1"].is_object());
+        });
+    }
+
+    #[test]
+    fn a_remote_copy_leaves_out_what_is_no_valid_mark_or_session_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            let long = format!("claude:{}", "x".repeat(MAX_SESSION_ID_CHARS + 1));
+            let table = vec![
+                ("claude:ok".to_string(), stored("A", "red", 1)),
+                ("claude:bad-colour".to_string(), stored("A", "mauve", 2)),
+                ("claude:bad-glyph".to_string(), stored("😀", "red", 3)),
+                ("nobody:s1".to_string(), stored("A", "red", 4)),
+                ("no-colon".to_string(), stored("A", "red", 5)),
+                ("claude: ".to_string(), stored("A", "red", 6)),
+                (long, stored("A", "red", 7)),
+            ];
+            assert_eq!(replace_remote("host-a", table), Ok(true));
+            assert_eq!(remote_of("host-a"), ["claude:ok"]);
+        });
+    }
+
+    #[test]
+    fn a_remote_copy_keeps_the_newest_marks_of_a_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            let table: Vec<_> = (0..MAX_REMOTE_PER_HOST + 5)
+                .map(|n| {
+                    (
+                        format!("claude:s{n:04}"),
+                        stored("A", "red", 1_000 + n as u64),
+                    )
+                })
+                .collect();
+            replace_remote("host-a", table).unwrap();
+            let kept = remote_of("host-a");
+            assert_eq!(kept.len(), MAX_REMOTE_PER_HOST);
+            assert!(kept.contains(&format!("claude:s{:04}", MAX_REMOTE_PER_HOST + 4)));
+            assert!(
+                !kept.contains(&"claude:s0000".to_string()),
+                "the oldest went"
+            );
+            // The cap is for the copy of one host: it does not eat into the local capacity.
+            assert!(all().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_host_id_that_cannot_be_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            let table = vec![("claude:s1".to_string(), stored("A", "red", 1))];
+            assert_eq!(replace_remote("", table.clone()), Err(MarkError::Session));
+            let long = "h".repeat(MAX_HOST_ID_CHARS + 1);
+            assert_eq!(replace_remote(&long, table), Err(MarkError::Session));
+            assert!(!file.exists());
+        });
+    }
+
+    #[test]
+    fn unpairing_forgets_one_hosts_copy_and_the_sweep_forgets_the_unpaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            for host in ["host-a", "host-b", "host-c"] {
+                replace_remote(host, vec![("claude:s1".to_string(), stored("A", "red", 1))])
+                    .unwrap();
+            }
+            assert_eq!(purge_remote("host-b"), Ok(true));
+            assert_eq!(purge_remote("host-b"), Ok(false));
+            assert_eq!(
+                all_remote().into_keys().collect::<Vec<_>>(),
+                ["host-a", "host-c"]
+            );
+            assert_eq!(retain_remote(&["host-a".to_string()]), Ok(true));
+            assert_eq!(all_remote().into_keys().collect::<Vec<_>>(), ["host-a"]);
+            assert_eq!(retain_remote(&["host-a".to_string()]), Ok(false));
+        });
+    }
+
+    #[test]
+    fn the_cached_listing_follows_every_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-marks.json");
+        with_test_file(&file, || {
+            assert!(all_stored_cached().is_empty());
+            set(AgentKind::Claude, "s1", &mark("A", "red", "")).unwrap();
+            assert_eq!(all_stored_cached().len(), 1);
+            // Rewritten with a mark of the same size within the file system's time step: still seen.
+            set(AgentKind::Claude, "s1", &mark("B", "red", "")).unwrap();
+            assert_eq!(all_stored_cached()["claude:s1"].mark.glyph, "B");
+            clear(AgentKind::Claude, "s1").unwrap();
+            assert!(all_stored_cached().is_empty());
         });
     }
 }

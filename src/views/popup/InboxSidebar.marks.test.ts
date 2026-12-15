@@ -5,22 +5,28 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import zh from "../../i18n/zh";
-import { resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
+import { remoteSessionMarks, resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
 import type { SessionMark, StoredSessionMark } from "../../lib/sessionMarks";
 import type { PopupInboxRequest, RemoteOrigin } from "../../lib/types";
 import InboxSidebar from "./InboxSidebar.vue";
 import { groupPages } from "./requestPageProjection";
 
-const edits: Array<[string, string, SessionMark | null]> = [];
+/** The edits asked for: the Mac that owns the session is the fourth item, when it is not this one. */
+const edits: Array<[string, string, SessionMark | null] | [string, string, SessionMark | null, string]> = [];
 /** What the store file holds: the rows read it when they start, so what a test seeds must be there to be read. */
 let stored: Record<string, StoredSessionMark> = {};
+let storedRemote: Record<string, Record<string, StoredSessionMark>> = {};
+/** What the Mac that owns a session answers to an edit; a string refuses it. */
+let refusal: string | null = null;
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("../../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/ipc")>()),
   sessionMarksLoad: vi.fn(async () => stored),
+  sessionMarksRemoteLoad: vi.fn(async () => storedRemote),
   sessionTitlePinned: vi.fn(async () => false),
-  sessionEditMark: vi.fn(async (agent: string, sessionId: string, mark: SessionMark | null) => {
-    edits.push([agent, sessionId, mark]);
+  sessionEditMark: vi.fn(async (agent: string, sessionId: string, mark: SessionMark | null, hostId?: string | null) => {
+    edits.push(hostId ? [agent, sessionId, mark, hostId] : [agent, sessionId, mark]);
+    if (hostId && refusal) throw new Error(refusal);
     return { mark };
   }),
 }));
@@ -51,6 +57,8 @@ describe("the popup list with session marks", () => {
   beforeEach(() => {
     edits.length = 0;
     stored = {};
+    storedRemote = {};
+    refusal = null;
     resetSessionMarksForTest();
   });
   afterEach(() => {
@@ -86,6 +94,11 @@ describe("the popup list with session marks", () => {
     stored = marks;
     sessionMarks.value = marks;
   }
+  /** The copy of what another Mac sent of the marks on its own sessions. */
+  function seedRemote(hostId: string, marks: Record<string, StoredSessionMark>) {
+    storedRemote = { ...storedRemote, [hostId]: marks };
+    remoteSessionMarks.value = storedRemote;
+  }
   const row = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`);
   const menu = () => document.querySelector<HTMLElement>(".inbox-row-menu");
   const editor = () => document.querySelector<HTMLElement>("[data-testid='session-mark-editor']");
@@ -104,10 +117,18 @@ describe("the popup list with session marks", () => {
       expect(row(w, "q2").find(".session-mark-chip").exists()).toBe(false);
     });
 
-    it("leaves a session of another Mac unmarked even when the same id is marked here", () => {
+    it("draws the mark another Mac sent on its session's row, and not the mark of the same id here", () => {
       seed({ "claude:s1": mark("F", "blue") });
-      const w = sidebar([ask("q1", 1, { origin: FROM_STUDIO })]);
+      const w = sidebar([ask("q1", 1, { origin: FROM_STUDIO }), ask("q2", 2)]);
+      // Studio has no mark on s1: the blue one is this Mac's, on its own session.
       expect(row(w, "q1").find(".session-mark-chip").exists()).toBe(false);
+      expect(row(w, "q2").find(".session-mark-chip").exists()).toBe(true);
+      seedRemote("mac2", { "claude:s1": mark("S", "green", "Studio") });
+      return flushPromises().then(() => {
+        expect(row(w, "q1").get(".session-mark-chip").text()).toBe("S\uFE0E");
+        expect(row(w, "q1").get(".brand-badge").attributes("style")).toContain("--mk: ");
+        expect(row(w, "q2").get(".brand-badge").attributes("style")).toContain("--mk: #1E75D8");
+      });
     });
 
     it("shows the label with the type tags of a note on the workspace list", () => {
@@ -217,18 +238,75 @@ describe("the popup list with session marks", () => {
       expect(menu()!.querySelector("[role='separator'].irm-separator")).not.toBeNull();
     });
 
-    it("is left to the browser on a row without a session, and on a session of another Mac", async () => {
+    it("says there is no mark to set on a row of no session, rather than doing nothing", async () => {
       const w = sidebar([
         ask("q1", 1, { agentSessionId: null }),
-        ask("q2", 2, { agentSessionId: "s2", origin: FROM_STUDIO }),
-        ask("q3", 3, { agentSessionId: "s3", agentKind: null, source: "AskHuman CLI" }),
+        ask("q2", 2, { agentSessionId: "s3", agentKind: null, source: "AskHuman CLI" }),
       ]);
-      for (const id of ["q1", "q2", "q3"]) {
+      for (const id of ["q1", "q2"]) {
         const event = rightClick(row(w, id).element);
         await flushPromises();
-        expect(event.defaultPrevented, id).toBe(false);
-        expect(menu(), id).toBeNull();
+        expect(event.defaultPrevented, id).toBe(true);
+        expect(menu(), id).not.toBeNull();
+        const entry = menu()!.querySelector<HTMLButtonElement>("[data-testid='mark-unavailable']")!;
+        expect(entry.textContent!.trim(), id).toBe("This request belongs to no Agent session, so it cannot carry a mark");
+        expect(entry.disabled, id).toBe(true);
+        expect(menu()!.querySelectorAll("[role='menuitemradio']"), id).toHaveLength(0);
+        menu()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await flushPromises();
       }
+    });
+
+    it("keeps the row actions of a folded group of no known Agent, and adds no reason beside them", async () => {
+      // A kind with no badge folds like any session's notes, but its sessions carry no mark.
+      const bare = { agentKind: "unlisted-agent", agentSessionId: "s9" };
+      const w = sidebar([note("n1", 1, bare), note("n2", 2, bare)]);
+      rightClick(row(w, "n1").element);
+      await flushPromises();
+      expect(menu()!.querySelector("[data-testid='mark-unavailable']")).toBeNull();
+      expect(menu()!.textContent).toContain("Answer later");
+    });
+
+    describe("on a session of another Mac", () => {
+      it("opens with the colours and the editor, and has that Mac apply a colour", async () => {
+        seedRemote("mac2", { "claude:s2": mark("S", "green") });
+        const w = sidebar([ask("q2", 2, { agentSessionId: "s2", origin: FROM_STUDIO })]);
+        const event = rightClick(row(w, "q2").element);
+        await flushPromises();
+        expect(event.defaultPrevented).toBe(true);
+        expect(menu()!.querySelectorAll("[role='menuitemradio']")).toHaveLength(10);
+        // The colour the Mac gave it is the one checked.
+        expect(menu()!.querySelector("[aria-label='Green']")!.getAttribute("aria-checked")).toBe("true");
+        menu()!.querySelector<HTMLButtonElement>("[aria-label='Red']")!.click();
+        await flushPromises();
+        expect(edits).toEqual([["claude", "s2", { glyph: "S", color: "red", label: "" }, "mac2"]]);
+        expect(menu()).toBeNull();
+        expect(remoteSessionMarks.value.mac2["claude:s2"].color).toBe("red");
+        expect(sessionMarks.value).toEqual({});
+      });
+
+      it("shows the Mac's refusal in the menu and keeps the mark it had", async () => {
+        seedRemote("mac2", { "claude:s2": mark("S", "green") });
+        refusal = "That Mac is offline";
+        const w = sidebar([ask("q2", 2, { agentSessionId: "s2", origin: FROM_STUDIO })]);
+        rightClick(row(w, "q2").element);
+        await flushPromises();
+        menu()!.querySelector<HTMLButtonElement>("[aria-label='Red']")!.click();
+        await flushPromises();
+        expect(menu()).not.toBeNull();
+        expect(menu()!.querySelector("[data-testid='mark-failure']")!.textContent).toContain("That Mac is offline");
+        expect(remoteSessionMarks.value.mac2["claude:s2"].color).toBe("green");
+      });
+
+      it("opens the editor for that Mac's session, naming the Mac", async () => {
+        const w = sidebar([ask("q2", 2, { agentSessionId: "s2", agentSessionTitle: "Fix the cache", origin: FROM_STUDIO })]);
+        rightClick(row(w, "q2").element);
+        await flushPromises();
+        Array.from(menu()!.querySelectorAll<HTMLButtonElement>("[role='menuitem']")).find((item) => item.textContent!.includes("Edit mark"))!.click();
+        await flushPromises();
+        expect(editor()).not.toBeNull();
+        expect(editor()!.textContent).toContain("Studio");
+      });
     });
   });
 });

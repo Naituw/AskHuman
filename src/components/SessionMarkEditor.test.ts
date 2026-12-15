@@ -5,12 +5,13 @@ import { createI18n } from "vue-i18n";
 import en from "../i18n/en";
 import zh from "../i18n/zh";
 import type { SessionTitleReport } from "../lib/ipc";
-import { resetSessionMarksForTest, sessionMarks } from "../lib/sessionMarkStore";
+import { remoteSessionMarks, resetSessionMarksForTest, sessionMarks } from "../lib/sessionMarkStore";
+import * as ipc from "../lib/ipc";
 import type { SessionMark } from "../lib/sessionMarks";
 import SessionMarkEditor from "./SessionMarkEditor.vue";
 
-const edits: Array<[string, string, SessionMark | null]> = [];
-const titles: Array<[string, string, string]> = [];
+const edits: Array<[string, string, SessionMark | null] | [string, string, SessionMark | null, string]> = [];
+const titles: Array<[string, string, string] | [string, string, string, string]> = [];
 let pinned = false;
 let failMark: string | null = null;
 let titleReport: SessionTitleReport = { title: "", layers: [] };
@@ -18,14 +19,15 @@ let titleReport: SessionTitleReport = { title: "", layers: [] };
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("../lib/ipc", () => ({
   sessionMarksLoad: vi.fn(async () => ({})),
+  sessionMarksRemoteLoad: vi.fn(async () => ({})),
   sessionTitlePinned: vi.fn(async () => pinned),
-  sessionEditMark: vi.fn(async (agent: string, sessionId: string, mark: SessionMark | null) => {
+  sessionEditMark: vi.fn(async (agent: string, sessionId: string, mark: SessionMark | null, hostId?: string | null) => {
     if (failMark) throw new Error(failMark);
-    edits.push([agent, sessionId, mark]);
+    edits.push(hostId ? [agent, sessionId, mark, hostId] : [agent, sessionId, mark]);
     return { mark };
   }),
-  sessionEditTitle: vi.fn(async (agent: string, sessionId: string, title: string) => {
-    titles.push([agent, sessionId, title]);
+  sessionEditTitle: vi.fn(async (agent: string, sessionId: string, title: string, hostId?: string | null) => {
+    titles.push(hostId ? [agent, sessionId, title, hostId] : [agent, sessionId, title]);
     return { ...titleReport, title };
   }),
 }));
@@ -304,6 +306,86 @@ describe("SessionMarkEditor", () => {
       expect(rows.map((row) => row.textContent!.trim())).toEqual(["✓AskHumanUpdated", "✕TerminalFailed", "–AntigravityNo write channel"]);
       // The English reason stays available as a tooltip.
       expect(rows[1].getAttribute("title")).toBe("rex: no such window");
+    });
+  });
+
+  describe("a session of another Mac", () => {
+    const remote = { hostId: "mac2", hostName: "Studio" };
+
+    it("names the Mac, and does not ask this Mac whether the title was pinned", async () => {
+      vi.mocked(ipc.sessionTitlePinned).mockClear();
+      open(remote);
+      await flushPromises();
+      expect(dialog().textContent).toContain("Claude Code · Fix the cache · Studio");
+      expect(vi.mocked(ipc.sessionTitlePinned)).not.toHaveBeenCalled();
+      // Whether that Mac pinned the title is not known here: neither claim is made until the person changes it.
+      expect(dialog().querySelector(".sme-pin")).toBeNull();
+      expect(dialog().querySelector("label[for='sme-title'] em")).toBeNull();
+      await type(input("sme-title"), "Release train");
+      expect(dialog().querySelector(".sme-pin")!.textContent).toContain("Pinned once saved");
+      expect(dialog().querySelector("label[for='sme-title'] em")!.textContent).toBe("Yours");
+    });
+
+    it("starts from the copy of that Mac's mark, and has that Mac save the mark", async () => {
+      remoteSessionMarks.value = { mac2: { "claude:s1": { glyph: "S", color: "green", label: "Studio", updatedAtMs: 1 } } };
+      const wrapper = open(remote);
+      await flushPromises();
+      expect(input(/Symbol/).value).toBe("S");
+      expect(input(/Label/).value).toBe("Studio");
+      colorButton("Red").click();
+      await flushPromises();
+      buttonByText("Save").click();
+      await flushPromises();
+      expect(edits).toEqual([["claude", "s1", { glyph: "S", color: "red", label: "Studio" }, "mac2"]]);
+      expect(wrapper.emitted("close")).toHaveLength(1);
+      expect(remoteSessionMarks.value.mac2["claude:s1"].color).toBe("red");
+      expect(sessionMarks.value).toEqual({});
+    });
+
+    it("has that Mac save the title, and shows how far each place got there", async () => {
+      open(remote);
+      await flushPromises();
+      await type(input("sme-title"), "Release train");
+      buttonByText("Save and sync").click();
+      await flushPromises();
+      expect(titles).toEqual([["claude", "s1", "Release train", "mac2"]]);
+      const rows = Array.from(dialog().querySelectorAll<HTMLElement>(".sme-sync li")).map((row) => row.textContent!.trim());
+      expect(rows).toEqual(["✓AskHumanUpdated", "✓TerminalUpdated", "…Claude CodeThe Agent shows it later"]);
+      // Now the title is the person's own, so it says so.
+      expect(dialog().querySelector(".sme-pin")!.textContent).toContain("the Agent’s later naming is skipped");
+    });
+
+    it("takes the mark off through that Mac", async () => {
+      remoteSessionMarks.value = { mac2: { "claude:s1": { glyph: "S", color: "green", label: "", updatedAtMs: 1 } } };
+      open(remote);
+      await flushPromises();
+      buttonByText("Clear mark").click();
+      await flushPromises();
+      expect(edits).toEqual([["claude", "s1", null, "mac2"]]);
+    });
+
+    it("marks the colours worn on any Mac, but not the session's own, whatever Mac it is on", async () => {
+      sessionMarks.value = { "claude:s1": { glyph: "F", color: "blue", label: "", updatedAtMs: 1 } };
+      remoteSessionMarks.value = {
+        mac2: { "claude:s1": { glyph: "S", color: "green", label: "", updatedAtMs: 1 } },
+        mac3: { "cursor:a": { glyph: "B", color: "red", label: "", updatedAtMs: 2 } },
+      };
+      open(remote);
+      await flushPromises();
+      expect(colorButton("Blue").classList.contains("used")).toBe(true);
+      expect(colorButton("Red").classList.contains("used")).toBe(true);
+      expect(colorButton("Green").classList.contains("used")).toBe(false);
+    });
+
+    it("shows the refusal of that Mac and stays open", async () => {
+      failMark = "That Mac is offline";
+      const wrapper = open(remote);
+      await flushPromises();
+      await type(input(/Symbol/), "x");
+      buttonByText("Save").click();
+      await flushPromises();
+      expect(dialog().querySelector("[role='alert']")!.textContent).toContain("That Mac is offline");
+      expect(wrapper.emitted("close")).toBeUndefined();
     });
   });
 

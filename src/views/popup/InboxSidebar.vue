@@ -148,29 +148,30 @@ const isFlashed = (row: PageRow) => row.memberIds.some(id => props.flashed.has(i
 const canDrop = (row: PageRow) => row.memberIds.some(id => props.droppable?.has(id) === true);
 
 const { markOf } = useSessionMarks();
-// A session of this Mac can carry a mark (docs/specs/session-marks.md): the chip on its avatar and the label under its title.
-function markTarget(row: PageRow): { agentKind: AgentKind; sessionId: string } | null {
+// A session can carry a mark (docs/specs/session-marks.md): the chip on its avatar and the label under its title. The mark
+// of a session of another Mac is the copy that Mac sent, and that Mac applies a change to it.
+function markTarget(row: PageRow): { agentKind: AgentKind; sessionId: string; hostId?: string; hostName?: string } | null {
   const sessionId = row.face.agentSessionId?.trim();
-  if (row.hostId || !hasKnownAgent(row.face) || !sessionId) return null;
-  return { agentKind: row.face.agentKind as AgentKind, sessionId };
+  if (!hasKnownAgent(row.face) || !sessionId) return null;
+  return { agentKind: row.face.agentKind as AgentKind, sessionId, ...(row.hostId ? { hostId: row.hostId, hostName: row.hostName ?? undefined } : {}) };
 }
 const rowMark = (row: PageRow) => {
   const target = markTarget(row);
-  return target ? markOf(target.agentKind, target.sessionId) : null;
+  return target ? markOf(target.agentKind, target.sessionId, target.hostId) : null;
 };
 // A folded row has a right-click menu with the actions of its hover icons (H3), and a row of a session has the menu of its mark.
-// A row with neither keeps what a right click does today.
+// A row with neither still answers, with the reason there is no mark to set, rather than doing nothing.
 const hasRowActions = (row: PageRow) => isFolded(row) && (!props.persistent || row.canAcknowledgeAll);
 const menu = ref<{ key: string; x: number; y: number } | null>(null);
 const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => row.rowKey === menu.value?.key));
 const menuTarget = computed(() => (menuRow.value ? markTarget(menuRow.value) : null));
 function openMenu(event: MouseEvent, row: PageRow) {
-  if (props.blocked || (!hasRowActions(row) && !markTarget(row))) return;
+  if (props.blocked) return;
   event.preventDefault();
   menu.value = { key: row.rowKey, x: event.clientX, y: event.clientY };
 }
 // The editor of a mark opens where the menu did and outlives it.
-const editing = ref<{ agentKind: AgentKind; sessionId: string; title: string; x: number; y: number } | null>(null);
+const editing = ref<{ agentKind: AgentKind; sessionId: string; hostId?: string; hostName?: string; title: string; x: number; y: number } | null>(null);
 function editMark() {
   const row = menuRow.value, target = menuTarget.value, at = menu.value;
   menu.value = null;
@@ -385,7 +386,10 @@ function onNavigationMouseDown(event: MouseEvent) {
     </div>
     <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll" :row-actions="hasRowActions(menuRow)"
       @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))">
-      <SessionMarkMenuItems v-if="menuTarget" v-bind="menuTarget" @edit="editMark" @done="menu = null" />
+      <SessionMarkMenuItems v-if="menuTarget" :agent-kind="menuTarget.agentKind" :session-id="menuTarget.sessionId" :host-id="menuTarget.hostId" @edit="editMark" @done="menu = null" />
+      <button v-else-if="!hasRowActions(menuRow)" class="irm-item" type="button" role="menuitem" disabled data-testid="mark-unavailable">
+        {{ t("sessionMarks.menu.unavailable") }}
+      </button>
     </InboxRowMenu>
     <SessionMarkEditor v-if="editing" v-bind="editing" @close="editing = null" />
   </aside>

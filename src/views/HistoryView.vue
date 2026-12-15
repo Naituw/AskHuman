@@ -71,9 +71,10 @@ import "./popup/popup.css";
 
 const { t, locale } = useI18n();
 
-// The marks of this Mac's sessions (docs/specs/session-marks.md): a chip on the avatar of each request, its label after the title.
+// The marks of sessions (docs/specs/session-marks.md): a chip on the avatar of each request, its label after the title. A
+// request another Mac received shows the mark that Mac last sent for its session.
 const { markOf } = useSessionMarks();
-const markOfEntry = (e: HistoryEntry) => (e.remote || !e.agentSessionId ? null : markOf(agentKindOf(e), e.agentSessionId));
+const markOfEntry = (e: HistoryEntry) => (!e.agentSessionId ? null : markOf(agentKindOf(e), e.agentSessionId, e.remote?.hostId));
 const ALL = "__all__";
 
 const currentProject = ref("");

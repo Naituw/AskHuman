@@ -556,6 +556,12 @@ async fn pairing_approval_only_reaches_phones_and_rings_a_foreground_phone_once(
         },
     )
     .await;
+    // The decision is sent after the answers to the probes arrived: a snapshot that reaches the peer while its decision
+    // is still queued puts the decision on hold until the origin's outcomes settle it, and the test is about the
+    // acknowledgement of a decision that is sent.
+    net.settle_until(|| !net.nodes["other"].host.remote_values("error").is_empty())
+        .await;
+    net.settle().await;
     net.command(
         "other",
         "origin",
@@ -1180,6 +1186,7 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
         inline_snapshot: false,
         inline_assets: true,
         message_refs: false,
+        session_marks: false,
     };
     let mut hello_body = legacy_hello.to_value();
     hello_body["receiveRev"] = 1.into();

@@ -34,6 +34,11 @@ pub enum Op {
         launch_id: String,
         mark: Mark,
     },
+    /// The same change on a session of another Mac that this Mac lists (a paired Mac, by `host_id`): that Mac owns the
+    /// session, applies the change, and its answer comes back in the same shape. Only a mark or a title can be changed
+    /// this way. An older daemon does not know the variant and refuses it.
+    #[serde(rename_all = "camelCase")]
+    OnMac { host_id: String, edit: Box<Op> },
 }
 
 /// Where a title went.
@@ -147,6 +152,33 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(title, Op::SetTitle { .. }));
+    }
+
+    #[test]
+    fn an_edit_on_another_mac_wraps_the_edit_and_names_the_mac() {
+        let wrapped: Op = serde_json::from_str(
+            r#"{"op":"onMac","hostId":"host-b","edit":{"op":"setTitle","agent":"claude","sessionId":"s1","title":"Plan"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            wrapped,
+            Op::OnMac {
+                host_id: "host-b".into(),
+                edit: Box::new(Op::SetTitle {
+                    agent: AgentKind::Claude,
+                    session_id: "s1".into(),
+                    title: "Plan".into(),
+                }),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&wrapped).unwrap(),
+            serde_json::json!({
+                "op": "onMac",
+                "hostId": "host-b",
+                "edit": {"op": "setTitle", "agent": "claude", "sessionId": "s1", "title": "Plan"},
+            })
+        );
     }
 
     #[test]

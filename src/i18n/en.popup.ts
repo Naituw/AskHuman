@@ -9,6 +9,14 @@ export default {
       common: "Common marks",
       edit: "Edit mark and title…",
       clear: "Clear mark",
+      unavailable: "This request belongs to no Agent session, so it cannot carry a mark",
+      noSessionId: "This session has not reported its ID yet, so it cannot carry a mark",
+    },
+    // A session of another Mac is changed by that Mac: it must be paired, online and run an AskHuman that supports it.
+    remote: {
+      notPaired: "{mac} is no longer paired, so its session marks and titles cannot be changed.",
+      offline: "{mac} is offline. Its session marks and titles can be changed once it is back online.",
+      tooOld: "{mac} runs an older AskHuman. Update it to change its session marks and titles from here.",
     },
     editor: {
       dialog: "Edit session mark and title",
