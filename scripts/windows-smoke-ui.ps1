@@ -158,10 +158,16 @@ try {
     }
     { $_ -in @('Single', 'Merged') } {
       $window = Get-TestWindow 'AskHuman Agent 状态'
-      $working = if ($Step -eq 'Single') { 1 } else { 2 }
-      Find-Control "^目录 Project\s+$working\s+项目待办$" | Out-Null
-      $names = $window.FindAll($descendants, $all).Current.Name
-      if (@($names -match '^目录 Project\s*\d').Count -ne 1 -or $names -match '最近项目') {
+      $sessions = if ($Step -eq 'Single') { 1 } else { 2 }
+      Find-Control '^目录 Project\s+项目待办$' | Out-Null
+      # The sessions are the rows under the project head; a second spelling of the path would bring a second head.
+      $sidebar = Find-Control '^Agent 状态$'
+      Wait-For "$sessions sessions in the sidebar" {
+        @($sidebar.FindAll($descendants, $all) |
+          Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem' }).Count -eq $sessions
+      } | Out-Null
+      $names = $sidebar.FindAll($descendants, $all).Current.Name
+      if (@($names -match '^目录 Project').Count -ne 1 -or $names -match '最近项目') {
         throw 'Duplicate project in sidebar'
       }
     }
