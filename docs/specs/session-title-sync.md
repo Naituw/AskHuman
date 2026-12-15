@@ -235,7 +235,7 @@ Antigravity 在 CLI 或 MCP 进程中先用 `GetConversation` 读取当前名字
 ### 7.2 弹窗（方案 A）
 
 - macOS 标题条：标题右侧一个小按钮「历史图标 + N + 下箭头」（仅 N ≥ 2 时出现）；**只有按钮不可拖动**，标题条其余仍是拖动区域（`PopupNavbar.vue` 的 `.session-strip` 目前是 `pointer-events:none` 纯展示，需要为按钮单独放开）。
-- 所有平台：`SourcePopover.vue` 的 Agent 徽章悬浮卡片在会话 ID 与模型之间加「标题历史 · N 个」一节（Windows / Linux 的唯一入口，因为原生标题栏放不了下拉）。
+- 所有平台：`SourcePopover.vue` 的 Agent 徽章悬浮卡片在会话 ID 与模型之间加「标题历史 · N 个」一节（Windows / Linux 的唯一入口，因为原生标题栏放不了下拉）。常驻窗口里这张卡就是点开顶部会话 chip 看到的会话详情，chip 本身不画历史按钮。标题历史与卡片里的会话事实（模型、上下文）各自读取、各自显示：事实读不到（请求已不在、Agent 读不出）或读得慢，都不影响历史出现。
 - 数据：`session_title_timeline`；卡片已有的「2 秒内不重复拉取」策略沿用。
 
 ### 7.3 History 窗口（搜索方案 A：精确到标题生效时段）
