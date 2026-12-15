@@ -15,7 +15,6 @@ import {
   copyBlockButton,
   enhanceWideBlocks,
   expandButton,
-  observeStickyBlock,
   setBlockButtonIcon,
 } from "../lib/inlineWideBlocks";
 import { htmlSelectionAction } from "../lib/htmlSelection";
@@ -43,9 +42,14 @@ import {
   HTML_PREVIEW_MAX_AUTO_BLOCKS,
   HTML_PREVIEW_MAX_BYTES,
   parseSandboxMessage,
+  recallInlineHeight,
   registerSandboxUrl,
+  rememberInlineHeight,
+  SEAMLESS_HEIGHT_LIMITS,
+  sourceHeightKey,
   utf8ByteLength,
 } from "../lib/htmlSandbox";
+import { readHostSandboxTokens } from "../lib/htmlSandboxTokens";
 import { useOptionalAttachmentPanel } from "../views/popup/attachmentPanelContext";
 import type { LinkActivation } from "../views/popup/useLinkedFiles";
 
@@ -363,14 +367,21 @@ function installHtmlPreview(
   let nonce = "";
   let lastLinkOpenedAt = 0;
   let find: InlineHtmlFind | null = null;
+  const heightKey = sourceHeightKey(source);
 
   const onMessage = (event: MessageEvent): void => {
     if (!iframe || event.source !== iframe.contentWindow) return;
     if (find?.receive(event.data)) return;
     selection?.(iframe, nonce, event.data);
-    const parsed = parseSandboxMessage(event.data, nonce);
+    const parsed = parseSandboxMessage(event.data, nonce, SEAMLESS_HEIGHT_LIMITS);
     if (!parsed) return;
+    if (parsed.type === "pointer") {
+      // `:hover` does not reach the block while the pointer is inside the sandboxed frame in every engine.
+      wrapper.classList.toggle("is-pointer-inside", parsed.inside);
+      return;
+    }
     if (parsed.type === "height") {
+      rememberInlineHeight(heightKey, parsed.height);
       const next = `${parsed.height}px`;
       if (iframe.style.height !== next) {
         const before = rootHeight();
@@ -392,11 +403,14 @@ function installHtmlPreview(
     if (iframe) return;
     nonce = createSandboxNonce();
     const searchable = findable();
+    const theme = effectiveColorScheme.value;
     const doc = buildSandboxedHtmlDocument({
       source,
-      theme: effectiveColorScheme.value,
+      theme,
       nonce,
       measureHeight: true,
+      presentation: "seamless",
+      hostTokens: readHostSandboxTokens(wrapper, theme),
       enableFind: searchable,
       enableAnnotator: selection ? "selection" : false,
     });
@@ -405,7 +419,7 @@ function installHtmlPreview(
     el.setAttribute("sandbox", "allow-scripts");
     el.setAttribute("referrerpolicy", "no-referrer");
     el.setAttribute("title", t("common.htmlPreview.title"));
-    el.style.height = `${HTML_INLINE_DEFAULT_HEIGHT}px`;
+    el.style.height = `${recallInlineHeight(heightKey) ?? HTML_INLINE_DEFAULT_HEIGHT}px`;
     iframe = el;
     canvas.appendChild(el);
     if (searchable) find = attachInlineHtmlFind({ iframe: el, canvas, nonce, onReady: () => announceUpdate(0), onKey: announceFindKey });
@@ -432,14 +446,12 @@ function installHtmlPreview(
     wrapper.appendChild(noticeEl);
   }
 
-  const bar = window.document.createElement("div");
-  bar.className = "blk-bar";
-  bar.setAttribute("data-find-skip", "");
-  const caption = window.document.createElement("span");
-  caption.className = "blk-caption";
-  caption.textContent = t("common.htmlPreview.title");
-  const actions = window.document.createElement("span");
-  actions.className = "blk-actions";
+  // The page has no frame of its own: its actions float over the top-right corner and show on hover or focus.
+  const actions = window.document.createElement("div");
+  actions.className = "html-preview-actions";
+  actions.setAttribute("role", "toolbar");
+  actions.setAttribute("aria-label", t("common.htmlPreview.title"));
+  actions.setAttribute("data-find-skip", "");
   const toggle = window.document.createElement("button");
   toggle.className = "blk-btn html-source-toggle";
   toggle.type = "button";
@@ -473,6 +485,9 @@ function installHtmlPreview(
       }
       annBtn.classList.toggle("has-count", n > 0);
       annBtn.hidden = ann.readonly && n === 0;
+      // The count stays visible at rest, when the actions are hidden (drawn by CSS from this attribute).
+      if (n > 0) wrapper.dataset.annCount = String(n);
+      else delete wrapper.dataset.annCount;
     };
     updateAnnLabel();
     const stopWatch = watch(() => ann.countForInlineHtml(htmlBlockIndex), updateAnnLabel);
@@ -512,9 +527,7 @@ function installHtmlPreview(
   actions.append(
     copyBlockButton(t, t("common.copyCode"), () => source, embedCleanups),
   );
-  bar.append(caption, actions);
-  wrapper.prepend(bar);
-  embedCleanups.push(observeStickyBlock(wrapper));
+  wrapper.prepend(actions);
   embedCleanups.push(() => {
     cleanedUp = true;
     window.removeEventListener("message", onMessage);
@@ -528,8 +541,9 @@ function installHtmlPreview(
     iframe = null;
     canvas.remove();
     noticeEl?.remove();
-    bar.remove();
-    wrapper.classList.remove("has-bar", "html-preview-rendered");
+    actions.remove();
+    delete wrapper.dataset.annCount;
+    wrapper.classList.remove("html-preview-rendered", "is-seamless", "is-showing-source", "is-pointer-inside");
   });
 
   let showingSource = initialShowSource;
@@ -542,6 +556,10 @@ function installHtmlPreview(
     }
     pre.hidden = !showingSource;
     canvas.hidden = showingSource;
+    // Source is code and looks like code (a framed block); the page itself has no frame.
+    wrapper.classList.toggle("is-showing-source", showingSource);
+    // A hidden page sends no leave; the page is not under the pointer any more.
+    if (showingSource) wrapper.classList.remove("is-pointer-inside");
     const toggleText = showingSource
       ? t("common.htmlPreview.showPreview")
       : t("common.htmlPreview.showSource");
@@ -563,7 +581,7 @@ function installHtmlPreview(
     syncMode();
   });
 
-  wrapper.classList.add("html-preview-rendered", "has-bar");
+  wrapper.classList.add("html-preview-rendered", "is-seamless");
   syncMode(false);
   announceUpdate(rootHeight() - beforeHeight);
 }
@@ -650,11 +668,13 @@ function toggleStandaloneManualHtmlPreview(
   const nonce = createSandboxNonce();
   const selection = inlineTextAction(wrapper, source);
   const searchable = findable();
+  const theme = effectiveColorScheme.value;
   const doc = buildSandboxedHtmlDocument({
     source,
-    theme: effectiveColorScheme.value,
+    theme,
     nonce,
     measureHeight: true,
+    hostTokens: readHostSandboxTokens(wrapper, theme),
     enableFind: searchable,
     enableAnnotator: selection ? "selection" : false,
   });

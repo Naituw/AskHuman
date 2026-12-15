@@ -60,7 +60,7 @@
 .inbox-workspace .attachment-preview { --bg:var(--ws-paper); }
 .inbox-workspace:not(.preview-only) .attachment-preview { margin-inline-start:-6px; }
 .inbox-workspace :is(.inbox-sidebar, .navbar, .attachment-preview-toolbar, .attachment-image-controls,
-  .attachment-preview-status, .footer, .setup-hint, .workspace-empty, .workspace-toggle, .blk-bar, .option .opt-sc,
+  .attachment-preview-status, .footer, .setup-hint, .workspace-empty, .workspace-toggle, .blk-bar, .html-preview-actions, .option .opt-sc,
   .qr-menu, button:not(.option)),
 body:has(.inbox-workspace) :is(.inbox-row-menu,.source-info-card),
 .compact-inbox {

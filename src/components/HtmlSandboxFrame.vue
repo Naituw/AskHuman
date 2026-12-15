@@ -21,6 +21,7 @@ import {
   parseSandboxMessage,
   registerSandboxUrl,
 } from "../lib/htmlSandbox";
+import { readHostSandboxTokens } from "../lib/htmlSandboxTokens";
 import type { HtmlFindKey } from "../lib/htmlFind";
 import { createHtmlFindClient } from "../lib/htmlFindClient";
 
@@ -148,11 +149,13 @@ async function rebuildDocument() {
   if (props.mode === "inline") {
     inlineHeight.value = HTML_INLINE_DEFAULT_HEIGHT;
   }
+  const theme = effectiveColorScheme.value;
   const html = buildSandboxedHtmlDocument({
     source: props.source,
-    theme: effectiveColorScheme.value,
+    theme,
     nonce,
     measureHeight: props.mode === "inline",
+    hostTokens: readHostSandboxTokens(frame.value ?? document.documentElement, theme),
     enableAnnotator: props.enableAnnotator,
     enableFind: findEnabled.value,
   });
