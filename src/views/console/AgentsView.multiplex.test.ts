@@ -76,6 +76,14 @@ function createTestI18n() {
   return createI18n({ legacy: false, locale: "en", fallbackLocale: "en", messages: { en } });
 }
 
+/** The scope of away and mute across Macs is an item of the filter menu, which is drawn in the body. */
+async function openAwayScope(w: VueWrapper): Promise<void> {
+  await w.get('[data-testid="console-filter"]').trigger("click");
+  await flushPromises();
+  document.body.querySelector<HTMLButtonElement>('[data-testid="cross-away-trigger"]')!.click();
+  await flushPromises();
+}
+
 function sampleHosts(): ConsoleHost[] {
   return [
     {
@@ -204,7 +212,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.findAll(".badge-todo")).toHaveLength(1);
     await w.findAll(".sess")[0].trigger("click");
     await flushPromises();
-    expect(w.get(".dt-path").text()).toBe(path);
+    expect(w.get(".ws-head-meta .ws-meta-where").text()).toBe(path);
 
     mocks.emitTauri("agents-updated", [
       { ...session, cwd: path + "\\src" },
@@ -262,10 +270,16 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
     await flushPromises();
 
-    // Top host filter has All Macs + This Mac + Studio Mac (paused) + Laptop Mac (offline).
-    expect(w.find('[data-host-tab="all"]').exists()).toBe(true);
-    expect(w.find('[data-host-tab="mac-a"]').attributes("data-host-status")).toBe("paused");
-    expect(w.find('[data-host-tab="mac-b"]').attributes("data-host-status")).toBe("offline");
+    // The filter menu has the states, then All Macs + This Mac + Studio Mac (paused) + Laptop Mac (offline); it is drawn in the body.
+    await w.get('[data-testid="console-filter"]').trigger("click");
+    await flushPromises();
+    const macTab = (id: string) => document.body.querySelector<HTMLElement>(`[data-host-tab="${id}"]`);
+    expect(macTab("all")).not.toBeNull();
+    expect(macTab("mac-a")!.getAttribute("data-host-status")).toBe("paused");
+    expect(macTab("mac-b")!.getAttribute("data-host-status")).toBe("offline");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(macTab("all")).toBeNull();
     // All 3 sessions with identical sessionId "s-same" render as 3 distinct rows!
     const rows = w.findAll(".sess");
     expect(rows).toHaveLength(3);
@@ -295,7 +309,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.text()).not.toContain("STALE FRAME");
 
     // Remote interject waits for ACK before clearing draft!
-    const textarea = w.get("textarea.textarea");
+    const textarea = w.get("textarea.composer-input");
     await textarea.setValue("check logs");
     await w.get("button.send").trigger("click");
     await flushPromises();
@@ -321,7 +335,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect((w.get("button.send").element as HTMLButtonElement).disabled).toBe(true);
 
     // Cross-Mac Away reports mixed online/offline status explicitly.
-    await w.get('[data-testid="cross-away-trigger"]').trigger("click");
+    await openAwayScope(w);
     await w.get('[data-away-action="mute"]').trigger("click");
     const awayCall = mocks.v7Sent.find((op) => op.op === "targetAway");
     expect(awayCall).toBeDefined();
@@ -434,7 +448,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
 
     it("the scope menu still picks a single Mac", async () => {
       const { w } = await openWithAwayMacs();
-      await w.get('[data-testid="cross-away-trigger"]').trigger("click");
+      await openAwayScope(w);
       await w.get('[data-testid="cross-away-scope"]').setValue("mac-a");
       await w.get('[data-away-action="off"]').trigger("click");
       const call = mocks.v7Sent.find((op) => op.op === "targetAway")!;

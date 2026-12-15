@@ -11,11 +11,8 @@ import {
   glyphModes,
   ownMode,
   sessionChoices,
-  sessionTone,
-  sessionValue,
 } from "./away";
 import AwayBanner from "./AwayBanner.vue";
-import AwayMenu from "./AwayMenu.vue";
 import Sidebar from "./Sidebar.vue";
 
 const snapshot = (overrides: Partial<AwaySnapshot> = {}): AwaySnapshot => ({
@@ -60,18 +57,6 @@ describe("console away helpers", () => {
     expect(sessionChoices("normal", true).map((c) => c.checked)).toEqual([false, true, false]);
     // A redundant own "away" reads as following the global switch.
     expect(sessionChoices("away", true).map((c) => c.checked)).toEqual([true, false, false]);
-  });
-
-  it("names the pill's value and tone", () => {
-    expect(sessionValue(null, false)).toBe("valueNormal");
-    expect(sessionValue(null, true)).toBe("valueFollow");
-    expect(sessionValue("away", false)).toBe("valueAway");
-    expect(sessionValue("normal", true)).toBe("valueAlways");
-    expect(sessionValue("mute", true)).toBe("valueMute");
-    expect(sessionTone("away", false)).toBe("away");
-    expect(sessionTone("away", true)).toBe("plain");
-    expect(sessionTone("mute", false)).toBe("mute");
-    expect(sessionTone(null, true)).toBe("plain");
   });
 
   it("tells the duration to the minute", () => {
@@ -217,63 +202,6 @@ describe("AwayBanner", () => {
     expect(wrapper.text()).toContain("Away mode is on");
     expect(wrapper.text()).toContain("All Agents · for 1 h 23 min · auto-replies: 1");
     expect(wrapper.text()).toContain("End away mode");
-  });
-});
-
-describe("AwayMenu", () => {
-  beforeEach(() => {
-    i18n.global.locale.value = "zh";
-  });
-
-  const mountMenu = (own: "away" | "mute" | "normal" | null, globalOn: boolean) =>
-    mount(AwayMenu, { props: { own, globalOn }, global: { plugins: [i18n] }, attachTo: document.body });
-
-  it("shows the current value and opens the three choices", async () => {
-    const wrapper = mountMenu("away", false);
-    expect(wrapper.get('[data-testid="away-menu-value"]').text()).toBe("离开中");
-    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
-    await wrapper.get('[data-testid="away-menu-button"]').trigger("click");
-    const items = wrapper.findAll('[role="menuitemradio"]');
-    expect(items.map((i) => i.text())).toEqual(["正常", "离开模式（此会话）", "不再使用 AskHuman（此会话）"]);
-    expect(items.map((i) => i.attributes("aria-checked"))).toEqual(["false", "true", "false"]);
-    wrapper.unmount();
-  });
-
-  it("picking a choice closes the menu and reports the setting", async () => {
-    const wrapper = mountMenu(null, false);
-    await wrapper.get('[data-testid="away-menu-button"]').trigger("click");
-    await wrapper.get('[data-setting="mute"]').trigger("click");
-    expect(wrapper.emitted("set")).toEqual([["mute"]]);
-    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("while away mode is on for everyone the choices are about following it", async () => {
-    const wrapper = mountMenu(null, true);
-    expect(wrapper.get('[data-testid="away-menu-value"]').text()).toBe("跟随全局");
-    await wrapper.get('[data-testid="away-menu-button"]').trigger("click");
-    expect(wrapper.findAll('[role="menuitemradio"]').map((i) => i.text())).toEqual([
-      "跟随全局",
-      "始终正常提问",
-      "不再使用 AskHuman（此会话）",
-    ]);
-    await wrapper.get('[data-setting="normal"]').trigger("click");
-    expect(wrapper.emitted("set")).toEqual([["normal"]]);
-    wrapper.unmount();
-  });
-
-  it("closes on Escape and on a click elsewhere", async () => {
-    const wrapper = mountMenu(null, false);
-    await wrapper.get('[data-testid="away-menu-button"]').trigger("click");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    await wrapper.vm.$nextTick();
-    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
-    await wrapper.get('[data-testid="away-menu-button"]').trigger("click");
-    expect(wrapper.find('[role="menu"]').exists()).toBe(true);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await wrapper.vm.$nextTick();
-    expect(wrapper.find('[role="menu"]').exists()).toBe(false);
-    wrapper.unmount();
   });
 });
 

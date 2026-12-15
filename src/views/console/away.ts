@@ -57,21 +57,6 @@ export function sessionChoices(own: AwaySessionMode | null, globalOn: boolean): 
   ];
 }
 
-/** The value shown on the pill next to "AskHuman" (key under `console.away.`). */
-export function sessionValue(own: AwaySessionMode | null, globalOn: boolean): string {
-  if (own === "mute") return "valueMute";
-  if (own === "away" && !globalOn) return "valueAway";
-  if (own === "normal" && globalOn) return "valueAlways";
-  return globalOn ? "valueFollow" : "valueNormal";
-}
-
-/** `away` highlights the pill; everything else is neutral. */
-export function sessionTone(own: AwaySessionMode | null, globalOn: boolean): "away" | "mute" | "plain" {
-  if (own === "mute") return "mute";
-  if (own === "away" && !globalOn) return "away";
-  return "plain";
-}
-
 /** How long away mode has been on, as the pieces the i18n templates need. */
 export function awayDuration(
   sinceMs: number,

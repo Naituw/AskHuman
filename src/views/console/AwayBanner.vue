@@ -106,10 +106,12 @@ const endLabel = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 14px;
+  margin: 12px var(--ws-gutter) 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: var(--ws-radius);
   font-size: 12.5px;
-  border-bottom: var(--hairline) solid var(--border);
-  background: color-mix(in srgb, var(--accent-orange, #ff9f0a) 9%, var(--control-bg, transparent));
+  background: color-mix(in srgb, var(--accent-orange, #ff9f0a) 13%, var(--ws-group));
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--accent-orange, #ff9f0a) 40%, transparent);
 }
 .away-banner-icon {
   width: 14px;
@@ -136,8 +138,9 @@ const endLabel = computed(() => {
   appearance: none;
   border: none;
   background: transparent;
-  padding: 2px 8px;
-  border-radius: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
   font: inherit;
   color: var(--accent);
   cursor: pointer;
@@ -147,6 +150,6 @@ const endLabel = computed(() => {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .away-banner-btn.strong {
-  font-weight: 500;
+  font-weight: 600;
 }
 </style>

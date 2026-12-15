@@ -1,10 +1,13 @@
 <script setup lang="ts">
-// Agent 控制台（spec gui-agent-console）：双栏布局——边栏（项目分组会话 + 最近项目 + ＋）
-// + 详情区（Watch 帧 / 交互区插槽）。数据面：daemon 快照订阅（agents-updated）+ 焦点会话
-// 详情帧（agent-detail，签名变化才推）。
+// The Agent workspace (spec gui-agent-console), laid out like the persistent inbox window: a translucent sidebar (new
+// task, Mac and state filters, sessions by project, the other windows) beside a paper column (the selected session, or the
+// page of a new task). Data: the daemon snapshot subscription (agents-updated) plus the detail frame of the focused session
+// (agent-detail, pushed when its signature changes).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import "../styles/workspace-shared.css";
+import "./console/shell.css";
 import { applyTheme } from "../lib/theme";
 import { displayProjectPath, isInProject } from "../lib/projectPath";
 import { applyLanguage } from "../i18n";
@@ -45,16 +48,17 @@ import type {
   ThemeMode,
 } from "../lib/types";
 import Sidebar from "./console/Sidebar.vue";
-import StatusInd from "./console/StatusInd.vue";
+import SidebarHead from "./console/SidebarHead.vue";
+import type { MacOption } from "./console/sidebarTypes";
+import InboxRowMenu from "./popup/InboxRowMenu.vue";
 import BrandBadge from "./setup/BrandBadge.vue";
-import { resolveAgentBadgeId } from "./setup/brandBadges";
+import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import WatchPane from "./console/WatchPane.vue";
 import TranscriptPane from "./console/TranscriptPane.vue";
 import DiffBar from "./console/DiffBar.vue";
 import InteractSlot from "./console/InteractSlot.vue";
 import NewTaskPane from "./console/NewTaskPane.vue";
 import AwayBanner from "./console/AwayBanner.vue";
-import AwayMenu from "./console/AwayMenu.vue";
 import {
   connectDesktopV7,
   extractRemoteAgents,
@@ -67,11 +71,10 @@ import {
   type DesktopV7Event,
   type RemoteTranscriptPage,
 } from "../lib/desktopV7";
-import { awayMacs, emptyAway, glyphModes, ownMode, sidKey } from "./console/away";
+import { awayMacs, emptyAway, glyphModes, ownMode, sessionChoices, sidKey } from "./console/away";
 import {
   anchor,
   basename,
-  indState,
   stateWeight,
   type ConsoleFilter,
   type ProjectGroup,
@@ -155,6 +158,9 @@ function onDraftChange(key: string, text: string): void {
 const away = ref<AwaySnapshot>(emptyAway());
 const awayGlyphs = computed(() => glyphModes(away.value));
 const selOwnMode = computed(() => (sel.value && !isRemoteSel.value ? ownMode(away.value, sel.value.sessionId) : null));
+// The per-session AskHuman setting is made in the header's menu; the list row says when it is not the usual one.
+const canSetAway = computed(() => !!sel.value && !isRemoteSel.value && sel.value.state !== "ended");
+const selAwayChoices = computed(() => sessionChoices(selOwnMode.value, !!away.value.global));
 const crossAwayScope = ref<string>("allOnline");
 const crossAwayBusy = ref(false);
 const crossAwayNote = ref("");
@@ -279,8 +285,18 @@ function onAwayRecord(): void {
   openHistoryChannel("away").catch((err) => console.warn("open away record failed", err));
 }
 
+// ===== The sidebar can be hidden to give the column its full width; the choice is kept between runs. =====
+const SIDEBAR_KEY = "askhuman.console.sidebar";
+const sidebarOpen = ref(localStorage.getItem(SIDEBAR_KEY) !== "closed");
+watch(sidebarOpen, (open) => {
+  try {
+    localStorage.setItem(SIDEBAR_KEY, open ? "open" : "closed");
+  } catch {
+    /* Not kept; the sidebar is open again next time. */
+  }
+});
+
 // ===== 过滤（C6）=====
-const FILTERS: ConsoleFilter[] = ["all", "working", "idle"];
 const filter = ref<ConsoleFilter>("all");
 
 function passFilter(a: AgentRecord): boolean {
@@ -288,6 +304,38 @@ function passFilter(a: AgentRecord): boolean {
   if (filter.value === "working") return a.state === "working";
   return a.state === "idle";
 }
+
+const inHostFilter = (a: AgentRecord): boolean => hostFilter.value === "all" || (a.hostId ?? "local") === hostFilter.value;
+/** The sessions under each state filter, within the chosen Mac. */
+const filterCounts = computed<Record<ConsoleFilter, number>>(() => {
+  const scoped = allAgents.value.filter(inHostFilter);
+  return {
+    all: scoped.length,
+    working: scoped.filter((a) => a.state === "working").length,
+    idle: scoped.filter((a) => a.state === "idle").length,
+  };
+});
+/** The Macs of the filter menu; none while this Mac is the only one. */
+const macOptions = computed<MacOption[]>(() => {
+  if (!hasRemoteHosts.value) return [];
+  const countOf = (id: string) => allAgents.value.filter((a) => (a.hostId ?? "local") === id).length;
+  return [
+    {
+      id: "local",
+      label: localHostName.value || t("console.macs.thisMac"),
+      icon: localHostIcon.value,
+      count: countOf("local"),
+      status: "online",
+    },
+    ...remoteHosts.value.map((host) => ({
+      id: host.hostId,
+      label: host.hostName || host.hostId,
+      icon: host.hostIcon,
+      count: countOf(host.hostId),
+      status: hostStatusOf(host),
+    })),
+  ];
+});
 
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
@@ -417,10 +465,39 @@ function onEditMark(record: AgentRecord, at: { x: number; y: number }): void {
     ...at,
   };
 }
-function onEditSelectedMark(event: MouseEvent): void {
-  if (!sel.value) return;
-  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+/** The header's "more" menu: what is not needed at every turn. */
+const headMenu = ref<{ anchor: HTMLElement; x: number; y: number } | null>(null);
+function toggleHeadMenu(event: MouseEvent): void {
+  if (headMenu.value) {
+    headMenu.value = null;
+    return;
+  }
+  const anchor = event.currentTarget as HTMLElement;
+  const { right, bottom } = anchor.getBoundingClientRect();
+  headMenu.value = { anchor, x: right, y: bottom + 4 };
+}
+function onMenuEditMark(): void {
+  const anchor = headMenu.value?.anchor;
+  headMenu.value = null;
+  if (!sel.value || !anchor) return;
+  const box = anchor.getBoundingClientRect();
   onEditMark(sel.value, { x: box.right - 340, y: box.bottom + 6 });
+}
+function onMenuFork(): void {
+  headMenu.value = null;
+  if (sel.value) void onFork(sel.value);
+}
+function onMenuTodos(): void {
+  headMenu.value = null;
+  if (sel.value) void onOpenTodos(sel.value);
+}
+function onMenuIdle(): void {
+  headMenu.value = null;
+  confirmIdle.value = true;
+}
+function onMenuAway(setting: AwaySessionSetting): void {
+  headMenu.value = null;
+  void onAwaySet(setting);
 }
 // The titles the selected session has had; another Mac's session has none here (docs/specs/session-title-sync.md §7.4).
 const selTitles = useSessionTitleTimeline({
@@ -442,8 +519,6 @@ const selMarkBlocked = computed(() => {
   return block ? t(`sessionMarks.remote.${block}`, { mac: sel.value.hostName || sel.value.hostId }) : "";
 });
 const frame = ref<AgentDetailFrame | null>(null);
-// 收到当前帧的时刻（累计时长本地走秒的基准）。
-const frameAtMs = ref(0);
 
 /** 详情正文视图：最近动态（默认）/ 完整会话（C14）；切换会话自动回默认。 */
 const viewMode = ref<"latest" | "transcript">("latest");
@@ -543,31 +618,6 @@ function onKeydown(e: KeyboardEvent): void {
 // ===== 详情头部 =====
 function kindLabel(kind: string): string {
   return t(`agents.kind.${kind}`);
-}
-
-const detailState = computed(() => (sel.value ? indState(sel.value) : "ended"));
-
-function stateLabel(): string {
-  const s = detailState.value;
-  if (s === "waiting") return t("console.waitingTitle");
-  return t(`agents.state.${s === "ended" ? "ended" : s}`);
-}
-
-/** 累计有效工作时长：帧值（回退快照值）为基准，工作中时本地走秒（帧签名不含时长）。 */
-const elapsedSecs = computed<number | null>(() => {
-  const base = frame.value?.activeElapsedSecs ?? sel.value?.activeElapsedSecs ?? null;
-  if (base === null || base === undefined) return null;
-  const working = sel.value?.state === "working";
-  if (!working || frameAtMs.value === 0) return base;
-  return base + Math.max(0, Math.floor((nowMs.value - frameAtMs.value) / 1000));
-});
-
-function fmtDuration(secs: number): string {
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  if (h > 0) return t("console.durationHM", { h, m });
-  if (m > 0) return t("console.durationM", { m });
-  return t("console.durationS", { s: secs });
 }
 
 // macOS focus requires a live pid; Windows Terminal focus requires a registered launch UUID.
@@ -873,17 +923,31 @@ async function onRevoke(): Promise<void> {
   window.setTimeout(() => void refreshPending(), 200);
 }
 
-// ===== 「＋」新建任务（C4：内嵌右栏，项目锁定）=====
-/** 右栏面板：会话详情 / 内嵌新建任务表单。 */
+// ===== New task: the sidebar's button opens the page with the project to choose (the selected session's by default); a
+// project's plus opens it for that project alone (C4). =====
+/** The column shows a session, or the page of a new task. */
 const paneMode = ref<"detail" | "newtask">("detail");
 const ntProject = ref("");
 const ntHost = ref<string>("local");
+/** The page of a new task is for `ntProject` alone (a project's plus); otherwise the project is chosen on it. */
+const ntLocked = ref(false);
 /** 启动成功后 best-effort 自动选中新会话：按 host + (agentKey | cwd + 启动时间) 匹配。 */
 let pendingLaunch: { hostId: string; path: string; agentKey?: string | null; opId?: string | null; sinceSecs: number } | null = null;
 
 function onPlus(projectPath: string, hostId?: string): void {
   ntProject.value = projectPath;
   ntHost.value = hostId || "local";
+  ntLocked.value = true;
+  paneMode.value = "newtask";
+}
+
+function onNewTask(): void {
+  const current = sel.value;
+  // The project of the selected session comes along; that of a Mac which is off cannot take a task.
+  const usable = !current || !current.hostId || current.hostId === "local" || !!hostById.value.get(current.hostId)?.online;
+  ntProject.value = current && usable ? current.cwd || "" : "";
+  ntHost.value = current && usable ? current.hostId || "local" : "local";
+  ntLocked.value = false;
   paneMode.value = "newtask";
 }
 
@@ -991,7 +1055,6 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       if (!current || (current.hostId ?? "local") !== ev.hostId) return;
       if (!ev.closed) {
         frame.value = watchFrameToDetail(current, ev.frame);
-        frameAtMs.value = Date.now();
       }
       break;
     }
@@ -1151,7 +1214,6 @@ onMounted(async () => {
   unlistenDetail = await listen<AgentDetailFrame>("agent-detail", (e) => {
     if (!isRemoteSel.value && e.payload?.sessionId === sel.value?.sessionId) {
       frame.value = e.payload;
-      frameAtMs.value = Date.now();
       // C16：帧含「编辑/写入」步 → 触发 diff 状态条刷新（2s 前沿节流）。
       if (e.payload.steps?.some((s) => s.kind === "write")) {
         const now = Date.now();
@@ -1225,628 +1287,393 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="console">
-    <header class="con-header" data-tauri-drag-region>
-      <span class="con-title" data-tauri-drag-region>{{ t("agents.title") }}</span>
-      <div v-if="!isLoading && !isEmpty" class="seg" role="tablist">
-        <button
-          v-for="f in FILTERS"
-          :key="f"
-          class="seg-btn"
-          :class="{ active: filter === f }"
-          role="tab"
-          :aria-selected="filter === f"
-          @click="filter = f"
-        >
-          {{ t(`console.filter.${f}`) }}
-        </button>
-      </div>
-      <div v-if="hasRemoteHosts" class="seg host-seg" role="tablist" data-testid="console-host-filter">
-        <button
-          class="seg-btn"
-          :class="{ active: hostFilter === 'all' }"
-          role="tab"
-          :aria-selected="hostFilter === 'all'"
-          data-host-tab="all"
-          @click="hostFilter = 'all'"
-        >
-          {{ t("console.macs.all") }}
-        </button>
-        <button
-          class="seg-btn host-tab"
-          :class="{ active: hostFilter === 'local' }"
-          role="tab"
-          :aria-selected="hostFilter === 'local'"
-          data-host-tab="local"
-          @click="hostFilter = 'local'"
-        >
-          <DeviceIcon :icon="localHostIcon" fallback="imac" class="host-tab-icon" />
-          {{ t("console.macs.thisMac") }}
-        </button>
-        <button
-          v-for="host in remoteHosts"
-          :key="host.hostId"
-          class="seg-btn host-tab"
-          :class="{ active: hostFilter === host.hostId }"
-          role="tab"
-          :aria-selected="hostFilter === host.hostId"
-          :data-host-tab="host.hostId"
-          :data-host-status="hostStatusOf(host)"
-          :title="hostStatusOf(host) === 'paused' ? t('console.macs.receivePaused') : hostStatusOf(host) === 'offline' ? t('console.macs.offline') : hostStatusOf(host) === 'disconnected' ? t('console.macs.brokerDisconnected') : host.hostName"
-          @click="hostFilter = host.hostId"
-        >
-          <span class="host-dot" :data-host-status="hostStatusOf(host)" />
-          <DeviceIcon :icon="host.hostIcon" fallback="imac" class="host-tab-icon" />
-          {{ host.hostName || host.hostId }}
-        </button>
-      </div>
-      <span class="spacer" data-tauri-drag-region />
-      <div v-if="hasRemoteHosts" class="cross-away-wrap">
-        <button
-          type="button"
-          class="cross-away-btn"
-          data-testid="cross-away-trigger"
-          :disabled="crossAwayBusy"
-          @click="crossAwayMenuOpen = !crossAwayMenuOpen"
-        >
-          {{ t("console.away.scopeLabel") }}
-        </button>
-        <div v-if="crossAwayMenuOpen" class="cross-away-pop" data-testid="cross-away-menu">
-          <select v-model="crossAwayScope" class="cross-away-select" data-testid="cross-away-scope">
-            <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
-            <option value="local">{{ t("console.away.scopeLocal") }}</option>
-            <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId">
-              {{ host.hostName || host.hostId }}{{ host.online ? "" : ` (${t("console.macs.offline")})` }}
-            </option>
-          </select>
-          <div class="cross-away-actions">
-            <button type="button" data-away-action="away" @click="applyCrossMacAway('away')">{{ t("console.away.modeAway") }}</button>
-            <button type="button" data-away-action="mute" @click="applyCrossMacAway('mute')">{{ t("console.away.modeMute") }}</button>
-            <button type="button" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
-          </div>
+  <div class="agent-ws" :class="{ 'side-hidden': !sidebarOpen }">
+    <aside class="ws-sidebar" :aria-hidden="!sidebarOpen ? 'true' : undefined">
+      <SidebarHead
+        v-model:filter="filter"
+        v-model:host-filter="hostFilter"
+        :counts="filterCounts"
+        :macs="macOptions"
+        :new-task-supported="newTaskSupported"
+        :new-task-active="paneMode === 'newtask'"
+        :away-scope="hasRemoteHosts"
+        @new-task="onNewTask"
+        @toggle="sidebarOpen = false"
+        @away-scope="crossAwayMenuOpen = !crossAwayMenuOpen"
+      />
+      <!-- Where away mode or muting applies, when more than one Mac is paired. -->
+      <div v-if="crossAwayMenuOpen" class="ws-pop" data-testid="cross-away-menu">
+        <label class="ws-pop-label" for="cross-away-scope">{{ t("console.away.scopeLabel") }}</label>
+        <select id="cross-away-scope" v-model="crossAwayScope" class="ws-pop-select" data-testid="cross-away-scope">
+          <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
+          <option value="local">{{ t("console.away.scopeLocal") }}</option>
+          <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId">
+            {{ host.hostName || host.hostId }}{{ host.online ? "" : ` (${t("console.macs.offline")})` }}
+          </option>
+        </select>
+        <div class="ws-pop-actions">
+          <button type="button" :disabled="crossAwayBusy" data-away-action="away" @click="applyCrossMacAway('away')">{{ t("console.away.modeAway") }}</button>
+          <button type="button" :disabled="crossAwayBusy" data-away-action="mute" @click="applyCrossMacAway('mute')">{{ t("console.away.modeMute") }}</button>
+          <button type="button" :disabled="crossAwayBusy" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
         </div>
       </div>
-    </header>
-
-    <div v-if="isLoading" class="empty">
-      <span class="spinner" />
-      <p class="empty-hint">{{ t("agents.loading") }}</p>
-    </div>
-
-    <div v-else-if="isEmpty" class="empty">
-      <p class="empty-title">{{ t("agents.empty") }}</p>
-      <p class="empty-hint">{{ t("agents.emptyHint") }}</p>
-    </div>
-
-    <template v-else>
-    <AwayBanner
-      v-if="away.global || awayMacList.length > 0"
-      :global="away.global ?? null"
-      :macs="awayMacList"
-      :waiting="away.escalatedWaiting"
-      :now-ms="nowMs"
-      :mixed-note="crossAwayNote"
-      @view-record="onAwayRecord"
-      @end="onAwayEnd"
-    />
-    <div v-else-if="crossAwayNote" class="remote-status-bar" role="status" data-testid="cross-away-note">
-      <span>{{ crossAwayNote }}</span>
-      <button type="button" class="icon-btn" @click="crossAwayNote = ''">×</button>
-    </div>
-    <div class="con-body">
-      <Sidebar
-        :groups="groups"
-        :recent="recent"
-        :selected-id="selectedId"
-        :new-task-supported="newTaskSupported"
-        :todo-counts="todoCounts"
-        :now-ms="nowMs"
-        :away-modes="awayGlyphs"
-        :remote-hosts="remoteHosts"
-        :show-host-headers="hasRemoteHosts"
-        @select="selectSession"
-        @plus="onPlus"
-        @todos="onOpenTodosPath"
-        @edit-mark="onEditMark"
-      />
-      <SessionMarkEditor v-if="editingMark" v-bind="editingMark" @close="editingMark = null" />
-
-      <main class="detail">
-        <NewTaskPane
-          v-if="paneMode === 'newtask'"
-          :project="ntProject"
-          :host-id="ntHost"
-          :hosts="allHosts"
-          @launched="onLaunched"
-          @close="paneMode = 'detail'"
+      <div v-if="isLoading" class="ws-list-note"><span class="ws-spinner" /></div>
+      <template v-else>
+        <Sidebar
+          :groups="groups"
+          :recent="recent"
+          :selected-id="paneMode === 'newtask' ? null : selectedId"
+          :new-task-supported="newTaskSupported"
+          :todo-counts="todoCounts"
+          :now-ms="nowMs"
+          :away-modes="awayGlyphs"
+          :remote-hosts="remoteHosts"
+          :show-host-headers="hasRemoteHosts"
+          @select="selectSession"
+          @plus="onPlus"
+          @todos="onOpenTodosPath"
+          @edit-mark="onEditMark"
         />
-        <template v-else-if="sel">
-          <div class="dt-head">
-            <div class="dt-title-row">
-              <BrandBadge :id="resolveAgentBadgeId(sel.kind)" size="detail" class="dt-agent-badge" :mark="selMark" />
-              <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac"><DeviceIcon :icon="sel.hostIcon" fallback="imac" class="host-tab-icon" />{{ sel.hostName }}</span>
-              <span class="kind-badge">{{ kindLabel(sel.kind) }}</span>
-              <span class="dt-title">{{ sel.title || t("agents.untitled") }}</span>
-              <MarkLabelPill :mark="selMark" class="dt-mark-label" />
-              <TitleHistoryMenu
-                v-if="selTitles.length >= 2 && sel.sessionId"
-                :periods="selTitles"
-                :agent-kind="sel.kind"
-                :session-id="sel.sessionId"
-                align="start"
-              />
-              <span class="spacer" />
-              <button
-                v-if="sel.sessionId"
-                class="icon-btn"
-                :title="selMarkBlocked || t('sessionMarks.edit')"
-                :aria-label="t('sessionMarks.edit')"
-                :disabled="!!selMarkBlocked"
-                data-testid="console-edit-mark"
-                @click="onEditSelectedMark"
-              >
-                <svg viewBox="0 0 16 16"><path d="M10.8 2.8 13.2 5.2 5.6 12.8H3.2v-2.4l7.6-7.6ZM9.2 4.4l2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <button
-                v-if="!isRemoteSel && sel.forkReady"
-                class="icon-btn"
-                :title="t('agents.fork')"
-                :aria-label="t('agents.fork')"
-                @click="onFork(sel)"
-              >
-                <svg viewBox="0 0 16 16"><path d="M4 3 V6.2 C4 8 5.5 9 7.2 9 H9.5 M8 4 L11 7 L8 10 M4 6.5 V13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <button
-                v-if="!isRemoteSel && canFocusTerminal(sel)"
-                class="icon-btn"
-                :title="t(sel.desktop ? 'desktop.openSession' : 'agents.focusTerminal')"
-                :aria-label="t(sel.desktop ? 'desktop.openSession' : 'agents.focusTerminal')"
-                @click="onFocusTerminal(sel)"
-              >
-                <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4 6 L6.5 8 L4 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 10.2 H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-              </button>
-              <button
-                v-if="!isRemoteSel && sel.cwd"
-                class="icon-btn"
-                :title="t('agents.openTodos')"
-                :aria-label="t('agents.openTodos')"
-                @click="onOpenTodos(sel)"
-              >
-                <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.6 6 L6 7.4 L8.2 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.8 6.6 H11.6 M4.8 10.4 H11.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-              </button>
-              <button
-                v-if="!isRemoteSel && !sel.desktop && sel.state === 'working'"
-                class="icon-btn warn"
-                :title="t('agents.markIdle')"
-                :aria-label="t('agents.markIdle')"
-                @click="confirmIdle = true"
-              >
-                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 5.6 V10.4 M10 5.6 V10.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-              </button>
-            </div>
-            <div class="dt-meta">
-              <StatusInd v-if="detailState !== 'ended'" :state="detailState" />
-              <span class="dt-state" :class="detailState">{{ stateLabel() }}</span>
-              <span v-if="elapsedSecs !== null && elapsedSecs >= 60" class="dt-elapsed">
-                · {{ t("console.elapsed", { t: fmtDuration(elapsedSecs) }) }}
-              </span>
-              <span v-if="sel.forkedFromSessionId" class="dt-elapsed">
-                · {{ t("agents.forkedFrom", { id: forkParentLabel(sel) }) }}
-              </span>
-              <AwayMenu
-                v-if="!isRemoteSel && sel.state !== 'ended'"
-                :own="selOwnMode"
-                :global-on="!!away.global"
-                @set="onAwaySet"
-              />
-              <span class="spacer" />
-              <span v-if="sel.cwd" class="dt-path" :title="displayProjectPath(sel.cwd)">{{ sel.projectName || displayProjectPath(sel.cwd) }}</span>
-            </div>
-            <div v-if="isRemoteSel && !selHostOnline" class="remote-status-bar" role="status" data-testid="remote-host-offline-banner">
-              {{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}
-            </div>
-            <div v-if="confirmIdle && sel.state === 'working'" class="idle-confirm">
-              <span>{{ t("agents.markIdleConfirm") }}</span>
-              <span class="spacer" />
-              <button class="ic-btn" @click="confirmIdle = false">
-                {{ t("agents.confirmCancel") }}
-              </button>
-              <button class="ic-btn ic-ok" @click="doForceIdle(sel)">
-                {{ t("agents.confirmOk") }}
-              </button>
-            </div>
-          </div>
+        <p v-if="!groups.length && !recent.length && !isEmpty" class="ws-list-note">{{ t("console.noSessions") }}</p>
+      </template>
+    </aside>
+    <div v-if="!sidebarOpen" class="ws-reveal">
+      <button
+        class="ws-icon-btn"
+        type="button"
+        :aria-label="t('console.sidebar.toggle')"
+        :title="t('console.sidebar.toggle')"
+        data-testid="sidebar-reveal"
+        @click="sidebarOpen = true"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M10 4v16" /></svg>
+      </button>
+      <button
+        v-if="newTaskSupported"
+        class="ws-icon-btn ws-compose"
+        :class="{ active: paneMode === 'newtask' }"
+        type="button"
+        :aria-label="t('console.sidebar.newTask')"
+        :title="t('console.sidebar.newTask')"
+        :aria-pressed="paneMode === 'newtask'"
+        data-testid="new-task-reveal"
+        @click="onNewTask"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+          <path d="M18.4 2.6a1.9 1.9 0 0 1 3 3L12.4 14.6a2 2 0 0 1-.85.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.85Z" />
+        </svg>
+      </button>
+    </div>
 
-          <p v-if="focusError" class="interact-error" role="alert">{{ focusError }}</p>
+    <main class="ws-main">
+      <template v-if="!isLoading && !isEmpty">
+        <AwayBanner
+          v-if="away.global || awayMacList.length > 0"
+          :global="away.global ?? null"
+          :macs="awayMacList"
+          :waiting="away.escalatedWaiting"
+          :now-ms="nowMs"
+          :mixed-note="crossAwayNote"
+          @view-record="onAwayRecord"
+          @end="onAwayEnd"
+        />
+        <div v-else-if="crossAwayNote" class="ws-notice" role="status" data-testid="cross-away-note">
+          <span>{{ crossAwayNote }}</span>
+          <button type="button" class="ws-icon-btn small" :aria-label="t('agents.confirmCancel')" @click="crossAwayNote = ''">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+      </template>
 
-          <!-- 等待回答横幅（C7）：两种正文视图下都常驻。 -->
-          <div v-if="sel.waitingRequestId" class="wait-banner">
-            <span class="wait-icon">🙋</span>
-            <span class="wait-main">
-              <span class="wait-title">{{ t("console.waitingTitle") }}</span>
-              <span v-if="sel.waitingPreview" class="wait-q">{{ sel.waitingPreview }}</span>
+      <NewTaskPane
+        v-if="paneMode === 'newtask'"
+        :project="ntProject"
+        :locked="ntLocked"
+        :host-id="ntHost"
+        :hosts="allHosts"
+        @launched="onLaunched"
+        @close="paneMode = 'detail'"
+      />
+
+      <div v-else-if="isLoading" class="ws-place">
+        <span class="ws-spinner" />
+        <p>{{ t("agents.loading") }}</p>
+      </div>
+
+      <div v-else-if="isEmpty" class="ws-place">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
+        <h2>{{ t("agents.empty") }}</h2>
+        <p>{{ t("agents.emptyHint") }}</p>
+      </div>
+
+      <template v-else-if="sel">
+        <header class="ws-head" data-tauri-drag-region="deep">
+          <BrandBadge
+            :id="resolveAgentBadgeId(sel.kind)"
+            size="detail"
+            class="ws-head-badge"
+            :label="kindLabel(sel.kind)"
+            :title="kindLabel(sel.kind)"
+            :mark="selMark"
+          />
+          <h1 class="ws-head-title" :title="sel.title || undefined">{{ sel.title || t("agents.untitled") }}</h1>
+          <TitleHistoryMenu
+            v-if="selTitles.length >= 2 && sel.sessionId"
+            :periods="selTitles"
+            :agent-kind="sel.kind"
+            :session-id="sel.sessionId"
+            align="start"
+          />
+          <MarkLabelPill :mark="selMark" class="dt-mark-label" />
+          <span v-if="sel.forkedFromSessionId" class="ws-head-fork" :title="t('agents.forkedFrom', { id: forkParentLabel(sel) })" :aria-label="t('agents.forkedFrom', { id: forkParentLabel(sel) })">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="8" r="2.2" /><path d="M6 7.2v9.6M18 10.2c0 3.6-3.4 4.6-8.4 5.4" /></svg>
+          </span>
+          <span class="ws-head-meta">
+            <span v-if="!hasAgentBadge(sel.kind)" class="ws-meta-kind">{{ kindLabel(sel.kind) }}</span>
+            <span v-if="sel.cwd" class="ws-meta-where" :title="displayProjectPath(sel.cwd)">{{ sel.projectName || displayProjectPath(sel.cwd) }}</span>
+            <span v-if="isRemoteSel && sel.hostName" class="ws-meta-mac" data-testid="console-detail-mac">
+              <DeviceIcon :icon="sel.hostIcon" fallback="imac" />{{ sel.hostName }}
             </span>
-            <button class="btn sm primary" @click="onGoAnswer(sel)">
-              {{ t("console.goAnswer") }}
+          </span>
+          <div class="ws-head-actions">
+            <button
+              v-if="!isRemoteSel && canFocusTerminal(sel)"
+              class="ws-icon-btn"
+              type="button"
+              :aria-label="t(sel.desktop ? 'desktop.openSession' : 'agents.focusTerminal')"
+              :title="t(sel.desktop ? 'desktop.openSession' : 'agents.focusTerminal')"
+              data-testid="console-focus-terminal"
+              @click="onFocusTerminal(sel)"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
+            </button>
+            <button
+              class="ws-icon-btn"
+              type="button"
+              :aria-label="t(viewMode === 'transcript' ? 'console.tx.back' : 'console.tx.open')"
+              :title="t(viewMode === 'transcript' ? 'console.tx.back' : 'console.tx.open')"
+              :aria-pressed="viewMode === 'transcript'"
+              data-testid="console-transcript-toggle"
+              @click="viewMode = viewMode === 'transcript' ? 'latest' : 'transcript'"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
+            </button>
+            <button
+              class="ws-icon-btn"
+              type="button"
+              :aria-label="t('console.header.more')"
+              :title="t('console.header.more')"
+              aria-haspopup="menu"
+              :aria-expanded="!!headMenu"
+              data-testid="console-more"
+              @click="toggleHeadMenu"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>
             </button>
           </div>
+        </header>
+        <InboxRowMenu v-if="headMenu" v-bind="headMenu" menu-class="ws-menu" :row-actions="false" @close="headMenu = null">
+          <button
+            v-if="sel.sessionId"
+            class="irm-item"
+            type="button"
+            role="menuitem"
+            :disabled="!!selMarkBlocked"
+            :title="selMarkBlocked || undefined"
+            data-testid="console-edit-mark"
+            @click="onMenuEditMark"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8ZM7.5 7.5h.01" /></svg>
+            <span>{{ t("sessionMarks.edit") }}</span>
+          </button>
+          <button v-if="!isRemoteSel && sel.forkReady" class="irm-item" type="button" role="menuitem" data-testid="console-fork" @click="onMenuFork">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v1M6 3a2 2 0 1 0 0 .01M18 21a2 2 0 1 0 0-.01M6 21v-6" /></svg>
+            <span>{{ t("agents.fork") }}</span>
+          </button>
+          <button v-if="!isRemoteSel && sel.cwd" class="irm-item" type="button" role="menuitem" data-testid="console-todos" @click="onMenuTodos">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9" /></svg>
+            <span>{{ t("agents.openTodos") }}</span>
+          </button>
+          <template v-if="canSetAway">
+            <div class="irm-separator" role="separator" />
+            <div class="irm-title">{{ t("console.away.menuLabel") }}</div>
+            <button
+              v-for="c in selAwayChoices"
+              :key="c.setting"
+              class="irm-item"
+              type="button"
+              role="menuitemradio"
+              :aria-checked="c.checked"
+              :data-setting="c.setting"
+              @click="onMenuAway(c.setting)"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path v-if="c.checked" d="M2.5 8.5 6 12 13.5 4.5" /></svg>
+              <span>{{ t(`console.away.${c.label}`) }}</span>
+            </button>
+          </template>
+          <template v-if="!isRemoteSel && !sel.desktop && sel.state === 'working'">
+            <div class="irm-separator" role="separator" />
+            <button class="irm-item danger" type="button" role="menuitem" data-testid="console-mark-idle" @click="onMenuIdle">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M10 9v6m4-6v6" /></svg>
+              <span>{{ t("agents.markIdle") }}</span>
+            </button>
+          </template>
+        </InboxRowMenu>
 
-          <div v-if="viewMode === 'latest'" class="dt-body">
-            <WatchPane :frame="frame" :remote="isRemoteSel">
-              <template #heading-actions>
-                <button class="tx-open" @click="viewMode = 'transcript'">
-                  <svg viewBox="0 0 14 14"><path d="M2.5 3.5 H11.5 M2.5 7 H11.5 M2.5 10.5 H8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-                  {{ t("console.tx.open") }}
-                </button>
-              </template>
-            </WatchPane>
-          </div>
-          <TranscriptPane
-            v-else
-            :kind="sel.kind"
-            :session-id="sel.sessionId"
-            :host-id="sel.hostId"
-            :agent-key="sel.agentKey"
-            :fetch-remote="isRemoteSel ? fetchRemoteTranscript : undefined"
-            @close="viewMode = 'latest'"
-          />
-
-          <DiffBar v-if="sel.cwd && !isRemoteSel" :project="sel.cwd" :edit-tick="editTick" />
-
-          <InteractSlot :key="recordSelectionKey(sel)"
-            :record="sel"
-            :submit-bare-enter="submitBareEnter"
-            :pending-text="pendingText"
-            :pending-count="pendingCount"
-            :pending-attachment-count="pendingAttachmentCount"
-            :new-task-supported="newTaskSupported"
-            :host-online="selHostOnline"
-            :saved-draft="draftsByKey[recordSelectionKey(sel)] ?? ''"
-            :remote-send="isRemoteSel ? onRemoteSend : undefined"
-            @send="onSend"
-            @revoke="onRevoke"
-            @new-task="(path) => onPlus(path, sel?.hostId)"
-            @update:draft="onDraftChange"
-          />
-        </template>
-
-        <div v-else class="dt-empty">
-          <p>{{ t("console.selectHint") }}</p>
+        <div v-if="isRemoteSel && !selHostOnline" class="ws-notice" role="status" data-testid="remote-host-offline-banner">
+          <span>{{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}</span>
         </div>
-      </main>
-    </div>
-    </template>
+        <div v-if="confirmIdle && sel.state === 'working'" class="ws-notice warn idle-confirm">
+          <span>{{ t("agents.markIdleConfirm") }}</span>
+          <button class="ws-btn" type="button" @click="confirmIdle = false">{{ t("agents.confirmCancel") }}</button>
+          <button class="ws-btn primary" type="button" @click="doForceIdle(sel)">{{ t("agents.confirmOk") }}</button>
+        </div>
+        <p v-if="focusError" class="ws-notice warn interact-error" role="alert">{{ focusError }}</p>
+
+        <!-- The session waits for an answer (C7): the banner stays over both views of the body. -->
+        <div v-if="sel.waitingRequestId" class="ws-wait">
+          <span class="ws-wait-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-6 6c0 5-2 6-2 7h16c0-1-2-2-2-7a6 6 0 0 0-6-6ZM10 19a2 2 0 0 0 4 0" /></svg></span>
+          <span class="ws-wait-main">
+            <span class="ws-wait-title">{{ t("console.waitingTitle") }}</span>
+            <span v-if="sel.waitingPreview" class="ws-wait-q">{{ sel.waitingPreview }}</span>
+          </span>
+          <button class="ws-btn primary" type="button" @click="onGoAnswer(sel)">{{ t("console.goAnswer") }}</button>
+        </div>
+
+        <div v-if="viewMode === 'latest'" class="ws-body ws-selectable">
+          <WatchPane :frame="frame" :remote="isRemoteSel" />
+        </div>
+        <TranscriptPane
+          v-else
+          class="ws-selectable"
+          :kind="sel.kind"
+          :session-id="sel.sessionId"
+          :host-id="sel.hostId"
+          :agent-key="sel.agentKey"
+          :fetch-remote="isRemoteSel ? fetchRemoteTranscript : undefined"
+        />
+
+        <DiffBar v-if="sel.cwd && !isRemoteSel" :project="sel.cwd" :edit-tick="editTick" />
+
+        <InteractSlot :key="recordSelectionKey(sel)"
+          :record="sel"
+          :submit-bare-enter="submitBareEnter"
+          :pending-text="pendingText"
+          :pending-count="pendingCount"
+          :pending-attachment-count="pendingAttachmentCount"
+          :new-task-supported="newTaskSupported"
+          :host-online="selHostOnline"
+          :saved-draft="draftsByKey[recordSelectionKey(sel)] ?? ''"
+          :remote-send="isRemoteSel ? onRemoteSend : undefined"
+          @send="onSend"
+          @revoke="onRevoke"
+          @new-task="(path) => onPlus(path, sel?.hostId)"
+          @update:draft="onDraftChange"
+        />
+      </template>
+
+      <div v-else class="ws-place">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
+        <template v-if="allAgents.length === 0">
+          <h2>{{ t("agents.empty") }}</h2>
+          <i18n-t keypath="console.startHint" tag="p">
+            <template #icon>
+              <svg class="ws-inline-icon" viewBox="0 0 24 24" role="img" :aria-label="t('console.sidebar.newTask')">
+                <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                <path d="M18.4 2.6a1.9 1.9 0 0 1 3 3L12.4 14.6a2 2 0 0 1-.85.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.85Z" />
+              </svg>
+            </template>
+          </i18n-t>
+        </template>
+        <p v-else>{{ t("console.selectHint") }}</p>
+      </div>
+    </main>
+    <SessionMarkEditor v-if="editingMark" v-bind="editingMark" @close="editingMark = null" />
   </div>
 </template>
 
 <style scoped>
-.interact-error { margin: 8px 16px; color: var(--danger, #d70015); font-size: 12px; }
-.host-seg { margin-left: 6px; }
-.host-tab { display: inline-flex; align-items: center; gap: 5px; }
-.host-tab-icon { width: 12px; height: 12px; }
-.host-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; }
-.host-dot[data-host-status="paused"] { background: #ff9f0a; }
-.host-dot[data-host-status="offline"], .host-dot[data-host-status="disconnected"] { background: var(--text-tertiary); }
-.mac-badge { display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
-.remote-status-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 14px; font-size: 12px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-tertiary) 10%, transparent); border-bottom: var(--hairline) solid var(--border); }
-.cross-away-wrap { position: relative; }
-.cross-away-btn { font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text-primary); cursor: pointer; }
-.cross-away-pop { position: absolute; right: 0; top: 30px; z-index: 40; width: 220px; padding: 10px; border-radius: 10px; background: var(--surface-overlay, var(--bg)); border: 1px solid var(--border); box-shadow: 0 8px 24px #0003; display: flex; flex-direction: column; gap: 8px; }
-.cross-away-select { width: 100%; font-size: 12px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text-primary); }
-.cross-away-actions { display: flex; gap: 6px; }
-.cross-away-actions button { flex: 1; font-size: 11px; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text-primary); cursor: pointer; }
-.console {
+.ws-list-note {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  margin: 0;
+  padding: 22px 16px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.ws-pop {
+  position: absolute;
+  z-index: 20;
+  top: calc(var(--ws-heading) - 8px);
+  right: 10px;
+  width: 236px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  height: 100%;
-  color: var(--text-primary);
+  gap: 8px;
+  padding: 11px;
+  border-radius: 13px;
+  border: var(--hairline) solid var(--ws-rule);
+  background: var(--surface-overlay);
+  box-shadow: 0 6px 24px #0002, 0 1px 4px #0001, inset 0 var(--hairline) #ffffff15;
 }
-.spacer {
-  flex: 1 1 auto;
-}
-.con-header {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: var(--hairline) solid var(--border);
-}
-.macos .con-header {
-  padding-top: 30px;
-}
-.con-title {
-  font-size: 14px;
+.ws-pop-label {
+  font-size: 11px;
   font-weight: 600;
-  white-space: nowrap;
-}
-.seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-}
-.seg-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
   color: var(--text-secondary);
+}
+.ws-pop-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: var(--hairline) solid var(--control-border);
+  background: var(--control-bg);
+  color: var(--text-primary);
   font-size: 12px;
-  font-weight: 500;
-  padding: 3px 12px;
-  border-radius: 6px;
+}
+.ws-pop-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ws-pop-actions button {
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--ws-hover);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 560;
   cursor: pointer;
   white-space: nowrap;
 }
-.seg-btn:hover {
-  color: var(--text-primary);
+.ws-pop-actions button:hover:not(:disabled) {
+  background: var(--ws-selected);
 }
-.seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+.ws-pop-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  text-align: center;
-}
-.empty-title {
-  font-size: 14px;
-  font-weight: 600;
-  margin: 0;
-}
-.empty-hint {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin: 0;
-  max-width: 320px;
-}
-.spinner {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
-  border-top-color: var(--text-secondary);
-  animation: ag-spin 0.7s linear infinite;
-}
-@keyframes ag-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.con-body {
-  flex: 1 1 auto;
-  display: flex;
-  min-height: 0;
-}
-.detail {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.dt-head {
-  flex: 0 0 auto;
-  padding: 12px 16px 10px;
-  border-bottom: var(--hairline) solid var(--border);
-}
-.dt-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.kind-badge {
-  flex: 0 0 auto;
-  padding: 1px 8px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.dt-title {
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.ws-icon-btn.small {
+  width: 22px;
+  height: 22px;
+  padding: 3px;
 }
 .dt-mark-label {
   --pill-h: 18px;
   --pill-fs: 10.5px;
 }
-.icon-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.icon-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
-  color: var(--text-primary);
-}
-.icon-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.icon-btn.warn:hover {
-  background: color-mix(in srgb, #ff9f0a 18%, transparent);
-  color: #c77700;
-}
-.icon-btn svg {
-  width: 15px;
-  height: 15px;
-}
-.dt-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 7px;
+.idle-confirm .ws-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 11px;
   font-size: 12px;
-}
-.dt-state {
-  font-weight: 600;
-}
-.dt-state.working {
-  color: var(--ind-working);
-}
-.dt-state.waiting {
-  color: var(--accent);
-}
-.dt-state.idle {
-  color: var(--text-secondary);
-}
-.dt-state.ended {
-  color: var(--text-secondary);
-}
-.dt-elapsed {
-  color: var(--text-secondary);
-}
-.dt-path {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 46%;
-}
-.idle-confirm {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 6px 10px;
-  border-radius: 7px;
-  font-size: 12px;
-  background: color-mix(in srgb, #ff9f0a 12%, transparent);
-}
-.ic-btn {
-  appearance: none;
-  border: var(--hairline) solid var(--control-border);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.ic-btn:hover {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-}
-.ic-ok {
-  border-color: transparent;
-  background: #ff9f0a;
-  color: #fff;
-}
-.ic-ok:hover {
-  background: #f59300;
-}
-.dt-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 14px 16px;
-}
-.wait-banner {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  margin: 12px 16px 0;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.tx-open {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.tx-open:hover {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  color: var(--text-primary);
-}
-.tx-open svg {
-  width: 12px;
-  height: 12px;
-}
-.wait-icon {
-  font-size: 17px;
-}
-.wait-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.wait-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--accent);
-}
-.wait-q {
-  font-size: 12px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.btn {
-  appearance: none;
-  border: var(--hairline) solid var(--control-border);
-  background: var(--control-bg);
-  box-shadow: var(--clickable-shadow);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 5px 14px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-.btn.sm {
-  font-size: 11.5px;
-  padding: 3px 10px;
-}
-.btn.primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: #fff;
-}
-.btn.primary:hover {
-  background: #0071e3;
-}
-.dt-empty {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-tertiary);
-  font-size: 13px;
 }
 </style>

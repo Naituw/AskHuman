@@ -194,5 +194,20 @@ describe("BrandBadge", () => {
     const list = mount(BrandBadge, { props: { id: "claude", size: "list" } });
     expect(list.classes()).toContain("size-list");
     expect(list.attributes("data-size")).toBe("list");
+    const compact = mount(BrandBadge, { props: { id: "claude", size: "compact" } });
+    expect(compact.classes()).toContain("size-compact");
+    expect(compact.attributes("data-size")).toBe("compact");
+  });
+
+  it("draws every Agent, and an id nobody has drawn yet, in the short tile without any rule of its own", () => {
+    for (const id of [...Object.keys(AGENT_IDS), "askhuman", "a-further-agent"]) {
+      const tile = mount(BrandBadge, { props: { id, label: "Further", size: "compact", mark: { glyph: "A", color: "teal", label: "" } } });
+      expect(tile.classes(), id).toContain("size-compact");
+      expect(tile.find(".brand-mark, .brand-glyph").exists(), id).toBe(true);
+      expect(tile.find(".session-mark-chip").exists(), id).toBe(true);
+      // Nothing about an Agent is written into the tile's style but the colours and the mark, so the tile's shape is the same for all.
+      const style = (tile.element as HTMLElement).style;
+      expect([style.width, style.height, style.getPropertyValue("--size")], id).toEqual(["", "", ""]);
+    }
   });
 });

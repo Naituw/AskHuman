@@ -1,0 +1,84 @@
+/* The look both workspace windows share: the persistent inbox window and the Agent window. Colours first, then the
+   sizes and materials of the sidebar, then the menus that hang off it. */
+/* Match the application's theme overrides even when the OS differs. */
+:root {
+  --ws-paper:#fafafc;
+  --ws-soft:#f0f0f3;
+  --ws-rule:rgba(36,38,44,.14);
+  --ws-group:#fff;
+  --ws-depth:0 1px 3px #11132a10,0 0 0 var(--hairline) #11132a0c;
+  --ws-blue:#0075ed;
+  --ws-action-ink:#005eb3;
+  --ws-note-ink:#006b80;
+  --ws-report-ink:#934700;
+  --ws-note:var(--note-ink);
+  --ws-report:#a15f00;
+  --ws-good:#18783f;
+  --ws-green:#e6f4eb;
+  --ws-check:#9caac1;
+}
+.theme-dark {
+  --ws-paper:#1a1b1f;
+  --ws-soft:#25262b;
+  --ws-rule:rgba(235,235,245,.13);
+  --ws-group:#292a2f;
+  --ws-depth:0 2px 5px #0002,inset 0 var(--hairline) #ffffff0d;
+  --ws-blue:#1672db;
+  --ws-action-ink:#99caff;
+  --ws-note-ink:var(--note-ink);
+  --ws-report-ink:var(--away-ink);
+  --ws-note:var(--note-ink);
+  --ws-report:#ffc65d;
+  --ws-good:#7be8ab;
+  --ws-green:#183c2b;
+  --ws-check:#81899a;
+}
+@media (prefers-color-scheme:dark) {
+  :root:not(.theme-light) {
+    --ws-paper:#1a1b1f; --ws-soft:#25262b; --ws-rule:rgba(235,235,245,.13);
+  --ws-group:#292a2f;
+  --ws-depth:0 2px 5px #0002,inset 0 var(--hairline) #ffffff0d; --ws-blue:#1672db; --ws-note:var(--note-ink);
+    --ws-action-ink:#99caff; --ws-note-ink:var(--note-ink); --ws-report-ink:var(--away-ink);
+    --ws-report:#ffc65d; --ws-good:#7be8ab; --ws-green:#183c2b; --ws-check:#81899a;
+  }
+}
+:is(.inbox-workspace, .agent-ws) {
+  --ws-radius: 9px;
+  --ws-bar: 58px;
+  --ws-heading: 50px;
+  --ws-wordmark: 36px;
+  --ws-list-head: calc(var(--ws-heading) + var(--ws-wordmark));
+  --ws-gutter: 23px;
+  --ws-separator: color-mix(in srgb, var(--text-primary) 17%, transparent);
+  --ws-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --ws-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  --ws-rim: inset 0 var(--hairline) 0 #ffffff27, inset 0 calc(-1 * var(--hairline)) 0 #ffffff10, 0 1px 3px #07091b12;
+}
+.windows :is(.inbox-workspace, .agent-ws) { --ws-radius: 5px; }
+/* The menus that hang off a workspace sidebar: the device list (`device-menu`, whose first item is "all devices", set apart
+   by a rule) and the other menus of the same look (`ws-menu`). */
+.inbox-row-menu:is(.device-menu, .ws-menu) {
+  width:240px; max-width:calc(100vw - 16px);
+  max-height:calc(100vh - 54px); overflow:auto; overscroll-behavior:contain;
+  padding:5px; border-radius:13px; border:var(--hairline) solid var(--ws-rule);
+  box-shadow:0 6px 24px #0002, 0 1px 4px #0001, inset 0 var(--hairline) #ffffff15;
+}
+:is(.device-menu, .ws-menu) .irm-item {
+  flex:none; min-height:31px; padding:6px 10px 6px 5px; gap:6px; border-radius:8px; white-space:normal;
+}
+.device-menu .irm-item:first-child { position:relative; margin-bottom:9px; }
+.device-menu .irm-item:first-child::after { content:""; position:absolute; left:8px; right:8px; bottom:-5px; height:var(--hairline); background:var(--ws-rule); }
+:is(.device-menu, .ws-menu) .irm-item svg:not(.device-icon) { stroke:var(--accent); }
+:is(.device-menu, .ws-menu) .irm-item .device-icon { flex:none; width:14px; height:14px; color:var(--text-secondary); }
+:is(.device-menu, .ws-menu) .irm-item span { flex:1; overflow-wrap:anywhere; }
+:is(.device-menu, .ws-menu) .irm-item i { width:6px; height:6px; border-radius:50%; background:var(--accent); }
+:is(.device-menu, .ws-menu) .irm-item small { color:var(--text-secondary); font-size:11px; font-variant-numeric:tabular-nums; }
+:is(.device-menu, .ws-menu) .irm-item:is(:hover,:focus-visible):not(:disabled) { background:var(--ws-blue); color:white; }
+:is(.device-menu, .ws-menu) .irm-item:is(:hover,:focus-visible):not(:disabled) small { color:inherit; }
+:is(.device-menu, .ws-menu) .irm-item:is(:hover,:focus-visible):not(:disabled) svg:not(.device-icon) { stroke:currentColor; }
+:is(.device-menu, .ws-menu) .irm-item:is(:hover,:focus-visible):not(:disabled) .device-icon { color:currentColor; }
+:is(.device-menu, .ws-menu) .irm-item:is(:hover,:focus-visible):not(:disabled) i { background:white; }
+.ws-menu .irm-item.danger { color:var(--accent-red, #e2524d); }
+.ws-menu .irm-item.danger svg:not(.device-icon) { stroke:currentColor; }
+.ws-menu .irm-title { padding:6px 10px 3px 8px; font-size:11px; font-weight:600; color:var(--text-secondary); }
+.ws-menu .irm-separator { margin:4px 8px; background:var(--ws-rule); }

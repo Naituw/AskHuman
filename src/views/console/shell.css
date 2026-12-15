@@ -1,0 +1,141 @@
+/* The Agent window in the language of the persistent inbox window: a translucent sidebar that runs the full height of the
+   window, and a paper column beside it. The colours and sizes come from `styles/workspace-shared.css`. */
+.material-translucent body:has(.agent-ws) { background: transparent; }
+.agent-ws {
+  --ws-sidebar: var(--ws-soft);
+  --ws-side: 264px;
+  --ws-scrollbar: 11px;
+  position: relative; display: flex; height: 100%; min-height: 0; color: var(--text-primary);
+  -webkit-user-select: none; user-select: none;
+}
+.material-translucent .agent-ws { --ws-sidebar: color-mix(in srgb, var(--ws-paper) 16%, transparent); }
+.agent-ws :is(input, textarea, [contenteditable=true], .ws-selectable) { -webkit-user-select: text; user-select: text; }
+:where(.agent-ws button) { font: inherit; }
+
+/* A near-black tile on the dark window, or a near-white one on the light window, melts into it and reads smaller than its coloured
+   neighbours. The settings sidebar solves this with a hairline keyline drawn outside the tile (see `brandBadge.css`); so does this
+   window. The other shade stands out by itself, so its keyline is transparent. */
+.agent-ws { --ws-keyline-dark: transparent; --ws-keyline-light: rgba(0, 0, 0, .26); }
+.theme-dark .agent-ws { --ws-keyline-dark: rgba(255, 255, 255, .5); --ws-keyline-light: transparent; }
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .agent-ws { --ws-keyline-dark: rgba(255, 255, 255, .5); --ws-keyline-light: transparent; }
+}
+.agent-ws .brand-badge[data-shade="dark"] { --nav-keyline: var(--ws-keyline-dark); --nav-keyline-w: var(--hairline); }
+.agent-ws .brand-badge[data-shade="light"] { --nav-keyline: var(--ws-keyline-light); --nav-keyline-w: var(--hairline); }
+
+/* ===== Sidebar ===== */
+.ws-sidebar {
+  position: relative; flex: 0 0 var(--ws-side); width: var(--ws-side); min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; background: var(--ws-sidebar);
+  box-shadow: inset calc(-1 * var(--hairline)) 0 var(--ws-separator);
+  container-type: inline-size;
+}
+.agent-ws.side-hidden .ws-sidebar { display: none; }
+.ws-chrome { position: relative; flex: none; height: var(--ws-heading); display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 9px; }
+.ws-icon-btn {
+  appearance: none; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  width: 30px; height: 30px; padding: 5px; border: 0; border-radius: var(--ws-radius); background: transparent;
+  color: var(--text-secondary); cursor: pointer;
+}
+.ws-icon-btn:hover, .ws-icon-btn[aria-expanded="true"] { color: var(--text-primary); background: var(--ws-hover); }
+.ws-icon-btn:active { background: var(--ws-selected); }
+.ws-icon-btn:disabled { opacity: .45; cursor: default; background: transparent; }
+.ws-icon-btn svg, .ws-btn svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* The way to a new task is a bare icon beside the sidebar toggle, as in T3 Code, Rex and the iOS bar: neutral ink, and the selected
+   plate while its page is on show. */
+.ws-icon-btn.ws-compose.active, .ws-icon-btn.ws-compose.active:hover { color: var(--text-primary); background: var(--ws-selected); }
+
+/* The hidden sidebar leaves two buttons beside the traffic lights: the one that brings it back, and the compose button. */
+.ws-reveal { position: absolute; z-index: 10; top: calc((var(--ws-heading) - 30px) / 2); left: 10px; display: flex; align-items: center; gap: 2px; }
+.macos .ws-reveal { left: 76px; }
+
+/* ===== Main column ===== */
+.ws-main { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ws-paper); container-type: inline-size; }
+/* The header of a page is one line, as in Codex and T3 Code: who it is about on the left, and bare icons on the right. What the
+   session is doing is not in it: that is shown on its row in the sidebar. */
+.ws-head {
+  flex: none; display: flex; align-items: center; gap: 9px; height: var(--ws-heading); padding: 0 12px 0 var(--ws-gutter);
+  box-sizing: border-box;
+}
+.agent-ws.side-hidden .ws-head { padding-left: 150px; }
+.windows .agent-ws.side-hidden .ws-head { padding-left: 90px; }
+.ws-head > * { min-width: 0; }
+.ws-head .ws-head-badge.brand-badge { --size: 26px; flex: none; }
+.ws-head-title {
+  flex: 0 1 auto; max-width: 70%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: -.1px;
+}
+.ws-head-fork { flex: none; display: inline-flex; color: var(--text-tertiary); }
+.ws-head-fork svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ws-head-meta { flex: 1 1 0; display: flex; align-items: center; gap: 8px; overflow: hidden; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
+.ws-head-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-meta-mac { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); }
+.ws-meta-mac .device-icon { width: 12px; height: 12px; }
+.ws-head-actions { flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.ws-head-actions .ws-icon-btn[aria-pressed="true"] { color: var(--text-primary); background: var(--ws-selected); }
+
+.ws-btn {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px; border: 0;
+  border-radius: var(--ws-radius); background: var(--ws-hover); color: var(--text-primary); font-size: 12.5px; font-weight: 560; cursor: pointer; white-space: nowrap;
+}
+.ws-btn:hover { background: color-mix(in srgb, var(--text-primary) 11%, transparent); }
+.ws-btn:active { background: var(--ws-selected); }
+.ws-btn:disabled { opacity: .45; cursor: default; }
+.ws-btn svg { width: 15px; height: 15px; color: var(--accent); }
+.ws-btn.primary { background: var(--accent); color: #fff; box-shadow: inset 0 var(--hairline) #ffffff3b, 0 1px 3px #10142016; }
+.ws-btn.primary:hover { background: color-mix(in srgb, var(--accent) 90%, black); }
+/* Narrow: the header gives up the project first. */
+@container (max-width: 520px) { .ws-head-meta .ws-meta-where { display: none; } }
+
+.ws-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px var(--ws-gutter) 20px;
+  /* The stream runs out above the box one writes in: a short fade says so, in place of a cut. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+}
+.ws-body::-webkit-scrollbar { width: var(--ws-scrollbar); background: transparent; }
+.ws-body::-webkit-scrollbar-track { background: transparent; margin-block: 6px; }
+.ws-body::-webkit-scrollbar-thumb { min-height: 28px; border: 3px solid transparent; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 36%, transparent) padding-box; }
+.ws-body::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--text-primary) 48%, transparent); }
+
+.ws-card { background: var(--ws-group); border-radius: var(--ws-radius); box-shadow: var(--ws-depth); }
+.ws-notice {
+  flex: none; display: flex; align-items: center; gap: 10px; margin: 12px var(--ws-gutter) 0; padding: 9px 12px; border-radius: var(--ws-radius);
+  font-size: 12px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-tertiary) 11%, transparent);
+}
+.ws-notice.warn { background: color-mix(in srgb, var(--accent-orange, #ff9f0a) 13%, transparent); color: var(--text-primary); }
+.ws-notice > span { flex: 1 1 auto; min-width: 0; }
+
+/* A session that waits for an answer: the one thing on the page that asks for the person. */
+.ws-wait {
+  flex: none; display: flex; align-items: center; gap: 12px; margin: 14px var(--ws-gutter) 0; padding: 11px 12px 11px 14px;
+  border-radius: var(--ws-radius); background: color-mix(in srgb, var(--accent-orange, #ff9f0a) 13%, var(--ws-group));
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--accent-orange, #ff9f0a) 40%, transparent);
+}
+.ws-wait-icon { flex: none; width: 20px; height: 20px; display: grid; place-items: center; color: var(--accent-orange, #ff9f0a); }
+.ws-wait-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* The answer is asked for with a plain strong button, so that no accent colour competes with the orange. */
+.ws-wait .ws-btn.primary { background: var(--text-primary); color: var(--ws-paper); box-shadow: none; }
+.ws-wait .ws-btn.primary:hover { background: color-mix(in srgb, var(--text-primary) 84%, var(--ws-paper)); }
+.ws-wait ~ .ws-body { padding-top: 14px; }
+.ws-wait-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ws-wait-title { font-size: 13px; font-weight: 620; }
+.ws-wait-q { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Loading, empty and nothing-selected pages. */
+.ws-place { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 26px; text-align: center; color: var(--text-secondary); font-size: 13px; }
+.ws-place h2 { margin: 12px 0 2px; font-size: 17px; font-weight: 600; color: var(--text-primary); }
+.ws-place p { margin: 0; max-width: 340px; line-height: 1.5; }
+.ws-place > svg { width: 44px; height: 44px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ws-place .ws-inline-icon { display: inline-block; width: 15px; height: 15px; margin: 0 1px; vertical-align: -3px; fill: none; stroke: var(--text-primary); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ws-place .ws-btn { margin-top: 14px; height: 34px; padding: 0 16px; font-size: 13px; }
+.ws-spinner { width: 20px; height: 20px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--text-primary) 18%, transparent); border-top-color: var(--text-secondary); animation: ws-spin .7s linear infinite; }
+@keyframes ws-spin { to { transform: rotate(360deg); } }
+
+/* The menus that hang off the window: the persistent window's menu, with a title above a group of items. */
+.inbox-row-menu .irm-title { padding: 6px 10px 3px 8px; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.inbox-row-menu .irm-item:disabled { opacity: .5; }
+.ws-menu .irm-item:is(:hover, :focus-visible):not(:disabled) { background: var(--ws-blue); color: white; }
+.ws-menu .irm-item:is(:hover, :focus-visible):not(:disabled) svg:not(.device-icon) { stroke: currentColor; }
+
+@media (prefers-reduced-motion: reduce) { .ws-spinner { animation: none; } }

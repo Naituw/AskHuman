@@ -1,5 +1,7 @@
 /* The badge tile (BrandBadge.vue): imported by the component itself, so every window that shows a
    badge (the setup wizard and the Agents / Channels settings tabs) carries the same look. */
+/* A keyline can be drawn round any tile, outside it so that the tile and its mark stay whole: `--nav-keyline` is its colour and
+   `--nav-keyline-w` its width (unset: none). A window sets them for the tiles that melt into its own background. */
 .brand-badge {
   --size: 38px;
   flex: 0 0 auto;
@@ -14,6 +16,7 @@
   color: #fff;
   box-shadow:
     inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
+    0 0 0 var(--nav-keyline-w, 0) var(--nav-keyline, transparent),
     0 1px 3px rgba(0, 0, 0, 0.25);
 }
 .brand-badge.sm {
@@ -34,8 +37,7 @@
     0 0.5px 1.5px rgba(0, 0, 0, 0.2);
 }
 /* A sub-menu row of the settings sidebar: smaller than the 22px page tile of its parent, so the
-   child reads as one. A keyline can be drawn round the tile, outside it so the tile stays whole:
-   `--nav-keyline` is its colour and `--nav-keyline-w` its width. */
+   child reads as one. */
 .brand-badge.size-nav {
   --size: 18px;
   border-radius: calc(var(--size) * 0.28);
@@ -49,6 +51,22 @@
   border-radius: 6px;
   box-shadow:
     inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
+    0 0 0 var(--nav-keyline-w, 0) var(--nav-keyline, transparent),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.2);
+}
+/* A short tile for a dense list (the sidebar of the Agents window): a quarter wider than it is high, so that it does not
+   out-weigh the line of text beside it. `--size` is its height. The mark, the letter of an unknown id and the corner chip are
+   all drawn to that height, so a further Agent or channel needs nothing here. */
+.brand-badge.size-compact {
+  --size: 16px;
+  --mark-boost: 1.12;
+  --chip-ratio: 0.46;
+  --chip-ring: 1px;
+  width: calc(var(--size) * 1.25);
+  border-radius: calc(var(--size) * 0.3);
+  box-shadow:
+    inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
+    0 0 0 var(--nav-keyline-w, 0) var(--nav-keyline, transparent),
     0 0.5px 1.5px rgba(0, 0, 0, 0.2);
 }
 .brand-badge.size-detail {
@@ -56,6 +74,7 @@
   border-radius: 7px;
   box-shadow:
     inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
+    0 0 0 var(--nav-keyline-w, 0) var(--nav-keyline, transparent),
     0 1px 2px rgba(0, 0, 0, 0.22);
 }
 .brand-badge.size-arrival {
@@ -68,8 +87,8 @@
 }
 /* A one-colour mark: `--mark-paint` shows through the shape of the SVG. */
 .brand-mark {
-  width: calc(var(--size) * var(--mark-scale));
-  height: calc(var(--size) * var(--mark-scale));
+  width: calc(var(--size) * var(--mark-scale) * var(--mark-boost, 1));
+  height: calc(var(--size) * var(--mark-scale) * var(--mark-boost, 1));
   background: var(--mark-paint, #fff);
   -webkit-mask: var(--mark-url) center / contain no-repeat;
   mask: var(--mark-url) center / contain no-repeat;
@@ -81,7 +100,7 @@
   mask: none;
 }
 .brand-glyph {
-  font-size: calc(var(--size) * 0.5);
+  font-size: calc(var(--size) * 0.5 * var(--mark-boost, 1));
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.02em;

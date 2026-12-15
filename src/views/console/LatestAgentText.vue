@@ -67,7 +67,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .latest-text {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .text-kind, .fragment {
   color: var(--text-tertiary);
@@ -77,11 +77,11 @@ onBeforeUnmount(() => {
   margin-bottom: 6px;
 }
 .text-body {
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.62;
 }
 .text-body.preview {
-  height: 6.4em;
+  height: 6.5em;
   overflow: hidden;
 }
 .thought {

@@ -99,6 +99,12 @@ describe("session marks in the Console", () => {
   }
   const editor = () => document.body.querySelector<HTMLElement>("[data-testid='session-mark-editor']");
   const menu = () => document.body.querySelector<HTMLElement>(".inbox-row-menu");
+  /** The header's "…" menu holds the mark's entry; it is drawn in the body, like the row's menu. */
+  const headItem = async (w: VueWrapper) => {
+    await w.get("[data-testid='console-more']").trigger("click");
+    await flushPromises();
+    return document.body.querySelector<HTMLButtonElement>("[data-testid='console-edit-mark']")!;
+  };
 
   it("draws the mark on the row and, once the session is selected, in the detail header", async () => {
     const w = await open([session()]);
@@ -106,15 +112,15 @@ describe("session marks in the Console", () => {
     expect(w.get(".sess .mark-pill").text()).toBe("前端");
     await w.get(".sess").trigger("click");
     await flushPromises();
-    expect(w.get(".dt-head .dt-agent-badge .session-mark-chip").text()).toBe("F\uFE0E");
-    expect(w.get(".dt-head .dt-mark-label").text()).toBe("前端");
+    expect(w.get(".ws-head .ws-head-badge .session-mark-chip").text()).toBe("F\uFE0E");
+    expect(w.get(".ws-head .dt-mark-label").text()).toBe("前端");
   });
 
   it("opens the editor from the header, with the session's title", async () => {
     const w = await open([session()]);
     await w.get(".sess").trigger("click");
     await flushPromises();
-    await w.get("[data-testid='console-edit-mark']").trigger("click");
+    (await headItem(w)).click();
     await flushPromises();
     expect(editor()).not.toBeNull();
     expect(editor()!.querySelector<HTMLInputElement>("#sme-title")!.value).toBe("Fix the cache");
@@ -176,8 +182,8 @@ describe("session marks in the Console", () => {
       expect(w.get(".sess .mark-pill").text()).toBe("Studio");
       await w.get(".sess").trigger("click");
       await flushPromises();
-      expect(w.get(".dt-head .dt-agent-badge .session-mark-chip").text()).toBe("S\uFE0E");
-      expect(w.get(".dt-head .dt-mark-label").text()).toBe("Studio");
+      expect(w.get(".ws-head .ws-head-badge .session-mark-chip").text()).toBe("S\uFE0E");
+      expect(w.get(".ws-head .dt-mark-label").text()).toBe("Studio");
     });
 
     it("leaves a session unmarked that Mac has not marked, whatever this Mac holds for the same id", async () => {
@@ -198,9 +204,9 @@ describe("session marks in the Console", () => {
       const w = await openWithStudio();
       await w.get(".sess").trigger("click");
       await flushPromises();
-      const button = w.get("[data-testid='console-edit-mark']");
-      expect(button.attributes("disabled")).toBeUndefined();
-      await button.trigger("click");
+      const button = await headItem(w);
+      expect(button.disabled).toBe(false);
+      button.click();
       await flushPromises();
       expect(editor()).not.toBeNull();
       expect(editor()!.textContent).toContain("Studio Mac");
@@ -220,9 +226,9 @@ describe("session marks in the Console", () => {
       await flushPromises();
       await w.get(".sess").trigger("click");
       await flushPromises();
-      const button = w.get("[data-testid='console-edit-mark']");
-      expect(button.attributes("disabled")).toBeDefined();
-      expect(button.attributes("title")).toBe(reason);
+      const button = await headItem(w);
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute("title")).toBe(reason);
       expect(mocks.invoke).not.toHaveBeenCalledWith("session_edit_mark", expect.anything());
     });
   });

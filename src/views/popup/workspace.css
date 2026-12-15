@@ -1,59 +1,5 @@
 /* The experimental workspace keeps native window controls and the existing editors. */
-/* Match the application's theme overrides even when the OS differs. */
-:root {
-  --ws-paper:#fafafc;
-  --ws-soft:#f0f0f3;
-  --ws-rule:rgba(36,38,44,.14);
-  --ws-group:#fff;
-  --ws-depth:0 1px 3px #11132a10,0 0 0 var(--hairline) #11132a0c;
-  --ws-blue:#0075ed;
-  --ws-action-ink:#005eb3;
-  --ws-note-ink:#006b80;
-  --ws-report-ink:#934700;
-  --ws-note:var(--note-ink);
-  --ws-report:#a15f00;
-  --ws-good:#18783f;
-  --ws-green:#e6f4eb;
-  --ws-check:#9caac1;
-}
-.theme-dark {
-  --ws-paper:#1a1b1f;
-  --ws-soft:#25262b;
-  --ws-rule:rgba(235,235,245,.13);
-  --ws-group:#292a2f;
-  --ws-depth:0 2px 5px #0002,inset 0 var(--hairline) #ffffff0d;
-  --ws-blue:#1672db;
-  --ws-action-ink:#99caff;
-  --ws-note-ink:var(--note-ink);
-  --ws-report-ink:var(--away-ink);
-  --ws-note:var(--note-ink);
-  --ws-report:#ffc65d;
-  --ws-good:#7be8ab;
-  --ws-green:#183c2b;
-  --ws-check:#81899a;
-}
-@media (prefers-color-scheme:dark) {
-  :root:not(.theme-light) {
-    --ws-paper:#1a1b1f; --ws-soft:#25262b; --ws-rule:rgba(235,235,245,.13);
-  --ws-group:#292a2f;
-  --ws-depth:0 2px 5px #0002,inset 0 var(--hairline) #ffffff0d; --ws-blue:#1672db; --ws-note:var(--note-ink);
-    --ws-action-ink:#99caff; --ws-note-ink:var(--note-ink); --ws-report-ink:var(--away-ink);
-    --ws-report:#ffc65d; --ws-good:#7be8ab; --ws-green:#183c2b; --ws-check:#81899a;
-  }
-}
-.inbox-workspace {
-  --ws-radius: 9px;
-  --ws-bar: 58px;
-  --ws-heading: 50px;
-  --ws-wordmark: 36px;
-  --ws-list-head: calc(var(--ws-heading) + var(--ws-wordmark));
-  --ws-gutter: 23px;
-  --ws-separator: color-mix(in srgb, var(--text-primary) 17%, transparent);
-  --ws-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  --ws-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
-  --ws-rim: inset 0 var(--hairline) 0 #ffffff27, inset 0 calc(-1 * var(--hairline)) 0 #ffffff10, 0 1px 3px #07091b12;
-}
-.windows .inbox-workspace { --ws-radius: 5px; }
+@import "../../styles/workspace-shared.css";
 .inbox-workspace .inbox-body { background:var(--ws-paper); container-type:inline-size; }
 .inbox-workspace .inbox-sidebar { container-type:inline-size; }
 /* The whole preview, including its toolbars, paints up to the hairline under the grip. */
@@ -366,27 +312,6 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .inbox-workspace .inbox-group h2 .device-source:hover { color:var(--text-primary); background:var(--ws-hover); }
 .inbox-workspace .device-source:active { background:var(--ws-selected); }
-.inbox-row-menu.device-menu {
-  width:240px; max-width:calc(100vw - 16px);
-  max-height:calc(100vh - 54px); overflow:auto; overscroll-behavior:contain;
-  padding:5px; border-radius:13px; border:var(--hairline) solid var(--ws-rule);
-  box-shadow:0 6px 24px #0002, 0 1px 4px #0001, inset 0 var(--hairline) #ffffff15;
-}
-.device-menu .irm-item {
-  flex:none; min-height:31px; padding:6px 10px 6px 5px; gap:6px; border-radius:8px; white-space:normal;
-}
-.device-menu .irm-item:first-child { position:relative; margin-bottom:9px; }
-.device-menu .irm-item:first-child::after { content:""; position:absolute; left:8px; right:8px; bottom:-5px; height:var(--hairline); background:var(--ws-rule); }
-.device-menu .irm-item svg:not(.device-icon) { stroke:var(--accent); }
-.device-menu .irm-item .device-icon { flex:none; width:14px; height:14px; color:var(--text-secondary); }
-.device-menu .irm-item span { flex:1; overflow-wrap:anywhere; }
-.device-menu .irm-item i { width:6px; height:6px; border-radius:50%; background:var(--accent); }
-.device-menu .irm-item small { color:var(--text-secondary); font-size:11px; font-variant-numeric:tabular-nums; }
-.device-menu .irm-item:is(:hover,:focus-visible) { background:var(--ws-blue); color:white; }
-.device-menu .irm-item:is(:hover,:focus-visible) small { color:inherit; }
-.device-menu .irm-item:is(:hover,:focus-visible) svg:not(.device-icon) { stroke:currentColor; }
-.device-menu .irm-item:is(:hover,:focus-visible) .device-icon { color:currentColor; }
-.device-menu .irm-item:is(:hover,:focus-visible) i { background:white; }
 .inbox-workspace .inbox-row.selected,
 .inbox-workspace .inbox-row.selected:hover {
   --inbox-cutout:color-mix(in srgb,var(--text-primary) 14%,var(--ws-soft));
@@ -572,7 +497,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .options .todo-add.editing:focus-within { box-shadow:inset 0 0 0 1px var(--accent); }
 .inbox-workspace .options .todo-add.editing:has([aria-invalid="true"]) { box-shadow:none; }
 .inbox-workspace .options .todo-add-error { margin-inline:var(--text-start) 13px; padding-inline:0; }
-.inbox-workspace .answer-composer .input-wrap { box-shadow:inset 0 1px 2px #0000000c; border:1px solid transparent; border-radius:10px; background:var(--ws-soft); }
+.inbox-workspace .answer-composer .input-wrap { box-shadow:var(--ws-depth); border:1px solid transparent; border-radius:var(--ws-radius); background:var(--ws-group); }
 .inbox-workspace .answer-composer .input-wrap:focus-within { background:var(--ws-group); border-color:color-mix(in srgb,var(--accent) 70%,transparent); box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 15%,transparent); }
 .inbox-workspace .popup-main .footer {
   box-sizing:border-box; min-height:var(--ws-bar); padding:6px var(--ws-gutter);

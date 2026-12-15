@@ -73,7 +73,7 @@ describe("Agent console Sidebar", () => {
     const rows = wrapper.findAll(".sess");
     expect(rows).toHaveLength(2);
     expect(rows[0].find(".fork-mini").exists()).toBe(false);
-    expect(rows[1].find(".fork-mini").text()).toBe("从 #5 分叉");
+    expect(rows[1].find(".fork-mini").attributes("title")).toBe("从 #5 分叉");
   });
 
   it("shows Agent brand badges with corner status dots and deduplicates known Agent names", () => {
@@ -115,7 +115,7 @@ describe("Agent console Sidebar", () => {
     // Known working Agent: brand badge + green working dot, name omitted from subtext.
     expect(rows[0].find('[data-badge="claude"]').exists()).toBe(true);
     expect(rows[0].find('.sess-status-dot[data-status="working"]').exists()).toBe(true);
-    expect(rows[0].find(".sess-sub").text()).not.toContain("Claude");
+    expect(rows[0].text()).not.toContain("Claude");
 
     // Waiting Agent: avatar carries waiting class for the logo bounce + amber corner dot.
     expect(rows[1].find('[data-badge="codex"]').exists()).toBe(true);
@@ -129,7 +129,39 @@ describe("Agent console Sidebar", () => {
     // Unknown / non-Agent caller: falls back to askhuman badge and keeps text label in subtext.
     expect(rows[3].find('[data-badge="askhuman"]').exists()).toBe(true);
     expect(rows[3].find('.sess-status-dot[data-status="idle"]').exists()).toBe(true);
-    expect(rows[3].find(".sess-sub").text()).toContain("custom-cli");
+    expect(rows[3].find(".sess-kind").text()).toContain("custom-cli");
+  });
+
+  it("shows the state at the end of the row: an animation, a bell, or the time of the last word", () => {
+    const working = record({ kind: "claude", sessionId: "s-work", state: "working", activeElapsedSecs: 5400 });
+    const waiting = record({ kind: "codex", sessionId: "s-wait", state: "working", waitingRequestId: "req-1" });
+    const idle = record({ kind: "cursor", sessionId: "s-idle", state: "idle" });
+    const ended = record({ kind: "pi", sessionId: "s-end", state: "ended", endedAt: 1_700_000_010 });
+    const wrapper = mount(Sidebar, {
+      props: {
+        groups: [{ key: "/tmp/project", label: "project", path: "/tmp/project", items: [working, waiting, idle, ended] }],
+        recent: [],
+        selectedId: null,
+        newTaskSupported: true,
+        todoCounts: {},
+        nowMs: 1_700_000_020_000,
+      },
+      global: { plugins: [i18n] },
+    });
+
+    const [a, b, c, d] = wrapper.findAll(".sess-state");
+    expect(a.findAll(".ind.working .sweep i")).toHaveLength(3);
+    expect(a.find(".sess-time").exists()).toBe(false);
+    // How long the session has worked in all is on the tooltip, not on the row.
+    expect(a.attributes("title")).toContain("工作中");
+    expect(a.attributes("title")).toContain("累计工作 1 小时 30 分");
+    expect(b.find(".ind.waiting .bell").exists()).toBe(true);
+    expect(c.find(".ind").exists()).toBe(false);
+    expect(c.get(".sess-time").text()).not.toBe("");
+    expect(d.find(".ind").exists()).toBe(false);
+    expect(d.get(".sess-time").text()).not.toBe("");
+    // A row is one line: there is no second line under the title.
+    expect(wrapper.find(".sess-sub").exists()).toBe(false);
   });
 
   describe("session marks", () => {
@@ -178,7 +210,7 @@ describe("Agent console Sidebar", () => {
       const wrapper = mountMarked([record({ kind: "claude", sessionId: "s-mark" }), record({ kind: "claude", sessionId: "s-plain", seq: 6 })]);
       const [marked, plain] = wrapper.findAll(".sess");
       expect(marked.get(".session-mark-chip").text()).toBe("F\uFE0E");
-      expect(marked.get(".sess-sub .mark-pill").text()).toBe("前端");
+      expect(marked.get(".mark-pill").text()).toBe("前端");
       expect(marked.find(".sess-status-dot").exists()).toBe(true);
       expect(plain.find(".session-mark-chip").exists()).toBe(false);
       expect(plain.find(".mark-pill").exists()).toBe(false);
@@ -196,7 +228,7 @@ describe("Agent console Sidebar", () => {
       const [sameId, other] = wrapper.findAll(".sess");
       expect(sameId.find(".session-mark-chip").exists()).toBe(false);
       expect(other.get(".session-mark-chip").text()).toBe("S\uFE0E");
-      expect(other.get(".sess-sub .mark-pill").text()).toBe("Studio");
+      expect(other.get(".mark-pill").text()).toBe("Studio");
       wrapper.unmount();
     });
 

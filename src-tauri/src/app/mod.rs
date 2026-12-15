@@ -1240,7 +1240,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         if persistent {
                             builder = builder.min_inner_size(320., 260.).title("AskHuman");
                             #[cfg(target_os = "macos")]
-                            { builder = builder.traffic_light_position(tauri::LogicalPosition::new(17., 27.)); }
+                            { builder = builder.traffic_light_position(workspace_traffic_lights()); }
                         }
                         let win =
                             apply_surface(builder, window_bg, effective_window_effect).build()?;
@@ -1942,6 +1942,13 @@ where
     {
         builder.background_color(window_bg)
     }
+}
+
+/// Where the traffic lights sit in a window whose sidebar runs up to the top edge (the persistent window and the Agent window):
+/// centred on the heading row that both share (`--ws-heading` in `src/styles/workspace-shared.css`).
+#[cfg(target_os = "macos")]
+fn workspace_traffic_lights() -> tauri::LogicalPosition<f64> {
+    tauri::LogicalPosition::new(17., 27.)
 }
 
 #[cfg(target_os = "macos")]
@@ -2684,6 +2691,9 @@ where
         .always_on_top(pin_above_popup)
         .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
+    // The sidebar runs up to the top edge, so the traffic lights sit on its heading row as they do in the persistent window.
+    #[cfg(target_os = "macos")]
+    let builder = builder.traffic_light_position(workspace_traffic_lights());
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]

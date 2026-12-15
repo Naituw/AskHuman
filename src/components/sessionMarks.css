@@ -26,7 +26,8 @@
   position: relative;
 }
 .session-mark-chip {
-  --C: calc(var(--size) * 0.56);
+  /* The chip is `--chip-ratio` of the tile's `--size` (a tile that is only a glimpse in a list sets a smaller one). */
+  --C: calc(var(--size) * var(--chip-ratio, 0.56));
   --gs: calc(var(--C) * 0.66);
   position: absolute;
   z-index: 2;
@@ -46,7 +47,7 @@
   text-transform: uppercase;
   white-space: nowrap;
   font-synthesis: none;
-  box-shadow: 0 0 0 1.5px var(--cutout, var(--bg, #fff)), inset 0 0 0 0.5px rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 0 var(--chip-ring, 1.5px) var(--cutout, var(--bg, #fff)), inset 0 0 0 0.5px rgba(255, 255, 255, 0.24);
   pointer-events: none;
 }
 .mark-char {

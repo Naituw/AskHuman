@@ -21,13 +21,6 @@ function stepLabel(s: DetailStep): string {
   return t(`console.step.${s.kind}`);
 }
 
-function clockTime(secs?: number | null): string {
-  if (!secs) return "";
-  const d = new Date(secs * 1000);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
 const todoSummary = computed(() => {
   const f = props.frame;
   if (!f || f.todos.length === 0) return "";
@@ -43,10 +36,6 @@ const todoSummary = computed(() => {
     <span class="spinner" />
   </div>
   <template v-else>
-    <div class="act-heading-row">
-      <span class="act-heading" :title="clockTime(frame.latestText?.at ?? frame.at)">{{ t("console.observation.heading") }}</span>
-      <slot name="heading-actions" />
-    </div>
     <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" />
     <p v-if="!frame.latestText?.text && !frame.text && !frame.steps.length" class="act-none">{{ t("console.noActivity") }}</p>
 
@@ -67,7 +56,8 @@ const todoSummary = computed(() => {
           <path d="M4 2.5 L8 6 L4 9.5" fill="none" stroke="currentColor" stroke-width="1.6"
             stroke-linecap="round" stroke-linejoin="round" />
         </svg>
-        <span>📋 {{ todoSummary }}</span>
+        <svg class="todos-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9" /></svg>
+        <span class="todos-summary">{{ todoSummary }}</span>
       </button>
       <ul v-show="todosOpen" class="todo-list">
         <li v-for="(td, i) in frame.todos" :key="i" class="todo" :class="td.state">
@@ -99,39 +89,23 @@ const todoSummary = computed(() => {
     transform: rotate(360deg);
   }
 }
-.act-heading-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-.act-heading {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-tertiary);
-}
-.act-text {
-  font-size: 13px;
-  margin-bottom: 12px;
-}
 .act-none {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-tertiary);
 }
 .steps {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 14px;
+  gap: 5px;
+  margin: 4px 0 16px;
 }
 .step {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
 }
 .step.omitted {
   color: var(--text-tertiary);
@@ -145,11 +119,12 @@ const todoSummary = computed(() => {
   border-radius: 50%;
 }
 .step-dot.running {
-  background: #30d158;
+  background: var(--ind-working, #30d158);
   animation: pulse-green 1.4s ease-in-out infinite;
 }
 .step-dot.done {
   background: var(--text-tertiary);
+  opacity: 0.7;
 }
 .step-dot.failed {
   background: #ff453a;
@@ -164,39 +139,59 @@ const todoSummary = computed(() => {
   }
 }
 .step-label {
-  font-weight: 600;
+  flex: none;
+  font-weight: 500;
 }
 .step-obj {
   min-width: 0;
-  font-style: italic;
-  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The plan is the one block in the stream, and it is quiet: the fill of a hover, no edge and no shadow. */
 .todos {
-  border: var(--hairline) solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--ws-radius);
+  background: var(--ws-hover);
   overflow: hidden;
 }
 .todos-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   width: 100%;
   border: none;
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
-  padding: 7px 10px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
+  background: transparent;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--text-primary);
   cursor: pointer;
   text-align: left;
+}
+.todos-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.todos-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .chevron {
   flex: 0 0 auto;
   width: 11px;
   height: 11px;
+  color: var(--text-tertiary);
   transform: rotate(90deg);
   transition: transform 0.15s ease;
 }
@@ -206,15 +201,15 @@ const todoSummary = computed(() => {
 .todo-list {
   list-style: none;
   margin: 0;
-  padding: 6px 12px 8px;
+  padding: 2px 14px 11px 35px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .todo {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   font-size: 12.5px;
 }
 .todo-dot {
@@ -226,8 +221,8 @@ const todoSummary = computed(() => {
   background: transparent;
 }
 .todo-dot.inProgress {
-  background: #30d158;
-  border-color: #30d158;
+  background: var(--ind-working, #30d158);
+  border-color: var(--ind-working, #30d158);
 }
 .todo-dot.completed {
   background: var(--text-tertiary);

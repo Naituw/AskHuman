@@ -8,6 +8,7 @@ import { forkTaskInit, forkTaskLaunch } from "../lib/ipc";
 import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import type { ForkTaskSource, PopupSubmitKey, ThemeMode } from "../lib/types";
+import "../styles/workspace-shared.css";
 import LaunchPermission from "./newtask/LaunchPermission.vue";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
@@ -192,26 +193,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.forktask-win, .ft-form { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--text-primary); }
-.ft-header { display: flex; align-items: center; padding: 10px 14px; border-bottom: var(--hairline) solid var(--border); }
+.forktask-win, .ft-form { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--text-primary); background: var(--ws-paper); }
+.ft-header { display: flex; align-items: center; padding: 14px var(--ws-gutter, 23px) 12px; background: var(--ws-paper); box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--ws-rule); }
 .macos .ft-header { padding-top: 30px; }
-.ft-title { font-size: 14px; font-weight: 600; }
-.ft-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 16px; }
+.ft-title { font-size: 14.5px; font-weight: 620; letter-spacing: -0.1px; }
+.ft-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 23px 24px; display: flex; flex-direction: column; gap: 20px; }
 .ft-empty { display: grid; place-items: center; height: 100%; }
 .ft-spinner { width: 20px; height: 20px; border: 2px solid color-mix(in srgb, var(--text-primary) 18%, transparent); border-top-color: var(--text-secondary); border-radius: 50%; animation: ft-spin 0.7s linear infinite; }
 @keyframes ft-spin { to { transform: rotate(360deg); } }
-.ft-source { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: var(--hairline) solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.ft-source { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; background: var(--ws-group); box-shadow: var(--ws-depth); color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .ft-source-title { display: block; color: var(--text-primary); font-size: 12.5px; }
 .ft-source-title strong { overflow-wrap: anywhere; }
 .ft-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; margin-right: 7px; padding: 0 7px 0 3.5px; border-radius: 6px; background: color-mix(in srgb, #0a84ff 12%, transparent); color: #0a84ff; font-size: 10.5px; font-weight: 600; line-height: 1; text-transform: uppercase; vertical-align: -2px; white-space: nowrap; }
 .ft-source-note { color: #0a84ff; }
-.ft-input { width: 100%; min-height: 112px; resize: vertical; box-sizing: border-box; border: var(--hairline) solid var(--control-border); border-radius: 7px; padding: 8px 9px; background: var(--control-bg); color: var(--text-primary); font: inherit; font-size: 12px; line-height: 1.45; box-shadow: var(--clickable-shadow); }
-.ft-input:focus { outline: none; box-shadow: var(--focus-ring), var(--clickable-shadow); }
-.ft-footer { padding: 10px 14px 12px; border-top: var(--hairline) solid var(--border); }
+.ft-input { width: 100%; min-height: 112px; resize: vertical; box-sizing: border-box; border: 1px solid transparent; border-radius: 10px; padding: 9px 12px; background: var(--ws-group); color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.5; box-shadow: var(--ws-depth); }
+.ft-input:focus { outline: none; background: var(--ws-group); border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent); }
+.ft-footer { padding: 11px 23px 14px; background: var(--ws-paper); box-shadow: inset 0 var(--hairline) 0 var(--ws-rule); }
 .ft-footer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ft-note, .ft-error { margin: 0; font-size: 11px; color: var(--text-secondary); }
 .ft-error { color: #ff453a; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ft-launch { border: 0; border-radius: 7px; padding: 6px 12px; background: #0a84ff; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+.ft-launch { border: 0; border-radius: 9px; height: 34px; padding: 0 18px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 620; cursor: pointer; box-shadow: inset 0 var(--hairline) #ffffff3b, 0 1px 3px #10142016; }
 .ft-launch:disabled { opacity: 0.45; cursor: default; }
 .ft-launch kbd { margin-left: 6px; border: 0; background: transparent; color: inherit; }
 </style>

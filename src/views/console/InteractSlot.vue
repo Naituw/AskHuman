@@ -281,43 +281,18 @@ onBeforeUnmount(() => unlistenDrop?.());
           {{ t("console.pendingAttachments", { n: pendingAttachmentCount }) }}
         </span>
         <span class="pending-text" :title="pendingText">{{ pendingText }}</span>
-        <button class="pending-revoke" @click="emit('revoke')">{{ t("console.revoke") }}</button>
+        <button class="pending-revoke" type="button" @click="emit('revoke')">{{ t("console.revoke") }}</button>
       </div>
       <div class="composer-stack" data-interject-drop @paste="paste">
-        <div class="answer-composer message-composer">
-          <div class="input-wrap">
-            <textarea
-              v-model="draft"
-              class="textarea"
-              rows="2"
-              :placeholder="placeholder()"
-              :readonly="!editable()"
-              @keydown="onKeydown"
-            />
-            <button
-              class="img-btn"
-              type="button"
-              :title="t('interject.addAttachment')"
-              :aria-label="t('interject.addAttachment')"
-              :disabled="attachments.busy.value || !editable()"
-              @mousedown.prevent
-              @click="attachments.chooseFiles"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="3" y="3" width="18" height="18" rx="2" />
-                <circle cx="8.5" cy="8.5" r="1.6" />
-                <path d="M21 15l-5-5L5 21" />
-              </svg>
-            </button>
-          </div>
+        <div class="composer">
+          <textarea
+            v-model="draft"
+            class="composer-input"
+            rows="2"
+            :placeholder="placeholder()"
+            :readonly="!editable()"
+            @keydown="onKeydown"
+          />
           <ComposerAttachments
             :images="attachments.composerImages.value"
             :files="attachments.composerFiles.value"
@@ -325,10 +300,23 @@ onBeforeUnmount(() => unlistenDrop?.());
             @remove-image="(index) => editable() && attachments.removeComposerImage(index)"
             @remove-file="(index) => editable() && attachments.removeComposerFile(index)"
           />
-          <div class="composer-actions">
-            <button v-if="record.desktop?.canInterrupt && record.state === 'working'" class="btn" :disabled="busy" @click="stop">{{ t('desktop.stop') }}</button>
+          <div class="composer-bar">
             <button
-              class="btn primary send"
+              class="ws-icon-btn img-btn"
+              type="button"
+              :title="t('interject.addAttachment')"
+              :aria-label="t('interject.addAttachment')"
+              :disabled="attachments.busy.value || !editable()"
+              @mousedown.prevent
+              @click="attachments.chooseFiles"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.7 8.6a1.8 1.8 0 0 1-2.6-2.6l8-8" /></svg>
+            </button>
+            <span class="spacer" />
+            <button v-if="record.desktop?.canInterrupt && record.state === 'working'" class="ws-btn" type="button" :disabled="busy" @click="stop">{{ t('desktop.stop') }}</button>
+            <button
+              class="ws-btn primary send"
+              type="button"
               :disabled="!canSend() || (!draft.trim() && !attachments.hasAttachments.value) || attachments.busy.value || busy || direct?.unknown"
               @click="send"
             >
@@ -341,7 +329,7 @@ onBeforeUnmount(() => unlistenDrop?.());
         </p>
         <p v-if="error" class="attachment-error" role="alert">{{ error }}</p>
         <p v-else-if="receipt" class="interact-hint" role="status">{{ receipt }}</p>
-        <button v-if="(pending || direct) && !busy" class="pending-revoke" @click="pending = null; direct = null; error = ''">{{ t('desktop.checked') }}</button>
+        <button v-if="(pending || direct) && !busy" class="pending-revoke" type="button" @click="pending = null; direct = null; error = ''">{{ t('desktop.checked') }}</button>
       </div>
     </template>
     <p v-else-if="record.state === 'working' && record.kind === 'grok'" class="interact-hint">
@@ -361,16 +349,16 @@ onBeforeUnmount(() => unlistenDrop?.());
 <style scoped>
 .interact {
   flex: 0 0 auto;
-  padding: 10px 16px 12px;
-  border-top: var(--hairline) solid var(--border);
+  padding: 10px var(--ws-gutter) 14px;
+  background: var(--ws-paper);
 }
 .ij-pending {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 9px;
+  padding: 6px 10px;
   margin-bottom: 8px;
-  border-radius: 7px;
+  border-radius: var(--ws-radius);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   font-size: 12px;
 }
@@ -410,7 +398,7 @@ onBeforeUnmount(() => unlistenDrop?.());
   cursor: pointer;
 }
 .pending-revoke:hover {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  background: var(--ws-hover);
   color: var(--text-primary);
 }
 .composer-stack {
@@ -421,52 +409,76 @@ onBeforeUnmount(() => unlistenDrop?.());
 .composer-stack :deep(.reply-files) {
   margin-top: 0;
 }
-.message-composer {
-  gap: 12px;
+/* The message box and its buttons are one field: a card of the same kind as the others of the window. */
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 8px 6px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--ws-radius);
+  background: var(--ws-group);
+  box-shadow: var(--ws-depth);
 }
-.message-composer .input-wrap {
+.composer:focus-within {
+  background: var(--ws-group);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.composer-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  max-height: 140px;
+  padding: 2px 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+/* The card around the text shows the focus; the text itself must not draw a second ring inside it. */
+.composer-input:focus,
+.composer-input:focus-visible {
+  box-shadow: none;
+}
+.composer-input::placeholder {
+  color: var(--text-tertiary);
+}
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.img-btn {
+  width: 28px;
+  height: 28px;
+}
+.img-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.spacer {
   flex: 1 1 auto;
 }
-.message-composer .textarea {
-  min-height: 64px;
-  max-height: 120px;
+.ws-btn.send {
+  height: 28px;
+  padding: 0 12px;
 }
-.composer-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
+.ws-btn.send:disabled {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: none;
+  opacity: 1;
 }
 .attachment-error {
   margin: 0;
   color: var(--danger, #d70015);
   font-size: 11px;
-}
-.btn {
-  appearance: none;
-  border: var(--hairline) solid var(--control-border);
-  background: var(--control-bg);
-  box-shadow: var(--clickable-shadow);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 5px 14px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-.btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.btn.primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: #fff;
-}
-.btn.primary:hover:not(:disabled) {
-  background: #0071e3;
-}
-.btn.send {
-  flex: 0 0 auto;
 }
 .kbd {
   font-size: 10.5px;

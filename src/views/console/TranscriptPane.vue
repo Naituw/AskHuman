@@ -19,8 +19,6 @@ const props = defineProps<{
   fetchRemote?: (cursor: string | null, generation: number) => Promise<RemoteTranscriptPage>;
 }>();
 
-const emit = defineEmits<{ close: [] }>();
-
 const events = ref<TranscriptEventJson[]>([]);
 /** 已加载窗口首事件的绝对下标。 */
 const start = ref(0);
@@ -180,10 +178,6 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
       <span class="tx-count">{{
         t("console.tx.loaded", { loaded: events.length, total })
       }}</span>
-      <button class="tx-btn" @click="emit('close')">
-        <svg viewBox="0 0 14 14"><path d="M8.5 3.5 L4.5 7 L8.5 10.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        {{ t("console.tx.back") }}
-      </button>
     </div>
 
     <div v-if="error" class="tx-error">{{ t("console.tx.error") }} · {{ error }}</div>
@@ -278,51 +272,33 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 16px 14px;
+  padding: 0 var(--ws-gutter, 23px) 18px;
+  background: var(--ws-paper);
+}
+.tx-root::-webkit-scrollbar {
+  width: var(--ws-scrollbar, 11px);
+  background: transparent;
+}
+.tx-root::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 6px;
+}
+.tx-root::-webkit-scrollbar-thumb {
+  min-height: 28px;
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 36%, transparent) padding-box;
 }
 .tx-bar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 0 8px;
-  background: var(--bg);
+  padding: 4px 0 8px;
 }
 .tx-count {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-tertiary);
-}
-.tx-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
   font-size: 11.5px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.tx-btn:hover {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  color: var(--text-primary);
-}
-.tx-btn svg {
-  width: 12px;
-  height: 12px;
+  color: var(--text-tertiary);
 }
 .tx-error {
   font-size: 12px;
-  color: #ff453a;
+  color: var(--accent-red, #ff453a);
   padding: 4px 0 8px;
 }
 .tx-top {
@@ -332,15 +308,17 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
 }
 .load-btn {
   appearance: none;
-  border: var(--hairline) solid var(--control-border);
-  background: var(--control-bg);
-  box-shadow: var(--clickable-shadow);
+  border: 0;
+  background: var(--ws-hover);
   color: var(--text-primary);
   font-size: 11.5px;
-  font-weight: 600;
-  padding: 3px 12px;
+  font-weight: 560;
+  padding: 4px 13px;
   border-radius: 999px;
   cursor: pointer;
+}
+.load-btn:hover:not(:disabled) {
+  background: var(--ws-selected);
 }
 .load-btn:disabled {
   opacity: 0.5;
@@ -353,13 +331,13 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
 .tx-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 .tx-user {
-  margin: 6px 0 2px;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  margin: 8px 0 3px;
+  padding: 9px 12px;
+  border-radius: var(--ws-radius);
+  background: color-mix(in srgb, var(--accent) 9%, var(--ws-paper));
 }
 .tx-user-head {
   display: flex;
@@ -391,9 +369,10 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   color: var(--text-tertiary);
 }
 .tx-ask {
-  margin: 6px 0 2px;
-  border: var(--hairline) solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 9px;
+  margin: 8px 0 3px;
+  border-radius: var(--ws-radius);
+  background: var(--ws-group);
+  box-shadow: var(--ws-depth);
   overflow: hidden;
 }
 .tx-ask-head {
@@ -401,7 +380,7 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px 0;
+  padding: 8px 12px 0;
 }
 .tx-ask-badge {
   font-size: 10.5px;
@@ -409,7 +388,7 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   color: var(--accent);
 }
 .tx-ask-qtext {
-  padding: 2px 10px 7px;
+  padding: 3px 12px 9px;
   font-size: 13px;
 }
 .ask-md {
@@ -432,13 +411,13 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   cursor: pointer;
 }
 .tx-ask-sub {
-  border-top: var(--hairline) solid color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 var(--hairline) 0 var(--ws-rule);
 }
 .tx-ask-subq {
   display: flex;
   align-items: baseline;
   gap: 7px;
-  padding: 7px 10px 5px;
+  padding: 8px 12px 5px;
   font-size: 13px;
   font-weight: 500;
 }
@@ -455,11 +434,11 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 10px 7px;
+  padding: 7px 12px 9px;
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .tx-ask-a.bordered {
-  border-top: var(--hairline) solid color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 var(--hairline) 0 var(--ws-rule);
 }
 .tx-ask-atext {
   font-size: 13px;
@@ -473,8 +452,9 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
 .tx-step {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   font-size: 12.5px;
+  line-height: 18px;
 }
 .step-dot {
   flex: 0 0 auto;
@@ -484,16 +464,19 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
 }
 .step-dot.done {
   background: var(--text-tertiary);
+  opacity: 0.7;
 }
 .step-dot.failed {
-  background: #ff453a;
+  background: var(--accent-red, #ff453a);
 }
 .step-label {
-  font-weight: 600;
+  flex: none;
+  font-weight: 560;
 }
 .step-obj {
   min-width: 0;
-  font-style: italic;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;

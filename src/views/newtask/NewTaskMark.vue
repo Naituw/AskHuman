@@ -61,16 +61,13 @@ function onProblem(message: string) {
 
 <style scoped>
 /* The section itself takes the form's .nt-section; these are the form's label, note and error looks for what is inside it. */
-.nt-mark { --smf-ring: var(--bg, var(--surface-overlay)); }
+.nt-mark { --smf-ring: var(--ws-paper, var(--bg)); }
 .nt-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
 .nt-note { margin: 0; font-size: 11px; color: var(--text-secondary); }
 .nt-error { margin: 0; font-size: 11.5px; color: #ff453a; white-space: pre-wrap; word-break: break-word; }
 .nt-mark-head { display: flex; align-items: center; justify-content: space-between; }
 .nt-mark-clear { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
-.nt-mark-toggle {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 9px; border: var(--hairline) solid var(--border); border-radius: 7px;
-  background: var(--control-bg); color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; box-shadow: var(--clickable-shadow);
-}
+.nt-mark-toggle { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 11px; text-align: left; cursor: pointer; }
 .nt-mark-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-mark-text.empty { color: var(--text-secondary); }
 .nt-mark-chip {

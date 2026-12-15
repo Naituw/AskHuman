@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("InteractSlot composer", () => {
-  it("uses the popup input interaction and a vector attachment action", async () => {
+  it("draws one card with a text input and a vector attachment action", async () => {
     const wrapper = mount(InteractSlot, {
       props: {
         record,
@@ -49,10 +49,8 @@ describe("InteractSlot composer", () => {
     });
     await flushPromises();
 
-    expect(
-      wrapper.get(".answer-composer .input-wrap .textarea").element.tagName.toLowerCase(),
-    ).toBe("textarea");
-    expect(wrapper.get(".answer-composer .img-btn svg").element.tagName.toLowerCase()).toBe("svg");
+    expect(wrapper.get(".composer .composer-input").element.tagName.toLowerCase()).toBe("textarea");
+    expect(wrapper.get(".composer .img-btn svg").element.tagName.toLowerCase()).toBe("svg");
     expect(wrapper.find(".attach-button").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("📎");
     wrapper.unmount();

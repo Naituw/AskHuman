@@ -11,7 +11,8 @@ const props = withDefaults(
     /** Agent or channel id; unknown ids fall back to the first letter of `label`. */
     id: string;
     label?: string;
-    size?: "md" | "sm" | "chip" | "row" | "nav" | "list" | "detail" | "arrival";
+    /** `compact` is a short tile, a quarter wider than high, for a dense list; the others are square. */
+    size?: "md" | "sm" | "chip" | "row" | "nav" | "list" | "compact" | "detail" | "arrival";
     title?: string;
     /** The mark of the session this badge stands for: a chip in the bottom right corner (docs/specs/session-marks.md). */
     mark?: SessionMark | null;

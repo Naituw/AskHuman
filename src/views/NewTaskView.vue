@@ -10,6 +10,7 @@ import { applyTheme } from "../lib/theme";
 import { applyLanguage } from "../i18n";
 import { newTaskInit, openConsoleTarget } from "../lib/ipc";
 import type { ThemeMode } from "../lib/types";
+import "../styles/workspace-shared.css";
 import NewTaskForm from "./newtask/NewTaskForm.vue";
 
 const { t } = useI18n();
@@ -97,20 +98,23 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   color: var(--text-primary);
+  background: var(--ws-paper);
 }
 .nt-header {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  padding: 10px 14px;
-  border-bottom: var(--hairline) solid var(--border);
+  padding: 14px var(--ws-gutter, 23px) 12px;
+  background: var(--ws-paper);
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--ws-rule);
 }
 .macos .nt-header {
   padding-top: 30px;
 }
 .nt-title {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 14.5px;
+  font-weight: 620;
+  letter-spacing: -0.1px;
   white-space: nowrap;
 }
 </style>

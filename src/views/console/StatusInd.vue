@@ -1,47 +1,27 @@
 <script setup lang="ts">
-// 统一状态指示器（spec gui-agent-console C13）：
-// 工作中＝3×3 点阵动画（Cursor sine_3x3 同参）/ 等待＝🙋 / 空闲＝静态 4 点 / 已结束＝无。
-import { computed, onBeforeUnmount, onMounted } from "vue";
-import {
-  acquireMatrixTicker,
-  IDLE_MASK,
-  MATRIX_CELLS,
-  MATRIX_FRAMES,
-  matrixFrame,
-  releaseMatrixTicker,
-} from "./model";
+// The sign of a session's state at the end of its row. A working session shows three dots with a highlight that sweeps
+// across them, a session that waits for an answer a bell; a quiet or an ended session has none (its row shows the time
+// of its last word instead).
+import { sweepPhase } from "./model";
 
-const props = defineProps<{
+defineProps<{
   state: "working" | "waiting" | "idle" | "ended" | string;
 }>();
 
-const mask = computed<number>(() => {
-  if (props.state === "working") return MATRIX_FRAMES[matrixFrame.value];
-  if (props.state === "idle") return IDLE_MASK;
-  return 0;
-});
-
-function on(cell: number): boolean {
-  return (mask.value & (1 << cell)) !== 0;
-}
-
-onMounted(acquireMatrixTicker);
-onBeforeUnmount(releaseMatrixTicker);
+// Every sweep that appears joins the same beat, so that the working rows of a list move together.
+const phase = sweepPhase();
 </script>
 
 <template>
   <span class="ind" :class="state">
-    <template v-if="state === 'waiting'">🙋</template>
-    <svg v-else-if="state === 'working' || state === 'idle'" class="matrix" viewBox="0 0 12 12">
-      <circle
-        v-for="(c, i) in MATRIX_CELLS"
-        :key="i"
-        :cx="c.x"
-        :cy="c.y"
-        r="1.3"
-        :class="{ on: on(i) }"
-      />
+    <svg v-if="state === 'waiting'" class="bell" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 3a6 6 0 0 0-6 6c0 5-2 6-2 7h16c0-1-2-2-2-7a6 6 0 0 0-6-6ZM10 19a2 2 0 0 0 4 0" />
     </svg>
+    <span v-else-if="state === 'working'" class="sweep" :style="{ '--phase': phase }" aria-hidden="true">
+      <i style="--i: 0" />
+      <i style="--i: 1" />
+      <i style="--i: 2" />
+    </span>
   </span>
 </template>
 
@@ -51,38 +31,66 @@ onBeforeUnmount(releaseMatrixTicker);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 17px;
+  min-width: 17px;
   line-height: 1;
 }
-.ind.working {
-  color: var(--ind-working);
-}
 .ind.waiting {
-  font-size: 13.5px;
-  animation: hand-bounce 1.3s ease-in-out infinite;
+  color: var(--accent-orange, #ff9f0a);
+  animation: bell-bounce 1.3s ease-in-out infinite;
 }
-.ind.idle {
-  color: var(--text-tertiary);
+.bell {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.matrix {
-  width: 12px;
-  height: 12px;
+/* One sweep takes 1.2 s: the highlight runs over the three dots in about half of it and the dots rest in the rest. */
+.sweep {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  color: var(--text-primary);
 }
-.matrix circle {
-  fill: currentColor;
-  opacity: 0;
-  transition: opacity 0.07s linear;
+.sweep i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.16;
+  animation: dot-sweep 1.2s ease-in-out infinite;
+  animation-delay: calc(var(--phase) + var(--i) * 0.26s);
 }
-.matrix circle.on {
-  opacity: 1;
+@keyframes dot-sweep {
+  0% {
+    opacity: 0.16;
+  }
+  15% {
+    opacity: 0.44;
+  }
+  32%,
+  100% {
+    opacity: 0.16;
+  }
 }
-@keyframes hand-bounce {
+@keyframes bell-bounce {
   0%,
   100% {
     transform: translateY(0);
   }
   50% {
     transform: translateY(-1.5px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ind.waiting {
+    animation: none;
+  }
+  .sweep i {
+    animation: none;
+    opacity: 0.3;
   }
 }
 </style>

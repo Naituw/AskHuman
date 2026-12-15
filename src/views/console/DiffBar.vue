@@ -178,15 +178,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* The changes of the project are one quiet line above the box one writes in; opened, they sit on the fill of a hover. */
 .diffbar {
   flex: 0 0 auto;
-  border-top: var(--hairline) solid var(--border);
+  margin: 0 var(--ws-gutter) 4px;
 }
 .diffbar-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 16px 4px 10px;
 }
 .diffbar-head {
   flex: 1 1 auto;
@@ -196,19 +196,18 @@ onBeforeUnmount(() => {
   gap: 7px;
   border: none;
   background: transparent;
-  padding: 4px 6px;
-  border-radius: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
   font-size: 12px;
   color: var(--text-secondary);
   cursor: pointer;
   text-align: left;
 }
 .diffbar-head:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: var(--ws-hover);
 }
 .diffbar-title {
-  font-weight: 600;
-  color: var(--text-primary);
+  font-weight: 500;
 }
 .chevron {
   flex: 0 0 auto;
@@ -237,39 +236,52 @@ onBeforeUnmount(() => {
 }
 .btn {
   appearance: none;
-  border: var(--hairline) solid var(--control-border);
-  background: var(--control-bg);
-  box-shadow: var(--clickable-shadow);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 5px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 560;
+  padding: 0 11px;
+  height: 26px;
   border-radius: 7px;
   cursor: pointer;
 }
+.btn:hover {
+  background: var(--ws-hover);
+  color: var(--text-primary);
+}
 .btn.sm {
   font-size: 11.5px;
-  padding: 3px 10px;
+  height: 24px;
+  padding: 0 10px;
 }
 .btn.primary {
-  border-color: transparent;
   background: var(--accent);
   color: #fff;
 }
+.btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 90%, black);
+}
 .diff-panel {
+  /* Opaque, so that the sticky row of a file can hide what scrolls under it. */
+  --panel: color-mix(in srgb, var(--text-primary) 6%, var(--ws-paper));
   max-height: 300px;
   overflow-y: auto;
-  padding: 2px 16px 10px;
+  margin-top: 4px;
+  padding: 4px 10px 10px;
+  border-radius: var(--ws-radius);
+  background: var(--panel);
 }
 .diff-file-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  /* 长 diff 内滚动时文件头钉在面板顶部：随时可点击收起（用户验收反馈）。 */
+  /* While a long diff scrolls, the file's row stays at the top of the panel, to be clicked to fold it. */
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--bg);
+  padding-top: 4px;
+  background: var(--panel);
 }
 .diff-file-main {
   flex: 1 1 auto;
@@ -287,7 +299,7 @@ onBeforeUnmount(() => {
   text-align: left;
 }
 .diff-file-main:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: var(--ws-hover);
 }
 .fkind {
   flex: 0 0 auto;
@@ -324,7 +336,7 @@ onBeforeUnmount(() => {
 }
 .hunks {
   margin: 2px 0 8px 30px;
-  border: var(--hairline) solid var(--border);
+  border: var(--hairline) solid var(--ws-rule);
   border-radius: 7px;
   overflow: hidden;
 }
@@ -338,7 +350,7 @@ onBeforeUnmount(() => {
   padding: 3px 10px;
   font-size: 11px;
   color: var(--text-tertiary);
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  background: var(--ws-hover);
 }
 .dline {
   padding: 1px 10px;

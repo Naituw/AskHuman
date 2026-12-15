@@ -1,5 +1,4 @@
 // Agent 控制台共享模型与纯函数（spec gui-agent-console）。
-import { ref } from "vue";
 import type { AgentRecord } from "../../lib/types";
 
 export type ConsoleFilter = "all" | "working" | "idle";
@@ -46,38 +45,14 @@ export function indState(a: AgentRecord): "working" | "waiting" | "idle" | "ende
   return a.state === "working" ? "working" : "idle";
 }
 
-// ── 状态指示器（C13：Cursor ui-ascii-loading-indicator / sine_3x3 移植）──
-// 帧表与帧率来自 Cursor 原始实现；所有工作中指示器共享同一帧（同步动画）。
+// ── The working indicator ──
+// Its dots sweep with a period of 1.2 s (see `StatusInd.vue`).
+export const SWEEP_MS = 1200;
 
-export const MATRIX_FRAMES = [189, 220, 90, 78, 45, 291, 306, 433];
-export const MATRIX_FRAME_MS = 175;
-/** 空闲静态帧：中行 3 点 + 右上 1 点（「动停了」隐喻，见 spec C13）。 */
-export const IDLE_MASK = 0b000111100;
-/** 9 个点的圆心坐标（12×12 视图，行优先，bit i = 第 i 格）。 */
-export const MATRIX_CELLS = Array.from({ length: 9 }, (_, i) => ({
-  x: 2 + (i % 3) * 4,
-  y: 2 + Math.floor(i / 3) * 4,
-}));
-
-/** 模块级共享帧（多个指示器实例同步；有实例挂载时才走针）。 */
-export const matrixFrame = ref(0);
-let matrixTimer: number | undefined;
-let matrixRefs = 0;
-
-export function acquireMatrixTicker(): void {
-  matrixRefs += 1;
-  if (matrixTimer === undefined) {
-    matrixTimer = window.setInterval(() => {
-      matrixFrame.value = (matrixFrame.value + 1) % MATRIX_FRAMES.length;
-    }, MATRIX_FRAME_MS);
-  }
-}
-
-export function releaseMatrixTicker(): void {
-  matrixRefs -= 1;
-  if (matrixRefs <= 0 && matrixTimer !== undefined) {
-    window.clearInterval(matrixTimer);
-    matrixTimer = undefined;
-    matrixRefs = 0;
-  }
+/**
+ * The delay that puts a sweep that starts now on the beat of every other one: the animation clock of the page is shared,
+ * so a start at a negative offset of the clock modulo the period is the same phase for all of them.
+ */
+export function sweepPhase(): string {
+  return `-${Math.round(performance.now() % SWEEP_MS)}ms`;
 }

@@ -15,6 +15,8 @@ const props = withDefaults(defineProps<{
   /** The toolbar button that opened this menu, for dismissal and focus return. */
   anchor?: HTMLElement;
   devices?: boolean;
+  /** Another menu of the workspace look (`ws-menu` in `styles/workspace-shared.css`). */
+  menuClass?: string;
   persistent?: boolean;
   /** Offered only while no note of the row holds content: one click would lose it. */
   canAcknowledge?: boolean;
@@ -82,7 +84,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div ref="menu" class="inbox-row-menu" :class="{ 'device-menu': devices }" role="menu" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
+    <div ref="menu" class="inbox-row-menu" :class="[{ 'device-menu': devices }, menuClass]" role="menu" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
       <slot />
       <div v-if="$slots.default && rowActions && (!persistent || canAcknowledge)" class="irm-separator" role="separator" />
       <button v-if="rowActions && !persistent" class="irm-item" type="button" role="menuitem" @click="emit('later')">

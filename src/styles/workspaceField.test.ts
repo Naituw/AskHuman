@@ -1,0 +1,67 @@
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+// Vitest hands CSS imports an empty string, so the sources are read from disk.
+const FILES = {
+  workspace: "src/views/popup/workspace.css",
+  newTask: "src/views/newtask/newtask.css",
+  fork: "src/views/ForkTaskView.vue",
+  interact: "src/views/console/InteractSlot.vue",
+  sidebar: "src/views/console/Sidebar.vue",
+} as const;
+const src: Record<keyof typeof FILES, string> = { workspace: "", newTask: "", fork: "", interact: "", sidebar: "" };
+beforeAll(async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+  for (const key of Object.keys(FILES) as (keyof typeof FILES)[]) src[key] = readFileSync(FILES[key], "utf8");
+});
+
+/** The declarations of the rule that opens with `selector`. */
+function ruleOf(css: string, selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  expect(start, `${selector} is in the stylesheet`).toBeGreaterThanOrEqual(0);
+  return css.slice(start, css.indexOf("}", start));
+}
+
+const FACE = /background(-color)?:\s*var\(--ws-group\)/;
+const DEPTH = /box-shadow:\s*var\(--ws-depth\)/;
+
+describe("a text field of the workspace windows", () => {
+  it("is a card of the same kind as the options beside it, on both the light and the dark paper", () => {
+    // The card of the options is the recipe that every field copies.
+    const options = ruleOf(src.workspace, ".inbox-workspace .options");
+    expect(options).toMatch(FACE);
+    expect(options).toMatch(DEPTH);
+
+    const fields = [
+      [src.workspace, ".inbox-workspace .answer-composer .input-wrap"],
+      [src.newTask, ".nt-select, .nt-input, .nt-mark-toggle"],
+      [src.fork, ".ft-input"],
+      [src.interact, ".composer"],
+    ] as const;
+    for (const [css, selector] of fields) {
+      const rule = ruleOf(css, selector);
+      expect(rule, selector).toMatch(FACE);
+      expect(rule, selector).toMatch(DEPTH);
+      // Neither the sunken well nor an outline of its own, which made a field a different thing from the cards around it.
+      expect(rule, selector).not.toContain("inset");
+      expect(rule, selector).not.toContain("--ws-soft");
+      expect(rule, selector).not.toMatch(/border:\s*[\d.]+px solid (?!transparent)/);
+    }
+  });
+});
+
+describe("the focus of the message box of the Agent window", () => {
+  it("is shown by the card around the text, not by a second ring of the text inside it", () => {
+    const text = ruleOf(src.interact, ".composer-input:focus,\n.composer-input:focus-visible");
+    expect(text).toContain("box-shadow: none");
+    expect(ruleOf(src.interact, ".composer:focus-within")).toContain("border-color:");
+  });
+});
+
+describe("the state dot on a session's tile", () => {
+  it("paints idle with a solid colour that the tile cannot show through", () => {
+    const idle = ruleOf(src.sidebar, ".sess-status-dot.idle");
+    expect(idle).toMatch(/background:\s*#[0-9a-f]{6};/i);
+    expect(idle).not.toContain("--text-");
+    expect(idle).not.toContain("rgba");
+  });
+});
