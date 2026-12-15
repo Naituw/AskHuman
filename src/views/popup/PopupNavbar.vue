@@ -186,7 +186,7 @@ const titles = useSessionTitleTimeline({
           <span>{{ projectName }}</span>
         </button>
       </SourcePopover>
-      <button type="button" class="workspace-more" :aria-label="t('popup.workspace.more')" :title="t('popup.workspace.more')"
+      <button type="button" class="workspace-more" :class="{ joined: !!projectName }" :aria-label="t('popup.workspace.more')" :title="t('popup.workspace.more')"
         aria-haspopup="menu" :aria-expanded="!!more" @click="toggleMore">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
       </button>

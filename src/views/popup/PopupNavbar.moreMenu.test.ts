@@ -42,6 +42,8 @@ interface Page {
   remote: string | null;
   remoteHostId: string | null;
   persistent: boolean;
+  /** The project chip's label; none, as for a session that has no project. */
+  project: string;
 }
 
 describe("the more menu of the persistent page", () => {
@@ -60,7 +62,7 @@ describe("the more menu of the persistent page", () => {
   function navbar(page: Partial<Page> = {}) {
     const {
       agentKind = "claude", agentSessionId = "s1", agentConsoleAvailable = true, todosShortcutAvailable = true,
-      remote = null, remoteHostId = null, persistent = true,
+      remote = null, remoteHostId = null, persistent = true, project = "app",
     } = page;
     const context = {
       request: ref(null),
@@ -71,8 +73,8 @@ describe("the more menu of the persistent page", () => {
       agentLabel: ref("Claude Code"),
       agentSessionId: ref(agentSessionId),
       agentSessionTitle: ref("Fix the cache"),
-      projectName: ref("app"),
-      projectPath: ref("/work/app"),
+      projectName: ref(project),
+      projectPath: ref(project ? "/work/app" : ""),
       popupRequestId: ref("req-1"),
       popupActive: ref(true),
       agentConsoleAvailable: ref(agentConsoleAvailable),
@@ -109,6 +111,15 @@ describe("the more menu of the persistent page", () => {
     expect(button.attributes("aria-expanded")).toBe("false");
     expect(heading.element.lastElementChild).toBe(button.element);
     expect(button.element.previousElementSibling!.contains(heading.get(".workspace-folder").element)).toBe(true);
+  });
+
+  it("is the second half of one capsule with the project chip, and a plain icon where there is no chip", () => {
+    const withProject = navbar().wrapper;
+    expect(withProject.get(".workspace-more").classes()).toContain("joined");
+
+    const without = navbar({ project: "" }).wrapper;
+    expect(without.find(".workspace-folder").exists()).toBe(false);
+    expect(without.get(".workspace-more").classes()).not.toContain("joined");
   });
 
   it("is the persistent heading's own: the classic page has its buttons in the bar", () => {
