@@ -640,7 +640,7 @@
         if (isManualHtml && block.classList.contains('is-html-previewing')) {
           var rawIdx = block.getAttribute('data-html-block-index');
           var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
-          post('expand', {kind: 'html', title: word('htmlPreview'), text: pre.textContent, blockIndex: isNaN(idx) ? 0 : idx});
+          post('expand', htmlExpandPayload(block, {kind: 'html', title: word('htmlPreview'), text: pre.textContent, blockIndex: isNaN(idx) ? 0 : idx}));
           return;
         }
         post('expand', {kind: 'code', title: lang || word('code'), language: lang, text: pre.textContent, wrapped: wrapped()});
@@ -1205,13 +1205,13 @@
     var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
     if (isNaN(idx)) idx = 0;
     var btn = iconButton(bar, word('annotateHtml'), ANNOTATE_ICON, function () {
-      post('expand', {
+      post('expand', htmlExpandPayload(block, {
         kind: 'html',
         title: word('htmlPreview'),
         text: getSource(),
         blockIndex: idx,
         initialTool: 'element'
-      });
+      }));
     });
     btn.classList.add('html-annotate-btn');
     var badge = document.createElement('span');
@@ -1377,6 +1377,19 @@
     return 'rgb(' + channels.join(', ') + ')';
   }
 
+  // What the full-screen reader is told about an html block it is asked to open. The expanded view of an automatic
+  // preview keeps the look the message gave it: the app's colours and type, with the very variables the page was
+  // published (`tokens`) and the scheme they were read in (`dark`). Anything else opens as the page was written.
+  function htmlExpandPayload(block, payload) {
+    if (!block || block.getAttribute('data-html-preview') !== 'auto') return payload;
+    var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var theme = dark ? 'dark' : 'light';
+    payload.preview = 'auto';
+    payload.dark = dark;
+    payload.tokens = sandboxTokenDeclarations(theme, readHostTokens(theme));
+    return payload;
+  }
+
   // `seamless` is the look of an auto preview: no frame of its own, the message's own type and colours, and a height
   // that follows the content. Otherwise (the card of a manual preview) the page is drawn the way it was written: the
   // document sets no colour scheme and no text, link or background colour of its own, so what the page leaves unset is
@@ -1486,8 +1499,8 @@
       } else if (data.type === 'ah-html-pick-text' && capturing && allowsHtmlAnnotations) {
         capturing = false;
         setSelectedHtml(null);
-        post('expand', { kind: 'html', title: word('htmlPreview'), text: source,
-          blockIndex: Number(block.getAttribute('data-html-block-index')), selection: data });
+        post('expand', htmlExpandPayload(block, { kind: 'html', title: word('htmlPreview'), text: source,
+          blockIndex: Number(block.getAttribute('data-html-block-index')), selection: data }));
       } else if (data.type === 'ah-html-height' && typeof data.height === 'number' && isFinite(data.height) && data.height > 0) {
         var clamped = clampHtmlHeight(data.height, seamless);
         if (seamless) rememberHtmlHeight(heightKey, clamped);
@@ -1613,7 +1626,7 @@
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
         var rawIdx = block.getAttribute('data-html-block-index');
         var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
-        post('expand', {kind: 'html', title: word('htmlPreview'), text: source, blockIndex: isNaN(idx) ? 0 : idx});
+        post('expand', htmlExpandPayload(block, {kind: 'html', title: word('htmlPreview'), text: source, blockIndex: isNaN(idx) ? 0 : idx}));
       });
       copyBarButton(bar, function () { return source; });
       reportHeight();

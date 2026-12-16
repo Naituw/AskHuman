@@ -231,7 +231,37 @@ describe("the bar of an auto html preview on the phone", () => {
     expect(blocks).toHaveLength(3);
     blocks.forEach(block => expect(labelsOf(block)).toEqual(["Show HTML source", "Annotate", "Expand", "Copy"]));
     buttonsOf(blocks[2])[2].click();
-    expect(last(sent.expand)).toEqual({ kind: "html", title: "HTML preview", text: "<p>2</p>\n", blockIndex: 2 });
+    expect(last(sent.expand)).toMatchObject({ kind: "html", title: "HTML preview", text: "<p>2</p>\n", blockIndex: 2 });
+  });
+
+  // The expanded view of an automatic preview is the page the message shows, larger (docs/specs/html-annotations.md H14):
+  // the reader is told which look to give it, with the very variables the message published and the scheme they were
+  // read in, so a page written for the app's theme stays readable there.
+  describe("the full-screen view of an automatic preview", () => {
+    const expandOf = (dark: boolean, press: (buttons: HTMLButtonElement[]) => void) => {
+      const page = boot(dark);
+      page.AH.render(fence("html preview", "<p>hello</p>"), { dark, allowsHtmlAnnotations: true });
+      press(buttonsOf(blocksOf()[0]));
+      return last(sent.expand) as Record<string, unknown>;
+    };
+
+    for (const dark of [false, true]) {
+      it(`keeps the app's look from the expand button and from Annotate, in the ${dark ? "dark" : "light"} theme`, () => {
+        for (const press of [
+          (buttons: HTMLButtonElement[]) => buttons[2].click(),
+          (buttons: HTMLButtonElement[]) => buttons[1].click(),
+        ]) {
+          const expand = expandOf(dark, press);
+          expect(expand).toMatchObject({ kind: "html", text: "<p>hello</p>\n", blockIndex: 0, preview: "auto", dark });
+          const tokens = String(expand.tokens);
+          for (const name of ["--background", "--foreground", "--font-size-base", "--viz-series-1", "--link"]) {
+            expect(tokens, name).toContain(`${name}:`);
+          }
+          // Plain declarations only: nothing that could close the style it is written into.
+          expect(tokens).not.toMatch(/[<>{}\\]|\/\*/);
+        }
+      });
+    }
   });
 
   it("opens the full-screen view in the element tool for Annotate, and copies the source for Copy", () => {
@@ -239,7 +269,7 @@ describe("the bar of an auto html preview on the phone", () => {
     page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false, allowsHtmlAnnotations: true });
     const [, annotate, , copy] = buttonsOf(blocksOf()[0]);
     annotate.click();
-    expect(last(sent.expand)).toEqual({ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0, initialTool: "element" });
+    expect(last(sent.expand)).toMatchObject({ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0, initialTool: "element" });
     copy.click();
     expect(last(sent.copy)).toBe("<p>hello</p>\n");
   });
@@ -311,6 +341,25 @@ describe("a manual html block on the phone", () => {
 
   /** The theme `<style>` the page injects ahead of the author's own markup (the find and annotator scripts come after it). */
   const themeStyleOf = (doc: string): string => /<style>([\s\S]*?)<\/style>/.exec(doc)?.[1] ?? "";
+
+  // docs/specs/html-annotations.md H14: the full-screen view of a card is told nothing about the app's look, so the
+  // reader draws the page the way it drew the card.
+  it("is opened full screen as a page as it was written: nothing is said about the app's look", () => {
+    const expand: unknown[] = [];
+    (window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { expand: { postMessage: (body: unknown) => expand.push(body) }, copy: { postMessage() {} }, height: { postMessage() {} } },
+    };
+    try {
+      openCard(true);
+      const block = document.querySelector(".html-code-block") as HTMLElement;
+      const button = [...block.querySelectorAll<HTMLButtonElement>(".blk-bar button")].find(b => b.getAttribute("aria-label") === "Expand");
+      expect(button).toBeTruthy();
+      button?.click();
+      expect(expand).toEqual([{ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0 }]);
+    } finally {
+      delete (window as unknown as { webkit?: unknown }).webkit;
+    }
+  });
 
   it("keeps the card's spacing and height limits, with the tokens added", () => {
     const frame = openCard(false);
