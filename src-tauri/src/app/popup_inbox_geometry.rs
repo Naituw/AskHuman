@@ -8,14 +8,14 @@ const GAP: f64 = 6.0;
 /// The narrowest attachment preview and the narrowest answer a layout keeps usable.
 const MIN_PREVIEW: f64 = 320.0;
 const MIN_ANSWER: f64 = 360.0;
-/// The widest answer a preview that shares the window with it asks for (D135). A wider answer
-/// preference is the width of a window that had no preview; beside a preview, the preview leads.
-const INSIDE_ANSWER: f64 = 560.0;
 /// The preview width before anyone chose one.
 const DEFAULT_PREVIEW: f64 = 700.0;
-/// A window that shares its width with the preview shows the Sidebar only from this width on
-/// (D135); an expanded window shows it from 935, since its preview is already beside the answer.
-const INSIDE_SIDEBAR_WIDTH: f64 = 1170.0;
+/// A window narrower than this has no room for an answer and a preview at once, and an open
+/// preview takes the answer's place until the user goes back to it.
+const COVER_BELOW: f64 = 719.0;
+/// What a preview that floats over the window leaves visible at the window's left edge (D138).
+/// That strip is the scrim the user clicks to close the preview.
+const OVERLAY_SCRIM: f64 = 160.0;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +47,10 @@ pub struct Allocation {
     pub main_height: f64,
     pub frame: Frame,
     pub limited: bool,
+    /// The preview floats over the window as a drawer on its right edge (D138): `preview_width` is
+    /// the drawer's width and takes nothing from `main_width`, which stays the answer's whole
+    /// column. The area left of the drawer, Sidebar included, is its scrim.
+    pub overlay: bool,
     /// The window is the small mini-list window (docs/specs/popup-inbox-collapse.md). The widths and
     /// `main_height` above still describe the pinned expanded layout the page keeps laid out; only
     /// `frame` is small. The viewport stays frozen for as long as this is set.
@@ -60,7 +64,9 @@ impl Allocation {
         Layout {
             revision: self.revision,
             side: if self.preview_width > 0.0 {
-                if self.limited {
+                if self.overlay {
+                    Side::Overlay
+                } else if self.limited {
                     Side::Inside
                 } else {
                     Side::Right
@@ -74,12 +80,33 @@ impl Allocation {
     }
     pub fn minimum_width(&self) -> f64 {
         (self.left_span()
-            + if self.preview_width > 0.0 {
+            + if self.preview_width > 0.0 && !self.overlay {
                 self.main_width + GAP + 320.0
             } else {
                 super::popup_size::MIN_WIDTH
             })
         .min(self.frame.width)
+    }
+    /// Where the preview is on the page, as `(left edge, right edge, height)` in the viewport's
+    /// coordinates; the edges are what the native preview view is clipped to. The left edge is
+    /// where the answer ends (a drawer starts where it begins): the divider's 6 points are the
+    /// first of the preview.
+    pub fn preview_span(&self) -> (f64, f64, f64) {
+        let left = self.canvas.as_ref().map_or(self.left_span(), |c| c.left);
+        let right = left + self.main_width;
+        if self.overlay {
+            return (right - self.preview_width, right, self.main_height);
+        }
+        (
+            right,
+            right
+                + if self.preview_width > 0.0 {
+                    GAP + self.preview_width
+                } else {
+                    0.0
+                },
+            self.main_height,
+        )
     }
     fn responsive(&mut self) {
         let left_span = self.left_span();
@@ -202,10 +229,13 @@ pub struct Geometry {
     workspace: bool,
     // The outer edge adjusts the attachment. Only an explicit split can change the answer baseline.
     workspace_base: Option<Frame>,
-    /// The open preview shares the window with the answer because the window had no room to widen
-    /// for it when it opened (D134). It is decided once per opening, so moving the window never
-    /// lays the preview out again.
-    preview_inside: bool,
+    /// The open preview floats over the window because the window had no room to widen for it when
+    /// it opened (D134, D138). It is decided once per opening, so moving the window never lays the
+    /// preview out again.
+    preview_overlay: bool,
+    /// The width the user dragged the floating preview to. It belongs to this opening only: the
+    /// preference the preview has beside the answer is not the width of a drawer.
+    drawer: Option<f64>,
     preferred_main: Option<(f64, f64)>,
     preferred_sidebar: Option<f64>,
     preferred_preview: Option<f64>,
@@ -269,10 +299,10 @@ fn workspace_regions(
     preview: bool,
     preferred_main: f64,
 ) -> (f64, f64, f64) {
-    if preview && width < 719.0 {
-        return (1.0, 0.0, (width - GAP - 1.0).max(1.0));
+    if preview && width < COVER_BELOW {
+        return cover_regions(width);
     }
-    let min_body = if preview { 719.0 } else { 420.0 };
+    let min_body = if preview { COVER_BELOW } else { 420.0 };
     let left = if width >= if preview { 935.0 } else { 617.0 } {
         sidebar.min(width - GAP - min_body)
     } else {
@@ -286,68 +316,50 @@ fn workspace_regions(
     (main, left, body - GAP - main)
 }
 
-/// Allocate an open preview in a window that cannot give the answer and the preview the widths
-/// they prefer (D135). What is missing is shared evenly between the two, so neither takes all of
-/// it; what is left over goes to the preview. `inside` marks a preview that never widened the
-/// window: its answer preference is capped and the Sidebar yields to it for longer.
-fn shared_regions(
-    width: f64,
-    sidebar: f64,
-    preferred_main: f64,
-    preferred_preview: f64,
-    inside: bool,
-) -> (f64, f64, f64) {
-    if width < 719.0 {
-        return (1.0, 0.0, (width - GAP - 1.0).max(1.0));
+/// An open preview in a window too narrow for an answer beside it takes the answer's place.
+fn cover_regions(width: f64) -> (f64, f64, f64) {
+    (1.0, 0.0, (width - GAP - 1.0).max(1.0))
+}
+
+/// Allocate an open preview that floats over a window which cannot widen for it (D138). The
+/// answer and the Sidebar keep the layout they have without a preview, so opening the preview
+/// squeezes neither. The preview is a drawer on the right edge, as wide as `drawer` asks and
+/// never wider than the window less `OVERLAY_SCRIM`, which is what the user clicks to close it.
+/// The drawer's width is the preview's third value; it takes nothing from the first.
+fn overlay_regions(width: f64, sidebar: f64, drawer: f64) -> (f64, f64, f64) {
+    if width < COVER_BELOW {
+        return cover_regions(width);
     }
-    let sidebar_from = if inside { INSIDE_SIDEBAR_WIDTH } else { 935.0 };
-    let left = if width >= sidebar_from {
-        sidebar.min(width - GAP - 719.0)
-    } else {
-        0.0
-    };
-    let usable = width - if left > 0.0 { left + GAP } else { 0.0 } - GAP;
-    let answer = if inside {
-        preferred_main.min(INSIDE_ANSWER)
-    } else {
-        preferred_main
-    }
-    .max(MIN_ANSWER);
-    let preview = preferred_preview.max(MIN_PREVIEW);
-    let shortfall = answer + preview - usable;
-    let main = if shortfall <= 0.0 {
-        answer
-    } else {
-        (answer - shortfall / 2.0).clamp(MIN_ANSWER, usable - MIN_PREVIEW)
-    };
-    (main, left, usable - main)
+    let (main, left, _) = workspace_regions(width, sidebar, false, 0.0);
+    (
+        main,
+        left,
+        drawer.min(width - OVERLAY_SCRIM).max(MIN_PREVIEW),
+    )
 }
 
 /// How the columns of an open preview are decided.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fit {
-    /// The window holds what the answer and the preview prefer: the answer keeps its width and the
-    /// preview takes the rest (D50).
+    /// The preview has its own columns: the answer keeps its width and the preview takes the rest
+    /// of the window (D50).
     Preferred,
-    /// The window is short of both preferences: the shortfall is shared (D135).
-    Shared { inside: bool },
+    /// The window could not widen for the preview, which floats over it (D138).
+    Overlay,
+}
+
+/// Whether the columns of a layout made by `fit` are a drawer. A window too narrow for one gives
+/// the floating preview the answer's place instead (`cover_regions`).
+fn floats(fit: Fit, main_width: f64, preview_width: f64) -> bool {
+    fit == Fit::Overlay && main_width > 1.0 && preview_width > 0.0
 }
 
 impl Geometry {
-    /// How a window `width` wide holds the open preview.
-    fn fit(&self, width: f64) -> Fit {
-        let Some(base) = self.workspace_base.filter(|_| self.preview) else {
-            return Fit::Preferred;
-        };
-        let inside = self.preview_inside || base.width + GAP + MIN_PREVIEW > width + 0.5;
-        let wanted = base.width
-            + self
-                .preferred_preview
-                .unwrap_or(DEFAULT_PREVIEW)
-                .max(MIN_PREVIEW)
-            + GAP;
-        if inside || width + 1.0 < wanted {
-            Fit::Shared { inside }
+    /// How the open preview is held. The window's width never changes the answer: a floating
+    /// preview stays floating however wide the window is dragged until it is reopened.
+    fn fit(&self) -> Fit {
+        if self.workspace_base.is_some() && self.preview && self.preview_overlay {
+            Fit::Overlay
         } else {
             Fit::Preferred
         }
@@ -362,12 +374,12 @@ impl Geometry {
             (main, sidebar)
         };
         match fit {
-            Fit::Shared { inside } => shared_regions(
+            Fit::Overlay => overlay_regions(
                 width,
                 sidebar,
-                main,
-                self.preferred_preview.unwrap_or(DEFAULT_PREVIEW),
-                inside,
+                self.drawer
+                    .or(self.preferred_preview)
+                    .unwrap_or(DEFAULT_PREVIEW),
             ),
             Fit::Preferred => workspace_regions(width, sidebar, self.preview, main),
         }
@@ -389,26 +401,40 @@ impl Geometry {
         }
         if !self.preview {
             if let Some(base) = self.workspace_base.take() {
-                frame.width = base.width;
+                // A preview that floated never changed the window's width, so whatever the user made
+                // it since stays.
+                if !self.preview_overlay {
+                    frame.width = base.width;
+                }
             }
-            self.preview_inside = false;
+            self.preview_overlay = false;
+            self.drawer = None;
             return frame_from_css(frame, page_scale, work);
         }
         if self.workspace_base.is_none() {
             self.workspace_base = Some(frame);
             let growth = preview_growth(frame, right, work, page_scale);
-            self.preview_inside = growth == 0.0;
+            self.preview_overlay = growth == 0.0;
+            self.drawer = None;
             frame.width += growth;
         }
         // Only a window that widened may hang off the edge, and by no more than its opening
-        // allowed. One that shares its width with the preview is kept on the screen.
+        // allowed. One whose preview floats over it is kept on the screen.
         let base = self.workspace_base.map_or(frame.width, |base| base.width);
-        let hanging = if self.preview_inside {
+        let hanging = if self.preview_overlay {
             0.0
         } else {
             (frame.width - base - GAP - MIN_PREVIEW).max(0.0) * page_scale
         };
         frame_from_css_hanging(frame, page_scale, work, hanging)
+    }
+
+    /// The user dragged a drawer's divider to `allocation`. Later layouts of this opening keep that
+    /// width; what is dragged beside the answer is a preference instead and is kept elsewhere.
+    fn drawer_dragged(&mut self, allocation: &Allocation) {
+        if allocation.overlay {
+            self.drawer = Some(allocation.preview_width);
+        }
     }
 
     fn is_collapsed(&self) -> bool {
@@ -528,10 +554,11 @@ impl Geometry {
             Some(self.workspace_target(native, right)?)
         } else {
             self.workspace_base = None;
-            self.preview_inside = false;
+            self.preview_overlay = false;
+            self.drawer = None;
             None
         };
-        let fit = workspace_frame.map_or(Fit::Preferred, |target| self.fit(target.width));
+        let fit = workspace_frame.map_or(Fit::Preferred, |_| self.fit());
         let (mut main_width, sidebar_width, preview_width) = if let Some(target) = workspace_frame {
             self.workspace_columns(target.width, left, main.0, fit)
         } else {
@@ -628,12 +655,13 @@ impl Geometry {
             main_height: target.height,
             frame: window_frame,
             limited: if self.workspace {
-                fit == Fit::Shared { inside: true }
+                fit == Fit::Overlay
             } else {
                 main_width < main.0 - 0.5
                     || sidebar_width < left - 0.5
                     || preview_width < right - 0.5
             },
+            overlay: floats(fit, main_width, preview_width),
             collapsed: mini.is_some(),
         };
         self.transition = Some(match (mini.is_some(), was_collapsed) {
@@ -747,10 +775,10 @@ impl Geometry {
                     }
                     > work.width + 2.0 / page_scale
         });
-        // How the preview is held is read at the width the window had, so that it cannot change in the
-        // middle of a drag: an edge drag of a window that holds the preferences gives the attachment
-        // the delta (D50); one that shares its width with the preview just follows that rule.
-        let fit = self.fit(previous.frame.width);
+        // How the preview is held was decided when it opened, so it cannot change in the middle of a
+        // drag: an edge drag of a window with the preview beside the answer gives the attachment the
+        // delta (D50); one whose preview floats over it gives the delta to the answer.
+        let fit = self.fit();
         let next = self.workspace.then(|| {
             self.workspace_columns(
                 frame.width,
@@ -815,12 +843,13 @@ impl Geometry {
             preview_width: right,
             main_height: frame.height,
             frame,
-            // A preview that shares the window with the answer is always limited. Sharing a shortfall
-            // in a window that did widen is a layout of its own, which keeps the divider durable.
+            // A preview that floats over the window is always limited: what its divider drags is
+            // not a preference.
             limited: match fit {
-                Fit::Shared { inside } => inside,
+                Fit::Overlay => true,
                 Fit::Preferred => main_width < self.preferred_main?.0 - 0.5,
             },
+            overlay: floats(fit, main_width, right),
             collapsed: false,
         };
         self.anchor = Some((
@@ -1205,9 +1234,10 @@ fn sidebar_resize(previous: &Allocation, frame: Frame, width: f64) -> Result<All
     if !width.is_finite() || previous.sidebar_width <= 0.0 {
         return Err("Sidebar resize is unavailable".into());
     }
+    // A drawer takes no room from the columns beside it.
     let budget = frame.width
         - GAP
-        - if previous.preview_width > 0.0 {
+        - if previous.preview_width > 0.0 && !previous.overlay {
             previous.preview_width + GAP
         } else {
             0.0
@@ -1314,6 +1344,19 @@ fn preview_resize(
     if !extent.is_finite() || previous.preview_width <= 0.0 || budget < 2.0 {
         return Err("Preview resize is unavailable".into());
     }
+    if previous.overlay {
+        // The drawer's divider is its left edge, and `extent` is where that edge is measured from the
+        // answer's. The answer keeps its column, and what the drawer is dragged to is not a preference.
+        let mut allocation = previous.clone();
+        allocation.main_width = available;
+        allocation.preview_width = (available - extent)
+            .min(frame.width - OVERLAY_SCRIM)
+            .max(MIN_PREVIEW);
+        allocation.main_height = frame.height;
+        allocation.frame = frame;
+        allocation.responsive();
+        return Ok((allocation, false));
+    }
     let durable = !special && !previous.limited && budget >= 740.0;
     let main_width = if durable {
         extent.clamp(420.0, budget - 320.0)
@@ -1369,6 +1412,7 @@ pub async fn resize_preview(
         result?;
         super::popup_preview::request(window, request_id)?;
         c.published = Some(allocation.clone());
+        c.drawer_dragged(&allocation);
         if durable {
             c.preferred_main = Some((allocation.main_width, allocation.main_height));
             c.preferred_preview = Some(allocation.preview_width);
@@ -1405,21 +1449,7 @@ pub fn preview_bounds(window: &Window) -> Option<(f64, f64, f64)> {
     let owner = state(window);
     let owner = owner.lock().ok()?;
     let c = &owner.inbox;
-    let allocation = c.prepared.as_ref().or(c.published.as_ref())?;
-    let left = allocation
-        .canvas
-        .as_ref()
-        .map_or(allocation.left_span(), |c| c.left);
-    Some((
-        left + allocation.main_width,
-        left + allocation.main_width
-            + if allocation.preview_width > 0.0 {
-                GAP + allocation.preview_width
-            } else {
-                0.0
-            },
-        allocation.main_height,
-    ))
+    Some(c.prepared.as_ref().or(c.published.as_ref())?.preview_span())
 }
 pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjection> {
     let (frame, page_scale, work, special) = native(window).ok()?;
@@ -1492,6 +1522,17 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
 }
 fn resize_regions(previous: &Allocation, width: f64) -> (f64, f64, f64) {
     let available = (width - previous.left_span()).max(1.0);
+    if previous.overlay {
+        // The answer takes the whole change; the drawer keeps its width as far as the window lets it.
+        return (
+            available,
+            previous.sidebar_width,
+            previous
+                .preview_width
+                .min(width - OVERLAY_SCRIM)
+                .max(MIN_PREVIEW),
+        );
+    }
     if previous.preview_width > 0.0 {
         let main = previous.main_width.min((available - GAP - 1.0).max(1.0));
         (
@@ -1565,11 +1606,15 @@ pub fn capture_reload_geometry(
     let owner = controller.lock().unwrap();
     let c = &owner.inbox;
     // The restored preview will expand exactly once from the pre-preview workspace frame. The
-    // window never moves for the preview, so only its width goes back.
-    let frame = c.workspace_base.map_or(frame, |base| Frame {
-        width: base.width,
-        ..frame
-    });
+    // window never moves for the preview, so only its width goes back. A preview that floats never
+    // changed the width, and is restored over the window as it is.
+    let frame = c
+        .workspace_base
+        .filter(|_| !c.preview_overlay)
+        .map_or(frame, |base| Frame {
+            width: base.width,
+            ..frame
+        });
     let width = frame.width * page_scale;
     let height = frame.height * page_scale;
     if !(frame.x.is_finite()
@@ -1749,8 +1794,18 @@ mod tests {
                 height: 620.0,
             },
             limited: false,
+            overlay: false,
             collapsed: false,
         }
+    }
+    /// A window 806 wide (Sidebar and the default answer) whose preview floats over it as a drawer.
+    fn drawer(width: f64) -> Allocation {
+        let mut allocation = layout(width);
+        allocation.frame.width = 806.0;
+        allocation.limited = true;
+        allocation.overlay = true;
+        allocation.responsive();
+        allocation
     }
     #[test]
     fn workspace_columns_fit_without_changing_the_frame() {
@@ -1892,6 +1947,65 @@ mod tests {
             assert!(preview_resize(&previous, previous.frame, invalid, false).is_err());
         }
         assert!(preview_resize(&layout(0.0), previous.frame, 560.0, false).is_err());
+    }
+    #[test]
+    fn a_drawers_edge_drag_changes_only_its_own_width_and_never_a_preference() {
+        let previous = drawer(646.0);
+        // The divider sits on the drawer's left edge; `extent` is that edge measured from the answer's.
+        for (extent, expected) in [
+            (160.0, 400.0),
+            (0.0, 560.0),
+            (400.0, 320.0),
+            (-100.0, 646.0),
+        ] {
+            let (next, durable) = preview_resize(&previous, previous.frame, extent, false).unwrap();
+            assert!(!durable, "{extent}");
+            assert!(next.overlay && next.limited, "{extent}");
+            assert_eq!(
+                (next.sidebar_width, next.main_width, next.preview_width),
+                (240.0, 560.0, expected),
+                "{extent}"
+            );
+            assert_eq!(
+                serde_json::to_value(next.frame).unwrap(),
+                serde_json::to_value(previous.frame).unwrap()
+            );
+        }
+        // Full screen has the same rule: the drawer never takes the scrim's strip.
+        let (special, durable) = preview_resize(&previous, previous.frame, -900.0, true).unwrap();
+        assert!(!durable);
+        assert_eq!(special.preview_width, 646.0);
+    }
+    #[test]
+    fn a_drawer_takes_no_room_from_the_columns_beside_it() {
+        let previous = drawer(646.0);
+        assert_eq!(previous.minimum_width(), 666.0);
+        // An edge drag gives its whole change to the answer; the drawer keeps its width while the
+        // window leaves it the scrim's strip.
+        assert_eq!(resize_regions(&previous, 1006.0), (760.0, 240.0, 646.0));
+        assert_eq!(resize_regions(&previous, 720.0), (474.0, 240.0, 560.0));
+        // The Sidebar's divider shares what is left of the window with the answer alone.
+        let next = sidebar_resize(&previous, previous.frame, 300.0).unwrap();
+        assert_eq!(
+            (next.sidebar_width, next.main_width, next.preview_width),
+            (300.0, 500.0, 646.0)
+        );
+        assert!(next.overlay);
+    }
+    #[test]
+    fn a_drawer_is_clipped_to_its_own_columns_for_the_native_preview() {
+        let (answer_end, right, height) = layout(700.0).preview_span();
+        assert_eq!(
+            (answer_end, right, height),
+            (606.0 + 560.0, 606.0 + 560.0 + 706.0, 620.0)
+        );
+        let (left, right, height) = drawer(646.0).preview_span();
+        // The drawer's left edge is where the native view may start, and the window's edge ends it.
+        assert_eq!(
+            (left, right, height),
+            (606.0 + 560.0 - 646.0, 606.0 + 560.0, 620.0)
+        );
+        assert_eq!(layout(0.0).preview_span().0, layout(0.0).preview_span().1);
     }
     #[test]
     fn reduces_preview_then_sidebar_then_main() {
@@ -2271,12 +2385,13 @@ mod tests {
     }
 
     #[test]
-    fn workspace_preview_honours_moves_and_shares_the_shortfall_when_the_screen_has_no_room() {
+    fn workspace_preview_honours_moves_and_floats_when_the_screen_has_no_room() {
         let mut sim = Sim::with_scale(2., 1.25);
         sim.geometry.workspace = true;
         sim.frame.width = 840.;
         sim.work.width = 1320. * 1.25;
-        // The window ends at the work area's right edge: there is no room to widen it.
+        // The window ends at the work area's right edge: there is no room to widen it, so the
+        // preview floats over it and leaves the Sidebar and the answer as they were.
         let opened = sim.run(workspace_preview(true));
         assert_eq!((opened.frame.x, opened.frame.width), (600., 840.));
         assert_eq!(
@@ -2285,9 +2400,9 @@ mod tests {
                 opened.main_width,
                 opened.preview_width
             ),
-            (0., 360., 474.)
+            (240., 594., 680.)
         );
-        assert!(opened.limited);
+        assert!(opened.limited && opened.overlay);
         sim.work.width = 2000.;
         sim.user_move(75.);
         let closed = sim.run(workspace_preview(false));
@@ -2339,71 +2454,67 @@ mod tests {
                 "x = {x}"
             );
             assert_eq!(open.limited, !widened, "x = {x}");
-            if widened {
-                assert_eq!(
-                    (open.main_width, open.sidebar_width, open.preview_width),
-                    (560., 240., 700.),
-                    "x = {x}"
-                );
-            }
+            assert_eq!(open.overlay, !widened, "x = {x}");
+            // Either way the answer and the Sidebar keep the columns they had; the preview is a
+            // column of its own, or a drawer that leaves 160 of the window to its scrim.
+            assert_eq!(
+                (open.main_width, open.sidebar_width, open.preview_width),
+                (560., 240., if widened { 700. } else { 646. }),
+                "x = {x}"
+            );
         }
     }
 
     #[test]
-    fn a_preview_that_does_not_widen_the_window_shares_it_with_the_answer() {
+    fn a_preview_that_does_not_widen_the_window_floats_over_it() {
         let (mut sim, _) = window_at(700.);
         let open = sim.run(workspace_preview(true));
-        assert!(open.limited);
+        assert!(open.limited && open.overlay);
         assert_eq!((open.frame.x, open.frame.width), (700., 806.));
-        // The Sidebar yields (the window is under 1170 wide) and the shortfall of 460 is shared.
+        // Nothing is squeezed: the drawer is as wide as the window lets it be, leaving 160.
         assert_eq!(
             (open.sidebar_width, open.main_width, open.preview_width),
-            (0., 360., 440.)
+            (240., 560., 646.)
         );
-    }
-
-    #[test]
-    fn the_sidebar_yields_to_an_inside_preview_until_the_window_is_1170_wide() {
-        // Base 1100 at x = 600 and base 1200 at x = 500 both end 28 short of the right edge.
-        let mut sim = Sim::new();
-        sim.geometry.workspace = true;
-        sim.frame.width = 1100.;
-        sim.frame.x = 600.;
-        let base = sim.run(workspace_preview(false));
-        assert_eq!((base.sidebar_width, base.main_width), (240., 854.));
-        let open = sim.run(workspace_preview(true));
-        assert_eq!(open.frame.width, 1100.);
-        assert_eq!(
-            (open.sidebar_width, open.main_width, open.preview_width),
-            (0., 477., 617.)
-        );
+        assert_eq!(open.preview_layout().side, Side::Overlay);
         let close = sim.run(workspace_preview(false));
-        assert_eq!((close.sidebar_width, close.main_width), (240., 854.));
-
-        let mut sim = Sim::new();
-        sim.geometry.workspace = true;
-        sim.frame.width = 1200.;
-        sim.frame.x = 500.;
-        sim.run(workspace_preview(false));
-        let open = sim.run(workspace_preview(true));
-        assert_eq!(open.frame.width, 1200.);
-        assert_eq!(
-            (open.sidebar_width, open.main_width, open.preview_width),
-            (240., 404., 544.)
-        );
+        assert!(!close.overlay && !close.limited);
+        assert_eq!(close.preview_layout().side, Side::Closed);
     }
 
     #[test]
-    fn a_window_that_widens_only_to_the_work_area_shares_the_missing_width() {
+    fn the_sidebar_and_the_answer_stay_where_they_are_under_a_floating_preview() {
+        // Base 1100 at x = 600 and base 1200 at x = 500 both end 28 short of the right edge.
+        for (width, x, answer) in [(1100., 600., 854.), (1200., 500., 954.), (719., 900., 473.)] {
+            let mut sim = Sim::new();
+            sim.geometry.workspace = true;
+            sim.frame.width = width;
+            sim.frame.x = x;
+            let base = sim.run(workspace_preview(false));
+            assert_eq!((base.sidebar_width, base.main_width), (240., answer));
+            let open = sim.run(workspace_preview(true));
+            assert_eq!(open.frame.width, width);
+            assert_eq!(
+                (open.sidebar_width, open.main_width, open.preview_width),
+                (240., answer, 700f64.min(width - 160.)),
+                "{width}"
+            );
+            let close = sim.run(workspace_preview(false));
+            assert_eq!((close.sidebar_width, close.main_width), (240., answer));
+        }
+    }
+
+    #[test]
+    fn a_window_widened_only_to_the_work_area_keeps_the_answer_and_gives_the_gain_to_the_preview() {
         let (mut sim, _) = window_at(100.);
         sim.work.width = 1280.;
         let open = sim.run(workspace_preview(true));
         // 706 would not fit: the window becomes as wide as the work area, 474 wider.
         assert_eq!((open.frame.x, open.frame.width), (100., 1280.));
-        assert!(!open.limited);
+        assert!(!open.limited && !open.overlay);
         assert_eq!(
             (open.sidebar_width, open.main_width, open.preview_width),
-            (240., 444., 584.)
+            (240., 560., 468.)
         );
         // What the user prefers is not touched by a layout that could not give it.
         assert_eq!(sim.geometry.preferred_preview, Some(700.));
@@ -2536,93 +2647,123 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_edge_of_a_window_that_shares_its_width_changes_no_preference() {
+    fn dragging_the_edge_of_a_window_with_a_floating_preview_gives_the_change_to_the_answer() {
         let (mut sim, _) = window_at(700.);
         sim.run(workspace_preview(true));
         let wider = sim.user_resize(100.);
         assert_eq!(
             (wider.sidebar_width, wider.main_width, wider.preview_width),
-            (0., 380., 520.)
+            (240., 660., 700.)
         );
-        assert!(wider.limited);
+        assert!(wider.limited && wider.overlay);
         assert_eq!(sim.geometry.preferred_preview, Some(700.));
         assert_eq!(sim.geometry.preferred_main.map(|main| main.0), Some(560.));
+        // The drawer shrinks only when the window leaves it less than its own width.
         let narrower = sim.user_resize(-150.);
-        assert_eq!((narrower.main_width, narrower.preview_width), (360., 390.));
+        assert_eq!((narrower.main_width, narrower.preview_width), (510., 596.));
+        assert!(narrower.overlay);
         assert_eq!(sim.geometry.preferred_preview, Some(700.));
     }
 
     #[test]
-    fn dragging_a_shared_window_across_1170_asks_the_page_to_reflow_the_sidebar() {
-        let mut sim = Sim::new();
-        sim.geometry.workspace = true;
-        sim.frame.width = 1200.;
-        sim.frame.x = 500.;
-        sim.run(workspace_preview(false));
+    fn a_window_too_narrow_for_a_drawer_is_covered_and_floats_again_when_widened() {
+        let (mut sim, _) = window_at(700.);
         let open = sim.run(workspace_preview(true));
-        assert_eq!(open.sidebar_width, 240.);
-        sim.frame.width = 1150.;
+        assert!(open.overlay);
+        sim.frame.width = 700.;
         let resized = sim.geometry.resized_to(&open, sim.native(), false).unwrap();
-        // The Sidebar's width moves the native canvas, which only a layout transaction may do.
+        // The Sidebar goes and the answer yields its place: the native canvas moves, which only a
+        // layout transaction may do. Until it settles the drawer is the page's last layout.
+        assert!(resized.reflow);
+        assert!(resized.layout.overlay);
+        let covered = sim.run(workspace_preview(true));
+        assert_eq!(
+            (
+                covered.frame.width,
+                covered.sidebar_width,
+                covered.main_width,
+                covered.preview_width
+            ),
+            (700., 0., 1., 693.)
+        );
+        assert!(covered.limited && !covered.overlay);
+        assert_eq!(covered.preview_layout().side, Side::Inside);
+        sim.frame.width = 900.;
+        let resized = sim
+            .geometry
+            .resized_to(&covered, sim.native(), false)
+            .unwrap();
         assert!(resized.reflow);
         let settled = sim.run(workspace_preview(true));
         assert_eq!(
             (
-                settled.frame.width,
                 settled.sidebar_width,
                 settled.main_width,
                 settled.preview_width
             ),
-            (1150., 0., 502., 642.)
+            (240., 654., 700.)
         );
+        assert!(settled.overlay);
     }
 
     #[test]
-    fn a_shared_preview_gives_both_sides_a_usable_width_and_always_fills_the_window() {
-        let (answer, preview) = (560., 700.);
-        for inside in [true, false] {
-            for width in 719..=2400 {
-                let width = width as f64;
-                let (main, left, right) = shared_regions(width, 240., answer, preview, inside);
-                let gaps = if left > 0. { 2. * GAP } else { GAP };
-                assert_eq!(main + left + right + gaps, width, "{width}");
-                assert!(main >= 360. && right >= 320., "{width}: {main} / {right}");
-                assert_eq!(
-                    left > 0.,
-                    width >= if inside { 1170. } else { 935. },
-                    "{width}"
-                );
-            }
+    fn a_floating_preview_keeps_the_width_it_was_dragged_to_until_it_closes() {
+        let (mut sim, _) = window_at(700.);
+        let open = sim.run(workspace_preview(true));
+        let (dragged, durable) = preview_resize(&open, sim.frame, 160., false).unwrap();
+        assert!(!durable);
+        sim.geometry.drawer_dragged(&dragged);
+        sim.geometry.published = Some(dragged);
+        let settled = sim.run(workspace_preview(true));
+        assert_eq!(settled.preview_width, 400.);
+        assert_eq!(sim.user_resize(100.).preview_width, 400.);
+        assert_eq!(sim.geometry.preferred_preview, Some(700.));
+        // Closing keeps the window as the user left it: the drawer never changed its width.
+        let closed = sim.run(workspace_preview(false));
+        assert_eq!(closed.frame.width, 906.);
+        let reopened = sim.run(workspace_preview(true));
+        assert_eq!(reopened.preview_width, 700.);
+    }
+
+    #[test]
+    fn a_floating_preview_never_squeezes_the_answer_and_always_leaves_a_scrim() {
+        for width in 719..=2400 {
+            let width = width as f64;
+            let (main, left, drawer) = overlay_regions(width, 240., 700.);
+            // The answer and the Sidebar are what the window has without a preview.
+            assert_eq!(
+                (main, left, 0.),
+                workspace_regions(width, 240., false, 560.),
+                "{width}"
+            );
+            assert_eq!(main + left + GAP, width, "{width}");
+            assert!(
+                drawer >= 320. && drawer <= width - 160.,
+                "{width}: {drawer}"
+            );
+            assert_eq!(drawer, 700f64.min(width - 160.), "{width}");
         }
-        // (window width, Sidebar, answer, preview) beside a preview that stays in the window.
-        for (width, left, main, right) in [
-            (719., 0., 360., 353.),
-            (806., 0., 360., 440.),
-            (900., 0., 377., 517.),
-            (934., 0., 394., 534.),
-            (1000., 0., 427., 567.),
-            (1100., 0., 477., 617.),
-            (1169., 0., 511.5, 651.5),
-            (1170., 240., 389., 529.),
-            (1300., 240., 454., 594.),
-            (1506., 240., 557., 697.),
-            (1514., 240., 560., 702.),
+        // (window width, answer, drawer)
+        for (width, main, drawer) in [
+            (719., 473., 559.),
+            (806., 560., 646.),
+            (860., 614., 700.),
+            (1100., 854., 700.),
+            (2400., 2154., 700.),
         ] {
             assert_eq!(
-                shared_regions(width, 240., answer, preview, true),
-                (main, left, right),
+                overlay_regions(width, 240., 700.),
+                (main, 240., drawer),
                 "{width}"
             );
         }
-        // A wide answer preference is capped inside the window but not beside the preview.
-        assert_eq!(
-            shared_regions(1300., 240., 1054., 700., true),
-            (454., 240., 594.)
-        );
-        assert_eq!(
-            shared_regions(1300., 240., 1054., 700., false),
-            (701., 240., 347.)
-        );
+        // A window under 719 has no room for a drawer: the preview takes the answer's place.
+        for width in [320., 616., 718.] {
+            assert_eq!(overlay_regions(width, 240., 700.), cover_regions(width));
+        }
+        // The drawer is never narrower than a preview can be, and asks for no more than it is given.
+        assert_eq!(overlay_regions(1000., 240., 100.).2, 320.);
+        assert_eq!(overlay_regions(1000., 240., 5000.).2, 840.);
     }
 
     #[test]

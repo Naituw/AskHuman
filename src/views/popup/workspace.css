@@ -220,6 +220,38 @@ button.workspace-counts:active { background:var(--ws-selected); }
   pointer-events:auto; visibility:visible; opacity:1;
 }
 .workspace-scrim { position:absolute; inset:0; background:#0003; z-index:44; border:none; }
+/* A preview with no room beside the answer floats over the window as a drawer on its right edge (D138). It takes no column: the
+   answer keeps the whole shell, and the drawer is as wide as `--inbox-preview`, which may be wider than the answer and reach over
+   the Sidebar. So the shell must not clip it, and its stacking context (the shell's own) must rank above the Sidebar's divider (6)
+   and the z-index of what is inside the Sidebar (list head, avatars, row flags), which counts in the window's order in WebKit: it
+   gives a size container no stacking context of its own. Its divider is its left edge. */
+.inbox-workspace .popup-shell[data-preview-side="overlay"] { overflow:visible; z-index:7; }
+.inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview {
+  grid-area:auto; position:absolute; top:0; right:0; bottom:0; width:var(--inbox-preview); margin:0; z-index:46;
+  box-shadow:-10px 0 32px #00000026; animation:inbox-drawer-in 140ms var(--inbox-ease-out, ease-out);
+}
+.inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider {
+  grid-area:auto; position:absolute; top:0; bottom:0; right:calc(var(--inbox-preview) - 6px); width:6px; z-index:47;
+}
+/* What is left of the window is the scrim. It stops short of the drawer by the five points its divider's grip reaches out to. */
+.workspace-scrim.preview-scrim {
+  right:calc(var(--inbox-preview) + 5px); animation:inbox-drawer-in 140ms var(--inbox-ease-out, ease-out);
+}
+.inbox-native .workspace-scrim.preview-scrim {
+  left:var(--inbox-visible-left); right:auto; width:calc(var(--inbox-visible-width) - var(--inbox-preview) - 5px);
+}
+/* The title strip over the scrim still moves the window (macOS only: elsewhere the system's title bar does). */
+.preview-scrim-drag { display:none; }
+.macos .preview-scrim-drag {
+  display:block; position:absolute; z-index:45; top:0; left:0; right:calc(var(--inbox-preview) + 5px); height:var(--ws-heading);
+}
+.macos .inbox-native .preview-scrim-drag {
+  left:var(--inbox-visible-left); right:auto; width:calc(var(--inbox-visible-width) - var(--inbox-preview) - 5px);
+}
+@keyframes inbox-drawer-in { from { opacity:0; } }
+@media (prefers-reduced-motion: reduce) {
+  .inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview, .workspace-scrim.preview-scrim { animation:none; }
+}
 .inbox-workspace .navbar, .inbox-workspace .attachment-preview-toolbar {
   box-sizing:border-box; height:44px; min-height:44px; padding:6px 12px; gap:6px; border-bottom:1px solid var(--ws-rule);
 }

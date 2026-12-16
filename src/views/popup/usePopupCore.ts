@@ -136,6 +136,11 @@ import {
 export interface InboxLayout {
   revision: number; sidebarWidth: number; mainWidth: number; mainHeight: number;
   previewWidth: number; limited: boolean;
+  /**
+   * The preview is a drawer over the window's right edge: `previewWidth` is the drawer's width and `mainWidth` stays the
+   * answer's whole column. The area left of it, Sidebar included, is the scrim that closes it.
+   */
+  overlay?: boolean;
   frame: { width: number; height: number };
   canvas?: { left: number; width: number; height: number; frozen: boolean } | null;
   /** The window is the small mini-list window; the widths above still describe the expanded layout. */

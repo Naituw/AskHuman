@@ -40,6 +40,8 @@ const reviewHost = (window as Window & {
 }).__TAURI_INTERNALS__;
 let preview: { base: number; answer: number; expanded: number; withSidebar: boolean } | undefined;
 let preferredPreview = 700;
+// The drawer's width as the user dragged it in this opening; it never becomes the preference.
+let dragged: number | undefined;
 const landscape = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600">
 <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#779bbe"/><stop offset=".74" stop-color="#ffc996"/></linearGradient>
 <linearGradient id="water" x2="0" y2="1"><stop stop-color="#a7bec2"/><stop offset="1" stop-color="#33546f"/></linearGradient></defs>
@@ -158,47 +160,48 @@ function fixtures() {
   if (scene === "empty") { focus = ""; return []; }
   return scene === "one" ? [album] : [first, photo, progress, album, synced];
 }
-// Mirrors `Geometry::fit` in popup_inbox_geometry.rs. The preview sits inside the window when the window grew by less
-// than the smallest preview, and shares it with the answer whenever the window is narrower than answer plus preview.
-function sharing(width: number) {
-  if (!preview) return { inside: false, shared: false };
-  const inside = preview.expanded - preview.base < 326;
-  return { inside, shared: inside || width + 1 < preview.base + Math.max(preferredPreview, 320) + 6 };
-}
-// `drag` is the answer width a divider drag asks for while the preview shares the window; the next layout snaps back.
+// Mirrors `Geometry::fit` in popup_inbox_geometry.rs (D138). A preview floats over the window as a drawer when the
+// window could not widen by the smallest preview; the answer and the Sidebar then keep the layout the closed window has.
+const floating = () => !!preview && preview.expanded - preview.base < 326;
+// Whether a window that grew is still narrower than the answer it had plus the preview the user prefers.
+const short = (width: number) => !!preview && width + 1 < preview.base + Math.max(preferredPreview, 320) + 6;
+// `drag` is the answer width a divider drag asks for while a grown window is short of its preferred preview; the next
+// layout snaps back. A drawer's divider is handled by `dragged` instead.
 function layout(width = frame.clientWidth, drag?: number) {
   const height = frame.clientHeight;
-  const { inside, shared } = sharing(width);
-  const showList = sidebar && (!preview || preview.withSidebar);
-  const left = showList && width >= (!preview ? 617 : inside ? 1170 : 935)
-    ? Math.min(sideWidth, width - (preview ? 725 : 426)) : 0;
+  const cover = !!preview && width < 719;
+  const drawer = floating() && !cover;
+  const showList = sidebar && (!preview || preview.withSidebar) && !cover;
+  const left = showList && width >= (preview && !drawer ? 935 : 617)
+    ? Math.min(sideWidth, width - (preview && !drawer ? 725 : 426)) : 0;
   const body = width - (left ? left + 6 : 0);
-  let mainWidth = body;
-  if (preview) {
+  let mainWidth = body, previewWidth = 0;
+  if (cover) {
+    // Too narrow for anything beside the answer: the preview takes its place.
+    mainWidth = 1;
+    previewWidth = width - 7;
+  } else if (drawer) {
+    // As wide as asked, leaving 160 at the window's left edge to click on.
+    previewWidth = Math.min(Math.max(dragged ?? preferredPreview, 320), width - 160);
+  } else if (preview) {
     const room = body - 6;
-    if (width < 719) mainWidth = 1;
-    else if (drag !== undefined) mainWidth = Math.min(Math.max(drag, 240), room - 320);
-    else if (!shared) mainWidth = Math.max(360, Math.min(body - 326, preview.answer));
-    else {
-      // Both sides give up half of what is missing, down to 360 for the answer and 320 for the preview.
-      const answer = Math.max(360, inside ? Math.min(preview.answer, 560) : preview.answer);
-      const shortfall = answer + Math.max(preferredPreview, 320) - room;
-      mainWidth = shortfall <= 0 ? answer : Math.min(Math.max(answer - shortfall / 2, 360), room - 320);
-    }
+    mainWidth = drag !== undefined ? Math.min(Math.max(drag, 240), room - 320) : Math.max(360, Math.min(body - 326, preview.answer));
+    previewWidth = body - mainWidth - 6;
   }
   return { revision: ++revision, mainWidth, sidebarWidth: left, sidebarPreferred: sideWidth, mainHeight: height,
-    previewWidth: preview ? body - mainWidth - 6 : 0, frame: { width, height, x:0, y:0 }, limited: inside };
+    previewWidth, frame: { width, height, x:0, y:0 }, limited: cover || drawer, overlay: drawer };
 }
 async function changeLayout(showList: boolean, open: boolean) {
   sidebar = showList;
   if (open === !!preview) return layout();
   const before = layout();
   const base = before.frame.width;
-  if (preview && base !== preview.expanded && !sharing(base).shared && before.mainWidth === preview.answer) {
+  if (preview && !floating() && base !== preview.expanded && !short(base) && before.mainWidth === preview.answer) {
     preferredPreview = before.previewWidth;
   }
   const width = preview ? preview.base : preferredPreview;
   preview = open ? { base, answer: before.mainWidth, expanded: base, withSidebar: !!before.sidebarWidth } : undefined;
+  dragged = undefined;
   if (!native) {
     desk.style.setProperty("--preview-extra", `${preferredPreview + 6}px`);
     desk.classList.toggle("expanded", open);
@@ -279,8 +282,13 @@ function mock() {
       case "popup_inbox_layout": return changeLayout(args.sidebar, args.preview);
       case "popup_inbox_resize_preview": {
         if (!preview) return layout();
-        // A shared window never remembers a divider drag, as in the app.
-        if (sharing(frame.clientWidth).shared) return layout(frame.clientWidth, args.mainExtent);
+        // A drawer's divider is its left edge: the drag lasts for this opening and is no preference, as in the app.
+        if (floating()) {
+          dragged = layout().mainWidth - args.mainExtent;
+          return layout();
+        }
+        // A window short of its preferred preview never remembers a divider drag, as in the app.
+        if (short(frame.clientWidth)) return layout(frame.clientWidth, args.mainExtent);
         preview.answer = args.mainExtent;
         const current = layout();
         if (current.mainWidth > 1 && preview.expanded > preview.base) {
@@ -360,6 +368,7 @@ async function start() {
     state.value = mode === "recovered" ? "recovered" : "";
     showReloadActions(false);
     preview = undefined;
+    dragged = undefined;
     desk.classList.remove("expanded");
     main?.unmount();
     mini?.unmount();
