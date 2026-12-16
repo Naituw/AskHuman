@@ -174,19 +174,29 @@ describe("history window: a neutral open keeps the last state", () => {
   });
 
   it("restores the attachment conditions too", async () => {
-    // None of the requests has an attachment, so a window that keeps "only with attachments" lists nothing.
+    // Only "alpha plain" carries a Markdown file and only "bravo zeta" an image, so the conditions pick one entry.
+    const file = (name: string, isImage: boolean) => ({ path: `/p/${name}`, name, size: 1, isImage });
+    mocks.entries = ENTRIES().map((entry) => {
+      if (entry.id === "alpha-0b") return { ...entry, message: { ...entry.message, files: [file("plan.md", false)] } };
+      if (entry.id === "bravo-0") return { ...entry, message: { ...entry.message, files: [file("shot.png", true)] } };
+      return entry;
+    });
     localStorage.setItem(
       MEMORY_KEY,
       JSON.stringify({
         project: "__all__",
         session: "__all_history_sessions__",
         query: "",
-        attach: { source: "all", withAttachments: true, exts: [] },
+        attach: { source: "all", withAttachments: true, exts: ["md"] },
       }),
     );
     const view = await mountKept();
-    expect(summaries(view)).toEqual([]);
-    expect(remembered()).toMatchObject({ attach: { withAttachments: true } });
+    expect(summaries(view)).toEqual(["alpha plain"]);
+
+    // The window holds the conditions as its own state: what it writes next still carries them.
+    localStorage.removeItem(MEMORY_KEY);
+    await typeQuery(view, "plain");
+    expect(remembered()).toMatchObject({ query: "plain", attach: { withAttachments: true, exts: ["md"] } });
   });
 
   it("still sends an open window to an explicit session and clears its keywords", async () => {
