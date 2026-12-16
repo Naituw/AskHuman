@@ -149,6 +149,8 @@ describe("MarkdownContent HTML preview", () => {
     expect(activated).toHaveLength(2);
     expect(activated[1].kind).toBe("html");
     expect(activated[1].text.trim()).toBe("<div>Code sample</div>");
+    // The panel draws it as it drew the card: a page the reader opened by hand is not turned into the app's colours.
+    expect(activated[1].htmlPreview).toBe("manual");
 
     // Clicking Preview again switches back to code view inline
     await previewBtn.trigger("click");
@@ -331,6 +333,23 @@ describe("MarkdownContent HTML preview", () => {
       const again = await mountAuto(html);
       expect(heightOf(again)).toBe("640px");
       again.unmount();
+    });
+
+    it("is expanded as an automatic preview, so the panel keeps the look it has in the message", async () => {
+      const activated: InlineBlockPayload[] = [];
+      const panel = {
+        ownerId: ref("req-1"),
+        activeLinkPaths: ref(new Set<string>()),
+        activeBlockId: ref<string | null>(null),
+        activateBlock: (payload: InlineBlockPayload) => { activated.push(payload); },
+        attachmentAnnotations: undefined,
+      } as unknown as AttachmentPanelContext;
+      const wrapper = await mountAuto("<p>seamless expand</p>", panel);
+      await wrapper.get(".blk-expand").trigger("click");
+      expect(activated).toHaveLength(1);
+      expect(activated[0]).toMatchObject({ kind: "html", htmlPreview: "auto", blockIndex: 0 });
+      expect(activated[0].text.trim()).toBe("<p>seamless expand</p>");
+      wrapper.unmount();
     });
 
     it("shows the annotation count on the annotate button of the bar", async () => {

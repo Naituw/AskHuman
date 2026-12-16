@@ -41,4 +41,11 @@ describe("the paper behind an html page", () => {
     expect(rule(css.controls, SEAMLESS)).toMatch(/background:\s*transparent;/);
     expect(classes(SEAMLESS)).toBeGreaterThan(classes(CARD));
   });
+
+  it("is taken away from the seamless page of the panel too, where the expanded view of an automatic preview is", () => {
+    const PANEL = ".html-sandbox-frame";
+    const SEAMLESS_PANEL = ".html-sandbox-frame.is-seamless";
+    expect(rule(css.frame, SEAMLESS_PANEL)).toMatch(/background:\s*transparent;/);
+    expect(classes(SEAMLESS_PANEL)).toBeGreaterThan(classes(PANEL));
+  });
 });

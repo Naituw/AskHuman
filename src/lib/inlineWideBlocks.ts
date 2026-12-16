@@ -365,6 +365,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
           language: language || "html",
           text: text(),
           ...(Number.isInteger(blockIndex) ? { blockIndex } : {}),
+          htmlPreview: "manual",
         };
       }
       const title = language && !isTextLanguage(language)

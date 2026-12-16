@@ -263,6 +263,47 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     wrapper.unmount();
   });
 
+  // The expanded view of an automatic preview is the page the message shows, larger; a manual preview and an attached
+  // file are pages drawn the way they were written (docs/specs/html-annotations.md H13, H14).
+  describe("the look of an HTML page in the panel", () => {
+    const lastDocument = () => [...sandboxDocs.values()].pop() ?? "";
+    const expanded = (htmlPreview?: "auto" | "manual") => {
+      const block = { id: "h", kind: "html", title: "Preview", text: "<p>x</p>", ...(htmlPreview ? { htmlPreview } : {}) };
+      return setup({ activeBlock: ref(block), isInlineBlockPreview: ref(true), panelContent: ref({ kind: "inlineBlock", block }) });
+    };
+
+    it("keeps an automatic preview in the app's colours when it is expanded", async () => {
+      const { wrapper } = expanded("auto");
+      await flushPromises();
+      const doc = lastDocument();
+      expect(doc).toContain('<meta name="color-scheme"');
+      expect(doc).toContain("color: var(--foreground)");
+      expect(doc).not.toContain("ah-html-canvas");
+      expect(wrapper.get("iframe.html-sandbox-frame").classes()).toContain("is-seamless");
+    });
+
+    it("draws a manual preview, a block that does not say, and an attached file as they were written", async () => {
+      for (const setupPanel of [
+        () => expanded("manual"),
+        () => expanded(),
+        () => setup({
+          previewFile: ref<FileAttachment>({ path: "/project/demo.html", name: "demo.html", size: 24, isImage: false }),
+          previewName: ref("demo.html"),
+          panelContent: ref({ kind: "html", text: "<p>x</p>" }),
+        }),
+      ]) {
+        const { wrapper } = setupPanel();
+        await flushPromises();
+        const doc = lastDocument();
+        expect(doc).not.toContain('<meta name="color-scheme"');
+        expect(doc).not.toContain("color: var(--foreground)");
+        expect(doc).toContain("ah-html-canvas");
+        expect(wrapper.get("iframe.html-sandbox-frame").classes()).not.toContain("is-seamless");
+        wrapper.unmount();
+      }
+    });
+  });
+
   describe("find inside a rendered HTML preview", () => {
     const htmlFile = (extra: Record<string, unknown> = {}) => ({
       previewFile: ref<FileAttachment>({ path: "/project/demo.html", name: "demo.html", size: 24, isImage: false }),

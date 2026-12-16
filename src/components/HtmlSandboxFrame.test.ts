@@ -267,6 +267,37 @@ describe("the paper behind the page", () => {
   });
 });
 
+// The expanded view of an automatic preview is not paper: the page takes the app's colours and the surface behind the
+// frame shows through, as it does behind the preview in the message (docs/specs/html-annotations.md H14).
+describe("a seamless page in the panel", () => {
+  const lastDocument = () => [...sandbox.docs.values()].pop() ?? "";
+
+  it("takes the app's colours, has no paper to report, and leaves the frame transparent", async () => {
+    const { wrapper } = await mountFrame({ presentation: "seamless" });
+    const doc = lastDocument();
+    expect(doc).toContain('<meta name="color-scheme"');
+    expect(doc).toContain("color: var(--foreground)");
+    expect(doc).not.toContain("ah-html-canvas");
+    expect(wrapper.get("iframe").classes()).toEqual(expect.arrayContaining(["is-panel", "is-seamless"]));
+  });
+
+  it("is a page as it was written unless it is asked to be seamless", async () => {
+    const { wrapper } = await mountFrame();
+    expect(lastDocument()).not.toContain("color: var(--foreground)");
+    expect(wrapper.get("iframe").classes()).not.toContain("is-seamless");
+  });
+
+  it("is built again when the look it is asked for changes", async () => {
+    const { wrapper } = await mountFrame();
+    expect(sandbox.docs.size).toBe(1);
+    await wrapper.setProps({ presentation: "seamless" });
+    await flushPromises();
+    expect(lastDocument()).toContain("color: var(--foreground)");
+    // The paper of the page that went away is not kept for the next one.
+    expect((wrapper.get("iframe").element as HTMLIFrameElement).style.backgroundColor).toBe("");
+  });
+});
+
 describe("HTML browse selection", () => {
   const selection = {
     type: "ah-html-selection-state", nonce: "nonce-1", hasSelection: true,

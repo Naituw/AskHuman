@@ -56,9 +56,11 @@ export const HTML_SANDBOX_CSP =
 export type HtmlTheme = "light" | "dark";
 
 /**
- * How an inline document sits in the message (ignored unless `measureHeight`):
- * - `seamless`: no frame of its own. It takes the message's type and colours and grows with its content.
- * - `card`: a page inside a code block's frame (the manual preview of a plain ```html block).
+ * How a document is drawn:
+ * - `seamless`: no frame of its own. It takes the app's type and colours; inline it grows with its content, and in
+ *   the panel (the expanded view of an automatic preview) it fills the panel and scrolls.
+ * - `card`: a page drawn the way it was written, on paper like a browser tab: a page inside a code block's frame (the
+ *   manual preview of a plain ```html block) and every attachment.
  */
 export type HtmlPresentation = "seamless" | "card";
 
@@ -75,7 +77,7 @@ export interface SandboxBuildOptions {
   theme: HtmlTheme;
   nonce: string;
   measureHeight: boolean;
-  /** Only read when `measureHeight` is set; a card keeps the look it always had. */
+  /** A page is a `card` unless it is asked to be seamless. */
   presentation?: HtmlPresentation;
   /** The app's tokens as read from the host document; the static defaults of the theme without it. */
   hostTokens?: SandboxHostTokens;
@@ -160,17 +162,30 @@ function baseThemeCss(
       ? "--ah-bg: #1e1e20; --ah-surface: #28282c; --ah-text: rgba(255,255,255,0.92); --ah-muted: rgba(255,255,255,0.58); --ah-border: rgba(255,255,255,0.12); --ah-accent: #0a84ff;"
       : "--ah-bg: #ffffff; --ah-surface: #f5f5f7; --ah-text: rgba(29,29,31,0.92); --ah-muted: rgba(29,29,31,0.58); --ah-border: rgba(0,0,0,0.10); --ah-accent: #007aff;";
   const tokens = sandboxTokenDeclarations(theme, hostTokens);
-  if (inline && presentation === "seamless") {
-    // The page takes the message's own type, colours and link colour; its background stays transparent so the
-    // message surface shows through. `overflow-y` stays hidden until the page outgrows the cap (see bridgeScript).
-    return [
+  if (presentation === "seamless") {
+    // The page takes the app's own type, colours and link colour; its background stays transparent so the
+    // surface it sits on shows through.
+    const themed = [
       `:root { color-scheme: ${theme}; ${vars} ${tokens} }`,
       `:where(html, body) { background: transparent; color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size-base); line-height: 1.5; }`,
-      ADDITIVE_INLINE_RESET,
-      `:where(html) { overflow-y: hidden; }`,
-      `:where(body) { display: flow-root; margin: 0; padding: ${HTML_SEAMLESS_GUTTER}px; }`,
-      `:where(a) { color: var(--link); }`,
-    ].join("\n");
+    ];
+    return (
+      inline
+        ? [
+            // `overflow-y` stays hidden until the page outgrows the cap (see bridgeScript).
+            ...themed,
+            ADDITIVE_INLINE_RESET,
+            `:where(html) { overflow-y: hidden; }`,
+            `:where(body) { display: flow-root; margin: 0; padding: ${HTML_SEAMLESS_GUTTER}px; }`,
+            `:where(a) { color: var(--link); }`,
+          ]
+        : [
+            // The expanded view fills the panel and scrolls inside it, like a document.
+            ...themed,
+            `:where(body) { margin: 0; padding: 16px; }`,
+            `:where(a) { color: var(--link); }`,
+          ]
+    ).join("\n");
   }
   const inlineReset = inline
     ? `${ADDITIVE_INLINE_RESET}\n:where(body) { display: flow-root; margin: 0; padding: 12px; }`
@@ -308,11 +323,13 @@ function headInjection(options: SandboxBuildOptions): string {
   const viewportMeta = `<meta name="viewport" content="width=device-width, initial-scale=1">`;
   const referrerMeta = `<meta name="referrer" content="no-referrer">`;
   const presentation = options.presentation ?? "card";
-  const seamless = options.measureHeight && presentation === "seamless";
-  // Only a seamless page takes the window's scheme (it sits in the message like text); any other page declares none.
+  const seamless = presentation === "seamless";
+  // Only a seamless page takes the window's scheme (it sits in the message, or the panel, like text); any other page
+  // declares none.
   const schemeMeta = seamless ? `<meta name="color-scheme" content="${options.theme}">\n` : "";
   const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight, presentation, options.hostTokens)}</style>`;
-  const scrollCap = seamless ? SEAMLESS_HEIGHT_LIMITS.max : null;
+  // Only an inline page grows with its content up to the cap; the panel is the size of the window.
+  const scrollCap = seamless && options.measureHeight ? SEAMLESS_HEIGHT_LIMITS.max : null;
   // A seamless page has no paper, so it has no canvas to report.
   const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap, !seamless)}</script>`;
   const annotator = options.enableAnnotator

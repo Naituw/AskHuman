@@ -16,6 +16,16 @@ export interface InlineBlockPayload {
   gridOnly?: boolean;
   /** 0-based index among fenced HTML blocks in the message (for inline HTML annotations). */
   blockIndex?: number;
+  /**
+   * How the message shows an `html` block: an automatic preview takes the app's type and colours, a manual one is
+   * a page drawn as written. The expanded view keeps the look the block had in the message.
+   */
+  htmlPreview?: "auto" | "manual";
+}
+
+/** What the wrapper of a fenced HTML block in the message says about how the block is shown. */
+export function htmlPreviewOf(wrapper: HTMLElement | null | undefined): "auto" | "manual" {
+  return wrapper?.dataset.htmlPreview === "manual" ? "manual" : "auto";
 }
 
 const textLanguages = new Set(["", "text", "txt", "plain", "plaintext", "markdown", "md", "log", "output", "prompt", "quote", "note", "doc"]);

@@ -135,6 +135,7 @@ describe("htmlSandbox", () => {
         buildSandboxedHtmlDocument({ ...base, measureHeight: false }),
         buildSandboxedHtmlDocument({ ...base, measureHeight: true }),
         buildSandboxedHtmlDocument({ ...base, measureHeight: true, presentation: "seamless" }),
+        buildSandboxedHtmlDocument({ ...base, measureHeight: false, presentation: "seamless" }),
       ];
       for (const doc of documents) {
         for (const name of names) expect(doc).toContain(`${name}:`);
@@ -179,13 +180,34 @@ describe("htmlSandbox", () => {
     it("keeps a card and the attachment panel's spacing and type", () => {
       const card = buildSandboxedHtmlDocument(base);
       expect(card).toContain(":where(body) { display: flow-root; margin: 0; padding: 12px; }");
-      const panel = buildSandboxedHtmlDocument({ ...base, measureHeight: false, presentation: "seamless" });
+      const panel = buildSandboxedHtmlDocument({ ...base, measureHeight: false });
       expect(panel).toContain(":where(body) { margin: 0; padding: 16px; }");
       expect(panel).not.toContain("padding: 5px");
       for (const doc of [card, panel]) {
         const rule = themeCssOf(doc).find(line => line.startsWith(":where(html, body)")) ?? "";
         expect(rule).toContain("font-family:");
         expect(rule).toContain("line-height: 1.5");
+      }
+    });
+
+    // The expanded view of an automatic preview is the same page the message shows, larger: a page written for the
+    // app's theme (`var(--foreground)` and friends) has to stay readable there (docs/specs/html-annotations.md H14).
+    it("takes the same colours in the panel, where the expanded view of an automatic preview fills the window", () => {
+      for (const theme of ["light", "dark"] as const) {
+        const doc = buildSandboxedHtmlDocument({ ...base, theme, measureHeight: false, presentation: "seamless" });
+        expect(doc).toContain(`<meta name="color-scheme" content="${theme}">`);
+        expect(doc).toContain(`:root { color-scheme: ${theme};`);
+        expect(doc).toContain("color: var(--foreground)");
+        expect(doc).toContain("background: transparent");
+        expect(doc).toContain(":where(a) { color: var(--link); }");
+        // A document that scrolls in the window: no paint gutter, no growing to its content, no height reports.
+        expect(doc).toContain(":where(body) { margin: 0; padding: 16px; }");
+        expect(doc).not.toContain("padding: 5px");
+        expect(doc).not.toContain("overflow-y");
+        expect(doc).not.toContain("flow-root");
+        expect(doc).not.toContain("ah-html-height");
+        // It has no paper, so no canvas to report.
+        expect(doc).not.toContain("ah-html-canvas");
       }
     });
 

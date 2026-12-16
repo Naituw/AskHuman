@@ -14,6 +14,7 @@ import {
   targetLabel,
 } from "../lib/attachmentAnnotations";
 import { summarizeHtmlEntry } from "../lib/htmlAnnotations";
+import { htmlPreviewOf } from "../lib/wideBlocks";
 import type { AttachmentAnnotationGroup, AttachmentAnnotationTarget, HistoryAnswer, HistoryEntry } from "../lib/types";
 import {
   agentKindOf,
@@ -396,6 +397,7 @@ function openAnnotatedTarget(target: AttachmentAnnotationTarget) {
         language: "html",
         text: source,
         blockIndex: target.blockIndex,
+        htmlPreview: htmlPreviewOf(el),
       });
     }
   }
