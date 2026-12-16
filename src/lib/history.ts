@@ -13,6 +13,8 @@ import type {
 /** Default caller source name (backend `models::DEFAULT_SOURCE_NAME`). */
 export const DEFAULT_SOURCE_NAME = "the Loop";
 export const ALL_HISTORY_SESSIONS = "__all_history_sessions__";
+/** The project token that stands for every project in the window's scope. */
+export const ALL_HISTORY_PROJECTS = "__all__";
 
 // Known agent-family display names (as recorded in `source` by older versions,
 // identical in zh/en) → family id. Lets legacy entries without `agentKind`

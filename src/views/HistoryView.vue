@@ -27,6 +27,7 @@ import type {
   ThemeMode,
 } from "../lib/types";
 import {
+  ALL_HISTORY_PROJECTS,
   ALL_HISTORY_SESSIONS,
   agentKindOf,
   draftOf,
@@ -54,6 +55,7 @@ import AttachmentFilter from "./history/AttachmentFilter.vue";
 import PeriodChip from "./history/PeriodChip.vue";
 import { useAttachmentFilter } from "./history/useAttachmentFilter";
 import { createScopeIntent } from "./history/scopeMenuIntent";
+import { fitHistoryMemory, readHistoryMemory, writeHistoryMemory } from "./history/viewMemory";
 import {
   aliasHitsOf,
   currentTitleFor,
@@ -75,7 +77,7 @@ const { t, locale } = useI18n();
 // request another Mac received shows the mark that Mac last sent for its session.
 const { markOf } = useSessionMarks();
 const markOfEntry = (e: HistoryEntry) => (!e.agentSessionId ? null : markOf(agentKindOf(e), e.agentSessionId, e.remote?.hostId));
-const ALL = "__all__";
+const ALL = ALL_HISTORY_PROJECTS;
 
 const currentProject = ref("");
 const currentProjectName = ref("");
@@ -899,6 +901,22 @@ function toggleCleanupMenu() {
   menuOpen.value = !menuOpen.value;
 }
 
+// How the window was left is remembered (scope, search words, attachment conditions) and put back when a neutral open
+// finds it closed. Nothing is written until the first open request has been applied, or the defaults it starts from
+// would replace the memory before it was read.
+let viewReady = false;
+function rememberView() {
+  writeHistoryMemory({
+    project: selected.value,
+    session: selectedSession.value,
+    query: query.value,
+    attach: attachFilter.value,
+  });
+}
+watch([selected, selectedSession, query, attachFilter], () => {
+  if (viewReady) rememberView();
+}, { deep: true });
+
 let openSeq = 0;
 async function applyOpenRequest(request: HistoryOpenRequest) {
   const seq = ++openSeq;
@@ -917,6 +935,16 @@ async function applyOpenRequest(request: HistoryOpenRequest) {
     const allEntries = await getHistory(null, true);
     if (seq !== openSeq || load !== loadSeq) return;
     acceptEntries(allEntries);
+    if (request.keep) {
+      // A neutral open puts the window back as it was left. Only what no longer exists falls back to "all".
+      const memory = fitHistoryMemory(readHistoryMemory(), allEntries);
+      selected.value = memory.project;
+      selectedSession.value = memory.session;
+      query.value = memory.query;
+      attachFilter.value = memory.attach;
+      activeId.value = filteredEntries.value[0]?.id ?? null;
+      return;
+    }
     if (request.target?.type === "channel") {
       // "View the record" of away mode: every project, narrowed by the channel's name (the search
       // box matches both the channel id and its label).
@@ -979,8 +1007,11 @@ async function handleOpenRequest(request: HistoryOpenRequest) {
   pendingDeleteContext.value = null;
   pendingDeleteScopeKind.value = null;
   deleteError.value = "";
-  query.value = "";
-  attach.reset();
+  // A neutral open restores keywords and conditions along with the scope (in `applyOpenRequest`); any other clears them.
+  if (!request.keep) {
+    query.value = "";
+    attach.reset();
+  }
   await applyOpenRequest(request);
 }
 
@@ -1136,7 +1167,11 @@ onMounted(async () => {
     all: params.get("all") === "1",
     project: currentProject.value,
     target,
+    keep: params.get("historyKeep") === "1",
   });
+  // From here on every change of the scope or the filters is the state the window is left in.
+  viewReady = true;
+  rememberView();
 });
 
 onBeforeUnmount(() => {

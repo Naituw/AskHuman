@@ -16,7 +16,7 @@ import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, confirmPopupReady, openAgentConsole, openConsoleTarget, openHistory, openPath, openSettings, openTodos, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -575,19 +575,19 @@ async function closeWorkspace() {
   drawer.value = false;
 }
 async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "settings") {
-  // A remote project without a local match can focus the page's own todo editor.
   const id = active.value;
   const ctx = id ? members.get(id)?.contexts.ctx : null;
   drawer.value = false;
   await nextTick();
   if (tool === "settings") return openSettings();
-  if (tool === "history") return openHistory(id ?? undefined);
   if (tool === "agents") {
     if (ctx?.agentConsoleAvailable.value) return ctx.openAgentConsoleWindow();
     return openConsoleTarget();
   }
-  if (ctx?.todosShortcutAvailable.value) return ctx.onTodosShortcut();
-  return openTodos(null);
+  // History and Todos open as they were left. The buttons in the heading of the page are what open them on its session
+  // or project (a list row's menu does too).
+  if (tool === "history") return openHistoryAsLeft();
+  return openTodosAsLeft();
 }
 // What the page says when one of those tools fails; the others open a window, which says for itself that it did not open.
 const ROW_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {

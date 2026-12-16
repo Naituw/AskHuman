@@ -2476,6 +2476,21 @@ pub(crate) fn open_window(
     todo: Option<String>,
     history_target: Option<crate::gui_host::HistoryOpenTarget>,
 ) {
+    open_window_as(app, kind, all, param, target, todo, history_target, false);
+}
+
+/// [`open_window`] that can also open History and Todos as their reader left them (`keep`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_window_as(
+    app: &AppHandle,
+    kind: WindowKind,
+    all: bool,
+    param: Option<String>,
+    target: Option<crate::gui_host::InterjectTarget>,
+    todo: Option<String>,
+    history_target: Option<crate::gui_host::HistoryOpenTarget>,
+    keep: bool,
+) {
     if matches!(kind, WindowKind::Todos) {
         // Perf harness only (`ASKHUMAN_PERF_ID` in the host's env); no-op otherwise.
         crate::perf::mark_env("todos.host.open");
@@ -2515,6 +2530,7 @@ pub(crate) fn open_window(
             all,
             param.as_deref(),
             history_target.as_ref(),
+            keep,
             pin_above_popup,
         ),
         WindowKind::Agents => crate::app::create_agents_window(
@@ -2534,6 +2550,7 @@ pub(crate) fn open_window(
             &cfg,
             param.as_deref(),
             todo.as_deref(),
+            keep,
             pin_above_popup,
         ),
         // `param` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
@@ -2899,6 +2916,7 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                 cwd,
                 todo,
                 history_target,
+                keep,
             } => {
                 // 回执（让客户端确认已受理），再到主线程开窗。
                 let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
@@ -2910,7 +2928,16 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                 });
                 let app2 = app.clone();
                 let _ = app.run_on_main_thread(move || {
-                    open_window(&app2, kind, all, project, target, todo, history_target)
+                    open_window_as(
+                        &app2,
+                        kind,
+                        all,
+                        project,
+                        target,
+                        todo,
+                        history_target,
+                        keep,
+                    )
                 });
             }
             HostMsg::Ping => {

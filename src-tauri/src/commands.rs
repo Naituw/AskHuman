@@ -1947,8 +1947,19 @@ pub async fn todos_projects_enriched() -> Vec<TodoProjectInfo> {
 
 /// 打开（或聚焦）项目待办窗口（spec todo-whats-next D9）：经统一宿主路由（全局单窗）。
 /// `dir` 为预选项目定位目录（如 agent 的 cwd），后端映射到 git 根 key；None＝前端自选默认。
+/// `keep`: open the window as its reader left it (the persistent window's sidebar button); `dir` and `todo` are then
+/// not used.
 #[tauri::command]
-pub fn open_todos(app: AppHandle, dir: Option<String>, todo: Option<String>) -> Result<(), String> {
+pub fn open_todos(
+    app: AppHandle,
+    dir: Option<String>,
+    todo: Option<String>,
+    keep: Option<bool>,
+) -> Result<(), String> {
+    if keep.unwrap_or(false) {
+        route_open_window_as_left(app, crate::gui_host::WindowKind::Todos);
+        return Ok(());
+    }
     let project = dir
         .filter(|d| !d.trim().is_empty())
         .map(|d| crate::project::detect_from(std::path::Path::new(&d)))
@@ -3454,11 +3465,34 @@ pub(crate) fn route_open_window(
     target: Option<crate::gui_host::InterjectTarget>,
     todo: Option<String>,
 ) {
+    route_open_window_as(app, kind, all, project, target, todo, false);
+}
+
+/// Open the History or Todos window as its reader left it: a new window restores its own memory
+/// (scope, search words and filters / the selected project), and one already open is only brought
+/// forward. The persistent window's sidebar buttons use it; the entries that name a session or a
+/// project go through [`route_open_window`].
+pub(crate) fn route_open_window_as_left(app: AppHandle, kind: crate::gui_host::WindowKind) {
+    route_open_window_as(app, kind, false, None, None, None, true);
+}
+
+fn route_open_window_as(
+    app: AppHandle,
+    kind: crate::gui_host::WindowKind,
+    all: bool,
+    project: Option<String>,
+    target: Option<crate::gui_host::InterjectTarget>,
+    todo: Option<String>,
+    keep: bool,
+) {
     use crate::gui_host::WindowKind;
     std::thread::spawn(move || {
-        if crate::gui_host::host_open(kind, all, project.clone(), target.clone(), todo.clone())
-            .is_ok()
-        {
+        let sent = if keep {
+            crate::gui_host::host_open_as_left(kind)
+        } else {
+            crate::gui_host::host_open(kind, all, project.clone(), target.clone(), todo.clone())
+        };
+        if sent.is_ok() {
             return;
         }
         let fallback = app.clone();
@@ -3477,6 +3511,7 @@ pub(crate) fn route_open_window(
                     all,
                     project.as_deref(),
                     None,
+                    keep,
                     pin,
                 ),
                 WindowKind::Agents => crate::app::create_agents_window(
@@ -3496,6 +3531,7 @@ pub(crate) fn route_open_window(
                     &cfg,
                     project.as_deref(),
                     todo.as_deref(),
+                    keep,
                     pin,
                 ),
                 // `project` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
@@ -3592,6 +3628,7 @@ fn route_open_history_window(
                 false,
                 Some(project.as_str()),
                 target.as_ref(),
+                false,
                 pin,
             );
         });
@@ -3712,12 +3749,19 @@ pub async fn open_console_target(
 }
 
 /// 从弹窗导航栏打开独立历史窗口：路由到统一宿主（全局单窗），默认过滤到弹窗所属项目。
+/// `keep`: open the window as its reader left it (the persistent window's sidebar button) instead of scoped to a
+/// session or project.
 #[tauri::command]
 pub fn open_history(
     app: AppHandle,
     state: State<AppState>,
     request_id: Option<String>,
+    keep: Option<bool>,
 ) -> Result<(), String> {
+    if keep.unwrap_or(false) {
+        route_open_window_as_left(app, crate::gui_host::WindowKind::History);
+        return Ok(());
+    }
     if request_id.is_none()
         && app
             .try_state::<crate::app::popup_inbox::Inbox>()

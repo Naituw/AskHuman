@@ -1313,3 +1313,99 @@ describe("TodosView threads", () => {
     wrapper.unmount();
   });
 });
+
+// ===== A neutral open keeps the last state =====
+
+describe("TodosView keeps its last state", () => {
+  const MEMORY_KEY = "askhuman.todos.view";
+  let url = "";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tauriEvents.listeners.clear();
+    localStorage.clear();
+    i18n.global.locale.value = "zh";
+    Element.prototype.scrollIntoView = vi.fn();
+    useWorkspace();
+    url = window.location.href;
+  });
+  afterEach(() => {
+    window.history.replaceState(null, "", url);
+    document.body.innerHTML = "";
+  });
+
+  /** A window created the way the persistent window's sidebar button creates it: no project, `keep`. */
+  async function openKept(extra: Record<string, string> = {}) {
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ keep: "1", ...extra }));
+    const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
+    await flushPromises();
+    return wrapper;
+  }
+  const selectedKeys = (wrapper: Awaited<ReturnType<typeof openKept>>) =>
+    wrapper
+      .findAll("[role=option]")
+      .filter((node) => node.attributes("aria-selected") === "true")
+      .map((node) => node.attributes("data-key"));
+
+  it("opens on the first project the first time", async () => {
+    const wrapper = await openKept();
+    expect(selectedKeys(wrapper)).toEqual([A]);
+    wrapper.unmount();
+  });
+
+  it("comes back to the project, or to All, that the last window was left on", async () => {
+    const first = await openKept();
+    await first.get(`[data-key="${B}"]`).trigger("click");
+    await flushPromises();
+    first.unmount();
+
+    const second = await openKept();
+    expect(selectedKeys(second)).toEqual([B]);
+    expect(second.get(".td-project").text()).toBe("b");
+    await second.get(`[data-key="${ALL_KEY}"]`).trigger("click");
+    await flushPromises();
+    second.unmount();
+
+    const third = await openKept();
+    expect(selectedKeys(third)).toEqual([ALL_KEY]);
+    expect(third.get(".td-project").text()).toBe("全部待办");
+    third.unmount();
+  });
+
+  it("leaves the default for a project that is gone, and ignores a memory it cannot read", async () => {
+    localStorage.setItem(MEMORY_KEY, JSON.stringify({ all: false, project: "/Users/me/gone" }));
+    const gone = await openKept();
+    expect(selectedKeys(gone)).toEqual([A]);
+    gone.unmount();
+
+    localStorage.setItem(MEMORY_KEY, "{not json");
+    const unreadable = await openKept();
+    expect(selectedKeys(unreadable)).toEqual([A]);
+    unreadable.unmount();
+  });
+
+  it("opens only the explicit project of the URL, or the default of an open that is not neutral", async () => {
+    localStorage.setItem(MEMORY_KEY, JSON.stringify({ all: false, project: B }));
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ keep: "1", project: C }));
+    const explicit = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
+    await flushPromises();
+    expect(selectedKeys(explicit)).toEqual([C]);
+    explicit.unmount();
+
+    // The tray names no project and does not ask to keep the state: it opens on the first project, as before.
+    window.history.replaceState(null, "", "/");
+    const tray = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
+    await flushPromises();
+    expect(selectedKeys(tray)).toEqual([A]);
+    tray.unmount();
+  });
+
+  it("remembers what it was opened on, so an untouched window is what the next one comes back to", async () => {
+    const wrapper = await openKept({ project: B });
+    wrapper.unmount();
+    expect(JSON.parse(localStorage.getItem(MEMORY_KEY) ?? "null")).toEqual({ all: false, project: B });
+    const next = await openKept();
+    expect(selectedKeys(next)).toEqual([B]);
+    next.unmount();
+  });
+});

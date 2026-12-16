@@ -138,6 +138,11 @@ pub enum HostMsg {
         /// Popup-originated reply-history target. Other window kinds ignore it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         history_target: Option<HistoryOpenTarget>,
+        /// History and Todos only: open the window as its reader left it (it restores its own
+        /// memory) instead of scoped to a project or session, and only bring an open one forward.
+        /// An older host ignores it and opens the neutral window.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep: bool,
     },
     /// 探活（保留；当前 `host_open` 不依赖回包）。
     Ping,
@@ -162,7 +167,9 @@ pub fn interject_label(session_id: &str) -> String {
     format!("interject-{:016x}", h.finish())
 }
 
-pub use platform_impl::{bind, host_open, host_open_history, spawn_detached, spawn_detached_from};
+pub use platform_impl::{
+    bind, host_open, host_open_as_left, host_open_history, spawn_detached, spawn_detached_from,
+};
 pub use platform_impl::{open_target, shutdown_if_running};
 
 mod platform_impl {
@@ -276,7 +283,13 @@ mod platform_impl {
         target: Option<InterjectTarget>,
         todo: Option<String>,
     ) -> std::io::Result<()> {
-        host_open_inner(kind, all, project, target, todo, None)
+        host_open_inner(kind, all, project, target, todo, None, false)
+    }
+
+    /// Open the History or Todos window as its reader left it: the window restores its own
+    /// memory, and one that is already open is only brought forward.
+    pub fn host_open_as_left(kind: WindowKind) -> std::io::Result<()> {
+        host_open_inner(kind, false, None, None, None, None, true)
     }
 
     /// Open or retarget the global history window from a popup's exact caller binding.
@@ -291,6 +304,7 @@ mod platform_impl {
             None,
             None,
             history_target,
+            false,
         )
     }
 
@@ -301,6 +315,7 @@ mod platform_impl {
         target: Option<InterjectTarget>,
         todo: Option<String>,
         history_target: Option<HistoryOpenTarget>,
+        keep: bool,
     ) -> std::io::Result<()> {
         let handle = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -313,6 +328,7 @@ mod platform_impl {
                 target,
                 todo,
                 history_target,
+                keep,
             ))
         });
         match handle.join() {
@@ -328,9 +344,20 @@ mod platform_impl {
         target: Option<InterjectTarget>,
         todo: Option<String>,
         history_target: Option<HistoryOpenTarget>,
+        keep: bool,
     ) -> std::io::Result<()> {
         let stream = connect_or_start().await?;
-        send_open(stream, kind, all, project, target, todo, history_target).await
+        send_open(
+            stream,
+            kind,
+            all,
+            project,
+            target,
+            todo,
+            history_target,
+            keep,
+        )
+        .await
     }
 
     async fn connect_or_start() -> std::io::Result<transport::Stream> {
@@ -369,6 +396,7 @@ mod platform_impl {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_open(
         stream: transport::Stream,
         kind: WindowKind,
@@ -377,6 +405,7 @@ mod platform_impl {
         target: Option<InterjectTarget>,
         todo: Option<String>,
         history_target: Option<HistoryOpenTarget>,
+        keep: bool,
     ) -> std::io::Result<()> {
         let (r, mut w) = stream.into_split();
         let (session, agent, cwd) = match target {
@@ -395,6 +424,7 @@ mod platform_impl {
                 cwd,
                 todo,
                 history_target,
+                keep,
             },
         )
         .await?;
@@ -511,6 +541,46 @@ mod tests {
                 history_target: None,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn keep_travels_only_when_set_and_an_older_message_means_not_kept() {
+        let kept = HostMsg::OpenWindow {
+            kind: WindowKind::History,
+            all: false,
+            project: None,
+            session: None,
+            agent: None,
+            cwd: None,
+            todo: None,
+            history_target: None,
+            keep: true,
+        };
+        let json = serde_json::to_string(&kept).unwrap();
+        assert!(json.contains(r#""keep":true"#));
+        assert!(matches!(
+            serde_json::from_str::<HostMsg>(&json).unwrap(),
+            HostMsg::OpenWindow { keep: true, .. }
+        ));
+
+        // A request that is not kept keeps the shape an older host already reads.
+        let plain = HostMsg::OpenWindow {
+            kind: WindowKind::Todos,
+            all: false,
+            project: None,
+            session: None,
+            agent: None,
+            cwd: None,
+            todo: None,
+            history_target: None,
+            keep: false,
+        };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("keep"));
+        let legacy = r#"{"type":"openWindow","kind":"todos"}"#;
+        assert!(matches!(
+            serde_json::from_str::<HostMsg>(legacy).unwrap(),
+            HostMsg::OpenWindow { keep: false, .. }
         ));
     }
 
