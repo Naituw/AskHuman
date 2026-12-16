@@ -5,6 +5,17 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, PhysicalSize, WebviewWindow, Window};
 const GAP: f64 = 6.0;
+/// The narrowest attachment preview and the narrowest answer a layout keeps usable.
+const MIN_PREVIEW: f64 = 320.0;
+const MIN_ANSWER: f64 = 360.0;
+/// The widest answer a preview that shares the window with it asks for (D135). A wider answer
+/// preference is the width of a window that had no preview; beside a preview, the preview leads.
+const INSIDE_ANSWER: f64 = 560.0;
+/// The preview width before anyone chose one.
+const DEFAULT_PREVIEW: f64 = 700.0;
+/// A window that shares its width with the preview shows the Sidebar only from this width on
+/// (D135); an expanded window shows it from 935, since its preview is already beside the answer.
+const INSIDE_SIDEBAR_WIDTH: f64 = 1170.0;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +202,10 @@ pub struct Geometry {
     workspace: bool,
     // The outer edge adjusts the attachment. Only an explicit split can change the answer baseline.
     workspace_base: Option<Frame>,
+    /// The open preview shares the window with the answer because the window had no room to widen
+    /// for it when it opened (D134). It is decided once per opening, so moving the window never
+    /// lays the preview out again.
+    preview_inside: bool,
     preferred_main: Option<(f64, f64)>,
     preferred_sidebar: Option<f64>,
     preferred_preview: Option<f64>,
@@ -267,12 +282,78 @@ fn workspace_regions(
     if !preview {
         return (body, left, 0.0);
     }
-    let main = preferred_main.clamp(360.0, body - GAP - 320.0);
+    let main = preferred_main.clamp(MIN_ANSWER, body - GAP - MIN_PREVIEW);
     (main, left, body - GAP - main)
 }
 
+/// Allocate an open preview in a window that cannot give the answer and the preview the widths
+/// they prefer (D135). What is missing is shared evenly between the two, so neither takes all of
+/// it; what is left over goes to the preview. `inside` marks a preview that never widened the
+/// window: its answer preference is capped and the Sidebar yields to it for longer.
+fn shared_regions(
+    width: f64,
+    sidebar: f64,
+    preferred_main: f64,
+    preferred_preview: f64,
+    inside: bool,
+) -> (f64, f64, f64) {
+    if width < 719.0 {
+        return (1.0, 0.0, (width - GAP - 1.0).max(1.0));
+    }
+    let sidebar_from = if inside { INSIDE_SIDEBAR_WIDTH } else { 935.0 };
+    let left = if width >= sidebar_from {
+        sidebar.min(width - GAP - 719.0)
+    } else {
+        0.0
+    };
+    let usable = width - if left > 0.0 { left + GAP } else { 0.0 } - GAP;
+    let answer = if inside {
+        preferred_main.min(INSIDE_ANSWER)
+    } else {
+        preferred_main
+    }
+    .max(MIN_ANSWER);
+    let preview = preferred_preview.max(MIN_PREVIEW);
+    let shortfall = answer + preview - usable;
+    let main = if shortfall <= 0.0 {
+        answer
+    } else {
+        (answer - shortfall / 2.0).clamp(MIN_ANSWER, usable - MIN_PREVIEW)
+    };
+    (main, left, usable - main)
+}
+
+/// How the columns of an open preview are decided.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fit {
+    /// The window holds what the answer and the preview prefer: the answer keeps its width and the
+    /// preview takes the rest (D50).
+    Preferred,
+    /// The window is short of both preferences: the shortfall is shared (D135).
+    Shared { inside: bool },
+}
+
 impl Geometry {
-    fn workspace_columns(&self, width: f64, sidebar: f64, main: f64) -> (f64, f64, f64) {
+    /// How a window `width` wide holds the open preview.
+    fn fit(&self, width: f64) -> Fit {
+        let Some(base) = self.workspace_base.filter(|_| self.preview) else {
+            return Fit::Preferred;
+        };
+        let inside = self.preview_inside || base.width + GAP + MIN_PREVIEW > width + 0.5;
+        let wanted = base.width
+            + self
+                .preferred_preview
+                .unwrap_or(DEFAULT_PREVIEW)
+                .max(MIN_PREVIEW)
+            + GAP;
+        if inside || width + 1.0 < wanted {
+            Fit::Shared { inside }
+        } else {
+            Fit::Preferred
+        }
+    }
+
+    fn workspace_columns(&self, width: f64, sidebar: f64, main: f64, fit: Fit) -> (f64, f64, f64) {
         // Expanding the frame must not cause the drawer to turn into a new column.
         let (main, sidebar) = if let Some(base) = self.workspace_base.filter(|_| self.preview) {
             let (answer, left, _) = workspace_regions(base.width, sidebar, false, main);
@@ -280,9 +361,21 @@ impl Geometry {
         } else {
             (main, sidebar)
         };
-        workspace_regions(width, sidebar, self.preview, main)
+        match fit {
+            Fit::Shared { inside } => shared_regions(
+                width,
+                sidebar,
+                main,
+                self.preferred_preview.unwrap_or(DEFAULT_PREVIEW),
+                inside,
+            ),
+            Fit::Preferred => workspace_regions(width, sidebar, self.preview, main),
+        }
     }
 
+    /// The window the open or closed preview asks for. The window never moves for the preview
+    /// (D134): it widens to the right as the room there allows, and may even hang off the screen's
+    /// right edge, but only far enough that the preview still shows `MIN_PREVIEW` of itself.
     fn workspace_target(&mut self, native: Native, right: f64) -> Result<Frame, PlanError> {
         let Native {
             mut frame,
@@ -297,20 +390,25 @@ impl Geometry {
         if !self.preview {
             if let Some(base) = self.workspace_base.take() {
                 frame.width = base.width;
-                // Undo only the automatic left shift, keeping a subsequent manual move.
-                if self
-                    .published
-                    .as_ref()
-                    .is_some_and(|last| (last.frame.x - frame.x).abs() < 1.)
-                {
-                    frame.x = base.x;
-                }
             }
-        } else if self.workspace_base.is_none() {
-            self.workspace_base = Some(frame);
-            frame.width += right + GAP;
+            self.preview_inside = false;
+            return frame_from_css(frame, page_scale, work);
         }
-        frame_from_css(frame, page_scale, work)
+        if self.workspace_base.is_none() {
+            self.workspace_base = Some(frame);
+            let growth = preview_growth(frame, right, work, page_scale);
+            self.preview_inside = growth == 0.0;
+            frame.width += growth;
+        }
+        // Only a window that widened may hang off the edge, and by no more than its opening
+        // allowed. One that shares its width with the preview is kept on the screen.
+        let base = self.workspace_base.map_or(frame.width, |base| base.width);
+        let hanging = if self.preview_inside {
+            0.0
+        } else {
+            (frame.width - base - GAP - MIN_PREVIEW).max(0.0) * page_scale
+        };
+        frame_from_css_hanging(frame, page_scale, work, hanging)
     }
 
     fn is_collapsed(&self) -> bool {
@@ -430,10 +528,12 @@ impl Geometry {
             Some(self.workspace_target(native, right)?)
         } else {
             self.workspace_base = None;
+            self.preview_inside = false;
             None
         };
+        let fit = workspace_frame.map_or(Fit::Preferred, |target| self.fit(target.width));
         let (mut main_width, sidebar_width, preview_width) = if let Some(target) = workspace_frame {
-            self.workspace_columns(target.width, left, main.0)
+            self.workspace_columns(target.width, left, main.0, fit)
         } else {
             allocate(main.0, left, right, available)
         };
@@ -528,9 +628,7 @@ impl Geometry {
             main_height: target.height,
             frame: window_frame,
             limited: if self.workspace {
-                self.workspace_base.is_some_and(|base| {
-                    self.preview && base.width + GAP + 320. > target.width + 0.5
-                })
+                fit == Fit::Shared { inside: true }
             } else {
                 main_width < main.0 - 0.5
                     || sidebar_width < left - 0.5
@@ -600,11 +698,6 @@ impl Geometry {
             return false;
         }
         if let Some(layout) = self.published.as_ref() {
-            if let Some(base) = &mut self.workspace_base {
-                if (layout.frame.x - frame.x).abs() >= 1. {
-                    base.x = frame.x;
-                }
-            }
             let page_scale = self.page_scale.unwrap_or(1.0);
             self.anchor = Some((frame.x + layout.left_span() * page_scale, frame.y));
         }
@@ -620,9 +713,172 @@ impl Geometry {
         }
         reconcile
     }
+
+    /// The window's outer edge moved to `native.frame`; `previous` is the layout it had. Settles the
+    /// new layout and the preferences the drag changed. A `transient` resize (zoom, restore, a
+    /// display change) changes none.
+    fn resized_to(
+        &mut self,
+        previous: &Allocation,
+        native: Native,
+        transient: bool,
+    ) -> Option<Resized> {
+        let Native {
+            frame,
+            native_scale,
+            page_scale,
+            work,
+            special,
+        } = native;
+        let work_css = native.work_css();
+        let main = self.preferred_main?;
+        let constrained = work_css.is_some_and(|work| {
+            frame.width >= work.width - 2.0
+                && main.0
+                    + if self.sidebar {
+                        self.preferred_sidebar.unwrap_or(240.0) + GAP
+                    } else {
+                        0.0
+                    }
+                    + if self.preview {
+                        self.preferred_preview.unwrap_or(700.0) + GAP
+                    } else {
+                        0.0
+                    }
+                    > work.width + 2.0 / page_scale
+        });
+        // How the preview is held is read at the width the window had, so that it cannot change in the
+        // middle of a drag: an edge drag of a window that holds the preferences gives the attachment
+        // the delta (D50); one that shares its width with the preview just follows that rule.
+        let fit = self.fit(previous.frame.width);
+        let next = self.workspace.then(|| {
+            self.workspace_columns(
+                frame.width,
+                if self.sidebar {
+                    self.preferred_sidebar.unwrap_or(240.0)
+                } else {
+                    0.0
+                },
+                main.0,
+                fit,
+            )
+        });
+        let reflow = next.is_some_and(|(answer, sidebar, _)| {
+            sidebar != previous.sidebar_width || (answer <= 1.0) != (previous.main_width <= 1.0)
+        });
+        let (main_width, left, right) = if reflow {
+            // Changing the left span also moves the native canvas; do it in a layout transaction.
+            resize_regions(previous, frame.width)
+        } else {
+            next.unwrap_or_else(|| resize_regions(previous, frame.width))
+        };
+        let mut preview_memory = None;
+        if !transient
+            && !reflow
+            && !(self.workspace && !self.preview && self.sidebar && left == 0.0)
+        {
+            // Sidebar preferences are changed only by its divider. A closed preview gives the
+            // entire width delta to the answer; an open preview receives that delta itself.
+            if !self.preview && !constrained {
+                self.preferred_main = Some((main_width, frame.height));
+            } else {
+                self.preferred_main = Some((main.0, frame.height));
+                if self.preview
+                    && right >= 320.0
+                    && !constrained
+                    && main_width > 1.0
+                    && fit == Fit::Preferred
+                {
+                    self.preferred_preview = Some(right);
+                    preview_memory = Some(right);
+                }
+            }
+        }
+        self.special = special;
+        self.native_scale = Some(native_scale);
+        self.page_scale = Some(page_scale);
+        self.work = work;
+        self.revision += 1;
+        let canvas_left = previous.canvas.as_ref().map_or(606.0, |canvas| canvas.left);
+        let canvas = cfg!(target_os = "macos").then(|| Canvas {
+            left: canvas_left,
+            width: canvas_left + frame.width - previous.left_span(),
+            height: frame.height,
+            frozen: false,
+        });
+        let layout = Allocation {
+            revision: self.revision,
+            canvas,
+            sidebar_width: left,
+            sidebar_preferred: self.preferred_sidebar.unwrap_or(left),
+            main_width,
+            preview_width: right,
+            main_height: frame.height,
+            frame,
+            // A preview that shares the window with the answer is always limited. Sharing a shortfall
+            // in a window that did widen is a layout of its own, which keeps the divider durable.
+            limited: match fit {
+                Fit::Shared { inside } => inside,
+                Fit::Preferred => main_width < self.preferred_main?.0 - 0.5,
+            },
+            collapsed: false,
+        };
+        self.anchor = Some((
+            frame.x + (left + if self.sidebar { GAP } else { 0.0 }) * page_scale,
+            frame.y,
+        ));
+        if !transient {
+            self.normal = Some(frame);
+        }
+        self.published = Some(layout.clone());
+        Some(Resized {
+            layout,
+            reflow,
+            preview_memory,
+        })
+    }
+}
+
+/// What an outer-edge resize of the settled window changed (`Geometry::resized_to`).
+struct Resized {
+    layout: Allocation,
+    /// The Sidebar or the answer column appeared or went away. Changing the left span also moves the
+    /// native canvas, so the page reconciles it in a layout transaction.
+    reflow: bool,
+    /// The attachment width this drag chose, for the caller to remember.
+    preview_memory: Option<f64>,
 }
 
 fn frame_from_css(css: Frame, page_scale: f64, work: Option<Rect>) -> Result<Frame, PlanError> {
+    frame_from_css_hanging(css, page_scale, work, 0.0)
+}
+
+/// How far the window widens to the right to give the preview its preferred width (D134), in CSS
+/// pixels. Zero when the window stays as it is: the work area to its right cannot show at least
+/// `MIN_PREVIEW` of a preview, or the work area is too narrow to widen the window by that much.
+fn preview_growth(frame: Frame, preferred: f64, work: Option<Rect>, page_scale: f64) -> f64 {
+    let wanted = preferred.max(MIN_PREVIEW) + GAP;
+    let Some(work) = work else {
+        return wanted;
+    };
+    // The window never becomes wider than the work area.
+    let growth = wanted.min(work.width / page_scale - frame.width);
+    let room = (work.right() - frame.x) / page_scale - frame.width;
+    if growth >= MIN_PREVIEW + GAP && room >= MIN_PREVIEW + GAP {
+        growth
+    } else {
+        0.0
+    }
+}
+
+/// `frame_from_css` for a window whose right end may stay up to `hanging` (native logical units)
+/// beyond the work area.
+fn frame_from_css_hanging(
+    css: Frame,
+    page_scale: f64,
+    work: Option<Rect>,
+    hanging: f64,
+) -> Result<Frame, PlanError> {
     if !css.x.is_finite()
         || !css.y.is_finite()
         || !css.width.is_finite()
@@ -643,7 +899,7 @@ fn frame_from_css(css: Frame, page_scale: f64, work: Option<Rect>) -> Result<Fra
     Ok(Frame {
         x: css
             .x
-            .clamp(work.x, (work.right() - native_width).max(work.x)),
+            .clamp(work.x, (work.right() + hanging - native_width).max(work.x)),
         y: css
             .y
             .clamp(work.y, (work.bottom() - native_height).max(work.y)),
@@ -1168,11 +1424,6 @@ pub fn preview_bounds(window: &Window) -> Option<(f64, f64, f64)> {
 pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjection> {
     let (frame, page_scale, work, special) = native(window).ok()?;
     let native_scale = window.scale_factor().ok()?;
-    let work_css = work.map(|work| Rect {
-        width: work.width / page_scale,
-        height: work.height / page_scale,
-        ..work
-    });
     // AppKit sends intermediate resize events while zooming/restoring, before isZoomed
     // reflects the destination. Only a real edge drag may update durable dimensions.
     #[cfg(target_os = "macos")]
@@ -1208,94 +1459,24 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
     if !frame_size_changed(previous.frame, frame, native_scale, page_scale) {
         return None;
     }
-    let main = c.preferred_main?;
-    let constrained = work_css.is_some_and(|work| {
-        frame.width >= work.width - 2.0
-            && main.0
-                + if c.sidebar {
-                    c.preferred_sidebar.unwrap_or(240.0) + GAP
-                } else {
-                    0.0
-                }
-                + if c.preview {
-                    c.preferred_preview.unwrap_or(700.0) + GAP
-                } else {
-                    0.0
-                }
-                > work.width + 2.0 / page_scale
-    });
-    let next = c.workspace.then(|| {
-        c.workspace_columns(
-            frame.width,
-            if c.sidebar {
-                c.preferred_sidebar.unwrap_or(240.0)
-            } else {
-                0.0
-            },
-            main.0,
-        )
-    });
-    let reflow = next.is_some_and(|(answer, sidebar, _)| {
-        sidebar != previous.sidebar_width || (answer <= 1.0) != (previous.main_width <= 1.0)
-    });
-    let (main_width, left, right) = if reflow {
-        // Changing the left span also moves the native canvas; do it in a layout transaction.
-        resize_regions(&previous, frame.width)
-    } else {
-        next.unwrap_or_else(|| resize_regions(&previous, frame.width))
-    };
-    let mut preview_memory = None;
-    if !transient && !reflow && !(c.workspace && !c.preview && c.sidebar && left == 0.0) {
-        // Sidebar preferences are changed only by its divider. A closed preview gives the
-        // entire width delta to the answer; an open preview receives that delta itself.
-        if !c.preview && !constrained {
-            c.preferred_main = Some((main_width, frame.height));
-        } else {
-            c.preferred_main = Some((main.0, frame.height));
-            if c.preview && right >= 320.0 && !constrained && main_width > 1.0 {
-                c.preferred_preview = Some(right);
-                preview_memory = Some(right);
-            }
-        }
-    }
-    c.special = special;
-    c.native_scale = Some(native_scale);
-    c.page_scale = Some(page_scale);
-    c.work = work;
-    c.revision += 1;
-    let canvas_left = previous.canvas.as_ref().map_or(606.0, |canvas| canvas.left);
-    let canvas = cfg!(target_os = "macos").then(|| Canvas {
-        left: canvas_left,
-        width: canvas_left + frame.width - previous.left_span(),
-        height: frame.height,
-        frozen: false,
-    });
-    let layout = Allocation {
-        revision: c.revision,
-        canvas,
-        sidebar_width: left,
-        sidebar_preferred: c.preferred_sidebar.unwrap_or(left),
-        main_width,
-        preview_width: right,
-        main_height: frame.height,
-        frame,
-        limited: main_width < c.preferred_main?.0 - 0.5,
-        collapsed: false,
-    };
-    c.anchor = Some((
-        frame.x + (left + if c.sidebar { GAP } else { 0.0 }) * page_scale,
-        frame.y,
-    ));
-    if !transient {
-        c.normal = Some(frame);
-    }
-    c.published = Some(layout.clone());
+    let workspace = c.workspace;
+    let resized = c.resized_to(
+        &previous,
+        Native {
+            frame,
+            native_scale,
+            page_scale,
+            work,
+            special,
+        },
+        transient,
+    )?;
     let normal = c.preferred_main?;
     drop(owner);
     // AppKit resizes the canvas, WebView and native preview synchronously. This event only
     // updates authoritative geometry and persistence; it must never reset their frames.
-    publish(window, &layout);
-    if reflow || dpi_changed || (restoring && (!cfg!(target_os = "macos") || next.is_some())) {
+    publish(window, &resized.layout);
+    if resized.reflow || dpi_changed || (restoring && (!cfg!(target_os = "macos") || workspace)) {
         let _ = window.emit("popup-inbox-reconcile", ());
     }
     if transient {
@@ -1306,7 +1487,7 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
             (normal.0 * page_scale * native_scale).round() as u32,
             (normal.1 * page_scale * native_scale).round() as u32,
         ),
-        preview: preview_memory,
+        preview: resized.preview_memory,
     })
 }
 fn resize_regions(previous: &Allocation, width: f64) -> (f64, f64, f64) {
@@ -1383,9 +1564,9 @@ pub fn capture_reload_geometry(
     let controller = window.app_handle().try_state::<Mutex<Controller>>()?;
     let owner = controller.lock().unwrap();
     let c = &owner.inbox;
-    // The restored preview will expand exactly once from the pre-preview workspace frame.
+    // The restored preview will expand exactly once from the pre-preview workspace frame. The
+    // window never moves for the preview, so only its width goes back.
     let frame = c.workspace_base.map_or(frame, |base| Frame {
-        x: base.x,
         width: base.width,
         ..frame
     });
@@ -2012,6 +2193,16 @@ mod tests {
                 .moved_to(self.frame, Some(self.work), self.special)
         }
 
+        /// The user drags the window's outer edge by `dw`: what the resize event handler settles.
+        fn user_resize(&mut self, dw: f64) -> Allocation {
+            self.frame.width += dw;
+            let previous = self.geometry.published.clone().unwrap();
+            self.geometry
+                .resized_to(&previous, self.native(), false)
+                .unwrap()
+                .layout
+        }
+
         /// `popup_inbox_idle`: the window goes home, then the next round starts from nothing.
         fn end_round(&mut self) {
             self.run(Request {
@@ -2059,45 +2250,379 @@ mod tests {
     }
 
     #[test]
-    fn workspace_preview_expands_only_once_and_restores_its_shifted_origin() {
+    fn workspace_preview_expands_only_once_and_restores_its_width() {
         let mut sim = Sim::new();
         sim.geometry.workspace = true;
         sim.frame.width = 808.;
-        sim.frame.x = 800.;
+        sim.frame.x = 100.;
         let base = sim.run(workspace_preview(false));
         let open = sim.run(workspace_preview(true));
-        assert_eq!((open.frame.width, open.frame.x), (1514., 214.));
+        assert_eq!((open.frame.width, open.frame.x), (1514., 100.));
         assert_eq!(
             (open.main_width, open.sidebar_width),
             (base.main_width, base.sidebar_width)
         );
         assert_eq!(sim.run(workspace_preview(true)).frame.width, 1514.);
-        sim.frame.width -= 100.;
-        assert_eq!(sim.run(workspace_preview(true)).preview_width, 600.);
         let close = sim.run(workspace_preview(false));
         assert_eq!(
             (close.frame.x, close.frame.width, close.main_width),
-            (800., 808., base.main_width)
+            (100., 808., base.main_width)
         );
     }
 
     #[test]
-    fn workspace_preview_honours_moves_and_only_squeezes_the_answer_as_a_last_resort() {
+    fn workspace_preview_honours_moves_and_shares_the_shortfall_when_the_screen_has_no_room() {
         let mut sim = Sim::with_scale(2., 1.25);
         sim.geometry.workspace = true;
         sim.frame.width = 840.;
         sim.work.width = 1320. * 1.25;
+        // The window ends at the work area's right edge: there is no room to widen it.
         let opened = sim.run(workspace_preview(true));
-        assert_eq!((opened.main_width, opened.preview_width), (594., 474.));
+        assert_eq!((opened.frame.x, opened.frame.width), (600., 840.));
+        assert_eq!(
+            (
+                opened.sidebar_width,
+                opened.main_width,
+                opened.preview_width
+            ),
+            (0., 360., 474.)
+        );
+        assert!(opened.limited);
         sim.work.width = 2000.;
         sim.user_move(75.);
         let closed = sim.run(workspace_preview(false));
-        assert_eq!((closed.frame.x, closed.frame.width), (75., 840.));
+        assert_eq!((closed.frame.x, closed.frame.width), (675., 840.));
         sim.work.width = 390. * 1.25;
         let tiny = sim.run(workspace_preview(true));
         assert_eq!((tiny.sidebar_width, tiny.main_width), (0., 1.));
         assert_eq!(sim.run(workspace_preview(false)).frame.width, 390.);
         assert_eq!(sim.geometry.preferred_preview, Some(700.));
+    }
+
+    /// A persistent window 806 wide (Sidebar and the default answer) at `x`, preview closed. The
+    /// work area is 1728 wide, so the preview's 706 fit to the right of it up to `x` = 216 and 326
+    /// of them up to `x` = 596.
+    fn window_at(x: f64) -> (Sim, Allocation) {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 806.;
+        sim.frame.x = x;
+        let base = sim.run(workspace_preview(false));
+        assert_eq!((base.main_width, base.sidebar_width), (560., 240.));
+        (sim, base)
+    }
+
+    #[test]
+    fn opening_the_preview_never_moves_the_window() {
+        // (x, the window widens, how far it then hangs off the right edge)
+        for (x, widened, hang) in [
+            (0., true, 0.),
+            (216., true, 0.),
+            (217., true, 1.),
+            (400., true, 184.),
+            (596., true, 380.),
+            (597., false, 0.),
+            (800., false, 0.),
+            (922., false, 0.),
+        ] {
+            let (mut sim, _) = window_at(x);
+            let open = sim.run(workspace_preview(true));
+            assert_eq!(open.frame.x, x, "x = {x}");
+            assert_eq!(
+                open.frame.width,
+                if widened { 1512. } else { 806. },
+                "x = {x}"
+            );
+            assert_eq!(
+                (open.frame.x + open.frame.width - 1728.).max(0.),
+                hang,
+                "x = {x}"
+            );
+            assert_eq!(open.limited, !widened, "x = {x}");
+            if widened {
+                assert_eq!(
+                    (open.main_width, open.sidebar_width, open.preview_width),
+                    (560., 240., 700.),
+                    "x = {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_preview_that_does_not_widen_the_window_shares_it_with_the_answer() {
+        let (mut sim, _) = window_at(700.);
+        let open = sim.run(workspace_preview(true));
+        assert!(open.limited);
+        assert_eq!((open.frame.x, open.frame.width), (700., 806.));
+        // The Sidebar yields (the window is under 1170 wide) and the shortfall of 460 is shared.
+        assert_eq!(
+            (open.sidebar_width, open.main_width, open.preview_width),
+            (0., 360., 440.)
+        );
+    }
+
+    #[test]
+    fn the_sidebar_yields_to_an_inside_preview_until_the_window_is_1170_wide() {
+        // Base 1100 at x = 600 and base 1200 at x = 500 both end 28 short of the right edge.
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 1100.;
+        sim.frame.x = 600.;
+        let base = sim.run(workspace_preview(false));
+        assert_eq!((base.sidebar_width, base.main_width), (240., 854.));
+        let open = sim.run(workspace_preview(true));
+        assert_eq!(open.frame.width, 1100.);
+        assert_eq!(
+            (open.sidebar_width, open.main_width, open.preview_width),
+            (0., 477., 617.)
+        );
+        let close = sim.run(workspace_preview(false));
+        assert_eq!((close.sidebar_width, close.main_width), (240., 854.));
+
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 1200.;
+        sim.frame.x = 500.;
+        sim.run(workspace_preview(false));
+        let open = sim.run(workspace_preview(true));
+        assert_eq!(open.frame.width, 1200.);
+        assert_eq!(
+            (open.sidebar_width, open.main_width, open.preview_width),
+            (240., 404., 544.)
+        );
+    }
+
+    #[test]
+    fn a_window_that_widens_only_to_the_work_area_shares_the_missing_width() {
+        let (mut sim, _) = window_at(100.);
+        sim.work.width = 1280.;
+        let open = sim.run(workspace_preview(true));
+        // 706 would not fit: the window becomes as wide as the work area, 474 wider.
+        assert_eq!((open.frame.x, open.frame.width), (100., 1280.));
+        assert!(!open.limited);
+        assert_eq!(
+            (open.sidebar_width, open.main_width, open.preview_width),
+            (240., 444., 584.)
+        );
+        // What the user prefers is not touched by a layout that could not give it.
+        assert_eq!(sim.geometry.preferred_preview, Some(700.));
+        assert_eq!(sim.geometry.preferred_main.map(|main| main.0), Some(560.));
+    }
+
+    #[test]
+    fn closing_the_preview_restores_the_width_and_leaves_the_window_where_the_user_put_it() {
+        for x in [100., 400., 700.] {
+            let (mut sim, base) = window_at(x);
+            sim.run(workspace_preview(true));
+            sim.user_move(-30.);
+            let closed = sim.run(workspace_preview(false));
+            assert_eq!(
+                (closed.frame.x, closed.frame.width),
+                (x - 30., 806.),
+                "x = {x}"
+            );
+            assert_eq!(
+                (closed.main_width, closed.sidebar_width),
+                (base.main_width, base.sidebar_width),
+                "x = {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_attachment_area_is_unchanged_after_the_user_drags_the_open_window_out_and_reopens() {
+        let (mut sim, _) = window_at(400.);
+        let open = sim.run(workspace_preview(true));
+        sim.user_move(150.);
+        // The new position is within the allowance: a later transaction leaves it alone.
+        assert_eq!(sim.run(workspace_preview(true)).frame.x, 550.);
+        sim.run(workspace_preview(false));
+        let reopened = sim.run(workspace_preview(true));
+        assert_eq!(
+            (
+                reopened.frame.x,
+                reopened.frame.width,
+                reopened.main_width,
+                reopened.preview_width
+            ),
+            (550., 1512., open.main_width, open.preview_width)
+        );
+    }
+
+    #[test]
+    fn dragging_the_open_window_out_further_than_the_preview_allows_pulls_it_back_to_the_limit() {
+        let (mut sim, _) = window_at(400.);
+        sim.run(workspace_preview(true));
+        // 484 of the window would hang off the edge; 380 is the most that leaves 320 of the preview.
+        sim.user_move(300.);
+        assert_eq!(sim.run(workspace_preview(true)).frame.x, 596.);
+    }
+
+    #[test]
+    fn where_the_preview_sits_is_decided_when_it_opens_not_by_moving_the_window() {
+        let (mut sim, _) = window_at(700.);
+        sim.run(workspace_preview(true));
+        // Plenty of room now, but the open preview keeps sharing the window until it is reopened.
+        sim.user_move(-600.);
+        let again = sim.run(workspace_preview(true));
+        assert_eq!((again.frame.x, again.frame.width), (100., 806.));
+        assert!(again.limited);
+        sim.run(workspace_preview(false));
+        let reopened = sim.run(workspace_preview(true));
+        assert_eq!((reopened.frame.x, reopened.frame.width), (100., 1512.));
+        assert!(!reopened.limited);
+    }
+
+    #[test]
+    fn opening_never_moves_the_window_and_keeps_the_allowed_part_of_the_preview_visible() {
+        for preferred in [320., 700., 1400.] {
+            for base_width in [500., 806., 1100., 1300.] {
+                for x in (0..=(1728 - base_width as i32)).step_by(5) {
+                    let x = x as f64;
+                    let mut sim = Sim::new();
+                    sim.geometry.workspace = true;
+                    sim.geometry.preferred_preview = Some(preferred);
+                    sim.frame.width = base_width;
+                    sim.frame.x = x;
+                    let name = format!("preview {preferred}, window {base_width} at {x}");
+                    sim.run(workspace_preview(false));
+                    let open = sim.run(workspace_preview(true));
+                    assert_eq!(open.frame.x, x, "{name}");
+                    assert!(open.frame.width <= 1728. + 1e-9, "{name}");
+                    let hang = (open.frame.x + open.frame.width - 1728.).max(0.);
+                    if open.frame.width > base_width {
+                        // The window itself and 320 of the preview stay on screen.
+                        assert!(open.preview_width - hang >= 320. - 1e-9, "{name}");
+                    } else {
+                        assert_eq!(hang, 0., "{name}");
+                    }
+                    assert_eq!(sim.run(workspace_preview(false)).frame.x, x, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_the_outer_edge_of_an_expanded_window_changes_only_the_attachment() {
+        let (mut sim, _) = window_at(100.);
+        sim.run(workspace_preview(true));
+        let narrower = sim.user_resize(-100.);
+        assert_eq!(
+            (
+                narrower.main_width,
+                narrower.sidebar_width,
+                narrower.preview_width
+            ),
+            (560., 240., 600.)
+        );
+        assert!(!narrower.limited);
+        assert_eq!(sim.geometry.preferred_preview, Some(600.));
+        let wider = sim.user_resize(250.);
+        assert_eq!(wider.preview_width, 850.);
+        assert_eq!(sim.geometry.preferred_preview, Some(850.));
+        // The next opening gives the attachment the width the edge was dragged to.
+        sim.run(workspace_preview(false));
+        let reopened = sim.run(workspace_preview(true));
+        assert_eq!(
+            (
+                reopened.frame.x,
+                reopened.frame.width,
+                reopened.main_width,
+                reopened.preview_width
+            ),
+            (100., 1662., 560., 850.)
+        );
+    }
+
+    #[test]
+    fn dragging_the_edge_of_a_window_that_shares_its_width_changes_no_preference() {
+        let (mut sim, _) = window_at(700.);
+        sim.run(workspace_preview(true));
+        let wider = sim.user_resize(100.);
+        assert_eq!(
+            (wider.sidebar_width, wider.main_width, wider.preview_width),
+            (0., 380., 520.)
+        );
+        assert!(wider.limited);
+        assert_eq!(sim.geometry.preferred_preview, Some(700.));
+        assert_eq!(sim.geometry.preferred_main.map(|main| main.0), Some(560.));
+        let narrower = sim.user_resize(-150.);
+        assert_eq!((narrower.main_width, narrower.preview_width), (360., 390.));
+        assert_eq!(sim.geometry.preferred_preview, Some(700.));
+    }
+
+    #[test]
+    fn dragging_a_shared_window_across_1170_asks_the_page_to_reflow_the_sidebar() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 1200.;
+        sim.frame.x = 500.;
+        sim.run(workspace_preview(false));
+        let open = sim.run(workspace_preview(true));
+        assert_eq!(open.sidebar_width, 240.);
+        sim.frame.width = 1150.;
+        let resized = sim.geometry.resized_to(&open, sim.native(), false).unwrap();
+        // The Sidebar's width moves the native canvas, which only a layout transaction may do.
+        assert!(resized.reflow);
+        let settled = sim.run(workspace_preview(true));
+        assert_eq!(
+            (
+                settled.frame.width,
+                settled.sidebar_width,
+                settled.main_width,
+                settled.preview_width
+            ),
+            (1150., 0., 502., 642.)
+        );
+    }
+
+    #[test]
+    fn a_shared_preview_gives_both_sides_a_usable_width_and_always_fills_the_window() {
+        let (answer, preview) = (560., 700.);
+        for inside in [true, false] {
+            for width in 719..=2400 {
+                let width = width as f64;
+                let (main, left, right) = shared_regions(width, 240., answer, preview, inside);
+                let gaps = if left > 0. { 2. * GAP } else { GAP };
+                assert_eq!(main + left + right + gaps, width, "{width}");
+                assert!(main >= 360. && right >= 320., "{width}: {main} / {right}");
+                assert_eq!(
+                    left > 0.,
+                    width >= if inside { 1170. } else { 935. },
+                    "{width}"
+                );
+            }
+        }
+        // (window width, Sidebar, answer, preview) beside a preview that stays in the window.
+        for (width, left, main, right) in [
+            (719., 0., 360., 353.),
+            (806., 0., 360., 440.),
+            (900., 0., 377., 517.),
+            (934., 0., 394., 534.),
+            (1000., 0., 427., 567.),
+            (1100., 0., 477., 617.),
+            (1169., 0., 511.5, 651.5),
+            (1170., 240., 389., 529.),
+            (1300., 240., 454., 594.),
+            (1506., 240., 557., 697.),
+            (1514., 240., 560., 702.),
+        ] {
+            assert_eq!(
+                shared_regions(width, 240., answer, preview, true),
+                (main, left, right),
+                "{width}"
+            );
+        }
+        // A wide answer preference is capped inside the window but not beside the preview.
+        assert_eq!(
+            shared_regions(1300., 240., 1054., 700., true),
+            (454., 240., 594.)
+        );
+        assert_eq!(
+            shared_regions(1300., 240., 1054., 700., false),
+            (701., 240., 347.)
+        );
     }
 
     #[test]

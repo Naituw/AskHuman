@@ -158,21 +158,43 @@ function fixtures() {
   if (scene === "empty") { focus = ""; return []; }
   return scene === "one" ? [album] : [first, photo, progress, album, synced];
 }
-function layout(width = frame.clientWidth) {
+// Mirrors `Geometry::fit` in popup_inbox_geometry.rs. The preview sits inside the window when the window grew by less
+// than the smallest preview, and shares it with the answer whenever the window is narrower than answer plus preview.
+function sharing(width: number) {
+  if (!preview) return { inside: false, shared: false };
+  const inside = preview.expanded - preview.base < 326;
+  return { inside, shared: inside || width + 1 < preview.base + Math.max(preferredPreview, 320) + 6 };
+}
+// `drag` is the answer width a divider drag asks for while the preview shares the window; the next layout snaps back.
+function layout(width = frame.clientWidth, drag?: number) {
   const height = frame.clientHeight;
+  const { inside, shared } = sharing(width);
   const showList = sidebar && (!preview || preview.withSidebar);
-  const left = showList && width >= (preview ? 935 : 617) ? Math.min(sideWidth, width - (preview ? 725 : 426)) : 0;
+  const left = showList && width >= (!preview ? 617 : inside ? 1170 : 935)
+    ? Math.min(sideWidth, width - (preview ? 725 : 426)) : 0;
   const body = width - (left ? left + 6 : 0);
-  const mainWidth = preview ? (width < 719 ? 1 : Math.max(360, Math.min(body - 326, preview.answer))) : body;
+  let mainWidth = body;
+  if (preview) {
+    const room = body - 6;
+    if (width < 719) mainWidth = 1;
+    else if (drag !== undefined) mainWidth = Math.min(Math.max(drag, 240), room - 320);
+    else if (!shared) mainWidth = Math.max(360, Math.min(body - 326, preview.answer));
+    else {
+      // Both sides give up half of what is missing, down to 360 for the answer and 320 for the preview.
+      const answer = Math.max(360, inside ? Math.min(preview.answer, 560) : preview.answer);
+      const shortfall = answer + Math.max(preferredPreview, 320) - room;
+      mainWidth = shortfall <= 0 ? answer : Math.min(Math.max(answer - shortfall / 2, 360), room - 320);
+    }
+  }
   return { revision: ++revision, mainWidth, sidebarWidth: left, sidebarPreferred: sideWidth, mainHeight: height,
-    previewWidth: preview ? body - mainWidth - 6 : 0, frame: { width, height, x:0, y:0 }, limited:false };
+    previewWidth: preview ? body - mainWidth - 6 : 0, frame: { width, height, x:0, y:0 }, limited: inside };
 }
 async function changeLayout(showList: boolean, open: boolean) {
   sidebar = showList;
   if (open === !!preview) return layout();
   const before = layout();
   const base = before.frame.width;
-  if (preview && base !== preview.expanded && before.mainWidth === preview.answer) {
+  if (preview && base !== preview.expanded && !sharing(base).shared && before.mainWidth === preview.answer) {
     preferredPreview = before.previewWidth;
   }
   const width = preview ? preview.base : preferredPreview;
@@ -257,6 +279,8 @@ function mock() {
       case "popup_inbox_layout": return changeLayout(args.sidebar, args.preview);
       case "popup_inbox_resize_preview": {
         if (!preview) return layout();
+        // A shared window never remembers a divider drag, as in the app.
+        if (sharing(frame.clientWidth).shared) return layout(frame.clientWidth, args.mainExtent);
         preview.answer = args.mainExtent;
         const current = layout();
         if (current.mainWidth > 1 && preview.expanded > preview.base) {
