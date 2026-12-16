@@ -51,6 +51,17 @@ try {
   assertSame(run('help', 'TODO'), run('todo', 'help'), 'help TODO');
   assertSame(run('help', 'todo', 'add'), run('todo', 'help', 'add'), 'help todo add');
 
+  // The HTML guide: one text whatever the case, and not the help for asking.
+  const htmlGuide = run('help', 'html');
+  assert.equal(htmlGuide.status, 0, htmlGuide.stderr);
+  assert.match(htmlGuide.stdout, /```html preview/);
+  assert.match(htmlGuide.stdout, /--foreground/);
+  assert.notDeepEqual(htmlGuide.stdout, agentHelp.stdout, 'help html printed the help for asking');
+  assertSame(run('help', 'HTML'), htmlGuide, 'help HTML');
+  assertSame(run('help', 'html', 'preview'), htmlGuide, 'help html preview');
+  // The line an Agent reads before it writes one points here, with the name this binary goes by.
+  assert.match(agentHelp.stdout, /`[^`\n]*AskHuman[^`\n]* help html`/);
+
   // Subcommands with no help of their own, and anything else: how to ask, like the bare word.
   for (const word of ['away', 'daemon', 'update', 'mcp', 'cursor', 'nonsense']) {
     assertSame(run('help', word), agentHelp, `help ${word}`);

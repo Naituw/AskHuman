@@ -144,9 +144,10 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
 
 /// 共享：提问参数说明（agent-help 用完整版；scripting-help 取其 `-q`/`-o` 等核心子集）。
 fn ask_arg_lines(lang: Lang) -> Vec<String> {
+    let prog = program_name();
     match lang {
         Lang::En => vec![
-            "  <Message>             Shared description for all questions (optional; use ```html preview for inline sandboxed HTML visuals, plain ```html stays code)".to_string(),
+            format!("  <Message>             Shared description for all questions (optional; Markdown. ```html preview draws inline HTML: run `{prog} help html` before writing one)"),
             "  -f, --file <path>     Attach a file or image to the Message (absolute/relative/~; self-contained .html/.htm files render live in an offline sandbox); repeatable".to_string(),
             "  -q, --question <text> Ask a question; repeatable".to_string(),
             "  -o, --option <text>   Add a predefined answer option after a question".to_string(),
@@ -154,7 +155,7 @@ fn ask_arg_lines(lang: Lang) -> Vec<String> {
             "  --stdin               Read the <Message> from stdin via a quoted heredoc (write the heredoc last on the command line)".to_string(),
         ],
         Lang::Zh => vec![
-            "  <Message>             所有问题的共享描述（可选；用 ```html preview 可原地离线沙箱渲染 HTML 预览，普通 ```html 保持代码展示）".to_string(),
+            format!("  <Message>             所有问题的共享描述（可选；Markdown。```html preview 会内联绘制 HTML，写之前先运行 `{prog} help html`）"),
             "  -f, --file <path>     为 Message 附带文件或图片（绝对/相对/~；自包含 .html/.htm 文件支持离线沙箱实时渲染预览），可多次出现".to_string(),
             "  -q, --question <text> 提出问题，可多次出现".to_string(),
             "  -o, --option <text>   跟随在问题后，添加预定义回答选项".to_string(),
@@ -576,6 +577,9 @@ pub enum HelpRequest {
     /// of its own: how to ask, which is what an Agent that types it is after (the text of
     /// `--agent-help`).
     Asking,
+    /// `AskHuman help html`: how to write an HTML preview (`cli::html_guide`), the one message format
+    /// whose rules an Agent cannot guess.
+    HtmlGuide,
     /// `AskHuman help <subcommand> [more…]`: what `<subcommand> help [more…]` prints.
     Topic { topic: HelpTopic, rest: Vec<String> },
 }
@@ -598,11 +602,15 @@ pub fn help_request(args: &[String], from_mcp: impl FnOnce() -> bool) -> Option<
     if from_mcp() {
         return None;
     }
-    Some(match rest.first().and_then(|word| HelpTopic::parse(word)) {
+    let word = rest.first();
+    Some(match word.and_then(|word| HelpTopic::parse(word)) {
         Some(topic) => HelpRequest::Topic {
             topic,
             rest: rest[1..].to_vec(),
         },
+        None if word.is_some_and(|word| word.eq_ignore_ascii_case("html")) => {
+            HelpRequest::HtmlGuide
+        }
         None => HelpRequest::Asking,
     })
 }
@@ -980,6 +988,43 @@ mod tests {
             request(&["help", "nonsense", "todo"]),
             Some(HelpRequest::Asking)
         );
+    }
+
+    #[test]
+    fn help_html_asks_for_the_html_guide() {
+        for word in ["html", "HTML", "Html"] {
+            assert_eq!(
+                request(&["help", word]),
+                Some(HelpRequest::HtmlGuide),
+                "{word}"
+            );
+        }
+        // What follows the word changes nothing; the guide is one text.
+        assert_eq!(
+            request(&["help", "html", "preview"]),
+            Some(HelpRequest::HtmlGuide)
+        );
+        // Only the word right after `help` counts, and `htm` or `html5` are other words.
+        assert_eq!(
+            request(&["help", "nonsense", "html"]),
+            Some(HelpRequest::Asking)
+        );
+        assert_eq!(request(&["help", "html5"]), Some(HelpRequest::Asking));
+        // The MCP server's child reads the word as the model's own message, as for every other help word.
+        let args = vec!["help".to_string(), "html".to_string()];
+        assert_eq!(help_request(&args, || true), None);
+    }
+
+    #[test]
+    fn the_message_argument_points_at_the_html_guide_in_both_languages() {
+        for lang in [Lang::En, Lang::Zh] {
+            let line = ask_arg_lines(lang).remove(0);
+            assert!(line.starts_with("  <Message>"), "{line}");
+            assert!(line.contains("```html preview"), "{line}");
+            assert!(line.contains(" help html"), "{line}");
+            // The detail lives in the guide, not in the line every Agent reads.
+            assert!(line.len() < 260, "{} bytes: {line}", line.len());
+        }
     }
 
     #[test]
