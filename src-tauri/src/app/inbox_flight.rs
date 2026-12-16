@@ -3,8 +3,8 @@ use super::inbox_window::Mini;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 pub(super) const LABEL: &str = "popup-flight";
@@ -118,6 +118,54 @@ fn bounds(origin: Point, target: Point, top: Point, size: Size, scale: f64) -> (
     (Point::new(x, y), Size::new(width, height))
 }
 
+/// The surface's frame in logical points. `corner` and `extent` are in the pixels of the owner's
+/// display, so that display's own scale turns them into points, whatever the other displays use.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn frame_in_points(
+    corner: Point,
+    extent: Size,
+    scale: f64,
+) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+    (corner.to_logical(scale), extent.to_logical(scale))
+}
+
+/// Puts the surface over `extent` at `corner`, both in the pixels of the owner's display.
+///
+/// tao turns a window's size and position into points with the scale of the display the window is
+/// on right now, and a hidden window counts as being on the main display. Pixels worked out for
+/// another display therefore came out twice as large or half as large, and the surface landed on
+/// the wrong screen. Logical values go through tao unchanged, so the frame is handed over in points.
+#[cfg(target_os = "macos")]
+fn cover(window: &WebviewWindow, corner: Point, extent: Size, scale: f64) -> tauri::Result<()> {
+    let (origin, size) = frame_in_points(corner, extent, scale);
+    // `outer_*` give the points times the window's own scale; dividing by that scale gives them back.
+    let own = window.scale_factor()?;
+    let now_size = window.outer_size()?.to_logical::<f64>(own);
+    let now_origin = window.outer_position()?.to_logical::<f64>(own);
+    let same = |a: f64, b: f64| (a - b).abs() < 0.5;
+    if !same(now_size.width, size.width) || !same(now_size.height, size.height) {
+        window.set_size(size)?;
+    }
+    if !same(now_origin.x, origin.x) || !same(now_origin.y, origin.y) {
+        window.set_position(origin)?;
+    }
+    Ok(())
+}
+
+/// Windows and Linux keep placing the surface in physical pixels, as before. On Windows one pixel
+/// space covers every monitor, so a monitor's pixels and the window's agree; Linux has not been
+/// checked with displays of different scales.
+#[cfg(not(target_os = "macos"))]
+fn cover(window: &WebviewWindow, corner: Point, extent: Size, _scale: f64) -> tauri::Result<()> {
+    if window.outer_size()? != extent {
+        window.set_size(extent)?;
+    }
+    if window.outer_position()? != corner {
+        window.set_position(corner)?;
+    }
+    Ok(())
+}
+
 fn surface(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(LABEL) {
         return Ok(window);
@@ -226,12 +274,7 @@ impl Flight {
         let app = owner.app_handle();
         let window = surface(app)?;
         let extent = Size::new((end.x - corner.x) as u32, (end.y - corner.y) as u32);
-        if window.outer_size()? != extent {
-            window.set_size(extent)?;
-        }
-        if window.outer_position()? != corner {
-            window.set_position(corner)?;
-        }
+        cover(&window, corner, extent, scale)?;
         if plans == previous {
             return Ok(());
         }
@@ -326,5 +369,47 @@ mod tests {
                 assert!((0..extent.height as i32).contains(&(p.y - corner.y)));
             }
         }
+    }
+
+    #[test]
+    fn a_1x_display_keeps_its_pixel_numbers_as_points() {
+        let (origin, size) = frame_in_points(Point::new(3804, 60), Size::new(1002, 732), 1.);
+        assert_eq!((origin.x, origin.y), (3804., 60.));
+        assert_eq!((size.width, size.height), (1002., 732.));
+    }
+
+    #[test]
+    fn a_2x_display_has_half_as_many_points_as_pixels() {
+        // Measured with the small window on the 2x main display of a 3008 x 1692 point screen.
+        let (origin, size) = frame_in_points(Point::new(2680, 60), Size::new(3092, 2154), 2.);
+        assert_eq!((origin.x, origin.y), (1340., 30.));
+        assert_eq!((size.width, size.height), (1546., 1077.));
+    }
+
+    #[test]
+    fn the_surface_stays_on_its_owners_display_whatever_the_scale_of_its_neighbour() {
+        // The small window is at the top right of its display, and the badge starts at the centre.
+        // A 1x display of 1920 x 1080 points to the right of a 2x display of 3008 points ...
+        let (corner, extent) = bounds(
+            Point::new(3968, 540),
+            Point::new(4642, 86),
+            Point::new(3008, 0),
+            Size::new(1920, 1080),
+            1.,
+        );
+        let (origin, size) = frame_in_points(corner, extent, 1.);
+        assert!(origin.x >= 3008. && origin.x + size.width <= 3008. + 1920.);
+        assert!(origin.y >= 0. && origin.y + size.height <= 1080.);
+        // ... and a 2x display of 3008 x 1692 points to the right of a 1x display of 1920 points.
+        let (corner, extent) = bounds(
+            Point::new(6848, 1692),
+            Point::new(9284, 172),
+            Point::new(3840, 60),
+            Size::new(6016, 3324),
+            2.,
+        );
+        let (origin, size) = frame_in_points(corner, extent, 2.);
+        assert!(origin.x >= 1920. && origin.x + size.width <= 1920. + 3008.);
+        assert!(origin.y >= 30. && origin.y + size.height <= 1692.);
     }
 }

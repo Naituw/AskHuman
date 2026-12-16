@@ -655,11 +655,45 @@ async fn restore(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
     main.set_always_on_top(false)
 }
 
+/// What tells one display from another: its position, size and scale together. The position alone
+/// is in the display's own pixels, so a 2x display at 1280 points and a 1x display at 2560 points
+/// both report 2560.
+#[derive(Debug, PartialEq, Eq)]
+struct DisplayId {
+    position: (i32, i32),
+    size: (u32, u32),
+    scale: u64,
+}
+
+impl DisplayId {
+    fn new(position: (i32, i32), size: (u32, u32), scale: f64) -> Self {
+        Self {
+            position,
+            size,
+            scale: scale.to_bits(),
+        }
+    }
+
+    /// The display the window is on, if it is on one.
+    fn of(window: &WebviewWindow) -> Option<Self> {
+        let monitor = window.current_monitor().ok().flatten()?;
+        let (position, size) = (monitor.position(), monitor.size());
+        Some(Self::new(
+            (position.x, position.y),
+            (size.width, size.height),
+            monitor.scale_factor(),
+        ))
+    }
+}
+
 fn return_to_main(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
     let state = app.state::<Mini>();
     if state.requested.load(Ordering::SeqCst) {
-        let monitor = |w: &WebviewWindow| w.current_monitor().ok().flatten().map(|m| *m.position());
-        if app.get_webview_window(LABEL).and_then(|w| monitor(&w)) != monitor(main) {
+        if app
+            .get_webview_window(LABEL)
+            .and_then(|w| DisplayId::of(&w))
+            != DisplayId::of(main)
+        {
             state.cancel_flights(app);
         }
         hide(app);
@@ -947,6 +981,17 @@ mod tests {
         assert_eq!(mini_size(InboxMiniStyle::List, 1, 1024.), (322., 110.));
         assert_eq!(mini_size(InboxMiniStyle::List, 5, 390.), (322., 176.));
         assert_eq!(mini_size(InboxMiniStyle::List, 5, 1024.), (322., 242.));
+    }
+
+    #[test]
+    fn displays_of_different_scales_are_told_apart_even_when_they_report_one_position() {
+        // A 2x display at 1280 points and a 1x display at 2560 points both start at pixel 2560.
+        let retina = DisplayId::new((2560, 0), (2560, 1600), 2.0);
+        let plain = DisplayId::new((2560, 0), (1920, 1080), 1.0);
+        assert_ne!(retina, plain);
+        // Even with the same size in pixels only the scale differs, and it still tells them apart.
+        assert_ne!(retina, DisplayId::new((2560, 0), (2560, 1600), 1.0));
+        assert_eq!(retina, DisplayId::new((2560, 0), (2560, 1600), 2.0));
     }
 
     #[test]
