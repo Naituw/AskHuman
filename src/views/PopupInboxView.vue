@@ -25,7 +25,6 @@ import type { FindParticipant } from "./popup/useFindSession";
 import { groupPages, type HeldPage, type PageRow } from "./popup/requestPageProjection";
 import type { SessionTool } from "./popup/sessionTools";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
-import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useRequestPage } from "./popup/useRequestPage";
 import type { MixedSendPlan } from "./popup/useMixedPageSend";
 import { cancelMembers, discardCategories, totalDiscard, type PageCancelTarget } from "./popup/mixedPageCancel";
@@ -39,6 +38,7 @@ import { formAnimation, measureMini, type FormAnimation, type FormChange } from 
 import { acceptsFiles, DRAG, type DropReport } from "./popup/inboxDrop";
 import { addedCount, createDragLog, describeIgnored, describeResult, NOTICE_MS, resultLog, type DropWords } from "./popup/dropFeedback";
 import { inboxVisibleLeft } from "./popup/inboxCoordinates";
+import { bodyWidthOf, previewLayoutOf, usedWidths } from "./popup/inboxPreviewLayout";
 import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
 import { type Delivery, compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
 import "./popup/workspace.css";
@@ -54,8 +54,10 @@ const rootStyle = computed(() => {
   return { '--inbox-sidebar': `${listWidth.value}px`,
     '--ms': `${motionMs.value}ms`, '--mini-w': `${mini.value.width}px`, '--mini-h': `${mini.value.height}px`, '--mini-nav-h': `${mini.value.navHeight}px`,
     '--inbox-canvas-left': `${c?.left ?? 0}px`,
-    '--inbox-main': c && !frozenCanvas.value && !a?.previewWidth ? 'calc(100vw - var(--inbox-canvas-left))' : `${a?.mainWidth ?? 560}px`,
-    '--inbox-body-width': `${a ? a.mainWidth + (a.previewWidth > 0 ? 6 + a.previewWidth : 0) : 560}px`,
+    // A drawer takes no column: the answer is the whole body, flexible like a window without a preview.
+    '--inbox-main': c && !frozenCanvas.value && (!a?.previewWidth || a.overlay) ? 'calc(100vw - var(--inbox-canvas-left))' : `${a?.mainWidth ?? 560}px`,
+    '--inbox-body-width': `${a ? bodyWidthOf(a) : 560}px`,
+    '--inbox-preview': `${a?.overlay ? a.previewWidth : 0}px`,
     '--inbox-visible-left': `${inboxVisibleLeft(a)}px`,
     '--inbox-visible-width': c && !frozenCanvas.value ? 'calc(100vw - var(--inbox-visible-left))' : `${a?.frame?.width ?? 560}px`,
   };
@@ -470,6 +472,8 @@ const filterDots = computed(() => {
 });
 const listUnread = computed(() => visibleProjects.value.some(group => group.rows.some(r => r.unread)) || filterDots.value.size > 0);
 const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
+// The preview floats over the window as a drawer, and what is left of the window is its scrim (D136).
+const previewDrawer = computed(() => persistent.value && allocation.value?.overlay === true);
 let updatingList: Promise<unknown> = Promise.resolve();
 function updateCompact(arrival: string | null = null, delivery?: Delivery) {
   if (!persistent.value) return;
@@ -851,6 +855,11 @@ const presentedPreviewOwner = () => view.value === "expanded" ? previewOwnerOf(p
 function releasePreview(id: string) {
   members.get(id)!.contexts.ctx.stopPreview(true);
 }
+// The scrim of a floating preview closes it the way the drawer's own close button does.
+function closeFloatingPreview() {
+  const owner = presentedPreviewOwner();
+  if (owner !== null) members.get(owner)?.contexts.ctx.stopPreview();
+}
 
 function nativeSyncTarget(representative: string) {
   return previewOwnerOf(visitKeyOf(representative)) ?? representative;
@@ -911,11 +920,6 @@ function syncPresentedPreview(representative: string) {
   return nativePending ? nativePending.then(sync) : sync();
 }
 
-function previewLayoutFor(layout: InboxLayout): PreviewLayout {
-  return { revision: layout.revision, mainWidth: layout.mainWidth, mainHeight: layout.mainHeight,
-    side: layout.previewWidth > 0 ? layout.limited ? "inside" : "right" : "closed" };
-}
-
 let pendingPreviewResize: (() => boolean) | undefined;
 let ignoredPreviewResizeRevision = -1;
 
@@ -951,7 +955,7 @@ async function requestPreview(id: string, open: boolean, extent?: number, finish
     }
   });
   if (!result || !stillCurrent()) throw "preview geometry changed";
-  return previewLayoutFor(result);
+  return previewLayoutOf(result);
 }
 
 function scopeFor(id: string): PopupScope {
@@ -1049,10 +1053,8 @@ async function geometry(arrival = false, form: Form = {}) {
       // main canvas origin remains identical in both layouts, including the handoff frame.
       const main = root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`);
       const body = root.value?.querySelector<HTMLElement>(".inbox-body");
-      const bodyWidth = body?.getBoundingClientRect().width || current.mainWidth + (current.previewWidth > 0 ? 6 + current.previewWidth : 0);
-      const mainWidth = main?.getBoundingClientRect().width || (current.previewWidth > 0 ? current.mainWidth : bodyWidth);
-      allocation.value = { ...current, mainWidth,
-        previewWidth: current.previewWidth > 0 ? Math.max(1, bodyWidth - mainWidth - 6) : 0,
+      allocation.value = { ...current,
+        ...usedWidths(current, { body: body?.getBoundingClientRect().width, main: main?.getBoundingClientRect().width }),
         canvas: { ...current.canvas, frozen: true } };
       await nextTick();
       // Force the pin to be applied before the native command changes WebKit's viewport.
@@ -2576,6 +2578,12 @@ onBeforeUnmount(() => {
     @scroll.capture="($event.target as Element).classList.contains('inbox-navigation') && retargetWorkspace()"
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
+    <!-- A preview that floats over the window leaves the rest of it, Sidebar included, as a scrim; clicking it closes the preview.
+         The strip along the top stays the window's title strip: it moves the window and does not close anything. -->
+    <template v-if="previewDrawer">
+      <button class="workspace-scrim preview-scrim" type="button" tabindex="-1" :aria-label="t('popup.preview.close')" @click="closeFloatingPreview"></button>
+      <div class="preview-scrim-drag" data-tauri-drag-region aria-hidden="true"></div>
+    </template>
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"

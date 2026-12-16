@@ -8,6 +8,8 @@ pub enum Side {
     Closed,
     Right,
     Inside,
+    /// A drawer over the persistent inbox window; the classic popup never has one.
+    Overlay,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {

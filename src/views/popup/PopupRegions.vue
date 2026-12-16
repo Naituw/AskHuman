@@ -8,6 +8,7 @@ import type { NoteVisitFind } from "./noteVisitFind";
 import { useNoteVisitLayout } from "./useNoteVisitLayout";
 import { newComposerDockTargetId } from "./composerDock";
 import { frozenMainStyle } from "./usePreviewDivider";
+import { previewSide } from "./inboxPreviewLayout";
 import MemberProvider from "./MemberProvider.vue";
 import PopupFrame from "./PopupFrame.vue";
 import PopupNavbar from "./PopupNavbar.vue";
@@ -169,19 +170,21 @@ const shownPreview = computed(() => {
   // that request). Until native has prepared the new window the old one is still on screen and the page is pinned to
   // it; closing the side ahead of that lets the main column spread over the wide window and clamps the reader's place.
   return {
-    side: allocation && allocation.previewWidth > 0 ? allocation.limited ? "inside" : "right" : "closed",
+    side: previewSide(allocation),
     mainWidth: allocation?.mainWidth ?? facePage.value.previewLayout.value.mainWidth,
     revision: allocation?.revision ?? 0,
+    previewWidth: allocation?.overlay ? allocation.previewWidth : undefined,
   } as const;
 });
 const shellStyle = computed(() => {
   const allocation = representative.value.scope?.layout?.value;
   const fixed = !!allocation?.canvas && allocation.canvas.frozen !== false;
-  const open = shownPreview.value.side !== "closed";
-  return { gridTemplateColumns: open
+  // A drawer is no column of the shell: the answer keeps all of it and the preview floats over its right edge.
+  const split = shownPreview.value.side !== "closed" && shownPreview.value.side !== "overlay";
+  return { gridTemplateColumns: split
     ? `${allocation?.mainWidth ?? shownPreview.value.mainWidth}px 6px ${fixed ? `${allocation!.previewWidth}px` : "minmax(0, 1fr)"}`
     : fixed ? `${allocation!.mainWidth}px` : "minmax(0, 1fr)",
-    gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: open ? "'main divider preview'" : "'main'" };
+    gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: split ? "'main divider preview'" : "'main'" };
 });
 const mainTransitionStyle = computed(() => frozenMainStyle(facePage.value.previewTransition.value));
 const find = computed(() => props.visitFind ? props.visitFind.session : facePage.value.find.value);
@@ -198,6 +201,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
   <PopupFrame
     v-else
     :shell-style="shellStyle"
+    :data-preview-side="shownPreview.side"
     :flat-notes="flatNotes"
     :main-transition-style="mainTransitionStyle"
     :cmd-held="facePage.cmdHeld.value"

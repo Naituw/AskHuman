@@ -14,9 +14,12 @@ export type PreviewItem = number | "reply" | BlockPreviewItem | TodoPreviewItem;
 
 export interface PreviewLayout {
   revision: number;
-  side: "closed" | "right" | "inside";
+  /** `overlay` is a drawer on the persistent window's right edge: it takes nothing from `mainWidth`. */
+  side: "closed" | "right" | "inside" | "overlay";
   mainWidth: number;
   mainHeight: number;
+  /** The drawer's width; only an `overlay` layout carries it. */
+  previewWidth?: number;
 }
 export type PreviewDelegate = (open: boolean, mainExtent?: number, finished?: boolean) => Promise<PreviewLayout>;
 
