@@ -17,26 +17,62 @@ pub enum SpawnPolicy {
     Replace,
 }
 
-pub async fn spawn_detached(policy: SpawnPolicy) -> std::io::Result<()> {
+/// Outcome of a daemon spawn request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnOutcome {
+    /// Left an already-running managed job in place so the caller can wait for it or replace it if wedged.
+    ReusedAlive { pid: Option<u32> },
+    /// Started a new daemon under the platform service manager (macOS launchd).
+    StartedManaged { pid: Option<u32> },
+    /// Spawned an unmanaged detached process (Linux, Windows, or macOS headless fallback).
+    StartedDetached,
+}
+
+impl SpawnOutcome {
+    pub fn pid(self) -> Option<u32> {
+        match self {
+            Self::ReusedAlive { pid } | Self::StartedManaged { pid } => pid,
+            Self::StartedDetached => None,
+        }
+    }
+
+    pub fn is_managed(self) -> bool {
+        matches!(self, Self::ReusedAlive { .. } | Self::StartedManaged { .. })
+    }
+}
+
+/// Classification of a managed daemon process that exited before becoming ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessExit {
+    /// Exited with status 0 (for example, lost `daemon.lock` to a sibling or finished draining).
+    Clean(String),
+    /// Exited with a non-zero status/signal or disappeared from launchd.
+    Failed(String),
+}
+
+pub async fn spawn_detached(
+    policy: SpawnPolicy,
+    spawn_lock: std::sync::Arc<crate::file_lock::FileLock>,
+) -> std::io::Result<SpawnOutcome> {
     crate::development::routing::guard_fixture_program(
         crate::executable::launch_path()?.as_os_str(),
     )?;
     #[cfg(target_os = "macos")]
     {
-        tokio::task::spawn_blocking(move || start_macos_daemon(policy))
-            .await
-            .map_err(std::io::Error::other)?
+        // Keep the lock held inside the blocking worker so cancelling the caller future cannot
+        // release `spawn.lock` while `launchctl` is still running.
+        spawn_blocking_holding_lock(spawn_lock, move || start_macos_daemon(policy)).await
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = policy; // Other platforms have no service manager to consult; a duplicate daemon
-                    // loses the single-instance `daemon.lock` and exits on its own.
+    let _ = (policy, spawn_lock); // Other platforms have no service manager to consult; a duplicate
+                                  // daemon loses the single-instance `daemon.lock` and exits on its own.
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        spawn_plain_detached()
+        spawn_plain_detached().map(|()| SpawnOutcome::StartedDetached)
     }
     #[cfg(windows)]
     {
-        spawn_windows_detached()
+        spawn_windows_detached().map(|()| SpawnOutcome::StartedDetached)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -45,6 +81,23 @@ pub async fn spawn_detached(policy: SpawnPolicy) -> std::io::Result<()> {
             "daemon spawning is unsupported on this platform",
         ))
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn spawn_blocking_holding_lock<T, F>(
+    spawn_lock: std::sync::Arc<crate::file_lock::FileLock>,
+    work: F,
+) -> std::io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::io::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let _lock = spawn_lock;
+        work()
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 #[cfg(windows)]
@@ -275,25 +328,31 @@ fn gui_domain_exists(domain: &str) -> std::io::Result<bool> {
 #[cfg(target_os = "macos")]
 fn launchctl_error(action: &str, output: &std::process::Output) -> std::io::Error {
     let stderr = String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(1024)]);
-    std::io::Error::other(format!(
-        "launchctl {action} failed ({}): {}",
-        output.status,
-        stderr.trim().replace('\n', " ")
-    ))
+    let detail = stderr.trim().replace('\n', " ");
+    let message = format!("launchctl {action} failed ({}): {detail}", output.status);
+    let permission_denied = output.status.code() == Some(13)
+        || detail.contains("Permission denied")
+        || detail.contains("Operation not permitted");
+    if permission_denied {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, message)
+    } else {
+        std::io::Error::other(message)
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn start_macos_daemon(policy: SpawnPolicy) -> std::io::Result<()> {
+fn start_macos_daemon(policy: SpawnPolicy) -> std::io::Result<SpawnOutcome> {
     use std::time::{Duration, Instant};
 
     let domain = gui_domain();
     let deadline = Instant::now() + Duration::from_secs(6);
-    let started = retry_gui_launch(
+    let mut stage = LaunchStage::Prepare;
+    let launched = retry_gui_launch_outcome(
         || {
             if !gui_domain_exists(&domain)? {
-                return Ok(false);
+                return Ok(None);
             }
-            spawn_via_gui_launchd(&domain, policy, false).map(|()| true)
+            spawn_via_gui_launchd(&domain, policy, false, &mut stage).map(Some)
         },
         || {
             if Instant::now() >= deadline {
@@ -303,32 +362,398 @@ fn start_macos_daemon(policy: SpawnPolicy) -> std::io::Result<()> {
             true
         },
     )?;
-    if started {
-        Ok(())
-    } else {
-        spawn_plain_detached()
+    match launched {
+        Some(outcome) => Ok(outcome),
+        None => spawn_plain_detached().map(|()| SpawnOutcome::StartedDetached),
     }
 }
 
 #[cfg(target_os = "macos")]
-fn retry_gui_launch(
-    mut attempt: impl FnMut() -> std::io::Result<bool>,
+fn retry_gui_launch_outcome<T>(
+    mut attempt: impl FnMut() -> std::io::Result<Option<T>>,
     mut retry: impl FnMut() -> bool,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Option<T>> {
     loop {
         let result = attempt();
-        if matches!(result, Ok(true)) || !retry() {
+        let done = match &result {
+            Ok(Some(_)) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            _ => false,
+        };
+        if done || !retry() {
             return result;
         }
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+fn retry_gui_launch(
+    mut attempt: impl FnMut() -> std::io::Result<bool>,
+    retry: impl FnMut() -> bool,
+) -> std::io::Result<bool> {
+    retry_gui_launch_outcome(|| attempt().map(|ready| ready.then_some(())), retry)
+        .map(|ready| ready.is_some())
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn start_macos_gui_successor() -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+
     crate::development::routing::guard_fixture_program(
         crate::executable::launch_path()?.as_os_str(),
     )?;
-    spawn_via_gui_launchd(&gui_domain(), SpawnPolicy::Replace, true)
+    start_macos_gui_successor_with(&super::lifecycle::spawn_lock_path(), || {
+        let domain = gui_domain();
+        let config_dir = crate::paths::config_dir();
+        let label = instance_launchd_label(&config_dir);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut stage = LaunchStage::Prepare;
+        let launched = retry_gui_launch_outcome(
+            || {
+                if !gui_domain_exists(&domain)? {
+                    return Ok(None);
+                }
+                let outcome =
+                    spawn_via_gui_launchd(&domain, SpawnPolicy::Replace, true, &mut stage)?;
+                let pid = outcome.pid().or_else(|| {
+                    launchd_job(&domain, &label)
+                        .as_deref()
+                        .and_then(launchd_print_pid)
+                });
+                Ok(Some(pid))
+            },
+            || {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                true
+            },
+        )?;
+        let Some(pid) = launched else {
+            return Err(std::io::Error::other(
+                "GUI launchd domain is unavailable for Aqua successor",
+            ));
+        };
+        pid.ok_or_else(|| {
+            std::io::Error::other("launchd did not report a PID for the Aqua successor")
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn start_macos_gui_successor_with(
+    spawn_lock: &std::path::Path,
+    mut launch: impl FnMut() -> std::io::Result<u32>,
+) -> std::io::Result<()> {
+    // Non-blocking lock: never hold daemon.lock while waiting on another starter.
+    let Some(_guard) = crate::file_lock::FileLock::try_exclusive(spawn_lock)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "another process is already starting the daemon",
+        ));
+    };
+    let pid = launch()?;
+    if pid == 0 {
+        return Err(std::io::Error::other(
+            "launchd did not report a valid PID for the Aqua successor",
+        ));
+    }
+    Ok(())
+}
+
+/// Inspect whether a managed daemon process has exited since launch (macOS) off the async thread.
+pub(crate) async fn spawned_process_exited_async(expected_pid: Option<u32>) -> Option<ProcessExit> {
+    #[cfg(target_os = "macos")]
+    {
+        tokio::task::spawn_blocking(move || spawned_process_exited(expected_pid))
+            .await
+            .ok()
+            .flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = expected_pid;
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawned_process_exited(expected_pid: Option<u32>) -> Option<ProcessExit> {
+    let domain = gui_domain();
+    let label = instance_launchd_label(&crate::paths::config_dir());
+    classify_process_exit(
+        launchd_query_job(&domain, &label).ok().as_ref(),
+        expected_pid,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn classify_process_exit(
+    query: Option<&LaunchdJobQuery>,
+    expected_pid: Option<u32>,
+) -> Option<ProcessExit> {
+    match query {
+        Some(LaunchdJobQuery::NotLoaded) => Some(ProcessExit::Failed(
+            "launchd job is no longer loaded".to_string(),
+        )),
+        Some(LaunchdJobQuery::Loaded(snap))
+            if snap.pid.is_none()
+                && snap.state.as_deref() == Some("not running")
+                && (snap.runs.unwrap_or(0) >= 1 || expected_pid.is_some()) =>
+        {
+            if snap.last_exit_code.as_deref() == Some("0") {
+                Some(ProcessExit::Clean(snap.format_summary()))
+            } else {
+                Some(ProcessExit::Failed(snap.format_summary()))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Collect a privacy-safe diagnostic summary of the managed service state off the async thread.
+pub(crate) async fn startup_diagnostic_async() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::task::spawn_blocking(startup_diagnostic),
+        )
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+        .flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn startup_diagnostic() -> Option<String> {
+    let domain = gui_domain();
+    let label = instance_launchd_label(&crate::paths::config_dir());
+    let job_result = launchd_query_job(&domain, &label);
+    let domain_listing = launchctl_print(&domain);
+    match &job_result {
+        Ok(job) => format_startup_diagnostic(Some(job), None, domain_listing.as_deref()),
+        Err(error) => {
+            format_startup_diagnostic(None, Some(error.kind()), domain_listing.as_deref())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LaunchdJobQuery {
+    NotLoaded,
+    Loaded(LaunchdJobSnapshot),
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LaunchdJobSnapshot {
+    pid: Option<u32>,
+    state: Option<String>,
+    runs: Option<u64>,
+    last_exit_code: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl LaunchdJobSnapshot {
+    fn is_pending_start(&self) -> bool {
+        self.pid.is_none() && matches!(self.state.as_deref(), Some("spawn scheduled" | "submitted"))
+    }
+
+    fn format_summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(state) = &self.state {
+            parts.push(format!("state={state}"));
+        }
+        if let Some(pid) = self.pid {
+            parts.push(format!("pid={pid}"));
+        }
+        if let Some(runs) = self.runs {
+            parts.push(format!("runs={runs}"));
+        }
+        if let Some(exit_code) = &self.last_exit_code {
+            parts.push(format!("last_exit_code={exit_code}"));
+        }
+        if parts.is_empty() {
+            "state=unknown".to_string()
+        } else {
+            parts.join(" ")
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchStage {
+    /// Inspect the existing service and, if rebuilding, write the plist and boot out any stale job.
+    Prepare,
+    /// Plist written and stale job booted out (if any); waiting for `launchctl bootstrap`.
+    Bootstrap,
+    /// Service is registered; waiting for explicit `launchctl kickstart -p`.
+    Kickstart,
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_job_snapshot(text: &str) -> LaunchdJobSnapshot {
+    let mut snap = LaunchdJobSnapshot::default();
+    for line in text.lines() {
+        // Top-level service properties are indented by exactly one tab; nested blocks use two+.
+        if !line.starts_with('\t') || line.starts_with("\t\t") {
+            continue;
+        }
+        let key_val = &line[1..];
+        if snap.pid.is_none() {
+            if let Some(v) = key_val.strip_prefix("pid = ") {
+                snap.pid = v.trim().parse().ok();
+                continue;
+            }
+        }
+        if snap.state.is_none() {
+            if let Some(v) = key_val.strip_prefix("state = ") {
+                snap.state = Some(v.trim().to_string());
+                continue;
+            }
+        }
+        if snap.runs.is_none() {
+            if let Some(v) = key_val.strip_prefix("runs = ") {
+                snap.runs = v.trim().parse().ok();
+                continue;
+            }
+        }
+        if snap.last_exit_code.is_none() {
+            if let Some(v) = key_val.strip_prefix("last exit code = ") {
+                snap.last_exit_code = Some(v.trim().to_string());
+            }
+        }
+    }
+    snap
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_domain_on_demand_count(listing: &str) -> Option<u64> {
+    for line in listing.lines() {
+        if !line.starts_with('\t') || line.starts_with("\t\t") {
+            continue;
+        }
+        if let Some(v) = line[1..].strip_prefix("on-demand count = ") {
+            return v.trim().parse().ok();
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn parse_kickstart_pid(stdout: &str) -> Option<u32> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Newer macOS prints a bare PID ("62395"); earlier releases print a colon-prefixed line
+    // ("service spawned with pid: 8675309" / "service already running: 1234").
+    let candidate = if let Some((prefix, rest)) = trimmed.split_once(':') {
+        if !prefix.trim_start().starts_with("service ") {
+            return None;
+        }
+        rest.trim()
+    } else {
+        trimmed
+    };
+    candidate.parse::<u32>().ok().filter(|&pid| pid > 0)
+}
+
+#[cfg(target_os = "macos")]
+fn format_startup_diagnostic(
+    job: Option<&LaunchdJobQuery>,
+    job_error: Option<std::io::ErrorKind>,
+    domain_listing: Option<&str>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    match job {
+        Some(LaunchdJobQuery::NotLoaded) => parts.push("job=not loaded".to_string()),
+        Some(LaunchdJobQuery::Loaded(snap)) => parts.push(snap.format_summary()),
+        None => {
+            if let Some(kind) = job_error {
+                let label = match kind {
+                    std::io::ErrorKind::PermissionDenied => "permission_denied",
+                    _ => "query_failed",
+                };
+                parts.push(format!("launchctl_error={label}"));
+            }
+        }
+    }
+    if let Some(count) = domain_listing
+        .and_then(launchd_domain_on_demand_count)
+        .filter(|&n| n > 0)
+    {
+        parts.push(format!("on_demand_count={count}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_gui_job_step(
+    policy: SpawnPolicy,
+    stage: &mut LaunchStage,
+    query_job: &mut impl FnMut() -> std::io::Result<LaunchdJobQuery>,
+    write_plist: &mut impl FnMut() -> std::io::Result<()>,
+    bootout: &mut impl FnMut() -> std::io::Result<()>,
+    bootstrap: &mut impl FnMut() -> std::io::Result<()>,
+    kickstart: &mut impl FnMut() -> std::io::Result<Option<u32>>,
+) -> std::io::Result<SpawnOutcome> {
+    if *stage == LaunchStage::Prepare {
+        let query = query_job()?;
+        let needs_bootout = match (policy, query) {
+            (SpawnPolicy::ReuseAlive, LaunchdJobQuery::Loaded(snap)) if snap.pid.is_some() => {
+                return Ok(SpawnOutcome::ReusedAlive { pid: snap.pid });
+            }
+            (SpawnPolicy::ReuseAlive, LaunchdJobQuery::Loaded(snap)) if snap.is_pending_start() => {
+                // Preserve the existing registration and satisfy on-demand launchd with an explicit kickstart.
+                *stage = LaunchStage::Kickstart;
+                false
+            }
+            (SpawnPolicy::ReuseAlive, LaunchdJobQuery::Loaded(snap))
+                if snap.state.as_deref() != Some("not running") =>
+            {
+                let state = snap.state.as_deref().unwrap_or("unknown");
+                return Err(std::io::Error::other(format!(
+                    "launchd job is in transitional state '{state}'"
+                )));
+            }
+            // Rebuild an inactive job under spawn.lock to refresh plist/env and clear launchd's
+            // 10-second ThrottleInterval history.
+            (SpawnPolicy::ReuseAlive | SpawnPolicy::Replace, LaunchdJobQuery::Loaded(_)) => true,
+            (SpawnPolicy::ReuseAlive | SpawnPolicy::Replace, LaunchdJobQuery::NotLoaded) => false,
+        };
+        if *stage == LaunchStage::Prepare {
+            write_plist()?;
+            if needs_bootout {
+                bootout()?;
+            }
+            *stage = LaunchStage::Bootstrap;
+        }
+    }
+
+    if *stage == LaunchStage::Bootstrap {
+        bootstrap()?;
+        *stage = LaunchStage::Kickstart;
+    }
+
+    match kickstart() {
+        Ok(pid) => Ok(SpawnOutcome::StartedManaged { pid }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // The service disappeared before kickstart ran; re-inspect and re-register on retry.
+            *stage = LaunchStage::Prepare;
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The account's home directory from the user database. Unlike `$HOME` it cannot be overridden
@@ -406,20 +831,19 @@ fn instance_launchd_label(config_dir: &std::path::Path) -> String {
     launchd_label(config_dir, isolated)
 }
 
-/// Bootstraps a `daemon run` job in the `gui/<uid>` launchd domain so the daemon lands in the
-/// Aqua session.
+/// Bootstraps and explicitly kickstarts a `daemon run` job in the `gui/<uid>` launchd domain so
+/// the daemon lands in the Aqua session even when the domain is in on-demand-only mode.
 ///
 /// Forwards HOME / TMPDIR / PATH and every `ASKHUMAN_*` environment variable (the pinned target,
-/// mock API bases, ...), which keeps the semantics of perf and isolated callers. Returns `Ok(())`
-/// on success, otherwise `Err` (the caller falls back).
+/// mock API bases, ...), which keeps the semantics of perf and isolated callers.
 #[cfg(target_os = "macos")]
 fn spawn_via_gui_launchd(
     domain: &str,
     policy: SpawnPolicy,
     wait_for_handoff: bool,
-) -> std::io::Result<()> {
+    stage: &mut LaunchStage,
+) -> std::io::Result<SpawnOutcome> {
     use super::lifecycle;
-    use std::process::{Command, Stdio};
 
     let exe = crate::executable::launch_path()?;
     let log = lifecycle::log_path();
@@ -431,15 +855,7 @@ fn spawn_via_gui_launchd(
     let label = instance_launchd_label(&config_dir);
     let plist_path = config_dir.join("daemon-launchd.plist");
 
-    // `bootout` below is a SIGTERM (then SIGKILL after the job's 5s exit timeout) for a job whose
-    // process is still alive, and the daemon it would hit is almost always one a sibling client
-    // started a moment ago. Never tear an alive job down on the reuse path; the caller keeps
-    // polling the socket and picks that instance up as it becomes ready.
-    if policy == SpawnPolicy::ReuseAlive && launchd_job_alive(domain, &label) {
-        return Ok(());
-    }
-
-    // 透传隔离/配置相关 env：HOME/TMPDIR/PATH + 全部 ASKHUMAN_*。
+    // Forward isolation/configuration environment variables: HOME/TMPDIR/PATH + all ASKHUMAN_*.
     let mut env_xml = String::new();
     for key in ["HOME", "TMPDIR", "PATH"] {
         if key == "HOME" {
@@ -461,24 +877,16 @@ fn spawn_via_gui_launchd(
         &env_xml,
         wait_for_handoff,
     );
-    std::fs::write(&plist_path, plist)?;
 
-    // 自清理：先 bootout 上次残留的任务（正常已退出；`Replace` 时可能仍在跑，SIGTERM 由 daemon 的
-    // 信号处理走 graceful 退出），再 bootstrap 新的（RunAtLoad 立即启动）。
-    launchd_bootout(domain, &label);
-    let output = Command::new("/bin/launchctl")
-        .args(["bootstrap", domain])
-        .arg(&plist_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()?;
-    if output.status.success()
-        || (policy == SpawnPolicy::ReuseAlive && launchd_job_alive(domain, &label))
-    {
-        Ok(())
-    } else {
-        Err(launchctl_error("bootstrap GUI domain", &output))
-    }
+    launch_gui_job_step(
+        policy,
+        stage,
+        &mut || launchd_query_job(domain, &label),
+        &mut || std::fs::write(&plist_path, &plist),
+        &mut || launchd_bootout_checked(domain, &label),
+        &mut || launchd_bootstrap(domain, &plist_path),
+        &mut || launchd_kickstart(domain, &label),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -494,6 +902,9 @@ fn launchd_plist_contents(
     } else {
         ""
     };
+    // Omit RunAtLoad: macOS defers RunAtLoad when the GUI domain is in on-demand-only mode, and
+    // pairing RunAtLoad with an explicit kickstart triggers a 10-second ThrottleInterval block if
+    // the first run exits quickly. Always start the dynamic runtime job via explicit `kickstart`.
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -507,8 +918,6 @@ fn launchd_plist_contents(
         <string>daemon</string>
         <string>run</string>{handoff_arg}
     </array>
-    <key>RunAtLoad</key>
-    <true/>
     <key>ProcessType</key>
     <string>Interactive</string>
     <key>StandardOutPath</key>
@@ -564,14 +973,87 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Ask launchd whether the daemon job's process is currently alive. A job that is not loaded or
-/// has exited (`state = not running`, no `pid = …`) is not alive; a failing `launchctl` is
-/// treated as "not alive" so the caller falls through to the regular bootstrap path.
+/// Query `launchctl print <domain>/<label>`, distinguishing "not loaded" (exit 113) from
+/// permission or other launchctl errors.
 #[cfg(target_os = "macos")]
-fn launchd_job_alive(domain: &str, label: &str) -> bool {
-    launchd_job(domain, label)
-        .as_deref()
-        .is_some_and(launchd_print_reports_alive)
+fn launchd_query_job(domain: &str, label: &str) -> std::io::Result<LaunchdJobQuery> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("/bin/launchctl")
+        .args(["print", &format!("{domain}/{label}")])
+        .stdin(Stdio::null())
+        .output()?;
+    match output.status.code() {
+        Some(0) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            Ok(LaunchdJobQuery::Loaded(launchd_job_snapshot(&stdout)))
+        }
+        // launchctl's "Could not find service" status.
+        Some(113) => Ok(LaunchdJobQuery::NotLoaded),
+        _ => Err(launchctl_error("print service", &output)),
+    }
+}
+
+/// Register a plist with the user's GUI launchd domain.
+#[cfg(target_os = "macos")]
+fn launchd_bootstrap(domain: &str, plist_path: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("/bin/launchctl")
+        .args(["bootstrap", domain])
+        .arg(plist_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(launchctl_error("bootstrap GUI domain", &output))
+    }
+}
+
+/// Remove a job from the domain, tolerating an already-absent service (113 / 3) while surfacing
+/// permission or domain failures.
+#[cfg(target_os = "macos")]
+fn launchd_bootout_checked(domain: &str, label: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("/bin/launchctl")
+        .args(["bootout", &format!("{domain}/{label}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()?;
+    match output.status.code() {
+        // 0 = removed; 113 = Could not find service; 3 = No such process (already gone).
+        Some(0 | 3 | 113) => Ok(()),
+        _ => Err(launchctl_error("bootout service", &output)),
+    }
+}
+
+/// Explicitly demand immediate execution of a registered service without killing a live process.
+#[cfg(target_os = "macos")]
+fn launchd_kickstart(domain: &str, label: &str) -> std::io::Result<Option<u32>> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("/bin/launchctl")
+        .args(["kickstart", "-p", &format!("{domain}/{label}")])
+        .stdin(Stdio::null())
+        .output()?;
+    match output.status.code() {
+        Some(0) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            Ok(parse_kickstart_pid(&stdout))
+        }
+        // launchctl's "Could not find service" status: signal the stage machine to re-register.
+        Some(113) => {
+            let error = launchctl_error("kickstart service", &output);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                error.to_string(),
+            ))
+        }
+        _ => Err(launchctl_error("kickstart service", &output)),
+    }
 }
 
 /// `launchctl print <target>` for a domain or a service in it; `None` when launchd does not know the target.
@@ -993,7 +1475,10 @@ mod tests {
         assert!(plist.contains(&format!("<string>{DAEMON_LAUNCHD_LABEL}</string>")));
         assert!(plist.contains("<string>daemon</string>"));
         assert!(plist.contains("<string>run</string>"));
-        assert!(plist.contains("<key>RunAtLoad</key>"));
+        assert!(
+            !plist.contains("<key>RunAtLoad</key>"),
+            "runtime dynamic plist must be started via explicit kickstart rather than RunAtLoad"
+        );
         assert!(plist.contains("<string>Interactive</string>"));
         assert!(plist.contains("/Applications/A&amp;B/AskHuman"));
         assert!(plist.contains("/Users/test/log&lt;1&gt;"));
@@ -1306,6 +1791,855 @@ mod tests {
         );
         assert!(instance.starts_with(&instance_label_prefix()));
         assert!(!production.starts_with(&instance_label_prefix()));
+    }
+
+    fn loaded_snapshot(
+        pid: Option<u32>,
+        state: Option<&str>,
+        runs: Option<u64>,
+        last_exit_code: Option<&str>,
+    ) -> LaunchdJobQuery {
+        LaunchdJobQuery::Loaded(LaunchdJobSnapshot {
+            pid,
+            state: state.map(str::to_owned),
+            runs,
+            last_exit_code: last_exit_code.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn not_loaded_job_bootstraps_and_explicitly_kickstarts() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let outcome = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(LaunchdJobQuery::NotLoaded)
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(4242))
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SpawnOutcome::StartedManaged { pid: Some(4242) });
+        assert_eq!(
+            actions.into_inner(),
+            ["query", "write", "bootstrap", "kickstart"]
+        );
+    }
+
+    #[test]
+    fn inactive_job_rebuilds_and_explicitly_kickstarts() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let outcome = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(
+                    None,
+                    Some("not running"),
+                    Some(1),
+                    Some("0"),
+                ))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(4343))
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SpawnOutcome::StartedManaged { pid: Some(4343) });
+        assert_eq!(
+            actions.into_inner(),
+            ["query", "write", "bootout", "bootstrap", "kickstart"]
+        );
+    }
+
+    #[test]
+    fn pending_scheduled_job_kickstarts_without_bootout_on_reuse() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let outcome = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(
+                    None,
+                    Some("spawn scheduled"),
+                    Some(0),
+                    Some("(never exited)"),
+                ))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(4444))
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SpawnOutcome::StartedManaged { pid: Some(4444) });
+        assert_eq!(actions.into_inner(), ["query", "kickstart"]);
+    }
+
+    #[test]
+    fn running_job_with_pid_is_reused_without_bootout_or_kickstart() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let outcome = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(Some(99), Some("running"), Some(1), None))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(100))
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SpawnOutcome::ReusedAlive { pid: Some(99) });
+        assert_eq!(actions.into_inner(), ["query"]);
+    }
+
+    #[test]
+    fn query_error_stops_without_destructive_bootout() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let err = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "launchctl print service failed",
+                ))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(1))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(actions.into_inner(), ["query"]);
+    }
+
+    #[test]
+    fn transitional_removing_state_returns_error_without_bootout_or_kickstart() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let err = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(None, Some("removing"), Some(1), Some("0")))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(1))
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("removing"));
+        assert_eq!(actions.into_inner(), ["query"]);
+        assert_eq!(stage, LaunchStage::Prepare);
+    }
+
+    #[test]
+    fn bootout_failure_stops_before_bootstrap() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let err = launch_gui_job_step(
+            SpawnPolicy::Replace,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(Some(99), Some("running"), Some(1), None))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "bootout refused",
+                ))
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(1))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(stage, LaunchStage::Prepare);
+        assert_eq!(actions.into_inner(), ["query", "write", "bootout"]);
+    }
+
+    #[test]
+    fn bootstrap_failure_retries_only_bootstrap_without_repeating_bootout() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let mut bootstrap_calls = 0;
+
+        let first = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(
+                    None,
+                    Some("not running"),
+                    Some(1),
+                    Some("0"),
+                ))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                bootstrap_calls += 1;
+                if bootstrap_calls == 1 {
+                    Err(std::io::Error::other(
+                        "Bootstrap failed: 5: Input/output error",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(5150))
+            },
+        );
+        assert!(first.is_err());
+        assert_eq!(stage, LaunchStage::Bootstrap);
+
+        let second = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(LaunchdJobQuery::NotLoaded)
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                bootstrap_calls += 1;
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(5150))
+            },
+        )
+        .unwrap();
+        assert_eq!(second, SpawnOutcome::StartedManaged { pid: Some(5150) });
+        assert_eq!(
+            actions.into_inner(),
+            [
+                "query",
+                "write",
+                "bootout",
+                "bootstrap",
+                "bootstrap",
+                "kickstart"
+            ]
+        );
+    }
+
+    #[test]
+    fn kickstart_not_found_resets_stage_to_prepare_for_reregistration() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let mut kickstart_calls = 0;
+
+        let first = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(LaunchdJobQuery::NotLoaded)
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                kickstart_calls += 1;
+                if kickstart_calls == 1 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "Could not find service",
+                    ))
+                } else {
+                    Ok(Some(7272))
+                }
+            },
+        );
+        assert_eq!(first.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(stage, LaunchStage::Prepare);
+
+        let second = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(LaunchdJobQuery::NotLoaded)
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                kickstart_calls += 1;
+                Ok(Some(7272))
+            },
+        )
+        .unwrap();
+        assert_eq!(second, SpawnOutcome::StartedManaged { pid: Some(7272) });
+        assert_eq!(
+            actions.into_inner(),
+            [
+                "query",
+                "write",
+                "bootstrap",
+                "kickstart",
+                "query",
+                "write",
+                "bootstrap",
+                "kickstart"
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_gui_launch_stops_immediately_on_permission_denied() {
+        let mut attempts = 0;
+        let mut retries = 0;
+        let err = retry_gui_launch_outcome::<()>(
+            || {
+                attempts += 1;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "launchctl denied",
+                ))
+            },
+            || {
+                retries += 1;
+                true
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(attempts, 1);
+        assert_eq!(retries, 0);
+    }
+
+    #[test]
+    fn gui_successor_refuses_to_launch_while_spawn_lock_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("spawn.lock");
+        let _held = crate::file_lock::FileLock::try_exclusive(&lock_path)
+            .unwrap()
+            .unwrap();
+        let mut launched = false;
+        let err = start_macos_gui_successor_with(&lock_path, || {
+            launched = true;
+            Ok(777)
+        })
+        .unwrap_err();
+        assert!(!launched);
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn gui_successor_fails_when_launch_reports_zero_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("spawn.lock");
+        let err = start_macos_gui_successor_with(&lock_path, || Ok(0)).unwrap_err();
+        assert!(err.to_string().contains("valid PID"));
+    }
+
+    #[test]
+    fn kickstart_pid_parser_handles_bare_and_prefixed_outputs() {
+        assert_eq!(parse_kickstart_pid("62395\n"), Some(62395));
+        assert_eq!(
+            parse_kickstart_pid("service spawned with pid: 8675309\n"),
+            Some(8675309)
+        );
+        assert_eq!(
+            parse_kickstart_pid("service already running: 1234"),
+            Some(1234)
+        );
+        assert_eq!(parse_kickstart_pid("0\n"), None);
+        assert_eq!(parse_kickstart_pid(""), None);
+        assert_eq!(parse_kickstart_pid("error code 5\n"), None);
+        assert_eq!(parse_kickstart_pid("unexpected: 42\n"), None);
+        assert_eq!(parse_kickstart_pid("service spawned with pid: 0\n"), None);
+    }
+
+    #[test]
+    fn launchd_job_snapshot_extracts_top_level_fields_only() {
+        let text = "com.naituw.humaninloop.daemon = {\n\tactive count = 0\n\tpath = /Users/secret/daemon-launchd.plist\n\tstate = not running\n\truns = 1\n\tlast exit code = 42\n\tendpoints = {\n\t\t\"a\" = {\n\t\t\tstate = active\n\t\t}\n\t}\n}\n";
+        let snap = launchd_job_snapshot(text);
+        assert_eq!(snap.pid, None);
+        assert_eq!(snap.state.as_deref(), Some("not running"));
+        assert_eq!(snap.runs, Some(1));
+        assert_eq!(snap.last_exit_code.as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn classify_process_exit_distinguishes_clean_lock_contention_from_crash() {
+        let clean = loaded_snapshot(None, Some("not running"), Some(1), Some("0"));
+        assert!(matches!(
+            classify_process_exit(Some(&clean), Some(10)),
+            Some(ProcessExit::Clean(msg)) if msg.contains("last_exit_code=0")
+        ));
+        let crashed = loaded_snapshot(None, Some("not running"), Some(1), Some("42"));
+        assert!(matches!(
+            classify_process_exit(Some(&crashed), Some(10)),
+            Some(ProcessExit::Failed(msg)) if msg.contains("last_exit_code=42")
+        ));
+        assert!(matches!(
+            classify_process_exit(Some(&LaunchdJobQuery::NotLoaded), Some(10)),
+            Some(ProcessExit::Failed(_))
+        ));
+        let running = loaded_snapshot(Some(10), Some("running"), Some(1), None);
+        assert_eq!(classify_process_exit(Some(&running), Some(10)), None);
+    }
+
+    #[test]
+    fn startup_diagnostic_summary_formats_safe_fields_and_on_demand_flag() {
+        let job = loaded_snapshot(None, Some("not running"), Some(0), Some("(never exited)"));
+        let domain = "gui/501 = {\n\ttype = login\n\ton-demand count = 1\n}\n";
+        let diag = format_startup_diagnostic(Some(&job), None, Some(domain)).unwrap();
+        assert!(diag.contains("state=not running"));
+        assert!(diag.contains("runs=0"));
+        assert!(diag.contains("last_exit_code=(never exited)"));
+        assert!(diag.contains("on_demand_count=1"));
+        assert!(!diag.contains("/Users"));
+
+        // Error fallback emits only fixed tokens so raw stderr paths can never leak.
+        let denied = format_startup_diagnostic(
+            None,
+            Some(std::io::ErrorKind::PermissionDenied),
+            Some(domain),
+        )
+        .unwrap();
+        assert_eq!(
+            denied,
+            "launchctl_error=permission_denied on_demand_count=1"
+        );
+        let other = format_startup_diagnostic(None, Some(std::io::ErrorKind::Other), None).unwrap();
+        assert_eq!(other, "launchctl_error=query_failed");
+    }
+
+    #[test]
+    fn replace_policy_rebuilds_live_job_and_kickstarts() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let outcome = launch_gui_job_step(
+            SpawnPolicy::Replace,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(loaded_snapshot(Some(99), Some("running"), Some(1), None))
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                Ok(Some(100))
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SpawnOutcome::StartedManaged { pid: Some(100) });
+        assert_eq!(
+            actions.into_inner(),
+            ["query", "write", "bootout", "bootstrap", "kickstart"]
+        );
+    }
+
+    #[test]
+    fn kickstart_failure_retries_only_kickstart_without_re_bootstrapping() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut stage = LaunchStage::Prepare;
+        let mut kickstart_calls = 0;
+
+        let first = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(LaunchdJobQuery::NotLoaded)
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                kickstart_calls += 1;
+                if kickstart_calls == 1 {
+                    Err(std::io::Error::other("transient kickstart failure"))
+                } else {
+                    Ok(Some(6161))
+                }
+            },
+        );
+        assert!(first.is_err());
+        assert_eq!(stage, LaunchStage::Kickstart);
+
+        let second = launch_gui_job_step(
+            SpawnPolicy::ReuseAlive,
+            &mut stage,
+            &mut || {
+                actions.borrow_mut().push("query");
+                Ok(LaunchdJobQuery::NotLoaded)
+            },
+            &mut || {
+                actions.borrow_mut().push("write");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootout");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("bootstrap");
+                Ok(())
+            },
+            &mut || {
+                actions.borrow_mut().push("kickstart");
+                kickstart_calls += 1;
+                Ok(Some(6161))
+            },
+        )
+        .unwrap();
+        assert_eq!(second, SpawnOutcome::StartedManaged { pid: Some(6161) });
+        assert_eq!(
+            actions.into_inner(),
+            ["query", "write", "bootstrap", "kickstart", "kickstart"]
+        );
+    }
+
+    #[test]
+    fn launchctl_error_marks_permission_failures_independently_by_code_and_message() {
+        use std::os::unix::process::ExitStatusExt;
+        // Exit code 13 (EACCES) alone triggers PermissionDenied even with empty stderr.
+        let by_code = std::process::Output {
+            status: std::process::ExitStatus::from_raw(13 << 8),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            launchctl_error("print service", &by_code).kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        // Non-13 exit code with explicit permission stderr also triggers PermissionDenied.
+        let by_message = std::process::Output {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"Operation not permitted\n".to_vec(),
+        };
+        assert_eq!(
+            launchctl_error("print service", &by_message).kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        let eio = std::process::Output {
+            status: std::process::ExitStatus::from_raw(5 << 8),
+            stdout: Vec::new(),
+            stderr: b"Bootstrap failed: 5: Input/output error\n".to_vec(),
+        };
+        let err = launchctl_error("bootstrap GUI domain", &eio);
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(err.to_string().contains("Input/output error"));
+    }
+
+    #[tokio::test]
+    async fn cancelling_spawn_future_keeps_spawn_lock_held_until_blocking_work_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("spawn.lock");
+        let lock = std::sync::Arc::new(
+            crate::file_lock::FileLock::try_exclusive(&lock_path)
+                .unwrap()
+                .unwrap(),
+        );
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let task = tokio::spawn(spawn_blocking_holding_lock(lock, move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            let _ = finished_tx.send(());
+            Ok(())
+        }));
+
+        // Wait until the blocking worker is actively executing, then abort/drop the outer task.
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        let _ = task.await;
+
+        // The file lock must still be held while the blocking work has not returned.
+        assert!(crate::file_lock::FileLock::try_exclusive(&lock_path)
+            .unwrap()
+            .is_none());
+
+        // Once the blocking work completes, the lock is released cleanly.
+        let _ = release_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(2), finished_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if crate::file_lock::FileLock::try_exclusive(&lock_path)
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "lock should be released once blocking work ends"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    #[ignore = "exercises real macOS launchctl in the live gui/<uid> domain; run with -- --ignored"]
+    fn real_launchctl_bootstraps_without_run_at_load_and_kickstarts_explicitly() {
+        let domain = gui_domain();
+        assert!(
+            gui_domain_exists(&domain).expect("querying gui domain must succeed"),
+            "GUI launchd domain {domain} must exist for live launchctl test"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let label = format!(
+            "{}test_{}",
+            instance_label_prefix(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let plist_path = dir.path().join("daemon-launchd.plist");
+        let log_path = dir.path().join("daemon.log");
+
+        struct Cleanup {
+            domain: String,
+            label: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = launchd_bootout(&self.domain, &self.label);
+            }
+        }
+        let _cleanup = Cleanup {
+            domain: domain.clone(),
+            label: label.clone(),
+        };
+
+        // Write a minimal plist mirroring our runtime template (no RunAtLoad) with `/bin/sleep`.
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{label}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sleep</string>
+        <string>5</string>
+    </array>
+    <key>StandardOutPath</key>
+    <string>{log}</string>
+    <key>StandardErrorPath</key>
+    <string>{log}</string>
+</dict>
+</plist>
+"#,
+            label = xml_escape(&label),
+            log = xml_escape(&log_path.display().to_string()),
+        );
+        std::fs::write(&plist_path, plist).unwrap();
+
+        assert_eq!(
+            launchd_query_job(&domain, &label).unwrap(),
+            LaunchdJobQuery::NotLoaded
+        );
+        launchd_bootstrap(&domain, &plist_path).unwrap();
+
+        // Without RunAtLoad, bootstrap registers the job in the exact inactive state seen under
+        // macOS on-demand-only deferral (`not running`, `runs = 0`).
+        match launchd_query_job(&domain, &label).unwrap() {
+            LaunchdJobQuery::Loaded(snap) => {
+                assert_eq!(snap.pid, None);
+                assert_eq!(snap.state.as_deref(), Some("not running"));
+                assert_eq!(snap.runs, Some(0));
+            }
+            LaunchdJobQuery::NotLoaded => panic!("job must be loaded after bootstrap"),
+        }
+
+        // Explicit kickstart without `-k` starts the job immediately and returns its PID.
+        let pid = launchd_kickstart(&domain, &label)
+            .unwrap()
+            .expect("kickstart -p must report spawned PID");
+        assert!(pid > 0);
+        // Repeating plain kickstart while running is idempotent and keeps the same PID.
+        let pid_again = launchd_kickstart(&domain, &label)
+            .unwrap()
+            .expect("idempotent kickstart -p must report running PID");
+        assert_eq!(pid_again, pid);
+
+        match launchd_query_job(&domain, &label).unwrap() {
+            LaunchdJobQuery::Loaded(snap) => {
+                assert_eq!(snap.pid, Some(pid));
+                assert_eq!(snap.runs, Some(1));
+            }
+            LaunchdJobQuery::NotLoaded => panic!("job must stay loaded while running"),
+        }
     }
 }
 
