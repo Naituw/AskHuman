@@ -427,11 +427,8 @@ pub(crate) fn finalize_popup_show(
     crate::commands::apply_theme_to_windows(app, &crate::commands::theme_str(config.general.theme));
     #[cfg(target_os = "macos")]
     {
-        // 方案6：领用上屏 → 切回 Regular，让弹窗入坞（待命期为 accessory，不占 Dock/Cmd-Tab）。
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-        // 待命期（accessory）设的 applicationIconImage 在切回 Regular 后会被 AppKit 用默认图标覆盖
-        // （裸二进制 → 通用命令行图标），故此刻在 Regular 下重设一次内置图标，确保 Dock 显示正确图标。
-        crate::macos_dock_icon::set_dock_icon();
+        // Promote the prewarmed helper from Accessory to Regular and restore the embedded Dock icon.
+        crate::macos_dock_icon::set_activation_policy(app, tauri::ActivationPolicy::Regular);
         if let Ok(ns) = win.ns_window() {
             crate::macos_window_anim::set_appear_animation(
                 ns,
@@ -1138,15 +1135,17 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             session_exit::observe(app.handle());
             #[cfg(not(target_os = "macos"))]
             app.manage(popup_preview_actions::MenuOwner::default());
-            // 方案6：预热弹窗待命期不该入坞——尽早设 accessory（在设 Dock 图标 / 建窗前），避免常驻 Dock 图标。
-            // 领用上屏时 `finalize_popup_show` 再切回 Regular，使弹窗像冷路径一样入坞。
+            // Configure initial macOS activation policy before `applicationDidFinishLaunching:`.
+            // GUI host sets its own policy inside `gui_host::setup` based on `menuBarIcon` and `persistentInbox`.
             #[cfg(target_os = "macos")]
-            if warm && !persistent {
-                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            if !matches!(view, View::GuiHost) {
+                let initial_policy = if warm && !persistent {
+                    tauri::ActivationPolicy::Accessory
+                } else {
+                    tauri::ActivationPolicy::Regular
+                };
+                crate::macos_dock_icon::configure_initial_policy(app, initial_policy);
             }
-            // 裸二进制运行时 Dock 不会用 bundle 图标；运行时显式覆盖（仅影响本进程）。
-            #[cfg(target_os = "macos")]
-            crate::macos_dock_icon::set_dock_icon();
             match view {
                 View::Popup | View::PopupInbox => {
                     #[cfg(target_os = "linux")]
@@ -1566,6 +1565,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         stderr_redirect::silence();
     }
     app.run(move |app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(&event, RunEvent::Ready) {
+            crate::macos_dock_icon::on_app_ready();
+        }
         if matches!(&event, RunEvent::Exit) {
             popup_size::flush_pending_geometry();
         }

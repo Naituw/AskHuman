@@ -306,42 +306,22 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .workspace-heading .source-popover-anchor:has(.workspace-folder) {
   max-width:38%; margin-left:auto; flex-shrink:0;
 }
-.workspace-heading .workspace-folder {
-  min-width:0; gap:7px;
-  padding:0 11px; height:32px; font-size:13px; background:var(--ws-hover);
+/* The project chip and the History and Todos buttons after it are plain, like the session chip: one grey (the heading
+   buttons' own, from the rule near the top of this file, for the name and the icons alike) and no fill until the pointer is on
+   them or the card or menu they open is. The chip's right padding is short because the buttons close up on it (`joined`). */
+.workspace-heading .workspace-folder { min-width:0; gap:7px; padding:0 7px 0 11px; height:32px; font-size:13px; }
+.workspace-heading :is(.workspace-folder, .heading-tool, .workspace-more):is(:hover, [aria-expanded="true"]) {
+  color:var(--text-primary); background:color-mix(in srgb,var(--text-primary) 11%,transparent);
 }
-.workspace-heading .workspace-folder:is(:hover, [aria-expanded="true"]) { background:color-mix(in srgb,var(--text-primary) 11%,transparent); }
-.workspace-heading :is(.workspace-session,.workspace-folder):active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
-/* The History and Todos buttons end the heading. Beside a project chip they are the rest of one capsule, drawn the way the
-   footer's previous / next control is: every segment shares one fill and an inset rule runs between them, so the group weighs
-   little more than the chip alone did. With no project chip they stay plain icons, like the session chip, and push themselves
-   to the right edge. */
+.workspace-heading :is(.workspace-session, .workspace-folder, .heading-tool, .workspace-more):active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
+/* The History and Todos buttons end the heading. With no project chip they push themselves to the right edge; beside one they
+   take back the gap between the two. */
 .workspace-heading .heading-tools { display:flex; flex:none; margin-inline-start:auto; }
-.workspace-heading .heading-tools.joined {
-  margin-inline-start:calc(-1 * var(--heading-gap)); border-radius:0 var(--ws-radius) var(--ws-radius) 0; background:var(--ws-hover);
-}
 .workspace-heading .heading-tool { flex:none; width:32px; height:32px; padding:0; }
-.workspace-heading .heading-tools.joined .heading-tool { position:relative; border-radius:0; }
-.workspace-heading .heading-tools.joined .heading-tool:last-child { border-radius:0 var(--ws-radius) var(--ws-radius) 0; }
-.workspace-heading .heading-tools.joined .heading-tool::before {
-  position:absolute; content:""; top:8px; bottom:8px; left:0; width:var(--hairline); background:var(--ws-rule);
-}
-.workspace-heading .heading-tools.joined .heading-tool:hover { background:color-mix(in srgb,var(--text-primary) 11%,transparent); }
-.workspace-heading .heading-tools.joined .heading-tool:active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
-/* The project chip is the first segment of that capsule: its right corners are the next segment's to give. */
-.workspace-heading .workspace-folder { border-radius:var(--ws-radius) 0 0 var(--ws-radius); }
 /* Where the strip has no room for those buttons they fold into the "more" button (container query below), which takes their
-   place at the end of the capsule. Until then it is not drawn. */
+   place. Until then it is not drawn. */
 .workspace-heading .workspace-more { display:none; flex:none; width:32px; height:32px; padding:0; margin-inline-start:auto; }
-.workspace-heading .workspace-more[aria-expanded="true"] { color:var(--text-primary); background:var(--ws-hover); }
-.workspace-heading .workspace-more.joined {
-  position:relative; margin-inline-start:calc(-1 * var(--heading-gap)); border-radius:0 var(--ws-radius) var(--ws-radius) 0; background:var(--ws-hover);
-}
-.workspace-heading .workspace-more.joined:is(:hover, [aria-expanded="true"]) { background:color-mix(in srgb,var(--text-primary) 11%,transparent); }
-.workspace-heading .workspace-more.joined:active { background:color-mix(in srgb,var(--text-primary) 16%,transparent); }
-.workspace-heading .workspace-more.joined::before {
-  position:absolute; content:""; top:8px; bottom:8px; left:0; width:var(--hairline); background:var(--ws-rule);
-}
+.workspace-heading :is(.heading-tools, .workspace-more).joined { margin-inline-start:calc(-1 * var(--heading-gap)); }
 @container (max-width:279px) {
   .workspace-heading .heading-tools { display:none; }
   .workspace-heading .workspace-more { display:inline-flex; }
@@ -576,7 +556,6 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .inbox-workspace .workspace-heading .workspace-session strong { font-size:14px; }
 .inbox-workspace .workspace-heading .workspace-session time { margin-left:5px; }
-.inbox-workspace .workspace-folder svg { color:var(--accent); flex:none; }
 /* Reserve the same space even for short messages and keep the blur off the thumb. */
 .inbox-workspace .popup-main { --ws-scrollbar:13px; }
 .inbox-workspace .popup-main > .content {
