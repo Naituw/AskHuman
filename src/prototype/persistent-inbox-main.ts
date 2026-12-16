@@ -53,6 +53,74 @@ const landscape = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http:/
 <path fill="#c3d1c9" d="M426 366h234l-184 3zM133 385h80l96 4zM316 431h209l-30 4zM502 493h239l-111 4z"/>
 <path fill="#f9eedb" d="M552 386v49h-32zM556 405v30h16z"/><path fill="#173242" d="M513 439h66l-7 6h-53zM0 443l82 28 71 43 108 26 94 60H0z"/></svg>`);
 const image = { name: "山湖日落.svg", path: "/demo/山湖日落.svg", size: 1640, isImage: true };
+const portrait = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800">
+<defs><linearGradient id="fog" x2="0" y2="1"><stop stop-color="#e3e9ee"/><stop offset=".5" stop-color="#bfd0d6"/><stop offset="1" stop-color="#7d9aa3"/></linearGradient></defs>
+<path fill="url(#fog)" d="M0 0h600v800H0z"/><circle cx="428" cy="196" r="66" fill="#fff4de" opacity=".92"/>
+<path fill="#a8bcc2" d="M0 430 118 338 214 398 334 306 474 408 600 336V800H0Z" opacity=".8"/>
+<path fill="#7b979d" d="M0 524 96 474 204 546 336 456 452 544 600 484V800H0Z" opacity=".9"/>
+<path fill="#4a6970" d="M0 640 112 592 244 664 372 584 504 672 600 622V800H0Z"/>
+<g fill="#2d4850"><path d="M84 800V650L52 700 84 596 60 628 96 520 132 628 108 596 140 700 108 650V800Z"/>
+<path d="M468 800V690L444 724 468 646 452 668 478 586 504 668 488 646 512 724 488 690V800Z"/></g></svg>`);
+// One message with several attachments of different kinds: two cover candidates, the plan, and two files of numbers.
+const attachments = [
+  image,
+  { name: "晨雾竖版.svg", path: "/demo/晨雾竖版.svg", size: 2210, isImage: true },
+  { name: "封面方案.md", path: "/demo/封面方案.md", size: 3180, isImage: false },
+  { name: "裁切参数.json", path: "/demo/裁切参数.json", size: 820, isImage: false },
+  { name: "取景比例.rs", path: "/demo/取景比例.rs", size: 1260, isImage: false },
+  { name: "旅行手记封面方案汇总-2026年第四季度版本（修订三稿）.md", path: "/demo/旅行手记封面方案汇总-2026年第四季度版本（修订三稿）.md", size: 48200, isImage: false },
+];
+const planText = `## 封面方案
+
+两张备选照片都保留了天空和水面的比例。
+
+- **方案一**：横构图，完整保留帆船和远山
+- **方案二**：竖构图，雾气更重，适合做手机封面
+
+| 方案 | 比例 | 保留 |
+| --- | --- | --- |
+| 一 | 4:3 | 帆船、倒影 |
+| 二 | 3:4 | 雾、松林 |
+`;
+const planHtml = `<h2>封面方案</h2><p>两张备选照片都保留了天空和水面的比例。</p>
+<ul><li><strong>方案一</strong>：横构图，完整保留帆船和远山</li><li><strong>方案二</strong>：竖构图，雾气更重，适合做手机封面</li></ul>
+<table><thead><tr><th>方案</th><th>比例</th><th>保留</th></tr></thead><tbody><tr><td>一</td><td>4:3</td><td>帆船、倒影</td></tr><tr><td>二</td><td>3:4</td><td>雾、松林</td></tr></tbody></table>`;
+const cropText = `{
+  "cover": "山湖日落.svg",
+  "ratio": "4:3",
+  "anchor": { "x": 0.71, "y": 0.64 },
+  "keep": ["帆船", "倒影"],
+  "fallback": { "ratio": "1:1", "padding": 24 }
+}
+`;
+const ratioText = `/// How much of the photo the cover keeps.
+pub fn keep(width: u32, height: u32, ratio: f32) -> (u32, u32) {
+    let target = (height as f32 * ratio) as u32;
+    if target <= width {
+        (target, height)
+    } else {
+        (width, (width as f32 / ratio) as u32)
+    }
+}
+`;
+function attachmentOf(request: PopupInboxRequest, index: number) {
+  return request.interaction.type === "ask" ? request.interaction.request.message.files?.[index] : undefined;
+}
+function previewContent(request: PopupInboxRequest, index: number) {
+  const file = attachmentOf(request, index);
+  const extension = file?.name.split(".").pop();
+  if (extension === "md") return { kind: "markdown", text: planText, html: planHtml };
+  if (extension === "json") return { kind: "text", text: cropText };
+  if (extension === "rs") return { kind: "text", text: ratioText };
+  return file?.name.includes("竖版")
+    ? { kind: "image", url: portrait, width: 600, height: 800 }
+    : { kind: "image", url: landscape, width: 800, height: 600 };
+}
+// The files that are not pictures keep the generic icon, as in the app.
+function thumbnail(request: PopupInboxRequest, index: number) {
+  const file = attachmentOf(request, index);
+  return !file?.isImage ? null : file.name.includes("竖版") ? portrait : landscape;
+}
 const option = (text: string, recommended = false) => ({ text, recommended });
 const sessions = new Map<string, string>();
 // `?marks` puts marks on some of the sample sessions. They are read and written through the same commands as in the app.
@@ -73,7 +141,7 @@ function seedMarks() {
     if (mark && request.agentKind) marks.set(`${request.agentKind}:${request.agentSessionId}`, { ...mark, updatedAtMs: Date.now() });
   }
 }
-function item(session: string, text: string, questions: Question[], minutes: number, agent = "codex", project = "AskHuman", remote = "", file = false): PopupInboxRequest {
+function item(session: string, text: string, questions: Question[], minutes: number, agent = "codex", project = "AskHuman", remote = "", file: boolean | typeof attachments = false): PopupInboxRequest {
   const id = "sample-" + ++sequence;
   const note = !questions.length;
   if (!sessions.has(session)) sessions.set(session, `019d24e7-c8be-7b0a-8343-29377aae${String(sessions.size + 1).padStart(4,"0")}`);
@@ -86,7 +154,7 @@ function item(session: string, text: string, questions: Question[], minutes: num
       originProjectKey: project, displayProject: project, popupKind: "ask", bodyState:"ready" } as const } : {}),
     interaction: { type: "ask", request: { id, single: true, isMarkdown: true, selectOnly: note,
       ...(note ? { async: true, replyMode: "interject" } : {}), outputFormat: "json", annotatable: true,
-      message: { text, files: file ? [image] : [] }, questions: note ? [{ message:"", predefinedOptions:[option("已收到")] }] : questions } },
+      message: { text, files: Array.isArray(file) ? file : file ? [image] : [] }, questions: note ? [{ message:"", predefinedOptions:[option("已收到")] }] : questions } },
   };
 }
 const question = (message: string, ...texts: string[]): Question => ({ message, predefinedOptions: texts.map((text,i) => option(text, i === 0)) });
@@ -133,7 +201,10 @@ function fixtures() {
   }
   const photo = item("旅行手记封面", "选了一张横构图的照片。帆船在画面右下角，裁成正方形时需要保留它。", [
     question("封面用哪种比例？", "保留原图比例", "裁成正方形")
-  ], 4, "codex", "Field Notes", "", true);
+  ], 4, "codex", "Field Notes", "", scene === "files" ? attachments : true);
+  if (scene === "files" && photo.interaction.type === "ask") {
+    photo.interaction.request.message.text = "封面有两张备选照片，另附方案说明和两份裁切数据。可以在预览里逐个翻看，再回答下面的问题。";
+  }
   const progress = item("调整相册布局", "已经按拍摄时间排好了照片，重复项目也已移除。", [], 3, "claude", "Field Notes");
   const album = item("调整相册布局", "旅行相册里横向构图的照片较多。三列能看清主体，四列可以更快浏览。", [
     question("每行展示几张照片？", "每行三张", "每行四张")
@@ -156,7 +227,7 @@ function fixtures() {
     focus = photo.requestId;
     return [photo, progress, album, route, synced, colors, reading];
   }
-  focus = (scene === "mixed" ? album : scene === "file" ? photo : first).requestId;
+  focus = (scene === "mixed" ? album : scene === "file" || scene === "files" ? photo : first).requestId;
   if (scene === "empty") { focus = ""; return []; }
   return scene === "one" ? [album] : [first, photo, progress, album, synced];
 }
@@ -182,7 +253,7 @@ function layout(width = frame.clientWidth, drag?: number) {
     previewWidth = width - 7;
   } else if (drawer) {
     // As wide as asked, leaving 160 at the window's left edge to click on.
-    previewWidth = Math.min(Math.max(dragged ?? preferredPreview, 320), width - 160);
+    previewWidth = drawerWidth(width);
   } else if (preview) {
     const room = body - 6;
     mainWidth = drag !== undefined ? Math.min(Math.max(drag, 240), room - 320) : Math.max(360, Math.min(body - 326, preview.answer));
@@ -203,12 +274,93 @@ async function changeLayout(showList: boolean, open: boolean) {
   preview = open ? { base, answer: before.mainWidth, expanded: base, withSidebar: !!before.sidebarWidth } : undefined;
   dragged = undefined;
   if (!native) {
-    desk.style.setProperty("--preview-extra", `${preferredPreview + 6}px`);
+    // "drawer" stands for a window that cannot widen (it fills the screen), so the preview always floats over it.
+    const grow = fitSelect.value === "drawer" ? 0 : preferredPreview + 6;
+    desk.style.setProperty("--preview-extra", `${grow}px`);
     desk.classList.toggle("expanded", open);
+    if (sized) {
+      // A window the reviewer sized widens by what the desk has room for, and gives it back on closing unless it was
+      // sized again meanwhile.
+      if (open) frame.style.width = `${Math.min(base + grow, Math.max(base, desk.clientWidth - frame.offsetLeft - EDGE))}px`;
+      else if (!resizedOpen) frame.style.width = `${width}px`;
+    }
+    if (!open) resizedOpen = false;
   }
   const actual = native && reviewHost ? await reviewHost.invoke<number>("review_attachment", { open, width }) : frame.clientWidth;
   if (preview) preview.expanded = actual;
+  showSize();
   return layout(actual);
+}
+// The window's size belongs to the reviewer: its right and bottom edges are dragged like a real window's, never below the
+// app's own minimum. Once taken, the growth a preview asks for is done here instead of by the preset widths in the style sheet.
+const MIN_WIDTH = 420, MIN_HEIGHT = 480, EDGE = 8;
+let sized = false, resizedOpen = false;
+const fitSelect = el("fit") as HTMLSelectElement;
+fitSelect.value = params.get("fit") ?? "";
+const drawerWidth = (width: number) => Math.min(Math.max(dragged ?? preferredPreview, 320), width - 160);
+function modeName(width: number) {
+  if (!preview) return "未开预览";
+  if (width < 719) return "整窗覆盖";
+  return floating() ? `浮层 · 预览宽 ${Math.round(drawerWidth(width))}` : "并排";
+}
+function showSize() {
+  const away = native || frame.hidden || !bubble.hidden;
+  for (const id of ["sizer", "rs-e", "rs-s", "rs-se"]) el(id).hidden = away;
+  if (away) return;
+  const width = frame.clientWidth, height = frame.clientHeight;
+  el("sizer").textContent = `${width} × ${height} pt · ${modeName(width)}`;
+  const d = desk.getBoundingClientRect(), f = frame.getBoundingClientRect();
+  const x = f.left - d.left, y = f.top - d.top;
+  const at = (id: string, style: Record<string, string>) => Object.assign(el(id).style, style);
+  // A handle lies a quarter of its thickness inside the window, the rest over the desk; the corner's is the larger.
+  const side = el("rs-e").offsetWidth / 4, floor = el("rs-s").offsetHeight / 4, corner = el("rs-se").offsetWidth / 4;
+  at("rs-e", { left: `${x + f.width - side}px`, top: `${y + 14}px`, height: `${Math.max(0, f.height - 14)}px` });
+  at("rs-s", { left: `${x + 14}px`, top: `${y + f.height - floor}px`, width: `${Math.max(0, f.width - 14)}px` });
+  at("rs-se", { left: `${x + f.width - corner}px`, top: `${y + f.height - corner}px` });
+}
+function resetSize() {
+  sized = resizedOpen = false;
+  Object.assign(frame.style, { width: "", height: "", margin: "", justifySelf: "", alignSelf: "" });
+  showSize();
+}
+// A smaller desk (the review page was resized) takes the frame back inside it.
+function keepInside() {
+  if (!sized) return;
+  const room = desk.clientWidth - frame.offsetLeft - EDGE, tall = desk.clientHeight - frame.offsetTop - EDGE;
+  if (frame.offsetWidth > room) frame.style.width = `${Math.max(MIN_WIDTH, room)}px`;
+  if (frame.offsetHeight > tall) frame.style.height = `${Math.max(MIN_HEIGHT, tall)}px`;
+}
+function dragEdge(edge: "e" | "s" | "se", down: PointerEvent) {
+  down.preventDefault();
+  const handle = down.currentTarget as HTMLElement;
+  handle.setPointerCapture(down.pointerId);
+  handle.classList.add("on");
+  document.body.classList.add("sizing");
+  const d = desk.getBoundingClientRect(), f = frame.getBoundingClientRect();
+  const left = f.left - d.left, top = f.top - d.top;
+  // From now on the frame stays where it is and grows to the right and down, as a window does when those edges are dragged.
+  desk.classList.remove("narrow");
+  el("narrow").classList.remove("on");
+  Object.assign(frame.style, { justifySelf: "start", alignSelf: "start", margin: `${top}px 0 0 ${left}px`,
+    width: `${f.width}px`, height: `${f.height}px` });
+  sized = true;
+  if (preview) resizedOpen = true;
+  const clamp = (value: number, min: number, max: number) => Math.round(Math.min(Math.max(value, min), Math.max(min, max)));
+  const move = (e: PointerEvent) => {
+    if (edge !== "s") frame.style.width = `${clamp(f.width + e.clientX - down.clientX, MIN_WIDTH, d.width - left - EDGE)}px`;
+    if (edge !== "e") frame.style.height = `${clamp(f.height + e.clientY - down.clientY, MIN_HEIGHT, d.height - top - EDGE)}px`;
+    showSize();
+  };
+  const end = () => {
+    handle.classList.remove("on");
+    document.body.classList.remove("sizing");
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
 }
 function showMini(visible: boolean) {
   frame.style.visibility = visible ? "hidden" : "";
@@ -216,6 +368,7 @@ function showMini(visible: boolean) {
   bubble.hidden = !visible;
   el("reopen").hidden = true;
   if (visible) bubble.style.height = 44 + Math.min(desk.classList.contains("narrow") ? 2 : 3, list?.rows.length || 1) * 66 + "px";
+  showSize();
 }
 function workspace(action: WorkspaceAction) {
   switch (action.kind) {
@@ -240,7 +393,7 @@ function workspace(action: WorkspaceAction) {
     case "close":
     case "hide":
       if (action.kind === "close" && pending.length) { showMini(true); void emit("popup-mini-changed", null); }
-      else { bubble.hidden = true; frame.hidden = true; el("reopen").hidden = false; }
+      else { bubble.hidden = true; frame.hidden = true; el("reopen").hidden = false; showSize(); }
       return null;
     default: return null;
   }
@@ -264,7 +417,7 @@ function previewAction(command: string) {
 function mock() {
   mockWindows("popup");
   mockIPC((cmd, data) => {
-    const args = data as { requestId?: string; action: WorkspaceAction; preview: boolean; sidebar: boolean; paths: string[]; width: number; mainExtent: number };
+    const args = data as { requestId?: string; index: number; action: WorkspaceAction; preview: boolean; sidebar: boolean; paths: string[]; width: number; mainExtent: number };
     const request = pending.find(x => x.requestId === args?.requestId) ?? pending[0];
     switch(cmd) {
       case "plugin:window|start_dragging": return reviewHost?.invoke(cmd, { label: "review" });
@@ -310,8 +463,9 @@ function mock() {
       case "popup_agent_resolved": return { kind:request.agentKind, pid:1234, launchId:null, replyMode:"interject" };
       case "popup_project_info": return {branch:"main", changes:{ total:3, staged:1, unstaged:2, untracked:0 }};
       case "popup_agent_terminal": return "apple-terminal";
-      case "popup_preview_thumbnail": case "file_icon_data_url": return landscape;
-      case "popup_preview_read": return {...args, content:{kind:"image",url:landscape,width:800,height:600}};
+      case "popup_preview_thumbnail": return thumbnail(request, args.index);
+      case "file_icon_data_url": return landscape;
+      case "popup_preview_read": return {...args, content:previewContent(request, args.index)};
       case "attachments_exist": return args.paths.map(() => true);
       case "todos_list": return tasks.slice();
       case "todos_add": {
@@ -367,24 +521,28 @@ async function start() {
     if (mode !== "reloaded") handoff = undefined;
     state.value = mode === "recovered" ? "recovered" : "";
     showReloadActions(false);
+    if (sized && preview && !resizedOpen) frame.style.width = `${preview.base}px`;
+    resizedOpen = false;
     preview = undefined;
     dragged = undefined;
     desk.classList.remove("expanded");
     main?.unmount();
     mini?.unmount();
     scene = next;
+    syncUrl();
     showMini(false);
     if (mode === "new") pending = fixtures();
     if (mode === "new") seedMarks();
     list = null;
     el("caption").textContent = caption;
     buttons.forEach(b => b.classList.toggle("on", b.dataset.scene === scene));
+    showSize();
     if (scene === "devices") el("caption").textContent = "示例数据 · 点待答和留言数量切换设备。点项目旁的设备名也能直接筛选。";
     mini = createApp(Mini).use(i18n);
     mini.mount(bubble);
     main = createApp(Inbox).use(i18n);
     main.mount(el("app"));
-    if (scene === "file" && mode === "new") {
+    if ((scene === "file" || scene === "files") && mode === "new") {
       const observer = new MutationObserver(() => {
         const target = frame.querySelector<HTMLElement>(".attachment[title*='山湖日落']");
         if (target) { observer.disconnect(); target.click(); }
@@ -415,13 +573,37 @@ async function start() {
     void emit("popup-host-reload-aborted", "这次未能重新加载，已返回原窗口。");
   };
   buttons.forEach(button => button.onclick = () => choose(button.dataset.scene!));
-  el("dark").onclick = () => { theme = theme === "light" ? "dark" : "light"; setTheme(); };
+  el("dark").onclick = () => { theme = theme === "light" ? "dark" : "light"; setTheme(); syncUrl(); };
+  // The script in the page's head sizes the virtual screen; changing the zoom starts the page over so the browser applies it afresh.
+  const zoom = el("zoom") as HTMLSelectElement;
+  const zoomed = (window as Window & { __reviewZoom?: { value: string; device: number; width: number } }).__reviewZoom;
+  zoom.value = zoomed?.value ?? "auto";
+  if (zoomed && zoom.value === "auto") zoom.options[0].textContent = `缩放 · 自动 ${Math.round(zoomed.device / zoomed.width * 100)}%`;
+  zoom.onchange = () => {
+    try { localStorage.setItem("ah-prototype-zoom", zoom.value); } catch { /* storage may be off */ }
+    const next = new URL(location.href);
+    next.searchParams.set("zoom", zoom.value);
+    location.assign(next);
+  };
+  // What is being reviewed lives in the address, so a reload (a new zoom, the phone turned around) comes back to the same view.
+  function syncUrl() {
+    if (native) return;
+    const next = new URL(location.href);
+    const put = (key: string, value: string | false) => value === false ? next.searchParams.delete(key) : next.searchParams.set(key, value);
+    put("scene", scene || false);
+    put("fit", fitSelect.value || false);
+    put("dark", theme === "dark" && "1");
+    put("narrow", desk.classList.contains("narrow") && "1");
+    history.replaceState(null, "", next);
+  }
+  fitSelect.onchange = syncUrl;
   function narrow(on: boolean) {
     el("narrow").classList.toggle("on",on);
     if (!native) desk.classList.toggle("narrow",on);
     if (!bubble.hidden) showMini(true);
+    syncUrl();
   }
-  el("narrow").onclick = () => narrow(!desk.classList.contains("narrow"));
+  el("narrow").onclick = () => { resetSize(); narrow(!desk.classList.contains("narrow")); };
   el("arrive").onclick = () => {
     const incoming = scene === "devices"
       ? item("检查深色模式", "我已经调整了夜间阅读的底色。", [question("夜间自动切换外观吗？", "跟随系统", "保留当前外观")], 0, "claude", "Reading", "客厅 iMac")
@@ -435,6 +617,14 @@ async function start() {
   choose(params.get("scene") ?? (native ? "scroll" : "devices"));
   new ResizeObserver(() => {
     if (frame.clientWidth) void emit("popup-inbox-layout",layout());
+    showSize();
   }).observe(frame);
+  new ResizeObserver(() => { keepInside(); showSize(); }).observe(desk);
+  for (const edge of ["e", "s", "se"] as const) {
+    const handle = el(`rs-${edge}`);
+    handle.onpointerdown = event => dragEdge(edge, event);
+    handle.ondblclick = resetSize;
+  }
+
 }
 void start();

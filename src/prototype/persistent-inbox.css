@@ -16,6 +16,22 @@ body { margin:0; overflow:hidden; }
 #frame { width:min(1090px,calc(100% - 68px)); height:min(720px,calc(100% - 60px)); position:relative; border-radius:17px; overflow:hidden; box-shadow:0 16px 44px -14px #1c264562, 0 2px 6px #1c26451a,0 0 0 1px #0001; isolation:isolate; background:color-mix(in srgb,var(--bg) 22%,transparent); }
 #desk.expanded #frame { width:min(calc(1090px + var(--preview-extra)),calc(100% - 52px)); }
 #desk.narrow #frame { width:min(390px,calc(100% - 24px)); }
+/* The window's edges, for dragging its size. They sit over the desk around the frame (the frame clips what is inside it) and follow it. */
+.rs { position:absolute; z-index:70; touch-action:none; }
+#rs-e { width:12px; cursor:ew-resize; }
+#rs-s { height:12px; cursor:ns-resize; }
+#rs-se { width:16px; height:16px; cursor:nwse-resize; z-index:71; }
+.rs::after { content:""; position:absolute; background:#fff; opacity:0; transition:opacity 120ms; box-shadow:0 0 0 1px #0003; }
+#rs-e::after { left:calc(25% + 2px); top:calc(50% - 22px); width:4px; height:44px; border-radius:2px; }
+#rs-s::after { top:calc(25% + 2px); left:calc(50% - 22px); height:4px; width:44px; border-radius:2px; }
+#rs-se::after { left:calc(25% + 1px); top:calc(25% + 1px); width:8px; height:8px; border-radius:50%; }
+/* Without a hover to reveal them, touch screens always show the bars and get larger targets. */
+@media (pointer: coarse) { #rs-e { width:28px; } #rs-s { height:28px; } #rs-se { width:36px; height:36px; } .rs::after { opacity:.75; } }
+.rs:hover::after, .rs.on::after { opacity:.95; }
+body.sizing { user-select:none; }
+#sizer { position:absolute; z-index:72; left:50%; top:5px; transform:translateX(-50%); padding:3px 11px; border-radius:99px; font-size:12px; line-height:18px;
+  white-space:nowrap; pointer-events:none; background:#1c2133b8; color:#fff; font-variant-numeric:tabular-nums; }
+.native-review :is(.rs,#sizer) { display:none; }
 #frame .lights { display:flex; gap:8px; position:absolute; top:19px; left:18px; z-index:50; pointer-events:none; }
 .lights i { display:block; width:12px; height:12px; border-radius:50%; background:#ff6058; box-shadow: inset 0 0 0 .5px #0002; }
 .lights i:nth-child(2) { background:#ffbd2e; }
@@ -33,6 +49,25 @@ body { margin:0; overflow:hidden; }
 }
 
 #frame .inbox-root { width:100%; height:100%; }
+
+/* A phone lays the page out on a virtual screen wider than itself (see the script in the page's head) and shrinks it to fit, which
+   would shrink the review controls with it. They are drawn larger by the same factor, so they keep the size a phone page has. */
+#zoom { display:none; }
+@media (pointer: coarse) { #zoom { display:inline-block; } }
+html.zoomed { -webkit-text-size-adjust:100%; background:#ebedf2; }
+html.zoomed.theme-dark { background:#1c1f26; }
+/* The virtual screen is as tall as the phone's is long; the desk takes what the window needs and the rest stays plain. */
+html.zoomed #review { grid-template-rows:auto minmax(0,900px) auto; align-content:start; }
+html.zoomed :is(#scenes,#caption) { zoom:var(--chrome-zoom); }
+html.zoomed #sizer { font-size:calc(12px * var(--chrome-zoom)); line-height:calc(18px * var(--chrome-zoom)); padding:calc(3px * var(--chrome-zoom)) calc(11px * var(--chrome-zoom)); top:calc(5px * var(--chrome-zoom)); }
+@media (pointer: coarse) {
+  html.zoomed #rs-e { width:min(calc(28px * var(--chrome-zoom)),64px); }
+  html.zoomed #rs-s { height:min(calc(28px * var(--chrome-zoom)),64px); }
+  html.zoomed #rs-se { width:min(calc(36px * var(--chrome-zoom)),80px); height:min(calc(36px * var(--chrome-zoom)),80px); }
+}
+html.zoomed #rs-e::after { left:calc(25% + 2px * var(--chrome-zoom)); top:calc(50% - 22px * var(--chrome-zoom)); width:calc(4px * var(--chrome-zoom)); height:calc(44px * var(--chrome-zoom)); border-radius:calc(2px * var(--chrome-zoom)); }
+html.zoomed #rs-s::after { top:calc(25% + 2px * var(--chrome-zoom)); left:calc(50% - 22px * var(--chrome-zoom)); height:calc(4px * var(--chrome-zoom)); width:calc(44px * var(--chrome-zoom)); border-radius:calc(2px * var(--chrome-zoom)); }
+html.zoomed #rs-se::after { left:calc(25% + 1px * var(--chrome-zoom)); top:calc(25% + 1px * var(--chrome-zoom)); width:calc(8px * var(--chrome-zoom)); height:calc(8px * var(--chrome-zoom)); }
 
 /* In the macOS host the window, title bar buttons and scene menu come from AppKit. */
 .native-review :is(#scenes,#caption,.lights) { display:none; }

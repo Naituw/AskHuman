@@ -543,7 +543,7 @@ pub fn thumbnail(path: &str) -> Option<String> {
     }
 }
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct ViewRect {
     pub x: f64,
     pub y: f64,
@@ -578,6 +578,49 @@ impl ViewRect {
             height: bottom - y,
         })
     }
+
+    /// The frame to give the native view for this clipped rect, with what the window around it adds. `width`
+    /// and `height` are the bounds the rect was clipped to: the window's content, whose edges a card insets it
+    /// from. `radius` is what the page measured of that card's corner.
+    pub fn framed(self, width: f64, height: f64, radius: Option<f64>) -> ViewFrame {
+        // Under half a point is rounding in the page's measure, not an inset.
+        let gap = |bound: f64, edge: f64| {
+            if bound - edge >= 0.5 {
+                bound - edge
+            } else {
+                0.0
+            }
+        };
+        let radius = radius
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .map_or(0.0, |r| {
+                r.min(MAX_CORNER_RADIUS)
+                    .min(self.width.min(self.height) / 2.0)
+            });
+        ViewFrame {
+            inset_right: gap(width, self.x + self.width),
+            inset_bottom: gap(height, self.y + self.height),
+            radius,
+            rect: self,
+        }
+    }
+}
+
+/// The largest corner a native view is rounded to: a card's corner is a few points, and the page's number is
+/// only trusted as far as that.
+const MAX_CORNER_RADIUS: f64 = 40.0;
+
+/// A native preview view's frame, and how it sits in the window around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewFrame {
+    pub rect: ViewRect,
+    /// How far the view's right and bottom edges stay from the window's while the window is resized and the
+    /// page has not measured again: nothing for a preview that fills its side of the window, the inset of a card
+    /// for a drawer.
+    pub inset_right: f64,
+    pub inset_bottom: f64,
+    /// The radius of the view's bottom right corner, where a rounded card clips it; 0 when it is not in a card.
+    pub radius: f64,
 }
 
 #[derive(Default)]
@@ -1159,5 +1202,55 @@ mod tests {
                 reason: "unsupported"
             }
         ));
+    }
+
+    #[test]
+    fn a_native_view_keeps_the_gap_a_card_leaves_around_it() {
+        // A drawer's card sits 8 points inside a 1206 by 620 window; its body, clipped to the drawer, is what the view takes.
+        let body = ViewRect {
+            x: 526.0,
+            y: 53.0,
+            width: 672.0,
+            height: 559.0,
+        };
+        let frame = body.clone().framed(1206.0, 620.0, Some(9.5));
+        assert_eq!(frame.rect, body);
+        assert_eq!((frame.inset_right, frame.inset_bottom), (8.0, 8.0));
+        assert_eq!(frame.radius, 9.5);
+        // A preview beside the answer fills its side of the window: no inset, and a rounding in the page's measure is not one.
+        let flush = ViewRect {
+            x: 566.0,
+            y: 48.0,
+            width: 640.2,
+            height: 572.0,
+        };
+        let frame = flush.framed(1206.0, 620.0, None);
+        assert_eq!(
+            (frame.inset_right, frame.inset_bottom, frame.radius),
+            (0.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn the_corner_radius_the_page_reports_is_bounded() {
+        let body = ViewRect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        let radius = |value: Option<f64>| body.clone().framed(300.0, 30.0, value).radius;
+        assert_eq!(radius(Some(12.0)), 12.0);
+        // Never more than half of the view's short side, nor a number a page could use to hide the view.
+        assert_eq!(radius(Some(500.0)), 15.0);
+        assert_eq!(radius(Some(f64::NAN)), 0.0);
+        assert_eq!(radius(Some(f64::INFINITY)), 0.0);
+        assert_eq!(radius(Some(-3.0)), 0.0);
+        assert_eq!(radius(None), 0.0);
+        let tall = ViewRect {
+            height: 3000.0,
+            ..body
+        };
+        assert_eq!(tall.framed(300.0, 3000.0, Some(500.0)).radius, 40.0);
     }
 }

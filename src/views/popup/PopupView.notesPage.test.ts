@@ -620,7 +620,9 @@ describe("a session's notes as one page", () => {
       expect(panels()[0].textContent).toContain("content of n2:1");
       // The panel and its divider sit in the shell's grid, next to the page; the card that opened it keeps owning them.
       expect(shell().contains(panels()[0])).toBe(true);
-      expect(panels()[0].parentElement).toBe(shell());
+      // The panel is a Transition's child, which renders no element of its own; the test renderer's stub does, so look through it.
+      const host = panels()[0].parentElement;
+      expect(host?.localName === "transition-stub" ? host.parentElement : host).toBe(shell());
       expect(shell().querySelectorAll(".attachment-preview-divider")).toHaveLength(1);
       expect(shell().style.gridTemplateAreas).toContain("preview");
       expect(lastLayout().preview).toBe(true);

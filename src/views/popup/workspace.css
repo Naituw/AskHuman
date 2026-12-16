@@ -220,37 +220,65 @@ button.workspace-counts:active { background:var(--ws-selected); }
   pointer-events:auto; visibility:visible; opacity:1;
 }
 .workspace-scrim { position:absolute; inset:0; background:#0003; z-index:44; border:none; }
-/* A preview with no room beside the answer floats over the window as a drawer on its right edge (D138). It takes no column: the
-   answer keeps the whole shell, and the drawer is as wide as `--inbox-preview`, which may be wider than the answer and reach over
-   the Sidebar. So the shell must not clip it, and its stacking context (the shell's own) must rank above the Sidebar's divider (6)
-   and the z-index of what is inside the Sidebar (list head, avatars, row flags), which counts in the window's order in WebKit: it
-   gives a size container no stacking context of its own. Its divider is its left edge. */
-.inbox-workspace .popup-shell[data-preview-side="overlay"] { overflow:visible; z-index:7; }
-.inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview {
-  grid-area:auto; position:absolute; top:0; right:0; bottom:0; width:var(--inbox-preview); margin:0; z-index:46;
-  box-shadow:-10px 0 32px #00000026; animation:inbox-drawer-in 140ms var(--inbox-ease-out, ease-out);
+/* A preview with no room beside the answer floats over the window as a card on its right side (D138, D140). It takes no column: the
+   answer keeps the whole shell, and the card is as wide as `--drawer-width` (what the window allocated), which may be wider than
+   the answer and reach over the Sidebar. So the shell must not clip it, and its stacking context (the shell's own) must rank
+   above the Sidebar's divider (6) and the z-index of what is inside the Sidebar (list head, avatars, row flags), which counts in
+   the window's order in WebKit: it gives a size container no stacking context of its own. The card's left edge is its divider.
+   These rules are keyed on what is there (the card, its scrim) and not on the shell's `data-preview-side`: a card that is leaving
+   outlives the layout that made it one. */
+.inbox-workspace { --drawer-inset:8px; --drawer-radius:10px; --scrim-left:calc(-1 * (var(--inbox-sidebar) + 6px)); }
+.inbox-workspace.inbox-native { --scrim-left:calc(var(--inbox-visible-left) - var(--inbox-canvas-left)); }
+.inbox-workspace:not(.inbox-expanded) { --scrim-left:0px; }
+.inbox-workspace .popup-shell:has(> :is(.attachment-preview.drawer, .attachment-preview-scrim)) { overflow:visible; z-index:7; }
+/* The card sits `--drawer-inset` from the window's edges, with the radius that keeps it concentric with the window's corners. */
+.inbox-workspace .popup-shell > .attachment-preview.drawer {
+  grid-area:auto; position:absolute; margin:0; z-index:46;
+  top:var(--drawer-inset); right:var(--drawer-inset); bottom:var(--drawer-inset); width:calc(var(--drawer-width) - var(--drawer-inset));
+  overflow:hidden; border-radius:var(--drawer-radius); border:var(--hairline) solid var(--ws-rule);
+  box-shadow:0 0 0 var(--hairline) #00000024, 0 1px 2px #0000001a, -12px 0 32px -10px #00000040, 0 6px 16px -6px #0000002e;
 }
 .inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider {
-  grid-area:auto; position:absolute; top:0; bottom:0; right:calc(var(--inbox-preview) - 6px); width:6px; z-index:47;
+  grid-area:auto; position:absolute; top:var(--drawer-inset); bottom:var(--drawer-inset); right:calc(var(--inbox-preview) - 6px); width:6px; z-index:47;
 }
-/* What is left of the window is the scrim. It stops short of the drawer by the five points its divider's grip reaches out to. */
-.workspace-scrim.preview-scrim {
-  right:calc(var(--inbox-preview) + 5px); animation:inbox-drawer-in 140ms var(--inbox-ease-out, ease-out);
+/* The grip shows itself when the pointer or the keyboard is on it, where the card's edge can be taken. */
+.inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider::after {
+  content:""; position:absolute; top:50%; left:-2px; width:4px; height:40px; margin-top:-20px; border-radius:2px;
+  background:color-mix(in srgb, var(--text-primary) 42%, transparent);
+  box-shadow:0 0 0 var(--hairline) color-mix(in srgb, var(--ws-paper) 70%, transparent); opacity:0; transition:opacity 120ms;
 }
-.inbox-native .workspace-scrim.preview-scrim {
-  left:var(--inbox-visible-left); right:auto; width:calc(var(--inbox-visible-width) - var(--inbox-preview) - 5px);
+.inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider:is(:hover,:focus-visible,:active)::after {
+  opacity:1;
 }
+/* What is left of the window is the scrim: all of it, Sidebar included, up to the card. It lies under the card's divider, whose grip
+   reaches five points out to the left, so that edge takes the drag and does not close the card. */
+.inbox-workspace .popup-shell > .attachment-preview-scrim {
+  display:block; position:absolute; z-index:44; top:0; bottom:0; right:0; left:var(--scrim-left);
+  padding:0; border:none; border-radius:0; cursor:default; background:#10121c33;
+}
+.theme-dark .inbox-workspace .popup-shell > .attachment-preview-scrim { background:#00000061; }
 /* The title strip over the scrim still moves the window (macOS only: elsewhere the system's title bar does). */
-.preview-scrim-drag { display:none; }
-.macos .preview-scrim-drag {
-  display:block; position:absolute; z-index:45; top:0; left:0; right:calc(var(--inbox-preview) + 5px); height:var(--ws-heading);
+.attachment-preview-scrim-drag { display:none; }
+.macos .inbox-workspace .popup-shell > .attachment-preview-scrim-drag {
+  display:block; position:absolute; z-index:45; top:0; right:0; left:var(--scrim-left); height:var(--ws-heading);
 }
-.macos .inbox-native .preview-scrim-drag {
-  left:var(--inbox-visible-left); right:auto; width:calc(var(--inbox-visible-width) - var(--inbox-preview) - 5px);
+/* Coming and going: the card slides in from its edge as the scrim fades in, and leaves faster than it came. */
+.inbox-workspace .popup-shell > .attachment-preview.drawer.drawer-card-enter-active { animation:inbox-drawer-slide-in 260ms cubic-bezier(.2,.8,.2,1); }
+.inbox-workspace .popup-shell > .attachment-preview.drawer.drawer-card-leave-active { animation:inbox-drawer-slide-out 170ms cubic-bezier(.4,0,1,1) forwards; }
+.inbox-workspace .popup-shell > .attachment-preview-scrim.drawer-scrim-enter-active { animation:inbox-scrim-in 220ms ease-out; }
+.inbox-workspace .popup-shell > .attachment-preview-scrim.drawer-scrim-leave-active { animation:inbox-scrim-out 170ms ease-in forwards; }
+/* What is going away takes no more clicks. */
+.inbox-workspace .popup-shell > :is(.attachment-preview.drawer-card-leave-active, .attachment-preview-scrim.drawer-scrim-leave-active) {
+  pointer-events:none;
 }
-@keyframes inbox-drawer-in { from { opacity:0; } }
+@keyframes inbox-scrim-in { from { opacity:0; } }
+@keyframes inbox-scrim-out { to { opacity:0; } }
+@keyframes inbox-drawer-slide-in { from { opacity:0; transform:translateX(28px); } }
+@keyframes inbox-drawer-slide-out { to { opacity:0; transform:translateX(20px); } }
 @media (prefers-reduced-motion: reduce) {
-  .inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview, .workspace-scrim.preview-scrim { animation:none; }
+  .inbox-workspace .popup-shell > :is(.attachment-preview.drawer, .attachment-preview-scrim):is(.drawer-card-enter-active, .drawer-card-leave-active, .drawer-scrim-enter-active, .drawer-scrim-leave-active) {
+    animation:none;
+  }
 }
 .inbox-workspace .navbar, .inbox-workspace .attachment-preview-toolbar {
   box-sizing:border-box; height:44px; min-height:44px; padding:6px 12px; gap:6px; border-bottom:1px solid var(--ws-rule);
@@ -348,6 +376,35 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .attachment-preview-toolbar { height:var(--ws-heading); flex-basis:var(--ws-heading); }
 .inbox-workspace .attachment-preview .attachment-preview-open { width:auto; flex-basis:auto; padding-inline:10px; }
 .inbox-workspace .attachment-preview-mode-slot { flex-basis:auto; min-width:0; }
+/* With more than one attachment the file name is a button, drawn like the Sidebar's counts (a label and a chevron): it opens the
+   list of attachments. The negative margin keeps the name's text where a plain name would put it. */
+.inbox-workspace .attachment-preview .attachment-preview-picker {
+  display:flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0; height:28px; margin-inline-start:-8px; padding:0 7px 0 8px;
+  border-radius:8px; font-size:13px; font-weight:600; line-height:26px;
+}
+.inbox-workspace .attachment-preview .attachment-preview-picker > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.inbox-workspace .attachment-preview .attachment-preview-picker svg {
+  flex:none; width:11px; height:11px; stroke:currentColor; stroke-width:1.6; fill:none; stroke-linecap:round; stroke-linejoin:round; opacity:.62;
+}
+.inbox-workspace .attachment-preview .attachment-preview-picker:is(:hover,[aria-expanded=true]) { background:var(--ws-hover); }
+.inbox-workspace .attachment-preview .attachment-preview-picker:active { background:var(--ws-selected); }
+/* The list: the workspace's menu look (`ws-menu`) with a thumbnail, or a file icon, before each name. */
+.inbox-row-menu.attachment-picker { width:min(340px, calc(100vw - 16px)); }
+.attachment-picker .irm-item { min-height:38px; padding-block:5px; }
+.attachment-picker .irm-item .att-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; overflow-wrap:normal; }
+.attachment-picker .irm-item .att-icon {
+  flex:none; display:grid; place-items:center; width:28px; height:28px; border-radius:6px; overflow:hidden;
+  background:var(--ws-hover); color:var(--text-secondary);
+}
+.attachment-picker .irm-item .att-icon.is-image { background:none; box-shadow:0 0 0 var(--hairline) var(--ws-rule); }
+.attachment-picker .irm-item .att-icon img { display:block; width:100%; height:100%; object-fit:cover; }
+.attachment-picker .irm-item .att-icon svg { width:15px; height:15px; stroke:currentColor; }
+.attachment-picker .irm-item.missing .att-name { opacity:.55; }
+/* The same badge the answer's list puts on an annotated file, inline here because the icon clips what hangs off its corner. */
+.attachment-picker .irm-item .att-notes {
+  flex:none; min-width:17px; height:17px; padding:0 4px; box-sizing:border-box; border-radius:9px; background:var(--accent-annotation); color:#fff;
+  font-size:10.5px; font-weight:700; line-height:17px; text-align:center;
+}
 .macos .inbox-workspace.preview-only .attachment-preview-toolbar { padding-left:82px; }
 @container (max-width:420px) {
   .inbox-workspace .attachment-preview-toolbar { gap:4px; padding-inline:6px; }

@@ -3,13 +3,37 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+      // Review aid for small screens. A phone is far narrower than a desktop window, so the window drawn to fit it never gets the
+      // room a side preview needs. The page is laid out on a virtual screen as wide as the zoom asks (`?zoom=auto|1|0.75|0.5|0.4|0.3|0.25`,
+      // remembered for next time) and the browser shrinks that to the phone; the page's own controls are drawn larger by the same
+      // factor (`zoomed` in the style sheet) so they stay readable. Desktop browsers ignore the viewport tag and show the page as is.
+      (() => {
+        const root = document.documentElement, url = new URL(location.href);
+        if (url.searchParams.has("native") || document.querySelector('meta[name="inbox-native"]')) return;
+        let kept = null;
+        try { kept = localStorage.getItem("ah-prototype-zoom"); } catch { /* storage may be off */ }
+        const asked = url.searchParams.get("zoom") || kept || "auto", factor = asked === "auto" ? 0 : Number(asked);
+        const portrait = matchMedia("(orientation: portrait)").matches;
+        const device = portrait ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+        const width = Math.round(factor > 0 && factor <= 1 ? device / factor : Math.max(device, 1200));
+        document.querySelector('meta[name="viewport"]').content = `width=${width}`;
+        root.style.setProperty("--chrome-zoom", String(width / device));
+        window.__reviewZoom = { value: factor > 0 ? asked : "auto", device, width };
+        // Only a browser that took the tag lays the page out that wide; elsewhere the controls stay their own size.
+        const check = () => root.classList.toggle("zoomed", Math.abs(innerWidth - width) <= 2 && width > device + 2);
+        addEventListener("DOMContentLoaded", check);
+        addEventListener("resize", check);
+        addEventListener("orientationchange", () => location.reload());
+      })();
+    </script>
     <title>AskHuman · 常驻主窗口预览</title>
   </head>
   <body>
     <div id="review">
       <nav id="scenes" aria-label="场景">
         <div>
-          <button data-scene="scroll">长文</button><button data-scene="all">作答</button><button data-scene="mixed">留言与提问</button><button data-scene="notes">留言</button><button data-scene="todos">3 条待办</button><button data-scene="todos-long">7 条待办</button><button data-scene="file">附件</button><button data-scene="one">单条</button><button data-scene="empty">空页</button><button data-scene="mini">小窗</button><button data-scene="devices">多设备</button>
+          <button data-scene="scroll">长文</button><button data-scene="all">作答</button><button data-scene="mixed">留言与提问</button><button data-scene="notes">留言</button><button data-scene="todos">3 条待办</button><button data-scene="todos-long">7 条待办</button><button data-scene="file">附件</button><button data-scene="files">多附件</button><button data-scene="one">单条</button><button data-scene="empty">空页</button><button data-scene="mini">小窗</button><button data-scene="devices">多设备</button>
         </div>
         <div>
           <select id="window-state" aria-label="模拟窗口状态">
@@ -22,7 +46,22 @@
           </select>
           <button id="finish-reload" hidden>模拟成功</button><button id="abort-reload" hidden>模拟中止</button>
         </div>
-        <div><button id="arrive">＋ 来信</button><button id="narrow">窄屏</button><button id="dark">深色</button></div>
+        <div>
+          <select id="zoom" aria-label="缩放" title="手机屏幕太窄时，先按更大的虚拟屏幕排版，再整体缩小到手机宽度。这样窗口才有足够宽度出现并排预览和浮层。选择后会重新载入页面。">
+            <option value="auto">缩放 · 自动</option>
+            <option value="1">缩放 · 100%</option>
+            <option value="0.75">缩放 · 75%</option>
+            <option value="0.5">缩放 · 50%</option>
+            <option value="0.4">缩放 · 40%</option>
+            <option value="0.3">缩放 · 30%</option>
+            <option value="0.25">缩放 · 25%</option>
+          </select>
+          <select id="fit" aria-label="窗口能否加宽" title="打开预览时窗口能不能自己变宽；对下一次打开的预览生效">
+            <option value="">窗口 · 可加宽</option>
+            <option value="drawer">窗口 · 已占满屏</option>
+          </select>
+          <button id="arrive">＋ 来信</button><button id="narrow">窄屏</button><button id="dark">深色</button>
+        </div>
       </nav>
       <main id="desk">
         <div id="frame">
@@ -30,6 +69,11 @@
           <div id="app"></div>
         </div>
         <div id="bubble" hidden></div>
+        <!-- The window's size is the reviewer's to take: these edges follow the frame. -->
+        <div id="rs-e" class="rs" title="拖动调整窗口宽度，双击还原" aria-hidden="true"></div>
+        <div id="rs-s" class="rs" title="拖动调整窗口高度，双击还原" aria-hidden="true"></div>
+        <div id="rs-se" class="rs" title="拖动调整窗口大小，双击还原" aria-hidden="true"></div>
+        <div id="sizer" role="status" aria-live="off"></div>
         <button id="reopen" hidden>打开 AskHuman</button>
       </main>
       <div id="caption" role="status">示例数据 · 可输入、切换请求和提交，所有操作只在本页生效。</div>

@@ -2611,6 +2611,7 @@ pub async fn popup_preview_native(
     version: u64,
     rect: Option<crate::attachment_preview::ViewRect>,
     bare_enter: bool,
+    radius: Option<f64>,
 ) -> Result<(), String> {
     crate::app::attachment_owner::check_window(&window, &request_id)?;
     let app = window.app_handle();
@@ -2619,7 +2620,7 @@ pub async fn popup_preview_native(
         .invalidate(&request_id, version);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (index, rect, bare_enter);
+        let _ = (index, rect, bare_enter, radius);
         Err("system preview is only available on macOS".into())
     }
     #[cfg(target_os = "macos")]
@@ -2674,14 +2675,16 @@ pub async fn popup_preview_native(
                         size.height as f64 / scale,
                     )
                 };
-                let rect = rect.clipped(main_edge, width, height);
-                if let Some(rect) = rect {
+                let frame = rect
+                    .clipped(main_edge, width, height)
+                    .map(|rect| rect.framed(width, height, radius));
+                if let Some(frame) = frame {
                     crate::macos_attachment_preview::update_view(
                         &window,
                         &request_id,
                         Some(index),
                         Some(&file.path),
-                        Some(rect),
+                        Some(frame),
                         bare_enter,
                     )
                 } else {

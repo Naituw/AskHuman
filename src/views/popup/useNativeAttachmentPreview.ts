@@ -9,11 +9,29 @@ interface NativePreviewUpdate {
   version: number;
   rect: { x: number; y: number; width: number; height: number } | null;
   bareEnter: boolean;
+  // The radius of the corner the view shares with a rounded card around it; absent when there is none.
+  radius: number | null;
 }
 export type NativePreviewDispatch = (requestId: string, prepare: () => NativePreviewUpdate | null) => Promise<void>;
 
+// The radius with which an element's bottom right corner clips what is inside its border, which is the corner a
+// native view filling that corner has to share: an AppKit view is square and nothing else can round it.
+function clippedCorner(element: HTMLElement | null | undefined): number | null {
+  if (!element) return null;
+  const style = getComputedStyle(element);
+  const clips = (overflow: string) => ["hidden", "clip", "auto", "scroll"].includes(overflow);
+  if (!clips(style.getPropertyValue("overflow-x")) || !clips(style.getPropertyValue("overflow-y"))) return null;
+  const corner = style.getPropertyValue("border-bottom-right-radius");
+  if (corner.includes("%")) return null;
+  const border = Math.max(parseFloat(style.getPropertyValue("border-right-width")) || 0, parseFloat(style.getPropertyValue("border-bottom-width")) || 0);
+  const radius = parseFloat(corner) - border;
+  return radius > 0 ? radius : null;
+}
+
 export function useNativeAttachmentPreview(deps: {
   requestId: Ref<string>; index: Ref<number | null>; element: Ref<HTMLElement | null>;
+  // The element whose rounded corner clips the view, when the view sits in a card.
+  corner?: Ref<HTMLElement | null>;
   active: Ref<boolean>; blocked: Ref<boolean>; bareEnter: Ref<boolean>; revision: Ref<number>;
   dispatch?: NativePreviewDispatch;
 }) {
@@ -35,6 +53,7 @@ export function useNativeAttachmentPreview(deps: {
         requestId, index: measured ? deps.index.value : null, version: token,
         rect: measured ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
         bareEnter: deps.bareEnter.value,
+        radius: measured ? clippedCorner(deps.corner?.value) : null,
       };
     }
     const sent = deps.dispatch ? deps.dispatch(requestId, prepare) : invoke<void>("popup_preview_native", prepare()!);

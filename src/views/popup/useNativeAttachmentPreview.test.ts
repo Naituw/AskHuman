@@ -16,11 +16,12 @@ describe("embedded native preview coordination", () => {
   function setup() {
     const scope = effectScope();
     const index = ref<number | null>(null), active = ref(false), blocked = ref(false), element = ref<HTMLElement | null>(null);
-    const result = scope.run(() => useNativeAttachmentPreview({ requestId: computed(() => "r"), index, active, blocked, element,
+    const corner = ref<HTMLElement | null>(null);
+    const result = scope.run(() => useNativeAttachmentPreview({ requestId: computed(() => "r"), index, active, blocked, element, corner,
       bareEnter: computed(() => false), revision: computed(() => 1) }))!;
     const body = document.createElement("div");
     body.getBoundingClientRect = () => ({ x: 566, y: 48, width: 700, height: 652 }) as DOMRect;
-    return { index, active, blocked, element, body, result, scope };
+    return { index, active, blocked, element, corner, body, result, scope };
   }
   it("hides before switching files and clips the view to the measured body after paint", async () => {
     const s = setup(); s.index.value = 1; s.active.value = true; s.element.value = s.body; await paint();
@@ -64,6 +65,34 @@ describe("embedded native preview coordination", () => {
     expect(mocks.invoke).toHaveBeenLastCalledWith("popup_preview_native", expect.objectContaining({ rect: { x: 812, y: 48, width: 700, height: 652 } }));
     expect(finished).toBe(false);
     acknowledge(); await sync; expect(finished).toBe(true);
+    s.scope.stop();
+  });
+  // A browser resolves the `overflow` shorthand to its two sides in computed style; jsdom does not, so the test says both.
+  function card({ overflow, ...style }: Record<string, string>) {
+    const card = document.createElement("div");
+    for (const [name, value] of Object.entries({ ...style, "overflow-x": overflow, "overflow-y": overflow })) card.style.setProperty(name, value);
+    return card;
+  }
+  async function radiusSent(corner: HTMLElement | null) {
+    const s = setup(); s.index.value = 0; s.active.value = true; s.corner.value = corner; s.element.value = s.body; await paint();
+    const sent = mocks.invoke.mock.calls[mocks.invoke.mock.calls.length - 1][1] as { radius: number | null };
+    s.scope.stop();
+    return sent.radius;
+  }
+  it("sends the radius with which a rounded card clips the view's corner, inside its border", async () => {
+    const rounded = { overflow: "hidden", "border-bottom-right-radius": "10px", "border-right-width": "0.5px", "border-bottom-width": "0.5px" };
+    expect(await radiusSent(card(rounded))).toBe(9.5);
+    // Where the panel fills its side of the window it has no corner, and a corner that does not clip is not the view's.
+    expect(await radiusSent(card({ overflow: "hidden" }))).toBeNull();
+    expect(await radiusSent(card({ ...rounded, overflow: "visible" }))).toBeNull();
+    expect(await radiusSent(card({ ...rounded, "border-bottom-right-radius": "50%" }))).toBeNull();
+    expect(await radiusSent(null)).toBeNull();
+  });
+  it("does not send a radius while the view is hidden", async () => {
+    const s = setup(); s.index.value = 0; s.active.value = true; s.corner.value = card({ overflow: "hidden", "border-bottom-right-radius": "10px" });
+    s.element.value = s.body; await paint();
+    s.blocked.value = true;
+    expect(mocks.invoke).toHaveBeenLastCalledWith("popup_preview_native", expect.objectContaining({ index: null, radius: null }));
     s.scope.stop();
   });
 });

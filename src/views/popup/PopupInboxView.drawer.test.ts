@@ -28,7 +28,7 @@ const ANSWER = 560;
 const DRAWER = 400;
 
 function note(id: string, sequence: number): PopupInboxRequest {
-  const files = [{ name: `${id}-0.pdf`, path: `/tmp/${id}-0.pdf`, size: 1024, isImage: false }];
+  const files = [0, 1].map(index => ({ name: `${id}-${index}.pdf`, path: `/tmp/${id}-${index}.pdf`, size: 1024, isImage: false }));
   return { requestId: id, sequence, project: "/project", source: "Codex", lang: "en", createdAtMs: sequence,
     agentKind: "codex", agentSessionId: "group",
     interaction: { type: "ask", request: {
@@ -53,7 +53,8 @@ describe("the preview as a drawer over the persistent window", () => {
     : { revision: ++revision, sidebarWidth: 240, mainWidth: ANSWER, mainHeight: 620, previewWidth: 0, limited: false,
         frame: { width: 806, height: 620 }, canvas: { left: 0, width: 2400, height: 620, frozen: true } };
   const shell = () => wrapper.get('.inbox-request[inert="false"] .popup-shell');
-  const scrim = () => wrapper.find(".preview-scrim");
+  const scrim = () => wrapper.find(".attachment-preview-scrim");
+  const strip = () => wrapper.find(".attachment-preview-scrim-drag");
   const rootVar = (name: string) => (wrapper.get(".inbox-root").element as HTMLElement).style.getPropertyValue(name);
   async function start() {
     wrapper = mount(PopupInboxView, { attachTo: document.body,
@@ -85,7 +86,7 @@ describe("the preview as a drawer over the persistent window", () => {
         case "popup_inbox_layout": return layout(args.preview, drawer);
         case "popup_inbox_resize_preview": return layout(true, drawer = ANSWER - args.mainExtent);
         case "popup_preview_read": return { ...args, content: { kind: "text", text: "hello" } };
-        case "attachments_exist": return [true];
+        case "attachments_exist": return [true, true];
         case "popup_update_state": return { available: false, pending: false };
         case "popup_app_active": return true;
         case "todos_list": return [];
@@ -99,7 +100,7 @@ describe("the preview as a drawer over the persistent window", () => {
     vi.unstubAllGlobals();
   });
 
-  it("floats over the answer, which keeps its column, and leaves the rest of the window as a scrim", async () => {
+  it("floats over the answer as a card, which keeps its column, and leaves the rest of the window as a scrim", async () => {
     await start();
     expect(scrim().exists()).toBe(false);
     expect(shell().attributes("data-preview-side")).toBe("closed");
@@ -112,9 +113,14 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(rootVar("--inbox-body-width")).toBe(`${ANSWER}px`);
     expect(shell().find(".attachment-preview").exists()).toBe(true);
     expect(shell().find(".attachment-preview-divider").exists()).toBe(true);
+    // The card is `--drawer-width` wide, which is what the window allocated; it and its scrim are the shell's own children, so the
+    // scrim can lie between the answer and the card.
+    expect(shell().get(".attachment-preview").classes()).toContain("drawer");
+    expect(shell().get(".attachment-preview").element.getAttribute("style")).toContain(`--drawer-width: ${DRAWER}px`);
+    expect(shell().find(".attachment-preview-scrim").exists()).toBe(true);
     expect(scrim().exists()).toBe(true);
     // The window's own title strip stays a drag handle over the scrim and does not close the drawer.
-    expect(wrapper.get(".preview-scrim-drag").attributes("data-tauri-drag-region")).toBeDefined();
+    expect(strip().attributes("data-tauri-drag-region")).toBeDefined();
   });
 
   it("closes when the scrim is clicked, the way the drawer's close button closes it", async () => {
@@ -126,7 +132,7 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(calls("popup_inbox_layout").map(call => call.preview)).toEqual([false]);
     expect(shell().find(".attachment-preview").exists()).toBe(false);
     expect(scrim().exists()).toBe(false);
-    expect(wrapper.find(".preview-scrim-drag").exists()).toBe(false);
+    expect(strip().exists()).toBe(false);
     expect(rootVar("--inbox-preview")).toBe("0px");
   });
 
@@ -134,8 +140,8 @@ describe("the preview as a drawer over the persistent window", () => {
     await start();
     await open();
     mocks.invoke.mockClear();
-    await wrapper.get(".preview-scrim-drag").trigger("click");
-    await wrapper.get(".preview-scrim-drag").trigger("pointerdown");
+    await strip().trigger("click");
+    await strip().trigger("pointerdown");
     await flushPromises();
     expect(calls("popup_inbox_layout")).toEqual([]);
     expect(shell().find(".attachment-preview").exists()).toBe(true);
@@ -158,6 +164,54 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(rootVar("--inbox-preview")).toBe(`${DRAWER}px`);
   });
 
+  describe("the list of attachments behind the file name", () => {
+    const picker = () => shell().get(".attachment-preview-picker");
+    const items = () => [...document.body.querySelectorAll<HTMLElement>(".attachment-picker [role=menuitemradio]")];
+    const press = (target: Element, type: string) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    afterEach(() => { document.body.querySelectorAll(".inbox-row-menu").forEach(node => node.remove()); });
+
+    it("is the answer's own list, which the scrim hides, and shows another file on a pick", async () => {
+      await start();
+      await open();
+      expect(picker().text()).toBe("n1-0.pdf");
+      await picker().trigger("click");
+      await flushPromises();
+      expect(items().map(item => item.querySelector(".att-name")?.textContent)).toEqual(["n1-0.pdf", "n1-1.pdf"]);
+      expect(items().map(item => item.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+      mocks.invoke.mockClear();
+      items()[1].click();
+      await flushPromises();
+      expect(document.body.querySelector(".attachment-picker")).toBeNull();
+      expect(shell().get(".attachment-preview-name").text()).toBe("n1-1.pdf");
+      expect(calls("popup_preview_read")).toEqual([expect.objectContaining({ requestId: "n1", index: 1 })]);
+      // Only the file changed: the drawer stays as it was.
+      expect(shell().attributes("data-preview-side")).toBe("overlay");
+      expect(calls("popup_inbox_layout").map(call => call.preview)).not.toContain(false);
+    });
+
+    it("is dismissed by the scrim without closing the drawer: the press that ends it is the list's, then the scrim is the scrim again", async () => {
+      await start();
+      await open();
+      await picker().trigger("click");
+      await flushPromises();
+      expect(items()).toHaveLength(2);
+      mocks.invoke.mockClear();
+      press(scrim().element, "pointerdown");
+      press(scrim().element, "pointerup");
+      await scrim().trigger("click");
+      await flushPromises();
+      expect(document.body.querySelector(".attachment-picker")).toBeNull();
+      expect(shell().find(".attachment-preview").exists()).toBe(true);
+      expect(calls("popup_inbox_layout")).toEqual([]);
+      // The next press on the scrim closes the drawer, as it did before the list.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await scrim().trigger("click");
+      await flushPromises();
+      expect(calls("popup_inbox_layout").map(call => call.preview)).toEqual([false]);
+      expect(shell().find(".attachment-preview").exists()).toBe(false);
+    });
+  });
+
   it("is a split again, with no scrim, when the window grows to give the preview its own columns", async () => {
     await start();
     await open();
@@ -168,6 +222,8 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(shell().attributes("data-preview-side")).toBe("right");
     expect(shell().element.getAttribute("style")).toContain(`${ANSWER}px 6px 700px`);
     expect(scrim().exists()).toBe(false);
+    expect(shell().get(".attachment-preview").classes()).not.toContain("drawer");
+    expect(shell().get(".attachment-preview").element.getAttribute("style") ?? "").not.toContain("--drawer-width");
   });
 
   it("paints over the Sidebar and its divider when it is wider than the answer and reaches across them", async () => {
@@ -176,9 +232,27 @@ describe("the preview as a drawer over the persistent window", () => {
     // avatars and the divider counts in the window's order: the shell has to rank above all of them and must not clip the drawer.
     const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
     const css = readFileSync("src/views/popup/workspace.css", "utf8");
-    const shell = /\.inbox-workspace \.popup-shell\[data-preview-side="overlay"\] \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    // Keyed on the card and its scrim, which outlive the layout that made them while they leave.
+    const shell = /\.inbox-workspace \.popup-shell:has\(> :is\(\.attachment-preview\.drawer, \.attachment-preview-scrim\)\) \{([^}]*)\}/.exec(css)?.[1] ?? "";
     const divider = /\.inbox-workspace :is\(\.inbox-divider, \.attachment-preview-divider\) \{[^}]*z-index:\s*(\d+)/.exec(css)?.[1];
     expect(shell).toMatch(/overflow:\s*visible/);
     expect(Number(/z-index:\s*(\d+)/.exec(shell)?.[1])).toBeGreaterThan(Number(divider));
+  });
+
+  it("stacks the answer, the scrim, the title strip, the card and the card's divider in that order inside the shell", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync("src/views/popup/workspace.css", "utf8");
+    const level = (selector: string) => {
+      const rule = new RegExp(`${selector.replace(/[.[\]()>+*?^$|\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+      return Number(/z-index:\s*(\d+)/.exec(rule)?.[1]);
+    };
+    const scrim = level(".inbox-workspace .popup-shell > .attachment-preview-scrim");
+    const strip = level(".macos .inbox-workspace .popup-shell > .attachment-preview-scrim-drag");
+    const card = level(".inbox-workspace .popup-shell > .attachment-preview.drawer");
+    const grip = level('.inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider');
+    expect([scrim, strip, card, grip].every(Number.isFinite)).toBe(true);
+    expect(scrim).toBeLessThan(strip);
+    expect(strip).toBeLessThan(card);
+    expect(card).toBeLessThan(grip);
   });
 });

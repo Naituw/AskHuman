@@ -472,8 +472,6 @@ const filterDots = computed(() => {
 });
 const listUnread = computed(() => visibleProjects.value.some(group => group.rows.some(r => r.unread)) || filterDots.value.size > 0);
 const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
-// The preview floats over the window as a drawer, and what is left of the window is its scrim (D138).
-const previewDrawer = computed(() => persistent.value && allocation.value?.overlay === true);
 let updatingList: Promise<unknown> = Promise.resolve();
 function updateCompact(arrival: string | null = null, delivery?: Delivery) {
   if (!persistent.value) return;
@@ -854,11 +852,6 @@ const presentedPreviewOwner = () => view.value === "expanded" ? previewOwnerOf(p
 
 function releasePreview(id: string) {
   members.get(id)!.contexts.ctx.stopPreview(true);
-}
-// The scrim of a floating preview closes it the way the drawer's own close button does.
-function closeFloatingPreview() {
-  const owner = presentedPreviewOwner();
-  if (owner !== null) members.get(owner)?.contexts.ctx.stopPreview();
 }
 
 function nativeSyncTarget(representative: string) {
@@ -2578,12 +2571,6 @@ onBeforeUnmount(() => {
     @scroll.capture="($event.target as Element).classList.contains('inbox-navigation') && retargetWorkspace()"
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
-    <!-- A preview that floats over the window leaves the rest of it, Sidebar included, as a scrim; clicking it closes the preview.
-         The strip along the top stays the window's title strip: it moves the window and does not close anything. -->
-    <template v-if="previewDrawer">
-      <button class="workspace-scrim preview-scrim" type="button" tabindex="-1" :aria-label="t('popup.preview.close')" @click="closeFloatingPreview"></button>
-      <div class="preview-scrim-drag" data-tauri-drag-region aria-hidden="true"></div>
-    </template>
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"

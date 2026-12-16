@@ -20,6 +20,9 @@ unsafe extern "C" {
         y: f64,
         width: f64,
         height: f64,
+        inset_right: f64,
+        inset_bottom: f64,
+        radius: f64,
         bare_enter: bool,
         callback: extern "C" fn(*const std::ffi::c_char, u16, u64, *const std::ffi::c_char),
     ) -> bool;
@@ -81,7 +84,7 @@ pub fn decode_image(bytes: &[u8], thumbnail: bool) -> Result<DecodedImage, &'sta
     }
     IMAGE_RESULT.with(|r| r.borrow_mut().take().unwrap_or(Err("imageFailed")))
 }
-use crate::attachment_preview::ViewRect;
+use crate::attachment_preview::{ViewFrame, ViewRect};
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct PreviewKey {
@@ -228,7 +231,7 @@ pub fn update_view(
     request_id: &str,
     index: Option<usize>,
     path: Option<&str>,
-    rect: Option<ViewRect>,
+    frame: Option<ViewFrame>,
     bare_enter: bool,
 ) -> Result<(), String> {
     let pointer = window.ns_window().map_err(|e| e.to_string())?;
@@ -237,13 +240,18 @@ pub fn update_view(
         .map(CString::new)
         .transpose()
         .map_err(|_| "invalid attachment path")?;
-    let zero = ViewRect {
-        x: 0.0,
-        y: 0.0,
-        width: 0.0,
-        height: 0.0,
+    let zero = ViewFrame {
+        rect: ViewRect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        },
+        inset_right: 0.0,
+        inset_bottom: 0.0,
+        radius: 0.0,
     };
-    let rect = rect.as_ref().unwrap_or(&zero);
+    let frame = frame.as_ref().unwrap_or(&zero);
     TARGETS.with(|targets| {
         let mut targets = targets.borrow_mut();
         // One native preview per window: its new target (or none) replaces the old one.
@@ -257,10 +265,13 @@ pub fn update_view(
             pointer,
             request.as_ptr(),
             path.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
+            frame.rect.x,
+            frame.rect.y,
+            frame.rect.width,
+            frame.rect.height,
+            frame.inset_right,
+            frame.inset_bottom,
+            frame.radius,
             bare_enter,
             native_key,
         )

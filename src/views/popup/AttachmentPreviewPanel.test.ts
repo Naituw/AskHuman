@@ -7,6 +7,7 @@ import { desktopPlatform } from "../../lib/platform";
 import type { FileAttachment } from "../../lib/types";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "./attachmentPanelContext";
 import { newReadingState } from "./useAttachmentContent";
+import { workspaceKey } from "./inboxWorkspace";
 import AttachmentPreviewPanel from "./AttachmentPreviewPanel.vue";
 import TodoRefPanel from "./TodoRefPanel.vue";
 
@@ -28,10 +29,17 @@ vi.mock("../../lib/ipc", () => ({
     sandboxDocs.delete(token);
   }),
 }));
-// The native view and in-page find talk to the backend; this suite is about what the panel does with links.
+// The native view and in-page find talk to the backend; this suite is about what the panel does with links. What the panel hands
+// the native hook is kept, to see when it tells the view to step aside.
+const native = vi.hoisted(() => ({ deps: undefined as undefined | { blocked: { value: boolean }; corner?: { value: HTMLElement | null } } }));
 vi.mock("./useNativeAttachmentPreview", async () => {
   const { ref } = await import("vue");
-  return { useNativeAttachmentPreview: () => ({ nativeFailed: ref(false), syncNativePreview: vi.fn(async () => {}) }) };
+  return {
+    useNativeAttachmentPreview: (deps: typeof native.deps) => {
+      native.deps = deps;
+      return { nativeFailed: ref(false), syncNativePreview: vi.fn(async () => {}) };
+    },
+  };
 });
 vi.mock("./useAttachmentFind", async () => {
   const { ref } = await import("vue");
@@ -51,7 +59,7 @@ const html = [
   '<a href="">dead</a></p><h2 id="sec">Sec</h2>',
 ].join("");
 
-function setup(overrides: Record<string, unknown> = {}, extras: { props?: Record<string, unknown>; stubs?: Record<string, boolean> } = {}) {
+function setup(overrides: Record<string, unknown> = {}, extras: { props?: Record<string, unknown>; stubs?: Record<string, boolean>; persistent?: boolean } = {}) {
   const calls = {
     activateLink: vi.fn(), showLinkMenu: vi.fn(), goBack: vi.fn(), showPreview: vi.fn(), stopPreview: vi.fn(),
   };
@@ -74,7 +82,11 @@ function setup(overrides: Record<string, unknown> = {}, extras: { props?: Record
   } as unknown as AttachmentPanelContext;
   const wrapper = mount(AttachmentPreviewPanel, {
     props: extras.props,
-    global: { plugins: [i18n], provide: { [AttachmentPanelKey as symbol]: context }, stubs: extras.stubs }, attachTo: document.body,
+    global: {
+      plugins: [i18n], stubs: extras.stubs,
+      provide: { [AttachmentPanelKey as symbol]: context, ...(extras.persistent ? { [workspaceKey as symbol]: ref(true) } : {}) },
+    },
+    attachTo: document.body,
   });
   return { wrapper, context, ...calls };
 }
@@ -448,5 +460,113 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     };
     await flushPromises();
     expect(wrapper.get("img").attributes("src")).toBe("askhuman-image://localhost/token-1");
+  });
+});
+
+describe("AttachmentPreviewPanel: the file name as the attachment picker", () => {
+  const list = [
+    { name: "plan.pdf", size: "1.2 MB", missing: false, notes: 0 },
+    { name: "design.png", size: "88 KB", thumb: "asset://localhost/design", missing: false, notes: 2 },
+    { name: "guide.md", size: "120 B", missing: false, notes: 0 },
+    { name: "gone.txt", size: "0 B", missing: true, notes: 0 },
+  ];
+  const several = () => ({ previewList: ref(list), previewCount: ref(list.length) });
+  const picker = (wrapper: ReturnType<typeof setup>["wrapper"]) => wrapper.find<HTMLButtonElement>(".attachment-preview-picker");
+  const menu = () => document.body.querySelector(".attachment-picker");
+  const entries = () => [...document.body.querySelectorAll<HTMLButtonElement>(".attachment-picker [role=menuitemradio]")];
+  beforeEach(() => { i18n.global.locale.value = "en"; });
+  afterEach(() => { document.body.querySelectorAll(".inbox-row-menu").forEach(node => node.remove()); });
+
+  it("lists the attachments under the name, marks the one on show, and shows another on a pick", async () => {
+    const { wrapper, showPreview } = setup(several(), { persistent: true });
+    await flushPromises();
+    expect(picker(wrapper).attributes("aria-expanded")).toBe("false");
+    await picker(wrapper).trigger("click");
+    await flushPromises();
+    expect(menu()).not.toBeNull();
+    expect(picker(wrapper).attributes("aria-expanded")).toBe("true");
+    expect(entries().map(item => item.querySelector(".att-name")?.textContent)).toEqual(["plan.pdf", "design.png", "guide.md", "gone.txt"]);
+    // The file on show (index 2) is checked and holds the focus; the thumbnail, the notes badge and the missing file show.
+    expect(entries().map(item => item.getAttribute("aria-checked"))).toEqual(["false", "false", "true", "false"]);
+    expect(document.activeElement).toBe(entries()[2]);
+    expect(entries()[1].querySelector("img")?.getAttribute("src")).toBe("asset://localhost/design");
+    expect(entries()[1].querySelector(".att-notes")?.textContent).toBe("2");
+    expect(entries()[3].classList.contains("missing")).toBe(true);
+    expect(entries()[3].querySelector("small")?.textContent).toBe(i18n.global.t("popup.preview.missing"));
+    expect(entries()[0].querySelector("small")?.textContent).toBe("1.2 MB");
+
+    entries()[0].click();
+    await flushPromises();
+    expect(showPreview).toHaveBeenCalledWith(0);
+    expect(menu()).toBeNull();
+    // The focus goes back to the name, so the keyboard can pick again.
+    expect(document.activeElement).toBe(picker(wrapper).element);
+  });
+
+  it("opens with the down arrow, and closes on Esc without leaving the preview", async () => {
+    const { wrapper, stopPreview } = setup(several(), { persistent: true });
+    await flushPromises();
+    picker(wrapper).element.focus();
+    await picker(wrapper).trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    expect(menu()).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(menu()).toBeNull();
+    expect(stopPreview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(picker(wrapper).element);
+  });
+
+  it("is only a name where there is nothing to pick: one file, a linked file, a reply image, a block, a window without the list", async () => {
+    const plain = async (overrides: Record<string, unknown>, persistent = true) => {
+      const { wrapper } = setup(overrides, { persistent });
+      await flushPromises();
+      const found = picker(wrapper).exists();
+      wrapper.unmount();
+      return found;
+    };
+    expect(await plain(several())).toBe(true);
+    expect(await plain({ ...several(), previewList: ref(list.slice(0, 1)), previewCount: ref(1) })).toBe(false);
+    expect(await plain({ ...several(), isLinkedPreview: ref(true) })).toBe(false);
+    expect(await plain({ ...several(), isReplyPreview: ref(true) })).toBe(false);
+    expect(await plain({ ...several(), isInlineBlockPreview: ref(true) })).toBe(false);
+    expect(await plain({ previewCount: ref(list.length) })).toBe(false);
+    // Outside the persistent window the answer's own list is not behind a scrim, and the name stays a name.
+    expect(await plain(several(), false)).toBe(false);
+  });
+
+  it("closes when there is no longer anything to pick", async () => {
+    const previewList = ref(list);
+    const { wrapper } = setup({ previewList, previewCount: ref(list.length) }, { persistent: true });
+    await flushPromises();
+    await picker(wrapper).trigger("click");
+    await flushPromises();
+    expect(menu()).not.toBeNull();
+    previewList.value = list.slice(0, 1);
+    await flushPromises();
+    expect(menu()).toBeNull();
+    expect(picker(wrapper).exists()).toBe(false);
+  });
+
+  it("tells a native view to step aside while the list is open or the drawer moves", async () => {
+    const { wrapper } = setup(several(), { persistent: true, props: { moving: false } });
+    await flushPromises();
+    expect(native.deps?.blocked.value).toBe(false);
+    await picker(wrapper).trigger("click");
+    await flushPromises();
+    expect(native.deps?.blocked.value).toBe(true);
+    entries()[0].click();
+    await flushPromises();
+    expect(native.deps?.blocked.value).toBe(false);
+    await wrapper.setProps({ moving: true });
+    expect(native.deps?.blocked.value).toBe(true);
+    await wrapper.setProps({ moving: false });
+    expect(native.deps?.blocked.value).toBe(false);
+  });
+
+  it("hands the native view its own element, whose rounded corner clips it", async () => {
+    const { wrapper } = setup();
+    await flushPromises();
+    expect(native.deps?.corner?.value).toBe(wrapper.get("aside.attachment-preview").element);
   });
 });
