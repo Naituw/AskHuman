@@ -202,6 +202,10 @@ jobs:
         if: startsWith(matrix.os, 'ubuntu') || matrix.target == 'aarch64-apple-darwin'
         run: node scripts/dev-routing-smoke.mjs src-tauri/target/${{ matrix.target }}/release/AskHuman
 
+      - name: help word process regression (native Unix)
+        if: startsWith(matrix.os, 'ubuntu') || matrix.target == 'aarch64-apple-darwin'
+        run: node scripts/help-word-smoke.mjs src-tauri/target/${{ matrix.target }}/release/AskHuman
+
       - name: development remote relay regression (private Unix daemons)
         if: startsWith(matrix.os, 'ubuntu') || matrix.target == 'aarch64-apple-darwin'
         run: node scripts/dev-relay-smoke.mjs src-tauri/target/${{ matrix.target }}/release/AskHuman

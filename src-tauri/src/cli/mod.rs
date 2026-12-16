@@ -161,6 +161,32 @@ fn is_settings_place(arg: &str) -> bool {
     }
 }
 
+/// Prints what `AskHuman help …` asks for and exits with success. Nothing here reaches the daemon or
+/// opens a window.
+fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
+    use help::{HelpRequest, HelpTopic};
+    match request {
+        HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on())),
+        HelpRequest::General => print_line(&help::help_text(lang, notes_on())),
+        HelpRequest::Topic { topic, rest } => {
+            // Run the subcommand as if `<subcommand> help [more…]` had been typed, so what it
+            // prints is exactly what it prints for that.
+            let args: Vec<String> = std::iter::once("help".to_string()).chain(rest).collect();
+            match topic {
+                HelpTopic::Agents => agents_cmd::dispatch(&args, lang),
+                HelpTopic::Channel => channel_cmd::dispatch(&args, lang),
+                HelpTopic::Config => config_cmd::dispatch(&args, lang),
+                HelpTopic::Dev => dev_cmd::dispatch(&args, lang),
+                HelpTopic::Doctor => doctor::dispatch(&args, lang),
+                HelpTopic::Popup => popup_cmd::dispatch(&args, lang),
+                HelpTopic::Setup => setup_cmd::dispatch(&args, lang),
+                HelpTopic::Todo => todo_cmd::dispatch(&args, lang),
+            }
+        }
+    }
+    exit(0);
+}
+
 /// 入口分发：在创建任何窗口前按 argv 分流。
 pub fn dispatch() {
     // First of all, before any early branch below: a retired instance variable in the environment
@@ -267,6 +293,14 @@ pub fn dispatch() {
         // `setup`; an Agent's call (no terminal) never sees it. The exit code stays 1.
         setup_cmd::print_welcome_if_due(lang);
         exit(1);
+    }
+
+    // `AskHuman help [subcommand]` is what an Agent types when it does not know the options. It is
+    // no question for the human, so it is answered here, before anything below can put the word
+    // "help" to them (docs/specs/ask-call-shapes.md D19). Like `AskHuman -q todo`, `AskHuman -q help`
+    // asks a question that really is that word.
+    if let Some(request) = help::help_request(&argv[1..], || caller_context().from_mcp) {
+        run_help_request(request, lang);
     }
 
     match argv[1].as_str() {
