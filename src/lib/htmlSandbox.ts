@@ -8,11 +8,19 @@
  *   (no `allow-same-origin`, `allow-top-navigation`, `allow-popups`, `allow-forms`, `allow-modals`).
  * - Prepends a strict offline CSP `<meta>` tag so scripts can run inline for interactive
  *   prototypes/charts while network access and external resources remain blocked.
- * - Bridges only height measurements (inline mode) and trusted `http(s):`/`mailto:` anchor clicks
- *   using a per-render random nonce captured in a private closure before author scripts run.
+ * - Bridges only height measurements (inline mode), the canvas colour of a page drawn on paper (see below) and
+ *   trusted `http(s):`/`mailto:` anchor clicks using a per-render random nonce captured in a private closure
+ *   before author scripts run.
  * - Publishes the app's theme to the page as plain CSS variables (`htmlSandboxTokens.ts`); the sandbox only
  *   receives values and never reads anything back. An inline ```html preview is `seamless`: no frame of its own,
  *   the message's type and colours, and a height that follows its content up to `HTML_SEAMLESS_MAX_HEIGHT`.
+ * - Any other page (the attachment panel, the card of a manual preview) is drawn the way it was written: the
+ *   document sets no colour scheme and no text or background colour of its own, so what the page leaves unset is
+ *   the browser's (black text), whatever the window's theme. The host backs the frame with paper, as a tab has:
+ *   white, or the dark canvas for a page that declares a dark scheme and leaves its canvas to the browser. A frame
+ *   in a transparent window gets no canvas painted by the browser, so the page reports the colour its own scheme
+ *   gives it (`ah-html-canvas`) and the host paints the frame with it. A page that brings its own scheme
+ *   (`color-scheme`, `prefers-color-scheme`) is drawn in it.
  * - Panel documents, and inline cards where the page's find reaches them, also carry the find runtime
  *   (`htmlFindScript.js`): it searches inside the frame and the host only exchanges nonce-tagged queries, counts and
  *   shortcut keys with it (see `htmlFind.ts`).
@@ -78,7 +86,8 @@ export interface SandboxBuildOptions {
 
 export type ParsedSandboxMessage =
   | { type: "height"; height: number }
-  | { type: "openLink"; href: string };
+  | { type: "openLink"; href: string }
+  | { type: "canvas"; color: string };
 
 export function createSandboxNonce(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -166,11 +175,13 @@ function baseThemeCss(
   const inlineReset = inline
     ? `${ADDITIVE_INLINE_RESET}\n:where(body) { display: flow-root; margin: 0; padding: 12px; }`
     : ":where(body) { margin: 0; padding: 16px; }";
+  // No `color-scheme`, no text, link or background colour: those are the page's to set, and a page written for a
+  // browser sets its backgrounds and leaves the text black. The theme is still published as variables for a page
+  // that asks for it, and a page that brings its own scheme gets the browser's matching defaults.
   return [
-    `:root { color-scheme: ${theme}; ${vars} ${tokens} }`,
-    `:where(html, body) { background: transparent; color: var(--ah-text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif; line-height: 1.5; }`,
+    `:root { ${vars} ${tokens} }`,
+    `:where(html, body) { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif; line-height: 1.5; }`,
     inlineReset,
-    `:where(a) { color: var(--ah-accent); }`,
   ].join("\n");
 }
 
@@ -179,9 +190,43 @@ function bridgeScript(
   theme: HtmlTheme,
   measureHeight: boolean,
   scrollCap: number | null,
+  reportCanvas: boolean,
 ): string {
   const safeNonce = JSON.stringify(nonce);
   const safeTheme = JSON.stringify(theme);
+  // The canvas a page gets from the browser: white, or the dark one when the page declares a dark scheme and the window
+  // is dark. A frame in a transparent window gets no canvas painted by the browser, so the page says which colour it is
+  // and the host backs the frame with it (see `parseCanvasColor`). The probe is read from the page's own root, so it
+  // answers for the scheme the page ends up with; `important` keeps the page's own rules from recolouring it.
+  const canvasCode = reportCanvas
+    ? `
+  var lastCanvas = "";
+  function reportCanvas() {
+    if (!document.documentElement) return;
+    var probe = document.createElement("ah-canvas-probe");
+    probe.style.setProperty("display", "none", "important");
+    probe.style.setProperty("color", "Canvas", "important");
+    document.documentElement.appendChild(probe);
+    var color = window.getComputedStyle(probe).color;
+    document.documentElement.removeChild(probe);
+    if (color && color !== lastCanvas) {
+      lastCanvas = color;
+      post({ type: "ah-html-canvas", nonce: NONCE, color: color }, "*");
+    }
+  }
+  function startCanvas() {
+    reportCanvas();
+    if (typeof window.matchMedia === "function") {
+      var query = window.matchMedia("(prefers-color-scheme: dark)");
+      if (typeof query.addEventListener === "function") query.addEventListener("change", reportCanvas);
+    }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startCanvas, { once: true });
+  } else {
+    startCanvas();
+  }`
+    : "";
   // A seamless page has no scrollbar of its own until it is taller than the block can grow.
   const scrollCode = scrollCap === null
     ? ""
@@ -253,7 +298,7 @@ function bridgeScript(
     if (/^(https?:|mailto:)/i.test(raw)) {
       post({ type: "ah-html-open-link", nonce: NONCE, href: raw }, "*");
     }
-  }, true);${heightCode}
+  }, true);${heightCode}${canvasCode}
 })();`;
 }
 
@@ -262,19 +307,21 @@ function headInjection(options: SandboxBuildOptions): string {
   const charsetMeta = `<meta charset="utf-8">`;
   const viewportMeta = `<meta name="viewport" content="width=device-width, initial-scale=1">`;
   const referrerMeta = `<meta name="referrer" content="no-referrer">`;
-  const schemeMeta = `<meta name="color-scheme" content="${options.theme}">`;
   const presentation = options.presentation ?? "card";
   const seamless = options.measureHeight && presentation === "seamless";
+  // Only a seamless page takes the window's scheme (it sits in the message like text); any other page declares none.
+  const schemeMeta = seamless ? `<meta name="color-scheme" content="${options.theme}">\n` : "";
   const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight, presentation, options.hostTokens)}</style>`;
   const scrollCap = seamless ? SEAMLESS_HEIGHT_LIMITS.max : null;
-  const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap)}</script>`;
+  // A seamless page has no paper, so it has no canvas to report.
+  const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap, !seamless)}</script>`;
   const annotator = options.enableAnnotator
     ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce, options.enableAnnotator === "selection")}</script>`
     : "";
   const find = options.enableFind
     ? `\n<script data-ah-sandbox-find>${buildFindBootstrap(options.nonce, options.theme)}</script>`
     : "";
-  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}\n${themeStyle}\n${bridge}${annotator}${find}`;
+  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}${themeStyle}\n${bridge}${annotator}${find}`;
 }
 
 /**
@@ -362,7 +409,23 @@ export function parseSandboxMessage(
     if (!isAllowedExternalHref(href)) return null;
     return { type: "openLink", href };
   }
+  if (record.type === "ah-html-canvas" && typeof record.color === "string") {
+    const color = parseCanvasColor(record.color);
+    return color ? { type: "canvas", color } : null;
+  }
   return null;
+}
+
+/**
+ * The canvas colour a page reports, as the browser serialises a resolved colour: `rgb(r, g, b)` with channels of 0-255.
+ * The value ends up in the host's own style, so anything else is refused and a number is written out again.
+ */
+export function parseCanvasColor(value: string): string | null {
+  const match = /^rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)$/.exec(value.trim());
+  if (!match) return null;
+  const channels = [match[1], match[2], match[3]].map(Number);
+  if (channels.some(channel => channel > 255)) return null;
+  return `rgb(${channels.join(", ")})`;
 }
 
 /**

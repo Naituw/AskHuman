@@ -591,12 +591,19 @@ button.markdown-image-error { cursor: pointer; }
   overflow: hidden;
   border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
+/* The card of a manual preview draws the page the way it was written, on paper like a browser tab: what the page leaves
+   unset is black text on white, whatever the window's theme (see lib/htmlSandbox.ts). The paper is white until the
+   page reports the canvas its own colour scheme gives it (the frame's inline `background-color`, set by the host): a page
+   that declares `color-scheme: light dark` and leaves its canvas to the browser gets the dark canvas in a dark window,
+   and a fixed white would leave its white text on white. The browser paints that canvas itself only in an opaque
+   window; in a transparent one the frame has none, so the page's report is what backs it. A seamless page has no paper:
+   it sits in the message and the message shows through. */
 .html-preview-frame {
   display: block;
   width: 100%;
   min-height: 80px;
   border: 0;
-  background: transparent;
+  background: #fff;
 }
 /* An inline ```html preview has no frame of its own: the page sits in the message like a paragraph, in the type and
    colours of the text around it. Its bar is a quiet line above it; its source is code and looks like code. */
@@ -624,6 +631,7 @@ button.markdown-image-error { cursor: pointer; }
   min-height: 0;
   margin: -5px;
   border-radius: var(--radius-md);
+  background: transparent;
 }
 /* The bar of an auto preview is a line above it, not the header of a card: the caption on the left, the actions on the
    right, no fill and no rule. It scrolls with the text and never floats or hides, so a run of previews reads as text

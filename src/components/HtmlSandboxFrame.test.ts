@@ -223,6 +223,50 @@ describe("HtmlSandboxFrame in-page find", () => {
   });
 });
 
+// A frame in a transparent window gets no canvas painted by the browser, so the page tells which colour its own scheme
+// gives it and the host backs the frame with that (docs/specs/html-annotations.md H13).
+describe("the paper behind the page", () => {
+  const canvas = (color: unknown, nonce = "nonce-1") => ({ type: "ah-html-canvas", nonce, color });
+  const paperOf = (wrapper: Awaited<ReturnType<typeof mountFrame>>["wrapper"]) =>
+    (wrapper.get("iframe").element as HTMLIFrameElement).style.backgroundColor;
+
+  it("is white until the page tells its canvas, then that colour", async () => {
+    const { wrapper, say } = await mountFrame();
+    expect(paperOf(wrapper)).toBe("");
+    say(canvas("rgb(30, 30, 30)"));
+    expect(paperOf(wrapper)).toBe("rgb(30, 30, 30)");
+    say(canvas("rgb(255, 255, 255)"));
+    expect(paperOf(wrapper)).toBe("rgb(255, 255, 255)");
+  });
+
+  it("takes nothing from another document and nothing that is not a plain colour", async () => {
+    const { wrapper, say } = await mountFrame();
+    say(canvas("rgb(30, 30, 30)", "forged"));
+    say(canvas("url(https://example.com/x.png)"));
+    say(canvas("red"));
+    say(canvas("rgb(1, 2, 3); position: fixed"));
+    expect(paperOf(wrapper)).toBe("");
+  });
+
+  it("goes back to white for the next document, which tells its own canvas", async () => {
+    const { wrapper, say } = await mountFrame();
+    say(canvas("rgb(30, 30, 30)"));
+    await wrapper.setProps({ source: "<p>two</p>" });
+    await flushPromises();
+    expect(paperOf(wrapper)).toBe("");
+    // The document that went away can no longer paint the frame.
+    say(canvas("rgb(30, 30, 30)", "nonce-1"));
+    expect(paperOf(wrapper)).toBe("");
+    say(canvas("rgb(18, 18, 18)", "nonce-2"));
+    expect(paperOf(wrapper)).toBe("rgb(18, 18, 18)");
+  });
+
+  it("carries the report in the attachment panel's document", async () => {
+    await mountFrame();
+    expect([...sandbox.docs.values()].pop()).toContain("ah-html-canvas");
+  });
+});
+
 describe("HTML browse selection", () => {
   const selection = {
     type: "ah-html-selection-state", nonce: "nonce-1", hasSelection: true,
