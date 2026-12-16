@@ -69,8 +69,7 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
     }
   }
 
-  async function checkUpdate(manual: boolean) {
-    if (updateChecking.value) return;
+  async function runCheck(manual: boolean) {
     updateChecking.value = true;
     updateError.value = "";
     try {
@@ -106,6 +105,23 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
     } finally {
       updateChecking.value = false;
     }
+  }
+
+  // The check in flight, and whether it asked for a fresh answer. Opening the page starts a quiet
+  // check that an upstream cache may answer; a manual one asked for while it runs (the application
+  // menu's "Check for Updates…" arrives just then) follows it instead of being dropped.
+  let checking: { run: Promise<void>; manual: boolean } | null = null;
+
+  function checkUpdate(manual: boolean): Promise<void> {
+    if (checking) {
+      const { run, manual: running } = checking;
+      return manual && !running ? run.then(() => checkUpdate(true)) : run;
+    }
+    const run: Promise<void> = runCheck(manual).finally(() => {
+      if (checking?.run === run) checking = null;
+    });
+    checking = { run, manual };
+    return run;
   }
 
   async function applyUpdate() {

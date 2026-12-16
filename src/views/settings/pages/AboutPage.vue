@@ -35,6 +35,13 @@ const {
   onNotesClick,
   restartSettingsNow,
 } = useSettingsContext();
+
+// A link that ends in `#check` (`about#about-version#check`, from the application menu's "Check for
+// Updates…") does what a click on "Check" does, which is a manual check that asks for a fresh answer.
+function onSettingsAction(event: Event) {
+  const action = (event as CustomEvent<{ action?: string }>).detail?.action;
+  if (action === "check") void checkUpdate(true);
+}
 </script>
 
 <template>
@@ -105,7 +112,7 @@ const {
     <SRow v-else link :title="t('settings.about.openReleasePage')" @click="openReleases" />
   </SGroup>
 
-  <SGroup id="about-version" :title="t('settings.ui.about.update')">
+  <SGroup id="about-version" :title="t('settings.ui.about.update')" @settings-action="onSettingsAction">
     <SRow :title="t('settings.about.currentVersion')">
       <span class="sx-value">{{ appVersion || "—" }}</span>
     </SRow>
