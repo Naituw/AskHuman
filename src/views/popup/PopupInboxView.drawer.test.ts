@@ -255,4 +255,14 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(strip).toBeLessThan(card);
     expect(card).toBeLessThan(grip);
   });
+
+  it("paints no hairline on the card's divider, which the card's own border and rounded corners make unnecessary", async () => {
+    // The hairline between two columns is a straight line down the divider's whole height, and the divider spans the card's. On the
+    // card it ran on past the rounded corners, and it stood at the card's final place while the card was still sliding in.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync("src/views/popup/workspace.css", "utf8");
+    const rule = /\.inbox-workspace \.popup-shell\[data-preview-side="overlay"\] > \.attachment-preview-divider \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/position:\s*absolute/);
+    expect(rule).toMatch(/box-shadow:\s*none/);
+  });
 });

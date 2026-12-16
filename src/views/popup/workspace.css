@@ -240,6 +240,9 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider {
   grid-area:auto; position:absolute; top:var(--drawer-inset); bottom:var(--drawer-inset); right:calc(var(--inbox-preview) - 6px); width:6px; z-index:47;
+  /* The card's own border marks its edge. The hairline of a divider between two columns is straight, so on the card it would run on
+     past the rounded corners, and stand where the card is going to be while it slides in. */
+  box-shadow:none;
 }
 /* The grip shows itself when the pointer or the keyboard is on it, where the card's edge can be taken. */
 .inbox-workspace .popup-shell[data-preview-side="overlay"] > .attachment-preview-divider::after {
@@ -251,12 +254,14 @@ button.workspace-counts:active { background:var(--ws-selected); }
   opacity:1;
 }
 /* What is left of the window is the scrim: all of it, Sidebar included, up to the card. It lies under the card's divider, whose grip
-   reaches five points out to the left, so that edge takes the drag and does not close the card. */
+   reaches five points out to the left, so that edge takes the drag and does not close the card. In the dark theme the window and the
+   card are the same near-black, and a translucent Sidebar over a light wallpaper is brighter than both, so the scrim has to take
+   the window well below the card for the card to stand out from it. */
 .inbox-workspace .popup-shell > .attachment-preview-scrim {
   display:block; position:absolute; z-index:44; top:0; bottom:0; right:0; left:var(--scrim-left);
-  padding:0; border:none; border-radius:0; cursor:default; background:#10121c33;
+  padding:0; border:none; border-radius:0; cursor:default; background:#10121c47;
 }
-.theme-dark .inbox-workspace .popup-shell > .attachment-preview-scrim { background:#00000061; }
+.theme-dark .inbox-workspace .popup-shell > .attachment-preview-scrim { background:#000000b8; }
 /* The title strip over the scrim still moves the window (macOS only: elsewhere the system's title bar does). */
 .attachment-preview-scrim-drag { display:none; }
 .macos .inbox-workspace .popup-shell > .attachment-preview-scrim-drag {
