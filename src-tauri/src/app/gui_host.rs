@@ -3938,31 +3938,51 @@ mod tests {
         assert!(!has_item(nodes, "st.away"));
     }
 
+    /// What this crate decides is which file a host writes and which file it reacts to, so that is
+    /// what is asserted, with the event a directory watcher reports for the file just written. The
+    /// OS watcher itself stays out of the test: nothing bounds how late it delivers (while the whole
+    /// suite hammered the disk, FSEvents answered after almost a minute), and a deadline on it only
+    /// measures the load of the machine.
     #[test]
     fn setup_changes_reach_the_other_host_without_echoing_or_crossing_instances() {
-        use notify::{RecursiveMode, Watcher};
+        use crate::daemon::config_watch::is_file_change;
+        use notify::event::{CreateKind, Event, EventKind};
+
         let instance = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let other_instance = tempfile::tempdir().unwrap();
         for gui in [false, true] {
             let sender = SetupSignals::for_host(gui);
             let receiver = SetupSignals::for_host(!gui);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let mut watcher =
-                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                    if let Ok(event) = event {
-                        if crate::daemon::config_watch::is_file_change(&event, receiver.watch) {
-                            let _ = tx.send(());
-                        }
-                    }
-                })
-                .unwrap();
-            watcher
-                .watch(instance.path(), RecursiveMode::NonRecursive)
-                .unwrap();
+            assert_eq!(
+                sender.publish, receiver.watch,
+                "the receiver watches the sender's file"
+            );
+            assert_ne!(
+                sender.publish, sender.watch,
+                "a host never watches the file it writes"
+            );
+
             sender.notify(instance.path()).unwrap();
-            rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert!(!other.path().join(receiver.watch).exists());
-            assert_ne!(sender.watch, receiver.watch);
+
+            let signal = instance.path().join(sender.publish);
+            assert!(
+                signal.is_file(),
+                "the signal is a file in the instance directory"
+            );
+            let reported = Event::new(EventKind::Create(CreateKind::File)).add_path(signal);
+            assert!(
+                is_file_change(&reported, receiver.watch),
+                "the other host reacts to the signal"
+            );
+            assert!(
+                !is_file_change(&reported, sender.watch),
+                "the sender does not react to its own signal"
+            );
+            assert_eq!(
+                std::fs::read_dir(other_instance.path()).unwrap().count(),
+                0,
+                "a signal only ever lands in the directory it was given"
+            );
         }
     }
 
