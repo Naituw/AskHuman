@@ -2,7 +2,7 @@
 
 简体中文 | [English](./settings.en.md)
 
-运行 `AskHuman --settings`（或在弹窗右上角点齿轮）打开设置界面。左侧是分类列表：**概览**；本机的 **通用**、**提问窗口**、**离开模式**；连接的 **Agents**（下含各个 Agent）和 **远程控制**（下含多设备互联、各 IM 渠道和 Agent 任务）；以及 **实验室**、**关于与更新**。窗口顶部的搜索（⌘F / Ctrl+F）可按名称或说明直达某一项设置；`AskHuman --settings <页面>` 直接打开某一页，例如 `agents/cursor`、`remote/ios`、`remote/telegram`。本文介绍这些页面里的偏好。Agent 的接入在「设置 → Agents」（或重新运行 `AskHuman setup`），各渠道的接入指南见 [README](../../README.zh-CN.md#文档)。
+运行 `AskHuman --settings`（或在弹窗右上角点齿轮；macOS 上也可以在屏幕左上角的应用菜单选「AskHuman → 设置…」，或按 ⌘,）打开设置界面。左侧是分类列表：**概览**；本机的 **通用**、**提问窗口**、**离开模式**；连接的 **Agents**（下含各个 Agent）和 **远程控制**（下含多设备互联、各 IM 渠道和 Agent 任务）；以及 **实验室**、**关于与更新**。窗口顶部的搜索（⌘F / Ctrl+F）可按名称或说明直达某一项设置；`AskHuman --settings <页面>` 直接打开某一页，例如 `agents/cursor`、`remote/ios`、`remote/telegram`。本文介绍这些页面里的偏好。Agent 的接入在「设置 → Agents」（或重新运行 `AskHuman setup`），各渠道的接入指南见 [README](../../README.zh-CN.md#文档)。
 
 ## 偏好同步
 
