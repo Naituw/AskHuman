@@ -775,9 +775,9 @@ impl AskServer {
         name = "ask",
         description = "Ask the human operator one or more questions and wait (possibly for a long \
 time) until they reply. Use this whenever you need a decision, clarification, review, approval, or \
-any input that only the human can provide. Provide `message` for free-form questions (use ```` ```html preview ```` fenced blocks for inline \
-sandboxed HTML visuals; plain ```` ```html ```` stays code; self-contained `.html`/`.htm` files in \
-`files` also render live in an offline sandbox), or `questions` for structured choices. Each \
+any input that only the human can provide. Provide `message` for free-form questions (Markdown; \
+```` ```html preview ```` draws inline HTML, so run `AskHuman help html` in a shell before writing \
+one), or `questions` for structured choices. Each \
 `questions` item requires `question`; each nested \
 `options` item requires `text` and may set `recommended` to true. Example: \
 `{\"questions\":[{\"question\":\"Continue?\",\"options\":[{\"text\":\"Yes\",\"recommended\":true}]}]}`. \
@@ -3401,6 +3401,26 @@ tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the end
             assert!(description.contains(marker), "{marker}");
         }
         assert!(description.contains("# Q1"));
+    }
+
+    #[test]
+    fn ask_description_points_at_the_cli_guide_for_html_previews() {
+        // docs/specs/html-annotations.md H14: how to write an HTML preview is read on demand, through
+        // the CLI, so the always-on text keeps the trigger word and the command and nothing else. The
+        // tool has no parameter for it: reading a guide asks nobody, and `ask` is only the call shapes
+        // of docs/specs/ask-call-shapes.md D4.
+        let server = AskServer::with_features(false, true);
+        let tool = server.tool_router.get("ask").unwrap();
+        let description = tool.description.clone().unwrap_or_default();
+        assert!(description.contains("```html preview"), "{description}");
+        assert!(
+            description.contains("`AskHuman help html`"),
+            "{description}"
+        );
+        assert!(!description.contains("stays code"), "{description}");
+        assert!(!description.contains("offline sandbox"), "{description}");
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert!(schema.pointer("/properties/help").is_none(), "{schema}");
     }
 
     #[test]

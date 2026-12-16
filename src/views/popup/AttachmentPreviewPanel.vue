@@ -858,6 +858,7 @@ function markdownContextMenu(event: MouseEvent) {
         :key="`html-${activeBlock.id}`"
         :source="activeBlock.text"
         :title="activeBlock.title"
+        :presentation="activeBlock.htmlPreview === 'auto' ? 'seamless' : 'card'"
         :annotatable="canAnnotateAttachment"
         :readonly="attachmentAnnotations?.readonly ?? false"
         :tool="attachmentAnnotations?.activeHtmlTool.value ?? 'browse'"

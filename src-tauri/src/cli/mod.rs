@@ -11,6 +11,7 @@ pub mod dev_cmd;
 pub mod doctor;
 pub mod file_attachment;
 pub mod help;
+pub mod html_guide;
 pub mod image_writer;
 pub mod install_check;
 pub mod ios_cmd;
@@ -167,6 +168,7 @@ fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
     use help::{HelpRequest, HelpTopic};
     match request {
         HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on())),
+        HelpRequest::HtmlGuide => print_line(html_guide::text(lang)),
         HelpRequest::Topic { topic, rest } => {
             // Run the subcommand as if `<subcommand> help [more…]` had been typed, so what it
             // prints is exactly what it prints for that.

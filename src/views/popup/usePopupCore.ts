@@ -51,6 +51,7 @@ import { matchShortcut } from "../../lib/shortcut";
 import { applyLanguage, ensureLocaleReady, isLocaleReady, preloadLocale } from "../../i18n";
 import { renderMarkdown, handleCodeCopyClick } from "../../lib/markdown";
 import { handleMarkdownLinkClick } from "../../lib/markdownLinks";
+import { htmlPreviewOf } from "../../lib/wideBlocks";
 import { applyTheme, fileToDataUrl } from "../../lib/theme";
 import { mark as perfMarkFe, enable as perfEnableFe } from "../../lib/perf";
 import type {
@@ -2813,6 +2814,7 @@ export function usePopupCore(scope?: PopupScope) {
             language: "html",
             text: source,
             blockIndex: target.blockIndex,
+            htmlPreview: htmlPreviewOf(el),
           });
         }
       }

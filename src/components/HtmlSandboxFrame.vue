@@ -20,6 +20,7 @@ import {
   HTML_LINK_COOLDOWN_MS,
   parseSandboxMessage,
   registerSandboxUrl,
+  type HtmlPresentation,
 } from "../lib/htmlSandbox";
 import { readHostSandboxTokens } from "../lib/htmlSandboxTokens";
 import type { HtmlFindKey } from "../lib/htmlFind";
@@ -29,6 +30,11 @@ const props = withDefaults(
   defineProps<{
     source: string;
     mode?: "inline" | "panel";
+    /**
+     * `card`: the page as it was written, on paper like a browser tab. `seamless`: it takes the app's colours and type
+     * and sits on the surface behind it (the expanded view of an automatic preview).
+     */
+    presentation?: HtmlPresentation;
     title?: string;
     enableAnnotator?: boolean;
     offerSelection?: boolean;
@@ -42,6 +48,7 @@ const props = withDefaults(
   }>(),
   {
     mode: "panel",
+    presentation: "card",
     enableAnnotator: false,
     enableFind: undefined,
     tool: "browse",
@@ -146,6 +153,8 @@ async function rebuildDocument() {
   findClient.reset();
   const nonce = createSandboxNonce();
   activeNonce = nonce;
+  // The paper of the page that is going away says nothing about the next one; it reports its own.
+  if (frame.value) frame.value.style.backgroundColor = "";
   if (props.mode === "inline") {
     inlineHeight.value = HTML_INLINE_DEFAULT_HEIGHT;
   }
@@ -155,6 +164,7 @@ async function rebuildDocument() {
     theme,
     nonce,
     measureHeight: props.mode === "inline",
+    presentation: props.presentation,
     hostTokens: readHostSandboxTokens(frame.value ?? document.documentElement, theme),
     enableAnnotator: props.enableAnnotator,
     enableFind: findEnabled.value,
@@ -173,6 +183,10 @@ function onWindowMessage(event: MessageEvent) {
   if (!iframe || event.source !== iframe.contentWindow) return;
   const parsed = parseSandboxMessage(event.data, activeNonce);
   if (parsed) {
+    if (parsed.type === "canvas") {
+      iframe.style.backgroundColor = parsed.color;
+      return;
+    }
     if (parsed.type === "height" && props.mode === "inline") {
       if (parsed.height !== inlineHeight.value) {
         inlineHeight.value = parsed.height;
@@ -206,7 +220,7 @@ function onWindowMessage(event: MessageEvent) {
 }
 
 watch(
-  [() => props.source, () => props.mode, () => props.enableAnnotator, findEnabled, effectiveColorScheme],
+  [() => props.source, () => props.mode, () => props.presentation, () => props.enableAnnotator, findEnabled, effectiveColorScheme],
   () => {
     void rebuildDocument();
   },
@@ -243,7 +257,7 @@ onBeforeUnmount(() => {
   <iframe
     ref="frame"
     class="html-sandbox-frame"
-    :class="mode === 'inline' ? 'is-inline' : 'is-panel'"
+    :class="[mode === 'inline' ? 'is-inline' : 'is-panel', { 'is-seamless': presentation === 'seamless' }]"
     sandbox="allow-scripts"
     referrerpolicy="no-referrer"
     :title="title || t('common.htmlPreview.title')"
@@ -257,6 +271,14 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   border: none;
+  /* The page is drawn the way it was written, on paper like a browser tab (see lib/htmlSandbox.ts): what it leaves
+     unset is black text on white, whatever the window's theme. White until the page reports the canvas its own colour
+     scheme gives it, which is the dark one for a page that declares a dark scheme and leaves the canvas to the browser
+     (the frame's inline `background-color`; a transparent window paints no canvas of its own for a frame). */
+  background: #fff;
+}
+/* A seamless page has no paper: the surface behind the frame shows through it, as it does behind the message. */
+.html-sandbox-frame.is-seamless {
   background: transparent;
 }
 .html-sandbox-frame.is-panel {

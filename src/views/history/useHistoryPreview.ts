@@ -10,6 +10,7 @@ import { createLocalImageLoader } from "../../lib/localImageUrls";
 import type { HtmlFindKey } from "../../lib/htmlFind";
 import type { FileAttachment, HistoryEntry, ImageAttachment } from "../../lib/types";
 import { shownReplies } from "../../lib/history";
+import { htmlPreviewOf } from "../../lib/wideBlocks";
 import type { AttachmentPanelContext } from "../popup/attachmentPanelContext";
 import { HISTORY_LAYOUT_EVENT } from "../popup/useAttachmentPreview";
 import { useAttachmentAnnotations } from "../popup/useAttachmentAnnotations";
@@ -110,6 +111,7 @@ export function useHistoryPreview(deps: {
             language: "html",
             text: source,
             blockIndex: target.blockIndex,
+            htmlPreview: htmlPreviewOf(el),
           });
         }
       }

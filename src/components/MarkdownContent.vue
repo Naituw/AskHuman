@@ -50,6 +50,7 @@ import {
   utf8ByteLength,
 } from "../lib/htmlSandbox";
 import { readHostSandboxTokens } from "../lib/htmlSandboxTokens";
+import { htmlPreviewOf } from "../lib/wideBlocks";
 import { useOptionalAttachmentPanel } from "../views/popup/attachmentPanelContext";
 import type { LinkActivation } from "../views/popup/useLinkedFiles";
 
@@ -345,7 +346,7 @@ function inlineTextAction(wrapper: HTMLElement, source: string) {
     ann.activeHtmlTool.value = "browse";
     panel.activateBlock({
       id: wrapper.dataset.blockId!, kind: "html", language: "html", text: source,
-      title: t("common.htmlPreview.title"), blockIndex, htmlSelection,
+      title: t("common.htmlPreview.title"), blockIndex, htmlSelection, htmlPreview: htmlPreviewOf(wrapper),
     }, wrapper.querySelector<HTMLButtonElement>(".blk-expand") ?? undefined);
   };
 }
@@ -468,6 +469,7 @@ function installHtmlPreview(
     language: "html",
     text: source,
     blockIndex: Number.isInteger(htmlBlockIndex) ? htmlBlockIndex : 0,
+    htmlPreview: htmlPreviewOf(wrapper),
   });
   const ann = panel?.attachmentAnnotations;
   if (activate && ann && (!ann.readonly || ann.countForInlineHtml(htmlBlockIndex) > 0)) {
@@ -710,6 +712,9 @@ function toggleStandaloneManualHtmlPreview(
       const msgBefore = rootHeight();
       iframe.style.height = `${parsed.height}px`;
       announceUpdate(rootHeight() - msgBefore);
+    } else if (parsed.type === "canvas") {
+      // The paper of the page (see `bridgeScript`): the frame has no canvas of its own in a transparent window.
+      iframe.style.backgroundColor = parsed.color;
     } else if (parsed.type === "openLink" && window.document.visibilityState !== "hidden") {
       const now = Date.now();
       if (now - lastLinkOpenedAt < HTML_LINK_COOLDOWN_MS) return;

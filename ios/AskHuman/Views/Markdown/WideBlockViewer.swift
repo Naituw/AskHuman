@@ -76,6 +76,9 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
     let content: Content
     // Keep the sandbox's text anchor intact until the expanded document can relocate it.
     private(set) var htmlSelection: Data?
+    /// How the reader draws an `html` block: the expanded view of an automatic preview keeps the look the message gave it,
+    /// and anything else is a page as it was written.
+    private(set) var htmlLook: HtmlPageLook = .paper
 
     init(_ content: Content) { self.content = content }
 
@@ -113,6 +116,7 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
             let rawTool = fields["initialTool"] as? String
             let initialTool = rawTool.flatMap(HtmlAnnotationTool.init(rawValue:)) ?? .browse
             self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false, blockIndex: blockIndex, initialTool: initialTool))
+            htmlLook = HtmlPageLook.asked(by: fields)
             if let pick = fields["selection"] as? [String: Any] {
                 htmlSelection = try? JSONSerialization.data(withJSONObject: pick)
             }
@@ -228,11 +232,12 @@ struct WideBlockViewer: View {
                             target: .inlineHtml(blockIndex: blockIndex, label: htmlTitle),
                             composer: htmlComposer,
                             allowsAnnotations: allowsHtmlAnnotations,
-                            initialTool: initialTool, initialSelection: htmlSelection
+                            initialTool: initialTool, initialSelection: htmlSelection,
+                            look: item.htmlLook
                         )
                         .onAppear { htmlSelection = nil }
                     } else {
-                        SandboxedHtmlWebView(source: htmlSource)
+                        SandboxedHtmlWebView(source: htmlSource, look: item.htmlLook)
                             .ignoresSafeArea(.container, edges: .bottom)
                     }
                 } else {
@@ -645,6 +650,7 @@ private struct ZoomableScrollView<Content: View>: UIViewControllerRepresentable 
 /// local file access, while user-activated `http(s):`/`mailto:` link taps open via SwiftUI `openURL`.
 struct SandboxedHtmlWebView: UIViewRepresentable {
     let source: String
+    var look: HtmlPageLook = .paper
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
 
@@ -659,38 +665,37 @@ struct SandboxedHtmlWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // The page is drawn the way it was written, like a browser tab, so the web view stays opaque and the browser
+        // paints the page's canvas: white for a page that declares no colour scheme, the dark one in dark mode for a
+        // page that declares `color-scheme: light dark`. A clear web view would show the app's own background through
+        // whatever the page leaves unpainted, and any backing of ours would cover the dark canvas.
         let view = WKWebView(frame: .zero, configuration: config)
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        view.scrollView.backgroundColor = .clear
         view.navigationDelegate = context.coordinator
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
         context.coordinator.openURL = openURL
-        let dark = colorScheme == .dark
-        let key = "\(dark ? "d" : "l"):\(source.hashValue):\(source.utf8.count)"
+        // A themed page keeps the scheme it was published in; a page on paper follows the app's.
+        let dark = look.fixedDark ?? (colorScheme == .dark)
+        let key = "\(dark ? "d" : "l"):\(look.cacheKey):\(source.hashValue):\(source.utf8.count)"
         guard context.coordinator.loadedKey != key else { return }
         context.coordinator.loadedKey = key
-        view.loadHTMLString(Self.wrap(source, dark: dark), baseURL: nil)
+        view.loadHTMLString(Self.wrap(source, dark: dark, look: look), baseURL: nil)
     }
 
-    static func wrap(_ source: String, dark: Bool) -> String {
+    static func wrap(_ source: String, dark: Bool, look: HtmlPageLook = .paper) -> String {
         let theme = dark ? "dark" : "light"
         let vars = dark
             ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
             : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
-        let css = ":root{color-scheme:\(theme);\(vars)}" +
-            ":where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
-            ":where(body){margin:0;padding:16px;}:where(a){color:var(--ah-accent);}"
+        let css = look.css(vars: vars, padding: "16px")
         let inject = """
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(offlineCSP)">
         <meta name="referrer" content="no-referrer">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="color-scheme" content="\(theme)">
-        <style data-ah-sandbox-theme>\(css)</style>
+        \(look.schemeMeta)<style data-ah-sandbox-theme>\(css)</style>
         <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>
         """
         if let range = source.range(of: #"<head\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {

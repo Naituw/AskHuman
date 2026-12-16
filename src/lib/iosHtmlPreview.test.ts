@@ -4,7 +4,7 @@
  * own. Here the real script runs in jsdom (without the app behind it: the frame then carries its document as a data
  * URL) and the document it hands to the page is read back.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import markdownHtmlScript from "../../ios/AskHuman/Resources/WebMarkdown/markdownHtml.js?raw";
 import markdownItScript from "../../ios/AskHuman/Resources/WebMarkdown/markdown-it.min.js?raw";
 import renderScript from "../../ios/AskHuman/Resources/WebMarkdown/render.js?raw";
@@ -53,11 +53,15 @@ function nonceOf(doc: string): string {
   return nonce as string;
 }
 
-function reportHeight(frame: HTMLIFrameElement, height: number): void {
-  const data = { type: "ah-html-height", nonce: nonceOf(documentOf(frame)), height };
-  const event = new MessageEvent("message", { data });
+/** What the page says to the host from inside its frame (the host listens on the window and checks the source). */
+function tell(frame: HTMLIFrameElement, data: Record<string, unknown>): void {
+  const event = new MessageEvent("message", { data: { nonce: nonceOf(documentOf(frame)), ...data } });
   Object.defineProperty(event, "source", { value: frame.contentWindow });
   window.dispatchEvent(event);
+}
+
+function reportHeight(frame: HTMLIFrameElement, height: number): void {
+  tell(frame, { type: "ah-html-height", height });
 }
 
 const autoFrame = (): HTMLIFrameElement => document.querySelector(".html-preview-block iframe") as HTMLIFrameElement;
@@ -227,7 +231,37 @@ describe("the bar of an auto html preview on the phone", () => {
     expect(blocks).toHaveLength(3);
     blocks.forEach(block => expect(labelsOf(block)).toEqual(["Show HTML source", "Annotate", "Expand", "Copy"]));
     buttonsOf(blocks[2])[2].click();
-    expect(last(sent.expand)).toEqual({ kind: "html", title: "HTML preview", text: "<p>2</p>\n", blockIndex: 2 });
+    expect(last(sent.expand)).toMatchObject({ kind: "html", title: "HTML preview", text: "<p>2</p>\n", blockIndex: 2 });
+  });
+
+  // The expanded view of an automatic preview is the page the message shows, larger (docs/specs/html-annotations.md H14):
+  // the reader is told which look to give it, with the very variables the message published and the scheme they were
+  // read in, so a page written for the app's theme stays readable there.
+  describe("the full-screen view of an automatic preview", () => {
+    const expandOf = (dark: boolean, press: (buttons: HTMLButtonElement[]) => void) => {
+      const page = boot(dark);
+      page.AH.render(fence("html preview", "<p>hello</p>"), { dark, allowsHtmlAnnotations: true });
+      press(buttonsOf(blocksOf()[0]));
+      return last(sent.expand) as Record<string, unknown>;
+    };
+
+    for (const dark of [false, true]) {
+      it(`keeps the app's look from the expand button and from Annotate, in the ${dark ? "dark" : "light"} theme`, () => {
+        for (const press of [
+          (buttons: HTMLButtonElement[]) => buttons[2].click(),
+          (buttons: HTMLButtonElement[]) => buttons[1].click(),
+        ]) {
+          const expand = expandOf(dark, press);
+          expect(expand).toMatchObject({ kind: "html", text: "<p>hello</p>\n", blockIndex: 0, preview: "auto", dark });
+          const tokens = String(expand.tokens);
+          for (const name of ["--background", "--foreground", "--font-size-base", "--viz-series-1", "--link"]) {
+            expect(tokens, name).toContain(`${name}:`);
+          }
+          // Plain declarations only: nothing that could close the style it is written into.
+          expect(tokens).not.toMatch(/[<>{}\\]|\/\*/);
+        }
+      });
+    }
   });
 
   it("opens the full-screen view in the element tool for Annotate, and copies the source for Copy", () => {
@@ -235,7 +269,7 @@ describe("the bar of an auto html preview on the phone", () => {
     page.AH.render(fence("html preview", "<p>hello</p>"), { dark: false, allowsHtmlAnnotations: true });
     const [, annotate, , copy] = buttonsOf(blocksOf()[0]);
     annotate.click();
-    expect(last(sent.expand)).toEqual({ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0, initialTool: "element" });
+    expect(last(sent.expand)).toMatchObject({ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0, initialTool: "element" });
     copy.click();
     expect(last(sent.copy)).toBe("<p>hello</p>\n");
   });
@@ -291,9 +325,10 @@ describe("the bar of an auto html preview on the phone", () => {
 });
 
 describe("a manual html block on the phone", () => {
-  it("keeps the card look it always had, with the tokens added", () => {
-    const page = boot();
-    page.AH.render(fence("html", "<p>hello</p>"), { dark: false });
+  /** Opens the preview of the one html block of the message and returns its frame. */
+  function openCard(dark: boolean): HTMLIFrameElement {
+    const page = boot(dark);
+    page.AH.render(fence("html", "<p>hello</p>"), { dark });
     const block = document.querySelector(".html-code-block") as HTMLElement;
     expect(block.classList.contains("is-seamless")).toBe(false);
     // The page toggles on the Preview button of the block's bar.
@@ -301,12 +336,181 @@ describe("a manual html block on the phone", () => {
     const preview = [...buttons].find(b => b.getAttribute("aria-label") === "Preview HTML");
     expect(preview).toBeTruthy();
     preview?.click();
-    const frame = block.querySelector("iframe") as HTMLIFrameElement;
+    return block.querySelector("iframe") as HTMLIFrameElement;
+  }
+
+  /** The theme `<style>` the page injects ahead of the author's own markup (the find and annotator scripts come after it). */
+  const themeStyleOf = (doc: string): string => /<style>([\s\S]*?)<\/style>/.exec(doc)?.[1] ?? "";
+
+  // docs/specs/html-annotations.md H14: the full-screen view of a card is told nothing about the app's look, so the
+  // reader draws the page the way it drew the card.
+  it("is opened full screen as a page as it was written: nothing is said about the app's look", () => {
+    const expand: unknown[] = [];
+    (window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { expand: { postMessage: (body: unknown) => expand.push(body) }, copy: { postMessage() {} }, height: { postMessage() {} } },
+    };
+    try {
+      openCard(true);
+      const block = document.querySelector(".html-code-block") as HTMLElement;
+      const button = [...block.querySelectorAll<HTMLButtonElement>(".blk-bar button")].find(b => b.getAttribute("aria-label") === "Expand");
+      expect(button).toBeTruthy();
+      button?.click();
+      expect(expand).toEqual([{ kind: "html", title: "HTML preview", text: "<p>hello</p>\n", blockIndex: 0 }]);
+    } finally {
+      delete (window as unknown as { webkit?: unknown }).webkit;
+    }
+  });
+
+  it("keeps the card's spacing and height limits, with the tokens added", () => {
+    const frame = openCard(false);
     const doc = documentOf(frame);
-    expect(doc).toContain(":where(body){display:flow-root;margin:0;padding:12px;}");
-    expect(doc).toContain("color:var(--ah-text)");
+    expect(themeStyleOf(doc)).toContain(":where(body){display:flow-root;margin:0;padding:12px;}");
     expect(doc).toContain("--background: #ffffff;");
     reportHeight(frame, 9000);
     expect(frame.style.height).toBe("520px");
+  });
+
+  // docs/specs/html-annotations.md H13: a page that leaves its text or background unset gets the browser's black on
+  // white whatever the phone's theme, and a page with a scheme of its own is drawn in it.
+  for (const dark of [false, true]) {
+    it(`is drawn the way it was written on a ${dark ? "dark" : "light"} phone: no scheme and no colours of ours`, () => {
+      const doc = documentOf(openCard(dark));
+      const style = themeStyleOf(doc);
+      expect(style).not.toContain("color-scheme");
+      expect(style).not.toMatch(/(^|[;{}])color:/);
+      // `--background` is a token the page may read; a `background` property would be the app painting for the page.
+      expect(style).not.toMatch(/(^|[^-\w])background(-color)?\s*:/);
+      expect(style).not.toContain(":where(a)");
+      expect(doc).not.toContain('<meta name="color-scheme"');
+      // The theme is still there for a page that asks for it.
+      expect(style).toContain(dark ? "--ah-text:rgba(255,255,255,0.92);" : "--ah-text:rgba(29,29,31,0.92);");
+      expect(style).toContain(dark ? "--background: #1c1c1e;" : "--background: #ffffff;");
+    });
+  }
+
+  // The web view of the message is transparent, so the browser paints no canvas for the frame. The page tells the
+  // canvas its own scheme gives it and the host backs the frame with that colour.
+  describe("the paper behind the card", () => {
+    const say = tell;
+
+    it("is white until the page tells its canvas, then that colour", () => {
+      const frame = openCard(true);
+      expect(documentOf(frame)).toContain("ah-html-canvas");
+      expect(frame.style.backgroundColor).toBe("");
+      say(frame, { type: "ah-html-canvas", color: "rgb(30, 30, 30)" });
+      expect(frame.style.backgroundColor).toBe("rgb(30, 30, 30)");
+      say(frame, { type: "ah-html-canvas", color: "rgb(255, 255, 255)" });
+      expect(frame.style.backgroundColor).toBe("rgb(255, 255, 255)");
+    });
+
+    it("takes nothing from another document and nothing that is not a plain colour", () => {
+      const frame = openCard(true);
+      say(frame, { type: "ah-html-canvas", nonce: "forged", color: "rgb(30, 30, 30)" });
+      expect(frame.style.backgroundColor).toBe("");
+      for (const color of ["url(https://example.com/x.png)", "red", "rgb(1, 2, 3); position: fixed", "rgb(300, 0, 0)", 30, undefined]) {
+        say(frame, { type: "ah-html-canvas", color });
+        expect(frame.style.backgroundColor, String(color)).toBe("");
+      }
+    });
+
+    it("goes back to white when the page tells something that is no colour", () => {
+      const frame = openCard(true);
+      say(frame, { type: "ah-html-canvas", color: "rgb(30, 30, 30)" });
+      say(frame, { type: "ah-html-canvas", color: "not a colour" });
+      expect(frame.style.backgroundColor).toBe("");
+    });
+
+    it("is never painted for an auto preview, which has no paper of its own", () => {
+      const page = boot(true);
+      page.AH.render(fence("html preview", "<p>hello</p>"), { dark: true });
+      const frame = autoFrame();
+      expect(documentOf(frame)).not.toContain("ah-html-canvas");
+      say(frame, { type: "ah-html-canvas", color: "rgb(30, 30, 30)" });
+      expect(frame.style.backgroundColor).toBe("");
+    });
+
+    /** Runs the bridge of a card against a stand-in page and returns what the page said to the host. */
+    function runBridge(doc: string, page: { readyState: "loading" | "complete"; canvas: string }) {
+      const script = /<script>(\(function\(\)\{"use strict";var N=[\s\S]*?)<\/script>/.exec(doc)?.[1];
+      expect(script, "the document carries its bridge").toBeTruthy();
+      const said: unknown[] = [];
+      const documentListeners: Array<() => void> = [];
+      const schemeListeners: Array<() => void> = [];
+      const set: Record<string, string[]> = {};
+      const probe = { style: { setProperty: (name: string, value: string, priority: string) => { set[name] = [value, priority]; } } };
+      const root = { children: [] as unknown[], setAttribute() {}, appendChild(child: unknown) { this.children.push(child); }, removeChild(child: unknown) { this.children = this.children.filter(c => c !== child); } };
+      const fakeDocument = {
+        readyState: page.readyState,
+        documentElement: root,
+        createElement: () => probe,
+        addEventListener: (type: string, listener: () => void) => { if (type === "DOMContentLoaded") documentListeners.push(listener); },
+      };
+      const fakeWindow = {
+        parent: { postMessage: (message: unknown) => { said.push(message); } },
+        addEventListener: () => {},
+      };
+      new Function("window", "document", "getComputedStyle", "matchMedia", "setTimeout", script as string)(
+        fakeWindow,
+        fakeDocument,
+        () => ({ color: page.canvas, marginTop: "0", marginBottom: "0" }),
+        () => ({ addEventListener: (_type: string, listener: () => void) => { schemeListeners.push(listener); } }),
+        () => 0,
+      );
+      return {
+        said,
+        set,
+        root,
+        parsed: () => { for (const listener of documentListeners.splice(0)) listener(); },
+        schemeChanged: () => { for (const listener of schemeListeners) listener(); },
+      };
+    }
+
+    it("has the page tell the canvas of its scheme once it is parsed, and again when the phone's scheme changes it", () => {
+      const page = { readyState: "loading" as const, canvas: "rgb(255, 255, 255)" };
+      const doc = documentOf(openCard(false));
+      const nonce = nonceOf(doc);
+      const bridge = runBridge(doc, page);
+      expect(bridge.said).toEqual([]);
+
+      bridge.parsed();
+      expect(bridge.said).toEqual([{ type: "ah-html-canvas", nonce, color: "rgb(255, 255, 255)" }]);
+      // The probe asks for `Canvas` in a way the page's own rules cannot recolour, and leaves nothing behind.
+      expect(bridge.set.color).toEqual(["Canvas", "important"]);
+      expect(bridge.set.display).toEqual(["none", "important"]);
+      expect(bridge.root.children).toEqual([]);
+
+      bridge.schemeChanged();
+      expect(bridge.said).toHaveLength(1);
+      page.canvas = "rgb(30, 30, 30)";
+      bridge.schemeChanged();
+      expect(bridge.said).toEqual([
+        { type: "ah-html-canvas", nonce, color: "rgb(255, 255, 255)" },
+        { type: "ah-html-canvas", nonce, color: "rgb(30, 30, 30)" },
+      ]);
+    });
+  });
+});
+
+describe("the frame of a manual html block on the phone", () => {
+  let styleSheet = "";
+  beforeAll(async () => {
+    // Vitest hands CSS imports an empty string, so the stylesheet is read from disk.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    styleSheet = readFileSync("ios/AskHuman/Resources/WebMarkdown/style.css", "utf8");
+  });
+
+  const css = (selector: string): string => {
+    const start = styleSheet.indexOf(`\n${selector} {`);
+    expect(start, `${selector} is in the stylesheet`).toBeGreaterThanOrEqual(0);
+    return styleSheet.slice(start, styleSheet.indexOf("}", start));
+  };
+
+  it("is on white paper until the page tells its canvas, and the frame of a seamless page on nothing", () => {
+    // Never `Canvas` or transparent for a card: this web view is transparent, so the browser paints no canvas for the
+    // frame, and the message declares its scheme on `.markdown-body`, which the frame inherits; that would back a page
+    // that declares no scheme with the dark canvas and leave its black text on black. The page's own report (inline
+    // `background-color`) is what backs a page of a dark scheme.
+    expect(css(".html-preview-frame")).toMatch(/background:\s*#fff;/);
+    expect(css(".html-preview-block.is-seamless .html-preview-frame")).toMatch(/background:\s*transparent;/);
   });
 });

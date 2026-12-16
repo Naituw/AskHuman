@@ -149,6 +149,8 @@ describe("MarkdownContent HTML preview", () => {
     expect(activated).toHaveLength(2);
     expect(activated[1].kind).toBe("html");
     expect(activated[1].text.trim()).toBe("<div>Code sample</div>");
+    // The panel draws it as it drew the card: a page the reader opened by hand is not turned into the app's colours.
+    expect(activated[1].htmlPreview).toBe("manual");
 
     // Clicking Preview again switches back to code view inline
     await previewBtn.trigger("click");
@@ -159,6 +161,66 @@ describe("MarkdownContent HTML preview", () => {
 
     wrapper.unmount();
     expect(registeredDocs.has(token)).toBe(false);
+  });
+
+  // A card is a page on paper. A frame in a transparent window gets no canvas painted by the browser, so the page tells
+  // which colour its own scheme gives it and the host backs the frame with that (docs/specs/html-annotations.md H13).
+  describe("the paper behind the card of a manual preview", () => {
+    const openCard = async (html: string) => {
+      const wrapper = mount(MarkdownContent, {
+        props: { source: `\`\`\`html\n${html}\n\`\`\``, enableMermaid: false },
+        global: { plugins: [i18n] },
+        attachTo: document.body,
+      });
+      await flushPromises();
+      await wrapper.get(".blk-html-preview").trigger("click");
+      await flushPromises();
+      await nextTick();
+      return wrapper;
+    };
+    const frameOf = (wrapper: VueWrapper) => wrapper.get("iframe.html-preview-frame").element as HTMLIFrameElement;
+    const documentOf = (wrapper: VueWrapper) => {
+      const src = frameOf(wrapper).getAttribute("src") ?? "";
+      return registeredDocs.get(src.slice(`${HTML_SANDBOX_SCHEME}://localhost/`.length)) ?? "";
+    };
+    const say = (wrapper: VueWrapper, data: unknown) => {
+      window.dispatchEvent(new MessageEvent("message", { data, source: frameOf(wrapper).contentWindow }));
+    };
+    const canvas = (wrapper: VueWrapper, color: unknown, nonce?: string) =>
+      say(wrapper, { type: "ah-html-canvas", nonce: nonce ?? /var NONCE = "([^"]+)"/.exec(documentOf(wrapper))?.[1], color });
+
+    it("is white until the page tells its canvas, then that colour", async () => {
+      const wrapper = await openCard("<p>card paper</p>");
+      expect(documentOf(wrapper)).toContain("ah-html-canvas");
+      expect(frameOf(wrapper).style.backgroundColor).toBe("");
+      canvas(wrapper, "rgb(30, 30, 30)");
+      expect(frameOf(wrapper).style.backgroundColor).toBe("rgb(30, 30, 30)");
+      wrapper.unmount();
+    });
+
+    it("takes nothing from another document and nothing that is not a plain colour", async () => {
+      const wrapper = await openCard("<p>card paper</p>");
+      canvas(wrapper, "rgb(30, 30, 30)", "forged");
+      canvas(wrapper, "url(https://example.com/x.png)");
+      canvas(wrapper, "rgb(1, 2, 3); position: fixed");
+      expect(frameOf(wrapper).style.backgroundColor).toBe("");
+      wrapper.unmount();
+    });
+
+    it("is never painted by an auto preview, which has no paper of its own", async () => {
+      const wrapper = mount(MarkdownContent, {
+        props: { source: "```html preview\n<p>seamless paper</p>\n```", enableMermaid: false },
+        global: { plugins: [i18n] },
+        attachTo: document.body,
+      });
+      await flushPromises();
+      await nextTick();
+      expect(documentOf(wrapper)).not.toContain("ah-html-canvas");
+      // Even a page that says so anyway leaves the message showing through.
+      canvas(wrapper, "rgb(30, 30, 30)");
+      expect(frameOf(wrapper).style.backgroundColor).toBe("");
+      wrapper.unmount();
+    });
   });
 
   describe("seamless presentation of an auto preview", () => {
@@ -271,6 +333,23 @@ describe("MarkdownContent HTML preview", () => {
       const again = await mountAuto(html);
       expect(heightOf(again)).toBe("640px");
       again.unmount();
+    });
+
+    it("is expanded as an automatic preview, so the panel keeps the look it has in the message", async () => {
+      const activated: InlineBlockPayload[] = [];
+      const panel = {
+        ownerId: ref("req-1"),
+        activeLinkPaths: ref(new Set<string>()),
+        activeBlockId: ref<string | null>(null),
+        activateBlock: (payload: InlineBlockPayload) => { activated.push(payload); },
+        attachmentAnnotations: undefined,
+      } as unknown as AttachmentPanelContext;
+      const wrapper = await mountAuto("<p>seamless expand</p>", panel);
+      await wrapper.get(".blk-expand").trigger("click");
+      expect(activated).toHaveLength(1);
+      expect(activated[0]).toMatchObject({ kind: "html", htmlPreview: "auto", blockIndex: 0 });
+      expect(activated[0].text.trim()).toBe("<p>seamless expand</p>");
+      wrapper.unmount();
     });
 
     it("shows the annotation count on the annotate button of the bar", async () => {

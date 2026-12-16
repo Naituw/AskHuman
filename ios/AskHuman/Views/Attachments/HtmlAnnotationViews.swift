@@ -45,6 +45,75 @@ struct HtmlAnchorRect: Equatable {
     var midY: CGFloat { top + height / 2 }
 }
 
+/// How the reader draws a page of HTML (docs/specs/html-annotations.md H13, H14).
+enum HtmlPageLook: Equatable, Sendable {
+    /// The page as it was written, like a browser tab: no colour scheme and no colours of ours, so what the page leaves
+    /// unset is the browser's, whatever the app's theme. An attached `.html` file and a page opened by hand.
+    case paper
+    /// The expanded view of an automatic preview: the page takes the app's type and colours, as it does in the message.
+    /// `tokens` are the `--name: value;` declarations the message published to the page and `dark` the scheme they were
+    /// read in, so the page stays as it was drawn if the system changes theme while it is open.
+    case themed(tokens: String, dark: Bool)
+
+    /// The look an expand message of the message view asks for. A message that is not a plain set of declarations
+    /// leaves the page as written: the text ends up in a `<style>` of the page.
+    static func asked(by fields: [String: Any]) -> HtmlPageLook {
+        guard fields["preview"] as? String == "auto",
+              let tokens = fields["tokens"] as? String,
+              let dark = fields["dark"] as? Bool,
+              isPlainDeclarations(tokens) else { return .paper }
+        return .themed(tokens: tokens, dark: dark)
+    }
+
+    /// Custom properties and their values only: nothing that could close the `<style>` or open another rule.
+    static func isPlainDeclarations(_ text: String) -> Bool {
+        !text.isEmpty && text.utf8.count <= 16_384
+            && !text.contains(where: { "<>{}\\".contains($0) }) && !text.contains("/*")
+    }
+
+    /// The scheme a themed page keeps; a page on paper follows the app's.
+    var fixedDark: Bool? {
+        if case .themed(_, let dark) = self { return dark }
+        return nil
+    }
+
+    /// Part of what tells one loaded document from another.
+    var cacheKey: String {
+        switch self {
+        case .paper: return "p"
+        case .themed(let tokens, let dark): return "t\(dark ? "d" : "l")\(tokens.hashValue)"
+        }
+    }
+
+    /// The `<meta>` the head carries for the scheme: a themed page sits in the app's scheme, a page on paper declares none.
+    var schemeMeta: String {
+        switch self {
+        case .paper: return ""
+        case .themed(_, let dark): return "<meta name=\"color-scheme\" content=\"\(dark ? "dark" : "light")\">\n"
+        }
+    }
+
+    /// The theme `<style>` of the head. `vars` are the `--ah-*` variables of the app's theme, `padding` the inset of the body.
+    func css(vars: String, padding: String) -> String {
+        switch self {
+        case .paper:
+            // No colour scheme, and no text, link or background colour of our own. What the page leaves unset is the
+            // browser's, whatever the app's theme; the theme is still published as variables.
+            return ":root{\(vars)}" +
+                ":where(html,body){font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
+                ":where(body){margin:0;padding:\(padding);}"
+        case .themed(let tokens, let dark):
+            // The type, colours and link colour of the message the page came from. There is no message to show through
+            // here, so the page stands on the surface its variables name; `where` leaves the page free to paint its own.
+            return ":root{color-scheme:\(dark ? "dark" : "light");\(vars) \(tokens)}" +
+                ":where(html){background:var(--background);}" +
+                ":where(html,body){color:var(--foreground);font-family:var(--font-sans);font-size:var(--font-size-base);line-height:1.5;}" +
+                ":where(body){margin:0;padding:\(padding);}" +
+                ":where(a){color:var(--link);}"
+        }
+    }
+}
+
 enum HtmlSandboxEvent {
     case ready(viewport: HtmlViewport)
     case pickElement(label: String, selector: String, htmlSnippet: String?, bbox: HtmlRect, anchor: HtmlAnchorRect, viewport: HtmlViewport)
@@ -73,6 +142,7 @@ struct HtmlAnnotationWorkspaceView: View {
     var readonlyEntries: [HtmlAnnotationEntry] = []
     var initialTool: HtmlAnnotationTool = .browse
     var initialSelection: Data?
+    var look: HtmlPageLook = .paper
 
     @State private var tool: HtmlAnnotationTool
     @State private var editor: EditorState?
@@ -87,7 +157,8 @@ struct HtmlAnnotationWorkspaceView: View {
         allowsAnnotations: Bool = false,
         readonlyEntries: [HtmlAnnotationEntry] = [],
         initialTool: HtmlAnnotationTool = .browse,
-        initialSelection: Data? = nil
+        initialSelection: Data? = nil,
+        look: HtmlPageLook = .paper
     ) {
         self.source = source
         self.target = target
@@ -96,6 +167,7 @@ struct HtmlAnnotationWorkspaceView: View {
         self.readonlyEntries = readonlyEntries
         self.initialTool = initialTool
         self.initialSelection = initialSelection
+        self.look = look
         _tool = State(initialValue: allowsAnnotations ? initialTool : .browse)
     }
 
@@ -148,6 +220,7 @@ struct HtmlAnnotationWorkspaceView: View {
         ZStack(alignment: .bottom) {
             AnnotatableHtmlWebView(
                 source: source,
+                look: look,
                 enableAnnotator: isEditable || !entries.isEmpty,
                 tool: isEditable ? tool : .browse,
                 readonly: !isEditable,
@@ -619,6 +692,7 @@ struct RevealRequest: Equatable {
 /// Ephemeral, opaque-origin offline `WKWebView` with optional nonce-authenticated HTML annotator bridge.
 struct AnnotatableHtmlWebView: UIViewRepresentable {
     let source: String
+    let look: HtmlPageLook
     let enableAnnotator: Bool
     let tool: HtmlAnnotationTool
     let readonly: Bool
@@ -664,9 +738,10 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         config.userContentController.add(proxy, name: Self.handlerName)
         let finder = WebDocumentFind(installingIn: config.userContentController)
         let view = AnnotatableHtmlWKWebView(frame: .zero, configuration: config)
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        view.scrollView.backgroundColor = .clear
+        // The page is drawn the way it was written, like a browser tab, so the web view stays opaque and the browser
+        // paints the page's canvas: white for a page that declares no colour scheme, the dark one in dark mode for a
+        // page that declares `color-scheme: light dark`. A clear web view would show the app's own background through
+        // whatever the page leaves unpainted, and any backing of ours would cover the dark canvas.
         view.allowsLinkPreview = false
         #if DEBUG
         view.isInspectable = true
@@ -703,10 +778,11 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             coord.lastRevealedId = nil
         }
 
-        let dark = colorScheme == .dark
+        // A themed page keeps the scheme it was published in; a page on paper follows the app's.
+        let dark = look.fixedDark ?? (colorScheme == .dark)
         // The document is compared by value rather than hashed: documents run to megabytes and this runs on every update, while
         // comparing the very string that was loaded costs nothing.
-        let key = "\(dark ? "d" : "l"):\(enableAnnotator ? "a" : "p")"
+        let key = "\(dark ? "d" : "l"):\(enableAnnotator ? "a" : "p"):\(look.cacheKey)"
         if coord.loadedKey != key || coord.loadedSource != source {
             coord.loadedKey = key
             coord.loadedSource = source
@@ -715,7 +791,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             let nonce = UUID().uuidString
             coord.nonce = nonce
             view.loadHTMLString(
-                Self.wrap(source, dark: dark, enableAnnotator: enableAnnotator, nonce: nonce),
+                Self.wrap(source, dark: dark, look: look, enableAnnotator: enableAnnotator, nonce: nonce),
                 baseURL: nil
             )
         }
@@ -736,15 +812,13 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         coordinator.webView = nil
     }
 
-    static func wrap(_ source: String, dark: Bool, enableAnnotator: Bool, nonce: String) -> String {
+    static func wrap(_ source: String, dark: Bool, look: HtmlPageLook = .paper, enableAnnotator: Bool, nonce: String) -> String {
         let theme = dark ? "dark" : "light"
         let vars = dark
             ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
             : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
         let bodyPadding = enableAnnotator ? "16px 16px 88px" : "16px"
-        let css = ":root{color-scheme:\(theme);\(vars)}" +
-            ":where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
-            ":where(body){margin:0;padding:\(bodyPadding);}:where(a){color:var(--ah-accent);}"
+        let css = look.css(vars: vars, padding: bodyPadding)
         var annotatorTag = ""
         if enableAnnotator, !annotatorScriptSource.isEmpty {
             let safeNonce = (try? String(data: JSONEncoder().encode(nonce), encoding: .utf8)) ?? "\"\""
@@ -766,8 +840,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         <meta http-equiv="Content-Security-Policy" content="\(offlineCSP)">
         <meta name="referrer" content="no-referrer">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="color-scheme" content="\(theme)">
-        <style data-ah-sandbox-theme>\(css)</style>
+        \(look.schemeMeta)<style data-ah-sandbox-theme>\(css)</style>
         <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>\(annotatorTag)
         """
         // A byte scan with the meaning of /<head\b[^>]*>/i: a regular-expression search costs ~175 ms per scan on a 10 MiB document.

@@ -670,9 +670,9 @@ const SELF_CALL_TITLE_FLAGS: &[&str] = &[
 ];
 
 /// Ask-style usages only (D49): free-form ask, `--whats-next`, `--agent-help`,
-/// `--show-last`, `todo add`, and `agents title` (naming the conversation, which the interaction
-/// protocol asks agents to do on every new task). Config / daemon / dev subcommands never ride
-/// the whitelist.
+/// `--show-last`, `help html`, `todo add`, and `agents title` (naming the conversation, which the
+/// interaction protocol asks agents to do on every new task). Config / daemon / dev subcommands
+/// never ride the whitelist.
 fn self_call_usage_allowed(args: &[String]) -> bool {
     fn flags_ok(args: &[String], allowed: &[&str]) -> bool {
         args.iter()
@@ -683,6 +683,11 @@ fn self_call_usage_allowed(args: &[String]) -> bool {
         // Read-only recovery of the last exchange; the interaction protocol requires agents to run
         // it after a compaction, so making them ask for approval first is pure friction.
         Some("--agent-help") => args.len() == 1,
+        // The guide to HTML previews (docs/specs/html-annotations.md H14) is read before an agent
+        // writes one, so a prompt would only be friction. It prints a fixed text and neither reaches
+        // the daemon nor opens a window. Exactly these two words: any other word after `help`
+        // fails toward the popup like the bare command-like tokens below.
+        Some("help") => args.len() == 2 && args[1] == "html",
         // Read-only recovery; optional count 1..=10 after the flag (see show-last-multi).
         Some("--show-last") => {
             args.len() == 1
@@ -2193,6 +2198,7 @@ mod tests {
             self_call_usage_allowed(&args)
         };
         assert!(ok(&["--agent-help"]));
+        assert!(ok(&["help", "html"]));
         assert!(ok(&["--show-last"]));
         assert!(ok(&["--show-last", "5"]));
         assert!(ok(&["todo", "add", "review the deploy plan"]));
@@ -2239,6 +2245,15 @@ mod tests {
 
         assert!(!ok(&[]));
         assert!(!ok(&["--agent-help", "extra"]));
+        // Only the HTML guide rides it: not bare `help`, not another word, not a longer line, and
+        // not the spellings the command line would also take, so the whitelist stays an exact match.
+        assert!(!ok(&["help"]));
+        assert!(!ok(&["help", "css"]));
+        assert!(!ok(&["help", "html", "preview"]));
+        assert!(!ok(&["help", "html", "-q", "smuggled question"]));
+        assert!(!ok(&["help", "todo"]));
+        assert!(!ok(&["Help", "html"]));
+        assert!(!ok(&["help", "HTML"]));
         assert!(!ok(&["--show-last", "extra"]));
         assert!(!ok(&["--show-last", "0"]));
         assert!(!ok(&["--show-last", "11"]));
@@ -2274,6 +2289,19 @@ mod tests {
         // Bare name resolving through an absolute PATH entry.
         assert!(shell_self_call_at(
             "AskHuman --agent-help",
+            &cwd,
+            &exe,
+            Some(&path_var)
+        ));
+        // The HTML guide is read the same way, and a planted binary does not get it either.
+        assert!(shell_self_call_at(
+            "AskHuman help html",
+            &cwd,
+            &exe,
+            Some(&path_var)
+        ));
+        assert!(!shell_self_call_at(
+            "./AskHuman help html",
             &cwd,
             &exe,
             Some(&path_var)

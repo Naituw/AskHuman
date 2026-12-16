@@ -15,6 +15,7 @@ import {
   type SandboxRenderEntry,
 } from "../lib/htmlAnnotations";
 import type { HtmlFindHandle, HtmlFindKey } from "../lib/htmlFind";
+import type { HtmlPresentation } from "../lib/htmlSandbox";
 import type { LocalHtmlAnnotationEntry } from "../views/popup/useAttachmentAnnotations";
 
 const props = withDefaults(
@@ -29,8 +30,11 @@ const props = withDefaults(
     canAdd?: boolean;
     /** Whether the hosting window can search inside the preview; a window without find leaves the script out. */
     enableFind?: boolean;
+    /** `seamless` for the expanded view of an automatic preview; every other page is drawn as it was written. */
+    presentation?: HtmlPresentation;
   }>(),
   {
+    presentation: "card",
     annotatable: false,
     readonly: false,
     tool: "browse",
@@ -455,6 +459,7 @@ defineExpose({
         ref="frameRef"
         :source="source"
         mode="panel"
+        :presentation="presentation"
         :title="title"
         :enable-annotator="enableSandboxAnnotator"
         :offer-selection="canAdd && !editor"

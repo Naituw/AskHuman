@@ -1,6 +1,6 @@
 # ask 调用的形状：whats_next 是特殊 Question，留言改叫 `no_reply`（设计讨论记录）
 
-> 状态：**设计与逐字措辞都已由用户确认（D1–D18），已在独立 Dev Worktree `../HumanInLoop-call-shapes`（分支 `refactor/ask-call-shapes`）里实现，单元测试与用新装二进制做的验证都通过（§9.1–9.3）；Codex 与 Grok 的真实 agent 验证已完成（§9.4）；用户决定其余 agent（Claude Code、Antigravity、Cursor）不验，记为已知未验证（§8-19），进入最后一次性提交（D10）。** 之后追加了 D19（§10）：兼容 agent 把 `AskHuman help` 当「看用法」的误用，已实现并验证（待办 #7，2026-12-16）。 · 日期：2026-12-11 · 关联项目待办 #5
+> 状态：**设计与逐字措辞都已由用户确认（D1–D18），已在独立 Dev Worktree `../HumanInLoop-call-shapes`（分支 `refactor/ask-call-shapes`）里实现，单元测试与用新装二进制做的验证都通过（§9.1–9.3）；Codex 与 Grok 的真实 agent 验证已完成（§9.4）；用户决定其余 agent（Claude Code、Antigravity、Cursor）不验，记为已知未验证（§8-19），进入最后一次性提交（D10）。** 之后追加了 D19（§10）：兼容 agent 把 `AskHuman help` 当「看用法」的误用，已实现并验证（待办 #7，2026-12-16）。 又追加了 D20：HTML 预览的按需说明（CLI 的 `help html`；MCP 不设入口），已实现，待用户复核（2026-12-16）。 · 日期：2026-12-11 · 关联项目待办 #5
 > 目的：记下这一轮讨论的脉络、已定的决定和没定的问题，免得后面遗忘。「已定」都来自用户在 AskHuman 里的回答（原话见 §8）；我推出来、用户没有单独确认的写成「推论」。
 > 标记：✅ 用户已定 · 🔶 推论（由已定模型推出，用户尚未单独确认）· ❓ 未决
 
@@ -102,6 +102,7 @@
 | D17 | 留言回执的标记随改名：`[async_message_delivered]` → `[no_reply_message_delivered]`（agent 刚用 `no_reply` 发完留言，回执里不该再出现 `async`；该标记没有运行时解析方，只有测试与冒烟脚本引用） | ✅ | 2026-12-11 用户（问答选推荐项） |
 | D18 | MCP 与 CLI 对同一功能的描述要一致。现状不一致是历史漂移，不是设计（来历见 §7.7）。统一的办法：两边对到同一组事实；MCP 独有的「只有附注 / 文件的回复不算准许结束」「Cursor 例外」两句都去掉，CLI 不补（协议规则与回执文本已承载）；验证阶段专门查这两种情形，若退化改回复措辞，不把句子加回描述 | ✅ | 2026-12-11 用户（批注，原话 §8-15、§8-16；取舍在 §8-17 的问答里确认：「两句都去掉，CLI 不补；验证阶段专门查这两种情形」） |
 | D19 | **`AskHuman help` 不是提问**（§10）。`help` 不是选项，原来会被当成第一题弹给人，而 agent 想看的是用法。现在：裸 `help`（ASCII 不分大小写）打印 `--agent-help` 的内容；`help <词>` 的词是有自带 `help` 的子命令（agents / channel / config / dev / doctor / popup / setup / todo）就显示该子命令的帮助（等同 `<词> help [后面的词]`），否则（没有自带 help 的 away / daemon / update / mcp / cursor，以及任何别的词）和裸 `help` 一样显示 `--agent-help` 的内容；都退出码 0，纯打印，不连 daemon、不开窗口。`help` 后面只要跟了选项（`help -q …`、`help --whats-next`）仍按提问解析，字面就是 "help" 的问题写 `AskHuman -q help`（与 `-q todo` 同理）；MCP 服务器拉起的子进程（`ASKHUMAN_FROM_MCP`）不适用，那里第一个词是模型自己写的 message。和 D13 一样静默兼容，不写进任何帮助 / 提示词 | ✅ | 2026-12-16 用户（项目待办 #7；问答 Q1 选「打印 --agent-help 的内容……」，Q2 选「再认 help <词>……」，原话 §8-20；「别的词」显示哪一份，先按 Q2 的字面做成 `--help`，汇报后用户改为 `--agent-help`，§8-21） |
+| D20 | **HTML 预览的写法是一篇按需说明**（`docs/specs/html-annotations.md` H14、§7.6）。入口只有 CLI：`AskHuman help html`（不分大小写，`html` 后面的词忽略）打印说明，是 D19 里「别的词显示 `--agent-help`」的唯一例外，其余行为不变；它在自调用白名单里（恰好 `help html` 两个词），读它不弹审批。**MCP 不设入口**：`ask` 的调用形状仍是 D4 的三种，读说明不问任何人，不属于其中任何一种，所以不做成 `ask` 的参数，也不为它加工具；MCP 工具描述里那句指针让 agent 在 shell 里运行同一条命令。写法的细节不进常驻文字（MCP 工具描述、`--agent-help` 正文、托管规则），那里只留一个指向它的短句，保留触发词 `html preview`。 | 待复核 | 2026-12-16 用户（原话：「这种细节加在全局提示词不合适」；「现在应该都是写在 agent help 里的，是不是可以按 3 怎么抽一下？你设计一下」；「你需要拆这么细吗？？mermaid 有必要有专题吗？？？」，据此收成一篇、只讲 HTML；对最初的 MCP `help` 参数追问「你这么加不会导致参数的 require 之类的不对吗？这是 MCP 加帮助信息的最佳实践吗？？？」，随后答「都走 cli 不行吗？」，并同意补自调用白名单）；具体形态由实现者提出，等用户复核 |
 
 ## 5. 未决 ❓
 
@@ -337,5 +338,5 @@ Codex gpt-6.2-sol，effort max，真实 `codex exec` + 真实 AskHuman 二进制
 
 ### 10.5 没做 / 待定 ❓
 
-- **权限白名单**：`permission_memory.rs::self_call_usage_allowed` 把像命令的裸词（`help` 也是）一律送去弹窗（理由写在那里：它可能是将来的子命令），所以在走 AskHuman 权限弹窗的 agent（Codex / Claude 的 hook）里，`AskHuman help` 会先弹一次「允许运行？」再打印帮助。是否把只读的 `help …` 加进自调用白名单是另一个（安全相关的）决定，没改。
+- **权限白名单**：`permission_memory.rs::self_call_usage_allowed` 把像命令的裸词（`help` 也是）一律送去弹窗（理由写在那里：它可能是将来的子命令），所以在走 AskHuman 权限弹窗的 agent（Codex / Claude 的 hook）里，`AskHuman help` 会先弹一次「允许运行？」再打印帮助。是否把只读的 `help …` 加进自调用白名单是另一个（安全相关的）决定：D20 之后只把恰好 `help html` 两个词加了进去（用户 2026-12-16 同意：读那篇说明是写 HTML 预览的前置动作，弹窗只是摩擦），裸 `help` 和其他 `help <词>` 仍弹窗，没改。
 - `away`、`daemon`、`update` 补 `help` 动词，让 `help away` 也能显示它自己的用法：没做。
