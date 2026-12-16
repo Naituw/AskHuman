@@ -664,9 +664,10 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         config.userContentController.add(proxy, name: Self.handlerName)
         let finder = WebDocumentFind(installingIn: config.userContentController)
         let view = AnnotatableHtmlWKWebView(frame: .zero, configuration: config)
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        view.scrollView.backgroundColor = .clear
+        // The page is drawn the way it was written, like a browser tab, so the web view stays opaque and the browser
+        // paints the page's canvas: white for a page that declares no colour scheme, the dark one in dark mode for a
+        // page that declares `color-scheme: light dark`. A clear web view would show the app's own background through
+        // whatever the page leaves unpainted, and any backing of ours would cover the dark canvas.
         view.allowsLinkPreview = false
         #if DEBUG
         view.isInspectable = true
@@ -742,9 +743,11 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
             : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
         let bodyPadding = enableAnnotator ? "16px 16px 88px" : "16px"
-        let css = ":root{color-scheme:\(theme);\(vars)}" +
-            ":where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
-            ":where(body){margin:0;padding:\(bodyPadding);}:where(a){color:var(--ah-accent);}"
+        // The page is drawn the way it was written: no colour scheme, and no text, link or background colour of our own.
+        // What it leaves unset is the browser's, whatever the app's theme; the theme is still published as variables.
+        let css = ":root{\(vars)}" +
+            ":where(html,body){font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
+            ":where(body){margin:0;padding:\(bodyPadding);}"
         var annotatorTag = ""
         if enableAnnotator, !annotatorScriptSource.isEmpty {
             let safeNonce = (try? String(data: JSONEncoder().encode(nonce), encoding: .utf8)) ?? "\"\""
@@ -766,7 +769,6 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         <meta http-equiv="Content-Security-Policy" content="\(offlineCSP)">
         <meta name="referrer" content="no-referrer">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="color-scheme" content="\(theme)">
         <style data-ah-sandbox-theme>\(css)</style>
         <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>\(annotatorTag)
         """

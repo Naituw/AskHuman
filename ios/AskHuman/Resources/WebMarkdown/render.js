@@ -1367,26 +1367,51 @@
     return Math.max(min, Math.min(max, Math.ceil(value)));
   }
 
+  // The canvas colour a page reports, as the browser serialises a resolved colour: `rgb(r, g, b)` with channels of
+  // 0-255. The value ends up in the host's own style, so anything else is refused and a number is written out again.
+  function paperColor(value) {
+    var match = /^rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)$/.exec(String(value).trim());
+    if (!match) return '';
+    var channels = [Number(match[1]), Number(match[2]), Number(match[3])];
+    for (var i = 0; i < channels.length; i += 1) if (channels[i] > 255) return '';
+    return 'rgb(' + channels.join(', ') + ')';
+  }
+
   // `seamless` is the look of an auto preview: no frame of its own, the message's own type and colours, and a height
-  // that follows the content; otherwise the page keeps the card look it always had. Both get the tokens.
+  // that follows the content. Otherwise (the card of a manual preview) the page is drawn the way it was written: the
+  // document sets no colour scheme and no text, link or background colour of its own, so what the page leaves unset is
+  // the browser's, whatever the window's theme; a page that brings its own scheme is drawn in it. Both get the tokens.
+  // A card is on paper: white, or the dark canvas for a page that declares a dark scheme and leaves its canvas to the
+  // browser. This web view is transparent, so the browser paints no canvas for the frame; the page reports the colour
+  // its own scheme gives it and the host backs the frame with it (see mountSandboxedHtmlCanvas).
   function buildSandboxedHtml(source, dark, nonce, seamless) {
     var theme = dark ? 'dark' : 'light';
     var tokens = sandboxTokenDeclarations(theme, readHostTokens(theme));
     var vars = dark
       ? '--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;'
       : '--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;';
-    var css = ':root{color-scheme:' + theme + ';' + vars + ' ' + tokens + '}' + (seamless
+    var css = ':root{' + (seamless ? 'color-scheme:' + theme + ';' : '') + vars + ' ' + tokens + '}' + (seamless
       // The page takes the message's own type, colours and link colour; its background stays transparent so the
       // message shows through. `overflow-y` stays hidden until the page outgrows the cap (see the bridge).
       ? ':where(html,body){background:transparent;color:var(--foreground);font-family:var(--font-sans);font-size:var(--font-size-base);line-height:1.5;height:auto;min-height:0;}' +
         ':where(html){overflow-y:hidden;}' +
         ':where(body){display:flow-root;margin:0;padding:' + HTML_SEAMLESS_GUTTER + 'px;}:where(a){color:var(--link);}'
-      : ':where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;line-height:1.5;height:auto;min-height:0;}' +
-        ':where(body){display:flow-root;margin:0;padding:12px;}:where(a){color:var(--ah-accent);}');
+      : ':where(html,body){font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;line-height:1.5;height:auto;min-height:0;}' +
+        ':where(body){display:flow-root;margin:0;padding:12px;}');
     // A seamless page has no scrollbar of its own until it is taller than its block can grow.
     var scrollCap = seamless
       ? 'if(document.documentElement)document.documentElement.style.overflowY=h>' + HTML_SEAMLESS_MAX_HEIGHT + '?"auto":"hidden";'
       : '';
+    // The probe is read from the page's own root, so it answers for the scheme the page ends up with; `important`
+    // keeps the page's own rules from recolouring it. A seamless page has no paper, so it has no canvas to report.
+    var canvasReport = seamless ? ''
+      : 'var lc="";function rc(){if(!document.documentElement)return;var p=document.createElement("ah-canvas-probe");' +
+        'p.style.setProperty("display","none","important");p.style.setProperty("color","Canvas","important");' +
+        'document.documentElement.appendChild(p);var c=getComputedStyle(p).color;document.documentElement.removeChild(p);' +
+        'if(c&&c!==lc){lc=c;P({type:"ah-html-canvas",nonce:N,color:c},"*");}}' +
+        'function sc(){rc();if(typeof matchMedia==="function"){var q=matchMedia("(prefers-color-scheme: dark)");' +
+        'if(typeof q.addEventListener==="function")q.addEventListener("change",rc);}}' +
+        'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",sc,{once:true});else sc();';
     var bridge = '(function(){"use strict";var N=' + JSON.stringify(nonce) + ';' +
       'var P=window.parent&&window.parent!==window?window.parent.postMessage.bind(window.parent):function(){};' +
       'if(document.documentElement)document.documentElement.setAttribute("data-theme",' + JSON.stringify(theme) + ');' +
@@ -1399,7 +1424,7 @@
       'var h=Math.ceil(Math.max(document.body.getBoundingClientRect().height+m,sh));' + scrollCap +
       'if(h>0&&h!==lh){lh=h;P({type:"ah-html-height",nonce:N,height:h},"*");}}' +
       'function start(){rh();if(typeof ResizeObserver!=="undefined"&&document.body){new ResizeObserver(rh).observe(document.body);}window.addEventListener("load",rh);setTimeout(rh,50);}' +
-      'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start,{once:true});else start();})();';
+      'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start,{once:true});else start();' + canvasReport + '})();';
     // The card is searched by the page's find (find.js), through a runtime of its own inside the frame.
     var find = window.AHFind ? '<script>' + window.AHFind.bootstrap(nonce, theme) + '</script>' : '';
     var selection = '';
@@ -1409,7 +1434,8 @@
     }
     var inject = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + HTML_CSP + '">' +
       '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<meta name="color-scheme" content="' + theme + '"><style>' + css + '</style><script>' + bridge + '</script>' + find + selection;
+      (seamless ? '<meta name="color-scheme" content="' + theme + '">' : '') +
+      '<style>' + css + '</style><script>' + bridge + '</script>' + find + selection;
     var headMatch = /<head\b[^>]*>/i.exec(source);
     if (headMatch) {
       var idx = headMatch.index + headMatch[0].length;
@@ -1467,6 +1493,8 @@
         if (seamless) rememberHtmlHeight(heightKey, clamped);
         iframe.style.height = clamped + 'px';
         reportHeight();
+      } else if (data.type === 'ah-html-canvas' && !seamless) {
+        iframe.style.backgroundColor = paperColor(data.color);
       } else if (data.type === 'ah-html-open-link' && typeof data.href === 'string') {
         var href = data.href.trim();
         var now = Date.now();

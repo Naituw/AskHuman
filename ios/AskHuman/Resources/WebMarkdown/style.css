@@ -398,12 +398,18 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   border-top: 0;
   border-radius: 0 0 8px 8px;
 }
+/* The card of a manual preview draws the page the way it was written, on paper like a browser tab: what the page leaves
+   unset is black text on white, whatever the theme (see buildSandboxedHtml). The paper is white until the page reports
+   the canvas its own colour scheme gives it (the frame's inline `background-color`, set by mountSandboxedHtmlCanvas): a
+   page that declares `color-scheme: light dark` and leaves its canvas to the browser gets the dark canvas in dark mode,
+   and a fixed white would leave its white text on white. This web view is transparent, so the browser paints no canvas
+   for the frame itself and the page's report is what backs it. A seamless page has no paper. */
 .html-preview-frame {
   display: block;
   width: 100%;
   min-height: 80px;
   border: 0;
-  background: transparent;
+  background: #fff;
 }
 /* An auto preview is seamless: no frame of its own, so it reads as a part of the message. The frame reaches past the
    text column by the paint gutter on every side (the page pads itself by the same width), so a shadow or an outline
@@ -416,6 +422,7 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
 .html-preview-block.is-seamless .html-preview-frame {
   width: calc(100% + 10px);
   min-height: 0;
+  background: transparent;
   margin: -5px;
 }
 /* With no frame to say where a preview ends, the bar has to sit clearly nearer to the preview under it than to the
