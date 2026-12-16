@@ -330,6 +330,7 @@ const macOptions = computed<MacOption[]>(() => {
       icon: localHostIcon.value,
       count: countOf("local"),
       status: "online",
+      online: true,
     },
     ...remoteHosts.value.map((host) => ({
       id: host.hostId,
@@ -337,6 +338,7 @@ const macOptions = computed<MacOption[]>(() => {
       icon: host.hostIcon,
       count: countOf(host.hostId),
       status: hostStatusOf(host),
+      online: host.online,
     })),
   ];
 });
@@ -945,6 +947,14 @@ function onPlus(projectPath: string, hostId?: string): void {
   paneMode.value = "newtask";
 }
 
+/** The plus of a Mac's head: a new task on that Mac, with the project to be chosen. */
+function onPlusHost(hostId: string): void {
+  ntProject.value = "";
+  ntHost.value = hostId;
+  ntLocked.value = false;
+  paneMode.value = "newtask";
+}
+
 function onNewTask(): void {
   const current = sel.value;
   // The project of the selected session comes along; that of a Mac which is off cannot take a task.
@@ -1336,9 +1346,11 @@ onBeforeUnmount(() => {
           :now-ms="nowMs"
           :away-modes="awayGlyphs"
           :remote-hosts="remoteHosts"
+          :macs="macOptions"
           :show-host-headers="hasRemoteHosts"
           @select="selectSession"
           @plus="onPlus"
+          @plus-host="onPlusHost"
           @todos="onOpenTodosPath"
           @edit-mark="onEditMark"
         />

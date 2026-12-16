@@ -1528,6 +1528,8 @@ export default {
       all: "All Macs",
       thisMac: "This Mac",
       offline: "Offline",
+      pausedShort: "Paused",
+      disconnectedShort: "Disconnected",
       brokerDisconnected: "Broker disconnected",
       receivePaused: "Popups paused · Active control ready",
       offlineReadOnly: "{mac} is offline. Showing last known sessions (read-only).",
@@ -1545,6 +1547,7 @@ export default {
     sidebar: {
       newTask: "New Task",
       newTaskIn: "New task in “{name}”",
+      newTaskOnMac: "New task on “{mac}”",
       resize: "Resize sidebar",
       toggle: "Toggle sidebar",
       filter: "Filter",

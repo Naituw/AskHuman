@@ -72,6 +72,27 @@ describe("the list of the sidebar", () => {
   });
 });
 
+describe("the heads of the Macs in the list of the sidebar", () => {
+  it("are told apart by the room between them, not by a line, as in Rex", () => {
+    expect(ruleOf(list, ".dev + .dev")).toContain("margin-top:");
+    expect(ruleOf(list, ".dev + .dev")).not.toMatch(/border|box-shadow|outline/);
+    expect(ruleOf(list, ".dev-head")).not.toMatch(/border|box-shadow|outline/);
+  });
+
+  it("name a Mac one point smaller than the titles of the rows below it, in semibold, as the heads of the hosts are in Rex", () => {
+    const sizeOf = (selector: string) => Number(/font-size:\s*(\d+(?:\.\d+)?)px/.exec(ruleOf(list, selector))?.[1]);
+    expect(sizeOf(".dev-toggle")).toBe(sizeOf(".sess-title") - 1);
+    expect(ruleOf(list, ".dev-toggle")).toContain("font-weight: 600");
+    // The icon beside the name is larger than the name, since it stands in the column of the avatars of the rows.
+    expect(sizeOf(".dev-icon")).toBeGreaterThan(sizeOf(".sess-title"));
+  });
+
+  it("keep the fold control at the end of the head, shown with the pointer or while the Mac is folded", () => {
+    expect(ruleOf(list, ".dev-fold")).toContain("opacity: 0");
+    expect(list).toMatch(/\.dev-head:is\(:hover, :focus-within\) \.dev-fold,\s*\.dev-head\.folded \.dev-fold \{\s*opacity: 1;/);
+  });
+});
+
 describe("the edge between the sidebar and the page", () => {
   it("is a handle that takes no room, with a strip across the line that answers the pointer", () => {
     const edge = ruleOf(shell, ".ws-resizer");

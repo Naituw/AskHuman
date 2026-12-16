@@ -2,8 +2,9 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { DesktopV7Event } from "../../lib/desktopV7";
+import type { ConsoleHost, DesktopV7Event } from "../../lib/desktopV7";
 import AgentsView from "../AgentsView.vue";
+import NewTaskPane from "./NewTaskPane.vue";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
@@ -57,6 +58,38 @@ vi.mock("../../lib/desktopV7", async (importOriginal) => {
 });
 
 const WIDTH_KEY = "askhuman.console.sidebarWidth";
+
+function sampleHosts(): ConsoleHost[] {
+  const agent = (key: string, title: string) => ({
+    key,
+    kind: "claude",
+    kindLabel: "Claude Code",
+    sessionId: key.split(":")[1],
+    title,
+    project: { key: "/work/app", name: "app" },
+    state: "working",
+    startedAt: 1_700_000_000_000,
+    lastActivityAt: 1_700_000_010_000,
+    activeElapsedSecs: 120,
+    turnSteps: 2,
+    canInterject: { ok: true },
+    followed: false,
+  });
+  const host = (hostId: string, hostName: string, online: boolean, agents: ConsoleHost["agents"]): ConsoleHost => ({
+    hostId,
+    hostName,
+    online,
+    receivePaused: false,
+    brokerConnected: true,
+    recentProjects: [],
+    agents,
+  });
+  return [
+    host("local", "This Mac", true, []),
+    host("mac-a", "Studio Mac", true, [agent("claude:s-a", "Studio work")]),
+    host("mac-b", "Laptop Mac", false, [agent("claude:s-b", "Laptop work")]),
+  ];
+}
 
 describe("the sidebar of the Agent window", () => {
   const wrappers: VueWrapper[] = [];
@@ -156,6 +189,40 @@ describe("the sidebar of the Agent window", () => {
       expect(w.find('[data-testid="sidebar-resizer"]').exists()).toBe(false);
       await w.get('[data-testid="sidebar-reveal"]').trigger("click");
       expect(w.find('[data-testid="sidebar-resizer"]').exists()).toBe(true);
+    });
+  });
+
+  describe("with more than one Mac", () => {
+    async function openMacs(): Promise<VueWrapper> {
+      const w = await open();
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+      await flushPromises();
+      return w;
+    }
+
+    it("groups the projects under the Mac they run on: this one first, the others by name, and each session under its own", async () => {
+      const w = await openMacs();
+      expect(w.findAll(".dev-name").map((name) => name.text())).toEqual(["This Mac", "Laptop Mac", "Studio Mac"]);
+      const under = (id: string) => w.get(`.dev[data-host-id="${id}"]`).findAll(".sess-title").map((title) => title.text());
+      expect(under("local")).toEqual(["Local work"]);
+      expect(under("mac-a")).toEqual(["Studio work"]);
+      expect(under("mac-b")).toEqual(["Laptop work"]);
+      expect(w.find(".host-pill").exists()).toBe(false);
+    });
+
+    it("starts a task on a Mac from the plus of its head, which leaves the project to choose", async () => {
+      const w = await openMacs();
+      await w.get('.dev[data-host-id="mac-a"] .dev-head .plus-btn').trigger("click");
+      // The page of a new task is for that Mac, and is not locked to a project; the plus of a project would lock it.
+      expect(w.findComponent(NewTaskPane).props()).toMatchObject({ hostId: "mac-a", project: "", locked: false });
+      await w.get('.dev[data-host-id="mac-a"] .group .plus-btn').trigger("click");
+      expect(w.findComponent(NewTaskPane).props()).toMatchObject({ hostId: "mac-a", project: "/work/app", locked: true });
+    });
+
+    it("offers no task on a Mac that is off", async () => {
+      const w = await openMacs();
+      expect(w.get('.dev[data-host-id="mac-b"]').find(".dev-head .plus-btn").exists()).toBe(false);
+      expect(w.get('.dev[data-host-id="mac-b"] .dev-note').text()).toBe("Offline");
     });
   });
 });

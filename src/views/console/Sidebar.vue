@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The session list of the Agent sidebar (spec gui-agent-console C5/C6/R3): sessions grouped by project, plus a folding
-// "recent projects" section. The title bar row, the new task row and the filter above it are `SidebarHead`.
+// "recent projects" section. With more than one Mac the projects are grouped once more, by the Mac they run on, under a head
+// of its own. The title bar row, the new task row and the filter above it are `SidebarHead`.
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
@@ -16,6 +17,7 @@ import { markBlockOf } from "../../lib/sessionMarkHosts";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
 import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
+import type { MacOption } from "./sidebarTypes";
 
 const { t } = useI18n();
 
@@ -32,15 +34,19 @@ const props = defineProps<{
   nowMs: number;
   /** Sessions that were set on their own to away or "stop using AskHuman", by session id (glyph at the row's end). */
   awayModes?: Record<string, "away" | "mute">;
-  /** Paired remote Mac hosts (for rendering offline/disconnected status banners in multi-Mac view). */
+  /** Paired remote Mac hosts (their capabilities decide what a session's menu can do). */
   remoteHosts?: readonly ConsoleHost[];
-  /** Whether Mac badges should be shown on groups (true in multi-Mac aggregate view). */
+  /** The Macs of the window, this one first; the head of a Mac says its name, icon and state. */
+  macs?: readonly MacOption[];
+  /** Whether the projects are grouped under a head per Mac (true in the multi-Mac aggregate view). */
   showHostHeaders?: boolean;
 }>();
 
 const emit = defineEmits<{
   select: [sessionKey: string];
   plus: [projectPath: string, hostId?: string];
+  /** The plus of a Mac's head: a new task whose project is still to be chosen, on that Mac. */
+  plusHost: [hostId: string];
   /** 点击项目头待办徽标：打开该项目的待办窗口（待办是项目级的）。 */
   todos: [projectPath: string];
   /** The mark editor was asked for from a row's menu (docs/specs/session-marks.md); the page hosts it. */
@@ -100,6 +106,105 @@ const RECENT_KEY = "__recent__";
 function visibleItems(g: ProjectGroup): AgentRecord[] {
   if (!collapsed.value.has(g.key)) return g.items;
   return g.items.filter((a) => a.state === "working");
+}
+
+/** The head of a Mac when the window shows more than one: who it is, how it is, and what runs on it. */
+interface DeviceHead {
+  /** What the head folds under; no project key looks like it. */
+  key: string;
+  id: string;
+  name: string;
+  icon?: string | null;
+  status: MacOption["status"];
+  /** Whether the Mac answers; one that does not cannot take a task. */
+  online: boolean;
+  isLocal: boolean;
+  /** Sessions that work, and those that wait for an answer; a folded Mac still tells of them. */
+  working: number;
+  waiting: number;
+}
+/** A run of the list: the groups of one Mac under its head, or all the groups when there is no head. */
+interface Section {
+  device: DeviceHead | null;
+  groups: ProjectGroup[];
+  /** Whether the recent projects close this run (they are of this Mac). */
+  recent: boolean;
+}
+
+const sections = computed<Section[]>(() => {
+  if (!props.showHostHeaders) return [{ device: null, groups: props.groups, recent: true }];
+  const groupsOf = new Map<string, ProjectGroup[]>();
+  for (const group of props.groups) {
+    const id = group.hostId || "local";
+    groupsOf.set(id, [...(groupsOf.get(id) ?? []), group]);
+  }
+  const known = new Map<string, Omit<DeviceHead, "key" | "working" | "waiting">>();
+  for (const mac of props.macs ?? []) {
+    known.set(mac.id, {
+      id: mac.id,
+      name: mac.label,
+      icon: mac.icon,
+      status: mac.status,
+      online: mac.online !== false,
+      isLocal: mac.id === "local",
+    });
+  }
+  // A group of a Mac that the list does not know is named as the group says.
+  for (const [id, groups] of groupsOf) {
+    if (known.has(id)) continue;
+    const [first] = groups;
+    known.set(id, {
+      id,
+      name: first.hostName || id,
+      icon: first.hostIcon,
+      status: first.hostStatus ?? (first.online === false ? "offline" : "online"),
+      online: first.online !== false,
+      isLocal: id === "local",
+    });
+  }
+  const ordered = [...known.values()].sort((x, y) =>
+    x.isLocal !== y.isLocal ? (x.isLocal ? -1 : 1) : x.name.localeCompare(y.name),
+  );
+  const result: Section[] = [];
+  for (const base of ordered) {
+    const groups = groupsOf.get(base.id) ?? [];
+    const recent = base.isLocal;
+    if (!groups.length && !(recent && props.recent.length)) continue;
+    const states = groups.flatMap((group) => group.items.map(indState));
+    result.push({
+      device: {
+        ...base,
+        key: `host:${base.id}`,
+        working: states.filter((state) => state === "working").length,
+        waiting: states.filter((state) => state === "waiting").length,
+      },
+      groups,
+      recent,
+    });
+  }
+  return result;
+});
+
+/** What the head calls a Mac. This one is "this Mac", as in Rex, however its owner named it; its own name is in the tooltip. */
+function deviceLabel(device: DeviceHead): string {
+  return device.isLocal ? t("console.macs.thisMac") : device.name;
+}
+/** The short word on the head of a Mac that is not fully there; the full explanation is its tooltip. */
+function deviceNote(device: DeviceHead): string {
+  if (device.status === "offline") return t("console.macs.offline");
+  if (device.status === "paused") return t("console.macs.pausedShort");
+  if (device.status === "disconnected") return t("console.macs.disconnectedShort");
+  return "";
+}
+function deviceNoteTitle(device: DeviceHead): string {
+  if (device.status === "offline") return t("console.macs.offline");
+  if (device.status === "paused") return t("console.macs.receivePaused");
+  if (device.status === "disconnected") return t("console.macs.brokerDisconnected");
+  return device.name;
+}
+/** Only a Mac that answers can take a task, as with the plus of a project. */
+function deviceCanLaunch(device: DeviceHead): boolean {
+  return props.newTaskSupported && device.online;
 }
 
 /** 项目待办数（组 key 为 cwd，可能是 git 根的子目录：前缀匹配兜底）。 */
@@ -162,140 +267,183 @@ function forkParentLabel(a: AgentRecord): string {
 }
 </script>
 <template>
-  <nav class="ws-list sidebar" data-tauri-drag-region :aria-label="t('agents.title')">
+  <nav class="ws-list sidebar" :class="{ grouped: sections.some((section) => section.device) }" data-tauri-drag-region :aria-label="t('agents.title')">
     <section
-      v-for="g in groups"
-      :key="g.key"
-      class="group"
-      :class="{ 'group-offline': g.online === false }"
-      :data-host-id="g.hostId || 'local'"
+      v-for="section in sections"
+      :key="section.device?.key ?? 'all'"
+      class="dev"
+      :class="{ plain: !section.device, 'dev-offline': section.device && !section.device.online }"
+      :data-host-id="section.device?.id"
+      :data-host-status="section.device?.status"
     >
-      <div class="proj-head">
-        <button class="proj-toggle" type="button" :aria-expanded="!collapsed.has(g.key)" @click="toggleCollapse(g.key)">
-          <svg class="chevron" :class="{ closed: collapsed.has(g.key) }" viewBox="0 0 12 12" aria-hidden="true">
-            <path d="M4 2.5 L8 6 L4 9.5" />
-          </svg>
-          <span class="proj-name" :title="displayProjectPath(g.path) || undefined">{{ g.label }}</span>
-          <!-- The todo count sits in the head and opens that project's todos. It is a span inside the toggle, since a
-               button may not hold a button. -->
-          <span
-            v-if="(!g.hostId || g.hostId === 'local') && g.key !== UNKNOWN_PROJECT_KEY && todoCount(g)"
-            class="badge badge-todo"
-            role="button"
-            :title="t('agents.openTodos')"
-            :aria-label="t('agents.openTodos')"
-            @click.stop="emit('todos', g.path)"
-          >☑{{ todoCount(g) }}</span>
-        </button>
-        <!-- The Mac is named on the groups of the other Macs; the groups without a name are this Mac's. -->
-        <span
-          v-if="showHostHeaders && g.hostName && g.hostId && g.hostId !== 'local'"
-          class="host-pill"
-          :data-host-status="g.hostStatus || 'online'"
-          :title="g.hostStatus === 'paused' ? t('console.macs.receivePaused') : g.hostStatus === 'offline' ? t('console.macs.offline') : g.hostStatus === 'disconnected' ? t('console.macs.brokerDisconnected') : g.hostName"
-        ><DeviceIcon :icon="g.hostIcon" fallback="imac" class="host-pill-icon" />{{ g.hostName }}</span>
+      <div v-if="section.device" class="dev-head" :class="{ folded: collapsed.has(section.device.key) }">
         <button
-          v-if="newTaskSupported && g.path && g.online !== false"
+          class="dev-toggle"
+          type="button"
+          :aria-expanded="!collapsed.has(section.device.key)"
+          :title="deviceNoteTitle(section.device)"
+          @click="toggleCollapse(section.device.key)"
+        >
+          <DeviceIcon :icon="section.device.icon" fallback="imac" class="dev-icon" />
+          <span class="dev-name">{{ deviceLabel(section.device) }}</span>
+        </button>
+        <span v-if="deviceNote(section.device)" class="dev-note" :data-host-status="section.device.status">{{ deviceNote(section.device) }}</span>
+        <!-- A folded Mac hides its sessions, so what it would show of them is said on its head. -->
+        <span v-if="collapsed.has(section.device.key) && (section.device.waiting || section.device.working)" class="dev-tally">
+          <span v-if="section.device.waiting" class="dev-count" data-tally="waiting" :title="t('console.state.waiting')">
+            <StatusInd state="waiting" /><small v-if="section.device.waiting > 1">{{ section.device.waiting }}</small>
+          </span>
+          <span v-if="section.device.working" class="dev-count" data-tally="working" :title="t('agents.state.working')">
+            <StatusInd state="working" /><small v-if="section.device.working > 1">{{ section.device.working }}</small>
+          </span>
+        </span>
+        <button
+          v-if="deviceCanLaunch(section.device)"
           class="plus-btn"
           type="button"
-          :title="t('console.newTask')"
-          :aria-label="t('console.newTask')"
-          @click="emit('plus', g.path, g.hostId)"
+          :title="t('console.sidebar.newTaskOnMac', { mac: deviceLabel(section.device) })"
+          :aria-label="t('console.sidebar.newTaskOnMac', { mac: deviceLabel(section.device) })"
+          @click="emit('plusHost', section.device.id)"
         >
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
         </button>
-      </div>
-      <ul v-show="visibleItems(g).length || !collapsed.has(g.key)" class="sess-list">
-        <li v-for="a in visibleItems(g)" :key="recordSelectionKey(a)" class="sess-item">
-          <button
-            class="sess"
-            type="button"
-            :class="{ selected: recordSelectionKey(a) === selectedId, ended: a.state === 'ended', offline: g.online === false }"
-            :aria-current="recordSelectionKey(a) === selectedId ? 'true' : undefined"
-            @click="emit('select', recordSelectionKey(a))"
-            @contextmenu="openMarkMenu($event, a)"
-          >
-            <span class="sess-avatar" :class="indState(a)" :title="kindLabel(a.kind)">
-              <BrandBadge
-                :id="resolveAgentBadgeId(a.kind)"
-                size="compact"
-                :mark="markFor(a)"
-              />
-              <span
-                v-if="indState(a) !== 'ended'"
-                class="sess-status-dot"
-                :class="indState(a)"
-                :data-status="indState(a)"
-                aria-hidden="true"
-              />
-            </span>
-            <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
-            <MarkLabelPill :mark="markFor(a)" />
-            <span v-if="!hasAgentBadge(a.kind)" class="sess-kind">{{ kindLabel(a.kind) }}</span>
-            <span
-              v-if="a.forkedFromSessionId"
-              class="fork-mini"
-              :title="t('agents.forkedFrom', { id: forkParentLabel(a) })"
-              :aria-label="t('agents.forkedFrom', { id: forkParentLabel(a) })"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="8" r="2.2" /><path d="M6 7.2v9.6M18 10.2c0 3.6-3.4 4.6-8.4 5.4" /></svg>
-            </span>
-            <span v-if="a.pendingInterject" class="ij-mini" :title="t('agents.pendingInterject')">✉</span>
-            <!-- Only sessions that were set on their own carry a glyph (spec special-replies D25). -->
-            <span
-              v-if="awayModes?.[recordSelectionKey(a)]"
-              class="away-glyph"
-              :class="awayModes[recordSelectionKey(a)]"
-              :title="awayModes[recordSelectionKey(a)] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
-              :aria-label="awayModes[recordSelectionKey(a)] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
-              :data-glyph="awayModes[recordSelectionKey(a)]"
-            >
-              <svg v-if="awayModes[recordSelectionKey(a)] === 'away'" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
-              <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5" /><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /><path d="m2 2 20 20" /></svg>
-            </span>
-            <!-- The end of the line is where the state is shown, as on the rows of Rex: an animation while the session works, a bell
-                 while it waits for an answer, and when it is quiet the time of its last word. -->
-            <span class="sess-state" :class="indState(a)" :title="stateTitle(a)">
-              <StatusInd v-if="indState(a) === 'working' || indState(a) === 'waiting'" :state="indState(a)" class="sess-ind" />
-              <time v-else class="sess-time">{{ rowTime(a) }}</time>
-              <span class="sr-only">{{ stateText(a) }}</span>
-            </span>
-          </button>
-        </li>
-        <li
-          v-if="!collapsed.has(g.key) && g.items.length === 0"
-          class="sess-empty"
-        >
-          {{ t("console.noSessions") }}
-        </li>
-      </ul>
-    </section>
-
-    <!-- Projects without a live session: the whole row starts a task there. -->
-    <section v-if="newTaskSupported && recent.length" class="group recent">
-      <div class="proj-head">
-        <button class="proj-toggle" type="button" :aria-expanded="!collapsed.has(RECENT_KEY)" @click="toggleCollapse(RECENT_KEY)">
-          <svg class="chevron" :class="{ closed: collapsed.has(RECENT_KEY) }" viewBox="0 0 12 12" aria-hidden="true">
+        <!-- The fold control at the end of the head, as in Rex. The name beside it is the button that assistive technology
+             and the keyboard use; this one is only a second place for the pointer to press. -->
+        <span class="dev-fold" aria-hidden="true" @click="toggleCollapse(section.device.key)">
+          <svg class="chevron" :class="{ closed: collapsed.has(section.device.key) }" viewBox="0 0 12 12">
             <path d="M4 2.5 L8 6 L4 9.5" />
           </svg>
-          <span class="proj-name">{{ t("console.recentProjects") }}</span>
-        </button>
+        </span>
       </div>
-      <ul v-show="!collapsed.has(RECENT_KEY)" class="sess-list">
-        <li v-for="p in recent" :key="p.path" class="sess-item">
-          <button
-            class="recent-row"
-            type="button"
-            :title="displayProjectPath(p.path)"
-            :aria-label="t('console.sidebar.newTaskIn', { name: p.label })"
-            @click="emit('plus', p.path)"
-          >
-            <svg class="recent-folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z" /></svg>
-            <span class="recent-name">{{ p.label }}</span>
-            <svg class="recent-plus" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
-          </button>
-        </li>
-      </ul>
+      <div v-show="!section.device || !collapsed.has(section.device.key)" class="dev-body">
+        <section
+          v-for="g in section.groups"
+          :key="g.key"
+          class="group"
+          :class="{ 'group-offline': g.online === false }"
+          :data-host-id="g.hostId || 'local'"
+        >
+          <div class="proj-head">
+            <button class="proj-toggle" type="button" :aria-expanded="!collapsed.has(g.key)" @click="toggleCollapse(g.key)">
+              <svg class="chevron" :class="{ closed: collapsed.has(g.key) }" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M4 2.5 L8 6 L4 9.5" />
+              </svg>
+              <span class="proj-name" :title="displayProjectPath(g.path) || undefined">{{ g.label }}</span>
+              <!-- The todo count sits in the head and opens that project's todos. It is a span inside the toggle, since a
+                   button may not hold a button. -->
+              <span
+                v-if="(!g.hostId || g.hostId === 'local') && g.key !== UNKNOWN_PROJECT_KEY && todoCount(g)"
+                class="badge badge-todo"
+                role="button"
+                :title="t('agents.openTodos')"
+                :aria-label="t('agents.openTodos')"
+                @click.stop="emit('todos', g.path)"
+              >☑{{ todoCount(g) }}</span>
+            </button>
+            <button
+              v-if="newTaskSupported && g.path && g.online !== false"
+              class="plus-btn"
+              type="button"
+              :title="t('console.newTask')"
+              :aria-label="t('console.newTask')"
+              @click="emit('plus', g.path, g.hostId)"
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
+            </button>
+          </div>
+          <ul v-show="visibleItems(g).length || !collapsed.has(g.key)" class="sess-list">
+            <li v-for="a in visibleItems(g)" :key="recordSelectionKey(a)" class="sess-item">
+              <button
+                class="sess"
+                type="button"
+                :class="{ selected: recordSelectionKey(a) === selectedId, ended: a.state === 'ended', offline: g.online === false }"
+                :aria-current="recordSelectionKey(a) === selectedId ? 'true' : undefined"
+                @click="emit('select', recordSelectionKey(a))"
+                @contextmenu="openMarkMenu($event, a)"
+              >
+                <span class="sess-avatar" :class="indState(a)" :title="kindLabel(a.kind)">
+                  <BrandBadge
+                    :id="resolveAgentBadgeId(a.kind)"
+                    size="compact"
+                    :mark="markFor(a)"
+                  />
+                  <span
+                    v-if="indState(a) !== 'ended'"
+                    class="sess-status-dot"
+                    :class="indState(a)"
+                    :data-status="indState(a)"
+                    aria-hidden="true"
+                  />
+                </span>
+                <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
+                <MarkLabelPill :mark="markFor(a)" />
+                <span v-if="!hasAgentBadge(a.kind)" class="sess-kind">{{ kindLabel(a.kind) }}</span>
+                <span
+                  v-if="a.forkedFromSessionId"
+                  class="fork-mini"
+                  :title="t('agents.forkedFrom', { id: forkParentLabel(a) })"
+                  :aria-label="t('agents.forkedFrom', { id: forkParentLabel(a) })"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="8" r="2.2" /><path d="M6 7.2v9.6M18 10.2c0 3.6-3.4 4.6-8.4 5.4" /></svg>
+                </span>
+                <span v-if="a.pendingInterject" class="ij-mini" :title="t('agents.pendingInterject')">✉</span>
+                <!-- Only sessions that were set on their own carry a glyph (spec special-replies D25). -->
+                <span
+                  v-if="awayModes?.[recordSelectionKey(a)]"
+                  class="away-glyph"
+                  :class="awayModes[recordSelectionKey(a)]"
+                  :title="awayModes[recordSelectionKey(a)] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
+                  :aria-label="awayModes[recordSelectionKey(a)] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
+                  :data-glyph="awayModes[recordSelectionKey(a)]"
+                >
+                  <svg v-if="awayModes[recordSelectionKey(a)] === 'away'" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
+                  <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5" /><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /><path d="m2 2 20 20" /></svg>
+                </span>
+                <!-- The end of the line is where the state is shown, as on the rows of Rex: an animation while the session works, a bell
+                     while it waits for an answer, and when it is quiet the time of its last word. -->
+                <span class="sess-state" :class="indState(a)" :title="stateTitle(a)">
+                  <StatusInd v-if="indState(a) === 'working' || indState(a) === 'waiting'" :state="indState(a)" class="sess-ind" />
+                  <time v-else class="sess-time">{{ rowTime(a) }}</time>
+                  <span class="sr-only">{{ stateText(a) }}</span>
+                </span>
+              </button>
+            </li>
+            <li
+              v-if="!collapsed.has(g.key) && g.items.length === 0"
+              class="sess-empty"
+            >
+              {{ t("console.noSessions") }}
+            </li>
+          </ul>
+        </section>
+
+        <!-- Projects without a live session: the whole row starts a task there. -->
+        <section v-if="section.recent && newTaskSupported && recent.length" class="group recent">
+          <div class="proj-head">
+            <button class="proj-toggle" type="button" :aria-expanded="!collapsed.has(RECENT_KEY)" @click="toggleCollapse(RECENT_KEY)">
+              <svg class="chevron" :class="{ closed: collapsed.has(RECENT_KEY) }" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M4 2.5 L8 6 L4 9.5" />
+              </svg>
+              <span class="proj-name">{{ t("console.recentProjects") }}</span>
+            </button>
+          </div>
+          <ul v-show="!collapsed.has(RECENT_KEY)" class="sess-list">
+            <li v-for="p in recent" :key="p.path" class="sess-item">
+              <button
+                class="recent-row"
+                type="button"
+                :title="displayProjectPath(p.path)"
+                :aria-label="t('console.sidebar.newTaskIn', { name: p.label })"
+                @click="emit('plus', p.path)"
+              >
+                <svg class="recent-folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z" /></svg>
+                <span class="recent-name">{{ p.label }}</span>
+                <svg class="recent-plus" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
+              </button>
+            </li>
+          </ul>
+        </section>
+      </div>
     </section>
     <InboxRowMenu v-if="markMenu" :x="markMenu.x" :y="markMenu.y" :row-actions="false" @close="markMenu = null">
       <SessionMarkMenuItems
@@ -334,7 +482,135 @@ function forkParentLabel(a: AgentRecord): string {
   opacity: 0.65;
 }
 
-/* Project heads: the name of the project, the tally of what runs in it, and the Mac it is on. */
+/* A Mac, when the window shows more than one: its own head, larger than those of its projects. The Macs are told apart by the room
+   between them, not by a line, and the rhythm of a Mac follows the sidebar of Rex: the head sits closer to its first project than
+   one project sits to the next, and a folded Mac takes no more than its head. A Mac that is off dims what it shows as one, not group
+   by group. */
+.ws-list.grouped {
+  padding-top: 0;
+}
+.dev + .dev {
+  margin-top: 20px;
+}
+.dev:not(.plain) .group + .group {
+  margin-top: 0;
+}
+.dev:not(.plain) .proj-head {
+  min-height: 0;
+  padding-top: 4px;
+}
+.dev:not(.plain) .dev-body > .group:first-child > .proj-head {
+  padding-top: 2px;
+}
+.dev:not(.plain) .sess-list {
+  margin-top: 3px;
+}
+/* Under the head of a Mac, the heads of the projects step back, so that the Mac reads as the larger group. */
+.dev:not(.plain) .proj-toggle {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-secondary);
+}
+.dev:not(.plain) .proj-toggle:hover {
+  color: var(--text-primary);
+}
+.dev-offline .dev-body {
+  opacity: 0.65;
+}
+.dev-offline .group-offline {
+  opacity: 1;
+}
+.dev-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+}
+/* The icon stands in the column of the avatars of the rows, and the name in the column of their titles. The head paints no plate
+   under the pointer, as in Rex: what answers it is the fold control that comes into view at its end. */
+.dev-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 25px;
+  border: none;
+  background: transparent;
+  padding: 0 0 0 8px;
+  border-radius: 7px;
+  /* One point smaller than the titles of the rows below it, and semibold, as the heads of the hosts are in Rex. */
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.dev-toggle:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.dev-icon {
+  flex: none;
+  margin-right: 11px;
+  /* The icon is as large as the em of its own box. */
+  font-size: 18px;
+}
+.dev-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dev-note {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.dev-note[data-host-status="paused"] {
+  color: color-mix(in srgb, var(--accent-orange, #ff9f0a) 85%, var(--text-primary));
+}
+.dev-tally {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 2px;
+}
+.dev-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.dev-count small {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+/* The fold control comes into view with the pointer, and stays while the Mac is folded, since then it is the only sign of what the
+   head hides. */
+.dev-fold {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dev-head:is(:hover, :focus-within) .dev-fold,
+.dev-head.folded .dev-fold {
+  opacity: 1;
+}
+.dev-fold:hover {
+  background: var(--ws-hover);
+}
+
+/* Project heads: the name of the project, and the tally of what runs in it. */
 .proj-head {
   display: flex;
   align-items: center;
@@ -411,31 +687,6 @@ function forkParentLabel(a: AgentRecord): string {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
-.host-pill {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 46%;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-.host-pill-icon {
-  flex: none;
-  width: 12px;
-  height: 12px;
-}
-.host-pill[data-host-status="offline"],
-.host-pill[data-host-status="disconnected"] {
-  color: var(--text-tertiary);
-}
-.host-pill[data-host-status="paused"] {
-  color: color-mix(in srgb, var(--accent-orange, #ff9f0a) 85%, var(--text-primary));
-}
 .plus-btn {
   flex: 0 0 auto;
   display: inline-flex;
@@ -452,7 +703,8 @@ function forkParentLabel(a: AgentRecord): string {
   opacity: 0;
   transition: opacity 0.12s ease;
 }
-.proj-head:is(:hover, :focus-within) .plus-btn {
+.proj-head:is(:hover, :focus-within) .plus-btn,
+.dev-head:is(:hover, :focus-within) .plus-btn {
   opacity: 1;
 }
 .plus-btn:hover {

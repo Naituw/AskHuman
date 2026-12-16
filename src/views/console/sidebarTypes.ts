@@ -8,4 +8,6 @@ export interface MacOption {
   /** Sessions of this Mac, whatever the state filter says. */
   count: number;
   status: "online" | "paused" | "offline" | "disconnected";
+  /** Whether the Mac answers (a Mac that is off cannot take a task); absent means it does. */
+  online?: boolean;
 }
