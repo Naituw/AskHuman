@@ -231,6 +231,8 @@ export default {
       back: "作答",
       filtered: "当前筛选下没有请求",
       all: "显示全部",
+      // The list's note while nothing waits. The break is part of the text (shown as written), so a line is never cut inside a word.
+      listEmpty: "Agent 的提问和留言\n会出现在这里",
       tools: "常用工具",
       agents: "Agent",
       todos: "待办",

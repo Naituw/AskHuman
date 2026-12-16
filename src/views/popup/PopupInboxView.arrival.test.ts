@@ -191,6 +191,8 @@ describe("inbox arrival lifecycle", () => {
     expect(view.get(".workspace-empty").text()).toContain("All caught up");
     expect(view.get(".workspace-empty").attributes("data-tauri-drag-region")).toBe("deep");
     expect(view.get(".inbox-body").attributes("data-tauri-drag-region")).toBe("");
+    // The list beside the page says what it is for rather than standing blank.
+    expect(view.get(".inbox-sidebar .workspace-list-empty").text()).toBe("Questions and notes from your agents will show up here.");
     for (const tool of view.findAll(".workspace-tools button")) await tool.trigger("click");
     await flushPromises();
     expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd.startsWith("open_")).map(([cmd]) => cmd))
@@ -198,6 +200,7 @@ describe("inbox arrival lifecycle", () => {
     expect(view.findAll(".workspace-tools button")).toHaveLength(4);
     await emit("popup-inbox-show", request("a", 1));
     expect(view.find(".inbox-sidebar").exists()).toBe(true);
+    expect(view.find(".workspace-list-empty").exists()).toBe(false);
     expect(view.find(".flag-archive").exists()).toBe(false);
     await emit("popup-inbox-close");
     expect(actions()).toContainEqual({ kind: "close" });
@@ -205,6 +208,7 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-focus", "");
     await emit("popup-inbox-terminal", { requestId: "a", winner: "phone" });
     expect(view.find(".workspace-empty").exists()).toBe(true);
+    expect(view.find(".workspace-list-empty").exists()).toBe(true);
     expect(view.findAll(".workspace-tools button")).toHaveLength(4);
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
   });
@@ -218,10 +222,14 @@ describe("inbox arrival lifecycle", () => {
     await flushPromises();
     expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBe("in");
     expect(view.get(".inbox-entry").classes()).toContain("inbox-entry-collapse");
+    // The list's note waits for the row to fold away.
+    expect(view.find(".workspace-list-empty").exists()).toBe(false);
     await vi.advanceTimersByTimeAsync(174);
     await flushPromises();
     expect(view.find(".inbox-request").exists()).toBe(false);
     expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
+    expect(view.find(".inbox-row").exists()).toBe(false);
+    expect(view.find(".workspace-list-empty").exists()).toBe(true);
   });
   it("animates a local cancellation into the successor and empty workspace in persistent mode", async () => {
     snapshot = { persistent: true, requests: [request("a", 1), request("b", 2)], recovered: false, focusedRequestId: "a" };

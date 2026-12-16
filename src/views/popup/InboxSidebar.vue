@@ -360,6 +360,12 @@ function onNavigationMouseDown(event: MouseEvent) {
           <p>{{ t("popup.workspace.filtered") }}</p>
           <button class="btn" @click="emit('filterMac','all')">{{ t("popup.workspace.all") }}</button>
         </div>
+        <!-- Nothing waits and no filter hides anything: say what the list is for, so the column is not left bare. It is no
+             stand-in for a request, and the right-hand page already says "all handled", so it describes the list instead. -->
+        <div v-if="persistent && !hasRequests" class="workspace-list-empty" data-tauri-drag-region="deep">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.6 5h12.8a1 1 0 0 1 .95.68L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6l1.65-7.32A1 1 0 0 1 5.6 5Z"/></svg>
+          <p>{{ t("popup.workspace.listEmpty") }}</p>
+        </div>
       </nav>
       <div v-if="persistent" class="workspace-bottom">
         <slot />
