@@ -154,7 +154,77 @@ extension MockData {
                 selectOnly: false, single: true, annotatable: true
             )
         )
-        return items([(homeMacId, "Home MacBook Pro", req, true, -20)], now: now)
+        // What the bar over each preview has to cope with: three previews in a row, a preview taller than the screen, and
+        // text around them.
+        let steps = (1...14).map { n in
+            "<div class=\"step\"><span class=\"dot\">\(n)</span><div><h4>第 \(n) 步</h4><p>这一步的说明占两行：页眉只在块顶，读到中段时随正文滚走。</p></div></div>"
+        }.joined(separator: "\n")
+        let runMessage = """
+        ## 连续的预览
+
+        验证结果的三张图：
+
+        ```html preview
+        <style>
+          .kpis { display: flex; gap: 10px; }
+          .kpi { flex: 1; padding: 10px 12px; border-radius: 12px; background: var(--card, #f5f5f7); }
+          .kpi small { display: block; color: var(--muted-foreground, #6c6c70); }
+          .kpi b { font-size: 1.6em; }
+        </style>
+        <div class="kpis">
+          <div class="kpi"><small>通过率</small><b style="color: var(--green, #1a8f3c);">98.2%</b></div>
+          <div class="kpi"><small>平均耗时</small><b>1.4s</b></div>
+          <div class="kpi"><small>失败用例</small><b style="color: var(--red, #d1242f);">3</b></div>
+        </div>
+        ```
+
+        ```html preview
+        <h4 style="margin: 0 0 6px;">各模块覆盖率</h4>
+        <p style="margin: 0;">桌面端 92%，iOS 81%，中继 67%，命令行 88%。</p>
+        ```
+
+        ```html preview
+        <p style="margin: 0;"><b>收到</b> → <b>渲染</b> → <b>标注</b> → <b>回传</b></p>
+        ```
+
+        下面这个预览比一屏还高：
+
+        ```html preview
+        <style>
+          .step { display: flex; gap: 10px; margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--border, #d8d8dc); border-radius: var(--radius-lg, 12px); background: var(--card, #f5f5f7); }
+          .dot { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--primary, #007aff); color: #fff; font: 600 13px/24px var(--font-sans, -apple-system, sans-serif); text-align: center; }
+          h3, h4, p { margin: 0; }
+          h4 { font-size: 1em; }
+          p { color: var(--muted-foreground, #6c6c70); font-size: 0.9em; }
+        </style>
+        <h3 style="margin-bottom: 10px;">十四步流程</h3>
+        \(steps)
+        ```
+
+        最后一行文字。
+        """
+        let runReq = RequestView(
+            id: "req-html-run", kind: "ask", createdAt: ms(now.addingTimeInterval(-30)),
+            agent: AgentRef(kind: "cursor", label: "Cursor"),
+            project: ProjectRef(key: "proj-humaninloop", name: "HumanInLoop"),
+            sessionTitle: "HTML Preview Bar QA",
+            source: "cursor", contentHash: "h-req-html-run",
+            ask: AskView(
+                isMarkdown: true,
+                message: MessageView(text: runMessage, files: []),
+                questions: [
+                    QuestionView(text: "连续几个预览的页眉看起来清爽吗？", options: [
+                        OptionView(text: "清爽", recommended: true),
+                        OptionView(text: "还是乱", recommended: false),
+                    ]),
+                ],
+                selectOnly: false, single: true, annotatable: true
+            )
+        )
+        return items([
+            (homeMacId, "Home MacBook Pro", req, true, -20),
+            (homeMacId, "Home MacBook Pro", runReq, true, -30),
+        ], now: now)
     }
 
     static let inlineLinksSampleSource: String = {

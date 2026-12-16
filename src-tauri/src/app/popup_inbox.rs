@@ -376,8 +376,7 @@ impl Inbox {
         path: std::path::PathBuf,
     ) -> bool {
         let state = self.inner.lock().unwrap();
-        let active_or_page = state.active.as_deref() == Some(id) || state.page.contains(id);
-        if !state.requests.contains_key(id) || (state.active.is_some() && !active_or_page) {
+        if !state.requests.contains_key(id) {
             return false;
         }
         self.remote_assets.lock().unwrap().insert(key, path);
@@ -532,7 +531,9 @@ impl Inbox {
             .collect();
         state.active = Some(id.to_string());
         drop(state);
-        self.retain_remote_assets_for(id, page);
+        // Keep downloaded remote preview files for the lifetime of each pending request:
+        // visited cards remain mounted with cached `local_image` scopes that re-read their
+        // backing file on switch-back, and terminal/idle/exit paths clean up every file.
         if let Some(request) = remote {
             self.send(ClientMsg::DesktopV7(Box::new(
                 crate::ipc::DesktopOp::PopupSeen { request },

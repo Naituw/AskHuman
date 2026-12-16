@@ -288,23 +288,6 @@ impl Inbox {
         let _ = std::fs::remove_dir_all(req_dir);
     }
 
-    pub(super) fn retain_remote_assets_for(&self, active_id: &str, page: &[String]) {
-        let mut cache = self.remote_assets.lock().unwrap();
-        let mut stale_ids = std::collections::HashSet::new();
-        cache.retain(|(req_id, _, _), path| {
-            let keep = req_id == active_id || page.iter().any(|p| p == req_id);
-            if !keep {
-                let _ = std::fs::remove_file(&*path);
-                stale_ids.insert(req_id.clone());
-            }
-            keep
-        });
-        drop(cache);
-        for req_id in stale_ids {
-            let _ = std::fs::remove_dir_all(self.remote_request_dir(&req_id));
-        }
-    }
-
     pub(super) fn clear_all_remote_assets(&self) {
         self.remote_assets.lock().unwrap().clear();
         let _ = std::fs::remove_dir_all(&self.remote_asset_root);
@@ -343,6 +326,7 @@ impl Inbox {
             .unwrap()
             .get(&(id.to_owned(), index, None))
             .cloned()
+            .filter(|path| path.is_file())
             .ok_or_else(|| "remote attachment has not been downloaded yet".to_string())?;
         Ok(FileAttachment {
             path: path.to_string_lossy().into_owned(),
@@ -1136,5 +1120,194 @@ mod tests {
 
         inbox.clear_remote_assets_for("remote/r-att");
         assert!(!Path::new(&file.path).exists());
+    }
+
+    #[tokio::test]
+    async fn remote_image_stays_servable_across_message_switch_until_cleared() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let mut remote = sample_remote_show("remote/r-img", true, "ask");
+        if let Some(PopupOrigin::Remote(ref mut origin)) = remote.origin {
+            origin.attachments[0].name = "shot.png".into();
+            origin.attachments[0].mime = "image/png".into();
+            origin.attachments[0].is_image = true;
+            if let Some(ask) = origin.view.as_mut().and_then(|v| v.ask.as_mut()) {
+                ask.message.files[0].name = "shot.png".into();
+                ask.message.files[0].mime = "image/png".into();
+                ask.message.files[0].is_image = true;
+            }
+        }
+        let expected_ref = remote.remote_ref().unwrap();
+        let mut other = sample_remote_show("local-b", false, "ask");
+        other.origin = None;
+        other.project = "/local/repo".into();
+        inbox.insert_for_test(remote);
+        inbox.insert_for_test(other);
+        inbox.activate_page("remote/r-img", &[]).unwrap();
+
+        let mut png_bytes = Vec::new();
+        image::RgbaImage::new(4, 3)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let expected_png = png_bytes.clone();
+
+        let asset_tx = inbox.asset_events.clone();
+        let responder = tokio::spawn(async move {
+            loop {
+                let msg = rx.recv().await.unwrap();
+                if matches!(
+                    msg,
+                    ClientMsg::DesktopV7(ref op)
+                        if matches!(**op, DesktopOp::PopupAssetGet { index: 0, generation: 1, .. })
+                ) {
+                    let _ = asset_tx.send(DesktopEvent::PopupAssetResult {
+                        request: expected_ref,
+                        index: 0,
+                        generation: 1,
+                        variant: None,
+                        data: Some(base64::engine::general_purpose::STANDARD.encode(&png_bytes)),
+                        error: None,
+                    });
+                    break;
+                }
+            }
+            rx
+        });
+
+        let file = inbox
+            .resolve_remote_preview_file("remote/r-img", 0, 1, None)
+            .await
+            .unwrap();
+        let mut rx = responder.await.unwrap();
+
+        let registry = crate::local_image::Registry::default();
+        let crate::attachment_preview::Content::Image { url: token, .. } =
+            crate::attachment_preview::load_url(&file.path, &registry, "popup")
+        else {
+            panic!("expected image preview content");
+        };
+        let image_req = tauri::http::Request::builder()
+            .uri(format!(
+                "{}://localhost/{token}",
+                crate::local_image::SCHEME
+            ))
+            .body(Vec::new())
+            .unwrap();
+        let first_resp = registry.respond("popup", &image_req);
+        assert_eq!(first_resp.status(), tauri::http::StatusCode::OK);
+        assert_eq!(first_resp.body(), &expected_png);
+
+        // Switching to another message and back must keep the downloaded temp file and
+        // its already-issued `local_image` token servable without re-downloading.
+        inbox.activate_page("local-b", &[]).unwrap();
+        assert!(Path::new(&file.path).is_file());
+        assert_eq!(
+            inbox
+                .cached_remote_preview_file("remote/r-img", 0)
+                .unwrap()
+                .path,
+            file.path
+        );
+        inbox.activate_page("remote/r-img", &[]).unwrap();
+        while rx.try_recv().is_ok() {}
+
+        let reopened_resp = registry.respond("popup", &image_req);
+        assert_eq!(reopened_resp.status(), tauri::http::StatusCode::OK);
+        assert_eq!(reopened_resp.body(), &expected_png);
+
+        let reused = inbox
+            .resolve_remote_preview_file("remote/r-img", 0, 2, None)
+            .await
+            .unwrap();
+        assert_eq!(reused.path, file.path);
+        assert!(rx.try_recv().is_err());
+
+        // Terminal cleanup still removes the temporary file and revokes serving it.
+        inbox.clear_remote_assets_for("remote/r-img");
+        assert!(!Path::new(&file.path).exists());
+        assert!(inbox.cached_remote_preview_file("remote/r-img", 0).is_err());
+        assert_eq!(
+            registry.respond("popup", &image_req).status(),
+            tauri::http::StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_assets_survive_multi_member_activation_and_check_disk_existence() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let note = sample_remote_show("remote/r-note", true, "note");
+        let note_ref = note.remote_ref().unwrap();
+        let ask = sample_remote_show("remote/r-ask", true, "ask");
+        inbox.insert_for_test(note);
+        inbox.insert_for_test(ask);
+        inbox.activate_page("remote/r-note", &[]).unwrap();
+
+        let asset_tx = inbox.asset_events.clone();
+        let responder = tokio::spawn(async move {
+            loop {
+                let msg = rx.recv().await.unwrap();
+                if matches!(
+                    msg,
+                    ClientMsg::DesktopV7(ref op)
+                        if matches!(**op, DesktopOp::PopupAssetGet { index: 0, generation: 1, .. })
+                ) {
+                    let _ = asset_tx.send(DesktopEvent::PopupAssetResult {
+                        request: note_ref,
+                        index: 0,
+                        generation: 1,
+                        variant: None,
+                        data: Some(base64::engine::general_purpose::STANDARD.encode(b"note-body")),
+                        error: None,
+                    });
+                    break;
+                }
+            }
+            rx
+        });
+
+        let file = inbox
+            .resolve_remote_preview_file("remote/r-note", 0, 1, None)
+            .await
+            .unwrap();
+        let _rx = responder.await.unwrap();
+
+        // Activating the sibling card alone before declaring the combined page must keep the note's file.
+        inbox.activate_page("remote/r-ask", &[]).unwrap();
+        inbox
+            .activate_page(
+                "remote/r-ask",
+                &["remote/r-note".to_string(), "remote/r-ask".to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            inbox
+                .cached_remote_preview_file("remote/r-note", 0)
+                .unwrap()
+                .path,
+            file.path
+        );
+
+        // Committing a finished download works for any still-pending request and rejects ended ones.
+        let extra = PathBuf::from(&file.path);
+        assert!(inbox.commit_remote_asset(
+            "remote/r-note",
+            ("remote/r-note".into(), 1, None),
+            extra.clone(),
+        ));
+        assert!(!inbox.commit_remote_asset(
+            "remote/ended",
+            ("remote/ended".into(), 0, None),
+            extra,
+        ));
+
+        // If the temp file disappears externally, cached_remote_preview_file reports it missing.
+        std::fs::remove_file(&file.path).unwrap();
+        assert!(inbox
+            .cached_remote_preview_file("remote/r-note", 0)
+            .is_err());
     }
 }

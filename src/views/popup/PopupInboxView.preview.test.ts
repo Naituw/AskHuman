@@ -143,9 +143,14 @@ describe("attachment ownership in the real inbox", () => {
       if (replacement !== undefined) return replacement;
       switch (command) {
         case "popup_inbox_init": return { recovered: false, presented: true, requests, focusedRequestId: requests[0].requestId };
-        case "popup_init": return { theme: "light", alwaysOnTop: false, sourceName: "Codex", project: "/project",
-          projectName: "project", language: "en", warm: true, popupSubmitKey: "cmdEnter",
-          interaction: requests.find(request => request.requestId === args.requestId)!.interaction };
+        case "popup_init": {
+          const req = requests.find(request => request.requestId === args.requestId)!;
+          return { theme: "light", alwaysOnTop: false, sourceName: "Codex", project: req.project,
+            projectName: "project", language: "en", warm: true, popupSubmitKey: "cmdEnter",
+            origin: req.origin, interaction: req.interaction };
+        }
+        case "popup_remote_todos_get": return { id: "proj-1", found: true, rev: 1, name: "project", pending: [] };
+        case "popup_remote_seen": return undefined;
         case "popup_inbox_layout": return layout(args.preview);
         case "popup_inbox_resize_preview": return layout(true, args.mainExtent);
         case "popup_preview_read": return { ...args, content: { kind: "native" } };
@@ -518,5 +523,91 @@ describe("attachment ownership in the real inbox", () => {
     await start();
     expect(activeShell().findAll(".an-layer")).toHaveLength(2);
     expect(activeShell().findAll(":scope > .an-layer")).toHaveLength(2);
+  });
+
+  it("reopens a remote image attachment across message switches and releases its scope only on terminal", async () => {
+    const remoteImage: PopupInboxRequest = {
+      requestId: "remote/r-img",
+      sequence: 1,
+      project: "mac:mac-a:/work/app",
+      source: "Claude Code",
+      lang: "en",
+      createdAtMs: 1,
+      agentKind: "claude",
+      agentSessionId: "s-remote",
+      origin: {
+        kind: "remote",
+        hostId: "mac-a",
+        hostName: "Studio Mac",
+        originRequestId: "orig-1",
+        originProjectKey: "/work/app",
+        displayProject: "app",
+        originSequence: 1,
+        agentKey: "claude:s-remote",
+        popupKind: "ask",
+        bodyState: "ready",
+      },
+      interaction: {
+        type: "ask",
+        request: {
+          id: "remote/r-img",
+          isMarkdown: true,
+          selectOnly: false,
+          single: false,
+          outputFormat: "json",
+          message: {
+            text: "Inspect screenshot",
+            files: [{ name: "shot.png", path: "remote:mac-a:a1", size: 2048, isImage: true }],
+          },
+          questions: [{ message: "Looks good?", predefinedOptions: [] }],
+        },
+      },
+    };
+    requests = [remoteImage, note("local-other", 2, "other-session")];
+    intercept = (command, args) => {
+      if (command === "popup_preview_read") {
+        return {
+          ...args,
+          content: {
+            kind: "image",
+            url: `token-${args.requestId}-${args.index}-${args.generation}`,
+            width: 320,
+            height: 200,
+            resource: { scope: `scope-${args.requestId}-${args.index}-${args.generation}`, byteLength: 2048, displayPixels: 64_000 },
+          },
+        };
+      }
+    };
+    await start();
+
+    // First view: reads the remote image once and renders it.
+    (activeShell().get('.attachments .attachment[data-attachment-index="0"]').element as HTMLElement).click();
+    await flushPromises();
+    const firstRead = calls("popup_preview_read")[0];
+    const expectedToken = `token-remote/r-img-0-${firstRead.generation}`;
+    const expectedScope = `scope-remote/r-img-0-${firstRead.generation}`;
+    expect(panel().get("img").attributes("src")).toBe(expectedToken);
+    expect(calls("popup_preview_read")).toHaveLength(1);
+
+    // Switch to another message and back while the preview stays open: keeps the same image without re-reading.
+    await select("local-other");
+    expect(calls("local_image_release_scope")).toHaveLength(0);
+    await select("remote/r-img");
+    expect(panel().get("img").attributes("src")).toBe(expectedToken);
+    expect(calls("popup_preview_read")).toHaveLength(1);
+
+    // Close preview, switch away and back, then reopen the same image: still reuses the cached image.
+    await close();
+    await select("local-other");
+    await select("remote/r-img");
+    (activeShell().get('.attachments .attachment[data-attachment-index="0"]').element as HTMLElement).click();
+    await flushPromises();
+    expect(panel().get("img").attributes("src")).toBe(expectedToken);
+    expect(calls("popup_preview_read")).toHaveLength(1);
+    expect(calls("local_image_release_scope")).toHaveLength(0);
+
+    // Ending the remote request unmounts it and releases its local_image scope.
+    await end("remote/r-img");
+    expect(calls("local_image_release_scope")).toEqual([{ scope: expectedScope }]);
   });
 });

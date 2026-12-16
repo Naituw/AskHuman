@@ -1,12 +1,15 @@
-import { flushPromises, mount } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { defineComponent, h, nextTick, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MarkdownContent from "./MarkdownContent.vue";
 import { i18n } from "../i18n";
 import {
+  HTML_INLINE_DEFAULT_HEIGHT,
   HTML_PREVIEW_MAX_AUTO_BLOCKS,
   HTML_PREVIEW_MAX_BYTES,
   HTML_SANDBOX_SCHEME,
+  HTML_SEAMLESS_MAX_HEIGHT,
+  HTML_SEAMLESS_MIN_HEIGHT,
 } from "../lib/htmlSandbox";
 import { provideAttachmentPanel, type AttachmentPanelContext } from "../views/popup/attachmentPanelContext";
 import type { InlineBlockPayload } from "../lib/wideBlocks";
@@ -136,6 +139,10 @@ describe("MarkdownContent HTML preview", () => {
     expect((wrapper.get("pre").element as HTMLElement).hidden).toBe(true);
     const token = (iframe.attributes("src") ?? "").slice(`${HTML_SANDBOX_SCHEME}://localhost/`.length);
     expect(registeredDocs.get(token)).toContain("<div>Code sample</div>");
+    // A page the reader opened by hand keeps the framed card (12px inset, 520px cap); it only gains the host tokens.
+    expect(registeredDocs.get(token)).toContain("padding: 12px");
+    expect(registeredDocs.get(token)).not.toContain("padding: 5px");
+    expect(registeredDocs.get(token)).toContain("--viz-series-1:");
 
     // Expanding while previewing inline opens kind: "html" in the side panel
     await wrapper.get(".blk-expand").trigger("click");
@@ -152,6 +159,166 @@ describe("MarkdownContent HTML preview", () => {
 
     wrapper.unmount();
     expect(registeredDocs.has(token)).toBe(false);
+  });
+
+  describe("seamless presentation of an auto preview", () => {
+    const sourceOf = (html: string) => ["Before.", "", "```html preview", html, "```", "", "After."].join("\n");
+
+    const mountAuto = async (html: string, panel?: AttachmentPanelContext) => {
+      const Host = defineComponent({
+        setup() {
+          if (panel) provideAttachmentPanel(panel);
+          return () => h(MarkdownContent, { source: sourceOf(html), enableMermaid: false });
+        },
+      });
+      const wrapper = mount(Host, { global: { plugins: [i18n] }, attachTo: document.body });
+      await flushPromises();
+      await nextTick();
+      return wrapper;
+    };
+    const documentOf = (wrapper: VueWrapper) => {
+      const src = wrapper.get("iframe.html-preview-frame").attributes("src") ?? "";
+      return registeredDocs.get(src.slice(`${HTML_SANDBOX_SCHEME}://localhost/`.length)) ?? "";
+    };
+    /** What the page's bridge reports from inside the frame. */
+    const reportHeight = (wrapper: VueWrapper, height: number) => {
+      const nonce = /var NONCE = "([^"]+)"/.exec(documentOf(wrapper))?.[1] ?? "";
+      const frame = wrapper.get("iframe.html-preview-frame").element as HTMLIFrameElement;
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "ah-html-height", nonce, height },
+        source: frame.contentWindow,
+      }));
+    };
+    const heightOf = (wrapper: VueWrapper) =>
+      (wrapper.get("iframe.html-preview-frame").element as HTMLIFrameElement).style.height;
+
+    it("has no bar of its own: the actions float over the page and the page carries the host's tokens", async () => {
+      const wrapper = await mountAuto("<p>seamless structure</p>");
+      const block = wrapper.get(".html-preview-block");
+      expect(block.classes()).toEqual(expect.arrayContaining(["html-preview-rendered", "is-seamless"]));
+      expect(block.classes()).not.toContain("has-bar");
+      expect(block.find(".blk-bar").exists()).toBe(false);
+
+      const actions = block.get(".html-preview-actions");
+      expect(actions.attributes("role")).toBe("toolbar");
+      expect(actions.attributes("data-find-skip")).toBe("");
+      expect(actions.find(".html-source-toggle").exists()).toBe(true);
+      expect(actions.find(".blk-copy").exists()).toBe(true);
+      expect(block.element.firstElementChild).toBe(actions.element);
+
+      const doc = documentOf(wrapper);
+      expect(doc).toContain(":where(body) { display: flow-root; margin: 0; padding: 5px; }");
+      expect(doc).toContain("--viz-series-1:");
+      expect(doc).toContain("--foreground:");
+      expect(doc).toContain("--ah-bg:");
+      wrapper.unmount();
+    });
+
+    it("fills --background with what the surroundings paint behind the page, so a page that paints itself blends into a note", async () => {
+      // An opaque paper under a translucent note card: the page sits on their blend, not on the window colour.
+      const paper = document.createElement("div");
+      paper.style.backgroundColor = "rgb(26, 27, 31)";
+      const note = document.createElement("div");
+      note.style.backgroundColor = "rgba(76, 195, 217, 0.1)";
+      paper.append(note);
+      document.body.append(paper);
+      const Host = defineComponent({
+        setup: () => () => h(MarkdownContent, { source: sourceOf("<p>on a note</p>"), enableMermaid: false }),
+      });
+      const wrapper = mount(Host, { global: { plugins: [i18n] }, attachTo: note });
+      await flushPromises();
+      await nextTick();
+      const doc = documentOf(wrapper);
+      expect(doc).toContain("--background: rgb(31 44 50);");
+      expect(doc).toContain("--popover: rgb(31 44 50);");
+      wrapper.unmount();
+      paper.remove();
+    });
+
+    it("shows source in the code-block look and returns to the bare page", async () => {
+      const wrapper = await mountAuto("<p>seamless source</p>");
+      const block = wrapper.get(".html-preview-block");
+      expect(block.classes()).not.toContain("is-showing-source");
+      await wrapper.get(".html-source-toggle").trigger("click");
+      expect(block.classes()).toContain("is-showing-source");
+      expect((wrapper.get("pre").element as HTMLElement).hidden).toBe(false);
+      await wrapper.get(".html-source-toggle").trigger("click");
+      expect(block.classes()).not.toContain("is-showing-source");
+      expect((wrapper.get("pre").element as HTMLElement).hidden).toBe(true);
+      wrapper.unmount();
+    });
+
+    it("follows the pointer the page reports, and forgets it when the page is hidden", async () => {
+      const wrapper = await mountAuto("<p>seamless pointer</p>");
+      const block = wrapper.get(".html-preview-block");
+      const nonce = /var NONCE = "([^"]+)"/.exec(documentOf(wrapper))?.[1] ?? "";
+      const frame = wrapper.get("iframe.html-preview-frame").element as HTMLIFrameElement;
+      const say = (data: Record<string, unknown>, source: Window | null = frame.contentWindow) =>
+        window.dispatchEvent(new MessageEvent("message", { data, source }));
+
+      say({ type: "ah-html-pointer", nonce, inside: true });
+      expect(block.classes()).toContain("is-pointer-inside");
+      say({ type: "ah-html-pointer", nonce, inside: false });
+      expect(block.classes()).not.toContain("is-pointer-inside");
+
+      // Not from this page's frame, or without its nonce: ignored.
+      say({ type: "ah-html-pointer", nonce, inside: true }, window);
+      say({ type: "ah-html-pointer", nonce: "forged", inside: true });
+      expect(block.classes()).not.toContain("is-pointer-inside");
+
+      // A hidden page sends no leave.
+      say({ type: "ah-html-pointer", nonce, inside: true });
+      await wrapper.get(".html-source-toggle").trigger("click");
+      expect(block.classes()).not.toContain("is-pointer-inside");
+      wrapper.unmount();
+    });
+
+    it("grows with the page up to the cap, and starts a returning page at the height it last had", async () => {
+      const html = "<p>seamless height</p>";
+      const first = await mountAuto(html);
+      expect(heightOf(first)).toBe(`${HTML_INLINE_DEFAULT_HEIGHT}px`);
+      reportHeight(first, 700);
+      expect(heightOf(first)).toBe("700px");
+      reportHeight(first, HTML_SEAMLESS_MAX_HEIGHT + 900);
+      expect(heightOf(first)).toBe(`${HTML_SEAMLESS_MAX_HEIGHT}px`);
+      reportHeight(first, 3);
+      expect(heightOf(first)).toBe(`${HTML_SEAMLESS_MIN_HEIGHT}px`);
+      reportHeight(first, 640);
+      first.unmount();
+
+      // The same page again (a re-render, the history window) does not jump from the default to its real height.
+      const again = await mountAuto(html);
+      expect(heightOf(again)).toBe("640px");
+      again.unmount();
+    });
+
+    it("keeps the annotation count visible while the actions are hidden", async () => {
+      const count = ref(2);
+      const annotations = {
+        readonly: true,
+        enabled: ref(false),
+        activeHtmlTool: ref("browse"),
+        countForInlineHtml: () => count.value,
+      };
+      const panel = {
+        ownerId: ref("req-1"),
+        activeLinkPaths: ref(new Set<string>()),
+        activeBlockId: ref<string | null>(null),
+        activateBlock: () => {},
+        attachmentAnnotations: annotations,
+      } as unknown as AttachmentPanelContext;
+      const wrapper = await mountAuto("<p>seamless count</p>", panel);
+      const block = wrapper.get(".html-preview-block");
+      expect(block.find(".html-preview-actions .html-annotate-btn").exists()).toBe(true);
+      expect(block.attributes("data-ann-count")).toBe("2");
+      count.value = 5;
+      await nextTick();
+      expect(block.attributes("data-ann-count")).toBe("5");
+      count.value = 0;
+      await nextTick();
+      expect(block.attributes("data-ann-count")).toBeUndefined();
+      wrapper.unmount();
+    });
   });
 
   it("enforces the auto-preview count limit and 256 KB size limit", async () => {

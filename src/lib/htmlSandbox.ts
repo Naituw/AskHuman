@@ -10,6 +10,9 @@
  *   prototypes/charts while network access and external resources remain blocked.
  * - Bridges only height measurements (inline mode) and trusted `http(s):`/`mailto:` anchor clicks
  *   using a per-render random nonce captured in a private closure before author scripts run.
+ * - Publishes the app's theme to the page as plain CSS variables (`htmlSandboxTokens.ts`); the sandbox only
+ *   receives values and never reads anything back. An inline ```html preview is `seamless`: no frame of its own,
+ *   the message's type and colours, and a height that follows its content up to `HTML_SEAMLESS_MAX_HEIGHT`.
  * - Panel documents, and inline cards where the page's find reaches them, also carry the find runtime
  *   (`htmlFindScript.js`): it searches inside the frame and the host only exchanges nonce-tagged queries, counts and
  *   shortcut keys with it (see `htmlFind.ts`).
@@ -17,12 +20,22 @@
 
 import { buildAnnotatorBootstrap } from "./htmlAnnotations";
 import { buildFindBootstrap } from "./htmlFind";
+import { sandboxTokenDeclarations, type SandboxHostTokens } from "./htmlSandboxTokens";
 
 export const HTML_PREVIEW_MAX_BYTES = 256 * 1024;
 export const HTML_PREVIEW_MAX_AUTO_BLOCKS = 4;
 export const HTML_INLINE_MIN_HEIGHT = 80;
 export const HTML_INLINE_MAX_HEIGHT = 520;
 export const HTML_INLINE_DEFAULT_HEIGHT = 220;
+/** A seamless preview may be as small as its content; a page taller than the cap scrolls inside its block. */
+export const HTML_SEAMLESS_MIN_HEIGHT = 24;
+export const HTML_SEAMLESS_MAX_HEIGHT = 1600;
+/**
+ * Paint margin around a seamless page: the frame reaches this far past the text column on every side and the
+ * page insets its body by the same amount, so focus rings and shadows at the edge are not cut off while the
+ * visible content still lines up with the text.
+ */
+export const HTML_SEAMLESS_GUTTER = 5;
 export const HTML_LINK_COOLDOWN_MS = 400;
 
 export const HTML_SANDBOX_SCHEME = "askhuman-html";
@@ -34,11 +47,30 @@ export const HTML_SANDBOX_CSP =
 
 export type HtmlTheme = "light" | "dark";
 
+/**
+ * How an inline document sits in the message (ignored unless `measureHeight`):
+ * - `seamless`: no frame of its own. It takes the message's type and colours and grows with its content.
+ * - `card`: a page inside a code block's frame (the manual preview of a plain ```html block).
+ */
+export type HtmlPresentation = "seamless" | "card";
+
+export interface HeightLimits {
+  min: number;
+  max: number;
+}
+
+export const CARD_HEIGHT_LIMITS: HeightLimits = { min: HTML_INLINE_MIN_HEIGHT, max: HTML_INLINE_MAX_HEIGHT };
+export const SEAMLESS_HEIGHT_LIMITS: HeightLimits = { min: HTML_SEAMLESS_MIN_HEIGHT, max: HTML_SEAMLESS_MAX_HEIGHT };
+
 export interface SandboxBuildOptions {
   source: string;
   theme: HtmlTheme;
   nonce: string;
   measureHeight: boolean;
+  /** Only read when `measureHeight` is set; a card keeps the look it always had. */
+  presentation?: HtmlPresentation;
+  /** The app's tokens as read from the host document; the static defaults of the theme without it. */
+  hostTokens?: SandboxHostTokens;
   enableAnnotator?: boolean | "selection";
   /** Inject the in-page find runtime: panel previews, and the inline cards of a message whose find can reach them. */
   enableFind?: boolean;
@@ -46,7 +78,9 @@ export interface SandboxBuildOptions {
 
 export type ParsedSandboxMessage =
   | { type: "height"; height: number }
-  | { type: "openLink"; href: string };
+  | { type: "openLink"; href: string }
+  /** The pointer entered (`true`) or left (`false`) the page; see `bridgeScript`. */
+  | { type: "pointer"; inside: boolean };
 
 export function createSandboxNonce(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -77,33 +111,103 @@ export function isAllowedExternalHref(raw: string): boolean {
   }
 }
 
-export function clampInlineHeight(value: number): number {
+export function clampInlineHeight(value: number, limits: HeightLimits = CARD_HEIGHT_LIMITS): number {
   if (!Number.isFinite(value) || value <= 0) return HTML_INLINE_DEFAULT_HEIGHT;
-  return Math.max(
-    HTML_INLINE_MIN_HEIGHT,
-    Math.min(HTML_INLINE_MAX_HEIGHT, Math.ceil(value)),
-  );
+  return Math.max(limits.min, Math.min(limits.max, Math.ceil(value)));
 }
 
-function baseThemeCss(theme: HtmlTheme, inline: boolean): string {
+// A page's measured height by a cheap digest of its source: a card that is built again (theme change, the
+// message re-renders) starts at the height it had instead of jumping from the default.
+const MAX_REMEMBERED_HEIGHTS = 64;
+const rememberedHeights = new Map<string, number>();
+
+export function sourceHeightKey(source: string): string {
+  let hash = 5381;
+  for (let i = 0; i < source.length; i += 1) hash = ((hash << 5) + hash + source.charCodeAt(i)) | 0;
+  return `${source.length}:${(hash >>> 0).toString(36)}`;
+}
+
+export function rememberInlineHeight(key: string, height: number): void {
+  rememberedHeights.delete(key);
+  rememberedHeights.set(key, height);
+  if (rememberedHeights.size > MAX_REMEMBERED_HEIGHTS) {
+    const oldest = rememberedHeights.keys().next().value;
+    if (oldest !== undefined) rememberedHeights.delete(oldest);
+  }
+}
+
+export function recallInlineHeight(key: string): number | undefined {
+  return rememberedHeights.get(key);
+}
+
+const ADDITIVE_INLINE_RESET = ":where(html, body) { height: auto; min-height: 0; }";
+
+function baseThemeCss(
+  theme: HtmlTheme,
+  inline: boolean,
+  presentation: HtmlPresentation,
+  hostTokens: SandboxHostTokens | undefined,
+): string {
   const vars =
     theme === "dark"
       ? "--ah-bg: #1e1e20; --ah-surface: #28282c; --ah-text: rgba(255,255,255,0.92); --ah-muted: rgba(255,255,255,0.58); --ah-border: rgba(255,255,255,0.12); --ah-accent: #0a84ff;"
       : "--ah-bg: #ffffff; --ah-surface: #f5f5f7; --ah-text: rgba(29,29,31,0.92); --ah-muted: rgba(29,29,31,0.58); --ah-border: rgba(0,0,0,0.10); --ah-accent: #007aff;";
+  const tokens = sandboxTokenDeclarations(theme, hostTokens);
+  if (inline && presentation === "seamless") {
+    // The page takes the message's own type, colours and link colour; its background stays transparent so the
+    // message surface shows through. `overflow-y` stays hidden until the page outgrows the cap (see bridgeScript).
+    return [
+      `:root { color-scheme: ${theme}; ${vars} ${tokens} }`,
+      `:where(html, body) { background: transparent; color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size-base); line-height: 1.5; }`,
+      ADDITIVE_INLINE_RESET,
+      `:where(html) { overflow-y: hidden; }`,
+      `:where(body) { display: flow-root; margin: 0; padding: ${HTML_SEAMLESS_GUTTER}px; }`,
+      `:where(a) { color: var(--link); }`,
+    ].join("\n");
+  }
   const inlineReset = inline
-    ? ":where(html, body) { height: auto; min-height: 0; }\n:where(body) { display: flow-root; margin: 0; padding: 12px; }"
+    ? `${ADDITIVE_INLINE_RESET}\n:where(body) { display: flow-root; margin: 0; padding: 12px; }`
     : ":where(body) { margin: 0; padding: 16px; }";
   return [
-    `:root { color-scheme: ${theme}; ${vars} }`,
+    `:root { color-scheme: ${theme}; ${vars} ${tokens} }`,
     `:where(html, body) { background: transparent; color: var(--ah-text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif; line-height: 1.5; }`,
     inlineReset,
     `:where(a) { color: var(--ah-accent); }`,
   ].join("\n");
 }
 
-function bridgeScript(nonce: string, theme: HtmlTheme, measureHeight: boolean): string {
+function bridgeScript(
+  nonce: string,
+  theme: HtmlTheme,
+  measureHeight: boolean,
+  scrollCap: number | null,
+  reportPointer: boolean,
+): string {
   const safeNonce = JSON.stringify(nonce);
   const safeTheme = JSON.stringify(theme);
+  // The host cannot see the pointer over the page: engines that keep a sandboxed frame in its own process do not
+  // pass `:hover` on to the document around it. A page without a frame of its own shows its actions while the pointer
+  // is on it, so the page says when the pointer comes and goes (the state only; nothing of what it points at).
+  const pointerCode = reportPointer
+    ? `
+  var pointerInside = false;
+  function setPointerInside(inside) {
+    if (inside === pointerInside) return;
+    pointerInside = inside;
+    post({ type: "ah-html-pointer", nonce: NONCE, inside: inside }, "*");
+  }
+  if (document.documentElement) {
+    document.documentElement.addEventListener("mouseenter", function () { setPointerInside(true); });
+    document.documentElement.addEventListener("mouseleave", function () { setPointerInside(false); });
+  }
+  // A page that loads under a resting pointer gets no enter: the first move says where the pointer is.
+  document.addEventListener("mousemove", function () { setPointerInside(true); }, { capture: true, passive: true });`
+    : "";
+  // A seamless page has no scrollbar of its own until it is taller than the block can grow.
+  const scrollCode = scrollCap === null
+    ? ""
+    : `
+    if (document.documentElement) document.documentElement.style.overflowY = h > ${Math.floor(scrollCap)} ? "auto" : "hidden";`;
   const heightCode = measureHeight
     ? `
   var lastHeight = 0;
@@ -113,7 +217,7 @@ function bridgeScript(nonce: string, theme: HtmlTheme, measureHeight: boolean): 
     var style = window.getComputedStyle(document.body);
     var margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
     var scrollH = document.compatMode === "CSS1Compat" ? (document.body.scrollHeight || 0) : 0;
-    var h = Math.ceil(Math.max(bodyRect + margins, scrollH));
+    var h = Math.ceil(Math.max(bodyRect + margins, scrollH));${scrollCode}
     if (h > 0 && h !== lastHeight) {
       lastHeight = h;
       post({ type: "ah-html-height", nonce: NONCE, height: h }, "*");
@@ -170,7 +274,7 @@ function bridgeScript(nonce: string, theme: HtmlTheme, measureHeight: boolean): 
     if (/^(https?:|mailto:)/i.test(raw)) {
       post({ type: "ah-html-open-link", nonce: NONCE, href: raw }, "*");
     }
-  }, true);${heightCode}
+  }, true);${pointerCode}${heightCode}
 })();`;
 }
 
@@ -180,8 +284,11 @@ function headInjection(options: SandboxBuildOptions): string {
   const viewportMeta = `<meta name="viewport" content="width=device-width, initial-scale=1">`;
   const referrerMeta = `<meta name="referrer" content="no-referrer">`;
   const schemeMeta = `<meta name="color-scheme" content="${options.theme}">`;
-  const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight)}</style>`;
-  const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight)}</script>`;
+  const presentation = options.presentation ?? "card";
+  const seamless = options.measureHeight && presentation === "seamless";
+  const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight, presentation, options.hostTokens)}</style>`;
+  const scrollCap = seamless ? SEAMLESS_HEIGHT_LIMITS.max : null;
+  const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap, seamless)}</script>`;
   const annotator = options.enableAnnotator
     ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce, options.enableAnnotator === "selection")}</script>`
     : "";
@@ -262,18 +369,22 @@ export async function registerSandboxUrl(
 export function parseSandboxMessage(
   data: unknown,
   expectedNonce: string,
+  limits: HeightLimits = CARD_HEIGHT_LIMITS,
 ): ParsedSandboxMessage | null {
   if (!data || typeof data !== "object") return null;
   const record = data as Record<string, unknown>;
   if (record.nonce !== expectedNonce) return null;
   if (record.type === "ah-html-height" && typeof record.height === "number") {
     if (!Number.isFinite(record.height) || record.height <= 0) return null;
-    return { type: "height", height: clampInlineHeight(record.height) };
+    return { type: "height", height: clampInlineHeight(record.height, limits) };
   }
   if (record.type === "ah-html-open-link" && typeof record.href === "string") {
     const href = record.href.trim();
     if (!isAllowedExternalHref(href)) return null;
     return { type: "openLink", href };
+  }
+  if (record.type === "ah-html-pointer" && typeof record.inside === "boolean") {
+    return { type: "pointer", inside: record.inside };
   }
   return null;
 }

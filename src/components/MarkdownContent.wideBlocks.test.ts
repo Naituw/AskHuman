@@ -359,9 +359,13 @@ describe("desktop inline wide blocks", () => {
     try {
       const message = [source, "~~~mermaid\ngraph TD; A-->B\n~~~", "~~~html preview\n<p>chart</p>\n~~~"].join("\n\n");
       const wrapper = await render(message, panel().context, content);
-      for (const selector of [".mermaid-block", ".html-preview-block"]) {
-        expect(getComputedStyle(wrapper.get(`${selector} > .blk-bar`).element).position).toBe("static");
-      }
+      expect(getComputedStyle(wrapper.get(".mermaid-block > .blk-bar").element).position).toBe("static");
+      // An HTML preview has no bar: its actions float over the page's corner and move with the block (never sticky).
+      expect(wrapper.find(".html-preview-block > .blk-bar").exists()).toBe(false);
+      const floating = getComputedStyle(wrapper.get(".html-preview-block > .html-preview-actions").element);
+      expect(floating.position).toBe("absolute");
+      expect(floating.opacity).toBe("0");
+      expect(floating.pointerEvents).toBe("none");
       expect(wrapper.find(".table-block .blk-bar .blk-expand").exists()).toBe(true);
       const pane = workspace.appendChild(document.createElement("aside"));
       pane.className = "attachment-preview";

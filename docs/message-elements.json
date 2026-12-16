@@ -73,11 +73,11 @@
       "syntax": "A fenced code block whose info string starts with html or htm. The word preview renders it at once; without it the reader taps to preview.",
       "desktop": {
         "status": "shipped",
-        "behavior": "Sandboxed iframe in the message (allow-scripts only, no same-origin, offline CSP); the page can be annotated."
+        "behavior": "Sandboxed iframe in the message (allow-scripts only, no same-origin, offline CSP); the page can be annotated. An automatic preview has no frame of its own: the page draws in the message's type and colours (the app's theme tokens are published to it as variables, additive to the --ah-* ones; --background is what the surroundings really paint behind the block, so a page that fills itself with it blends into a note or a quote), grows with its content up to 1600 px and scrolls inside beyond that, and its source, annotate, expand and copy actions float over the corner on hover or focus (the annotation count stays visible). A manual preview of a plain html block keeps the framed card look."
       },
       "phone": {
         "status": "shipped",
-        "behavior": "Sandboxed web view with the same automatic or manual rule; annotations need the html_annotations capability."
+        "behavior": "Sandboxed web view with the same automatic or manual rule; annotations need the html_annotations capability. An automatic preview is drawn like the desktop one (no frame of its own, the app's theme tokens published to the page as variables, up to 1600 px tall, the first four of a message drawn at once and later ones starting as source). Over each one is a quiet line of the message, not a card header: the caption on the left and the actions on the right as plain icon buttons (source or preview, annotate with a purple count when the preview has notes, expand, copy). The line scrolls with the text; nothing floats over a preview or follows it, so a run of previews reads as text with one small line over each. A manual preview of a plain html block keeps the framed card with its own bar. The expanded full-screen view does not publish the theme tokens yet."
       },
       "im": {
         "status": "shipped",
@@ -92,9 +92,12 @@
       "fixtures": [],
       "implementations": [
         "src/lib/markdown.ts",
+        "src/lib/htmlSandbox.ts",
+        "src/lib/htmlSandboxTokens.ts",
         "src/components/MarkdownContent.vue",
         "src/components/HtmlSandboxFrame.vue",
-        "ios/AskHuman/Resources/WebMarkdown/render.js"
+        "ios/AskHuman/Resources/WebMarkdown/render.js",
+        "ios/AskHuman/Resources/WebMarkdown/style.css"
       ]
     },
     {
