@@ -100,7 +100,6 @@ describe("the History and Todos buttons of the persistent page", () => {
     const { wrapper } = navbar();
     const heading = wrapper.get(".workspace-heading");
     const group = heading.get(".heading-tools");
-    expect(group.attributes("role")).toBe("group");
     expect(toolNames(group.element)).toEqual(["history", "todos"]);
     expect(group.findAll("button").map((button) => button.attributes("aria-label"))).toEqual(["View in History", "Project Todos"]);
     expect(group.findAll("button").map((button) => button.attributes("title"))).toEqual(["View in History", "Project Todos"]);

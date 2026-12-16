@@ -170,7 +170,7 @@ const titles = useSessionTitleTimeline({
           <span>{{ projectName }}</span>
         </button>
       </SourcePopover>
-      <span class="heading-tools" :class="{ joined: !!projectName }" role="group">
+      <span class="heading-tools" :class="{ joined: !!projectName }">
         <button v-for="tool in headerTools" :key="tool" type="button" class="heading-tool" :data-session-tool="tool" :aria-label="toolLabel(tool)" :title="toolLabel(tool)" @click="chooseTool(tool)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS[tool]" /></svg>
         </button>
