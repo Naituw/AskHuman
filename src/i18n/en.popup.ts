@@ -231,6 +231,7 @@ export default {
       back: "Reply",
       filtered: "No requests match this filter",
       all: "Show all",
+      listEmpty: "Questions and notes from your agents will show up here.",
       tools: "Tools",
       agents: "Agents",
       todos: "Todos",
