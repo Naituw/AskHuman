@@ -192,19 +192,25 @@ describe("MarkdownContent HTML preview", () => {
     const heightOf = (wrapper: VueWrapper) =>
       (wrapper.get("iframe.html-preview-frame").element as HTMLIFrameElement).style.height;
 
-    it("has no bar of its own: the actions float over the page and the page carries the host's tokens", async () => {
+    it("has a quiet bar over the page, caption left and actions right, and the page carries the host's tokens", async () => {
       const wrapper = await mountAuto("<p>seamless structure</p>");
       const block = wrapper.get(".html-preview-block");
       expect(block.classes()).toEqual(expect.arrayContaining(["html-preview-rendered", "is-seamless"]));
+      // `has-bar` is what turns a code block or a table into a card with a header; the page stays without that chrome.
       expect(block.classes()).not.toContain("has-bar");
-      expect(block.find(".blk-bar").exists()).toBe(false);
+      expect(block.find(".html-preview-actions").exists()).toBe(false);
 
-      const actions = block.get(".html-preview-actions");
+      const bar = block.get(".blk-bar");
+      expect(block.element.firstElementChild).toBe(bar.element);
+      expect(bar.attributes("data-find-skip")).toBe("");
+      expect(bar.get(".blk-caption").text()).toBe("HTML preview");
+      expect(bar.element.firstElementChild).toBe(bar.get(".blk-caption").element);
+      const actions = bar.get(".blk-actions");
+      expect(bar.element.lastElementChild).toBe(actions.element);
       expect(actions.attributes("role")).toBe("toolbar");
-      expect(actions.attributes("data-find-skip")).toBe("");
+      expect(actions.attributes("aria-label")).toBe("HTML preview");
       expect(actions.find(".html-source-toggle").exists()).toBe(true);
       expect(actions.find(".blk-copy").exists()).toBe(true);
-      expect(block.element.firstElementChild).toBe(actions.element);
 
       const doc = documentOf(wrapper);
       expect(doc).toContain(":where(body) { display: flow-root; margin: 0; padding: 5px; }");
@@ -248,31 +254,6 @@ describe("MarkdownContent HTML preview", () => {
       wrapper.unmount();
     });
 
-    it("follows the pointer the page reports, and forgets it when the page is hidden", async () => {
-      const wrapper = await mountAuto("<p>seamless pointer</p>");
-      const block = wrapper.get(".html-preview-block");
-      const nonce = /var NONCE = "([^"]+)"/.exec(documentOf(wrapper))?.[1] ?? "";
-      const frame = wrapper.get("iframe.html-preview-frame").element as HTMLIFrameElement;
-      const say = (data: Record<string, unknown>, source: Window | null = frame.contentWindow) =>
-        window.dispatchEvent(new MessageEvent("message", { data, source }));
-
-      say({ type: "ah-html-pointer", nonce, inside: true });
-      expect(block.classes()).toContain("is-pointer-inside");
-      say({ type: "ah-html-pointer", nonce, inside: false });
-      expect(block.classes()).not.toContain("is-pointer-inside");
-
-      // Not from this page's frame, or without its nonce: ignored.
-      say({ type: "ah-html-pointer", nonce, inside: true }, window);
-      say({ type: "ah-html-pointer", nonce: "forged", inside: true });
-      expect(block.classes()).not.toContain("is-pointer-inside");
-
-      // A hidden page sends no leave.
-      say({ type: "ah-html-pointer", nonce, inside: true });
-      await wrapper.get(".html-source-toggle").trigger("click");
-      expect(block.classes()).not.toContain("is-pointer-inside");
-      wrapper.unmount();
-    });
-
     it("grows with the page up to the cap, and starts a returning page at the height it last had", async () => {
       const html = "<p>seamless height</p>";
       const first = await mountAuto(html);
@@ -292,7 +273,7 @@ describe("MarkdownContent HTML preview", () => {
       again.unmount();
     });
 
-    it("keeps the annotation count visible while the actions are hidden", async () => {
+    it("shows the annotation count on the annotate button of the bar", async () => {
       const count = ref(2);
       const annotations = {
         readonly: true,
@@ -309,14 +290,19 @@ describe("MarkdownContent HTML preview", () => {
       } as unknown as AttachmentPanelContext;
       const wrapper = await mountAuto("<p>seamless count</p>", panel);
       const block = wrapper.get(".html-preview-block");
-      expect(block.find(".html-preview-actions .html-annotate-btn").exists()).toBe(true);
-      expect(block.attributes("data-ann-count")).toBe("2");
+      const annotate = block.get(".blk-bar .blk-actions .html-annotate-btn");
+      expect(annotate.get(".blk-btn-badge").text()).toBe("2");
+      expect(annotate.attributes("aria-label")).toBe("Annotate (2)");
+      expect((annotate.element as HTMLButtonElement).hidden).toBe(false);
       count.value = 5;
       await nextTick();
-      expect(block.attributes("data-ann-count")).toBe("5");
+      expect(annotate.get(".blk-btn-badge").text()).toBe("5");
+      expect(annotate.attributes("aria-label")).toBe("Annotate (5)");
+      // A read-only block without notes has nothing to annotate, so the button goes.
       count.value = 0;
       await nextTick();
-      expect(block.attributes("data-ann-count")).toBeUndefined();
+      expect(annotate.find(".blk-btn-badge").exists()).toBe(false);
+      expect((annotate.element as HTMLButtonElement).hidden).toBe(true);
       wrapper.unmount();
     });
   });

@@ -78,9 +78,7 @@ export interface SandboxBuildOptions {
 
 export type ParsedSandboxMessage =
   | { type: "height"; height: number }
-  | { type: "openLink"; href: string }
-  /** The pointer entered (`true`) or left (`false`) the page; see `bridgeScript`. */
-  | { type: "pointer"; inside: boolean };
+  | { type: "openLink"; href: string };
 
 export function createSandboxNonce(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -181,28 +179,9 @@ function bridgeScript(
   theme: HtmlTheme,
   measureHeight: boolean,
   scrollCap: number | null,
-  reportPointer: boolean,
 ): string {
   const safeNonce = JSON.stringify(nonce);
   const safeTheme = JSON.stringify(theme);
-  // The host cannot see the pointer over the page: engines that keep a sandboxed frame in its own process do not
-  // pass `:hover` on to the document around it. A page without a frame of its own shows its actions while the pointer
-  // is on it, so the page says when the pointer comes and goes (the state only; nothing of what it points at).
-  const pointerCode = reportPointer
-    ? `
-  var pointerInside = false;
-  function setPointerInside(inside) {
-    if (inside === pointerInside) return;
-    pointerInside = inside;
-    post({ type: "ah-html-pointer", nonce: NONCE, inside: inside }, "*");
-  }
-  if (document.documentElement) {
-    document.documentElement.addEventListener("mouseenter", function () { setPointerInside(true); });
-    document.documentElement.addEventListener("mouseleave", function () { setPointerInside(false); });
-  }
-  // A page that loads under a resting pointer gets no enter: the first move says where the pointer is.
-  document.addEventListener("mousemove", function () { setPointerInside(true); }, { capture: true, passive: true });`
-    : "";
   // A seamless page has no scrollbar of its own until it is taller than the block can grow.
   const scrollCode = scrollCap === null
     ? ""
@@ -274,7 +253,7 @@ function bridgeScript(
     if (/^(https?:|mailto:)/i.test(raw)) {
       post({ type: "ah-html-open-link", nonce: NONCE, href: raw }, "*");
     }
-  }, true);${pointerCode}${heightCode}
+  }, true);${heightCode}
 })();`;
 }
 
@@ -288,7 +267,7 @@ function headInjection(options: SandboxBuildOptions): string {
   const seamless = options.measureHeight && presentation === "seamless";
   const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight, presentation, options.hostTokens)}</style>`;
   const scrollCap = seamless ? SEAMLESS_HEIGHT_LIMITS.max : null;
-  const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap, seamless)}</script>`;
+  const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap)}</script>`;
   const annotator = options.enableAnnotator
     ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce, options.enableAnnotator === "selection")}</script>`
     : "";
@@ -382,9 +361,6 @@ export function parseSandboxMessage(
     const href = record.href.trim();
     if (!isAllowedExternalHref(href)) return null;
     return { type: "openLink", href };
-  }
-  if (record.type === "ah-html-pointer" && typeof record.inside === "boolean") {
-    return { type: "pointer", inside: record.inside };
   }
   return null;
 }

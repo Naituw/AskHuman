@@ -375,11 +375,6 @@ function installHtmlPreview(
     selection?.(iframe, nonce, event.data);
     const parsed = parseSandboxMessage(event.data, nonce, SEAMLESS_HEIGHT_LIMITS);
     if (!parsed) return;
-    if (parsed.type === "pointer") {
-      // `:hover` does not reach the block while the pointer is inside the sandboxed frame in every engine.
-      wrapper.classList.toggle("is-pointer-inside", parsed.inside);
-      return;
-    }
     if (parsed.type === "height") {
       rememberInlineHeight(heightKey, parsed.height);
       const next = `${parsed.height}px`;
@@ -446,12 +441,19 @@ function installHtmlPreview(
     wrapper.appendChild(noticeEl);
   }
 
-  // The page has no frame of its own: its actions float over the top-right corner and show on hover or focus.
-  const actions = window.document.createElement("div");
-  actions.className = "html-preview-actions";
+  // The page has no frame of its own, so its bar is a quiet line above it, as on the phone: the caption on the left, the
+  // actions on the right. It scrolls with the text and never floats or hides.
+  const bar = window.document.createElement("div");
+  bar.className = "blk-bar";
+  bar.setAttribute("data-find-skip", "");
+  const caption = window.document.createElement("span");
+  caption.className = "blk-caption";
+  caption.textContent = t("common.htmlPreview.title");
+  const actions = window.document.createElement("span");
+  actions.className = "blk-actions";
   actions.setAttribute("role", "toolbar");
   actions.setAttribute("aria-label", t("common.htmlPreview.title"));
-  actions.setAttribute("data-find-skip", "");
+  bar.append(caption, actions);
   const toggle = window.document.createElement("button");
   toggle.className = "blk-btn html-source-toggle";
   toggle.type = "button";
@@ -485,9 +487,6 @@ function installHtmlPreview(
       }
       annBtn.classList.toggle("has-count", n > 0);
       annBtn.hidden = ann.readonly && n === 0;
-      // The count stays visible at rest, when the actions are hidden (drawn by CSS from this attribute).
-      if (n > 0) wrapper.dataset.annCount = String(n);
-      else delete wrapper.dataset.annCount;
     };
     updateAnnLabel();
     const stopWatch = watch(() => ann.countForInlineHtml(htmlBlockIndex), updateAnnLabel);
@@ -527,7 +526,7 @@ function installHtmlPreview(
   actions.append(
     copyBlockButton(t, t("common.copyCode"), () => source, embedCleanups),
   );
-  wrapper.prepend(actions);
+  wrapper.prepend(bar);
   embedCleanups.push(() => {
     cleanedUp = true;
     window.removeEventListener("message", onMessage);
@@ -541,9 +540,8 @@ function installHtmlPreview(
     iframe = null;
     canvas.remove();
     noticeEl?.remove();
-    actions.remove();
-    delete wrapper.dataset.annCount;
-    wrapper.classList.remove("html-preview-rendered", "is-seamless", "is-showing-source", "is-pointer-inside");
+    bar.remove();
+    wrapper.classList.remove("html-preview-rendered", "is-seamless", "is-showing-source");
   });
 
   let showingSource = initialShowSource;
@@ -558,8 +556,6 @@ function installHtmlPreview(
     canvas.hidden = showingSource;
     // Source is code and looks like code (a framed block); the page itself has no frame.
     wrapper.classList.toggle("is-showing-source", showingSource);
-    // A hidden page sends no leave; the page is not under the pointer any more.
-    if (showingSource) wrapper.classList.remove("is-pointer-inside");
     const toggleText = showingSource
       ? t("common.htmlPreview.showPreview")
       : t("common.htmlPreview.showSource");

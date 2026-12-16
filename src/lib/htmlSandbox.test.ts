@@ -168,23 +168,6 @@ describe("htmlSandbox", () => {
       expect(card).not.toContain("overflow-y");
     });
 
-    it("tells the host when the pointer comes and goes, which a page with a frame of its own never needs to", () => {
-      const seamless = buildSandboxedHtmlDocument({ ...base, presentation: "seamless" });
-      expect(seamless).toContain('type: "ah-html-pointer"');
-      expect(seamless).toContain('addEventListener("mouseenter"');
-      expect(seamless).toContain('addEventListener("mouseleave"');
-      expect(buildSandboxedHtmlDocument(base)).not.toContain("ah-html-pointer");
-      expect(buildSandboxedHtmlDocument({ ...base, measureHeight: false, presentation: "seamless" })).not.toContain("ah-html-pointer");
-    });
-
-    it("reads a pointer report only from the page that holds the nonce", () => {
-      expect(parseSandboxMessage({ type: "ah-html-pointer", nonce: "ok", inside: true }, "ok")).toEqual({ type: "pointer", inside: true });
-      expect(parseSandboxMessage({ type: "ah-html-pointer", nonce: "ok", inside: false }, "ok")).toEqual({ type: "pointer", inside: false });
-      expect(parseSandboxMessage({ type: "ah-html-pointer", nonce: "other", inside: true }, "ok")).toBeNull();
-      expect(parseSandboxMessage({ type: "ah-html-pointer", nonce: "ok", inside: "yes" }, "ok")).toBeNull();
-      expect(parseSandboxMessage({ type: "ah-html-pointer", nonce: "ok" }, "ok")).toBeNull();
-    });
-
     it("leaves a card and the attachment panel looking as they always did", () => {
       const card = buildSandboxedHtmlDocument(base);
       expect(card).toContain(":where(body) { display: flow-root; margin: 0; padding: 12px; }");

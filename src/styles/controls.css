@@ -599,9 +599,16 @@ button.markdown-image-error { cursor: pointer; }
   background: transparent;
 }
 /* An inline ```html preview has no frame of its own: the page sits in the message like a paragraph, in the type and
-   colours of the text around it. Its actions float over the corner; its source is code and looks like code. */
+   colours of the text around it. Its bar is a quiet line above it; its source is code and looks like code. */
 .html-preview-block.is-seamless {
   background: none;
+}
+/* With no frame to say where a preview ends, the bar has to sit clearly nearer to the preview under it than to the
+   content above it, or in a run of previews it reads as the foot of the one over it. So the gap over a preview is
+   larger than the 10px between blocks, the way a heading has more space over it than under it, and it is in em so that
+   it follows the text size. The first block of a message keeps no margin (`.markdown-body > :first-child`). */
+.html-preview-block.is-seamless:not(:first-child) {
+  margin-top: 1.4em;
 }
 .html-preview-block.is-seamless > .code-copy {
   display: none;
@@ -618,63 +625,28 @@ button.markdown-image-error { cursor: pointer; }
   margin: -5px;
   border-radius: var(--radius-md);
 }
-.html-preview-actions {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface-overlay) 82%, transparent);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.14);
-  -webkit-backdrop-filter: blur(12px) saturate(1.3);
-  backdrop-filter: blur(12px) saturate(1.3);
-  opacity: 0;
-  pointer-events: none;
-  /* The delay is for hiding only: the pointer leaves the page a moment before it is over the toolbar. */
-  transition: opacity 120ms ease 140ms;
+/* The bar of an auto preview is a line above it, not the header of a card: the caption on the left, the actions on the
+   right, no fill and no rule. It scrolls with the text and never floats or hides, so a run of previews reads as text
+   with one quiet row over each. It paints over the frame, which reaches 5px up into it for the paint gutter, so the
+   foot of a button is not taken by the page. The last glyph ends at the right edge of the text column. */
+.html-preview-block.is-seamless > .blk-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
 }
-/* Shown while the pointer is over the page (`is-pointer-inside`: the page says so, as `:hover` does not reach the
-   block from inside the sandboxed frame in every engine) or the block, while the block is open in the side panel,
-   and for keyboard focus. */
-.html-preview-block.is-pointer-inside > .html-preview-actions,
-.html-preview-block:hover > .html-preview-actions,
-.html-preview-block.is-active > .html-preview-actions,
-.html-preview-actions:focus-within {
-  opacity: 1;
-  pointer-events: auto;
-  transition-delay: 0s;
+.html-preview-block.is-seamless > .blk-bar .blk-actions {
+  margin-right: -6px;
 }
-/* The number of annotations stays visible at rest, when the actions are hidden. */
-.html-preview-block[data-ann-count]::after {
-  content: attr(data-ann-count);
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 2;
-  box-sizing: border-box;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--accent-annotation);
-  color: #fff;
-  font: 700 10px/16px var(--font-sans);
-  text-align: center;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-  pointer-events: none;
-  transition: opacity 120ms ease 140ms;
-}
-.html-preview-block[data-ann-count].is-pointer-inside::after,
-.html-preview-block[data-ann-count]:hover::after,
-.html-preview-block[data-ann-count].is-active::after,
-.html-preview-block[data-ann-count]:has(> .html-preview-actions:focus-within)::after {
-  opacity: 0;
-  transition-delay: 0s;
+/* The file-type icon that link-icons.css puts on the caption of an html block is dropped: the caption already says what
+   this is, and the row stays in one colour. Three classes outrank that rule without `!important`. */
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span:first-child::before {
+  content: none;
+  padding: 0;
+  background: none;
 }
 .html-preview-status {
   padding: 8px 12px;

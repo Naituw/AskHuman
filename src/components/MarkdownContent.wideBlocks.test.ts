@@ -360,12 +360,20 @@ describe("desktop inline wide blocks", () => {
       const message = [source, "~~~mermaid\ngraph TD; A-->B\n~~~", "~~~html preview\n<p>chart</p>\n~~~"].join("\n\n");
       const wrapper = await render(message, panel().context, content);
       expect(getComputedStyle(wrapper.get(".mermaid-block > .blk-bar").element).position).toBe("static");
-      // An HTML preview has no bar: its actions float over the page's corner and move with the block (never sticky).
-      expect(wrapper.find(".html-preview-block > .blk-bar").exists()).toBe(false);
-      const floating = getComputedStyle(wrapper.get(".html-preview-block > .html-preview-actions").element);
-      expect(floating.position).toBe("absolute");
-      expect(floating.opacity).toBe("0");
-      expect(floating.pointerEvents).toBe("none");
+      // The bar of an HTML preview is a quiet line over the page: always shown, no fill and no rule, and it moves with
+      // the block (never sticky or floating). Its block keeps more room over it than the blocks around do.
+      const quiet = getComputedStyle(wrapper.get(".html-preview-block > .blk-bar").element);
+      expect(quiet.position).toBe("relative");
+      expect(quiet.display).toBe("flex");
+      expect(quiet.paddingLeft).toBe("0px");
+      expect(quiet.paddingRight).toBe("0px");
+      expect(quiet.borderTopWidth).toBe("0px");
+      expect(quiet.borderBottomWidth).toBe("0px");
+      expect(quiet.borderRadius).toBe("0px");
+      expect(quiet.backgroundImage).toBe("none");
+      expect(quiet.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(wrapper.get(".html-preview-block > .blk-bar .blk-actions").element).marginRight).toBe("-6px");
+      expect(getComputedStyle(wrapper.get(".html-preview-block").element).marginTop).toBe("1.4em");
       expect(wrapper.find(".table-block .blk-bar .blk-expand").exists()).toBe(true);
       const pane = workspace.appendChild(document.createElement("aside"));
       pane.className = "attachment-preview";
