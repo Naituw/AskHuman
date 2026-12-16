@@ -206,7 +206,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   pointer-events:auto; visibility:visible; opacity:1;
 }
 .workspace-scrim { position:absolute; inset:0; background:#0003; z-index:44; border:none; }
-/* A preview with no room beside the answer floats over the window as a drawer on its right edge (D136). It takes no column: the
+/* A preview with no room beside the answer floats over the window as a drawer on its right edge (D138). It takes no column: the
    answer keeps the whole shell, and the drawer is as wide as `--inbox-preview`, which may be wider than the answer and reach over
    the Sidebar. So the shell must not clip it, and its stacking context (the shell's own) must rank above the Sidebar's divider (6)
    and the z-index of what is inside the Sidebar (list head, avatars, row flags), which counts in the window's order in WebKit: it

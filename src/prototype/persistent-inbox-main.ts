@@ -160,7 +160,7 @@ function fixtures() {
   if (scene === "empty") { focus = ""; return []; }
   return scene === "one" ? [album] : [first, photo, progress, album, synced];
 }
-// Mirrors `Geometry::fit` in popup_inbox_geometry.rs (D136). A preview floats over the window as a drawer when the
+// Mirrors `Geometry::fit` in popup_inbox_geometry.rs (D138). A preview floats over the window as a drawer when the
 // window could not widen by the smallest preview; the answer and the Sidebar then keep the layout the closed window has.
 const floating = () => !!preview && preview.expanded - preview.base < 326;
 // Whether a window that grew is still narrower than the answer it had plus the preview the user prefers.

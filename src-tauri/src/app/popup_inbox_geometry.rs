@@ -13,7 +13,7 @@ const DEFAULT_PREVIEW: f64 = 700.0;
 /// A window narrower than this has no room for an answer and a preview at once, and an open
 /// preview takes the answer's place until the user goes back to it.
 const COVER_BELOW: f64 = 719.0;
-/// What a preview that floats over the window leaves visible at the window's left edge (D136).
+/// What a preview that floats over the window leaves visible at the window's left edge (D138).
 /// That strip is the scrim the user clicks to close the preview.
 const OVERLAY_SCRIM: f64 = 160.0;
 
@@ -47,7 +47,7 @@ pub struct Allocation {
     pub main_height: f64,
     pub frame: Frame,
     pub limited: bool,
-    /// The preview floats over the window as a drawer on its right edge (D136): `preview_width` is
+    /// The preview floats over the window as a drawer on its right edge (D138): `preview_width` is
     /// the drawer's width and takes nothing from `main_width`, which stays the answer's whole
     /// column. The area left of the drawer, Sidebar included, is its scrim.
     pub overlay: bool,
@@ -230,7 +230,7 @@ pub struct Geometry {
     // The outer edge adjusts the attachment. Only an explicit split can change the answer baseline.
     workspace_base: Option<Frame>,
     /// The open preview floats over the window because the window had no room to widen for it when
-    /// it opened (D134, D136). It is decided once per opening, so moving the window never lays the
+    /// it opened (D134, D138). It is decided once per opening, so moving the window never lays the
     /// preview out again.
     preview_overlay: bool,
     /// The width the user dragged the floating preview to. It belongs to this opening only: the
@@ -321,7 +321,7 @@ fn cover_regions(width: f64) -> (f64, f64, f64) {
     (1.0, 0.0, (width - GAP - 1.0).max(1.0))
 }
 
-/// Allocate an open preview that floats over a window which cannot widen for it (D136). The
+/// Allocate an open preview that floats over a window which cannot widen for it (D138). The
 /// answer and the Sidebar keep the layout they have without a preview, so opening the preview
 /// squeezes neither. The preview is a drawer on the right edge, as wide as `drawer` asks and
 /// never wider than the window less `OVERLAY_SCRIM`, which is what the user clicks to close it.
@@ -344,7 +344,7 @@ enum Fit {
     /// The preview has its own columns: the answer keeps its width and the preview takes the rest
     /// of the window (D50).
     Preferred,
-    /// The window could not widen for the preview, which floats over it (D136).
+    /// The window could not widen for the preview, which floats over it (D138).
     Overlay,
 }
 

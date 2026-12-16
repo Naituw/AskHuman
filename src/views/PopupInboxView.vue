@@ -472,7 +472,7 @@ const filterDots = computed(() => {
 });
 const listUnread = computed(() => visibleProjects.value.some(group => group.rows.some(r => r.unread)) || filterDots.value.size > 0);
 const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
-// The preview floats over the window as a drawer, and what is left of the window is its scrim (D136).
+// The preview floats over the window as a drawer, and what is left of the window is its scrim (D138).
 const previewDrawer = computed(() => persistent.value && allocation.value?.overlay === true);
 let updatingList: Promise<unknown> = Promise.resolve();
 function updateCompact(arrival: string | null = null, delivery?: Delivery) {
