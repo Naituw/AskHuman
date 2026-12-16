@@ -651,7 +651,7 @@ async fn restore(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
     }
     return_to_main(app, main)?;
     #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
+    crate::macos_dock_icon::set_activation_policy(app, tauri::ActivationPolicy::Regular);
     main.set_always_on_top(false)
 }
 

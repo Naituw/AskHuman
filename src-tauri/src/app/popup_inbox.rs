@@ -486,7 +486,10 @@ impl Inbox {
             let _ = window.set_always_on_top(!persistent && config.general.always_on_top);
             if persistent {
                 #[cfg(target_os = "macos")]
-                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                crate::macos_dock_icon::set_activation_policy(
+                    app,
+                    tauri::ActivationPolicy::Regular,
+                );
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(320., 260.)));
                 if !window.is_visible().unwrap_or(false) {
                     let (width, height) = super::popup_size::workspace_size(&config.channels.popup);
@@ -607,8 +610,10 @@ impl Inbox {
             let _ = app.run_on_main_thread(move || {
                 let inbox = app_for_policy.state::<Inbox>();
                 if !inbox.persistent() && !inbox.presented() {
-                    let _ =
-                        app_for_policy.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    crate::macos_dock_icon::set_activation_policy(
+                        &app_for_policy,
+                        tauri::ActivationPolicy::Accessory,
+                    );
                 }
             });
         }
@@ -1052,14 +1057,10 @@ impl Inbox {
                             return;
                         }
                         #[cfg(target_os = "macos")]
-                        {
-                            let app_for_policy = app.clone();
-                            let _ = app.run_on_main_thread(move || {
-                                let _ = app_for_policy
-                                    .set_activation_policy(tauri::ActivationPolicy::Regular);
-                                crate::macos_dock_icon::set_dock_icon();
-                            });
-                        }
+                        crate::macos_dock_icon::set_activation_policy(
+                            &app,
+                            tauri::ActivationPolicy::Regular,
+                        );
                         let config = crate::config::AppConfig::load_without_secrets();
                         let _ = window.set_always_on_top(config.general.always_on_top && !quiet);
                         #[cfg(target_os = "macos")]

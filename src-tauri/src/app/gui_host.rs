@@ -486,7 +486,7 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
         } else {
             tauri::ActivationPolicy::Accessory
         };
-        app.set_activation_policy(policy);
+        crate::macos_dock_icon::configure_initial_policy(app, policy);
     }
 
     // 有图标且托盘可用 → 建托盘（初始 idle 图标，随后由状态订阅刷新）。
@@ -532,7 +532,7 @@ fn apply_activation_policy(app: &AppHandle, mode: MenuBarIconMode, persistent: b
         } else {
             tauri::ActivationPolicy::Accessory
         };
-        let _ = app.set_activation_policy(policy);
+        crate::macos_dock_icon::set_activation_policy(app, policy);
     }
     #[cfg(not(target_os = "macos"))]
     {
