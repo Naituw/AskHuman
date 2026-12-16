@@ -7,9 +7,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+#[cfg(not(target_os = "macos"))]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub(super) const LABEL: &str = "popup-mini";
 
@@ -30,7 +30,16 @@ pub struct Mini {
     closing: AtomicBool,
     transition: tokio::sync::Mutex<()>,
     requested: AtomicBool,
-    placed: Mutex<Option<PhysicalPosition<i32>>>,
+    placed: Mutex<Option<Spot>>,
+}
+
+/// A position of the small window in the unit this platform places it in: logical points on macOS,
+/// where one desktop space serves displays of every scale (`inbox_mini_geometry`), and physical
+/// pixels elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Spot {
+    x: i32,
+    y: i32,
 }
 
 pub(super) fn update_style(app: &AppHandle, style: InboxMiniStyle) {
@@ -46,29 +55,91 @@ pub(super) fn update_style(app: &AppHandle, style: InboxMiniStyle) {
     }
 }
 
+/// Where the window was last left, in physical pixels. Every platform kept it here before macOS
+/// moved to points, and the others still do.
 fn position_file() -> std::path::PathBuf {
     crate::paths::state_dir().join("inbox-mini.json")
 }
 
-fn position(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
+/// Where the window was last left on macOS, in logical points.
+#[cfg(target_os = "macos")]
+fn points_file() -> std::path::PathBuf {
+    crate::paths::state_dir().join("inbox-mini-points.json")
+}
+
+fn read_spot(path: &std::path::Path) -> Option<Spot> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// Where the user left the window, as saved.
+fn saved(app: &AppHandle) -> Option<Spot> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(spot) = read_spot(&points_file()) {
+            return Some(spot);
+        }
+        // Nothing in points yet: take over what an earlier version saved in pixels.
+        let old = read_spot(&position_file())?;
+        let scale = app.primary_monitor().ok().flatten()?.scale_factor();
+        let (x, y) = super::inbox_mini_geometry::legacy_in_points((old.x, old.y), scale);
+        Some(Spot { x, y })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        read_spot(&position_file())
+    }
+}
+
+fn remember(spot: Spot) {
+    #[cfg(target_os = "macos")]
+    let file = points_file();
+    #[cfg(not(target_os = "macos"))]
+    let file = position_file();
+    let _ = std::fs::create_dir_all(crate::paths::state_dir());
+    if let Ok(bytes) = serde_json::to_vec(&spot) {
+        let _ = std::fs::write(file, bytes);
+    }
+}
+
+/// The top-left corner of a window, in the unit of `Spot`. On macOS tao reports the frame origin
+/// multiplied by the window's own scale, so dividing by that same scale gives back the points
+/// AppKit holds, on any display.
+fn spot_of(window: &WebviewWindow) -> Option<Spot> {
+    let position = window.outer_position().ok()?;
+    #[cfg(target_os = "macos")]
+    {
+        let points = position.to_logical::<f64>(window.scale_factor().ok()?);
+        Some(Spot {
+            x: points.x.round() as i32,
+            y: points.y.round() as i32,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(Spot {
+            x: position.x,
+            y: position.y,
+        })
+    }
+}
+
+fn position(app: &AppHandle) -> Option<Spot> {
     if let Some(mini) = app.get_webview_window(LABEL) {
-        let current = mini.outer_position().ok()?;
+        let current = spot_of(&mini)?;
         let state = app.state::<Mini>();
         let mut placed = state.placed.lock().unwrap();
         if placed.is_none() || !mini.is_visible().unwrap_or(false) {
-            return serde_json::from_slice(&std::fs::read(position_file()).ok()?).ok();
+            return saved(app);
         }
         if placed.is_some_and(|p| p != current) {
             // Save a drag at the next transition, without writing during every mouse move.
-            let _ = std::fs::create_dir_all(crate::paths::state_dir());
-            if let Ok(bytes) = serde_json::to_vec(&current) {
-                let _ = std::fs::write(position_file(), bytes);
-            }
+            remember(current);
             *placed = Some(current);
         }
         return Some(current);
     }
-    serde_json::from_slice(&std::fs::read(position_file()).ok()?).ok()
+    saved(app)
 }
 
 #[derive(Serialize)]
@@ -269,32 +340,26 @@ fn mini_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(mini)
 }
 
+/// The top edge for a window at `at`, in points, moved below the capsule of away mode when the
+/// capsule is up and the two would overlap.
 #[cfg(target_os = "macos")]
-fn avoid_capsule(monitor: &tauri::Monitor, x: i32, y: i32, width: i32, height: i32) -> i32 {
+fn avoid_capsule(work: super::away_capsule::Area, at: (i32, i32), size: (i32, i32)) -> i32 {
     use super::away_capsule::{load_anchor, Anchor};
-    let scale = monitor.scale_factor();
-    let work = monitor.work_area();
-    let points = |v: f64| (v * scale).round() as i32;
     let anchor = load_anchor().unwrap_or(Anchor {
-        cx: ((work.position.x + work.size.width as i32 / 2) as f64 / scale) as i32,
-        top: (work.position.y as f64 / scale) as i32 + 8,
+        cx: work.x + work.w / 2,
+        top: work.y + 8,
     });
-    let center = points(anchor.cx as f64);
-    let top = points(anchor.top as f64);
-    let below = top + points(56.);
-    if y < below
-        && y + height > top
-        && x < center + points(130.)
-        && x + width > center - points(130.)
+    let y = super::inbox_mini_geometry::clear_of_capsule(anchor, work, at, size);
+    if y != at.1
         && crate::daemon::away::read_state_file_at(&crate::paths::away_file()).any_away()
         && crate::config::AppConfig::load_without_secrets()
             .general
             .away
             .capsule
     {
-        return below.min(work.position.y + work.size.height as i32 - height);
+        return y;
     }
-    y
+    at.1
 }
 
 #[cfg(target_os = "linux")]
@@ -350,6 +415,132 @@ fn mini_size(style: InboxMiniStyle, rows: usize, available: f64) -> (f64, f64) {
     }
 }
 
+/// Sizes the window for the display it is meant for and puts it there, all in logical points. The
+/// scale of the display the window sits on now says nothing about the display it is going to, so
+/// handing tao pixels worked out for the latter made the window twice as large or half as large.
+#[cfg(target_os = "macos")]
+fn place(
+    app: &AppHandle,
+    mini: &WebviewWindow,
+    previous: Option<Spot>,
+    rows: usize,
+) -> tauri::Result<()> {
+    use super::inbox_mini_geometry::{fit, pick, spot, Screen};
+    use tauri::{LogicalPosition, LogicalSize};
+    let in_points = |m: &tauri::Monitor| {
+        let work = m.work_area();
+        Screen::in_points(
+            *m.position(),
+            *m.size(),
+            work.position,
+            work.size,
+            m.scale_factor(),
+        )
+    };
+    let Some(primary) = app.primary_monitor()? else {
+        return Ok(());
+    };
+    let screens: Vec<Screen> = app.available_monitors()?.iter().map(&in_points).collect();
+    // tao multiplies the pointer's points by the main display's scale, whichever display it is on.
+    let pointer = app.cursor_position().ok().map(|at| {
+        let scale = primary.scale_factor();
+        ((at.x / scale).round() as i32, (at.y / scale).round() as i32)
+    });
+    let remembered = previous.map(|p| (p.x, p.y));
+    let screen = pick(&screens, in_points(&primary), remembered, pointer);
+    let style = *app.state::<Mini>().style.lock().unwrap();
+    let size = fit(
+        screen.work,
+        mini_size(style, rows, f64::from(screen.work.w)),
+    );
+    let (x, y) = spot(screen.work, size, remembered);
+    let y = if mini.is_visible()? {
+        y
+    } else {
+        avoid_capsule(screen.work, (x, y), size)
+    };
+    let current = mini.outer_size()?.to_logical::<f64>(mini.scale_factor()?);
+    if (current.width - f64::from(size.0)).abs() >= 0.5
+        || (current.height - f64::from(size.1)).abs() >= 0.5
+    {
+        mini.set_size(LogicalSize::new(f64::from(size.0), f64::from(size.1)))?;
+    }
+    let target = Spot { x, y };
+    if spot_of(mini) != Some(target) || !mini.is_visible()? {
+        mini.set_position(LogicalPosition::new(f64::from(x), f64::from(y)))?;
+        *app.state::<Mini>().placed.lock().unwrap() = Some(target);
+    }
+    Ok(())
+}
+
+/// Windows and Linux keep placing the window in physical pixels, as before. On Windows one pixel
+/// space covers every monitor, so a monitor's pixels and the window's agree; Linux has not been
+/// checked with displays of different scales.
+#[cfg(not(target_os = "macos"))]
+fn place(
+    app: &AppHandle,
+    mini: &WebviewWindow,
+    previous: Option<Spot>,
+    rows: usize,
+) -> tauri::Result<()> {
+    let monitor = previous
+        .and_then(|p| {
+            app.monitor_from_point(p.x as f64, p.y as f64)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| {
+            app.cursor_position()
+                .ok()
+                .and_then(|cursor| app.monitor_from_point(cursor.x, cursor.y).ok().flatten())
+        })
+        .or(app.primary_monitor()?);
+    let Some(m) = monitor else {
+        return Ok(());
+    };
+    let work = m.work_area();
+    let scale = m.scale_factor();
+    let margin = (12. * scale) as i32;
+    let (w, h) = mini_size(
+        *app.state::<Mini>().style.lock().unwrap(),
+        rows,
+        work.size.width as f64 / scale,
+    );
+    let width = (w * scale)
+        .round()
+        .min((work.size.width as i32 - margin * 2).max(1) as f64) as i32;
+    let height = (h * scale).round().min(work.size.height as f64) as i32;
+    let left = work.position.x + margin;
+    let right = (work.position.x + work.size.width as i32 - width - margin).max(left);
+    let top = work.position.y + margin;
+    let bottom = (work.position.y + work.size.height as i32 - height - margin).max(top);
+    let (x, y) = previous
+        .map(|p| (p.x.clamp(left, right), p.y.clamp(top, bottom)))
+        .unwrap_or((
+            right,
+            if cfg!(target_os = "windows") {
+                bottom
+            } else {
+                top
+            },
+        ));
+    let target = PhysicalPosition::new(x, y);
+    let size = tauri::PhysicalSize::new(width as u32, height as u32);
+    if mini.outer_size()? != size {
+        mini.set_size(size)?;
+    }
+    if mini.outer_position()? != target || !mini.is_visible()? {
+        #[cfg(target_os = "linux")]
+        if super::popup_preview::can_position(&mini.as_ref().window()) {
+            mini.set_position(target)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        mini.set_position(target)?;
+        *app.state::<Mini>().placed.lock().unwrap() = Some(Spot { x, y });
+    }
+    Ok(())
+}
+
 // Show only after Vue has rendered the clickable rows, including on a cold WebView.
 async fn display(app: &AppHandle, mini: &WebviewWindow, main: &WebviewWindow) -> tauri::Result<()> {
     let state = app.state::<Mini>();
@@ -366,73 +557,8 @@ async fn display(app: &AppHandle, mini: &WebviewWindow, main: &WebviewWindow) ->
         return Ok(());
     };
     let closing = state.closing.swap(false, Ordering::SeqCst);
-    let previous = position(app).or_else(|| {
-        if closing {
-            main.outer_position().ok()
-        } else {
-            None
-        }
-    });
-    let monitor = previous
-        .and_then(|p| {
-            app.monitor_from_point(p.x as f64, p.y as f64)
-                .ok()
-                .flatten()
-        })
-        .or_else(|| {
-            app.cursor_position()
-                .ok()
-                .and_then(|cursor| app.monitor_from_point(cursor.x, cursor.y).ok().flatten())
-        })
-        .or(app.primary_monitor()?);
-    if let Some(m) = monitor {
-        let work = m.work_area();
-        let scale = m.scale_factor();
-        let margin = (12. * scale) as i32;
-        let (w, h) = mini_size(
-            *state.style.lock().unwrap(),
-            rows,
-            work.size.width as f64 / scale,
-        );
-        let width = (w * scale)
-            .round()
-            .min((work.size.width as i32 - margin * 2).max(1) as f64) as i32;
-        let height = (h * scale).round().min(work.size.height as f64) as i32;
-        let left = work.position.x + margin;
-        let right = (work.position.x + work.size.width as i32 - width - margin).max(left);
-        let top = work.position.y + margin;
-        let bottom = (work.position.y + work.size.height as i32 - height - margin).max(top);
-        let (x, y) = previous
-            .map(|p| (p.x.clamp(left, right), p.y.clamp(top, bottom)))
-            .unwrap_or((
-                right,
-                if cfg!(target_os = "windows") {
-                    bottom
-                } else {
-                    top
-                },
-            ));
-        #[cfg(target_os = "macos")]
-        let y = if mini.is_visible()? {
-            y
-        } else {
-            avoid_capsule(&m, x, y, width, height)
-        };
-        let target = PhysicalPosition::new(x, y);
-        let size = tauri::PhysicalSize::new(width as u32, height as u32);
-        if mini.outer_size()? != size {
-            mini.set_size(size)?;
-        }
-        if mini.outer_position()? != target || !mini.is_visible()? {
-            #[cfg(target_os = "linux")]
-            if super::popup_preview::can_position(&mini.as_ref().window()) {
-                mini.set_position(target)?;
-            }
-            #[cfg(not(target_os = "linux"))]
-            mini.set_position(target)?;
-            *app.state::<Mini>().placed.lock().unwrap() = Some(target);
-        }
-    }
+    let previous = position(app).or_else(|| if closing { spot_of(main) } else { None });
+    place(app, mini, previous, rows)?;
     if closing {
         #[cfg(target_os = "macos")]
         if !mini.is_visible()? && state.requested.load(Ordering::SeqCst) {
@@ -821,5 +947,22 @@ mod tests {
         assert_eq!(mini_size(InboxMiniStyle::List, 1, 1024.), (322., 110.));
         assert_eq!(mini_size(InboxMiniStyle::List, 5, 390.), (322., 176.));
         assert_eq!(mini_size(InboxMiniStyle::List, 5, 1024.), (322., 242.));
+    }
+
+    #[test]
+    fn a_remembered_spot_keeps_the_shape_older_versions_wrote() {
+        // `inbox-mini.json` was a serialized `PhysicalPosition`; both versions must read each other's file.
+        assert_eq!(
+            serde_json::to_string(&Spot { x: 1202, y: 30 }).unwrap(),
+            r#"{"x":1202,"y":30}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Spot>(r#"{"x":-40,"y":96}"#).unwrap(),
+            Spot { x: -40, y: 96 }
+        );
+        assert_eq!(
+            serde_json::to_string(&tauri::PhysicalPosition::new(1202, 30)).unwrap(),
+            serde_json::to_string(&Spot { x: 1202, y: 30 }).unwrap()
+        );
     }
 }
