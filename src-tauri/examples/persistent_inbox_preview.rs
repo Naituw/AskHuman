@@ -5,11 +5,14 @@
 mod geometry;
 
 #[cfg(target_os = "macos")]
+const MIN_PREVIEW: f64 = 320.;
+
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct ReviewWindow {
     wide: Option<f64>,
-    // Opening near the right edge can move the window. Restore only that automatic offset.
-    origin: Option<(f64, f64)>,
+    // Whether opening the attachment made the window wider. Closing gives that width back.
+    opened: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -21,17 +24,17 @@ fn review_attachment(
     width: f64,
 ) -> tauri::Result<f64> {
     use geometry::Rect;
-    use tauri::{LogicalPosition, LogicalSize};
+    use tauri::LogicalSize;
     let scale = window.scale_factor()?;
     let pos = window.outer_position()?.to_logical::<f64>(scale);
     let size = window.inner_size()?.to_logical::<f64>(scale);
     let mut state = state.lock().unwrap();
-    let original = state.origin.take();
+    let opened = std::mem::take(&mut state.opened);
     let Some(monitor) = window.current_monitor()? else {
         return Ok(size.width);
     };
     if let Some(wide) = state.wide.as_mut() {
-        if !open && original.is_some() {
+        if !open && opened {
             *wide = width;
         }
         return Ok(size.width);
@@ -45,33 +48,26 @@ fn review_attachment(
         width: f64::from(area.size.width) / scale,
         ..Rect::default()
     };
-    let (x, target) = if open {
-        let frame = Rect {
-            x: pos.x,
-            width: size.width,
-            ..Rect::default()
-        };
-        let (_, expanded) = geometry::place_right(frame, work, 1., width);
-        state.origin = Some((frame.x, expanded.x));
-        (expanded.x, expanded.width)
-    } else if let Some((before, expanded)) = original {
-        let width = width.min(work.width);
-        let x = if (pos.x - expanded).abs() < 1. {
-            before
+    let target = if open {
+        // The left edge never moves. The window grows by the preview when the screen can show at
+        // least the smallest one, even if its right end then hangs off the screen.
+        let wanted = width.max(MIN_PREVIEW) + geometry::DIVIDER;
+        let growth = wanted.min(work.width - size.width);
+        let room = work.right() - pos.x - size.width;
+        let minimum = MIN_PREVIEW + geometry::DIVIDER;
+        let growth = if growth >= minimum && room >= minimum {
+            growth
         } else {
-            pos.x
+            0.
         };
-        (x.clamp(work.x, (work.right() - width).max(work.x)), width)
+        state.opened = growth > 0.;
+        size.width + growth
+    } else if opened {
+        width.min(work.width)
     } else {
         return Ok(size.width);
     };
-    if target < size.width {
-        window.set_size(LogicalSize::new(target, size.height))?;
-    }
-    if x != pos.x {
-        window.set_position(LogicalPosition::new(x, pos.y))?;
-    }
-    if target > size.width {
+    if target != size.width {
         window.set_size(LogicalSize::new(target, size.height))?;
     }
     Ok(target)
