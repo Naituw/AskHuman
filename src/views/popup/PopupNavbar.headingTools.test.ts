@@ -5,7 +5,7 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { nextTick, ref } from "vue";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import { resetSessionMarksForTest } from "../../lib/sessionMarkStore";
 
@@ -110,7 +110,7 @@ describe("the History and Todos buttons of the persistent page", () => {
     expect(heading.element.lastElementChild).toBe(heading.get(".workspace-more").element);
   });
 
-  it("is one capsule with the project chip, and plain icons where there is no chip", () => {
+  it("closes up on the project chip, and stands at the right edge where there is no chip", () => {
     const withProject = navbar().wrapper;
     expect(withProject.get(".heading-tools").classes()).toContain("joined");
     expect(withProject.get(".workspace-more").classes()).toContain("joined");
@@ -202,5 +202,39 @@ describe("the History and Todos buttons of the persistent page", () => {
       await nextTick();
       expect(menu()).toBeNull();
     });
+  });
+});
+
+// How that end of the heading looks (D148): the project chip and the buttons are one grey with no fill at rest, like the
+// session chip beside them, and take a fill only under the pointer. These read the rules in workspace.css, as the other
+// tests of that sheet do, because jsdom neither tracks :hover nor ranks competing rules.
+describe("the look of the right end of the heading", () => {
+  const css = { workspace: "" };
+  beforeAll(async () => {
+    // Vitest hands CSS imports an empty string, so the source is read from disk.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    css.workspace = readFileSync("src/views/popup/workspace.css", "utf8");
+  });
+  const rule = (selector: string) => {
+    const start = css.workspace.indexOf(`${selector} {`);
+    expect(start, `${selector} is in the stylesheet`).toBeGreaterThanOrEqual(0);
+    return css.workspace.slice(start, css.workspace.indexOf("}", start));
+  };
+
+  it("has no fill of its own at rest: the chip takes the transparent one every heading button has, and the icons keep its grey", () => {
+    expect(rule(".workspace-heading .workspace-folder")).not.toMatch(/background|border-radius/);
+    expect(rule(".workspace-heading :is(.heading-tools, .workspace-more).joined")).not.toMatch(/background|border-radius/);
+    // The folder is no longer drawn in the accent colour: it inherits the chip's text colour like the other two icons.
+    expect(css.workspace).not.toMatch(/\.workspace-folder svg\s*\{[^}]*--accent/);
+  });
+
+  it("draws no rule between the buttons", () => {
+    expect(css.workspace).not.toMatch(/\.(?:heading-tool|workspace-more)[^{]*::(?:before|after)/);
+  });
+
+  it("fills the chip or a button only under the pointer, or while the card or menu it opens is shown", () => {
+    const fill = rule('.workspace-heading :is(.workspace-folder, .heading-tool, .workspace-more):is(:hover, [aria-expanded="true"])');
+    expect(fill).toContain("background:color-mix(in srgb,var(--text-primary) 11%,transparent)");
+    expect(fill).toContain("color:var(--text-primary)");
   });
 });
