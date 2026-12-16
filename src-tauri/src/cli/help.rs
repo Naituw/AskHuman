@@ -537,6 +537,76 @@ pub fn version_text() -> String {
     format!("AskHuman v{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The subcommands that answer `<subcommand> help` with a usage text of their own, which is what
+/// `AskHuman help <subcommand>` shows (docs/specs/ask-call-shapes.md D19). The others (`away`,
+/// `daemon`, `update`, `mcp`, `cursor`) have no help of their own, so `AskHuman help <them>` is
+/// answered like `AskHuman help <any other word>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpTopic {
+    Agents,
+    Channel,
+    Config,
+    Dev,
+    Doctor,
+    Popup,
+    Setup,
+    Todo,
+}
+
+impl HelpTopic {
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word.to_ascii_lowercase().as_str() {
+            "agents" => Self::Agents,
+            "channel" => Self::Channel,
+            "config" => Self::Config,
+            "dev" => Self::Dev,
+            "doctor" => Self::Doctor,
+            "popup" => Self::Popup,
+            "setup" => Self::Setup,
+            "todo" => Self::Todo,
+            _ => return None,
+        })
+    }
+}
+
+/// What a command line that starts with the word `help` asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpRequest {
+    /// `AskHuman help`, and `AskHuman help <word>` for any word that names no subcommand with a help
+    /// of its own: how to ask, which is what an Agent that types it is after (the text of
+    /// `--agent-help`).
+    Asking,
+    /// `AskHuman help <subcommand> [more…]`: what `<subcommand> help [more…]` prints.
+    Topic { topic: HelpTopic, rest: Vec<String> },
+}
+
+/// Reads `args` (the command line without the program name) as a request for help.
+///
+/// `help` is not an option, so as the first word it would be taken for the message of an ask and
+/// put to the human, while the Agent that typed it waits for an answer that cannot help it
+/// (docs/specs/ask-call-shapes.md D19). It is a request for help only while no option follows: with
+/// one (`help -q …`, `help --whats-next`) the line keeps meaning an ask, and `-q help` is how a
+/// question that really is the word "help" is written. `from_mcp` tells whether this is the child
+/// process the MCP server starts for an ask: there the first word is the model's own message, and a
+/// message that reads "help" is a question like any other. It is asked only of a line that otherwise
+/// looks like a request for help, so every other command line skips what it costs.
+pub fn help_request(args: &[String], from_mcp: impl FnOnce() -> bool) -> Option<HelpRequest> {
+    let (first, rest) = args.split_first()?;
+    if !first.eq_ignore_ascii_case("help") || rest.iter().any(|word| word.starts_with('-')) {
+        return None;
+    }
+    if from_mcp() {
+        return None;
+    }
+    Some(match rest.first().and_then(|word| HelpTopic::parse(word)) {
+        Some(topic) => HelpRequest::Topic {
+            topic,
+            rest: rest[1..].to_vec(),
+        },
+        None => HelpRequest::Asking,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,6 +912,125 @@ mod tests {
             assert!(agent.contains("escalate: \""));
             let scripting = scripting_help_text(lang);
             assert!(scripting.contains("auto_reply"));
+        }
+    }
+
+    fn request(words: &[&str]) -> Option<HelpRequest> {
+        let args: Vec<String> = words.iter().map(ToString::to_string).collect();
+        help_request(&args, || false)
+    }
+
+    #[test]
+    fn the_bare_word_help_asks_for_how_to_ask() {
+        assert_eq!(request(&["help"]), Some(HelpRequest::Asking));
+        // Agents capitalize it as readily as they type it small.
+        assert_eq!(request(&["Help"]), Some(HelpRequest::Asking));
+        assert_eq!(request(&["HELP"]), Some(HelpRequest::Asking));
+    }
+
+    #[test]
+    fn help_with_a_subcommand_asks_for_that_subcommands_help() {
+        for (word, topic) in [
+            ("agents", HelpTopic::Agents),
+            ("channel", HelpTopic::Channel),
+            ("config", HelpTopic::Config),
+            ("dev", HelpTopic::Dev),
+            ("doctor", HelpTopic::Doctor),
+            ("popup", HelpTopic::Popup),
+            ("setup", HelpTopic::Setup),
+            ("todo", HelpTopic::Todo),
+        ] {
+            let expected = Some(HelpRequest::Topic {
+                topic,
+                rest: Vec::new(),
+            });
+            assert_eq!(request(&["help", word]), expected, "{word}");
+            assert_eq!(request(&["help", &word.to_uppercase()]), expected, "{word}");
+        }
+        // What follows the subcommand reaches that subcommand's own help (`todo help add`).
+        assert_eq!(
+            request(&["help", "todo", "add"]),
+            Some(HelpRequest::Topic {
+                topic: HelpTopic::Todo,
+                rest: vec!["add".into()],
+            })
+        );
+    }
+
+    #[test]
+    fn help_with_any_other_word_asks_for_how_to_ask() {
+        // Subcommands that have no help of their own, and words that are no subcommand at all.
+        for word in [
+            "away",
+            "daemon",
+            "update",
+            "mcp",
+            "cursor",
+            "nonsense",
+            "How do I ask?",
+            "",
+        ] {
+            assert_eq!(
+                request(&["help", word]),
+                Some(HelpRequest::Asking),
+                "{word:?}"
+            );
+        }
+        assert_eq!(
+            request(&["help", "nonsense", "todo"]),
+            Some(HelpRequest::Asking)
+        );
+    }
+
+    #[test]
+    fn an_option_after_help_keeps_the_line_an_ask() {
+        // A line with an option after `help` is left to `parse_ask`, exactly as before.
+        for words in [
+            &["help", "-q", "Which one?"][..],
+            &["help", "--whats-next"],
+            &["help", "--stdin"],
+            &["help", "-o", "a"],
+            &["help", "--output", "json"],
+            &["help", "todo", "--ids"],
+            &["help", "-h"],
+        ] {
+            assert_eq!(request(words), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_first_word_can_be_help() {
+        assert_eq!(request(&[]), None);
+        assert_eq!(request(&["-q", "help"]), None);
+        assert_eq!(request(&["todo", "help"]), None);
+        assert_eq!(request(&["helpful"]), None);
+        assert_eq!(request(&["help me"]), None);
+        assert_eq!(request(&[" help"]), None);
+        assert_eq!(request(&["--help"]), None);
+    }
+
+    #[test]
+    fn a_message_that_reads_help_is_a_question_when_the_mcp_server_passes_it() {
+        let args = vec!["help".to_string()];
+        assert_eq!(help_request(&args, || false), Some(HelpRequest::Asking));
+        assert_eq!(help_request(&args, || true), None);
+        let args = vec!["help".to_string(), "todo".to_string()];
+        assert_eq!(help_request(&args, || true), None);
+    }
+
+    #[test]
+    fn only_a_line_that_may_be_a_request_for_help_asks_where_it_came_from() {
+        // The check reads the environment; the command lines that cannot be help never pay for it.
+        let never = || -> bool { panic!("asked about a line that is no request for help") };
+        for words in [
+            &[][..],
+            &["-q", "help"],
+            &["Deploy now?"],
+            &["help", "-q", "x"],
+            &["todo", "list"],
+        ] {
+            let args: Vec<String> = words.iter().map(ToString::to_string).collect();
+            assert_eq!(help_request(&args, never), None, "{words:?}");
         }
     }
 }

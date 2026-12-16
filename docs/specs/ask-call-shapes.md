@@ -1,6 +1,6 @@
 # ask 调用的形状：whats_next 是特殊 Question，留言改叫 `no_reply`（设计讨论记录）
 
-> 状态：**设计与逐字措辞都已由用户确认（D1–D18），已在独立 Dev Worktree `../HumanInLoop-call-shapes`（分支 `refactor/ask-call-shapes`）里实现，单元测试与用新装二进制做的验证都通过（§9.1–9.3）；Codex 与 Grok 的真实 agent 验证已完成（§9.4）；用户决定其余 agent（Claude Code、Antigravity、Cursor）不验，记为已知未验证（§8-19），进入最后一次性提交（D10）。** · 日期：2026-12-11 · 关联项目待办 #5
+> 状态：**设计与逐字措辞都已由用户确认（D1–D18），已在独立 Dev Worktree `../HumanInLoop-call-shapes`（分支 `refactor/ask-call-shapes`）里实现，单元测试与用新装二进制做的验证都通过（§9.1–9.3）；Codex 与 Grok 的真实 agent 验证已完成（§9.4）；用户决定其余 agent（Claude Code、Antigravity、Cursor）不验，记为已知未验证（§8-19），进入最后一次性提交（D10）。** 之后追加了 D19（§10）：兼容 agent 把 `AskHuman help` 当「看用法」的误用，已实现并验证（待办 #7，2026-12-16）。 · 日期：2026-12-11 · 关联项目待办 #5
 > 目的：记下这一轮讨论的脉络、已定的决定和没定的问题，免得后面遗忘。「已定」都来自用户在 AskHuman 里的回答（原话见 §8）；我推出来、用户没有单独确认的写成「推论」。
 > 标记：✅ 用户已定 · 🔶 推论（由已定模型推出，用户尚未单独确认）· ❓ 未决
 
@@ -101,6 +101,7 @@
 | D16 | 选项只属于问题，不设「内层一个、顶层一个」：不做顶层 `options`；特殊问题的选项写在 `whats_next.options`，与 `questions[].options` 同类型同说明。D15 里顶层 `options` 的设想作废。具体形态：对象参数 `whats_next: { options }`，`questions`、`whats_next`、`no_reply` 在顶层并列、至多一个（实测 `ask` 体积 +42.8%，整个工具列表 −12.9%，§7.6） | ✅ | 2026-12-11 用户（原话 §8-13、§8-14；最终形态在 §8-17 的问答里选定） |
 | D17 | 留言回执的标记随改名：`[async_message_delivered]` → `[no_reply_message_delivered]`（agent 刚用 `no_reply` 发完留言，回执里不该再出现 `async`；该标记没有运行时解析方，只有测试与冒烟脚本引用） | ✅ | 2026-12-11 用户（问答选推荐项） |
 | D18 | MCP 与 CLI 对同一功能的描述要一致。现状不一致是历史漂移，不是设计（来历见 §7.7）。统一的办法：两边对到同一组事实；MCP 独有的「只有附注 / 文件的回复不算准许结束」「Cursor 例外」两句都去掉，CLI 不补（协议规则与回执文本已承载）；验证阶段专门查这两种情形，若退化改回复措辞，不把句子加回描述 | ✅ | 2026-12-11 用户（批注，原话 §8-15、§8-16；取舍在 §8-17 的问答里确认：「两句都去掉，CLI 不补；验证阶段专门查这两种情形」） |
+| D19 | **`AskHuman help` 不是提问**（§10）。`help` 不是选项，原来会被当成第一题弹给人，而 agent 想看的是用法。现在：裸 `help`（ASCII 不分大小写）打印 `--agent-help` 的内容；`help <词>` 的词是有自带 `help` 的子命令（agents / channel / config / dev / doctor / popup / setup / todo）就显示该子命令的帮助（等同 `<词> help [后面的词]`），否则（没有自带 help 的 away / daemon / update / mcp / cursor，以及任何别的词）和裸 `help` 一样显示 `--agent-help` 的内容；都退出码 0，纯打印，不连 daemon、不开窗口。`help` 后面只要跟了选项（`help -q …`、`help --whats-next`）仍按提问解析，字面就是 "help" 的问题写 `AskHuman -q help`（与 `-q todo` 同理）；MCP 服务器拉起的子进程（`ASKHUMAN_FROM_MCP`）不适用，那里第一个词是模型自己写的 message。和 D13 一样静默兼容，不写进任何帮助 / 提示词 | ✅ | 2026-12-16 用户（项目待办 #7；问答 Q1 选「打印 --agent-help 的内容……」，Q2 选「再认 help <词>……」，原话 §8-20；「别的词」显示哪一份，先按 Q2 的字面做成 `--help`，汇报后用户改为 `--agent-help`，§8-21） |
 
 ## 5. 未决 ❓
 
@@ -228,6 +229,8 @@ Codex gpt-6.2-sol，effort max，真实 `codex exec` + 真实 AskHuman 二进制
 17. （第三稿的三个问答）Q1 选「对象参数：whats_next 里带自己的 options，questions、whats_next、no_reply 在顶层并列互斥」；Q2 选「可以：两句都去掉，CLI 不补；验证阶段专门查这两种情形」；Q3 选「通过：接着问 worktree 并开工」，并补一句：「你在 WorkTree 里做。」
 18. （验证范围与旧分支）实现完成后问「先验哪些 agent」时答：「先跑 Codex 和 Grok 吧。」问旧分支 `fix/agent-notes-async-misuse` 怎么处置时选「保留 4e75ea97 另提一个独立提交，丢弃 db9c1639；分支和旧 worktree 暂不删，等你发话」。
 19. （其余 agent）Codex 与 Grok 的结果汇报后，问「Claude Code 怎么验」未作答；问「Antigravity 和 Cursor 怎么办」选「都不验：记为已知未验证，进入最后的一次性提交」。
+20. （`AskHuman help` 误用，待办 #7）待办原文「应该兼容 agent 的 AskHuman help 误用」；他在上一个任务结束时的回复里问：「应该兼容 agent 的 AskHuman help 误用 这个待办你能看到吗」。随后两个问答：Q1（裸 `help` 打印什么）选「打印 --agent-help 的内容（以提问用法为主），退出码 0」；Q2（范围）选「再认 help <词>：词是子命令（如 todo）就显示该子命令的帮助，否则显示总帮助」，没有选我推荐的「只认裸 help」。
+21. （`help <别的词>` 显示哪一份，合并与推送）实现完成后的汇报里，我把「`help <别的词>` 我按字面做成 `--help`，不是 `--agent-help`」列为待他定的事；他在下一步的选项里选了「把 help <别的词> 改成显示 --agent-help 而不是 --help」，同时选了「合并到本地 main，并把 main 和这个分支推到远端（不开 PR）」。
 
 ## 9. 实现记录（Dev Worktree `../HumanInLoop-call-shapes`，分支 `refactor/ask-call-shapes`）
 
@@ -294,3 +297,45 @@ Codex gpt-6.2-sol，effort max，真实 `codex exec` + 真实 AskHuman 二进制
 - D7 自动路径的报告送达优化；待办 #5。
 - 一次性提交（D10）：Conventional Commits，英文；之后把 `4e75ea97` 单独 cherry-pick（O2）。
 - 已装机的受管规则文件（如 `~/.cursor/rules/askhuman.mdc`、Grok 的 SKILL.md）要等集成更新时才会换成新措辞；Grok 旧 skill 的兼容已验证（§9.4-4）。
+
+## 10. 兼容 `AskHuman help` 的误用（待办 #7，D19）
+
+### 10.1 起因
+
+- 待办 #7：「应该兼容 agent 的 AskHuman help 误用」。
+- 证据（只读 `~/.askhuman/history.jsonl` 与进程表）：2026-12-16 的历史里有一条提问，正文就是 `help`（Cursor 发的）；当时还有 3 个活着的 `AskHuman help` 进程在等答复。agent 不知道选项时爱敲 `AskHuman help`；`help` 不是选项，于是落进「第一个位置参数 = 第一题」，作为一条真提问弹给人，agent 卡到有人回答为止。
+- 其他常见误写早就是友好的：`-help`、`--usage` 这类未知选项会报「未知选项」并打印 `--agent-help`（退出码 1）；`AskHuman help todo`（两个位置参数）报「位置参数只能一个」并打印 `--agent-help`。MCP 的 `ask` 工具不受影响。
+
+### 10.2 行为
+
+| 命令行 | 结果 | 退出码 |
+|---|---|---|
+| `AskHuman help`（`Help`、`HELP` 同） | `--agent-help` 的内容 | 0 |
+| `AskHuman help <子命令> [后面的词]`，子命令是 agents / channel / config / dev / doctor / popup / setup / todo（不分大小写） | 等同 `<子命令> help [后面的词]`，所以 `help todo add` = `todo help add` | 0 |
+| `AskHuman help <别的词>`：没有自带 help 的子命令（away / daemon / update / mcp / cursor）或任何别的词 | 和裸 `help` 一样：`--agent-help` 的内容 | 0 |
+| `help` 后面带选项（`help -q …`、`help --whats-next`、`help --stdin`、`help -h` 等） | 不变：按提问解析 | 照旧 |
+| `AskHuman -q help` | 不变：一个字面就是 "help" 的问题（与 `-q todo` 同理） | 照旧 |
+| MCP 服务器拉起的子进程（环境里 `ASKHUMAN_FROM_MCP` 为 `1`）里的 `help` | 不变：那里第一个词是模型写的 message | 照旧 |
+
+不连 daemon、不开窗口。
+
+### 10.3 取舍
+
+- ① **`help <别的词>` 显示哪一份**：Q2 的选项写的是「否则显示总帮助」，我按 Q1 里对 `--help` 的叫法理解成 `--help`（列出所有子命令）并做了出来；汇报时把这点列为待他定的事，他选了「把 help <别的词> 改成显示 --agent-help 而不是 --help」（§8-21）。所以现在别的词与裸 `help` 完全一样，`HelpRequest` 里没有单独的「总帮助」一类。他没写理由；我的理解是：agent 敲 `help <什么>` 时要的仍是怎么提问，一个它猜错的词不该换成一份更长、以管理命令为主的文字。
+- ② **为什么只在 `help` 后面没有选项时才算**：`help` 后面跟了选项，说明这行本来就是在写一个提问（带选项的写法只有提问才有），不该改成别的含义；没有选项时它不可能是一次完整的提问（脚本里一条只写 "help" 的提问没有意义）。
+- ③ **为什么 MCP 拉起的子进程例外**：MCP 服务器把模型写的 message 原样放在命令行第一个位置（`mcp/ask.rs::build_argv`），那里一条只写 "help" 的 message 是问题，不是求助。判断用的就是 MCP 已经设给子进程的 `ASKHUMAN_FROM_MCP`，只在命令行像求助时才读（`help_request` 的闭包参数），其他命令行不为它付出任何代价。
+- ④ **为什么没自带 help 的子命令不新写一份**：`away`、`daemon`、`update`、`mcp`、`cursor` 没有 `help` 动词，总帮助里有它们各自的行；给它们补 `help` 是另一件事（未做，见 §10.5）。`mcp` 尤其不能当子命令转发，否则 `help mcp` 会启动 MCP 服务器。
+- ⑤ **和 D13 一样静默兼容**：不写进任何帮助、提示词，也不写进 README；它是容错，不是推荐写法。
+
+### 10.4 实现与验证
+
+- `cli/help.rs`：`HelpTopic`、`HelpRequest`、`help_request`（纯函数：一行命令是不是求助、怎么答）及 7 个单元测试（裸词、大小写、每个子命令、别的词、后面带选项、只有第一个词算、MCP 例外且不读环境）。
+- `cli/mod.rs`：`run_help_request`，在 `match argv[1]` 之前调用。每个子命令的帮助由它自己的 `dispatch(["help", …])` 打印，所以与 `<子命令> help` 一字不差；`match` 对 `HelpTopic` 是穷尽的，新增一个主题不接线就编译不过。
+- `scripts/help-word-smoke.mjs`（真二进制 + 私有实例 `--instance isolated`，关了 popup 渠道，退化时不会弹窗；`.github/workflows/build.yml` 在 Unix 上跑）：断言上表的前三行（裸词三种写法、八个子命令各与 `<子命令> help` 的文字和退出码逐字相同、`help todo add`、六个别的词与 `--agent-help` 相同），并断言没有 `daemon.sock` / `gui-host.sock`，即没有任何一行被当成提问。
+- 验证（用 `./scripts/install.sh --global` 装出的新二进制）：冒烟 PASS；同一个二进制在 `ASKHUMAN_FROM_MCP=1` 下 `help` 仍走提问路径（隔离实例没有渠道，报「没有任何渠道能送达」，退出码 3），说明 MCP 例外成立，也说明冒烟脚本在退化时会失败；真实实例上 `AskHuman help`、`AskHuman Help` 各 30 ms、退出码 0、历史条数不变。全量 `cargo test`（最终代码）：5169 通过、13 个本来就忽略、1 个失败——`app::gui_host::tests::setup_changes_reach_the_other_host_without_echoing_or_crossing_instances`（文件监听 5 秒收不到事件）。这个失败与本改动无关：把 `cli/help.rs`、`cli/mod.rs` 换回 main 的版本后，同一台机器上的全量运行同样只有它失败（5162 通过）；它只在全量运行时失败（默认线程数与 `--test-threads=6` 都是），单独跑或按 `app::gui_host`、`app::` 模块跑都通过。没有修它。`cli::` 模块 279 个全部通过（其中 `cli::help` 27 个、新增 7 个）；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 干净；`node scripts/lint-repo-invariants.mjs`、`node scripts/lint-comments.mjs --staged` 通过。
+- 验证时的一次失误（记在这里，免得以后分析历史时误会）：我在真实实例上用 zsh 的 `AskHuman $args` 逐个验证多词写法，zsh 不拆未加引号的变量，于是 `help todo`、`help agents`、`help nonsense`、`help away` 变成 4 条真的提问发到用户的 iOS 收件箱（历史里 `timestampMs` 在 1797393394006 至 1797393515058 之间、`source` 为 Cursor 的那 4 条），用户回了「？」（意外收到测试消息）和一条空回复；已当场用留言说明，历史未改动。这 4 条不是 agent 的误用。之后的验证只在隔离实例里做。
+
+### 10.5 没做 / 待定 ❓
+
+- **权限白名单**：`permission_memory.rs::self_call_usage_allowed` 把像命令的裸词（`help` 也是）一律送去弹窗（理由写在那里：它可能是将来的子命令），所以在走 AskHuman 权限弹窗的 agent（Codex / Claude 的 hook）里，`AskHuman help` 会先弹一次「允许运行？」再打印帮助。是否把只读的 `help …` 加进自调用白名单是另一个（安全相关的）决定，没改。
+- `away`、`daemon`、`update` 补 `help` 动词，让 `help away` 也能显示它自己的用法：没做。
