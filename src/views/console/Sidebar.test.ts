@@ -5,7 +5,9 @@ import { remoteSessionMarks, resetSessionMarksForTest, sessionMarks } from "../.
 import type { ConsoleHost } from "../../lib/desktopV7";
 import type { StoredSessionMark } from "../../lib/sessionMarks";
 import type { AgentRecord } from "../../lib/types";
+import type { ProjectGroup } from "./model";
 import Sidebar from "./Sidebar.vue";
+import type { MacOption } from "./sidebarTypes";
 
 /** What the store file holds: the sidebar reads it when it starts, so what a test seeds must be there to be read. */
 let storedMarks: Record<string, StoredSessionMark> = {};
@@ -324,6 +326,209 @@ describe("Agent console Sidebar", () => {
       expect(wrapper.emitted("editMark")).toBeUndefined();
       expect(wrapper.find(".session-mark-chip").exists()).toBe(true);
       wrapper.unmount();
+    });
+  });
+
+  describe("with more than one Mac", () => {
+    // Given out of order on purpose: the list puts this Mac first and the others by name.
+    const macs: MacOption[] = [
+      { id: "studio", label: "Studio", icon: "imac", count: 3, status: "online", online: true },
+      { id: "local", label: "MacBook Pro", icon: "macbook", count: 2, status: "online", online: true },
+      { id: "air", label: "Air", icon: null, count: 1, status: "offline", online: false },
+    ];
+    const group = (key: string, label: string, hostId: string, items: AgentRecord[], patch: Partial<ProjectGroup> = {}): ProjectGroup => ({
+      key,
+      label,
+      path: key.replace(/^.*::/, ""),
+      items,
+      hostId,
+      hostName: hostId,
+      online: hostId !== "air",
+      hostStatus: hostId === "air" ? "offline" : "online",
+      ...patch,
+    });
+    const onStudio = (sessionId: string, patch: Partial<AgentRecord> = {}) => record({ sessionId, hostId: "studio", hostName: "Studio", ...patch });
+    const groups = (): ProjectGroup[] => [
+      group("/p/alpha", "alpha", "local", [record({ sessionId: "l1", state: "idle" }), record({ sessionId: "l2", state: "idle" })]),
+      group("studio::/p/beta", "beta", "studio", [
+        onStudio("s1", { state: "working" }),
+        onStudio("s2", { state: "working", waitingRequestId: "q1" }),
+        onStudio("s3", { state: "working", waitingRequestId: "q2" }),
+      ]),
+      group("studio::/p/gamma", "gamma", "studio", [onStudio("s4", { state: "idle" })]),
+      group("air::/p/delta", "delta", "air", [record({ sessionId: "a1", hostId: "air", hostName: "Air", state: "ended" })]),
+    ];
+    interface Patch {
+      groups?: ProjectGroup[];
+      macs?: MacOption[];
+      showHostHeaders?: boolean;
+      newTaskSupported?: boolean;
+      recent?: { path: string; label: string }[];
+    }
+    const mountMacs = (patch: Patch = {}) =>
+      mount(Sidebar, {
+        props: {
+          groups: groups(),
+          recent: [{ path: "/p/relay", label: "relay" }],
+          selectedId: null,
+          newTaskSupported: true,
+          todoCounts: {},
+          nowMs: 1_700_000_020_000,
+          macs,
+          showHostHeaders: true,
+          ...patch,
+        },
+        global: { plugins: [i18n] },
+      });
+    const deviceOf = (wrapper: ReturnType<typeof mountMacs>, id: string) => wrapper.get(`.dev[data-host-id="${id}"]`);
+    /** Whether the body of a Mac is hidden. (`isVisible` reads a style that jsdom keeps from before it was shown again.) */
+    const folded = (wrapper: ReturnType<typeof mountMacs>, id: string) => (deviceOf(wrapper, id).get(".dev-body").element as HTMLElement).style.display === "none";
+
+    it("puts the projects of each Mac under a head of that Mac: this one first, the others by name", () => {
+      const wrapper = mountMacs();
+      expect(wrapper.findAll(".dev").map((dev) => dev.attributes("data-host-id"))).toEqual(["local", "air", "studio"]);
+      expect(wrapper.findAll(".dev-name").map((name) => name.text())).toEqual(["本机", "Air", "Studio"]);
+      expect(deviceOf(wrapper, "studio").findAll(".dev-body .proj-name").map((name) => name.text())).toEqual(["beta", "gamma"]);
+      expect(deviceOf(wrapper, "studio").findAll(".dev-body .sess")).toHaveLength(4);
+      expect(deviceOf(wrapper, "local").findAll(".dev-body .proj-name").map((name) => name.text())).toEqual(["alpha", "最近项目"]);
+      // The Mac is named once, by its head: no project carries a pill of it any more.
+      expect(wrapper.find(".host-pill").exists()).toBe(false);
+    });
+
+    it("calls this Mac \"this Mac\", as Rex does, whatever its owner named it, and keeps that name in the tooltip", async () => {
+      const wrapper = mountMacs();
+      const local = deviceOf(wrapper, "local");
+      expect(local.get(".dev-name").text()).toBe("本机");
+      expect(local.get(".dev-toggle").attributes("title")).toBe("MacBook Pro");
+      // The name of a Mac that is not this one is its own, and has the room of the head to itself.
+      expect(deviceOf(wrapper, "studio").get(".dev-name").text()).toBe("Studio");
+      expect(wrapper.find(".dev-tag").exists()).toBe(false);
+      // The plus of its head says which Mac it starts a task on in the same words.
+      expect(local.get(".dev-head .plus-btn").attributes("title")).toContain("本机");
+    });
+
+    it("says on the head of a Mac that is off, paused or not connected, and dims what is under one that is off", async () => {
+      const wrapper = mountMacs();
+      const air = deviceOf(wrapper, "air");
+      expect(air.get(".dev-note").text()).toBe("离线");
+      expect(air.attributes("data-host-status")).toBe("offline");
+      expect(air.classes()).toContain("dev-offline");
+      expect(deviceOf(wrapper, "studio").find(".dev-note").exists()).toBe(false);
+      expect(deviceOf(wrapper, "studio").classes()).not.toContain("dev-offline");
+
+      await wrapper.setProps({
+        macs: macs.map((mac) => (mac.id === "studio" ? { ...mac, status: "paused" as const } : mac.id === "local" ? { ...mac, status: "disconnected" as const } : mac)),
+      });
+      expect(deviceOf(wrapper, "studio").get(".dev-note").text()).toBe("已暂停");
+      expect(deviceOf(wrapper, "local").get(".dev-note").text()).toBe("未连接");
+      // A Mac that answers still takes a task, whatever else is said of it.
+      expect(deviceOf(wrapper, "studio").find(".dev-head .plus-btn").exists()).toBe(true);
+    });
+
+    it("folds a Mac as a whole, keeps what is folded, and leaves the others as they are", async () => {
+      const wrapper = mountMacs();
+      const studio = deviceOf(wrapper, "studio");
+      expect(studio.get(".dev-toggle").attributes("aria-expanded")).toBe("true");
+      await studio.get(".dev-toggle").trigger("click");
+      expect(studio.get(".dev-toggle").attributes("aria-expanded")).toBe("false");
+      expect(folded(wrapper, "studio")).toBe(true);
+      expect(folded(wrapper, "local")).toBe(false);
+      expect(JSON.parse(localStorage.getItem("askhuman.console.collapsed")!)).toEqual(["host:studio"]);
+
+      // A window opened later finds it folded, and the project heads under it keep their own state.
+      const later = mountMacs();
+      expect(folded(later, "studio")).toBe(true);
+      expect(folded(later, "local")).toBe(false);
+      await deviceOf(later, "studio").get(".dev-toggle").trigger("click");
+      expect(folded(later, "studio")).toBe(false);
+      expect(JSON.parse(localStorage.getItem("askhuman.console.collapsed")!)).toEqual([]);
+    });
+
+    it("folds a Mac from the control at the end of its head too, which only the pointer needs", async () => {
+      const wrapper = mountMacs();
+      const studio = deviceOf(wrapper, "studio");
+      const fold = studio.get(".dev-head .dev-fold");
+      // The name beside it is the button that the keyboard and assistive technology use.
+      expect(fold.attributes("aria-hidden")).toBe("true");
+      expect(fold.element.tagName).toBe("SPAN");
+      expect(studio.get(".dev-head").classes()).not.toContain("folded");
+      await fold.trigger("click");
+      expect(folded(wrapper, "studio")).toBe(true);
+      expect(studio.get(".dev-toggle").attributes("aria-expanded")).toBe("false");
+      expect(studio.get(".dev-head").classes()).toContain("folded");
+      expect(studio.get(".dev-fold .chevron").classes()).toContain("closed");
+      await fold.trigger("click");
+      expect(folded(wrapper, "studio")).toBe(false);
+      expect(studio.get(".dev-head").classes()).not.toContain("folded");
+    });
+
+    it("tells on the head of a folded Mac what waits and what works in it, and only then", async () => {
+      const wrapper = mountMacs();
+      const studio = deviceOf(wrapper, "studio");
+      expect(studio.find(".dev-tally").exists()).toBe(false);
+      await studio.get(".dev-toggle").trigger("click");
+      // One session works and two wait for an answer; the number is said only when there are more than one.
+      const waiting = studio.get('.dev-tally [data-tally="waiting"]');
+      expect(waiting.find(".ind.waiting .bell").exists()).toBe(true);
+      expect(waiting.get("small").text()).toBe("2");
+      const working = studio.get('.dev-tally [data-tally="working"]');
+      expect(working.find(".ind.working .sweep").exists()).toBe(true);
+      expect(working.find("small").exists()).toBe(false);
+      // A Mac with nothing running says nothing when folded.
+      await deviceOf(wrapper, "local").get(".dev-toggle").trigger("click");
+      expect(deviceOf(wrapper, "local").find(".dev-tally").exists()).toBe(false);
+    });
+
+    it("starts a task on a Mac from the plus of its head, with the project still to be chosen", async () => {
+      const wrapper = mountMacs();
+      await deviceOf(wrapper, "studio").get(".dev-head .plus-btn").trigger("click");
+      await deviceOf(wrapper, "local").get(".dev-head .plus-btn").trigger("click");
+      expect(wrapper.emitted("plusHost")).toEqual([["studio"], ["local"]]);
+      // The plus of a project still starts a task in that project, on the Mac it is of.
+      await deviceOf(wrapper, "studio").get(".group .plus-btn").trigger("click");
+      expect(wrapper.emitted("plus")).toEqual([["/p/beta", "studio"]]);
+    });
+
+    it("offers no task on a Mac that is off, nor anywhere when tasks cannot be started", async () => {
+      const wrapper = mountMacs();
+      expect(deviceOf(wrapper, "air").find(".plus-btn").exists()).toBe(false);
+      await wrapper.setProps({ newTaskSupported: false });
+      expect(wrapper.find(".plus-btn").exists()).toBe(false);
+      expect(wrapper.find(".group.recent").exists()).toBe(false);
+    });
+
+    it("closes the head of this Mac with the projects that have no session, and no other Mac's", () => {
+      const wrapper = mountMacs();
+      expect(deviceOf(wrapper, "local").find(".group.recent").exists()).toBe(true);
+      expect(wrapper.findAll(".group.recent")).toHaveLength(1);
+    });
+
+    it("shows no head for a Mac that has nothing to show, but keeps this one while it has projects to start in", () => {
+      const quiet: MacOption = { id: "quiet", label: "Quiet", icon: null, count: 0, status: "online", online: true };
+      const wrapper = mountMacs({ macs: [...macs, quiet], groups: groups().filter((g) => g.hostId !== "local") });
+      expect(wrapper.find('.dev[data-host-id="quiet"]').exists()).toBe(false);
+      expect(deviceOf(wrapper, "local").findAll(".group")).toHaveLength(1);
+      expect(deviceOf(wrapper, "local").find(".group.recent").exists()).toBe(true);
+
+      const bare = mountMacs({ macs: [...macs, quiet], groups: groups().filter((g) => g.hostId !== "local"), recent: [] });
+      expect(bare.find('.dev[data-host-id="local"]').exists()).toBe(false);
+    });
+
+    it("names a Mac that the list does not know by what its projects say", () => {
+      const wrapper = mountMacs({
+        macs: [],
+        groups: [group("far::/p/omega", "omega", "far", [record({ sessionId: "f1", hostId: "far" })], { hostName: "Far Mac", hostIcon: "imac" })],
+        recent: [],
+      });
+      expect(wrapper.findAll(".dev-name").map((name) => name.text())).toEqual(["Far Mac"]);
+    });
+
+    it("has no heads at all when the window shows one Mac, and the projects stand as they did", () => {
+      const wrapper = mountMacs({ showHostHeaders: false, groups: groups().filter((g) => g.hostId === "local") });
+      expect(wrapper.find(".dev-head").exists()).toBe(false);
+      expect(wrapper.findAll(".dev")).toHaveLength(1);
+      expect(wrapper.get(".dev").classes()).toContain("plain");
+      expect(wrapper.findAll(".proj-name").map((name) => name.text())).toEqual(["alpha", "最近项目"]);
     });
   });
 });

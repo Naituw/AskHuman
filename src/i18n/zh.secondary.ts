@@ -1511,6 +1511,8 @@ export default {
       all: "全部 Mac",
       thisMac: "本机",
       offline: "离线",
+      pausedShort: "已暂停",
+      disconnectedShort: "未连接",
       brokerDisconnected: "Broker 未连接",
       receivePaused: "已暂停弹窗 · 控制台可主动操作",
       offlineReadOnly: "{mac} 当前离线，仅展示最近已知会话（只读）。",
@@ -1528,6 +1530,8 @@ export default {
     sidebar: {
       newTask: "新建任务",
       newTaskIn: "在「{name}」新建任务",
+      newTaskOnMac: "在「{mac}」上新建任务",
+      resize: "调整侧栏宽度",
       toggle: "切换侧栏",
       filter: "筛选",
       filterByMac: "Mac",
