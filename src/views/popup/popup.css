@@ -1028,8 +1028,15 @@
 .popup-find-input.empty {
   color: #c41e3a;
 }
+/* The find colours below have a dark set. It applies when dark is chosen (`.theme-dark`) and when the system brings it with no theme
+   chosen, which `applyTheme` leaves to the media query and gives no class; a rule keyed on the class alone misses the second. */
 .theme-dark .popup-find-input.empty {
   color: #ff7b72;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .popup-find-input.empty {
+    color: #ff7b72;
+  }
 }
 /* Reserve width for up to "999/999" so 9→10 does not grow the bar. */
 .popup-find-count {
@@ -1048,6 +1055,11 @@
 }
 .theme-dark .popup-find-count.empty {
   color: #ff7b72;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .popup-find-count.empty {
+    color: #ff7b72;
+  }
 }
 .popup-find-btn {
   flex: 0 0 auto;
@@ -1134,6 +1146,17 @@ mark.popup-find-hit-current,
   background: color-mix(in srgb, #ff9f0a 55%, transparent);
   outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
 }
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) mark.popup-find-hit,
+  :root:not(.theme-light) .popup-find-hit {
+    background: color-mix(in srgb, #ffd60a 42%, transparent);
+  }
+  :root:not(.theme-light) mark.popup-find-hit-current,
+  :root:not(.theme-light) .popup-find-hit-current {
+    background: color-mix(in srgb, #ff9f0a 55%, transparent);
+    outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
+  }
+}
 .popup-find-atomic-proxy {
   position: absolute;
   inset: 0;
@@ -1158,6 +1181,14 @@ mark.popup-find-hit-current,
 }
 .theme-dark .popup-find-atomic-current {
   outline-color: color-mix(in srgb, #ff9f0a 88%, #fff);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .popup-find-atomic-hit {
+    outline-color: color-mix(in srgb, #ffd60a 55%, transparent);
+  }
+  :root:not(.theme-light) .popup-find-atomic-current {
+    outline-color: color-mix(in srgb, #ff9f0a 88%, #fff);
+  }
 }
 .options {
   display: flex;
