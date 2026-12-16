@@ -10,6 +10,19 @@ import type { AttachmentAnnotationsController } from "./useAttachmentAnnotations
 
 type Attachments = ReturnType<typeof useAttachments>;
 
+/** One attachment as the picker behind the preview's file name lists it. */
+export interface PreviewListEntry {
+  name: string;
+  /** The size as the answer's list prints it. */
+  size: string;
+  /** A thumbnail for an image; the others get a file icon. */
+  thumb?: string;
+  /** The file is gone: the list says so where it prints the size. */
+  missing: boolean;
+  /** How many annotations the file carries, which the answer's list shows on a badge. */
+  notes: number;
+}
+
 export type AttachmentPanelContext = Pick<Attachments,
   | "previewFile" | "previewIndex" | "previewName" | "previewCount" | "previewKey" | "isReplyPreview"
   | "replyPreviewQuestion" | "selectedReplyImage"
@@ -26,6 +39,11 @@ export type AttachmentPanelContext = Pick<Attachments,
 > & {
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: Readonly<Ref<string>>;
+  /**
+   * The attachments, in the order of their indexes, for the picker the file name in the header opens. A host that does not
+   * hand them over (History) keeps a plain name; the persistent window needs it because a drawer's scrim hides the answer's own list.
+   */
+  previewList?: Readonly<Ref<readonly PreviewListEntry[]>>;
   remote?: Readonly<Ref<boolean>>;
   /**
    * The project the message on show was written for ("" or absent when the host cannot tell). A todo it

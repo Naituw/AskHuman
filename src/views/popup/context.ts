@@ -8,6 +8,14 @@ export function createPopupContexts(scope?: PopupScope) {
   const attachmentPanel: AttachmentPanelContext = {
     ...ctx,
     ownerId: computed(() => ctx.request.value?.id ?? ""),
+    // The answer's list of attachments, for the picker behind the preview's file name.
+    previewList: computed(() => ctx.attachments.value.map((file, index) => ({
+      name: file.name,
+      size: ctx.formatBytes(file.size),
+      thumb: ctx.thumbs.value[file.path],
+      missing: ctx.missing.value.has(file.path),
+      notes: ctx.attachmentAnnotations.countForAttachment(index, file.path),
+    }))),
     // On a remote popup, map the origin repo to this Mac's synced todo project key so TodoRefPanel recognizes same-project todos.
     ownerProject: computed(() => (ctx.isRemote.value ? (ctx.remoteTodosProject.value ?? "") : ctx.projectPath.value)),
     remote: ctx.isRemote,

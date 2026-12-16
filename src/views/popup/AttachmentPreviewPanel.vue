@@ -25,25 +25,31 @@ import AttachmentMarkdownContent from "../../components/AttachmentMarkdownConten
 import TodoRefPanel from "./TodoRefPanel.vue";
 import HtmlAnnotationSurface from "../../components/HtmlAnnotationSurface.vue";
 import FindBar from "./FindBar.vue";
+import InboxRowMenu from "./InboxRowMenu.vue";
 import type { FindBarState } from "./useFindSession";
 import { useAttachmentFind } from "./useAttachmentFind";
 
-const props = defineProps<{ find?: FindBarState; layoutRevision?: number }>();
+// `moving` is set while a drawer slides in or out: a native view would not follow it.
+const props = defineProps<{ find?: FindBarState; layoutRevision?: number; moving?: boolean }>();
 
 const { t } = useI18n();
 const persistent = useWorkspace();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
-  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
+  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, previewList, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
   activeBlock, blockMode, isInlineBlockPreview, activeTodoId, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
   attachmentAnnotations } = useAttachmentPanelContext();
 const isRemoteAttachment = computed(() => !!remote?.value);
 const nativeBody = ref<HTMLElement | null>(null);
+// The panel's own element: as a drawer's card it is rounded, and rounds the corner a native view shares with it.
+const panel = ref<HTMLElement | null>(null);
+// The menu the file name in the header opens, listing the attachments. It floats over the preview, so a native view steps aside for it.
+const picker = ref<{ anchor: HTMLElement; x: number; y: number } | null>(null);
 const { nativeFailed, syncNativePreview } = useNativeAttachmentPreview({
-  requestId: ownerId, index: previewIndex, element: nativeBody, dispatch: dispatchNativePreview,
+  requestId: ownerId, index: previewIndex, element: nativeBody, corner: panel, dispatch: dispatchNativePreview,
   active: computed(() => popupActive.value && previewContent.value?.kind === "native"),
-  blocked: computed(() => nativePreviewBlocked.value || !!previewTransition.value),
+  blocked: computed(() => nativePreviewBlocked.value || !!previewTransition.value || !!picker.value || !!props.moving),
   bareEnter: submitWithBareEnter, revision: computed(() => props.layoutRevision ?? previewLayout.value.revision),
 });
 registerNativePreviewSync?.(syncNativePreview);
@@ -67,6 +73,21 @@ const blockModeLabel = computed(() => {
   }
 });
 const fileActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value && !isRemoteAttachment.value);
+// With more than one attachment the file name in the header is where another one is picked: a drawer's scrim hides the answer's own
+// list, and the arrows only step. A file the text links to, a reply image and a block stand alone.
+const pickable = computed(() => persistent.value && !isLinkedPreview.value && !isInlineBlockPreview.value && !isReplyPreview.value && (previewList?.value.length ?? 0) > 1);
+function togglePicker(event: Event, open?: boolean) {
+  const anchor = event.currentTarget as HTMLElement;
+  const { left, bottom } = anchor.getBoundingClientRect();
+  picker.value = (open ?? !picker.value) ? { anchor, x: left, y: bottom + 4 } : null;
+}
+function pick(index: number) {
+  const anchor = picker.value?.anchor;
+  picker.value = null;
+  showPreview(index);
+  anchor?.focus({ preventScroll: true });
+}
+watch(pickable, shown => { if (!shown) picker.value = null; });
 const blockCopyLabel = ref("");
 let copyTimer: ReturnType<typeof setTimeout>;
 watch(activeBlock, () => { blockCopyLabel.value = ""; clearTimeout(copyTimer); });
@@ -758,7 +779,7 @@ function markdownContextMenu(event: MouseEvent) {
 </script>
 <template>
   <!-- A todo the text refers to: its own body; none of the file controls apply. -->
-  <aside v-if="activeTodoId" class="attachment-preview todo-ref-view" :aria-label="t('popup.todoRef.title')">
+  <aside v-if="activeTodoId" ref="panel" class="attachment-preview todo-ref-view" :aria-label="t('popup.todoRef.title')">
     <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
       <button v-if="persistent" type="button" class="workspace-back" @click="stopPreview()">‹ {{ t("popup.workspace.back") }}</button>
       <span class="attachment-preview-title" data-tauri-drag-region>
@@ -772,13 +793,19 @@ function markdownContextMenu(event: MouseEvent) {
     <FindBar v-if="find && findActive && findScope === 'attachment'" :find="find" :preview-open="true" />
     <TodoRefPanel :id="activeTodoId" :key="previewKey" :owner-project="ownerProject" :submit-with-bare-enter="submitWithBareEnter" />
   </aside>
-  <aside v-else class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
+  <aside v-else ref="panel" class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
     <!-- Explicit regions preserve the pointer behavior of controls and preview content. -->
     <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
       <button v-if="persistent" type="button" class="workspace-back" @click="stopPreview()">‹ {{ t("popup.workspace.back") }}</button>
       <span class="attachment-preview-title" data-tauri-drag-region>
         <button v-if="canGoBack" type="button" class="attachment-preview-back" :title="t('popup.preview.back')" :aria-label="t('popup.preview.back')" @click="goBack()">‹ {{ t('popup.preview.back') }}</button>
-        <span class="attachment-preview-name" :title="previewName || t('popup.replyImage')" data-tauri-drag-region>{{ previewName || t('popup.replyImage') }}</span>
+        <button v-if="pickable" type="button" class="attachment-preview-name attachment-preview-picker" aria-haspopup="menu" :aria-expanded="!!picker"
+          :title="previewName ?? undefined" :aria-label="`${previewName ?? ''}, ${t('popup.preview.switchFile')}`"
+          @click="togglePicker($event)" @keydown.down.prevent.stop="togglePicker($event, true)">
+          <span>{{ previewName }}</span>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.4 3.5-3.4" /></svg>
+        </button>
+        <span v-else class="attachment-preview-name" :title="previewName || t('popup.replyImage')" data-tauri-drag-region>{{ previewName || t('popup.replyImage') }}</span>
         <span v-if="!isInlineBlockPreview && (!persistent || canToggle)" class="attachment-preview-mode-slot" data-tauri-drag-region>
           <button v-if="canToggle" type="button" class="attachment-preview-mode" @click="toggleRaw">{{ t(raw ? 'popup.preview.rendered' : 'popup.preview.raw') }}</button>
         </span>
@@ -802,6 +829,23 @@ function markdownContextMenu(event: MouseEvent) {
         <button type="button" :aria-label="t('popup.preview.close')" @click="stopPreview()">×</button>
       </div>
     </header>
+    <InboxRowMenu v-if="picker && pickable && previewList" v-bind="picker" align-start modal persistent :row-actions="false" menu-class="ws-menu attachment-picker" @close="picker = null">
+      <div class="irm-title">{{ t("popup.attachments", { n: previewList.length }) }}</div>
+      <button v-for="(file, i) in previewList" :key="i" type="button" role="menuitemradio" class="irm-item"
+        :aria-checked="i === previewIndex" :class="{ missing: file.missing }" :data-attachment-index="i" @click="pick(i)">
+        <svg class="irm-check" viewBox="0 0 16 16" aria-hidden="true"><path v-if="i === previewIndex" d="M2.5 8.5 6 12 13.5 4.5" /></svg>
+        <span class="att-icon" :class="{ 'is-image': file.thumb }">
+          <img v-if="file.thumb" :src="file.thumb" alt="" />
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 3v4a1 1 0 0 0 1 1h4" />
+            <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
+          </svg>
+        </span>
+        <span class="att-name">{{ file.name }}</span>
+        <b v-if="file.notes > 0" class="att-notes" :title="t('popup.annotations.listTitle', { n: file.notes })">{{ file.notes }}</b>
+        <small>{{ file.missing ? t("popup.preview.missing") : file.size }}</small>
+      </button>
+    </InboxRowMenu>
     <FindBar v-if="find && findActive && findScope === 'attachment'" :find="find" :preview-open="true"
       :open-original="!isRemoteAttachment && previewFile ? () => openFile(previewFile!) : undefined" />
     <p v-if="fileActions && previewActionError" class="attachment-preview-notice" role="alert">{{ t('popup.preview.actionFailed') }}</p>

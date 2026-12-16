@@ -387,7 +387,9 @@ impl Geometry {
 
     /// The window the open or closed preview asks for. The window never moves for the preview
     /// (D134): it widens to the right as the room there allows, and may even hang off the screen's
-    /// right edge, but only far enough that the preview still shows `MIN_PREVIEW` of itself.
+    /// right edge, but only far enough that the preview still shows `MIN_PREVIEW` of itself. The
+    /// preview changes the window's width and nothing else (D139): its top-left corner and its
+    /// height are the user's, wherever they put them, so they are not fitted to a work area here.
     fn workspace_target(&mut self, native: Native, right: f64) -> Result<Frame, PlanError> {
         let Native {
             mut frame,
@@ -409,7 +411,7 @@ impl Geometry {
             }
             self.preview_overlay = false;
             self.drawer = None;
-            return frame_from_css(frame, page_scale, work);
+            return self.settled(frame, page_scale, work, 0.0);
         }
         if self.workspace_base.is_none() {
             self.workspace_base = Some(frame);
@@ -419,14 +421,39 @@ impl Geometry {
             frame.width += growth;
         }
         // Only a window that widened may hang off the edge, and by no more than its opening
-        // allowed. One whose preview floats over it is kept on the screen.
+        // allowed. One whose preview floats over it stays exactly where it is.
         let base = self.workspace_base.map_or(frame.width, |base| base.width);
         let hanging = if self.preview_overlay {
             0.0
         } else {
             (frame.width - base - GAP - MIN_PREVIEW).max(0.0) * page_scale
         };
-        frame_from_css_hanging(frame, page_scale, work, hanging)
+        self.settled(frame, page_scale, work, hanging)
+    }
+
+    /// The window a layout transaction leaves behind, given the width it asked for. Only a new
+    /// window that is larger than the work area is fitted into it (its size came from what was
+    /// remembered, not from the user's hand); a window that already has a layout keeps its corner
+    /// and height whatever the work area looks like now. Which display it counts as being on
+    /// changes with its width and with every drag across a seam, so a fit made against it moved
+    /// windows that sat partly outside, or tall ones, each time the preview opened or closed.
+    fn settled(
+        &self,
+        frame: Frame,
+        page_scale: f64,
+        work: Option<Rect>,
+        hanging: f64,
+    ) -> Result<Frame, PlanError> {
+        check_frame(frame)?;
+        let new_and_too_large = self.published.is_none()
+            && work.is_some_and(|work| {
+                frame.width * page_scale > work.width || frame.height * page_scale > work.height
+            });
+        if new_and_too_large {
+            frame_from_css_hanging(frame, page_scale, work, hanging)
+        } else {
+            Ok(held_in_reach(frame, page_scale, work, hanging))
+        }
     }
 
     /// The user dragged a drawer's divider to `allocation`. Later layouts of this opening keep that
@@ -900,14 +927,7 @@ fn preview_growth(frame: Frame, preferred: f64, work: Option<Rect>, page_scale: 
     }
 }
 
-/// `frame_from_css` for a window whose right end may stay up to `hanging` (native logical units)
-/// beyond the work area.
-fn frame_from_css_hanging(
-    css: Frame,
-    page_scale: f64,
-    work: Option<Rect>,
-    hanging: f64,
-) -> Result<Frame, PlanError> {
+fn check_frame(css: Frame) -> Result<(), PlanError> {
     if !css.x.is_finite()
         || !css.y.is_finite()
         || !css.width.is_finite()
@@ -917,6 +937,37 @@ fn frame_from_css_hanging(
     {
         return Err(PlanError::Invalid("Window geometry is invalid"));
     }
+    Ok(())
+}
+
+/// A window that already has its place, widened to the right by a preview that may leave up to
+/// `hanging` (native logical units) of it beyond the work area's right edge. Nothing else about
+/// it changes: not its height, not its top edge, not a left edge outside the work area. The one
+/// move is the D134 limit: a widened window dragged further out than the preview's opening
+/// allowed comes back to the place that still shows `MIN_PREVIEW` of the preview. A window
+/// without such an allowance (no preview, or one floating over it) is returned as it is.
+fn held_in_reach(css: Frame, page_scale: f64, work: Option<Rect>, hanging: f64) -> Frame {
+    let Some(work) = work.filter(|_| hanging > 0.0) else {
+        return css;
+    };
+    // A window as wide as the work area plus its allowance gives a limit left of the work area;
+    // it is never pulled further left than the work area's edge.
+    let limit = (work.right() + hanging - css.width * page_scale).max(work.x);
+    Frame {
+        x: css.x.min(limit),
+        ..css
+    }
+}
+
+/// `frame_from_css` for a window whose right end may stay up to `hanging` (native logical units)
+/// beyond the work area.
+fn frame_from_css_hanging(
+    css: Frame,
+    page_scale: f64,
+    work: Option<Rect>,
+    hanging: f64,
+) -> Result<Frame, PlanError> {
+    check_frame(css)?;
     let Some(work) = work else {
         return Ok(css);
     };
@@ -2407,7 +2458,10 @@ mod tests {
         sim.user_move(75.);
         let closed = sim.run(workspace_preview(false));
         assert_eq!((closed.frame.x, closed.frame.width), (675., 840.));
+        // The window is as narrow as the work area (the user dragged it that narrow): a preview
+        // has no room beside the answer and takes its place.
         sim.work.width = 390. * 1.25;
+        sim.frame.width = 390.;
         let tiny = sim.run(workspace_preview(true));
         assert_eq!((tiny.sidebar_width, tiny.main_width), (0., 1.));
         assert_eq!(sim.run(workspace_preview(false)).frame.width, 390.);
@@ -2463,6 +2517,137 @@ mod tests {
                 "x = {x}"
             );
         }
+    }
+
+    #[test]
+    fn a_preview_never_changes_the_top_edge_or_the_height_of_the_window() {
+        // The work area spans 25..1025 vertically. Each window is one the user put there: hanging
+        // below the screen, above the work area, or taller than it.
+        for (name, y, height) in [
+            ("hangs below the screen", 600., 620.),
+            ("starts above the work area", -40., 620.),
+            ("is taller than the work area", 25., 1400.),
+            ("is taller and lower", 300., 1400.),
+            ("fills the work area", 25., 1000.),
+        ] {
+            // x = 100 gives the preview room to widen the window; x = 700 makes it float.
+            for x in [100., 700.] {
+                let (mut sim, _) = window_at(x);
+                sim.frame.y = y;
+                sim.frame.height = height;
+                for open in [true, true, false, true, false, false] {
+                    let layout = sim.run(workspace_preview(open));
+                    let name = format!("window {name}, x = {x}, open = {open}");
+                    assert_eq!((layout.frame.y, layout.frame.height), (y, height), "{name}");
+                    assert_eq!(layout.main_height, height, "{name}");
+                    assert_eq!(layout.frame.x, x, "{name}");
+                    assert_eq!(layout.preview_layout().main_height, height, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_partly_outside_the_work_area_stays_where_it_is_for_the_preview() {
+        // The work area is 0..1728 wide: -300 hangs off its left edge; 1200 and 1500 hang off its
+        // right edge, which leaves the preview no room to widen the window.
+        for (x, widened) in [(-300., true), (1200., false), (1500., false)] {
+            let (mut sim, base) = window_at(x);
+            assert_eq!(sim.frame.x, x);
+            for open in [true, false, true, false] {
+                let layout = sim.run(workspace_preview(open));
+                assert_eq!(layout.frame.x, x, "x = {x}, open = {open}");
+                let width = if open && widened { 1512. } else { 806. };
+                assert_eq!(layout.frame.width, width, "x = {x}, open = {open}");
+                if open {
+                    assert_eq!(layout.overlay, !widened, "x = {x}");
+                    // The columns are what the window has everywhere else on the screen.
+                    assert_eq!(
+                        (layout.main_width, layout.sidebar_width),
+                        (base.main_width, base.sidebar_width),
+                        "x = {x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_across_two_displays_is_not_fitted_to_whichever_one_counts_now() {
+        // A second display to the right and higher up: the window's width decides which of the
+        // two it is on, so one transaction can see one work area and the next the other.
+        let (mut sim, _) = window_at(100.);
+        let first = sim.work;
+        let second = Rect {
+            x: first.right(),
+            y: -391.,
+            width: 2560.,
+            height: 1440.,
+        };
+        sim.frame.y = 40.;
+        sim.frame.height = 1399.;
+        for work in [first, second, first, second] {
+            sim.work = work;
+            for open in [true, false] {
+                let layout = sim.run(workspace_preview(open));
+                assert_eq!(
+                    (layout.frame.x, layout.frame.y, layout.frame.height),
+                    (100., 40., 1399.),
+                    "open = {open}, work = {work:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_window_larger_than_the_work_area_is_fitted_once_and_then_left_alone() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        // A remembered size taller than the work area (the display it was made on was larger).
+        sim.frame = Frame {
+            x: 100.,
+            y: 300.,
+            width: 806.,
+            height: 1400.,
+        };
+        let first = sim.run(workspace_preview(false));
+        assert_eq!(
+            (first.frame.x, first.frame.y, first.frame.height),
+            (100., sim.work.y, sim.work.height)
+        );
+        // The user moves it afterwards; no later layout pulls it back.
+        sim.frame.y = 400.;
+        for open in [true, false, true, false] {
+            let layout = sim.run(workspace_preview(open));
+            assert_eq!(
+                (layout.frame.y, layout.frame.height),
+                (400., sim.work.height),
+                "open = {open}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_layout_keeps_the_frame_of_a_window_that_fits_the_work_area() {
+        // What a lossless reload hands over: a window the user left partly below the screen.
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame = Frame {
+            x: 100.,
+            y: 700.,
+            width: 806.,
+            height: 620.,
+        };
+        let first = sim.run(workspace_preview(false));
+        assert_eq!(
+            (
+                first.frame.x,
+                first.frame.y,
+                first.frame.width,
+                first.frame.height
+            ),
+            (100., 700., 806., 620.)
+        );
     }
 
     #[test]

@@ -150,6 +150,9 @@ private final class EmbeddedPreview {
     var findGeneration: UInt64 = 0
     var pendingFind: (() -> Void)?
     var submitWithBareEnter = false
+    // The view sits in a rounded card (a drawer) and shares its bottom right corner: that corner is rounded the same, or the square
+    // one sticks out of the card. 0 for a preview that fills its side of the window.
+    var cornerRadius: CGFloat = 0
     let keyCallback: KeyCallback
 
     init(window: NSWindow, requestID: String, keyCallback: @escaping KeyCallback) {
@@ -290,11 +293,27 @@ private final class EmbeddedPreview {
         if view === defaultView { view.previewItem = nil }
         path = nil
     }
-    func show(path: String, frame: NSRect, bareEnter: Bool) {
+    func roundCorner(_ target: NSView) {
+        if cornerRadius > 0 { target.wantsLayer = true }
+        guard let layer = target.layer, layer.cornerRadius != cornerRadius else { return }
+        layer.cornerRadius = cornerRadius
+        // CoreAnimation counts MinY from the top of a layer whose view is flipped and from the bottom of one that is not, whatever the
+        // superview is (AppKit flips the layer's geometry to make the view's own orientation the one on screen). The layer's
+        // `isGeometryFlipped` says nothing of that: it also follows the superview, and is not settled until the view is laid out.
+        layer.maskedCorners = target.isFlipped ? .layerMaxXMaxYCorner : .layerMaxXMinYCorner
+        layer.masksToBounds = cornerRadius > 0
+    }
+    func roundCorners() {
+        roundCorner(defaultView); roundCorner(pdf)
+        for (_, cached) in cachedViews { roundCorner(cached) }
+    }
+    func show(path: String, frame: NSRect, radius: CGFloat, bareEnter: Bool) {
         submitWithBareEnter = bareEnter
+        cornerRadius = radius
         let destination = self.path == path && pdfActive ? pdf.currentDestination : nil
         view.frame = frame
         pdf.frame = frame
+        roundCorners()
         if let destination { pdf.go(to: destination) }
         spinner.frame = NSRect(x: frame.midX - 16, y: frame.midY - 16, width: 32, height: 32)
         if self.path != path {
@@ -389,6 +408,7 @@ private final class EmbeddedPreview {
             if let state = states[path] { view.displayState = state }
         }
         view.frame = pdf.frame
+        roundCorner(view)
         view.isHidden = false
     }
     func close() {
@@ -421,19 +441,21 @@ func popupPreviewResizing(_ window: NSWindow?, _ enabled: Bool) {
 @_cdecl("ah_preview_update_view")
 func updatePreviewView(_ windowPointer: UnsafeMutableRawPointer, _ request: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>?,
                        _ x: Double, _ y: Double, _ width: Double, _ height: Double,
+                       _ insetRight: Double, _ insetBottom: Double, _ radius: Double,
                        _ bareEnter: Bool, _ keyCallback: @escaping KeyCallback) -> Bool {
     let window = Unmanaged<NSWindow>.fromOpaque(windowPointer).takeUnretainedValue()
     guard let content = popupPreviewParent(window) else { return false }
     let requestID = String(cString: request)
     let path = path.map { String(cString: $0) }
     // A queued DOM measurement must not undo an AppKit live-resize frame with an older
-    // width or height. The merged preview is anchored to the canvas's right and bottom.
+    // width or height. The merged preview is anchored to the canvas's right and bottom, at the
+    // distance the page measured: none for a preview that fills its side, a card's inset for a drawer.
     let responsive = popupCanvasIsResponsive(window)
     let frame = NSRect(x: x, y: content.isFlipped ? y : content.bounds.height - y - height,
-                       width: responsive ? max(0, content.bounds.width - x) : width,
-                       height: responsive ? max(0, content.bounds.height - y) : height)
-    applyPreviewUpdate(window: window, requestID: requestID, path: path,
-                       frame: frame, bareEnter: bareEnter, keyCallback: keyCallback)
+                       width: responsive ? max(0, content.bounds.width - x - insetRight) : width,
+                       height: responsive ? max(0, content.bounds.height - y - insetBottom) : height)
+    applyPreviewUpdate(window: window, requestID: requestID, path: path, frame: frame, radius: CGFloat(radius),
+                       bareEnter: bareEnter, keyCallback: keyCallback)
     return path == nil || nativePreviews[ObjectIdentifier(window)] != nil
 }
 
@@ -446,7 +468,7 @@ private func pruneReleasedPreviews() {
     }
 }
 
-private func applyPreviewUpdate(window: NSWindow, requestID: String, path: String?, frame: NSRect,
+private func applyPreviewUpdate(window: NSWindow, requestID: String, path: String?, frame: NSRect, radius: CGFloat,
                                 bareEnter: Bool, keyCallback: @escaping KeyCallback) {
     pruneReleasedPreviews()
     let key = ObjectIdentifier(window)
@@ -459,7 +481,7 @@ private func applyPreviewUpdate(window: NSWindow, requestID: String, path: Strin
     let preview = nativePreviews[key]
         ?? EmbeddedPreview(window: window, requestID: requestID, keyCallback: keyCallback)
     nativePreviews[key] = preview
-    preview.show(path: path, frame: frame, bareEnter: bareEnter)
+    preview.show(path: path, frame: frame, radius: radius, bareEnter: bareEnter)
     popupPreviewResizing(window, popupCanvasIsResponsive(window))
 }
 

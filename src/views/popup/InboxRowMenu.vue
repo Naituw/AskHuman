@@ -14,6 +14,10 @@ const props = withDefaults(defineProps<{
   secondary?: boolean;
   /** The toolbar button that opened this menu, for dismissal and focus return. */
   anchor?: HTMLElement;
+  /** The menu starts at `x` instead of ending there, for a button whose menu hangs from its left edge. */
+  alignStart?: boolean;
+  /** The press that dismisses the menu does nothing else: the click it ends in is not passed on to what is under it. */
+  modal?: boolean;
   devices?: boolean;
   /** Another menu of the workspace look (`ws-menu` in `styles/workspace-shared.css`). */
   menuClass?: string;
@@ -34,7 +38,7 @@ const MARGIN = 8;
 function place() {
   const box = menu.value?.getBoundingClientRect();
   if (!box || box.width === 0) return;
-  const x = props.anchor ? props.x - box.width : props.x;
+  const x = props.anchor && !props.alignStart ? props.x - box.width : props.x;
   const left = props.devices && props.anchor ? props.anchor.parentElement!.getBoundingClientRect().left + MARGIN : MARGIN;
   at.value = {
     left: Math.max(left, Math.min(x, window.innerWidth - box.width - MARGIN)),
@@ -60,7 +64,22 @@ function onKey(event: KeyboardEvent) {
   all[(index + (event.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
 }
 function outside(event: PointerEvent) {
-  if (!menu.value?.contains(event.target as Node) && !props.anchor?.contains(event.target as Node)) close();
+  if (menu.value?.contains(event.target as Node) || props.anchor?.contains(event.target as Node)) return;
+  close();
+  if (props.modal) holdBack();
+}
+// The press that dismisses a modal menu is the menu's: the click it ends in never reaches what lies under the pointer, which is
+// the scrim of a drawer that would close with it. The click follows the release at once, so the guard goes with the next turn.
+function holdBack() {
+  const stop = (click: MouseEvent) => { click.stopPropagation(); click.preventDefault(); };
+  const release = () => {
+    window.removeEventListener("pointerup", release, true);
+    window.removeEventListener("pointercancel", release, true);
+    setTimeout(() => window.removeEventListener("click", stop, true), 0);
+  };
+  window.addEventListener("click", stop, { capture: true, once: true });
+  window.addEventListener("pointerup", release, true);
+  window.addEventListener("pointercancel", release, true);
 }
 onMounted(async () => {
   window.addEventListener("keydown", onKey, true);
