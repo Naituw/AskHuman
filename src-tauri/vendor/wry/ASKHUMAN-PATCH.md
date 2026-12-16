@@ -2,7 +2,8 @@
 
 Source: crates.io `wry` 0.55.1, Apache-2.0 OR MIT. The release archive has SHA-256
 `186f9871daa55fd9c016578b810d149de58367113db7fb72b462d2323ce19514`.
-The source, manifest, examples and licenses are from that archive.
+The source, manifest, examples and licenses are from that archive. The manifest has one addition, the lint table
+described below.
 
 The only code change is in `src/wkwebview/mod.rs`. Only call the macOS application
 activation APIs on WebView construction when `attributes.focused` is true. Tauri
@@ -11,6 +12,11 @@ an unfocused window can bring a different window of the same process to the fron
 and take typing away from the user's editor. In particular this affects the first
 creation of both the inbox reminder and its transparent animation window. The Tao
 launch setting covers a different point in the application lifecycle.
+
+The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
+dependencies but prints it for `path` dependencies such as this copy, so every build repeated 19 warnings of
+upstream code (constants deprecated by newer objc2 releases, `unsafe` blocks that objc2 made redundant, unused
+items). The table gives back what an unvendored `wry` would show, which is nothing. It changes no code.
 
 Keep the default focused path, first responder setup and explicit user focus intact.
 Remove this patch and the workspace exclusion once Tauri resolves a Wry version

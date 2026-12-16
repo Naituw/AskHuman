@@ -21,5 +21,10 @@ and no cache borrow is held while AppKit runs. Other platforms are unchanged.
 
 Regression: `cargo run --manifest-path src-tauri/Cargo.toml --example popup_window_drag_regression --features custom-protocol`.
 
+The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
+dependencies but prints it for `path` dependencies such as this copy, so every build repeated 20 warnings of
+upstream code (constants deprecated by newer objc2 releases, `unsafe` blocks that objc2 made redundant, dead
+code). The table gives back what an unvendored `tao` would show, which is nothing. It changes no code.
+
 Keep the version pinned to the vendored release. Remove this patch once the upstream version used
 by Tauri preserves a valid original mouse-down event across IPC and passes this regression.
