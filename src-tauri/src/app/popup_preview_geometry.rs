@@ -69,12 +69,12 @@ pub const MIN_PREVIEW: f64 = 320.0;
 /// (D138). That strip is the scrim the user clicks to close the preview.
 pub const OVERLAY_SCRIM: f64 = 160.0;
 /// A preview whose window hangs off the right edge of the screen keeps at least this share of its
-/// width on the screen (D148), so at most a third of it is cut.
+/// width on the screen (D149), so at most a third of it is cut.
 pub const HANG_KEEP: f64 = 2.0 / 3.0;
-/// ... and at most this many points of it are cut, however wide the preview is (D148).
+/// ... and at most this many points of it are cut, however wide the preview is (D149).
 pub const MAX_HANG: f64 = 240.0;
 /// A window that grows only to the right edge of the screen gives the preview at least this share
-/// of the width it would have had with all the room it asked for (D148).
+/// of the width it would have had with all the room it asked for (D149).
 pub const EDGE_SHARE: f64 = 0.5;
 /// How wide a preview that floats over a window `window` wide is when it asks for `asked`: as
 /// wide as asked, but never wider than the window less the scrim, and never narrower than a preview
@@ -82,7 +82,7 @@ pub const EDGE_SHARE: f64 = 0.5;
 pub fn drawer_width(window: f64, asked: f64) -> f64 {
     asked.min(window - OVERLAY_SCRIM).max(MIN_PREVIEW)
 }
-/// How much of a preview `width` wide may hang off the right edge of the screen (D134, D148): a
+/// How much of a preview `width` wide may hang off the right edge of the screen (D134, D149): a
 /// third of it at most, never more than `MAX_HANG`, and never so much that less than `MIN_PREVIEW`
 /// stays on the screen.
 pub fn hang_allowance(width: f64) -> f64 {
@@ -92,7 +92,7 @@ pub fn hang_allowance(width: f64) -> f64 {
         .max(0.0)
 }
 /// How far the window of the persistent inbox widens to the right for a preview that asks for
-/// `preferred` wide, in CSS pixels (D134, D146, D148). The window's left edge is `x` in native
+/// `preferred` wide, in CSS pixels (D134, D146, D149). The window's left edge is `x` in native
 /// logical units and its width is `width` CSS pixels; `work` is the work area it is on. Zero means
 /// the window stays as it is and the preview floats over it (D138).
 ///

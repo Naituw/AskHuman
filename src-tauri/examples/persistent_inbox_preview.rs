@@ -48,7 +48,7 @@ fn review_attachment(
     let target = if open {
         // The left edge never moves. The window grows by the preview, hangs off the screen a
         // little, or grows only to the screen's edge, exactly as the persistent window does: it is
-        // the same rule (`preview_growth`, D134, D146 and D148).
+        // the same rule (`preview_growth`, D134, D146 and D149).
         let growth = geometry::preview_growth(pos.x, size.width, width, Some(work), 1.);
         state.opened = growth > 0.;
         size.width + growth
