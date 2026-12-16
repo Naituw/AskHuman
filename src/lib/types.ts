@@ -1209,6 +1209,11 @@ export interface HistoryOpenRequest {
   all: boolean;
   project?: string | null;
   target?: HistoryOpenTarget | null;
+  /**
+   * A neutral open (the persistent window's sidebar button): the window shows what the last one showed when it closed.
+   * An open window is not asked at all, it is only brought forward.
+   */
+  keep?: boolean;
 }
 
 /** History window init payload. */

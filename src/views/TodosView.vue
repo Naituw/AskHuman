@@ -21,6 +21,7 @@ import { absoluteTimeLabel, relativeTimeLabel } from "../lib/relativeTime";
 import SyncFooter from "./todos/SyncFooter.vue";
 import TodosSidebar from "./todos/TodosSidebar.vue";
 import { useSyncStatus } from "./todos/useSyncStatus";
+import { readTodosMemory, writeTodosMemory } from "./todos/viewMemory";
 import type { SyncAction } from "./todos/syncState";
 import {
   ALL_KEY,
@@ -127,6 +128,8 @@ async function createTaskFrom(e: TodoEntry): Promise<void> {
 
 const projects = ref<TodoProjectInfo[]>([]);
 const selected = ref<string>("");
+/** A neutral open of a fresh window: the first project list puts the selection back as it was left. */
+let restoreOnLoad = false;
 const entries = ref<TodoEntry[]>([]);
 const selectedTodoId = ref<string | null>(null);
 
@@ -395,6 +398,15 @@ function doneByLabel(h: TodoDoneEntry): string {
 
 /** Apply a project candidate list without clobbering an existing selection. */
 function applyProjects(list: TodoProjectInfo[]): void {
+  if (restoreOnLoad) {
+    // Only what still exists comes back; a project that is gone leaves the default (the first of the list).
+    restoreOnLoad = false;
+    const memory = readTodosMemory();
+    if (memory) {
+      if (list.some((p) => p.key === memory.project)) selected.value = memory.project;
+      showAll.value = memory.all;
+    }
+  }
   // 预选项目不在候选中（如 daemon 刚退、agent 项目未入 workspace 索引）→ 兜底追加，保持选中稳定。
   if (selected.value && !list.some((p) => p.key === selected.value)) {
     list = list.concat({
@@ -468,6 +480,12 @@ watch(
   },
   { immediate: true }
 );
+
+// How the window is left is remembered, so a neutral open can bring it back (`applyProjects`). Nothing is written before
+// the first load: the defaults it starts from would replace the memory before it was read.
+watch([selected, showAll, loaded], () => {
+  if (loaded.value && selected.value) writeTodosMemory({ all: showAll.value, project: selected.value });
+});
 
 // A completed pull can bring a Mac or a repository without touching todos.json.
 watch(
@@ -1457,6 +1475,8 @@ onMounted(async () => {
   const params = new URLSearchParams(window.location.search);
   const preselect = params.get("project");
   if (preselect) selected.value = preselect;
+  // A neutral open (the persistent window's sidebar button) names no project: the window comes back as it was left.
+  restoreOnLoad = !preselect && params.get("keep") === "1";
   // 设置变更实时生效（主题/语言/提交快捷键与设置窗口同宿主进程广播）。
   unlistenSettings = await listen<{
     theme?: ThemeMode;
