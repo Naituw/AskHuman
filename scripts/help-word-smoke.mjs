@@ -39,10 +39,7 @@ function assertSame(a, b, what) {
 
 try {
   const agentHelp = run('--agent-help');
-  const generalHelp = run('--help');
   assert.equal(agentHelp.status, 0);
-  assert.equal(generalHelp.status, 0);
-  assert.notEqual(agentHelp.stdout, generalHelp.stdout);
 
   // The bare word: how to ask.
   for (const word of ['help', 'Help', 'HELP']) assertSame(run(word), agentHelp, word);
@@ -54,9 +51,9 @@ try {
   assertSame(run('help', 'TODO'), run('todo', 'help'), 'help TODO');
   assertSame(run('help', 'todo', 'add'), run('todo', 'help', 'add'), 'help todo add');
 
-  // Subcommands with no help of their own, and anything else: the general help.
+  // Subcommands with no help of their own, and anything else: how to ask, like the bare word.
   for (const word of ['away', 'daemon', 'update', 'mcp', 'cursor', 'nonsense']) {
-    assertSame(run('help', word), generalHelp, `help ${word}`);
+    assertSame(run('help', word), agentHelp, `help ${word}`);
   }
 
   // Nothing above started a daemon or a GUI host.

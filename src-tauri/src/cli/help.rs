@@ -539,8 +539,8 @@ pub fn version_text() -> String {
 
 /// The subcommands that answer `<subcommand> help` with a usage text of their own, which is what
 /// `AskHuman help <subcommand>` shows (docs/specs/ask-call-shapes.md D19). The others (`away`,
-/// `daemon`, `update`, `mcp`, `cursor`) have no help of their own: their lines in the general help
-/// are all there is, and `AskHuman help <them>` shows that.
+/// `daemon`, `update`, `mcp`, `cursor`) have no help of their own, so `AskHuman help <them>` is
+/// answered like `AskHuman help <any other word>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpTopic {
     Agents,
@@ -572,13 +572,12 @@ impl HelpTopic {
 /// What a command line that starts with the word `help` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelpRequest {
-    /// `AskHuman help`: how to ask, which is what an Agent that types it is after (the text of
+    /// `AskHuman help`, and `AskHuman help <word>` for any word that names no subcommand with a help
+    /// of its own: how to ask, which is what an Agent that types it is after (the text of
     /// `--agent-help`).
     Asking,
     /// `AskHuman help <subcommand> [more…]`: what `<subcommand> help [more…]` prints.
     Topic { topic: HelpTopic, rest: Vec<String> },
-    /// `AskHuman help <anything else>`: the general help of `--help`, which lists every command.
-    General,
 }
 
 /// Reads `args` (the command line without the program name) as a request for help.
@@ -599,15 +598,12 @@ pub fn help_request(args: &[String], from_mcp: impl FnOnce() -> bool) -> Option<
     if from_mcp() {
         return None;
     }
-    Some(match rest.split_first() {
-        None => HelpRequest::Asking,
-        Some((word, more)) => match HelpTopic::parse(word) {
-            Some(topic) => HelpRequest::Topic {
-                topic,
-                rest: more.to_vec(),
-            },
-            None => HelpRequest::General,
+    Some(match rest.first().and_then(|word| HelpTopic::parse(word)) {
+        Some(topic) => HelpRequest::Topic {
+            topic,
+            rest: rest[1..].to_vec(),
         },
+        None => HelpRequest::Asking,
     })
 }
 
@@ -962,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn help_with_any_other_word_shows_the_general_help() {
+    fn help_with_any_other_word_asks_for_how_to_ask() {
         // Subcommands that have no help of their own, and words that are no subcommand at all.
         for word in [
             "away",
@@ -976,13 +972,13 @@ mod tests {
         ] {
             assert_eq!(
                 request(&["help", word]),
-                Some(HelpRequest::General),
+                Some(HelpRequest::Asking),
                 "{word:?}"
             );
         }
         assert_eq!(
             request(&["help", "nonsense", "todo"]),
-            Some(HelpRequest::General)
+            Some(HelpRequest::Asking)
         );
     }
 

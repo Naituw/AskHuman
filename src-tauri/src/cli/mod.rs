@@ -167,7 +167,6 @@ fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
     use help::{HelpRequest, HelpTopic};
     match request {
         HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on())),
-        HelpRequest::General => print_line(&help::help_text(lang, notes_on())),
         HelpRequest::Topic { topic, rest } => {
             // Run the subcommand as if `<subcommand> help [more…]` had been typed, so what it
             // prints is exactly what it prints for that.
