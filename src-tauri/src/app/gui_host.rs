@@ -3214,6 +3214,8 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
         unpin_hosted_windows_if_not_needed(app, cfg);
     }
     let new_lang = Lang::resolve(&cfg.general.language);
+    // The application menu's wording and its "Open AskHuman" entry follow these two settings.
+    super::app_menu::refresh(app, new_lang, persistent);
     let new_mode = cfg.general.menu_bar_icon;
     let old_mode = state.mode();
     *state.lang.lock().unwrap() = new_lang;
