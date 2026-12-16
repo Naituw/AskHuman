@@ -5,9 +5,6 @@
 mod geometry;
 
 #[cfg(target_os = "macos")]
-const MIN_PREVIEW: f64 = 320.;
-
-#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct ReviewWindow {
     wide: Option<f64>,
@@ -49,19 +46,10 @@ fn review_attachment(
         ..Rect::default()
     };
     let target = if open {
-        // The left edge never moves. The window grows by the preview when the screen can show at
-        // least the smallest one, even if its right end then hangs off the screen. That is 320, or
-        // a third of the preview when it is wider than 960 (`preview_growth` in
-        // popup_inbox_geometry.rs, D134 and D146).
-        let wanted = width.max(MIN_PREVIEW) + geometry::DIVIDER;
-        let growth = wanted.min(work.width - size.width);
-        let room = work.right() - pos.x - size.width;
-        let shown = growth.min(room) - geometry::DIVIDER;
-        let growth = if shown >= MIN_PREVIEW.max((growth - geometry::DIVIDER) / 3.) {
-            growth
-        } else {
-            0.
-        };
+        // The left edge never moves. The window grows by the preview, hangs off the screen a
+        // little, or grows only to the screen's edge, exactly as the persistent window does: it is
+        // the same rule (`preview_growth`, D134, D146 and D148).
+        let growth = geometry::preview_growth(pos.x, size.width, width, Some(work), 1.);
         state.opened = growth > 0.;
         size.width + growth
     } else if opened {

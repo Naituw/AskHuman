@@ -1,25 +1,19 @@
 //! Left queue, normal answer area and right attachment preview share one geometry transaction.
 use super::popup_preview::{Controller, Layout, SizeProjection};
-use super::popup_preview_geometry::{Rect, Side};
+use super::popup_preview_geometry::{
+    drawer_width, hang_allowance, preview_growth, Rect, Side, MIN_PREVIEW, OVERLAY_SCRIM,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, PhysicalSize, WebviewWindow, Window};
 const GAP: f64 = 6.0;
-/// The narrowest attachment preview and the narrowest answer a layout keeps usable.
-const MIN_PREVIEW: f64 = 320.0;
+/// The narrowest answer a layout keeps usable.
 const MIN_ANSWER: f64 = 360.0;
-/// The smallest share of itself that a preview must show on the screen for the window to widen
-/// for it (D146). A strip of `MIN_PREVIEW` is too little once the preview is wide enough that the
-/// strip is less than this share of it.
-const MIN_SHARE: f64 = 1.0 / 3.0;
 /// The preview width before anyone chose one.
 const DEFAULT_PREVIEW: f64 = 700.0;
 /// A window narrower than this has no room for an answer and a preview at once, and an open
 /// preview takes the answer's place until the user goes back to it.
 const COVER_BELOW: f64 = 719.0;
-/// What a preview that floats over the window leaves visible at the window's left edge (D138).
-/// That strip is the scrim the user clicks to close the preview.
-const OVERLAY_SCRIM: f64 = 160.0;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,11 +329,7 @@ fn overlay_regions(width: f64, sidebar: f64, drawer: f64) -> (f64, f64, f64) {
         return cover_regions(width);
     }
     let (main, left, _) = workspace_regions(width, sidebar, false, 0.0);
-    (
-        main,
-        left,
-        drawer.min(width - OVERLAY_SCRIM).max(MIN_PREVIEW),
-    )
+    (main, left, drawer_width(width, drawer))
 }
 
 /// How the columns of an open preview are decided.
@@ -390,10 +380,12 @@ impl Geometry {
     }
 
     /// The window the open or closed preview asks for. The window never moves for the preview
-    /// (D134): it widens to the right as the room there allows, and may even hang off the screen's
-    /// right edge, but only far enough that the preview still shows `least_shown` of itself. The
-    /// preview changes the window's width and nothing else (D139): its top-left corner and its
-    /// height are the user's, wherever they put them, so they are not fitted to a work area here.
+    /// (D134): it widens to the right as the room there allows. It may hang off the screen's right
+    /// edge by a little (`hang_allowance`), or grow only to that edge and give the preview what is
+    /// there; where neither shows enough of the preview it does not widen at all and the preview
+    /// floats over it (`preview_growth`, D148). The preview changes the window's width and nothing
+    /// else (D139): its top-left corner and its height are the user's, wherever they put them, so
+    /// they are not fitted to a work area here.
     fn workspace_target(&mut self, native: Native, right: f64) -> Result<Frame, PlanError> {
         let Native {
             mut frame,
@@ -419,19 +411,19 @@ impl Geometry {
         }
         if self.workspace_base.is_none() {
             self.workspace_base = Some(frame);
-            let growth = preview_growth(frame, right, work, page_scale);
+            let growth = preview_growth(frame.x, frame.width, right, work, page_scale);
             self.preview_overlay = growth == 0.0;
             self.drawer = None;
             frame.width += growth;
         }
-        // Only a window that widened may hang off the edge, and by no more than its opening
-        // allowed. One whose preview floats over it stays exactly where it is.
+        // Only a window that widened may hang off the edge, and by no more than the preview it
+        // gave room to allows. One whose preview floats over it stays exactly where it is.
         let base = self.workspace_base.map_or(frame.width, |base| base.width);
         let hanging = if self.preview_overlay {
             0.0
         } else {
             let preview = frame.width - base - GAP;
-            (preview - least_shown(preview)).max(0.0) * page_scale
+            hang_allowance(preview) * page_scale
         };
         self.settled(frame, page_scale, work, hanging)
     }
@@ -914,33 +906,6 @@ fn frame_from_css(css: Frame, page_scale: f64, work: Option<Rect>) -> Result<Fra
     frame_from_css_hanging(css, page_scale, work, 0.0)
 }
 
-/// The least of a preview that is `width` wide that has to show on the screen for the window to
-/// widen for it (D134, D146): `MIN_PREVIEW`, or `MIN_SHARE` of `width` when that is more. A wide
-/// preview cut to a strip of `MIN_PREVIEW` would show too little of itself to be worth a window
-/// that hangs off the screen, so it floats over the window instead.
-fn least_shown(width: f64) -> f64 {
-    MIN_PREVIEW.max(width * MIN_SHARE)
-}
-
-/// How far the window widens to the right to give the preview its preferred width (D134), in CSS
-/// pixels. Zero when the window stays as it is: the work area to its right cannot show at least
-/// `least_shown` of the preview, or the work area is too narrow to widen the window by that much.
-fn preview_growth(frame: Frame, preferred: f64, work: Option<Rect>, page_scale: f64) -> f64 {
-    let wanted = preferred.max(MIN_PREVIEW) + GAP;
-    let Some(work) = work else {
-        return wanted;
-    };
-    // The window never becomes wider than the work area.
-    let growth = wanted.min(work.width / page_scale - frame.width);
-    let room = (work.right() - frame.x) / page_scale - frame.width;
-    // What the screen would show of the preview, against the width the preview would have.
-    if growth.min(room) - GAP >= least_shown(growth - GAP) {
-        growth
-    } else {
-        0.0
-    }
-}
-
 fn check_frame(css: Frame) -> Result<(), PlanError> {
     if !css.x.is_finite()
         || !css.y.is_finite()
@@ -957,9 +922,9 @@ fn check_frame(css: Frame) -> Result<(), PlanError> {
 /// A window that already has its place, widened to the right by a preview that may leave up to
 /// `hanging` (native logical units) of it beyond the work area's right edge. Nothing else about
 /// it changes: not its height, not its top edge, not a left edge outside the work area. The one
-/// move is the D134 limit: a widened window dragged further out than the preview's opening
-/// allowed comes back to the place that still shows `least_shown` of the preview. A window
-/// without such an allowance (no preview, or one floating over it) is returned as it is.
+/// move is the D134 limit: a widened window dragged further out than its preview allows
+/// (`hang_allowance`) comes back to the place that hangs by exactly that much. A window without
+/// such an allowance (no preview, or one floating over it) is returned as it is.
 fn held_in_reach(css: Frame, page_scale: f64, work: Option<Rect>, hanging: f64) -> Frame {
     let Some(work) = work.filter(|_| hanging > 0.0) else {
         return css;
@@ -2483,8 +2448,9 @@ mod tests {
     }
 
     /// A persistent window 806 wide (Sidebar and the default answer) at `x`, preview closed. The
-    /// work area is 1728 wide, so the preview's 706 fit to the right of it up to `x` = 216 and 326
-    /// of them up to `x` = 596.
+    /// work area is 1728 wide, so the preview's 706 fit to the right of it up to `x` = 216, all but
+    /// the 233 that may hang off the screen up to `x` = 449, and the 356 that a window held to the
+    /// screen's edge needs up to `x` = 566.
     fn window_at(x: f64) -> (Sim, Allocation) {
         let mut sim = Sim::new();
         sim.geometry.workspace = true;
@@ -2495,126 +2461,187 @@ mod tests {
         (sim, base)
     }
 
+    /// How an opening preview is held, in the order the rule tries them (D148).
+    #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+    enum How {
+        Full,
+        Hanging,
+        Edge,
+        Floating,
+    }
+
+    /// How `open`, the layout of a window whose left edge is at `x` (native units) on a work area
+    /// `work` wide, holds a preview whose own width is `own`. `zoom` is the page scale.
+    fn how(open: &Allocation, x: f64, work: f64, own: f64, zoom: f64) -> How {
+        // A window too narrow for a drawer is covered instead, which is also not widening it.
+        if open.limited {
+            How::Floating
+        } else if x + open.frame.width * zoom > work + 1e-6 {
+            How::Hanging
+        } else if open.preview_width < own - 1e-6 {
+            How::Edge
+        } else {
+            How::Full
+        }
+    }
+
     #[test]
     fn opening_the_preview_never_moves_the_window() {
-        // (x, the window widens, how far it then hangs off the right edge)
-        for (x, widened, hang) in [
-            (0., true, 0.),
-            (216., true, 0.),
-            (217., true, 1.),
-            (400., true, 184.),
-            (596., true, 380.),
-            (597., false, 0.),
-            (800., false, 0.),
-            (922., false, 0.),
+        // (x, the window's width once open, how far it then hangs off the right edge, the
+        // preview's width)
+        for (x, width, hang, preview) in [
+            // The whole preview fits.
+            (0., 1512., 0., 700.),
+            (216., 1512., 0., 700.),
+            // Up to a third of it hangs off the screen.
+            (217., 1512., 1., 700.),
+            (400., 1512., 184., 700.),
+            (449., 1512., 233., 700.),
+            // Too much would hang: the window grows only to the screen's edge, and the preview is
+            // what is left of it, whole.
+            (450., 1278., 0., 466.),
+            (500., 1228., 0., 416.),
+            (566., 1162., 0., 350.),
+            // Not even half of it fits: the preview floats over the window.
+            (567., 806., 0., 646.),
+            (800., 806., 0., 646.),
+            (922., 806., 0., 646.),
         ] {
             let (mut sim, _) = window_at(x);
             let open = sim.run(workspace_preview(true));
+            let floats = width == 806.;
             assert_eq!(open.frame.x, x, "x = {x}");
-            assert_eq!(
-                open.frame.width,
-                if widened { 1512. } else { 806. },
-                "x = {x}"
-            );
+            assert_eq!(open.frame.width, width, "x = {x}");
             assert_eq!(
                 (open.frame.x + open.frame.width - 1728.).max(0.),
                 hang,
                 "x = {x}"
             );
-            assert_eq!(open.limited, !widened, "x = {x}");
-            assert_eq!(open.overlay, !widened, "x = {x}");
-            // Either way the answer and the Sidebar keep the columns they had; the preview is a
-            // column of its own, or a drawer that leaves 160 of the window to its scrim.
+            assert_eq!(open.limited, floats, "x = {x}");
+            assert_eq!(open.overlay, floats, "x = {x}");
             assert_eq!(
-                (open.main_width, open.sidebar_width, open.preview_width),
-                (560., 240., if widened { 700. } else { 646. }),
+                open.preview_layout().side,
+                if floats { Side::Overlay } else { Side::Right },
                 "x = {x}"
             );
-        }
-    }
-
-    #[test]
-    fn a_preview_the_screen_would_show_less_than_a_third_of_floats_over_the_window() {
-        // A preview must show 320 of itself on the screen, or a third of its own width when that
-        // is more (D146); its divider is 6 more. Which width is its own: the one the window gives
-        // it, the width asked for unless the work area is too narrow to widen the window by that
-        // much. The window is 806 wide, so with the work area at `work` it can widen by
-        // `work - 806` at most, and the room to its right is `work - 806 - x`.
-        // (the work area's width, the width asked for, x, whether the window widens)
-        for (work, preferred, x, widened) in [
-            // The boundary at the default width, which D134 set: 326 of room is the least.
-            (3008., 700., 1876., true),
-            (3008., 700., 1877., false),
-            // 960 is the width whose third is 320: nothing changes up to it.
-            (3008., 960., 1876., true),
-            (3008., 960., 1877., false),
-            // 1200 asks for 400 of it to show, 406 with the divider: the room ends at x = 1796.
-            (3008., 1200., 1795., true),
-            (3008., 1200., 1797., false),
-            // 1400 asks for 466.67: x = 1729 leaves 473 of room and x = 1730 leaves 472.
-            (3008., 1400., 0., true),
-            (3008., 1400., 1729., true),
-            (3008., 1400., 1730., false),
-            (3008., 1400., 1876., false),
-            // The window can only widen to the work area: the preview is 2196 wide, not 3000.
-            (3008., 3000., 1463., true),
-            (3008., 3000., 1465., false),
-            // A work area that never gives the preview more than 916 is judged by that, not by
-            // the 1400 asked for: the boundary is the one at 700.
-            (1728., 1400., 596., true),
-            (1728., 1400., 597., false),
-        ] {
-            let name = format!("{work} wide, preview {preferred}, window at {x}");
-            let (mut sim, _) = window_at(x);
-            sim.work.width = work;
-            sim.geometry.preferred_preview = Some(preferred);
-            let open = sim.run(workspace_preview(true));
-            let growth = (preferred + 6.).min(work - 806.);
-            let least = 320f64.max((growth - 6.) / 3.);
-            assert_eq!(open.frame.x, x, "{name}");
-            assert_eq!(open.overlay, !widened, "{name}");
-            assert_eq!(open.limited, !widened, "{name}");
-            if widened {
-                assert_eq!(open.frame.width, 806. + growth, "{name}");
-                assert_eq!(open.preview_width, growth - 6., "{name}");
-                // What the screen shows of it is the least or more.
-                let hang = (open.frame.x + open.frame.width - work).max(0.);
-                let shown = open.preview_width - hang;
-                assert!(shown >= least, "{name}: {shown} < {least}");
-            } else {
-                // The window stays as it is, and the preview is a drawer as wide as the window
-                // leaves it room for, with 160 left of it to click on.
-                assert_eq!(open.frame.width, 806., "{name}");
-                assert_eq!(open.preview_width, preferred.min(806. - 160.), "{name}");
-            }
-            // The answer and the Sidebar do not depend on which of the two it is.
+            // However it is held, the answer and the Sidebar keep the columns they had; the
+            // preview is a column of its own, or a drawer that leaves 160 of the window to its
+            // scrim.
             assert_eq!(
-                (open.main_width, open.sidebar_width),
-                (560., 240.),
-                "{name}"
+                (open.main_width, open.sidebar_width, open.preview_width),
+                (560., 240., preview),
+                "x = {x}"
             );
-            // The width the user asked for is not changed by a layout that could not give it.
-            assert_eq!(sim.geometry.preferred_preview, Some(preferred), "{name}");
+            // What the user prefers is not changed by a layout that could not give it.
+            assert_eq!(sim.geometry.preferred_preview, Some(700.), "x = {x}");
         }
     }
-
     #[test]
-    fn a_zoomed_page_judges_the_least_of_a_preview_in_its_own_pixels() {
+    fn a_preview_is_held_by_how_much_of_it_the_screen_would_show() {
+        // The window is 806 wide, so with the work area at `work` it can widen by `work - 806` at
+        // most, which is where the preview's own width comes from: the width asked for unless the
+        // work area leaves less. The room to the right of the window is `work - 806 - x`; the
+        // preview needs all of its own width to be full, all but a third of it (at most 240) to
+        // hang, and half of it (at least 320, at most the 646 of a drawer) to reach the edge.
+        // (the work area's width, the width asked for, the last x that is full, hanging, at the edge)
+        for (work, preferred, last) in [
+            // The default width: 700 own, 233.33 may hang, 350 are needed.
+            (3008., 700., [1496., 1729., 1846.]),
+            // At 960 the cap of 240 already binds (a third would be 320), and half is 480.
+            (3008., 960., [1236., 1476., 1716.]),
+            // A wide preview: the cap of 240 binds before a third (467) does.
+            (3008., 1400., [796., 1036., 1550.]),
+            // So wide that half of it (1098) is more than the drawer's 646.
+            (3008., 3000., [0., 240., 1550.]),
+            // The preview is judged by the 916 that this work area leaves it, not by the 1400
+            // asked for.
+            (1728., 1400., [0., 240., 458.]),
+            // A work area that leaves 628: half of it is under 320, so 320 is what the edge needs.
+            (1440., 2400., [0., 209., 308.]),
+            (1440., 700., [0., 209., 308.]),
+        ] {
+            let own = (preferred + 6f64).min(work - 806.) - 6.;
+            let [full, hanging, edge] = last;
+            for (x, expected) in [
+                (full, How::Full),
+                (full + 1., How::Hanging),
+                (hanging, How::Hanging),
+                (hanging + 1., How::Edge),
+                (edge, How::Edge),
+                (edge + 1., How::Floating),
+                (work - 806., How::Floating),
+            ] {
+                let name = format!("{work} wide, preview {preferred}, window at {x}");
+                let (mut sim, _) = window_at(x);
+                sim.work.width = work;
+                sim.geometry.preferred_preview = Some(preferred);
+                let open = sim.run(workspace_preview(true));
+                assert_eq!(open.frame.x, x, "{name}");
+                assert_eq!(how(&open, x, work, own, 1.), expected, "{name}");
+                assert_eq!(open.limited, expected == How::Floating, "{name}");
+                match expected {
+                    How::Floating => {
+                        // The window stays as it is, and the preview is a drawer as wide as the
+                        // window leaves it room for, with 160 left of it to click on.
+                        assert_eq!(open.frame.width, 806., "{name}");
+                        assert_eq!(open.preview_width, preferred.min(806. - 160.), "{name}");
+                    }
+                    How::Edge => {
+                        // The window ends on the edge and the preview has all that is left.
+                        assert_eq!(x + open.frame.width, work, "{name}");
+                        assert_eq!(open.preview_width, work - x - 806. - 6., "{name}");
+                    }
+                    How::Hanging | How::Full => {
+                        assert_eq!(open.frame.width, 806. + own + 6., "{name}");
+                        assert_eq!(open.preview_width, own, "{name}");
+                    }
+                }
+                // The answer and the Sidebar do not depend on which of them it is.
+                assert_eq!(
+                    (open.main_width, open.sidebar_width),
+                    (560., 240.),
+                    "{name}"
+                );
+                // The width the user asked for is not changed by a layout that could not give it.
+                assert_eq!(sim.geometry.preferred_preview, Some(preferred), "{name}");
+            }
+        }
+    }
+    #[test]
+    fn a_zoomed_page_judges_a_preview_in_its_own_pixels() {
         // The window's width and the preview's are CSS pixels, which a zoom makes larger on the
         // screen; the work area and the window's left edge are native. A window 806 wide is
-        // 1007.5 native at 1.25 and 1209 at 1.5, and the work area is 3008 native wide.
-        // (the page zoom, the width asked for, the window's left edge, whether it widens)
-        for (zoom, preferred, x, widened) in [
-            // 700 needs 326 of room: 3008 - x = 1415 at 1.25 and 1698 at 1.5.
-            (1.25, 700., 1592., true),
-            (1.25, 700., 1594., false),
-            (1.5, 700., 1308., true),
-            (1.5, 700., 1312., false),
-            // 1400 needs 466.67 shown and 472.67 of room: x = 1409.67 at 1.25, 1193.33 at 1.5.
-            (1.25, 1400., 1406., true),
-            (1.25, 1400., 1414., false),
-            (1.5, 1400., 1190., true),
-            (1.5, 1400., 1196., false),
+        // 1007.5 native at 1.25 and 1209 at 1.5, and the work area is 3008 native wide. The room
+        // to its right is `(3008 - x) / zoom - 806` in CSS pixels, so a preview of 700 is full up
+        // to x = 1118 at 1.25 and 740 at 1.5, hangs (233.33 at most) up to x = 1409 and 1090,
+        // and reaches the edge (350 needed) up to x = 1555 and 1265.
+        // (the page zoom, the width asked for, the window's left edge, how it is held)
+        for (zoom, preferred, x, expected) in [
+            (1.25, 700., 1100., How::Full),
+            (1.25, 700., 1130., How::Hanging),
+            (1.25, 700., 1400., How::Hanging),
+            (1.25, 700., 1420., How::Edge),
+            (1.25, 700., 1550., How::Edge),
+            (1.25, 700., 1560., How::Floating),
+            (1.5, 700., 700., How::Full),
+            (1.5, 700., 760., How::Hanging),
+            (1.5, 700., 1080., How::Hanging),
+            (1.5, 700., 1100., How::Edge),
+            (1.5, 700., 1260., How::Edge),
+            (1.5, 700., 1280., How::Floating),
+            // 1400 hangs 240 at most (a third would be 467), and 646 is the most the edge needs.
+            (1.25, 1400., 200., How::Full),
+            (1.25, 1400., 260., How::Hanging),
+            (1.25, 1400., 520., How::Hanging),
+            (1.25, 1400., 560., How::Edge),
+            (1.25, 1400., 1180., How::Edge),
+            (1.25, 1400., 1200., How::Floating),
+            // At 1.5 the work area leaves 1199.33 of CSS pixels: the preview is that wide, not 1400.
+            (1.5, 1400., 100., How::Hanging),
+            (1.5, 1400., 340., How::Hanging),
+            (1.5, 1400., 380., How::Edge),
+            (1.5, 1400., 880., How::Edge),
+            (1.5, 1400., 910., How::Floating),
         ] {
             let name = format!("zoom {zoom}, preview {preferred}, window at {x}");
             let mut sim = Sim::with_scale(1., zoom);
@@ -2630,46 +2657,58 @@ mod tests {
             );
             sim.geometry.preferred_preview = Some(preferred);
             let open = sim.run(workspace_preview(true));
+            let own = (preferred + 6.).min(3008. / zoom - 806.) - 6.;
             assert_eq!(open.frame.x, x, "{name}");
-            assert_eq!(open.overlay, !widened, "{name}");
-            if widened {
-                // The window widens by what was asked for, or by what the work area leaves.
-                let growth = (preferred + 6.).min(3008. / zoom - 806.);
-                assert!((open.frame.width - (806. + growth)).abs() < 1e-9, "{name}");
-                // Hanging off the work area is measured on the screen and the preview in the page.
-                let hang = ((open.frame.x + open.frame.width * zoom - 3008.) / zoom).max(0.);
-                let least = 320f64.max((growth - 6.) / 3.);
-                assert!(open.preview_width - hang >= least, "{name}");
-            } else {
-                assert_eq!(open.frame.width, 806., "{name}");
+            assert_eq!(how(&open, x, 3008., own, zoom), expected, "{name}");
+            // What hangs off the work area is measured on the screen and in the preview's pixels.
+            let hang = ((x + open.frame.width * zoom - 3008.) / zoom).max(0.);
+            match expected {
+                How::Floating => assert_eq!(open.frame.width, 806., "{name}"),
+                How::Edge => {
+                    assert!((x + open.frame.width * zoom - 3008.).abs() < 1e-9, "{name}");
+                    assert!(hang < 1e-9, "{name}");
+                }
+                How::Hanging => {
+                    assert!(
+                        (open.frame.width - (806. + own + 6.)).abs() < 1e-9,
+                        "{name}"
+                    );
+                    assert!(hang <= (own / 3.).min(240.) + 1e-9, "{name}: {hang}");
+                    assert!(open.preview_width - hang >= 320., "{name}");
+                }
+                How::Full => {
+                    assert!(
+                        (open.frame.width - (806. + own + 6.)).abs() < 1e-9,
+                        "{name}"
+                    );
+                    assert!(hang < 1e-9, "{name}");
+                }
             }
         }
     }
-
     #[test]
-    fn a_window_widened_for_a_wide_preview_comes_back_to_where_a_third_of_it_is_shown() {
-        let (mut sim, _) = window_at(1500.);
+    fn a_window_widened_for_a_wide_preview_comes_back_to_where_the_most_that_may_hang_does() {
+        let (mut sim, _) = window_at(900.);
         sim.work.width = 3008.;
         sim.geometry.preferred_preview = Some(1400.);
         let open = sim.run(workspace_preview(true));
-        // The window widens by 1406 and hangs 704 off the work area's edge, which leaves 696 of the
-        // preview on screen. It may hang by 1400 - 466.67 at most, so its left edge may go as far
-        // as 3008 + 933.33 - 2212; D134's 320 would have let it go to 1876.
-        assert_eq!((open.frame.x, open.frame.width), (1500., 2212.));
+        // The window widens by 1406 and hangs 104 off the work area's edge, which leaves 1296 of the
+        // preview on screen. A preview that wide may hang by 240 at most (a third of it would be
+        // 467), so its left edge may go as far as 3008 + 240 - 2212 = 1036.
+        assert_eq!((open.frame.x, open.frame.width), (900., 2212.));
         assert!(!open.overlay);
         // Dragged out within the allowance, it stays; dragged further, the next layout of this
-        // opening pulls it back to where a third of the preview is shown.
+        // opening pulls it back to where the most that may hang does.
         sim.user_move(100.);
-        assert_eq!(sim.run(workspace_preview(true)).frame.x, 1600.);
+        assert_eq!(sim.run(workspace_preview(true)).frame.x, 1000.);
         sim.user_move(300.);
         let pulled = sim.run(workspace_preview(true));
-        assert!((pulled.frame.x - (3008. + 1400. - 1400. / 3. - 2212.)).abs() < 1e-9);
+        assert!((pulled.frame.x - 1036.).abs() < 1e-9);
         // Closing gives the width back, and the window stays where it was left.
         let closed = sim.run(workspace_preview(false));
         assert_eq!(closed.frame.width, 806.);
         assert_eq!(closed.frame.x, pulled.frame.x);
     }
-
     #[test]
     fn a_preview_never_changes_the_top_edge_or_the_height_of_the_window() {
         // The work area spans 25..1025 vertically. Each window is one the user put there: hanging
@@ -2879,11 +2918,12 @@ mod tests {
 
     #[test]
     fn the_attachment_area_is_unchanged_after_the_user_drags_the_open_window_out_and_reopens() {
-        let (mut sim, _) = window_at(400.);
+        let (mut sim, _) = window_at(300.);
         let open = sim.run(workspace_preview(true));
-        sim.user_move(150.);
+        assert_eq!(open.frame.width, 1512.);
+        sim.user_move(100.);
         // The new position is within the allowance: a later transaction leaves it alone.
-        assert_eq!(sim.run(workspace_preview(true)).frame.x, 550.);
+        assert_eq!(sim.run(workspace_preview(true)).frame.x, 400.);
         sim.run(workspace_preview(false));
         let reopened = sim.run(workspace_preview(true));
         assert_eq!(
@@ -2893,19 +2933,19 @@ mod tests {
                 reopened.main_width,
                 reopened.preview_width
             ),
-            (550., 1512., open.main_width, open.preview_width)
+            (400., 1512., open.main_width, open.preview_width)
         );
     }
-
     #[test]
     fn dragging_the_open_window_out_further_than_the_preview_allows_pulls_it_back_to_the_limit() {
         let (mut sim, _) = window_at(400.);
         sim.run(workspace_preview(true));
-        // 484 of the window would hang off the edge; 380 is the most that leaves 320 of the preview.
+        // A third of the 700 (233.33) may hang off the edge, which is less than the cap of 240: the
+        // window's left edge may go as far as 1728 + 233.33 - 1512 = 449.33.
         sim.user_move(300.);
-        assert_eq!(sim.run(workspace_preview(true)).frame.x, 596.);
+        let pulled = sim.run(workspace_preview(true));
+        assert!((pulled.frame.x - (1728. + 700. / 3. - 1512.)).abs() < 1e-9);
     }
-
     #[test]
     fn where_the_preview_sits_is_decided_when_it_opens_not_by_moving_the_window() {
         let (mut sim, _) = window_at(700.);
@@ -2923,8 +2963,12 @@ mod tests {
 
     #[test]
     fn opening_never_moves_the_window_and_keeps_the_allowed_part_of_the_preview_visible() {
-        for preferred in [320., 700., 1400.] {
+        for preferred in [320., 700., 1400., 2400.] {
             for base_width in [500., 806., 1100., 1300.] {
+                // The preview's own width, and what the drawer would be if it floated.
+                let own = (preferred + 6f64).min(1728. - base_width) - 6.;
+                let drawer = preferred.min(base_width - 160.).max(320.);
+                let mut previous = How::Full;
                 for x in (0..=(1728 - base_width as i32)).step_by(5) {
                     let x = x as f64;
                     let mut sim = Sim::new();
@@ -2938,13 +2982,36 @@ mod tests {
                     assert_eq!(open.frame.x, x, "{name}");
                     assert!(open.frame.width <= 1728. + 1e-9, "{name}");
                     let hang = (open.frame.x + open.frame.width - 1728.).max(0.);
-                    if open.frame.width > base_width {
-                        // The window itself and the least of the preview that is worth widening it
-                        // for stay on screen: 320, or a third of a preview that is wider than 960.
-                        let least = 320f64.max((open.frame.width - base_width - 6.) / 3.);
-                        assert!(open.preview_width - hang >= least - 1e-9, "{name}");
-                    } else {
-                        assert_eq!(hang, 0., "{name}");
+                    let held = how(&open, x, 1728., own, 1.);
+                    // Moving the window to the right only ever takes it from one way of holding the
+                    // preview to a later one: full, hanging, to the edge, floating.
+                    assert!(held >= previous, "{name}: {held:?} after {previous:?}");
+                    previous = held;
+                    match held {
+                        How::Full => assert_eq!(hang, 0., "{name}"),
+                        How::Hanging => {
+                            // At most a third of the preview and at most 240 hang, and the 320 that
+                            // a preview needs stay on screen.
+                            assert!(hang <= (own / 3.).min(240.) + 1e-9, "{name}: {hang}");
+                            assert!(open.preview_width - hang >= 320. - 1e-9, "{name}");
+                        }
+                        How::Edge => {
+                            // The window ends on the edge, and the preview is whole and gets at
+                            // least half of its own width (or 320, but never more than a drawer).
+                            assert_eq!(hang, 0., "{name}");
+                            assert!(open.frame.width > base_width, "{name}");
+                            let least = (own / 2.).max(320.).min(drawer);
+                            assert!(open.preview_width >= least - 1e-9, "{name}");
+                            assert!((x + open.frame.width - 1728.).abs() < 1e-9, "{name}");
+                        }
+                        How::Floating => {
+                            assert_eq!(hang, 0., "{name}");
+                            assert_eq!(open.frame.width, base_width, "{name}");
+                            // It floats only where even the edge cannot give the preview enough.
+                            let room = 1728. - x - base_width - 6.;
+                            let least = (own / 2.).max(320.).min(drawer);
+                            assert!(own < 320. || room < least, "{name}: {room} < {least}");
+                        }
                     }
                     assert_eq!(sim.run(workspace_preview(false)).frame.x, x, "{name}");
                 }
@@ -2952,6 +3019,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn closing_a_preview_held_to_the_edge_gives_the_width_back_and_keeps_the_preference() {
+        let (mut sim, base) = window_at(500.);
+        let open = sim.run(workspace_preview(true));
+        assert_eq!((open.frame.x, open.frame.width), (500., 1228.));
+        assert!(!open.limited && !open.overlay);
+        let closed = sim.run(workspace_preview(false));
+        assert_eq!((closed.frame.x, closed.frame.width), (500., 806.));
+        assert_eq!(
+            (closed.main_width, closed.sidebar_width),
+            (base.main_width, base.sidebar_width)
+        );
+        // What was too narrow to give is not what the user prefers.
+        assert_eq!(sim.geometry.preferred_preview, Some(700.));
+        assert_eq!(sim.geometry.preferred_main.map(|main| main.0), Some(560.));
+    }
+
+    #[test]
+    fn dragging_the_edge_of_a_window_held_to_the_edge_changes_only_the_attachment() {
+        let (mut sim, _) = window_at(500.);
+        let open = sim.run(workspace_preview(true));
+        assert_eq!(open.preview_width, 416.);
+        let narrower = sim.user_resize(-50.);
+        assert_eq!(
+            (
+                narrower.main_width,
+                narrower.sidebar_width,
+                narrower.preview_width
+            ),
+            (560., 240., 366.)
+        );
+        assert!(!narrower.limited && !narrower.overlay);
+        // The user chose that width with the edge, so it is what they prefer from now on.
+        assert_eq!(sim.geometry.preferred_preview, Some(366.));
+    }
+
+    #[test]
+    fn a_preference_wider_than_the_screen_can_hold_is_held_as_the_widest_it_can_get() {
+        // A 1440 wide work area leaves 628 for a preview beside a window 806 wide. Going back to a
+        // small screen with a preview that was dragged very wide on a big one changes nothing.
+        for x in 0..=634 {
+            let x = f64::from(x);
+            let held = |preferred: f64| {
+                let (mut sim, _) = window_at(x);
+                sim.work.width = 1440.;
+                sim.geometry.preferred_preview = Some(preferred);
+                let open = sim.run(workspace_preview(true));
+                assert_eq!(sim.geometry.preferred_preview, Some(preferred));
+                (open.frame.width, open.preview_width, open.overlay)
+            };
+            assert_eq!(held(700.), held(2400.), "x = {x}");
+            assert_eq!(held(1324.), held(2400.), "x = {x}");
+        }
+    }
     #[test]
     fn dragging_the_outer_edge_of_an_expanded_window_changes_only_the_attachment() {
         let (mut sim, _) = window_at(100.);
