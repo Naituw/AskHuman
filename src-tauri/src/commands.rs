@@ -1685,8 +1685,16 @@ pub struct TodoProjectInfo {
     pub section: String,
 }
 
+/// How far back [`rank_todo_projects`] counts the todos written in a project to tell how much it is
+/// used. A month is long enough that one more todo rarely moves a project past another, and short
+/// enough that a project nobody writes to any more sinks within weeks.
+const TODO_USAGE_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
 /// Intermediate candidate shared by the two GUI selector sections.
-/// Ranking mirrors IM `/todo` project pick (working → idle → pinned → last used).
+///
+/// The projects without todos rank like the IM `/todo` project pick (working → idle → pinned →
+/// last used), see [`gui_todo_project_sort`]. The projects with todos rank by how much they are
+/// used, see [`gui_todo_usage_sort`].
 struct GuiTodoProjectCandidate {
     key: String,
     pinned: bool,
@@ -1696,6 +1704,56 @@ struct GuiTodoProjectCandidate {
     activity_rank: u8,
     todo_count: usize,
     history: usize,
+    /// Todos written in the project within [`TODO_USAGE_WINDOW_MS`], pending or finished.
+    written_recently: usize,
+}
+
+/// How many distinct todos were written in `project` since `since_ms`, finished ones included. A
+/// todo that was restored from the history and finished again has several records but is one todo.
+fn written_since(file: &crate::todos::TodoFile, project: &str, since_ms: u64) -> usize {
+    let pending = file
+        .projects
+        .get(project)
+        .into_iter()
+        .flatten()
+        .map(|entry| (entry.id.as_str(), entry.created_at_ms));
+    let finished = file
+        .history
+        .get(project)
+        .into_iter()
+        .flatten()
+        .map(|entry| (entry.id.as_str(), entry.created_at_ms));
+    let mut seen = std::collections::HashSet::new();
+    pending
+        .chain(finished)
+        .filter(|&(id, created_at_ms)| created_at_ms >= since_ms && seen.insert(id))
+        .count()
+}
+
+/// Order of the projects that have todos: the most used first, by how many todos were written in
+/// them lately and then by how many they hold in all.
+///
+/// Nothing that changes while the person works takes part. Whether an Agent works in a project
+/// flips with every turn and a workspace's last-used time moves with every session, so ranking by
+/// them made the list jump around; a pinned workspace is a setting of the task launcher, which this
+/// window neither shows nor changes. Only a tie falls back to the workspace: the directories of one
+/// repository always tie, so the one this Mac has and used most recently comes first and stands for
+/// the repository. The name decides what is still tied.
+fn gui_todo_usage_sort(
+    a: &GuiTodoProjectCandidate,
+    b: &GuiTodoProjectCandidate,
+) -> std::cmp::Ordering {
+    b.written_recently
+        .cmp(&a.written_recently)
+        .then_with(|| (b.todo_count + b.history).cmp(&(a.todo_count + a.history)))
+        .then_with(|| b.has_workspace.cmp(&a.has_workspace))
+        .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+        .then_with(|| {
+            crate::project::display_name(&a.key)
+                .to_lowercase()
+                .cmp(&crate::project::display_name(&b.key).to_lowercase())
+        })
+        .then_with(|| a.key.cmp(&b.key))
 }
 
 fn gui_todo_project_sort(
@@ -1736,6 +1794,7 @@ fn build_todo_project_list(agents: Option<&serde_json::Value>) -> Vec<TodoProjec
         agents,
         sync.iter()
             .flat_map(|project| project.keys.iter().chain(project.cloud_key.iter())),
+        crate::todos::now_ms(),
     )
     .into_iter()
     .map(|project| TodoProjectInfo {
@@ -1748,13 +1807,15 @@ fn build_todo_project_list(agents: Option<&serde_json::Value>) -> Vec<TodoProjec
     .collect()
 }
 
-/// Rank projects with pending or finished todos first, then other workspaces and live Agents.
+/// Rank projects with pending or finished todos first, most used first ([`gui_todo_usage_sort`],
+/// `now_ms` is where the window of recent use ends), then other workspaces and live Agents.
 /// A sync registry link also makes a history-only project eligible.
 pub(crate) fn rank_todo_projects<'a>(
     file: &'a crate::todos::TodoFile,
     workspaces: Vec<crate::agents::workspaces::Workspace>,
     agents: Option<&serde_json::Value>,
     registry_keys: impl IntoIterator<Item = &'a String>,
+    now_ms: u64,
 ) -> Vec<RankedTodoProject> {
     let mut by_key: std::collections::HashMap<String, GuiTodoProjectCandidate> =
         std::collections::HashMap::new();
@@ -1775,6 +1836,7 @@ pub(crate) fn rank_todo_projects<'a>(
                 activity_rank: 2,
                 todo_count: 0,
                 history: 0,
+                written_recently: 0,
             });
         entry.pinned |= workspace.pinned;
         entry.last_used_at = entry.last_used_at.max(workspace.last_used_at);
@@ -1797,6 +1859,7 @@ pub(crate) fn rank_todo_projects<'a>(
                 activity_rank: 2,
                 todo_count: 0,
                 history: 0,
+                written_recently: 0,
             });
     }
 
@@ -1828,23 +1891,26 @@ pub(crate) fn rank_todo_projects<'a>(
                     activity_rank: rank,
                     todo_count: 0,
                     history: 0,
+                    written_recently: 0,
                 });
             entry.activity_rank = entry.activity_rank.min(rank);
         }
     }
 
+    let since_ms = now_ms.saturating_sub(TODO_USAGE_WINDOW_MS);
     let mut with_todos: Vec<GuiTodoProjectCandidate> = Vec::new();
     let mut recent: Vec<GuiTodoProjectCandidate> = Vec::new();
     for mut candidate in by_key.into_values() {
         candidate.todo_count = file.projects.get(&candidate.key).map_or(0, Vec::len);
         candidate.history = file.history.get(&candidate.key).map_or(0, Vec::len);
         if candidate.todo_count > 0 || candidate.history > 0 {
+            candidate.written_recently = written_since(file, &candidate.key, since_ms);
             with_todos.push(candidate);
         } else if candidate.has_workspace || candidate.activity_rank < 2 {
             recent.push(candidate);
         }
     }
-    with_todos.sort_by(gui_todo_project_sort);
+    with_todos.sort_by(gui_todo_usage_sort);
     recent.sort_by(gui_todo_project_sort);
 
     let mut out = Vec::with_capacity(with_todos.len() + recent.len());
@@ -7237,7 +7303,7 @@ mod tests {
             });
         let rank = || {
             let file = crate::todos::read_checked_at(&path).unwrap();
-            rank_todo_projects(&file, workspaces.to_vec(), None, [])
+            rank_todo_projects(&file, workspaces.to_vec(), None, [], crate::todos::now_ms())
         };
         let before = rank();
         assert_eq!(before[0].count, 3);
@@ -7273,7 +7339,13 @@ mod tests {
             }
         }))
         .unwrap();
-        let rows = rank_todo_projects(&file, Vec::new(), None, [&linked, &cloud, &unused]);
+        let rows = rank_todo_projects(
+            &file,
+            Vec::new(),
+            None,
+            [&linked, &cloud, &unused],
+            crate::todos::now_ms(),
+        );
         assert_eq!(
             rows.iter()
                 .map(|row| (row.key.as_str(), row.section, row.count, row.history))
@@ -7283,6 +7355,222 @@ mod tests {
                 (linked.as_str(), "withTodos", 0, 1),
             ]
         );
+    }
+
+    /// The projects with todos rank by use, not by what happens around them right now.
+    mod usage_ranking {
+        use super::*;
+
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        const NOW: u64 = 1_800_000_000_000;
+
+        /// A todo file from `(project, [(todo id, created_at_ms)])` lists of pending and of
+        /// finished todos.
+        fn todo_file(
+            pending: &[(&str, &[(&str, u64)])],
+            finished: &[(&str, &[(&str, u64)])],
+        ) -> crate::todos::TodoFile {
+            let rows = |lists: &[(&str, &[(&str, u64)])]| {
+                lists
+                    .iter()
+                    .map(|(project, todos)| {
+                        let todos: Vec<_> = todos
+                            .iter()
+                            .map(|(id, created)| {
+                                serde_json::json!({ "id": id, "text": id, "createdAtMs": created })
+                            })
+                            .collect();
+                        (project.to_string(), todos)
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            serde_json::from_value(serde_json::json!({
+                "projects": rows(pending),
+                "history": rows(finished),
+            }))
+            .unwrap()
+        }
+
+        fn workspace_used(
+            path: &str,
+            last_used_at: u64,
+            pinned: bool,
+        ) -> crate::agents::workspaces::Workspace {
+            crate::agents::workspaces::Workspace {
+                last_used_at,
+                ..workspace(path, pinned, false)
+            }
+        }
+
+        fn ranked(
+            file: &crate::todos::TodoFile,
+            workspaces: Vec<crate::agents::workspaces::Workspace>,
+            agents: Option<&serde_json::Value>,
+        ) -> Vec<(String, &'static str)> {
+            rank_todo_projects(file, workspaces, agents, [], NOW)
+                .into_iter()
+                .map(|row| (row.key, row.section))
+                .collect()
+        }
+
+        fn keys<'a>(rows: &'a [(String, &'static str)]) -> Vec<&'a str> {
+            rows.iter().map(|(key, _)| key.as_str()).collect()
+        }
+
+        #[test]
+        fn the_most_written_project_comes_first_whatever_an_agent_or_a_pin_says() {
+            let old = NOW - 90 * DAY;
+            let file = todo_file(
+                &[
+                    (
+                        "/w/hot",
+                        &[
+                            ("h1", NOW - DAY),
+                            ("h2", NOW - 2 * DAY),
+                            ("h3", NOW - 3 * DAY),
+                        ],
+                    ),
+                    ("/w/steady", &[("s1", NOW - 10 * DAY)]),
+                    // Nothing written lately, but five todos wait.
+                    (
+                        "/w/dormant",
+                        &[
+                            ("d1", old),
+                            ("d2", old),
+                            ("d3", old),
+                            ("d4", old),
+                            ("d5", old),
+                        ],
+                    ),
+                    // A pinned workspace that an Agent works in right now, with one old todo.
+                    ("/w/launcher", &[("l1", old)]),
+                ],
+                &[("/w/steady", &[("s2", NOW - 20 * DAY)])],
+            );
+            let workspaces = || {
+                vec![
+                    workspace_used("/w/hot", 1, false),
+                    workspace_used("/w/steady", 2, false),
+                    workspace_used("/w/dormant", 3, false),
+                    workspace_used("/w/launcher", 99, true),
+                ]
+            };
+            let agents = serde_json::json!([{ "state": "working", "cwd": "/w/launcher" }]);
+
+            let with_agents = ranked(&file, workspaces(), Some(&agents));
+            assert_eq!(
+                keys(&with_agents),
+                ["/w/hot", "/w/steady", "/w/dormant", "/w/launcher"]
+            );
+            // The window paints before the daemon's Agent snapshot arrives and again after it: the
+            // list must not move between the two.
+            assert_eq!(with_agents, ranked(&file, workspaces(), None));
+        }
+
+        #[test]
+        fn only_todos_written_within_thirty_days_count_and_a_restored_one_counts_once() {
+            let since = NOW - 30 * DAY;
+            let file = todo_file(
+                &[
+                    // On the edge of the window counts, a millisecond before it does not.
+                    ("/w/at-edge", &[("e1", since)]),
+                    ("/w/just-outside", &[("o1", since - 1), ("o2", since - 1)]),
+                    // Finished, restored and finished again: three records, one todo.
+                    ("/w/restored", &[("r1", NOW - DAY)]),
+                ],
+                &[
+                    ("/w/restored", &[("r1", NOW - DAY), ("r1", NOW - DAY)]),
+                    ("/w/finished", &[("f1", NOW - DAY), ("f2", NOW - 2 * DAY)]),
+                ],
+            );
+            // A project with finished todos only is listed through its workspace.
+            let rows = ranked(&file, vec![workspace_used("/w/finished", 1, false)], None);
+            assert_eq!(
+                keys(&rows),
+                // Two written; one written and three held; one written and one held; none
+                // written lately.
+                [
+                    "/w/finished",
+                    "/w/restored",
+                    "/w/at-edge",
+                    "/w/just-outside"
+                ]
+            );
+        }
+
+        #[test]
+        fn projects_tied_on_use_fall_back_to_the_directory_this_mac_used_then_the_name() {
+            let day = NOW - DAY;
+            let file = todo_file(
+                &[
+                    ("/w/zeta", &[("z", day)]),
+                    ("/w/alpha", &[("a", day)]),
+                    ("/w/beta", &[("b", day)]),
+                    // Two directories of one repository hold the same todo, so they always tie:
+                    // the one used last stands for the repository.
+                    ("/w/app", &[("p", day)]),
+                    ("/w/app-wt", &[("p", day)]),
+                ],
+                &[],
+            );
+            let workspaces = vec![
+                workspace_used("/w/zeta", 5, false),
+                workspace_used("/w/app", 1, false),
+                workspace_used("/w/app-wt", 9, false),
+            ];
+            let rows = ranked(&file, workspaces, None);
+            assert_eq!(
+                keys(&rows),
+                ["/w/app-wt", "/w/zeta", "/w/app", "/w/alpha", "/w/beta"]
+            );
+        }
+
+        #[test]
+        fn a_project_that_exists_only_in_icloud_ranks_by_its_todos_like_any_other() {
+            let cloud = String::from("icloud:github.com/acme/leap");
+            let file = todo_file(
+                &[
+                    (cloud.as_str(), &[("c1", NOW - DAY), ("c2", NOW - 2 * DAY)]),
+                    ("/w/local", &[("l1", NOW - 60 * DAY)]),
+                ],
+                &[],
+            );
+            // The local project has a pinned workspace and an Agent at work; the cloud one has
+            // no directory on this Mac, so no workspace and no Agent can ever be there.
+            let agents = serde_json::json!([{ "state": "working", "cwd": "/w/local" }]);
+            let rows = rank_todo_projects(
+                &file,
+                vec![workspace_used("/w/local", 99, true)],
+                Some(&agents),
+                [&cloud],
+                NOW,
+            );
+            assert_eq!(
+                rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
+                [cloud.as_str(), "/w/local"]
+            );
+            // The Agent still shows on the row of its project.
+            assert_eq!(rows[1].activity_rank, 0);
+        }
+
+        #[test]
+        fn projects_without_todos_still_rank_by_agent_pin_and_use_of_the_workspace() {
+            let file = todo_file(&[], &[]);
+            let workspaces = vec![
+                workspace_used("/w/recent", 9, false),
+                workspace_used("/w/pinned", 1, true),
+            ];
+            let agents = serde_json::json!([
+                { "state": "idle", "cwd": "/w/idle" },
+                { "state": "working", "cwd": "/w/working" },
+            ]);
+            let rows = ranked(&file, workspaces, Some(&agents));
+            assert_eq!(
+                keys(&rows),
+                ["/w/working", "/w/idle", "/w/pinned", "/w/recent"]
+            );
+            assert!(rows.iter().all(|(_, section)| *section == "recent"));
+        }
     }
 
     #[test]
