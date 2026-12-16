@@ -157,32 +157,79 @@ pub(crate) async fn available_or_restore() -> bool {
 /// row replace it; so does a job that is alive yet stays unreachable after a start. The spawn
 /// ladder of `ensure_running` does the same for the Hello path, which this one cannot use because
 /// it must not send a Hello.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitStatusOutcome {
+    Ready,
+    Unreachable,
+    /// Socket/status access failed for a non-absence reason (e.g. PermissionDenied): do not replace.
+    Blocked,
+}
+
 async fn restore(first: Probe, diagnosed: Identity) {
+    restore_with(
+        first,
+        diagnosed,
+        acquire_spawn_lock,
+        || async { classify(&request_status_result().await) },
+        spawn::spawn_detached,
+        |outcome| wait_for_status(Duration::from_secs(5), outcome),
+        daemon_identity,
+        replace,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn restore_with<L, LFut, P, PFut, S, SFut, W, WFut, R, RFut>(
+    first: Probe,
+    diagnosed: Identity,
+    mut acquire_lock: L,
+    mut probe_second: P,
+    mut do_spawn: S,
+    mut wait_status: W,
+    mut current_identity: impl FnMut() -> Identity,
+    mut do_replace: R,
+) where
+    L: FnMut() -> LFut,
+    LFut: std::future::Future<Output = SpawnLock>,
+    P: FnMut() -> PFut,
+    PFut: std::future::Future<Output = Probe>,
+    S: FnMut(spawn::SpawnPolicy, std::sync::Arc<crate::file_lock::FileLock>) -> SFut,
+    SFut: std::future::Future<Output = std::io::Result<spawn::SpawnOutcome>>,
+    W: FnMut(spawn::SpawnOutcome) -> WFut,
+    WFut: std::future::Future<Output = WaitStatusOutcome>,
+    R: FnMut(std::sync::Arc<crate::file_lock::FileLock>) -> RFut,
+    RFut: std::future::Future<Output = ()>,
+{
     if matches!(first, Probe::Alive | Probe::Unknown) {
         return;
     }
-    let guard = acquire_spawn_lock().await;
-    let second = classify(&request_status_result().await);
+    // Never register or replace a daemon without holding the cross-process spawn lock.
+    let spawn_lock = match acquire_lock().await {
+        SpawnLock::Acquired(lock) => lock,
+        SpawnLock::TimedOut | SpawnLock::IoError(_) => return,
+    };
+    let second = probe_second().await;
     match second {
         Probe::Alive | Probe::Unknown => {}
         Probe::Absent => {
-            if let Err(error) = spawn::spawn_detached(spawn::SpawnPolicy::ReuseAlive).await {
-                eprintln!("askhuman: waiting to restore the daemon: {error}");
-                return;
-            }
-            if !wait_for_status(Duration::from_secs(5)).await
-                && guard.is_some()
-                && same_instance(diagnosed, daemon_identity())
+            let outcome = match do_spawn(spawn::SpawnPolicy::ReuseAlive, spawn_lock.clone()).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    eprintln!("askhuman: waiting to restore the daemon: {error}");
+                    return;
+                }
+            };
+            if wait_status(outcome).await == WaitStatusOutcome::Unreachable
+                && matches!(outcome, spawn::SpawnOutcome::ReusedAlive { .. })
+                && same_instance(diagnosed, current_identity())
             {
-                replace().await;
+                do_replace(spawn_lock.clone()).await;
             }
         }
         Probe::Silent => {
-            if first == Probe::Silent
-                && guard.is_some()
-                && same_instance(diagnosed, daemon_identity())
-            {
-                replace().await;
+            if first == Probe::Silent && same_instance(diagnosed, current_identity()) {
+                do_replace(spawn_lock.clone()).await;
             }
         }
     }
@@ -191,29 +238,115 @@ async fn restore(first: Probe, diagnosed: Identity) {
 /// Tear the wedged daemon down and start a fresh one. Only a platform service manager can do that
 /// (launchd on macOS); elsewhere a second daemon would just lose the single-instance lock, so the
 /// caller keeps retrying instead.
-async fn replace() {
+async fn replace(spawn_lock: std::sync::Arc<crate::file_lock::FileLock>) {
     if !cfg!(target_os = "macos") {
         return;
     }
     eprintln!("askhuman: the daemon does not answer; replacing it");
-    match spawn::spawn_detached(spawn::SpawnPolicy::Replace).await {
-        Ok(()) => {
-            wait_for_status(Duration::from_secs(5)).await;
+    match spawn::spawn_detached(spawn::SpawnPolicy::Replace, spawn_lock).await {
+        Ok(outcome) => {
+            let _ = wait_for_status(Duration::from_secs(5), outcome).await;
         }
         Err(error) => eprintln!("askhuman: cannot replace the daemon: {error}"),
     }
 }
 
-/// Poll Status until the daemon answers or `max` elapses.
-async fn wait_for_status(max: Duration) -> bool {
+/// Poll Status until the daemon answers, a managed process fails, access is blocked, or `max` elapses.
+async fn wait_for_status(max: Duration, outcome: spawn::SpawnOutcome) -> WaitStatusOutcome {
+    wait_for_status_with(
+        |limit| within(limit, "Status", status_exchange()),
+        spawn::spawned_process_exited_async,
+        outcome,
+        max,
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+    )
+    .await
+}
+
+async fn wait_for_status_with<P, PFut, E, EFut>(
+    mut probe_status: P,
+    mut check_exited: E,
+    outcome: spawn::SpawnOutcome,
+    max: Duration,
+    poll_interval: Duration,
+    exit_check_interval: Duration,
+) -> WaitStatusOutcome
+where
+    P: FnMut(Duration) -> PFut,
+    PFut: std::future::Future<Output = std::io::Result<Option<StatusInfo>>>,
+    E: FnMut(Option<u32>) -> EFut,
+    EFut: std::future::Future<Output = Option<spawn::ProcessExit>>,
+{
     let start = Instant::now();
-    while start.elapsed() < max {
-        if matches!(request_status_result().await, Ok(Some(_))) {
-            return true;
+    let mut last_exit_check: Option<Instant> = None;
+    let mut saw_clean_exit = false;
+    let mut in_flight_exit: Option<std::pin::Pin<Box<EFut>>> = None;
+    loop {
+        let elapsed = start.elapsed();
+        if elapsed >= max {
+            return WaitStatusOutcome::Unreachable;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let limit = max.saturating_sub(elapsed).min(HANDSHAKE_TIMEOUT);
+        match classify(&probe_status(limit).await) {
+            Probe::Alive => return WaitStatusOutcome::Ready,
+            Probe::Unknown => return WaitStatusOutcome::Blocked,
+            Probe::Absent if outcome.is_managed() => {
+                let due = last_exit_check.is_none_or(|prev| prev.elapsed() >= exit_check_interval);
+                if due && !saw_clean_exit && in_flight_exit.is_none() {
+                    in_flight_exit = Some(Box::pin(check_exited(outcome.pid())));
+                }
+            }
+            Probe::Absent | Probe::Silent => {}
+        }
+        let remaining = max.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return WaitStatusOutcome::Unreachable;
+        }
+        // Poll at most one in-flight exit check concurrently with the sleep interval so a stalled
+        // service-manager query never starves Status probes.
+        let sleep = tokio::time::sleep(poll_interval.min(remaining));
+        tokio::pin!(sleep);
+        let exit = if let Some(fut) = in_flight_exit.as_mut() {
+            tokio::select! {
+                res = fut.as_mut() => {
+                    in_flight_exit = None;
+                    last_exit_check = Some(Instant::now());
+                    if res.is_none() {
+                        sleep.as_mut().await;
+                    }
+                    res
+                }
+                _ = &mut sleep => None,
+            }
+        } else {
+            sleep.as_mut().await;
+            None
+        };
+        if let Some(exit) = exit {
+            match exit {
+                spawn::ProcessExit::Clean(_)
+                    if matches!(outcome, spawn::SpawnOutcome::StartedManaged { .. }) =>
+                {
+                    // Fresh daemon exited 0 (e.g. lost daemon.lock to a resuming sibling);
+                    // keep waiting within `max` for the lock holder to answer.
+                    saw_clean_exit = true;
+                    sleep.as_mut().await;
+                }
+                spawn::ProcessExit::Clean(_) | spawn::ProcessExit::Failed(_) => {
+                    let recheck = max.saturating_sub(start.elapsed());
+                    if !recheck.is_zero() {
+                        match classify(&probe_status(recheck.min(HANDSHAKE_TIMEOUT)).await) {
+                            Probe::Alive => return WaitStatusOutcome::Ready,
+                            Probe::Unknown => return WaitStatusOutcome::Blocked,
+                            Probe::Absent | Probe::Silent => {}
+                        }
+                    }
+                    return WaitStatusOutcome::Unreachable;
+                }
+            }
+        }
     }
-    false
 }
 
 pub(super) async fn run(
@@ -468,5 +601,353 @@ mod tests {
         assert!(!same_instance(None, None));
         assert!(!same_instance(old, None));
         assert!(!same_instance(None, old));
+    }
+
+    fn temp_lock() -> (
+        tempfile::TempDir,
+        std::sync::Arc<crate::file_lock::FileLock>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = std::sync::Arc::new(
+            crate::file_lock::FileLock::try_exclusive(&dir.path().join("spawn.lock"))
+                .unwrap()
+                .unwrap(),
+        );
+        (dir, lock)
+    }
+
+    #[tokio::test]
+    async fn restore_does_not_spawn_or_replace_when_spawn_lock_is_not_acquired() {
+        for lock_kind in ["timeout", "io"] {
+            let spawns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let replaces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let spawns_ref = spawns.clone();
+            let replaces_ref = replaces.clone();
+            restore_with(
+                Probe::Absent,
+                Some((100, 1_000)),
+                || async move {
+                    if lock_kind == "timeout" {
+                        SpawnLock::TimedOut
+                    } else {
+                        SpawnLock::IoError(Error::new(ErrorKind::PermissionDenied, "cannot lock"))
+                    }
+                },
+                || async { Probe::Absent },
+                move |_, _| {
+                    spawns_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async { Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(1) }) }
+                },
+                |_| async { WaitStatusOutcome::Unreachable },
+                || Some((100, 1_000)),
+                move |_| {
+                    replaces_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async {}
+                },
+            )
+            .await;
+            assert_eq!(
+                spawns.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{lock_kind} must not spawn unlocked"
+            );
+            assert_eq!(
+                replaces.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{lock_kind} must not replace unlocked"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_does_not_replace_when_freshly_started_daemon_fails_to_answer() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let replaces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replaces_ref = replaces.clone();
+        restore_with(
+            Probe::Absent,
+            Some((100, 1_000)),
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            || async { Probe::Absent },
+            |_, _| async { Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(200) }) },
+            |outcome| {
+                assert_eq!(
+                    outcome,
+                    spawn::SpawnOutcome::StartedManaged { pid: Some(200) }
+                );
+                async { WaitStatusOutcome::Unreachable }
+            },
+            || Some((100, 1_000)),
+            move |_| {
+                replaces_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(replaces.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn restore_does_not_replace_when_wait_status_is_blocked_by_permission_denied() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let replaces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replaces_ref = replaces.clone();
+        restore_with(
+            Probe::Absent,
+            Some((100, 1_000)),
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            || async { Probe::Absent },
+            |_, _| async { Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(100) }) },
+            |_| async { WaitStatusOutcome::Blocked },
+            || Some((100, 1_000)),
+            move |_| {
+                replaces_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(replaces.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn wait_for_status_classifies_permission_denied_as_blocked_during_poll_and_exit_recheck()
+    {
+        // PermissionDenied during regular poll.
+        let outcome = wait_for_status_with(
+            |_| async { Err(Error::new(ErrorKind::PermissionDenied, "denied")) },
+            |_| async { None },
+            spawn::SpawnOutcome::ReusedAlive { pid: Some(100) },
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert_eq!(outcome, WaitStatusOutcome::Blocked);
+
+        // PermissionDenied during post-exit recheck.
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let outcome = wait_for_status_with(
+            move |_| {
+                let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        Ok(None)
+                    } else {
+                        Err(Error::new(ErrorKind::PermissionDenied, "denied on recheck"))
+                    }
+                }
+            },
+            |_| async { Some(spawn::ProcessExit::Failed("exit 1".into())) },
+            spawn::SpawnOutcome::ReusedAlive { pid: Some(100) },
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert_eq!(outcome, WaitStatusOutcome::Blocked);
+    }
+
+    #[tokio::test]
+    async fn restore_replaces_preexisting_alive_job_that_stays_unreachable_for_same_instance() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let replaces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replaces_ref = replaces.clone();
+        restore_with(
+            Probe::Absent,
+            Some((100, 1_000)),
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            || async { Probe::Absent },
+            |_, _| async { Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(100) }) },
+            |outcome| {
+                assert_eq!(outcome, spawn::SpawnOutcome::ReusedAlive { pid: Some(100) });
+                async { WaitStatusOutcome::Unreachable }
+            },
+            || Some((100, 1_000)),
+            move |_| {
+                replaces_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(replaces.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn restore_replaces_silent_daemon_only_when_lock_acquired_and_same_instance() {
+        // Unlocked timeout: must not replace.
+        let replaces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replaces_ref = replaces.clone();
+        restore_with(
+            Probe::Silent,
+            Some((100, 1_000)),
+            || async { SpawnLock::TimedOut },
+            || async { Probe::Silent },
+            |_, _| async { Ok(spawn::SpawnOutcome::StartedManaged { pid: None }) },
+            |_| async { WaitStatusOutcome::Unreachable },
+            || Some((100, 1_000)),
+            move |_| {
+                replaces_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(replaces.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Lock acquired, same instance: replaces once.
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let replaces_ref = replaces.clone();
+        restore_with(
+            Probe::Silent,
+            Some((100, 1_000)),
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            || async { Probe::Silent },
+            |_, _| async { Ok(spawn::SpawnOutcome::StartedManaged { pid: None }) },
+            |_| async { WaitStatusOutcome::Unreachable },
+            || Some((100, 1_000)),
+            move |_| {
+                replaces_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(replaces.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_status_bounds_stalled_exit_check_to_remaining_budget() {
+        let started = Instant::now();
+        let outcome = wait_for_status_with(
+            |_| async { Ok(None) },
+            |_| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                None
+            },
+            spawn::SpawnOutcome::StartedManaged { pid: Some(77) },
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert_eq!(outcome, WaitStatusOutcome::Unreachable);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn wait_for_status_observes_ready_daemon_while_exit_check_is_stalled() {
+        let probes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probes_ref = probes.clone();
+        let exit_checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let exit_checks_ref = exit_checks.clone();
+        let started = Instant::now();
+        let outcome = wait_for_status_with(
+            move |_| {
+                let n = probes_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n >= 2 {
+                        Ok(Some(status()))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+            move |_| {
+                exit_checks_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    None
+                }
+            },
+            spawn::SpawnOutcome::ReusedAlive { pid: Some(77) },
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert_eq!(outcome, WaitStatusOutcome::Ready);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(exit_checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_status_keeps_waiting_for_lock_holder_after_fresh_clean_exit() {
+        let probes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probes_ref = probes.clone();
+        let exit_checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let exit_checks_ref = exit_checks.clone();
+        let outcome = wait_for_status_with(
+            move |_| {
+                let n = probes_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n >= 3 {
+                        Ok(Some(status()))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+            move |_| {
+                exit_checks_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {
+                    Some(spawn::ProcessExit::Clean(
+                        "state=not running runs=1 last_exit_code=0".into(),
+                    ))
+                }
+            },
+            spawn::SpawnOutcome::StartedManaged { pid: Some(88) },
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert_eq!(outcome, WaitStatusOutcome::Ready);
+        assert_eq!(exit_checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_status_returns_ready_when_sibling_answers_during_post_exit_recheck() {
+        let probes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probes_ref = probes.clone();
+        let outcome = wait_for_status_with(
+            move |_| {
+                let n = probes_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    // First probe is absent, then sibling answers during the immediate post-exit recheck.
+                    if n == 0 {
+                        Ok(None)
+                    } else {
+                        Ok(Some(status()))
+                    }
+                }
+            },
+            |_| async {
+                Some(spawn::ProcessExit::Failed(
+                    "state=not running runs=1 last_exit_code=1".into(),
+                ))
+            },
+            spawn::SpawnOutcome::StartedManaged { pid: Some(89) },
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert_eq!(outcome, WaitStatusOutcome::Ready);
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

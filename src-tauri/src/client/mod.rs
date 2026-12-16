@@ -100,17 +100,23 @@ fn validate_fixture_peer(status: &StatusInfo) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 连一次并握手，返回握手状态（连不上、无应答或应答异常返回 None）。
-///
-/// Bounded by [`HANDSHAKE_TIMEOUT`]: a daemon that does not answer is the same as no daemon to the
-/// callers, which then walk their start / replace ladder.
-async fn hello_status() -> Option<HelloStatus> {
-    within(HANDSHAKE_TIMEOUT, "Hello", async {
-        let (mut reader, mut writer) = connect_split().await?;
-        hello_over(&mut reader, &mut writer).await
+/// Perform one bounded Hello handshake, distinguishing an absent endpoint (`Ok(None)`) from
+/// permission/sandbox failures (`Err(PermissionDenied)`) and silent/wedged daemons (`Err(TimedOut)`).
+async fn hello_status_result(limit: Duration) -> std::io::Result<Option<HelloStatus>> {
+    within(limit, "Hello", async {
+        let (mut reader, mut writer) = match connect_split().await {
+            Ok(pair) => pair,
+            Err(error) if diagnostics::is_not_running(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        hello_over(&mut reader, &mut writer).await.map(Some)
     })
     .await
-    .ok()
+}
+
+/// Best-effort single Hello handshake used by notification-only paths (`notify_update_applied`).
+async fn hello_status() -> Option<HelloStatus> {
+    hello_status_result(HANDSHAKE_TIMEOUT).await.ok().flatten()
 }
 
 async fn hello_over<R, W>(reader: &mut R, writer: &mut W) -> std::io::Result<HelloStatus>
@@ -234,79 +240,414 @@ pub(crate) async fn open_inbox_settings(tab: Option<&str>) -> std::io::Result<()
     }
 }
 
-async fn ensure_running_inner() -> std::io::Result<()> {
-    // 1. 已在运行且 Ok → 直接用。
-    match hello_status().await {
-        Some(HelloStatus::Ok) => return Ok(()),
-        Some(HelloStatus::Restarting) => {
-            // 旧实例将自行退出；等它下线后再拉起新的。
-            wait_until_down(Duration::from_secs(5)).await;
-        }
-        // 排空中：快速返回错误（本函数被设置进程 Detect 等复用，不能无限阻塞）；
-        // 需要等待的调用方（run_ask / stop / restart）自行处理排空等待。
-        Some(HelloStatus::Draining) => {
-            return Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"));
-        }
-        None => {}
-    }
-
-    // 2. Start it, serialized across processes. Right after a drain exit, several clients notice
-    //    the gap within the same few hundred milliseconds (agent hooks, the GUI Host, other
-    //    waiting CLIs). Without the lock each of them would spawn its own daemon and, on macOS,
-    //    `launchctl bootout` the instance a sibling had just started; here the queued starters
-    //    re-check after the winner is ready and simply reuse it.
-    let _spawn_guard = acquire_spawn_lock().await;
-    match hello_status().await {
-        Some(HelloStatus::Ok) => return Ok(()),
-        Some(HelloStatus::Draining) => {
-            return Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"));
-        }
-        Some(HelloStatus::Restarting) => wait_until_down(Duration::from_secs(5)).await,
-        None => {}
-    }
-    spawn::spawn_detached(spawn::SpawnPolicy::ReuseAlive).await?;
-    if wait_ready(Duration::from_secs(5)).await {
-        return Ok(());
-    }
-    // A daemon process may be alive yet never answer (wedged, stale socket path). `ReuseAlive`
-    // left it untouched; fall back to the replacing spawn so `restart --force` and plain asks can
-    // still recover, exactly as before serialization existed.
-    spawn::spawn_detached(spawn::SpawnPolicy::Replace).await?;
-    if wait_ready(Duration::from_secs(5)).await {
-        return Ok(());
-    }
-    Err(Error::new(
-        ErrorKind::TimedOut,
-        "daemon did not become ready in time",
-    ))
+/// Result of trying to acquire the cross-process daemon spawn serialization lock.
+pub(super) enum SpawnLock {
+    Acquired(std::sync::Arc<crate::file_lock::FileLock>),
+    TimedOut,
+    IoError(std::io::Error),
 }
 
-/// Poll Hello until the daemon answers `Ok` or `max` elapses.
-async fn wait_ready(max: Duration) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < max {
-        if let Some(HelloStatus::Ok) = hello_status().await {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+/// Outcome of a side-effect-free `Status` re-check when a caller failed to acquire `spawn.lock`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockFallbackStatus {
+    Compatible,
+    Draining,
+    UnavailableOrIncompatible,
+}
+
+fn classify_lock_fallback_status(
+    status: &StatusInfo,
+    expected_protocol: u32,
+    expected_fp: lifecycle::Fingerprint,
+) -> LockFallbackStatus {
+    if status.draining {
+        return LockFallbackStatus::Draining;
     }
-    false
+    let compatible = status.protocol_version == expected_protocol
+        && !status
+            .fingerprint
+            .is_some_and(|fp| fp.differs_from(&expected_fp));
+    if compatible {
+        LockFallbackStatus::Compatible
+    } else {
+        LockFallbackStatus::UnavailableOrIncompatible
+    }
+}
+
+async fn lock_fallback_status_check() -> std::io::Result<LockFallbackStatus> {
+    match request_status_result().await? {
+        Some(status) => Ok(classify_lock_fallback_status(
+            &status,
+            ipc::PROTOCOL_VERSION,
+            lifecycle::current_fingerprint(),
+        )),
+        None => Ok(LockFallbackStatus::UnavailableOrIncompatible),
+    }
+}
+
+enum WaitReadyOutcome {
+    Ready,
+    Draining,
+    Restarting,
+    /// A managed daemon exited with a non-zero status/signal or disappeared from launchd.
+    FailedExit(String),
+    /// A reused pre-existing job finished exiting cleanly (status 0) while nothing else answered.
+    ReusedExitedCleanly,
+    Error(Error),
+    TimedOut {
+        clean_exit: Option<String>,
+    },
+}
+
+fn with_diagnostic(kind: ErrorKind, base: &str, diagnostic: Option<String>) -> Error {
+    match diagnostic {
+        Some(detail) if !detail.is_empty() => Error::new(kind, format!("{base} ({detail})")),
+        _ => Error::new(kind, base),
+    }
+}
+
+async fn ensure_running_inner() -> std::io::Result<()> {
+    ensure_running_with(
+        hello_status_result,
+        lock_fallback_status_check,
+        acquire_spawn_lock,
+        spawn::spawn_detached,
+        || wait_until_down(Duration::from_secs(5)),
+        spawn::spawned_process_exited_async,
+        spawn::startup_diagnostic_async,
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_running_with<H, HFut, F, FFut, L, LFut, S, SFut, D, DFut, E, EFut, G, GFut>(
+    mut hello: H,
+    mut fallback_status: F,
+    mut acquire_lock: L,
+    mut do_spawn: S,
+    mut wait_down: D,
+    mut check_exited: E,
+    mut diagnostic: G,
+    ready_timeout: Duration,
+    poll_interval: Duration,
+    exit_check_interval: Duration,
+) -> std::io::Result<()>
+where
+    H: FnMut(Duration) -> HFut,
+    HFut: std::future::Future<Output = std::io::Result<Option<HelloStatus>>>,
+    F: FnMut() -> FFut,
+    FFut: std::future::Future<Output = std::io::Result<LockFallbackStatus>>,
+    L: FnMut() -> LFut,
+    LFut: std::future::Future<Output = SpawnLock>,
+    S: FnMut(spawn::SpawnPolicy, std::sync::Arc<crate::file_lock::FileLock>) -> SFut,
+    SFut: std::future::Future<Output = std::io::Result<spawn::SpawnOutcome>>,
+    D: FnMut() -> DFut,
+    DFut: std::future::Future<Output = ()>,
+    E: FnMut(Option<u32>) -> EFut,
+    EFut: std::future::Future<Output = Option<spawn::ProcessExit>>,
+    G: FnMut() -> GFut,
+    GFut: std::future::Future<Output = Option<String>>,
+{
+    // 1. Fast path: already running and ready.
+    match hello(HANDSHAKE_TIMEOUT).await {
+        Ok(Some(HelloStatus::Ok)) => return Ok(()),
+        Ok(Some(HelloStatus::Restarting)) => {
+            wait_down().await;
+        }
+        Ok(Some(HelloStatus::Draining)) => {
+            return Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"));
+        }
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Err(error),
+        Ok(None) | Err(_) => {}
+    }
+
+    // 2. Serialize daemon startup across processes. Never spawn, replace, or send a side-effectful
+    //    Hello when lock acquisition times out or fails: re-check with read-only Status only.
+    let spawn_lock = match acquire_lock().await {
+        SpawnLock::Acquired(lock) => lock,
+        SpawnLock::TimedOut => {
+            return match fallback_status().await {
+                Ok(LockFallbackStatus::Compatible) => Ok(()),
+                Ok(LockFallbackStatus::Draining) => {
+                    Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"))
+                }
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => Err(error),
+                Ok(LockFallbackStatus::UnavailableOrIncompatible) | Err(_) => Err(with_diagnostic(
+                    ErrorKind::TimedOut,
+                    "timed out waiting for another process starting the daemon",
+                    diagnostic().await,
+                )),
+            };
+        }
+        SpawnLock::IoError(lock_error) => {
+            return match fallback_status().await {
+                Ok(LockFallbackStatus::Compatible) => Ok(()),
+                Ok(LockFallbackStatus::Draining) => {
+                    Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"))
+                }
+                Ok(LockFallbackStatus::UnavailableOrIncompatible) | Err(_) => Err(lock_error),
+            };
+        }
+    };
+
+    match hello(HANDSHAKE_TIMEOUT).await {
+        Ok(Some(HelloStatus::Ok)) => return Ok(()),
+        Ok(Some(HelloStatus::Draining)) => {
+            return Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"));
+        }
+        Ok(Some(HelloStatus::Restarting)) => wait_down().await,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Err(error),
+        Ok(None) | Err(_) => {}
+    }
+
+    // 3. Start (or reuse an already-running managed job) and wait for a real Hello handshake.
+    let mut outcome = do_spawn(spawn::SpawnPolicy::ReuseAlive, spawn_lock.clone()).await?;
+    let mut waited_restarting = false;
+    loop {
+        match wait_ready_with(
+            &mut hello,
+            &mut check_exited,
+            outcome,
+            ready_timeout,
+            poll_interval,
+            exit_check_interval,
+        )
+        .await
+        {
+            WaitReadyOutcome::Ready => return Ok(()),
+            WaitReadyOutcome::Draining => {
+                return Err(Error::new(ErrorKind::WouldBlock, "daemon is draining"));
+            }
+            WaitReadyOutcome::Restarting if !waited_restarting => {
+                waited_restarting = true;
+                wait_down().await;
+                outcome = do_spawn(spawn::SpawnPolicy::ReuseAlive, spawn_lock.clone()).await?;
+            }
+            WaitReadyOutcome::Restarting => {
+                return Err(with_diagnostic(
+                    ErrorKind::TimedOut,
+                    "daemon did not become ready in time",
+                    diagnostic().await,
+                ));
+            }
+            WaitReadyOutcome::Error(error) => return Err(error),
+            WaitReadyOutcome::FailedExit(detail) => match outcome {
+                spawn::SpawnOutcome::StartedManaged { .. } => {
+                    return Err(Error::other(format!(
+                        "daemon exited before becoming ready ({detail})"
+                    )));
+                }
+                // A reused job that exited or unloaded needs a fresh start via Replace.
+                spawn::SpawnOutcome::ReusedAlive { .. } | spawn::SpawnOutcome::StartedDetached => {
+                    break;
+                }
+            },
+            WaitReadyOutcome::ReusedExitedCleanly => break,
+            WaitReadyOutcome::TimedOut { clean_exit } => match outcome {
+                // Do not destroy a freshly started managed daemon; only pre-existing wedged jobs
+                // escalate to Replace, while unmanaged detached spawns retry via ReuseAlive below.
+                spawn::SpawnOutcome::StartedManaged { .. } => {
+                    let diag = match clean_exit {
+                        Some(detail) => Some(detail),
+                        None => diagnostic().await,
+                    };
+                    return Err(with_diagnostic(
+                        ErrorKind::TimedOut,
+                        "daemon did not become ready in time",
+                        diag,
+                    ));
+                }
+                spawn::SpawnOutcome::ReusedAlive { .. } | spawn::SpawnOutcome::StartedDetached => {
+                    break;
+                }
+            },
+        }
+    }
+
+    // 4. Replace a pre-existing alive instance, or retry an unmanaged detached spawn with
+    //    ReuseAlive so a macOS GUI service that appeared meanwhile is reused rather than booted out.
+    let retry_policy = match outcome {
+        spawn::SpawnOutcome::StartedDetached => spawn::SpawnPolicy::ReuseAlive,
+        spawn::SpawnOutcome::ReusedAlive { .. } | spawn::SpawnOutcome::StartedManaged { .. } => {
+            spawn::SpawnPolicy::Replace
+        }
+    };
+    let replaced = do_spawn(retry_policy, spawn_lock.clone()).await?;
+    match wait_ready_with(
+        &mut hello,
+        &mut check_exited,
+        replaced,
+        ready_timeout,
+        poll_interval,
+        exit_check_interval,
+    )
+    .await
+    {
+        WaitReadyOutcome::Ready => Ok(()),
+        WaitReadyOutcome::Draining => Err(Error::new(ErrorKind::WouldBlock, "daemon is draining")),
+        WaitReadyOutcome::Error(error) => Err(error),
+        WaitReadyOutcome::FailedExit(detail) => Err(Error::other(format!(
+            "daemon exited before becoming ready ({detail})"
+        ))),
+        WaitReadyOutcome::ReusedExitedCleanly | WaitReadyOutcome::Restarting => {
+            Err(with_diagnostic(
+                ErrorKind::TimedOut,
+                "daemon did not become ready in time",
+                diagnostic().await,
+            ))
+        }
+        WaitReadyOutcome::TimedOut { clean_exit } => Err(with_diagnostic(
+            ErrorKind::TimedOut,
+            "daemon did not become ready in time",
+            match clean_exit {
+                Some(detail) => Some(detail),
+                None => diagnostic().await,
+            },
+        )),
+    }
+}
+
+async fn wait_ready_with<H, HFut, E, EFut>(
+    hello: &mut H,
+    check_exited: &mut E,
+    outcome: spawn::SpawnOutcome,
+    max: Duration,
+    poll_interval: Duration,
+    exit_check_interval: Duration,
+) -> WaitReadyOutcome
+where
+    H: FnMut(Duration) -> HFut,
+    HFut: std::future::Future<Output = std::io::Result<Option<HelloStatus>>>,
+    E: FnMut(Option<u32>) -> EFut,
+    EFut: std::future::Future<Output = Option<spawn::ProcessExit>>,
+{
+    let start = Instant::now();
+    let mut last_exit_check: Option<Instant> = None;
+    let mut clean_exit: Option<String> = None;
+    let mut in_flight_exit: Option<std::pin::Pin<Box<EFut>>> = None;
+    loop {
+        let elapsed = start.elapsed();
+        if elapsed >= max {
+            return WaitReadyOutcome::TimedOut { clean_exit };
+        }
+        let remaining = max.saturating_sub(elapsed);
+        let probe_limit = remaining.min(HANDSHAKE_TIMEOUT);
+        match hello(probe_limit).await {
+            Ok(Some(HelloStatus::Ok)) => return WaitReadyOutcome::Ready,
+            Ok(Some(HelloStatus::Draining)) => return WaitReadyOutcome::Draining,
+            Ok(Some(HelloStatus::Restarting)) => return WaitReadyOutcome::Restarting,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                return WaitReadyOutcome::Error(error);
+            }
+            Ok(None) if outcome.is_managed() => {
+                let due = last_exit_check.is_none_or(|prev| prev.elapsed() >= exit_check_interval);
+                if due && clean_exit.is_none() && in_flight_exit.is_none() {
+                    in_flight_exit = Some(Box::pin(check_exited(outcome.pid())));
+                }
+            }
+            Ok(None) | Err(_) => {}
+        }
+        let remaining_after = max.saturating_sub(start.elapsed());
+        if remaining_after.is_zero() {
+            return WaitReadyOutcome::TimedOut { clean_exit };
+        }
+        // Poll at most one in-flight exit check concurrently with the sleep interval so a stalled
+        // service-manager query never starves IPC readiness probes.
+        let sleep = tokio::time::sleep(poll_interval.min(remaining_after));
+        tokio::pin!(sleep);
+        let exit = if let Some(fut) = in_flight_exit.as_mut() {
+            tokio::select! {
+                res = fut.as_mut() => {
+                    in_flight_exit = None;
+                    last_exit_check = Some(Instant::now());
+                    if res.is_none() {
+                        sleep.as_mut().await;
+                    }
+                    res
+                }
+                _ = &mut sleep => None,
+            }
+        } else {
+            sleep.as_mut().await;
+            None
+        };
+        if let Some(exit) = exit {
+            match exit {
+                spawn::ProcessExit::Clean(detail) => match outcome {
+                    // A freshly started daemon exits 0 when another live daemon holds
+                    // `daemon.lock` (for example, a headless daemon resuming after a
+                    // contended MoveToGui handoff). Keep polling within `max` so the
+                    // lock holder has time to bind its socket.
+                    spawn::SpawnOutcome::StartedManaged { .. } => {
+                        clean_exit = Some(detail);
+                        sleep.as_mut().await;
+                    }
+                    spawn::SpawnOutcome::ReusedAlive { .. } => {
+                        let recheck = max.saturating_sub(start.elapsed());
+                        if !recheck.is_zero() {
+                            match hello(recheck.min(HANDSHAKE_TIMEOUT)).await {
+                                Ok(Some(HelloStatus::Ok)) => {
+                                    return WaitReadyOutcome::Ready;
+                                }
+                                Ok(Some(HelloStatus::Draining)) => {
+                                    return WaitReadyOutcome::Draining;
+                                }
+                                Ok(Some(HelloStatus::Restarting)) => {
+                                    return WaitReadyOutcome::Restarting;
+                                }
+                                Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                                    return WaitReadyOutcome::Error(error);
+                                }
+                                Ok(None) | Err(_) => {}
+                            }
+                        }
+                        return WaitReadyOutcome::ReusedExitedCleanly;
+                    }
+                    spawn::SpawnOutcome::StartedDetached => {}
+                },
+                spawn::ProcessExit::Failed(detail) => {
+                    let recheck = max.saturating_sub(start.elapsed());
+                    if !recheck.is_zero() {
+                        match hello(recheck.min(HANDSHAKE_TIMEOUT)).await {
+                            Ok(Some(HelloStatus::Ok)) => {
+                                return WaitReadyOutcome::Ready;
+                            }
+                            Ok(Some(HelloStatus::Draining)) => {
+                                return WaitReadyOutcome::Draining;
+                            }
+                            Ok(Some(HelloStatus::Restarting)) => {
+                                return WaitReadyOutcome::Restarting;
+                            }
+                            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                                return WaitReadyOutcome::Error(error);
+                            }
+                            Ok(None) | Err(_) => {}
+                        }
+                    }
+                    return WaitReadyOutcome::FailedExit(detail);
+                }
+            }
+        }
+    }
 }
 
 /// Take the cross-process spawn lock, waiting for a sibling starter to finish (it holds the lock
-/// through the platform launch retries and the ready timeouts above). Best-effort: if the lock
-/// cannot be taken in time or the filesystem refuses, proceed unlocked rather than fail the ask.
-async fn acquire_spawn_lock() -> Option<crate::file_lock::FileLock> {
+/// through the platform launch retries and the ready timeouts above).
+pub(super) async fn acquire_spawn_lock() -> SpawnLock {
     let path = lifecycle::spawn_lock_path();
     let wait_secs = if cfg!(target_os = "macos") { 25 } else { 12 };
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     loop {
         match crate::file_lock::FileLock::try_exclusive(&path) {
-            Ok(Some(lock)) => return Some(lock),
+            Ok(Some(lock)) => return SpawnLock::Acquired(std::sync::Arc::new(lock)),
             Ok(None) if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            Ok(None) | Err(_) => return None,
+            Ok(None) => return SpawnLock::TimedOut,
+            Err(error) => return SpawnLock::IoError(error),
         }
     }
 }
@@ -2283,6 +2624,753 @@ mod tests {
                 attachments: Vec::new(),
                 ..Default::default()
             }])
+        );
+    }
+
+    fn temp_lock() -> (
+        tempfile::TempDir,
+        std::sync::Arc<crate::file_lock::FileLock>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = std::sync::Arc::new(
+            crate::file_lock::FileLock::try_exclusive(&dir.path().join("spawn.lock"))
+                .unwrap()
+                .unwrap(),
+        );
+        (dir, lock)
+    }
+
+    fn sample_status(
+        protocol: u32,
+        fp: Option<lifecycle::Fingerprint>,
+        draining: bool,
+    ) -> StatusInfo {
+        let mut status: StatusInfo = serde_json::from_value(serde_json::json!({
+            "pid": 100,
+            "version": "0.21.1",
+            "protocolVersion": protocol,
+            "uptimeSecs": 1,
+            "socket": "local",
+            "activeRequests": 0,
+            "draining": draining
+        }))
+        .unwrap();
+        status.fingerprint = fp;
+        status
+    }
+
+    #[test]
+    fn lock_fallback_status_distinguishes_compatible_draining_and_incompatible_peers() {
+        let fp = lifecycle::Fingerprint { size: 10, hash: 20 };
+        let other_fp = lifecycle::Fingerprint { size: 10, hash: 99 };
+        assert_eq!(
+            classify_lock_fallback_status(
+                &sample_status(ipc::PROTOCOL_VERSION, Some(fp), false),
+                ipc::PROTOCOL_VERSION,
+                fp
+            ),
+            LockFallbackStatus::Compatible
+        );
+        assert_eq!(
+            classify_lock_fallback_status(
+                &sample_status(ipc::PROTOCOL_VERSION, Some(fp), true),
+                ipc::PROTOCOL_VERSION,
+                fp
+            ),
+            LockFallbackStatus::Draining
+        );
+        assert_eq!(
+            classify_lock_fallback_status(
+                &sample_status(ipc::PROTOCOL_VERSION, Some(other_fp), false),
+                ipc::PROTOCOL_VERSION,
+                fp
+            ),
+            LockFallbackStatus::UnavailableOrIncompatible
+        );
+        assert_eq!(
+            classify_lock_fallback_status(
+                &sample_status(ipc::PROTOCOL_VERSION - 1, Some(fp), false),
+                ipc::PROTOCOL_VERSION,
+                fp
+            ),
+            LockFallbackStatus::UnavailableOrIncompatible
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_uses_readonly_status_not_hello_when_spawn_lock_times_out() {
+        let hello_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hello_ref = hello_calls.clone();
+        let status_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let status_ref = status_calls.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let err = ensure_running_with(
+            move |_| {
+                hello_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(None) }
+            },
+            move || {
+                status_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(LockFallbackStatus::UnavailableOrIncompatible) }
+            },
+            || async { SpawnLock::TimedOut },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(1) })
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { Some("state=not running runs=0".into()) },
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        // Only the initial pre-lock probe sent Hello; lock-timeout fallback used read-only Status.
+        assert_eq!(hello_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(status_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(spawns.lock().unwrap().is_empty());
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(err.to_string().contains("another process"));
+        assert!(err.to_string().contains("runs=0"));
+    }
+
+    #[tokio::test]
+    async fn ensure_running_succeeds_via_readonly_status_recheck_after_spawn_lock_timeout() {
+        let hello_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hello_ref = hello_calls.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let result = ensure_running_with(
+            move |_| {
+                hello_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(None) }
+            },
+            || async { Ok(LockFallbackStatus::Compatible) },
+            || async { SpawnLock::TimedOut },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(1) })
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(hello_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(spawns.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ensure_running_does_not_spawn_or_send_hello_on_spawn_lock_io_error() {
+        let hello_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hello_ref = hello_calls.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let err = ensure_running_with(
+            move |_| {
+                hello_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(None) }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            || async {
+                SpawnLock::IoError(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "cannot open spawn.lock",
+                ))
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(1) })
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(hello_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(spawns.lock().unwrap().is_empty());
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn ensure_running_surfaces_permission_denied_from_initial_hello_without_locking() {
+        let locked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let locked_ref = locked.clone();
+        let err = ensure_running_with(
+            |_| async { Err(Error::new(ErrorKind::PermissionDenied, "socket denied")) },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                locked_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                async { SpawnLock::TimedOut }
+            },
+            |_, _| async { Ok(spawn::SpawnOutcome::StartedManaged { pid: None }) },
+            || async {},
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(!locked.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn ensure_running_propagates_draining_during_wait_ready_without_replacing() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let err = ensure_running_with(
+            move |_| {
+                let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n < 2 {
+                        Ok(None)
+                    } else {
+                        Ok(Some(HelloStatus::Draining))
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(50) })
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::WouldBlock);
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive]
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_waits_out_restarting_during_wait_ready_without_replacing() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let downs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let downs_ref = downs.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let result = ensure_running_with(
+            move |_| {
+                let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    match n {
+                        0 | 1 => Ok(None),
+                        2 => Ok(Some(HelloStatus::Restarting)),
+                        _ => Ok(Some(HelloStatus::Ok)),
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(60) })
+                }
+            },
+            move || {
+                downs_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            },
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(downs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![
+                spawn::SpawnPolicy::ReuseAlive,
+                spawn::SpawnPolicy::ReuseAlive
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_fails_fast_when_freshly_started_daemon_crashes_early() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let started = Instant::now();
+        let err = ensure_running_with(
+            |_| async { Ok(None) },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(77) })
+                }
+            },
+            || async {},
+            |pid| async move {
+                assert_eq!(pid, Some(77));
+                Some(spawn::ProcessExit::Failed(
+                    "state=not running runs=1 last_exit_code=42".into(),
+                ))
+            },
+            || async { None },
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive]
+        );
+        assert!(err.to_string().contains("last_exit_code=42"));
+    }
+
+    #[tokio::test]
+    async fn ensure_running_keeps_waiting_for_lock_holder_when_fresh_daemon_exits_cleanly() {
+        // Models a MoveToGui / daemon.lock race where the freshly spawned daemon exits 0 cleanly
+        // and the lock-holding daemon needs several polls before binding its socket again.
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let result = ensure_running_with(
+            move |_| {
+                let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    // 0: initial check, 1: under-lock check, 2..=4: lock holder still resuming, 5: ready!
+                    if n < 5 {
+                        Ok(None)
+                    } else {
+                        Ok(Some(HelloStatus::Ok))
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(78) })
+                }
+            },
+            || async {},
+            |_| async {
+                Some(spawn::ProcessExit::Clean(
+                    "state=not running runs=1 last_exit_code=0".into(),
+                ))
+            },
+            || async { None },
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive]
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_replaces_preexisting_alive_daemon_that_stays_unresponsive() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let spawns_for_hello = spawns.clone();
+        let result = ensure_running_with(
+            move |_| {
+                let replaced = spawns_for_hello
+                    .lock()
+                    .unwrap()
+                    .contains(&spawn::SpawnPolicy::Replace);
+                async move {
+                    if replaced {
+                        Ok(Some(HelloStatus::Ok))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    match policy {
+                        spawn::SpawnPolicy::ReuseAlive => {
+                            Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(55) })
+                        }
+                        spawn::SpawnPolicy::Replace => {
+                            Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(56) })
+                        }
+                    }
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive, spawn::SpawnPolicy::Replace]
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_does_not_replace_freshly_started_managed_daemon_on_timeout() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let err = ensure_running_with(
+            |_| async { Ok(None) },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(88) })
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { Some("state=running pid=88 runs=1".into()) },
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive]
+        );
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(err
+            .to_string()
+            .contains("daemon did not become ready in time"));
+        assert!(err.to_string().contains("pid=88"));
+    }
+
+    #[tokio::test]
+    async fn ensure_running_skips_launchd_exit_checks_and_keeps_retry_for_detached_spawns() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let spawns_for_hello = spawns.clone();
+        let exit_checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let exit_checks_ref = exit_checks.clone();
+        let result = ensure_running_with(
+            move |_| {
+                let retried = spawns_for_hello.lock().unwrap().len() >= 2;
+                async move {
+                    if retried {
+                        Ok(Some(HelloStatus::Ok))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::StartedDetached)
+                }
+            },
+            || async {},
+            move |_| {
+                exit_checks_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Some(spawn::ProcessExit::Failed("must not query launchd".into())) }
+            },
+            || async { None },
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(exit_checks.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![
+                spawn::SpawnPolicy::ReuseAlive,
+                spawn::SpawnPolicy::ReuseAlive
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_propagates_permission_denied_during_wait_ready_without_replacing() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let err = ensure_running_with(
+            move |_| {
+                let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n < 2 {
+                        Ok(None)
+                    } else {
+                        Err(Error::new(ErrorKind::PermissionDenied, "socket denied"))
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(50) })
+                }
+            },
+            || async {},
+            |_| async { None },
+            || async { None },
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive]
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_replaces_immediately_when_reused_process_finishes_exiting() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let spawns_for_hello = spawns.clone();
+        let started = Instant::now();
+        let result = ensure_running_with(
+            move |limit| {
+                assert!(limit <= HANDSHAKE_TIMEOUT);
+                let replaced = spawns_for_hello
+                    .lock()
+                    .unwrap()
+                    .contains(&spawn::SpawnPolicy::Replace);
+                async move {
+                    if replaced {
+                        Ok(Some(HelloStatus::Ok))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    match policy {
+                        spawn::SpawnPolicy::ReuseAlive => {
+                            Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(55) })
+                        }
+                        spawn::SpawnPolicy::Replace => {
+                            Ok(spawn::SpawnOutcome::StartedManaged { pid: Some(56) })
+                        }
+                    }
+                }
+            },
+            || async {},
+            |pid| async move {
+                (pid == Some(55)).then(|| {
+                    spawn::ProcessExit::Clean("state=not running runs=1 last_exit_code=0".into())
+                })
+            },
+            || async { None },
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive, spawn::SpawnPolicy::Replace]
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_ready_bounds_stalled_exit_check_to_remaining_budget() {
+        let started = Instant::now();
+        let outcome = wait_ready_with(
+            &mut |_| async { Ok(None) },
+            &mut |_| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                None
+            },
+            spawn::SpawnOutcome::StartedManaged { pid: Some(77) },
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            WaitReadyOutcome::TimedOut { clean_exit: None }
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn ensure_running_observes_ready_daemon_while_exit_check_is_stalled_without_replacing() {
+        let (_dir, lock) = temp_lock();
+        let lock_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(lock)));
+        let hello_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hello_calls_ref = hello_calls.clone();
+        let exit_checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let exit_checks_ref = exit_checks.clone();
+        let spawns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawns_ref = spawns.clone();
+        let started = Instant::now();
+        let result = ensure_running_with(
+            move |_| {
+                let n = hello_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    // Calls 0..=1: initial + post-lock checks; call 2..=3: first two wait polls;
+                    // call 4: daemon answers while exit check is still pending.
+                    if n >= 4 {
+                        Ok(Some(HelloStatus::Ok))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+            || async { Ok(LockFallbackStatus::UnavailableOrIncompatible) },
+            move || {
+                let lock = lock_slot.lock().unwrap().take().unwrap();
+                async move { SpawnLock::Acquired(lock) }
+            },
+            move |policy, _| {
+                let spawns = spawns_ref.clone();
+                async move {
+                    spawns.lock().unwrap().push(policy);
+                    Ok(spawn::SpawnOutcome::ReusedAlive { pid: Some(81) })
+                }
+            },
+            || async {},
+            move |_| {
+                exit_checks_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    None
+                }
+            },
+            || async { None },
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(exit_checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *spawns.lock().unwrap(),
+            vec![spawn::SpawnPolicy::ReuseAlive]
         );
     }
 }
