@@ -256,12 +256,18 @@ button.workspace-counts:active { background:var(--ws-selected); }
 /* What is left of the window is the scrim: all of it, Sidebar included, up to the card. It lies under the card's divider, whose grip
    reaches five points out to the left, so that edge takes the drag and does not close the card. In the dark theme the window and the
    card are the same near-black, and a translucent Sidebar over a light wallpaper is brighter than both, so the scrim has to take
-   the window well below the card for the card to stand out from it. */
+   the window well below the card for the card to stand out from it. The dark theme comes in two ways: chosen (`.theme-dark`), or
+   brought by the system when none was chosen, which `applyTheme` leaves to the media query and gives no class. Both take the dark
+   scrim; keyed on the class alone, a window that follows a dark system kept the light one over its near-black surface. */
+.inbox-workspace { --drawer-scrim:#10121c47; }
+.theme-dark .inbox-workspace { --drawer-scrim:#000000b8; }
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .inbox-workspace { --drawer-scrim:#000000b8; }
+}
 .inbox-workspace .popup-shell > .attachment-preview-scrim {
   display:block; position:absolute; z-index:44; top:0; bottom:0; right:0; left:var(--scrim-left);
-  padding:0; border:none; border-radius:0; cursor:default; background:#10121c47;
+  padding:0; border:none; border-radius:0; cursor:default; background:var(--drawer-scrim);
 }
-.theme-dark .inbox-workspace .popup-shell > .attachment-preview-scrim { background:#000000b8; }
 /* The title strip over the scrim still moves the window (macOS only: elsewhere the system's title bar does). */
 .attachment-preview-scrim-drag { display:none; }
 .macos .inbox-workspace .popup-shell > .attachment-preview-scrim-drag {

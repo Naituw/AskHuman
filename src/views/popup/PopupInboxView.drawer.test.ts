@@ -265,4 +265,27 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(rule).toMatch(/position:\s*absolute/);
     expect(rule).toMatch(/box-shadow:\s*none/);
   });
+
+  it("dims the window with the dark scrim in the dark theme, chosen or brought by the system, and with the light one otherwise", async () => {
+    // `applyTheme` gives a chosen theme a class on the root and leaves "follow the system" to `prefers-color-scheme`, which gets no
+    // class. A dark rule keyed on `.theme-dark` alone therefore never reached a window that follows a dark system, which kept the
+    // light scrim over its near-black surface, and the card hardly stood out from what was behind it.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync("src/views/popup/workspace.css", "utf8");
+    const colour = "(#[0-9a-f]{6,8})";
+    const light = new RegExp(`^\\.inbox-workspace \\{ --drawer-scrim:${colour}; \\}`, "m").exec(css)?.[1];
+    const chosen = new RegExp(`^\\.theme-dark \\.inbox-workspace \\{ --drawer-scrim:${colour}; \\}`, "m").exec(css)?.[1];
+    // Not for a window that chose the light theme while the system is dark: the media rule leaves that class out.
+    const system = new RegExp(
+      `@media \\(prefers-color-scheme: dark\\) \\{\\s*:root:not\\(\\.theme-light\\) \\.inbox-workspace \\{ --drawer-scrim:${colour}; \\}`,
+    ).exec(css)?.[1];
+    expect(light).toBeDefined();
+    expect(chosen).toBeDefined();
+    expect(chosen).not.toBe(light);
+    expect(system).toBe(chosen);
+    // The scrim itself paints what the theme chose, and no rule keyed on the class alone paints it a colour of its own.
+    const scrim = /\.inbox-workspace \.popup-shell > \.attachment-preview-scrim \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(scrim).toMatch(/background:\s*var\(--drawer-scrim\)/);
+    expect(css).not.toMatch(/\.theme-dark[^{]*\.attachment-preview-scrim\s*\{/);
+  });
 });
