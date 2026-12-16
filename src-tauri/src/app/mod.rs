@@ -7,6 +7,7 @@ pub mod coordinator;
 pub(crate) mod desktop_connection;
 pub mod gui_host;
 mod inbox_flight;
+mod inbox_mini_geometry;
 pub mod inbox_window;
 mod invoke;
 pub mod linked_files;
