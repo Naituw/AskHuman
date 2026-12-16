@@ -383,7 +383,7 @@ impl Geometry {
     /// (D134): it widens to the right as the room there allows. It may hang off the screen's right
     /// edge by a little (`hang_allowance`), or grow only to that edge and give the preview what is
     /// there; where neither shows enough of the preview it does not widen at all and the preview
-    /// floats over it (`preview_growth`, D148). The preview changes the window's width and nothing
+    /// floats over it (`preview_growth`, D149). The preview changes the window's width and nothing
     /// else (D139): its top-left corner and its height are the user's, wherever they put them, so
     /// they are not fitted to a work area here.
     fn workspace_target(&mut self, native: Native, right: f64) -> Result<Frame, PlanError> {
@@ -2461,7 +2461,7 @@ mod tests {
         (sim, base)
     }
 
-    /// How an opening preview is held, in the order the rule tries them (D148).
+    /// How an opening preview is held, in the order the rule tries them (D149).
     #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
     enum How {
         Full,

@@ -234,11 +234,12 @@ function fixtures() {
 }
 // Mirrors `Geometry::fit` in popup_inbox_geometry.rs (D138). A preview floats over the window as a drawer when the
 // window could not widen by the smallest preview; the answer and the Sidebar then keep the layout the closed window has.
-// The other minimums (D146, D148: how much of a wide preview may hang off the screen, and how much a window that grows
-// only to the screen's edge must give it) cannot bind here: the desk never lets the window hang off its edge, so what
-// the window widens by is all of the preview there is to show. The native review window can hang or stop at the edge,
-// and its host (examples/persistent_inbox_preview.rs) shares the rule (`preview_growth`) and answers a refusal with no
-// growth, which is a floating preview here too.
+// This desk is simpler than the product's rule (`preview_growth`, D134, D146, D149): the window never hangs off the
+// desk's edge, and a window the reviewer sized grows only as far as the desk's edge, however little of the preview that
+// leaves beyond the smallest one. So the product's other minimums (a share of the preview that must stay visible, and
+// the half of it a window held to the edge must give) do not apply here. The native review window
+// (examples/persistent_inbox_preview.rs) shares the product's rule, and answers a refusal with no growth, which is a
+// floating preview here too.
 const floating = () => !!preview && preview.expanded - preview.base < 326;
 // Whether a window that grew is still narrower than the answer it had plus the preview the user prefers.
 const short = (width: number) => !!preview && width + 1 < preview.base + Math.max(preferredPreview, 320) + 6;
