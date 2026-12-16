@@ -50,12 +50,14 @@ fn review_attachment(
     };
     let target = if open {
         // The left edge never moves. The window grows by the preview when the screen can show at
-        // least the smallest one, even if its right end then hangs off the screen.
+        // least the smallest one, even if its right end then hangs off the screen. That is 320, or
+        // a third of the preview when it is wider than 960 (`preview_growth` in
+        // popup_inbox_geometry.rs, D134 and D146).
         let wanted = width.max(MIN_PREVIEW) + geometry::DIVIDER;
         let growth = wanted.min(work.width - size.width);
         let room = work.right() - pos.x - size.width;
-        let minimum = MIN_PREVIEW + geometry::DIVIDER;
-        let growth = if growth >= minimum && room >= minimum {
+        let shown = growth.min(room) - geometry::DIVIDER;
+        let growth = if shown >= MIN_PREVIEW.max((growth - geometry::DIVIDER) / 3.) {
             growth
         } else {
             0.
