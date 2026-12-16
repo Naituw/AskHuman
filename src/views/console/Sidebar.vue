@@ -485,6 +485,10 @@ function forkParentLabel(a: AgentRecord): string {
   display: block;
 }
 .sess {
+  /* The row contains its own screen-reader text (`.sr-only` is absolute). Without a positioned row that text is laid
+     out against the sidebar frame, outside the scrolling list, so it is not clipped by the list and makes the whole
+     page scrollable: a wheel gesture at the end of the list then moved the window's content. */
+  position: relative;
   --sess-cutout: var(--ws-soft);
   appearance: none;
   width: 100%;

@@ -4,11 +4,16 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 let shell = "";
 let badge = "";
 let marks = "";
+/** The style of the sidebar's list, which lives in the component. */
+let list = "";
 beforeAll(async () => {
   const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
   shell = readFileSync("src/views/console/shell.css", "utf8");
   badge = readFileSync("src/views/setup/brandBadge.css", "utf8");
   marks = readFileSync("src/components/sessionMarks.css", "utf8");
+  const sidebar = readFileSync("src/views/console/Sidebar.vue", "utf8");
+  list = sidebar.slice(sidebar.indexOf("<style scoped>"), sidebar.lastIndexOf("</style>"));
+  expect(list, "Sidebar.vue has a style block").not.toBe("");
 });
 
 /** The text of the rule that opens with `selector`. */
@@ -53,5 +58,16 @@ describe("the short tile of a dense list", () => {
     expect(ruleOf(badge, ".brand-badge.size-compact")).toContain("--chip-ring: 1px");
     expect(ruleOf(marks, ".session-mark-chip")).toContain("--C: calc(var(--size) * var(--chip-ratio, 0.56))");
     expect(ruleOf(marks, ".session-mark-chip")).toContain("0 0 0 var(--chip-ring, 1.5px)");
+  });
+});
+
+describe("the list of the sidebar", () => {
+  it("lays the text that is only for a screen reader out against its own row, inside the list that scrolls", () => {
+    // That text is absolute, so its frame is the nearest ancestor that is positioned. With a row that is not, the frame was the
+    // sidebar, outside the list: the text was not clipped by the list, and it made the whole page scrollable, so that a wheel
+    // gesture at the end of the list moved the window's content.
+    expect(ruleOf(list, ".sr-only")).toContain("position: absolute");
+    expect(ruleOf(list, ".sess")).toContain("position: relative");
+    expect(ruleOf(list, ".ws-list")).toContain("overflow-y: auto");
   });
 });
