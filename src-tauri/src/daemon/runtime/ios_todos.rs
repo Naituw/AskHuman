@@ -132,6 +132,7 @@ impl World {
             agents,
             sync.iter()
                 .flat_map(|project| project.keys.iter().chain(project.cloud_key.iter())),
+            todos::now_ms(),
         );
         Self {
             file,

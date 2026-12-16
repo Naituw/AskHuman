@@ -179,9 +179,9 @@ interface MergedProject {
 }
 
 /**
- * Folds `projects` (in the backend's order, which ranks the most recently used directory first)
- * into one entry per repository, then appends synced projects the list does not mention with
- * zero pending and history counts.
+ * Folds `projects` (in the backend's order, where the directories of one repository tie on use and
+ * so rank the most recently used one first) into one entry per repository, then appends synced
+ * projects the list does not mention with zero pending and history counts.
  */
 function mergeProjects(
   projects: ReadonlyArray<TodoProjectInfo>,
