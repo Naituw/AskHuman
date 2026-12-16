@@ -169,4 +169,16 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(shell().element.getAttribute("style")).toContain(`${ANSWER}px 6px 700px`);
     expect(scrim().exists()).toBe(false);
   });
+
+  it("paints over the Sidebar and its divider when it is wider than the answer and reaches across them", async () => {
+    // jsdom lays nothing out, so the order is pinned in the source. The drawer sits in the stacking context of the answer's shell,
+    // and WebKit gives a size container (the Sidebar) no stacking context of its own, so the z-index of the list head, the
+    // avatars and the divider counts in the window's order: the shell has to rank above all of them and must not clip the drawer.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync("src/views/popup/workspace.css", "utf8");
+    const shell = /\.inbox-workspace \.popup-shell\[data-preview-side="overlay"\] \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const divider = /\.inbox-workspace :is\(\.inbox-divider, \.attachment-preview-divider\) \{[^}]*z-index:\s*(\d+)/.exec(css)?.[1];
+    expect(shell).toMatch(/overflow:\s*visible/);
+    expect(Number(/z-index:\s*(\d+)/.exec(shell)?.[1])).toBeGreaterThan(Number(divider));
+  });
 });
