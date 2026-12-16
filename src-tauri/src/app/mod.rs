@@ -1,5 +1,6 @@
 //! Tauri runtime for daemon-backed popups and shared desktop windows.
 
+pub mod app_menu;
 pub mod attachment_owner;
 pub mod away_capsule;
 pub mod confirm_coordinator;
@@ -944,6 +945,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
     let popup_theme = state.config.general.theme;
     let raise_on_ask = state.config.experimental.inbox_raise_on_ask;
     let lang = Lang::resolve(&state.config.general.language);
+    let menu_persistent = state.config.experimental.persistent_inbox;
     let window_bg = background_for(resolved_theme(&state.config));
     let persistent = matches!(view, View::PopupInbox) && state.config.experimental.persistent_inbox;
     let (popup_w, popup_h) = if persistent {
@@ -992,6 +994,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .manage(crate::html_sandbox::Registry::default());
     #[cfg(target_os = "linux")]
     let builder = builder.manage(linux_dpi::PageScaleState::default());
+    let builder = app_menu::attach(builder, lang, menu_persistent);
     let app = builder
         .invoke_handler(invoke::handle)
         .on_window_event(|window, event| {
@@ -1121,6 +1124,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             }
         })
         .on_menu_event(|app, event| {
+            // The application menu exists in every GUI process; its entries are its own.
+            if app_menu::handle_event(app, event.id().as_ref()) {
+                return;
+            }
             popup_preview_actions::handle_menu(app, event.id().as_ref());
             // 托盘菜单事件仅在宿主进程内有 HostState；其余进程无托盘、忽略。
             if app.try_state::<gui_host::HostState>().is_some() {
@@ -1425,6 +1432,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                                         }
                                                     }
                                                 }
+                                                app_menu::refresh_from_general(
+                                                    &app_handle,
+                                                    &general,
+                                                );
                                                 let _ =
                                                     app_handle.emit("settings-updated", general);
                                             }

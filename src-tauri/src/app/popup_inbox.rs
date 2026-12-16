@@ -1202,6 +1202,7 @@ impl Inbox {
                         }
                     }
                 }
+                super::app_menu::refresh_from_general(app, &general);
                 let _ = app.emit("settings-updated", general);
             }
             _ => {}

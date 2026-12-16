@@ -1798,6 +1798,36 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "tray.tooltipRunning" => pick(lang, "AskHuman — running", "AskHuman — 运行中"),
         "tray.tooltipStopped" => pick(lang, "AskHuman — not running", "AskHuman — 未运行"),
 
+        // —— macOS application menu (app/app_menu.rs): the menus along the top-left of the screen.
+        // The wording of the system items follows what macOS itself uses in each language, and
+        // `{app}` is the product name. ——
+        "appMenu.about" => pick(lang, "About {app}", "关于 {app}"),
+        "appMenu.checkUpdate" => pick(lang, "Check for Updates…", "检查更新…"),
+        "appMenu.settings" => pick(lang, "Settings…", "设置…"),
+        "appMenu.services" => pick(lang, "Services", "服务"),
+        "appMenu.hide" => pick(lang, "Hide {app}", "隐藏 {app}"),
+        "appMenu.hideOthers" => pick(lang, "Hide Others", "隐藏其他"),
+        "appMenu.quit" => pick(lang, "Quit {app}", "退出 {app}"),
+        "appMenu.file" => pick(lang, "File", "文件"),
+        "appMenu.closeWindow" => pick(lang, "Close Window", "关闭窗口"),
+        "appMenu.edit" => pick(lang, "Edit", "编辑"),
+        "appMenu.undo" => pick(lang, "Undo", "撤销"),
+        "appMenu.redo" => pick(lang, "Redo", "重做"),
+        "appMenu.cut" => pick(lang, "Cut", "剪切"),
+        "appMenu.copy" => pick(lang, "Copy", "拷贝"),
+        "appMenu.paste" => pick(lang, "Paste", "粘贴"),
+        "appMenu.selectAll" => pick(lang, "Select All", "全选"),
+        "appMenu.view" => pick(lang, "View", "显示"),
+        "appMenu.fullscreen" => pick(lang, "Enter Full Screen", "进入全屏幕"),
+        "appMenu.window" => pick(lang, "Window", "窗口"),
+        "appMenu.minimize" => pick(lang, "Minimize", "最小化"),
+        "appMenu.zoom" => pick(lang, "Zoom", "缩放"),
+        "appMenu.openInbox" => pick(lang, "Open AskHuman", "打开 AskHuman"),
+        "appMenu.history" => pick(lang, "History", "历史记录"),
+        "appMenu.todos" => pick(lang, "Todos", "待办"),
+        "appMenu.agents" => pick(lang, "Agents", "Agent"),
+        "appMenu.help" => pick(lang, "Help", "帮助"),
+
         // —— 错误类型校验文案（Telegram/钉钉/飞书 Error::localized）——
         "err.tgEmptyToken" => pick(lang, "Bot Token must not be empty", "Bot Token 不能为空"),
         "err.tgEmptyChatId" => pick(lang, "Chat ID must not be empty", "Chat ID 不能为空"),

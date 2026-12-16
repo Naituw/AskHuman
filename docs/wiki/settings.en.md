@@ -2,7 +2,7 @@
 
 [简体中文](./settings.md) | English
 
-Run `AskHuman --settings` (or click the gear in the popup's top-right) to open the settings UI. The list on the left has **Overview**; **General**, **Question window** and **Away mode** for this Mac; **Agents** (with a page per Agent) and **Remote control** (with Multi-Device, each IM channel and Agent tasks) for connections; and **Labs** and **About & updates**. The search at the top (⌘F / Ctrl+F) jumps to a setting by name or description, and `AskHuman --settings <page>` opens one page directly, for example `agents/cursor`, `remote/ios` or `remote/telegram`. This page covers the preferences on these pages. Agent integration is in Settings → Agents (or run `AskHuman setup` again), and each channel has its own guide, linked from the [README](../../README.md#documentation).
+Run `AskHuman --settings` (or click the gear in the popup's top-right; on macOS also choose AskHuman → Settings… in the application menu at the top-left of the screen, or press ⌘,) to open the settings UI. The list on the left has **Overview**; **General**, **Question window** and **Away mode** for this Mac; **Agents** (with a page per Agent) and **Remote control** (with Multi-Device, each IM channel and Agent tasks) for connections; and **Labs** and **About & updates**. The search at the top (⌘F / Ctrl+F) jumps to a setting by name or description, and `AskHuman --settings <page>` opens one page directly, for example `agents/cursor`, `remote/ios` or `remote/telegram`. This page covers the preferences on these pages. Agent integration is in Settings → Agents (or run `AskHuman setup` again), and each channel has its own guide, linked from the [README](../../README.md#documentation).
 
 ## Preference sync
 

@@ -757,3 +757,31 @@ WKWebView 的截图里，去掉新规则时是一个浅蓝小方块，数字挤�
 **自动化。** 新增 [`themeDarkTwins.test.ts`](../../src/styles/themeDarkTwins.test.ts) 2 项：检查本身（只有一边的规则、取值不同的孪生规则、只在系统一边的规则会被报出，成对的和手选浅色的不会），以及对 `src` 下除 `prototype` 以外全部样式表和组件的检查。第二项在修复前的 `popup.css` 上失败，列出的正是这 8 条规则（已对照）。前端 typecheck 通过；`src/views/popup`、`src/styles`、`src/views/console`、`src/lib` 下 181 个测试文件、2,784 项通过。
 
 **没有验证到的。** 手选深色下「无匹配」的红色没有单独量，只量了跟随系统下的。History 窗口的查找（也用 `popup.css`）和附件预览里的命中（Markdown、差异）没有逐个在真窗口里对照，它们用的是同一套类名和规则。窗口里 HTML 预览的查找颜色不走这个文件（脚本按 `effectiveColorScheme` 取色），没有动。「跟随系统而系统是浅色」没有在真实窗口里测。
+
+## 31. macOS 应用菜单
+
+2026-12-16，D145。待办「Ask Human 的 Menu Bar 菜单应该有设置等入口」。窗口在前台时屏幕左上角的应用菜单没有设置，也没有去其他窗口的路。
+
+**改动前。** 应用没有设过菜单，Tauri 在 macOS 上装它的默认菜单：AskHuman（关于、服务、隐藏、隐藏其他、退出）、文件（关闭窗口）、编辑、显示（全屏）、窗口（最小化、缩放、关闭窗口）、帮助（空），文字是英文，不随界面语言变。
+
+**改动。** [`app_menu.rs`](../../src-tauri/src/app/app_menu.rs) 按「界面语言、常驻窗口是否开启」生成一份菜单描述（纯数据，可以单测），再逐项映射成 Tauri 的菜单项，装上去的菜单与默认菜单的项和顺序一致，另加 D145 的入口。每个界面进程在 `launch` 里装同一份。语言或常驻窗口开关变了，进程在各自已有的配置变更通知里重建（宿主的 `apply_config`、常驻窗口和提问窗的 `ConfigChanged`），菜单没变就不重建，没有轮询。点击先由应用菜单认领（id 带 `app_menu.` 前缀，不会和状态栏图标菜单的 id 相撞），再走 `open_settings`、`route_open_window`、`open_inbox`，与窗口里对应按钮是同一条路。
+
+「检查更新…」要打开关于页并检查，设置页原来没有这样的入口，所以新增一个动作：地址 `about#about-version#check` 到达后在该分组上触发 `settings-action`，[`AboutPage.vue`](../../src/views/settings/pages/AboutPage.vue) 收到就做一次手动检查。写这条路径时发现一个已有的问题：页面刚打开会自己做一次静默检查，它没结束时，手动检查被「正在检查」的早退吞掉，点了没有反应。[`useAboutUpdates.ts`](../../src/views/settings/useAboutUpdates.ts) 的 `checkUpdate` 现在记下进行中的那一次：同类请求并入它，手动请求排在静默检查后面再做一次。
+
+**自动化。**
+
+- Rust：[`app_menu.rs`](../../src-tauri/src/app/app_menu.rs) 里 12 项，覆盖中英文下菜单栏的顺序和标题、AskHuman 菜单和窗口菜单的内容、⌘, 只在「设置…」上、「打开 AskHuman」只在常驻窗口开启时出现、编辑菜单的项保持原样、没有未翻译的键和残留的 `{app}`、产品名替换、点击 id 与动作一一对应且不与状态栏图标菜单的 id 相撞、配置变更广播里语言和常驻开关的合并、菜单没变时不重建。
+- 前端：[`useAboutUpdates.test.ts`](../../src/views/settings/useAboutUpdates.test.ts) 8 项（并入进行中的检查、手动排在静默后面、失败后下一次照常运行等），[`AboutPage.test.ts`](../../src/views/settings/pages/AboutPage.test.ts) 3 项（`#check` 动作触发手动检查、未知动作忽略、按钮点击不变）。其中 3 项在修复前的实现上不成立（已对照）。
+- `cargo fmt --check`、`cargo clippy -- -D warnings`、`pnpm typecheck` 通过。把 `app_menu.rs` 里的 `cfg` 翻转后在本机编译，非 macOS 的空实现通过编译，没有新增警告（没有在 Windows、Linux 上编译）。
+- 全量：`pnpm test`（前端 302 个文件、4,752 项，加脚本测试）和 `cargo test --bin AskHuman`（5,211 项）通过。
+
+**真实窗口。** 用这个分支装的 Dev 实例，开着一条「开发验收」提问（菜单栏宿主和提问窗两个界面进程），在真实屏幕上看。菜单条和下拉菜单只截了左上角的区域，点击是经屏幕控制完成的。
+
+- 菜单条。提问窗在前台时，左上角是「AskHuman 文件 编辑 显示 窗口 帮助」。改动前日常版（Tauri 默认菜单）是英文的 File、Edit、View、Window、Help。
+- 「AskHuman」菜单：关于 AskHuman、检查更新…、（分隔线）、设置… ⌘,、（分隔线）、服务 ▸、（分隔线）、隐藏 AskHuman ⌘H、隐藏其他 ⌥⌘H、（分隔线）、退出 AskHuman ⌘Q，与设计一致。
+- 「窗口」菜单：最小化 ⌘M、缩放，接着是系统自己加的 Fill、Center、Move & Resize、Full Screen Tile、Move to iPad、Remove Window from Set，然后是历史记录、待办、Agent，再是关闭窗口 ⌘W 和窗口列表。常驻窗口没开，所以没有「打开 AskHuman」。
+- 点击。「历史记录」在宿主里打开了历史记录窗口；「待办」打开了待办窗口；「检查更新…」让已开着的设置窗口来到「关于与更新」页，显示 0.21.1、已是最新版本；⌘, 之后最前面的应用从提问窗变成宿主，已开着的设置窗口排到了历史记录窗口和提问窗前面。
+- 语言热切换。对 Dev 实例执行 `config set general.language en`，几秒内提问窗和设置窗改成英文，菜单条变成「AskHuman File Edit View Window Help」，「AskHuman」菜单是 About AskHuman、Check for Updates…、Settings…、Services、Hide AskHuman、Hide Others、Quit AskHuman，「窗口」菜单里是 Minimize、Zoom、History、Todos、Agents、Close Window。没有重启任何进程。
+- 宿主的窗口在前台时。点开历史记录后，辅助应用的宿主成了最前面的应用，但左上角的菜单没有换：「窗口」菜单的窗口列表里仍只有提问窗，没有历史记录或设置窗口。这正是 D145 写下的限制，实测如此。
+
+**没有验证到的。** 「Agent」一项没有点成：那一次点击时别的应用抢走了前台，菜单被关掉，点击落在了别处（有一次点击落在终端窗口上，只是聚焦，没有输入任何内容）。它与「待办」「历史记录」走同一个 `route_open_window`，只是窗口种类不同，读过代码，没有点过。「打开 AskHuman」没有实测（要开常驻窗口）。「检查更新…」那次没有区分手动检查和静默检查，这一点靠前端测试保证。独立启动的设置、历史、待办、Agent 进程没有测。Windows 和 Linux 没有测。
