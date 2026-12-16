@@ -26,7 +26,7 @@ required-features = ["collapse-prototype"]
 [workspace]
 members = ["crates/ah-preview"]
 default-members = [".", "crates/ah-preview"]
-exclude = ["vendor/drag", "vendor/tao", "vendor/wry"]
+exclude = ["vendor/block", "vendor/drag", "vendor/tao", "vendor/wry"]
 
 [features]
 # 生产构建（直接 `cargo build --release`，不经 tauri CLI）必须启用此特性：
@@ -218,6 +218,10 @@ drag = { path = "vendor/drag" }
 tao = { path = "vendor/tao" }
 # Honor focused(false) on macOS when creating WebViews. See vendor/wry/ASKHUMAN-PATCH.md.
 wry = { path = "vendor/wry" }
+# block 0.1.6 declares a static of an uninhabited type, which rustc reports after every build as a
+# future-incompatible `uninhabited_static` (a hard error in a later release). Only
+# tauri-plugin-liquid-glass -> cocoa 0.26 pull it in. See vendor/block/ASKHUMAN-PATCH.md.
+block = { path = "vendor/block" }
 
 # Release profile that favors link time and binary size: no LTO, opt-level "z".
 [profile.release]

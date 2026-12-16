@@ -1,0 +1,32 @@
+# HumanInLoop local modification: vendored copy of block 0.1.6 (see ASKHUMAN-PATCH.md and the
+# [patch.crates-io] entry in src-tauri/Cargo.toml). The manifest is the published one plus the
+# `[lints.rust]` table at the end.
+
+[package]
+name = "block"
+version = "0.1.6"
+authors = ["Steven Sheldon"]
+
+description = "Rust interface for Apple's C language extension of blocks."
+keywords = ["blocks", "osx", "ios", "objective-c"]
+readme = "README.md"
+repository = "http://github.com/SSheldon/rust-block"
+documentation = "http://ssheldon.github.io/rust-objc/block/"
+license = "MIT"
+
+exclude = [
+  ".gitignore",
+  ".travis.yml",
+  "travis_install.sh",
+  "travis_test.sh",
+  "tests-ios/**",
+]
+
+[dev-dependencies.objc_test_utils]
+version = "0.0"
+path = "test_utils"
+
+# Lint output of this upstream copy stays off, as cargo does for a registry dependency: as a `path`
+# dependency it would print the warnings of 2016 code on every build.
+[lints.rust]
+warnings = "allow"
