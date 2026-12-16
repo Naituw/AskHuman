@@ -404,3 +404,9 @@ version = "0.1"
 
 [target.'cfg(target_os = "windows")'.dev-dependencies.softbuffer]
 version = "0.4"
+
+# HumanInLoop local modification: lint output of this upstream copy stays off, as cargo does for a
+# registry dependency. As a `path` dependency it would print the same upstream warnings on every
+# build; see ASKHUMAN-PATCH.md.
+[lints.rust]
+warnings = "allow"

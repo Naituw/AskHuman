@@ -415,6 +415,12 @@ default-features = false
 [target.'cfg(target_vendor = "apple")'.dependencies.url]
 version = "2.5"
 
+# HumanInLoop local modification: lint output of this upstream copy stays off, as cargo does for a
+# registry dependency. As a `path` dependency it would print the same upstream warnings on every
+# build; see ASKHUMAN-PATCH.md.
+[lints.rust]
+warnings = "allow"
+
 [lints.rust.unexpected_cfgs]
 level = "warn"
 priority = 0

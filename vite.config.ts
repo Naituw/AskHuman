@@ -41,5 +41,9 @@ export default defineConfig({
     // 输出到仓库根的 dist/（tauri.conf.json 的 frontendDist=../dist）。
     outDir: "../dist",
     emptyOutDir: true,
+    // The bundle loads from disk, so chunk size costs no download. The default 500 kB limit is for
+    // network delivery. This is a budget just above the largest chunk today (about 668 kB): a chunk
+    // that grows past it warns again.
+    chunkSizeWarningLimit: 700,
   },
 });
