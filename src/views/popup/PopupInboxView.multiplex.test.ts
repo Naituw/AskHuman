@@ -213,7 +213,6 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     });
     wrappers.push(w);
     expect(w.find(".inbox-mac-filters").exists()).toBe(false);
-    expect(w.get(".workspace-wordmark").text()).toContain("AskHuman");
     expect(w.get(".workspace-counts").text()).not.toContain("All");
     expect(w.get(".workspace-counts span").text()).toBe("Asks 2");
     await w.findAll(".device-source")[1].trigger("click");

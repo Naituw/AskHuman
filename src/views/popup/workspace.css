@@ -71,12 +71,13 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
 .inbox-workspace .workspace-counts.unread::after, .workspace-toggle.unread::after, .workspace-signal .workspace-back::after {
   content: ""; display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
 }
-.inbox-workspace :is(.workspace-tools, .workspace-toggle, .workspace-chrome, .workspace-heading) svg:not(.device-icon) {
+.inbox-workspace :is(.workspace-tools, .workspace-toggle, .workspace-chrome > button, .workspace-heading) svg:not(.device-icon) {
   flex: none; width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none;
 }
-.workspace-chrome, .workspace-wordmark, .workspace-tools, .workspace-heading { display: flex; align-items: center; }
+.workspace-chrome, .workspace-chrome-start, .workspace-wordmark, .workspace-tools, .workspace-heading { display: flex; align-items: center; }
 .workspace-chrome { position:relative; height:var(--ws-heading); flex-shrink:0; justify-content: flex-end; padding: 0 9px; gap: 3px; }
-:is(.workspace-chrome, .workspace-tools, .workspace-heading) button, .workspace-toggle, .workspace-back {
+/* The controls of the window's own row, not the counts that may stand in it (`workspace-chrome-start`). */
+:is(.workspace-chrome > button, .workspace-tools button, .workspace-heading button), .workspace-toggle, .workspace-back {
   appearance: none; cursor: pointer; border: none; background: transparent; display: inline-flex; align-items: center;
   justify-content: center; gap: 5px; font: inherit; color: var(--text-secondary); border-radius: var(--ws-radius); padding: 5px;
 }
@@ -85,13 +86,21 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
 }
 .workspace-chrome > button { width:30px; height:30px; }
 .workspace-chrome > button:is(.is-pointed, [aria-expanded="true"]) { color:var(--text-primary); background:var(--ws-hover); }
-.workspace-wordmark {
+.workspace-wordmark, .workspace-chrome-start {
   /* Restore spacing gradually from 220 to 250px so widening the sidebar never hides the brand again. */
   --count-space:clamp(0px, (100cqi - 220px) / 30, 1px);
-  height:var(--ws-wordmark); flex:none; align-items:baseline; padding-block:2px 6px; font-size:11px; color:var(--text-secondary);
-  padding-inline:calc(12px + 6 * var(--count-space)) calc(7px + 2 * var(--count-space));
-  font-variant-numeric:tabular-nums; white-space:nowrap;
+  font-size:11px; color:var(--text-secondary); font-variant-numeric:tabular-nums; white-space:nowrap;
 }
+.workspace-wordmark {
+  height:var(--ws-wordmark); flex:none; align-items:baseline; padding-block:2px 6px;
+  padding-inline:calc(12px + 6 * var(--count-space)) calc(7px + 2 * var(--count-space));
+}
+/* Where the system draws the window's title (anything but a Mac), the counts stand at the start of the row of the controls
+   instead of repeating the name in a row of their own (D133). The row begins at the sidebar's edge, which the device menu
+   aligns itself to, and the counts' text keeps the left edge the wordmark has on a Mac. */
+.workspace-chrome.with-counts { padding-inline-start:0; }
+.workspace-chrome-start { flex:1; min-width:0; padding-inline-start:calc(7px + 3 * var(--count-space)); }
+.workspace-chrome-start .workspace-counts { border-radius:var(--ws-radius); }
 .workspace-brand { flex:1; min-width:0; container:wordmark / inline-size; }
 .workspace-wordmark strong { font-size:16px; letter-spacing:-.4px; font-weight:680; color:var(--text-primary); }
 .workspace-wordmark strong span { color:color-mix(in srgb,var(--text-primary) 56%,transparent); font-weight:560; }

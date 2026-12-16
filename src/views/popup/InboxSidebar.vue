@@ -11,6 +11,8 @@ import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { isMac } from "../../lib/platform";
+import InboxCounts from "./InboxCounts.vue";
 import InboxFadeText from "./InboxFadeText.vue";
 import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
@@ -76,14 +78,13 @@ const scope = computed(() => props.macFilter && props.macFilter !== "all"
 const devices = computed(() => !!scope.value || (props.macFilters?.length ?? 0) > 2);
 const summary = computed(() => pageCounts(props.projects));
 const hasRequests = computed(() => props.projects.length > 0 || !!scope.value);
-type ToolbarMenu = { anchor: HTMLElement; x: number; y: number };
-const actions = ref<ToolbarMenu | null>(null);
-const deviceMenu = ref<ToolbarMenu | null>(null);
-watch(devices, shown => { if (!shown) deviceMenu.value = null; });
-function chooseDevice(id: string) {
-  deviceMenu.value = null;
-  emit("filterMac", id);
-}
+// The counts stand under the wordmark on a Mac. Elsewhere the system's title already names the window, so they lead the row
+// of the window controls and the header has no wordmark row (D133).
+const countsProps = computed(() => ({
+  devices: devices.value, scope: scope.value, pending: summary.value.pending, notes: summary.value.notes,
+  macFilters: props.macFilters, macFilter: props.macFilter, filterDots: props.filterDots,
+}));
+const actions = ref<{ anchor: HTMLElement; x: number; y: number } | null>(null);
 function onMenuFocus(event: FocusEvent) {
   // WebKit can focus the first button before the window is shown. Space must not open an unchosen menu.
   if (!document.hasFocus()) (event.currentTarget as HTMLButtonElement).blur();
@@ -103,11 +104,10 @@ function titleButton(id: "menu" | "toggle") {
     onPointerleave: clearPointed,
   };
 }
-function toggleActions(event: MouseEvent, isDeviceMenu = false) {
+function toggleActions(event: MouseEvent) {
   const anchor = event.currentTarget as HTMLElement;
   const { right, bottom } = anchor.getBoundingClientRect();
-  const target = isDeviceMenu ? deviceMenu : actions;
-  target.value = target.value ? null : { anchor, x: right, y: bottom + 4 };
+  actions.value = actions.value ? null : { anchor, x: right, y: bottom + 4 };
 }
 const tools = ["agents", "todos", "history", "settings"] as const;
 function timeLabel(ms: number) {
@@ -204,7 +204,11 @@ function onNavigationMouseDown(event: MouseEvent) {
   <aside class="inbox-sidebar" :inert="blocked" :aria-label="heading">
     <div class="sb-lift">
       <header v-if="persistent" class="workspace-list-head" data-tauri-drag-region="deep">
-        <div class="workspace-chrome" data-tauri-drag-region="deep">
+        <div class="workspace-chrome" :class="{ 'with-counts': !isMac }" data-tauri-drag-region="deep">
+          <!-- The counts come before the buttons in the DOM too, so that the focus order is the reading order of the row. -->
+          <div v-if="!isMac" class="workspace-chrome-start" data-tauri-drag-region="deep">
+            <InboxCounts v-bind="countsProps" @filter-mac="emit('filterMac', $event)" />
+          </div>
           <button v-bind="titleButton('menu')" type="button" :aria-label="t('popup.workspace.menu')" aria-haspopup="menu"
             :aria-expanded="!!actions" @focus="onMenuFocus" @click="toggleActions">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
@@ -223,29 +227,11 @@ function onNavigationMouseDown(event: MouseEvent) {
             </button>
           </InboxRowMenu>
         </div>
-        <div class="workspace-wordmark" data-tauri-drag-region="deep">
+        <div v-if="isMac" class="workspace-wordmark" data-tauri-drag-region="deep">
           <div class="workspace-brand" data-tauri-drag-region="deep">
             <strong data-tauri-drag-region="deep">Ask<span>Human</span></strong>
           </div>
-          <component :is="devices ? 'button' : 'div'" class="workspace-counts" :class="{ unread: filterDots?.size }"
-            :type="devices ? 'button' : undefined" :aria-haspopup="devices ? 'menu' : undefined"
-            :aria-expanded="devices ? !!deviceMenu : undefined" :title="devices ? t('popup.inbox.filterByMac') : undefined"
-            :data-tauri-drag-region="devices ? undefined : 'deep'" @click="devices && toggleActions($event, true)">
-            <b v-if="scope" :title="scope.label">{{ scope.label }}</b>
-            <span v-if="!scope || summary.pending || !summary.notes">{{ t("popup.workspace.asks") }} {{ summary.pending }}</span>
-            <span v-if="summary.notes" class="note-total">{{ t("popup.inbox.notes") }} {{ summary.notes }}</span>
-            <svg v-if="devices" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.4 3.5-3.4" /></svg>
-          </component>
-          <InboxRowMenu v-if="deviceMenu" v-bind="deviceMenu" devices persistent @close="deviceMenu = null">
-            <button v-for="source in macFilters" :key="source.id" type="button" role="menuitemradio"
-              class="irm-item" :data-mac-filter="source.id" :aria-checked="source.id === (macFilter ?? 'all')" @click="chooseDevice(source.id)">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path v-if="source.id === (macFilter ?? 'all')" d="M2.5 8.5 6 12 13.5 4.5"/></svg>
-              <DeviceIcon v-if="source.id !== 'all'" :icon="source.icon" fallback="imac" class="inbox-device-icon" />
-              <span>{{ source.id === "all" ? t("popup.workspace.devices") : source.label }}</span>
-              <i v-if="filterDots?.has(source.id)" :aria-label="t('popup.inbox.unread')" />
-              <small>{{ source.count }}</small>
-            </button>
-          </InboxRowMenu>
+          <InboxCounts v-bind="countsProps" @filter-mac="emit('filterMac', $event)" />
         </div>
       </header>
       <header v-else class="inbox-heading" data-tauri-drag-region>
@@ -285,7 +271,7 @@ function onNavigationMouseDown(event: MouseEvent) {
               <b>{{ group.displayProject || projectName(group.path) }}</b>
               <button v-if="devices && !scope && group.rows.every(row => row.hostId === group.hostId)" type="button" class="device-source"
                 :title="t('popup.workspace.deviceOnly', { name: group.hostName || t('popup.inbox.thisMac') })"
-                @click="chooseDevice(group.hostId ?? 'local')">
+                @click="emit('filterMac', group.hostId ?? 'local')">
                 <DeviceIcon :icon="group.hostIcon" fallback="imac" class="inbox-device-icon" />
                 {{ group.hostName || t("popup.inbox.thisMac") }}
               </button>

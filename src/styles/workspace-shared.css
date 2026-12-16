@@ -57,6 +57,9 @@
 /* Windows draws its controls with tighter corners. The page carries a `macos` class on a Mac and no class that names another
    platform, so anything that is not a Mac is matched by the absence of `macos`, as popup/workspace.css does. */
 :root:not(.macos) :is(.inbox-workspace, .agent-ws) { --ws-radius: 5px; }
+/* On those platforms the system draws the window's title, so the inbox's sidebar header has no wordmark row: the counts share
+   the row of the controls (D133, `workspace-chrome-start` in popup/workspace.css). */
+:root:not(.macos) .inbox-workspace { --ws-wordmark: 0px; }
 /* The menus that hang off a workspace sidebar: the device list (`device-menu`, whose first item is "all devices", set apart
    by a rule) and the other menus of the same look (`ws-menu`). */
 .inbox-row-menu:is(.device-menu, .ws-menu) {
