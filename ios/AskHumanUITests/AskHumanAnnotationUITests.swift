@@ -265,6 +265,34 @@ final class AskHumanAnnotationUITests: XCTestCase {
         shot("preview-bars")
     }
 
+    /// With no frame to say where a preview ends, a bar has to sit clearly nearer to the preview under it than to the
+    /// content above it, or in a run of previews it reads as the foot of the one over it (docs/specs/html-annotations.md
+    /// §7.2): the space over a bar, from the end of the preview above, is at least twice the space under it, down to the
+    /// first line of its own preview.
+    func testABarSitsNearerToItsOwnPreviewThanToTheOneAboveIt() {
+        launch(scenario: "htmlAnnotations", extra: ["-AHOpen", "req-html-run", "-AHWebMarkdown", "YES"])
+        XCTAssertTrue(eventually(30) { barButtons("Expand").count == 4 })
+        let captions = app.staticTexts.matching(NSPredicate(format: "label == %@", "HTML preview"))
+        XCTAssertTrue(eventually(10) { captions.count == 4 }, "the four bars do not have a caption each")
+        // The pages themselves are the elements of that name that are not text; the nearest one over a bar is the preview above it.
+        let pages = app.otherElements.matching(NSPredicate(format: "label == %@", "HTML preview")).allElementsBoundByIndex.map(\.frame)
+        // The second and the third preview start with a line of text, and have a preview over their bar.
+        for (index, line) in [(1, "各模块覆盖率"), (2, "收到")] {
+            let caption = captions.element(boundBy: index).frame
+            let first = app.staticTexts[line].firstMatch
+            XCTAssertTrue(first.exists, "the first line of preview \(index + 1) is not there")
+            let ends = pages.filter { $0.maxY <= caption.minY }.map(\.maxY)
+            XCTAssertFalse(ends.isEmpty, "there is no preview over the bar \(index + 1)")
+            let over = caption.minY - (ends.max() ?? 0)
+            let under = first.frame.minY - caption.maxY
+            XCTContext.runActivity(named: String(format: "BAR %d: over %.1f, under %.1f", index + 1, over, under)) { _ in }
+            XCTAssertGreaterThanOrEqual(over, 2 * under, String(
+                format: "the bar of preview %d is as near to the preview above as to its own (over %.1f, under %.1f)", index + 1, over, under
+            ))
+        }
+        shot("preview-bars-spacing")
+    }
+
     /// A bar is a line of the message: it goes with the text, and nothing of it stays on the screen while the preview
     /// under it (taller than the screen) is read. The tree has the elements that are off the screen too, with their
     /// frames, so the bar is followed up to the top of the page and past it.

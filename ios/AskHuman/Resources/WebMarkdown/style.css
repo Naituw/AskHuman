@@ -418,6 +418,11 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   min-height: 0;
   margin: -5px;
 }
+/* With no frame to say where a preview ends, the bar has to sit clearly nearer to the preview under it than to the
+   content above it, or in a run of previews it reads as the foot of the one over it. So the gap over a preview is
+   larger than the 10px between blocks, the way a heading has more space over it than under it, and it is in em so that
+   it follows the text size. The first block of a message keeps no margin (`#content > :first-child`). */
+.html-preview-block.html-preview-rendered.is-seamless { margin-top: 1.4em; }
 /* The bar of an auto preview is a line above it, not the header of a card: the caption on the left, the actions on the
    right, no fill and no rule. It scrolls with the text and never floats, so a run of previews reads as text with one
    quiet row over each. The buttons are 40 x 36 pt to be hit; the glyphs are smaller and the last one ends at the right
