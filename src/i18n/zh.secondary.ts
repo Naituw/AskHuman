@@ -1528,6 +1528,7 @@ export default {
     sidebar: {
       newTask: "新建任务",
       newTaskIn: "在「{name}」新建任务",
+      resize: "调整侧栏宽度",
       toggle: "切换侧栏",
       filter: "筛选",
       filterByMac: "Mac",

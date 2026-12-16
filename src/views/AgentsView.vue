@@ -50,6 +50,7 @@ import type {
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
+import { SIDEBAR_MIN, useSidebarWidth } from "./console/useSidebarWidth";
 import InboxRowMenu from "./popup/InboxRowMenu.vue";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
@@ -295,6 +296,9 @@ watch(sidebarOpen, (open) => {
     /* Not kept; the sidebar is open again next time. */
   }
 });
+
+// The edge of the sidebar is a handle: dragging it sets the width, which is kept between runs.
+const { width: sidebarWidth, max: sidebarMaxWidth, dragging: sidebarDragging, beginDrag: beginSidebarDrag, onKeydown: onSidebarKeydown, reset: resetSidebarWidth } = useSidebarWidth();
 
 // ===== 过滤（C6）=====
 const filter = ref<ConsoleFilter>("all");
@@ -1287,7 +1291,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="agent-ws" :class="{ 'side-hidden': !sidebarOpen }">
+  <div
+    class="agent-ws"
+    :class="{ 'side-hidden': !sidebarOpen, 'side-resizing': sidebarDragging }"
+    :style="{ '--ws-side': `${sidebarWidth}px` }"
+  >
     <aside class="ws-sidebar" :aria-hidden="!sidebarOpen ? 'true' : undefined">
       <SidebarHead
         v-model:filter="filter"
@@ -1337,6 +1345,22 @@ onBeforeUnmount(() => {
         <p v-if="!groups.length && !recent.length && !isEmpty" class="ws-list-note">{{ t("console.noSessions") }}</p>
       </template>
     </aside>
+    <!-- The edge between the sidebar and the page. It is as wide as a hand can hit and takes no room of its own. -->
+    <div
+      v-if="sidebarOpen"
+      class="ws-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      tabindex="0"
+      :aria-label="t('console.sidebar.resize')"
+      :aria-valuenow="sidebarWidth"
+      :aria-valuemin="SIDEBAR_MIN"
+      :aria-valuemax="sidebarMaxWidth"
+      data-testid="sidebar-resizer"
+      @pointerdown="beginSidebarDrag"
+      @keydown="onSidebarKeydown"
+      @dblclick="resetSidebarWidth"
+    ></div>
     <div v-if="!sidebarOpen" class="ws-reveal">
       <button
         class="ws-icon-btn"

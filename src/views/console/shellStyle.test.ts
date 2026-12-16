@@ -71,3 +71,27 @@ describe("the list of the sidebar", () => {
     expect(ruleOf(list, ".ws-list")).toContain("overflow-y: auto");
   });
 });
+
+describe("the edge between the sidebar and the page", () => {
+  it("is a handle that takes no room, with a strip across the line that answers the pointer", () => {
+    const edge = ruleOf(shell, ".ws-resizer");
+    expect(edge).toContain("width: 0");
+    expect(edge).toContain("cursor: col-resize");
+    expect(edge).toContain("touch-action: none");
+    expect(ruleOf(shell, ".ws-resizer::before")).toMatch(/left: -4px;\s*width: 9px/);
+  });
+
+  it("paints no state of its own, as on the persistent window: the cursor is all that changes, also while it is dragged", () => {
+    expect(ruleOf(shell, ".ws-resizer")).not.toContain("background");
+    expect(ruleOf(shell, ".ws-resizer::before")).not.toContain("background");
+    expect(shell).not.toContain(".ws-resizer:hover");
+    const dragged = ruleOf(shell, ".agent-ws.side-resizing");
+    expect(dragged).toContain("cursor: col-resize");
+    expect(dragged).toContain("user-select: none");
+  });
+
+  it("is where the sidebar ends, whatever the width it was given", () => {
+    expect(ruleOf(shell, ".ws-sidebar")).toContain("flex: 0 0 var(--ws-side)");
+    expect(shell).toMatch(/\.agent-ws\s*\{[^}]*--ws-side:\s*264px/);
+  });
+});

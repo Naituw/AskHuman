@@ -31,6 +31,13 @@
   container-type: inline-size;
 }
 .agent-ws.side-hidden .ws-sidebar { display: none; }
+/* The edge between the sidebar and the page is a handle. It takes no room of its own, and a strip nine points wide across the
+   line answers the pointer. As on the persistent window the line paints no hover or drag state; only the cursor changes. */
+.ws-resizer { position: relative; z-index: 6; flex: none; width: 0; cursor: col-resize; touch-action: none; }
+.ws-resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; width: 9px; }
+.ws-resizer:focus-visible { outline: none; }
+.ws-resizer:focus-visible::after { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--accent); }
+.agent-ws.side-resizing { cursor: col-resize; -webkit-user-select: none; user-select: none; }
 .ws-chrome { position: relative; flex: none; height: var(--ws-heading); display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 9px; }
 .ws-icon-btn {
   appearance: none; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;

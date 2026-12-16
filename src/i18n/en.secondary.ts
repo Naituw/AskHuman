@@ -1545,6 +1545,7 @@ export default {
     sidebar: {
       newTask: "New Task",
       newTaskIn: "New task in “{name}”",
+      resize: "Resize sidebar",
       toggle: "Toggle sidebar",
       filter: "Filter",
       filterByMac: "Mac",

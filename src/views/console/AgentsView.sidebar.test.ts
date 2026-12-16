@@ -1,0 +1,161 @@
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { createI18n } from "vue-i18n";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../../i18n/en";
+import type { DesktopV7Event } from "../../lib/desktopV7";
+import AgentsView from "../AgentsView.vue";
+
+const mocks = vi.hoisted(() => {
+  const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
+  let v7Handler: ((event: DesktopV7Event) => void) | null = null;
+  return {
+    listeners,
+    invoke: vi.fn(),
+    emitTauri(name: string, payload: unknown) {
+      for (const fn of listeners.get(name) ?? []) fn({ payload });
+    },
+    emitV7(event: DesktopV7Event) {
+      v7Handler?.(event);
+    },
+    setV7Handler(fn: ((event: DesktopV7Event) => void) | null) {
+      v7Handler = fn;
+    },
+  };
+});
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => mocks.invoke(...args),
+  Channel: class {},
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    let set = mocks.listeners.get(name);
+    if (!set) mocks.listeners.set(name, (set = new Set()));
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+    };
+  }),
+}));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }),
+}));
+vi.mock("../../lib/desktopV7", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/desktopV7")>();
+  return {
+    ...actual,
+    connectDesktopV7: vi.fn(async () => ({
+      send: vi.fn(async () => {}),
+      uploadFiles: vi.fn(async () => []),
+      onEvent: (handler: (ev: DesktopV7Event) => void) => {
+        mocks.setV7Handler(handler);
+        return () => mocks.setV7Handler(null);
+      },
+      close: () => mocks.setV7Handler(null),
+    })),
+  };
+});
+
+const WIDTH_KEY = "askhuman.console.sidebarWidth";
+
+describe("the sidebar of the Agent window", () => {
+  const wrappers: VueWrapper[] = [];
+  const i18n = () => createI18n({ legacy: false, locale: "en", fallbackLocale: "en", messages: { en } });
+
+  beforeEach(() => {
+    mocks.listeners.clear();
+    mocks.setV7Handler(null);
+    mocks.invoke.mockReset();
+    localStorage.clear();
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "agents_init") return { theme: "light", lang: "en", newTaskSupported: true, popupSubmitKey: "cmdEnter" };
+      if (cmd === "new_task_init") return { theme: "light", lang: "en", popupSubmitKey: "cmdEnter", permissionPrompt: "ask" };
+      if (cmd === "new_task_projects" || cmd === "new_task_projects_refreshed") {
+        return [{ path: "/work/app", label: "app", pinned: false, source: "workspace" }];
+      }
+      if (cmd === "project_key_of") return "/work/app";
+      if (cmd === "todos_list" || cmd === "todos_projects") return [];
+      if (cmd === "agent_task_readiness") {
+        return [{
+          kind: "claude", label: "Claude Code", command: "claude", executable: "/usr/bin/claude",
+          version: "1.0", binaryReady: true, lifecycleReady: true, integrationReady: true,
+          integrationMode: "hooks", ready: true, launchSupported: true, missing: [], diagnostics: [],
+        }];
+      }
+      if (cmd === "new_task_skills") return { skills: [], deliveryMode: "nativeMulti", truncated: false };
+      if (cmd === "away_cached") return { global: null, sessions: [], escalatedWaiting: 0 };
+      if (cmd === "interject_peek") return { text: "", entries: 0, attachments: [] };
+      return null;
+    });
+  });
+  afterEach(() => {
+    wrappers.splice(0).forEach((w) => w.unmount());
+  });
+
+  async function open(): Promise<VueWrapper> {
+    const w = mount(AgentsView, { attachTo: document.body, global: { plugins: [i18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [
+      { kind: "claude", sessionId: "s-local", title: "Local work", cwd: "/work/app", startedAt: 1_700_000_000, lastActivity: 1_700_000_020, state: "idle" },
+    ]);
+    await flushPromises();
+    return w;
+  }
+  /** jsdom has no pointer events; the sidebar reads only the button, the coordinates and the id. */
+  const pointer = (type: string, x: number, button = 0) =>
+    Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, button }), { pointerId: 1 });
+  const side = (w: VueWrapper) => w.get(".agent-ws").attributes("style");
+
+  describe("width", () => {
+    it("is 264 points, and the edge between it and the page says so to a screen reader", async () => {
+      const w = await open();
+      expect(side(w)).toContain("--ws-side: 264px");
+      const edge = w.get('[data-testid="sidebar-resizer"]');
+      expect(edge.attributes()).toMatchObject({ role: "separator", "aria-orientation": "vertical", tabindex: "0", "aria-valuenow": "264", "aria-valuemin": "200" });
+      expect(Number(edge.attributes("aria-valuemax"))).toBeGreaterThan(264);
+    });
+
+    it("follows the edge while it is dragged, and keeps the width when it is let go", async () => {
+      const w = await open();
+      const edge = w.get('[data-testid="sidebar-resizer"]').element;
+      edge.dispatchEvent(pointer("pointerdown", 264));
+      await flushPromises();
+      expect(w.get(".agent-ws").classes()).toContain("side-resizing");
+      edge.dispatchEvent(pointer("pointermove", 344));
+      await flushPromises();
+      expect(side(w)).toContain("--ws-side: 344px");
+      expect(w.get('[data-testid="sidebar-resizer"]').attributes("aria-valuenow")).toBe("344");
+      edge.dispatchEvent(pointer("pointerup", 344));
+      await flushPromises();
+      expect(w.get(".agent-ws").classes()).not.toContain("side-resizing");
+      expect(localStorage.getItem(WIDTH_KEY)).toBe("344");
+    });
+
+    it("is moved with the arrow keys on the edge, and a double click on it gives the width back", async () => {
+      const w = await open();
+      const edge = w.get('[data-testid="sidebar-resizer"]');
+      await edge.trigger("keydown", { key: "ArrowRight" });
+      expect(side(w)).toContain("--ws-side: 280px");
+      await edge.trigger("keydown", { key: "ArrowLeft", shiftKey: true });
+      expect(side(w)).toContain("--ws-side: 216px");
+      await edge.trigger("dblclick");
+      expect(side(w)).toContain("--ws-side: 264px");
+      expect(localStorage.getItem(WIDTH_KEY)).toBe("264");
+    });
+
+    it("is the width that was kept, when the window opens again", async () => {
+      localStorage.setItem(WIDTH_KEY, "330");
+      const w = await open();
+      expect(side(w)).toContain("--ws-side: 330px");
+    });
+
+    it("has no edge while the sidebar is hidden, and has it again when it is shown", async () => {
+      const w = await open();
+      await w.get('[data-testid="sidebar-toggle"]').trigger("click");
+      expect(w.find('[data-testid="sidebar-resizer"]').exists()).toBe(false);
+      await w.get('[data-testid="sidebar-reveal"]').trigger("click");
+      expect(w.find('[data-testid="sidebar-resizer"]').exists()).toBe(true);
+    });
+  });
+});
