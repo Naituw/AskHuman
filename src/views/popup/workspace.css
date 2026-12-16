@@ -304,6 +304,10 @@ button.workspace-counts:active { background:var(--ws-selected); }
 }
 .inbox-workspace .opt-sc.reserved-key { visibility:hidden; }
 .inbox-workspace .cmd-held .option .opt-sc, .inbox-workspace .option.selected .opt-sc { opacity:1; color:var(--accent); }
+/* Holding the modifier only recolours the key here. The popup's own held state also fills the key, and on this flat key (no padding,
+   the text right-aligned in a minimum width) the fill is a box with the text jammed against its right edge. The extra class
+   outranks that rule whichever of the two sheets loads last. */
+.inbox-workspace .popup.cmd-held .option .opt-sc { background:none; }
 .inbox-workspace .ng-head .note-tag:not(.question-card-tag) { color:var(--ws-note); }
 .inbox-workspace .ng-head[data-away-report] .note-tag { color:var(--ws-report); }
 .inbox-workspace .ng-head .question-card-tag { color:var(--accent); }
