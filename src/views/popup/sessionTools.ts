@@ -25,3 +25,13 @@ export function rowSessionTools(request: Pick<PopupInboxRequest, "project" | "ag
   if (sessionId) tools.push("copyId");
   return tools;
 }
+
+/** The glyph of each tool, drawn by the menus (SessionToolMenuItems) and by the page heading's own buttons. */
+export const SESSION_TOOL_ICONS: Record<SessionTool, string> = {
+  console: "M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4",
+  history: "M2.75 8.75a9.8 9.8 0 1 1 .82 8.25M2.75 4.5v4.25H7M12 7.5V12l3.25 2",
+  todos: "M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9",
+  folder: "M3 7V5a1 1 0 011-1h6l2 3h8a1 1 0 011 1v11H3ZM3 10h18",
+  terminal: "m4 17 6-6-6-6M12 19h8",
+  copyId: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3",
+};

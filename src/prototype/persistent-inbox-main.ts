@@ -1,4 +1,5 @@
 // The real inbox and compact window with a local, in-memory replacement for the desktop host.
+import "./sandboxStorage";
 import { createApp, type App } from "vue";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
@@ -398,9 +399,12 @@ function workspace(action: WorkspaceAction) {
     default: return null;
   }
 }
-function previewAction(command: string) {
+function previewAction(command: string, data?: unknown) {
+  const args = (data ?? {}) as { requestId?: string; dir?: string | null };
   const names: Record<string, string> = {
-    open_history: "历史记录", open_settings: "设置", open_todos: "待办",
+    open_history: args.requestId ? "历史记录窗口，定位到这个会话" : "历史记录窗口，回到上次关窗时的样子",
+    open_settings: "设置",
+    open_todos: args.dir ? "待办窗口，切到这个项目" : "待办窗口，回到上次选中的项目",
     open_path: "项目目录", open_console_target: "Agent", open_agent_console: "Agent", focus_agent_terminal: "终端",
     popup_open_terminal: "终端", popup_remote_todos_open: "远端待办",
   };
@@ -499,7 +503,7 @@ function mock() {
         void emit("popup-inbox-terminal", { requestId:request.requestId, winner:"popup", completion:cmd === "submit_popup" ? "sent" : "cancelled" });
         return null;
       default:
-        previewAction(cmd);
+        previewAction(cmd, data);
         return null;
     }
   }, {shouldMockEvents:true});
@@ -594,7 +598,8 @@ async function start() {
     put("fit", fitSelect.value || false);
     put("dark", theme === "dark" && "1");
     put("narrow", desk.classList.contains("narrow") && "1");
-    history.replaceState(null, "", next);
+    // Inside the app's HTML sandbox the page has an opaque origin and cannot rewrite its own address.
+    try { history.replaceState(null, "", next); } catch { /* the view is then simply not kept across a reload */ }
   }
   fitSelect.onchange = syncUrl;
   function narrow(on: boolean) {

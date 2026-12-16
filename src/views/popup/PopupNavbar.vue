@@ -10,7 +10,6 @@ import { computed, ref, watch } from "vue";
 import DeviceIcon from "../../components/DeviceIcon.vue";
 import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import SessionMarkEditor from "../../components/SessionMarkEditor.vue";
-import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import SessionIcon from "../../components/SessionIcon.vue";
 import TitleHistoryMenu from "../../components/TitleHistoryMenu.vue";
 import { isMac } from "../../lib/platform";
@@ -22,7 +21,7 @@ import { resolveAgentBadgeId } from "../setup/brandBadges";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import SessionToolMenuItems from "./SessionToolMenuItems.vue";
 import SourcePopover from "./SourcePopover.vue";
-import type { SessionTool } from "./sessionTools";
+import { SESSION_TOOL_ICONS, type SessionTool } from "./sessionTools";
 import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
 import { useWorkspace } from "./inboxWorkspace";
@@ -103,37 +102,22 @@ function editSession(at: { x: number; y: number }) {
     ...at,
   };
 }
-// The "more" button at the end of a persistent page's heading opens the windows that show this session, then its mark, as a
-// row's right-click menu does. The session card and the project card already hold the session id, the folder and the
-// terminal, so they are not offered a second time here.
+// The end of a persistent page's heading has a button for each window that shows what the page is about: History on its
+// session, Todos on its project. Where the strip has no room for them they fold into a "more" button (a container query in
+// workspace.css), and its menu holds the same entries. The Agent window, the mark and what the session card and the project
+// card hold (the id, the folder, the terminal) are not offered here.
 const more = ref<{ anchor: HTMLElement; x: number; y: number } | null>(null);
 function toggleMore(event: MouseEvent) {
   const anchor = event.currentTarget as HTMLElement;
   const { right, bottom } = anchor.getBoundingClientRect();
   more.value = more.value ? null : { anchor, x: right, y: bottom + 4 };
 }
-const moreTools = computed<SessionTool[]>(() => [
-  ...(agentConsoleAvailable?.value ? ["console" as const] : []),
-  "history",
-  ...(todosShortcutAvailable?.value ? ["todos" as const] : []),
-]);
-const moreMark = computed(() => {
-  const sessionId = agentSessionId?.value?.trim();
-  return agentKind?.value && sessionId && sessionHost.value !== undefined
-    ? { agentKind: agentKind.value as AgentKind, sessionId, hostId: sessionHost.value }
-    : null;
-});
-function chooseMore(tool: SessionTool) {
+const headerTools = computed<SessionTool[]>(() => ["history", ...(todosShortcutAvailable?.value ? ["todos" as const] : [])]);
+const toolLabel = (tool: SessionTool) => t(`popup.sessionTools.${tool}`);
+function chooseTool(tool: SessionTool) {
   more.value = null;
-  if (tool === "console") openAgentConsoleWindow?.();
-  else if (tool === "history") openHistoryWindow?.();
+  if (tool === "history") openHistoryWindow?.();
   else if (tool === "todos") void onTodosShortcut?.();
-}
-// The editor opens under the button, where the menu was.
-function editFromMore() {
-  const at = more.value;
-  more.value = null;
-  if (at) editSession({ x: at.x, y: at.y });
 }
 // A page that stops being the open one takes its menu with it.
 watch(() => popupActive?.value, active => { if (!active) more.value = null; });
@@ -186,16 +170,17 @@ const titles = useSessionTitleTimeline({
           <span>{{ projectName }}</span>
         </button>
       </SourcePopover>
+      <span class="heading-tools" :class="{ joined: !!projectName }" role="group">
+        <button v-for="tool in headerTools" :key="tool" type="button" class="heading-tool" :data-session-tool="tool" :aria-label="toolLabel(tool)" :title="toolLabel(tool)" @click="chooseTool(tool)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS[tool]" /></svg>
+        </button>
+      </span>
       <button type="button" class="workspace-more" :class="{ joined: !!projectName }" :aria-label="t('popup.workspace.more')" :title="t('popup.workspace.more')"
         aria-haspopup="menu" :aria-expanded="!!more" @click="toggleMore">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
       </button>
       <InboxRowMenu v-if="more" v-bind="more" persistent :row-actions="false" @close="more = null">
-        <SessionToolMenuItems :tools="moreTools" @choose="chooseMore" />
-        <template v-if="moreMark">
-          <div class="irm-separator" role="separator" />
-          <SessionMarkMenuItems v-bind="moreMark" @edit="editFromMore" @done="more = null" />
-        </template>
+        <SessionToolMenuItems :tools="headerTools" @choose="chooseTool" />
       </InboxRowMenu>
     </div>
     <Transition v-if="!persistent" name="session-strip">

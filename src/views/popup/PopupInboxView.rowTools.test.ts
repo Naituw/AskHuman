@@ -1,5 +1,6 @@
 // What the general actions of a row's right-click menu ask of the app (docs/specs/persistent-popup-inbox.md): each is addressed
-// by the request the row shows, so a row that is not the open one acts for its own session and project.
+// by the request the row shows, so a row that is not the open one acts for its own session and project. The History and Todos
+// buttons at the foot of the sidebar are not addressed to anything: they open the windows as their reader left them.
 import { onMounted } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
@@ -83,6 +84,35 @@ describe("the general actions of a row's right-click menu", () => {
     expect(await choose("b", "console")).toEqual([["open_agent_console", { requestId: "b" }]]);
     expect(await choose("b", "history")).toEqual([["open_history", { requestId: "b" }]]);
     expect(await choose("b", "todos")).toEqual([["open_todos", { dir: "/work/other" }]]);
+  });
+
+  describe("and the History and Todos buttons at the foot of the sidebar", () => {
+    /** Presses a button of the sidebar's tool bar, and gives back the calls it made to the app. */
+    async function press(label: string) {
+      const button = wrapper.findAll(".workspace-tools button").find((candidate) => candidate.text() === label);
+      expect(button, label).toBeDefined();
+      mock.invoke.mockClear();
+      await button!.trigger("click");
+      await flushPromises();
+      return mock.invoke.mock.calls.map(([command, args]) => [command, args]);
+    }
+
+    it("open the windows as they were left, whichever page is the open one", async () => {
+      await open([request("a"), request("b", { project: "/work/other" })], "a");
+      expect(await press("History")).toEqual([["open_history", { requestId: null, keep: true }]]);
+      expect(await press("Todos")).toEqual([["open_todos", { dir: null, keep: true }]]);
+      // Another page changes nothing: the buttons name neither its session nor its project.
+      await wrapper.get('[data-inbox-row="b"]').trigger("click");
+      await flushPromises();
+      expect(await press("History")).toEqual([["open_history", { requestId: null, keep: true }]]);
+      expect(await press("Todos")).toEqual([["open_todos", { dir: null, keep: true }]]);
+    });
+
+    it("do so for a page of another Mac as well", async () => {
+      await open([request("r", { origin: STUDIO, agentSessionId: "session-studio", agentConsoleSessionId: null })], "r");
+      expect(await press("History")).toEqual([["open_history", { requestId: null, keep: true }]]);
+      expect(await press("Todos")).toEqual([["open_todos", { dir: null, keep: true }]]);
+    });
   });
 
   it("shows the row's project in the file manager and opens a terminal there", async () => {

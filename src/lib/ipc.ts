@@ -412,6 +412,9 @@ export const popupSetupHintDismiss = (id: string) =>
 
 export const openHistory = (requestId?: string) => invoke<void>("open_history", { requestId });
 
+/** Open the History window as its reader left it (scope, search words, attachment filters), not scoped to a session. */
+export const openHistoryAsLeft = () => invoke<void>("open_history", { requestId: null, keep: true });
+
 export const historyInit = () => invoke<HistoryInit>("history_init");
 
 export const agentsInit = () => invoke<AgentsInit>("agents_init");
@@ -956,6 +959,9 @@ export const todoSyncRemoveProject = (project: string) =>
 /** 打开（或聚焦）项目待办窗口（经统一宿主路由，全局单窗）；`dir` 为预选项目定位目录。 */
 export const openTodos = (dir: string | null, todo?: string) =>
   invoke<void>("open_todos", todo === undefined ? { dir } : { dir, todo });
+
+/** Open the Todos window with the project its reader last had selected, not one of the caller's. */
+export const openTodosAsLeft = () => invoke<void>("open_todos", { dir: null, keep: true });
 
 // ===== 「新建 Agent 任务」窗口（spec gui-agent-task-launch）=====
 
