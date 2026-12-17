@@ -389,6 +389,7 @@ pub async fn popup_inbox_activate(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn popup_inbox_layout(
     window: tauri::Window,
     sidebar: bool,
@@ -397,6 +398,7 @@ pub async fn popup_inbox_layout(
     main_extent: Option<f64>,
     collapsed: Option<crate::app::popup_inbox_geometry::Mini>,
     dragging: Option<bool>,
+    avoid_in_window_preview: Option<bool>,
 ) -> Result<crate::app::popup_inbox_geometry::Allocation, String> {
     use crate::app::popup_inbox_geometry::{Form, Request};
     if window.label() != "popup"
@@ -419,6 +421,7 @@ pub async fn popup_inbox_layout(
             form: collapsed.map_or(Form::Expanded, Form::Collapsed),
             dragging: dragging.unwrap_or(false),
             home: false,
+            avoid_in_window_preview: avoid_in_window_preview.unwrap_or(false),
         },
     )
     .await

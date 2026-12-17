@@ -168,6 +168,10 @@ pub struct Request {
     pub dragging: bool,
     /// The round is over: put the window where the next round starts instead of anchoring it.
     pub home: bool,
+    /// Switching to another message in the persistent window: skip restoring a remembered preview
+    /// when it would open inside the window (a floating drawer or a full-window cover) and block
+    /// further switching (D150).
+    pub avoid_in_window_preview: bool,
 }
 
 /// The window as the OS reports it when a transaction is planned.
@@ -379,6 +383,49 @@ impl Geometry {
         }
     }
 
+    /// Decide whether a remembered preview requested during a persistent-window message switch
+    /// should be suppressed because it would open inside the window and block further switching
+    /// (D150). An existing outside split stays open; an existing in-window preview is re-evaluated
+    /// at the window's live position so moving the window into open space can reopen beside it.
+    fn resolve_switch_preview(
+        &mut self,
+        native: Native,
+        was_preview: bool,
+        preferred_preview: f64,
+    ) {
+        if !self.workspace || !self.preview {
+            return;
+        }
+        if native.special {
+            if native.frame.width < COVER_BELOW {
+                self.preview = false;
+            }
+            return;
+        }
+        if was_preview && self.workspace_base.is_some() && !self.preview_overlay {
+            if native.frame.width < COVER_BELOW {
+                self.preview = false;
+            }
+            return;
+        }
+        let growth = preview_growth(
+            native.frame.x,
+            native.frame.width,
+            preferred_preview,
+            native.work,
+            native.page_scale,
+        );
+        if growth == 0.0 || native.frame.width + growth < COVER_BELOW {
+            self.preview = false;
+        } else if !was_preview || self.preview_overlay {
+            // Start a fresh expansion from the current frame (clearing a prior overlay or any
+            // stale base left from closing while maximized/full-screen).
+            self.workspace_base = None;
+            self.preview_overlay = false;
+            self.drawer = None;
+        }
+    }
+
     /// The window the open or closed preview asks for. The window never moves for the preview
     /// (D134): it widens to the right as the room there allows. It may hang off the screen's right
     /// edge by a little (`hang_allowance`), or grow only to that edge and give the preview what is
@@ -528,11 +575,16 @@ impl Geometry {
         self.preferred_preview.get_or_insert(defaults.preview);
         self.preferred_sidebar.get_or_insert(defaults.sidebar);
         let anchor = *self.anchor.get_or_insert((frame.x, frame.y));
+        let was_preview = self.preview;
         if let Some(sidebar) = request.sidebar {
             self.sidebar = sidebar;
         }
         if let Some(preview) = request.preview {
             self.preview = preview;
+        }
+        if request.avoid_in_window_preview {
+            let preferred_preview = self.preferred_preview.unwrap();
+            self.resolve_switch_preview(native, was_preview, preferred_preview);
         }
         if let Some(width) = request.sidebar_width.filter(|n| n.is_finite()) {
             self.preferred_sidebar = Some(width.clamp(180.0, 600.0));
@@ -3242,6 +3294,151 @@ mod tests {
             let next = sim.run(workspace_preview(preview));
             assert_eq!(next.frame.width, 1728.);
         }
+    }
+
+    fn workspace_switch_preview(open: bool) -> Request {
+        Request {
+            avoid_in_window_preview: true,
+            ..workspace_preview(open)
+        }
+    }
+
+    #[test]
+    fn switching_messages_skips_in_window_preview_but_restores_outside_fits() {
+        // Full (216), hanging (449), and edge-snapped (566) all widen outside the window, so
+        // switching to a message with an open preview restores it side-by-side.
+        for (x, expected_width, expected_preview) in [
+            (216., 1512., 700.),
+            (449., 1512., 700.),
+            (566., 1162., 350.),
+        ] {
+            let (mut sim, _) = window_at(x);
+            let restored = sim.run(workspace_switch_preview(true));
+            assert_eq!(restored.frame.x, x, "x = {x}");
+            assert_eq!(restored.frame.width, expected_width, "x = {x}");
+            assert_eq!(restored.preview_width, expected_preview, "x = {x}");
+            assert!(!restored.overlay && !restored.limited, "x = {x}");
+        }
+        // One point past the edge threshold (567) and further right (800) would open as a floating
+        // drawer inside the window, so switching messages suppresses the preview instead.
+        for x in [567., 800.] {
+            let (mut sim, _) = window_at(x);
+            let suppressed = sim.run(workspace_switch_preview(true));
+            assert_eq!(suppressed.frame.x, x, "x = {x}");
+            assert_eq!(suppressed.frame.width, 806., "x = {x}");
+            assert_eq!(suppressed.preview_width, 0., "x = {x}");
+            assert!(!suppressed.overlay && !suppressed.limited, "x = {x}");
+            assert!(sim.geometry.workspace_base.is_none(), "x = {x}");
+            // An explicit manual open at the same position still opens the floating drawer.
+            let manual = sim.run(workspace_preview(true));
+            assert!(manual.overlay && manual.limited, "x = {x}");
+            assert_eq!(manual.preview_width, 646., "x = {x}");
+        }
+        // A narrow window that would open as a full-window cover (< 719) is also suppressed.
+        let mut narrow = Sim::new();
+        narrow.geometry.workspace = true;
+        narrow.work.width = 500.;
+        narrow.frame.width = 500.;
+        narrow.frame.x = 0.;
+        narrow.run(workspace_preview(false));
+        let suppressed = narrow.run(workspace_switch_preview(true));
+        assert_eq!(suppressed.preview_width, 0.);
+        assert_eq!(suppressed.main_width, 500.);
+        assert!(!suppressed.overlay && !suppressed.limited);
+    }
+
+    #[test]
+    fn switching_between_two_previewed_messages_keeps_outside_split_and_rechecks_in_window() {
+        // Message A already has an outside side-by-side split: switching to message B keeps it.
+        let (mut sim, _) = window_at(100.);
+        let open_a = sim.run(workspace_preview(true));
+        assert_eq!(open_a.frame.width, 1512.);
+        assert!(!open_a.overlay);
+        sim.user_move(200.);
+        let switched_b = sim.run(workspace_switch_preview(true));
+        assert_eq!(switched_b.preview_width, 700.);
+        assert!(!switched_b.overlay && !switched_b.limited);
+
+        // Message A has a floating overlay at x = 700: switching to message B at x = 700 closes it.
+        let (mut sim, _) = window_at(700.);
+        let overlay_a = sim.run(workspace_preview(true));
+        assert!(overlay_a.overlay);
+        let closed_b = sim.run(workspace_switch_preview(true));
+        assert_eq!(closed_b.preview_width, 0.);
+        assert_eq!(closed_b.frame.width, 806.);
+        assert!(!closed_b.overlay && !closed_b.limited);
+        assert!(sim.geometry.workspace_base.is_none());
+
+        // Reopen A's overlay at x = 700, drag the window left to x = 100 (stays floating per D138),
+        // then switch to message B: re-evaluation sees room beside the window and expands outside.
+        let overlay_again = sim.run(workspace_preview(true));
+        assert!(overlay_again.overlay);
+        sim.user_move(-600.);
+        assert_eq!(sim.frame.x, 100.);
+        let expanded_b = sim.run(workspace_switch_preview(true));
+        assert_eq!(expanded_b.frame.x, 100.);
+        assert_eq!(expanded_b.frame.width, 1512.);
+        assert_eq!(expanded_b.preview_width, 700.);
+        assert!(!expanded_b.overlay && !expanded_b.limited);
+    }
+
+    #[test]
+    fn switching_messages_in_maximized_or_fullscreen_window_only_skips_full_cover() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.special = true;
+        sim.frame.width = 1440.;
+        sim.run(workspace_preview(false));
+        let wide = sim.run(workspace_switch_preview(true));
+        assert_eq!(wide.frame.width, 1440.);
+        assert_eq!(wide.sidebar_width, 240.);
+        assert!(wide.preview_width > 0.);
+        assert!(!wide.overlay);
+
+        sim.run(workspace_preview(false));
+        sim.frame.width = 718.;
+        let narrow = sim.run(workspace_switch_preview(true));
+        assert_eq!(
+            (
+                narrow.sidebar_width,
+                narrow.main_width,
+                narrow.preview_width
+            ),
+            (240., 472., 0.)
+        );
+    }
+
+    #[test]
+    fn switching_messages_respects_page_zoom_and_leaves_classic_popup_unchanged() {
+        let mut sim = Sim::with_scale(2., 1.25);
+        sim.geometry.workspace = true;
+        sim.work.width = 3008.;
+        sim.frame.width = 806.;
+        let edge = 3008. - (806. + 356.) * 1.25;
+        sim.frame.x = edge;
+        sim.run(workspace_preview(false));
+        let at_edge = sim.run(workspace_switch_preview(true));
+        assert_eq!(at_edge.preview_width, 350.);
+        assert!(!at_edge.overlay);
+
+        sim.run(workspace_preview(false));
+        sim.frame.x = edge + 2.;
+        let past_edge = sim.run(workspace_switch_preview(true));
+        assert_eq!(past_edge.preview_width, 0.);
+        assert!(!past_edge.overlay);
+
+        // Classic (non-persistent) popup ignores the persistent switch flag.
+        let mut classic = Sim::new();
+        classic.work.width = 800.;
+        classic.frame.width = 800.;
+        first_window(&mut classic);
+        let classic_open = classic.run(Request {
+            sidebar: Some(true),
+            preview: Some(true),
+            avoid_in_window_preview: true,
+            ..Request::default()
+        });
+        assert!(classic_open.preview_width > 0.);
     }
 
     fn ask(sidebar: bool, form: Form) -> Request {

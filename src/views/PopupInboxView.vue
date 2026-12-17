@@ -89,6 +89,7 @@ watch(renderedSidebar, expanded => {
 });
 interface PreviewIntent { ownerId: string | null }
 const previewIntents = shallowReactive(new Map<string, PreviewIntent>());
+const holdSwitchPreview = ref<string | null>(null);
 const nativePreviewSync = new Map<string, () => Promise<void>>();
 const visited = ref(new Set<string>());
 // "Answer later" (secondary) marks, and whether the window is the small one (docs/specs/popup-inbox-collapse.md).
@@ -851,7 +852,26 @@ const presentedVisit = () => visitKeyOf(active.value);
 const presentedPreviewOwner = () => view.value === "expanded" ? previewOwnerOf(presentedVisit()) : null;
 
 function releasePreview(id: string) {
-  members.get(id)!.contexts.ctx.stopPreview(true);
+  members.get(id)?.contexts.ctx.stopPreview(true);
+}
+
+function beginSwitchPreviewHold(fromVisit: string | undefined, targetId: string) {
+  if (!persistent.value) return { switched: false, held: null as string | null };
+  const targetVisit = visitKeyOf(targetId);
+  const switched = targetVisit !== fromVisit;
+  // Hold the incoming visit's preview across layout preparation unless the window already holds
+  // an outside side-by-side split (which the switch keeps). Otherwise an overlay from the previous
+  // visit could mount on the incoming visit before native declines to restore it (D150).
+  const current = allocation.value;
+  const alreadyBeside = !!current && current.previewWidth > 0 && !current.overlay && !previewOnly.value;
+  const held = switched && targetVisit !== undefined && previewOwnerOf(targetVisit) !== null && !alreadyBeside
+    ? targetVisit : null;
+  if (held !== null) holdSwitchPreview.value = held;
+  return { switched, held };
+}
+
+function clearSwitchPreviewHold(held: string | null) {
+  if (held !== null && holdSwitchPreview.value === held) holdSwitchPreview.value = null;
 }
 
 function nativeSyncTarget(representative: string) {
@@ -1036,7 +1056,12 @@ function previewWanted() {
 }
 // What a layout transaction changes about the window form: the small window's size, how the change is animated, and
 // what to do the moment native starts it (the page's cross-fade starts with the window, not ahead of it).
-interface Form { collapsed?: { width: number; height: number }; animation?: FormAnimation; started?: () => void }
+interface Form {
+  collapsed?: { width: number; height: number };
+  animation?: FormAnimation;
+  started?: () => void;
+  avoidInWindowPreview?: boolean;
+}
 async function geometry(arrival = false, form: Form = {}) {
   let prepared: InboxLayout | undefined;
   try {
@@ -1056,6 +1081,8 @@ async function geometry(arrival = false, form: Form = {}) {
     const representative = active.value;
     const visit = presentedVisit();
     const wantsPreview = previewWanted();
+    const initialOwner = previewOwnerOf(visit);
+    const avoidInWindow = persistent.value && !!form.avoidInWindowPreview && wantsPreview;
     prepared = await invoke<InboxLayout>("popup_inbox_layout", {
       // The small window is always a list column, even for a single request that has no Sidebar when expanded.
       sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: wantsPreview, mainExtent: null,
@@ -1064,7 +1091,18 @@ async function geometry(arrival = false, form: Form = {}) {
       // Native holds a window change back while the primary button is down (an edge drag in progress). Files dragged over the
       // window hold it on purpose, so a change they set off must not wait for the button to come up.
       ...(drop.dragging.value || carrying ? { dragging: true } : {}),
+      ...(avoidInWindow ? { avoidInWindowPreview: true } : {}),
     });
+    let expectedWants = wantsPreview;
+    if (avoidInWindow && prepared.previewWidth <= 0
+      && representative === active.value && visit === presentedVisit() && previewOwnerOf(visit) === initialOwner) {
+      // Native declined to restore an in-window preview during this message switch: close the
+      // remembered preview state while keeping cached content and reading positions (D150).
+      if (visit !== undefined) previewIntents.delete(visit);
+      if (initialOwner !== null) releasePreview(initialOwner);
+      expectedWants = false;
+    }
+    if (visit !== undefined && holdSwitchPreview.value === visit) holdSwitchPreview.value = null;
     allocation.value = prepared;
     sidebarWidth.value = prepared.sidebarWidth;
     await nextTick();
@@ -1073,7 +1111,7 @@ async function geometry(arrival = false, form: Form = {}) {
     if (representative) await syncPresentedPreview(representative);
     if (disposed) throw new Error("popup inbox disposed during layout preparation");
     if (representative !== active.value || visit !== presentedVisit()
-      || wantsPreview !== previewWanted() || owner !== previewOwnerOf(visit)) {
+      || expectedWants !== previewWanted() || owner !== previewOwnerOf(visit)) {
       throw "preview geometry changed";
     }
     form.started?.();
@@ -1277,6 +1315,7 @@ async function select(requested: string, explicit = false, arrival = false, anim
   const fromVisit = presentedVisit();
   reconcilePresentation({ kind: "browsed", id, requested });
   id = active.value!;
+  const { switched, held } = beginSwitchPreviewHold(fromVisit, id);
   if (swapping) swap.value = { fromVisit: fromVisit!, incoming: id, incomingVisit: visitKeyOf(id), phase: "prepare" };
   // Opening the page shows every note on it: all of them count as seen.
   for (const member of rowMembers(id)) {
@@ -1298,11 +1337,14 @@ async function select(requested: string, explicit = false, arrival = false, anim
       await localeWait;
       await nextTick();
     }
-    await geometry(arrival, expanding ? change("expand", "expanded") : {});
+    const form: Form = expanding ? change("expand", "expanded") : {};
+    if (switched) form.avoidInWindowPreview = true;
+    await geometry(arrival, form);
   } catch (e) {
     if (expanding) { view.value = "collapsed"; look.value = "collapsed"; settled.value = true; sidebarWidth.value = list; }
     throw e;
   } finally {
+    clearSwitchPreviewHold(held);
     if (expanding) { shifting.value = false; loneList.value = 0; motionMs.value = 0; }
     if (swapping) swapIn();
   }
@@ -1696,10 +1738,16 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       }
       if (terminals.has(next)) { removeLocal(next); continue; }
       if (activation === supersededActivation) continue;
+      const fromVisit = motion.value!.fromVisit;
       motion.value!.incoming = next; motion.value!.incomingVisit = visitKeyOf(next); motion.value!.phase = "prepare";
       reconcilePresentation({ kind: "browsed", id: next }); view.value = "expanded";
-      await nextTick();
-      await geometry();
+      const { switched, held } = beginSwitchPreviewHold(fromVisit, active.value!);
+      try {
+        await nextTick();
+        await geometry(false, switched ? { avoidInWindowPreview: true } : {});
+      } finally {
+        clearSwitchPreviewHold(held);
+      }
       if (disposed) return;
       if (terminals.has(next)) { removeLocal(next); continue; }
       // Visibility, unread state and native preview ownership change together.
@@ -2598,7 +2646,7 @@ onBeforeUnmount(() => {
       </div>
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :question-is-multi="visit.questionIsMulti" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :question-is-multi="visit.questionIsMulti" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :hold-preview="holdSwitchPreview === visit.key" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- While the page is disabled (a reload, a dialog, the window changing form) the body and the list are inert, and the drag regions

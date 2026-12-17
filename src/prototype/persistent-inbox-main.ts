@@ -269,15 +269,16 @@ function layout(width = frame.clientWidth, drag?: number) {
   return { revision: ++revision, mainWidth, sidebarWidth: left, sidebarPreferred: sideWidth, mainHeight: height,
     previewWidth, frame: { width, height, x:0, y:0 }, limited: cover || drawer, overlay: drawer };
 }
-async function changeLayout(showList: boolean, open: boolean) {
+async function changeLayout(showList: boolean, open: boolean, avoidInWindowPreview = false) {
   sidebar = showList;
-  if (open === !!preview) return layout();
+  const inWindowOpen = !!preview && (floating() || frame.clientWidth < 719);
+  if (open === !!preview && !(open && avoidInWindowPreview && inWindowOpen)) return layout();
   const before = layout();
   const base = before.frame.width;
   if (preview && !floating() && base !== preview.expanded && !short(base) && before.mainWidth === preview.answer) {
     preferredPreview = before.previewWidth;
   }
-  const width = preview ? preview.base : preferredPreview;
+  const width = preview && !open ? preview.base : preferredPreview;
   preview = open ? { base, answer: before.mainWidth, expanded: base, withSidebar: !!before.sidebarWidth } : undefined;
   dragged = undefined;
   if (!native) {
@@ -293,10 +294,21 @@ async function changeLayout(showList: boolean, open: boolean) {
     }
     if (!open) resizedOpen = false;
   }
-  const actual = native && reviewHost ? await reviewHost.invoke<number>("review_attachment", { open, width }) : frame.clientWidth;
-  if (preview) preview.expanded = actual;
+  const actual = native && reviewHost
+    ? await reviewHost.invoke<number>("review_attachment", { open, width, avoidInWindowPreview })
+    : frame.clientWidth;
+  if (preview) {
+    preview.expanded = actual;
+    if (avoidInWindowPreview && (floating() || actual < 719)) {
+      preview = undefined;
+      if (!native) {
+        desk.classList.remove("expanded");
+        if (sized) frame.style.width = `${base}px`;
+      }
+    }
+  }
   showSize();
-  return layout(actual);
+  return layout(preview ? actual : frame.clientWidth);
 }
 // The window's size belongs to the reviewer: its right and bottom edges are dragged like a real window's, never below the
 // app's own minimum. Once taken, the growth a preview asks for is done here instead of by the preset widths in the style sheet.
@@ -427,7 +439,7 @@ function previewAction(command: string, data?: unknown) {
 function mock() {
   mockWindows("popup");
   mockIPC((cmd, data) => {
-    const args = data as { requestId?: string; index: number; action: WorkspaceAction; preview: boolean; sidebar: boolean; paths: string[]; width: number; mainExtent: number };
+    const args = data as { requestId?: string; index: number; action: WorkspaceAction; preview: boolean; sidebar: boolean; paths: string[]; width: number; mainExtent: number; avoidInWindowPreview?: boolean };
     const request = pending.find(x => x.requestId === args?.requestId) ?? pending[0];
     switch(cmd) {
       case "plugin:window|start_dragging": return reviewHost?.invoke(cmd, { label: "review" });
@@ -442,7 +454,7 @@ function mock() {
         const ask = args.requestId && handoff?.asks[args.requestId];
         return ask ? { kind:"ask", ...ask, missingImages:0, annotations:ask.annotations ?? [] } : null;
       }
-      case "popup_inbox_layout": return changeLayout(args.sidebar, args.preview);
+      case "popup_inbox_layout": return changeLayout(args.sidebar, args.preview, !!args.avoidInWindowPreview);
       case "popup_inbox_resize_preview": {
         if (!preview) return layout();
         // A drawer's divider is its left edge: the drag lasts for this opening and is no preference, as in the app.

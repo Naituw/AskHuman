@@ -924,3 +924,33 @@ WKWebView 的截图里，去掉新规则时是一个浅蓝小方块，数字挤�
 - 原生审阅窗口的示例程序里调用 `preview_growth` 的那一处只编译、过了 Clippy，没有运行。
 - 真实窗口里，钩子构建测了 8 个左边缘，装好的版本只测了居中这一个；打开预览后换附件、预览开着时拖窗口，没有在真实窗口里测。
 - 用户自己的窗口里的实际手感要他自己试，这里的位置都是钩子或居中给出的，没有「拖着窗口走到某处再开」。
+
+## 36. 切换消息时不恢复窗内预览
+
+2026-12-17，D150。待办指出：常驻窗口切换消息时，如果目标消息的某个附件预览将打开、但会以窗内的方式打开，不应该恢复这个附件打开，因为蒙层或整窗覆盖会阻挡继续切消息。规则与确认结果见[规格里的 D150](persistent-popup-inbox.md) 和 [5.2 节](persistent-popup-inbox.md#52-宽度不足时先保护正文)。
+
+**改动前。** 常驻窗口按会话页在 `previewIntents` 记住每条消息上次打开的预览。切回某条曾打开过预览的消息时，`geometry()` 无条件把 `preview: true` 传给 `popup_inbox_layout`。如果窗口此时在屏幕右侧或较窄、按 D149 判为「窗内」（浮层卡片或窄窗整窗覆盖），切换消息后立刻弹出蒙层或整窗覆盖，把侧栏盖住，必须先关闭预览才能继续切到别的消息。
+
+**改动。**
+
+- [`popup_inbox_geometry.rs`](../../src-tauri/src/app/popup_inbox_geometry.rs) 与 [`commands.rs`](../../src-tauri/src/commands.rs)：`Request` / `popup_inbox_layout` 增加可选布尔参数 `avoid_in_window_preview`（默认 `false`），在 `Geometry::resolve_switch_preview` 中按窗口当前实时位置直接复用 D149 的 `preview_growth` 与 719 点整窗覆盖界线原子判定：
+  - 当前未开预览时：若 `preview_growth == 0` 或扩宽后仍窄于 719 点，直接以关闭态规划布局；
+  - 满屏 / 最大化（`special`）时：宽屏分栏（≥ 719 点）照常恢复，窄于 719 点会整窗覆盖时拦截关闭；
+  - 从消息 A（已开预览）切到消息 B（也记着预览）时：A 正在窗外并排分栏则沿用并排照常恢复；A 正在窗内浮层或覆盖则按当前窗口位置用 D149 重判，仍会进窗内就关闭，窗口已拖到左侧有余量时重新向外展开并排恢复；
+  - 经典合并弹窗忽略该参数。
+- [`PopupInboxView.vue`](../../src/views/PopupInboxView.vue) 与 [`PopupRegions.vue`](../../src/views/popup/PopupRegions.vue)：在常驻窗口切换会话页（`select` 与 `completed`）调用 `geometry()` 时传入 `avoidInWindowPreview: true`；切换期间若当前不是窗外并排，通过 `holdPreview` 暂扣目标页的预览面板绘制，避免旧页的浮层布局在原生返回前闪现到新页；当原生返回 `previewWidth <= 0` 时清掉目标会话页的 `previewIntents` 并调用 `stopPreview(true)` 关闭选中态（保留文件与回复图片的内容缓存和阅读滚动位置）。停留在本页的操作（手动点附件/宽块/待办、侧栏开关、reconcile、多留言页单条离开、热更新无损重载）不传该参数。
+- 离线原型（[`persistent-inbox-main.ts`](../../src/prototype/persistent-inbox-main.ts)）和原生审阅窗口（[`persistent_inbox_preview.rs`](../../src-tauri/examples/persistent_inbox_preview.rs)）同步支持 `avoidInWindowPreview`。
+
+**自动化。**
+
+- [`popup_inbox_geometry.rs`](../../src-tauri/src/app/popup_inbox_geometry.rs) 新增 4 项测试（该模块共 77 项通过）：覆盖 D149 完整（216）、略伸出（449）、贴边（566）三档恢复与窗内浮层（567、800）、窄窗覆盖（500）拦截及同位置手动打开仍生效；A 窗外并排切 B 沿用并排、A 窗内浮层切 B 在右侧关闭、拖回左侧后切 B 重判并向外并排展开；满屏/最大化 1440 恢复与 718 覆盖拦截；页面缩放 1.25 边界及经典弹窗不受影响。
+- [`PopupInboxView.drawer.test.ts`](../../src/views/popup/PopupInboxView.drawer.test.ts) 新增 5 项测试（该文件共 16 项通过）：覆盖窗内拦截后关闭目标选中态且手动再点可复用缓存重开、从 A 浮层经远端结束切到 B 期间无浮层/蒙层闪现、从 A 浮层在空间充足时切到 B 恢复并排、非文件类型预览（展开代码块）同样拦截、以及 `reconcile` 与经典弹窗不传该标志。
+- 全量验证：`pnpm run typecheck` 通过；`pnpm test` 全量通过（前端 305 个文件、4,779 项通过；脚本 404 项通过、21 项跳过，含仓库不变量与公开仓库卫生检查）；`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过（含 `persistent_inbox_preview` 示例）；`cargo test` 全量通过（`ah-preview` 15 项、`AskHuman` 5,288 项通过、14 项忽略；提高 `ulimit -n` 后零失败）。
+
+**装好的版本。** `./scripts/install.sh` 构建并安装到本机 `~/.local/bin/AskHuman`（指纹 `96cacaa1`），通过 `AskHuman popup reload` 无损换新正在运行的常驻弹窗进程（保留 2 个待处理请求及草稿，`popup status` 确认 `adopted=false`）；同步部署并重签至另一台 Apple Silicon Mac 后无损换新弹窗，用户在该机真实常驻窗口中实测确认手感正常。
+
+**没有验证到的。**
+
+- 自动化脚本在隔离实例里驱动真实窗口点击切换：当前终端进程未获辅助功能权限（`osascript` 报 `-25211`），由用户在另一台 Mac 的真实常驻窗口中直接实测确认。
+- 原生审阅窗口（`persistent_inbox_preview.rs`）与离线原型通过编译 / 类型检查 / 全量测试，未交互运行。
+- Windows 与 Linux 未实机测试。

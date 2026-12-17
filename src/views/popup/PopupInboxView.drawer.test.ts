@@ -39,7 +39,7 @@ function note(id: string, sequence: number): PopupInboxRequest {
 function emit(name: string, payload?: unknown) {
   for (const handler of mocks.listeners.get(name) ?? []) handler({ payload });
 }
-interface Args { requestId: string; preview: boolean; mainExtent: number; finished: boolean }
+interface Args { requestId: string; preview: boolean; mainExtent: number; finished: boolean; avoidInWindowPreview?: boolean }
 const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args as Args);
 
 describe("the preview as a drawer over the persistent window", () => {
@@ -287,5 +287,200 @@ describe("the preview as a drawer over the persistent window", () => {
     const scrim = /\.inbox-workspace \.popup-shell > \.attachment-preview-scrim \{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(scrim).toMatch(/background:\s*var\(--drawer-scrim\)/);
     expect(css).not.toMatch(/\.theme-dark[^{]*\.attachment-preview-scrim\s*\{/);
+  });
+
+  describe("switching messages when the target's preview would open in-window (D150)", () => {
+    let items: PopupInboxRequest[];
+    let fitMode: "beside" | "inWindow";
+    let layoutIntercept: ((args: Args) => InboxLayout | Promise<InboxLayout> | undefined) | null;
+    const besideLayout = (preview: boolean): InboxLayout => preview
+      ? { revision: ++revision, sidebarWidth: 240, mainWidth: ANSWER, mainHeight: 620, previewWidth: 700, limited: false, overlay: false,
+          frame: { width: 1512, height: 620 }, canvas: { left: 0, width: 2400, height: 620, frozen: true } }
+      : layout(false);
+    const activeAttachment = (index = 0) => shell().get(`.attachments .attachment[data-attachment-index="${index}"]`);
+    const noteInSession = (id: string, sequence: number, session: string): PopupInboxRequest => {
+      const req = note(id, sequence);
+      return { ...req, agentSessionId: session };
+    };
+    async function startMulti(persistent = true) {
+      layoutIntercept = null;
+      fitMode = "beside";
+      items = [noteInSession("a1", 1, "sess-a"), noteInSession("b1", 2, "sess-b")];
+      mocks.invoke.mockReset();
+      mocks.invoke.mockImplementation(async (command: string, args: Args) => {
+        switch (command) {
+          case "popup_inbox_init": return { recovered: false, presented: true, persistent, requests: items, focusedRequestId: items[0].requestId };
+          case "popup_init": {
+            const req = items.find(r => r.requestId === args.requestId) ?? items[0];
+            return { theme: "light", alwaysOnTop: false, sourceName: "Codex", project: "/project",
+              projectName: "project", language: "en", warm: true, popupSubmitKey: "cmdEnter", interaction: req.interaction };
+          }
+          case "popup_remote_todos_get": return { id: "proj-1", found: true, rev: 1, name: "project", pending: [] };
+          case "popup_inbox_layout": {
+            const custom = layoutIntercept?.(args);
+            if (custom !== undefined) return custom;
+            if (!args.preview) return layout(false);
+            if (fitMode === "inWindow") {
+              return args.avoidInWindowPreview ? layout(false) : layout(true, drawer);
+            }
+            return besideLayout(true);
+          }
+          case "popup_inbox_resize_preview": return layout(true, drawer = ANSWER - args.mainExtent);
+          case "popup_preview_read": return { ...args, content: { kind: "text", text: `body-${args.requestId}` } };
+          case "attachments_exist": return [true, true];
+          case "popup_update_state": return { available: false, pending: false };
+          case "popup_app_active": return true;
+          case "todos_list": return [];
+        }
+      });
+      wrapper = mount(PopupInboxView, { attachTo: document.body,
+        global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
+      await flushPromises();
+      mocks.invoke.mockClear();
+    }
+
+    it("closes the target's remembered preview on switch when native declines an in-window restore, while manual open still works and keeps cache", async () => {
+      await startMulti(true);
+      // Open a1's preview while beside-the-window space is available, then switch to b1 (no preview).
+      await open();
+      expect(shell().attributes("data-preview-side")).toBe("right");
+      expect(calls("popup_preview_read")).toHaveLength(1);
+      await wrapper.get('[data-inbox-row="b1"]').trigger("click");
+      await flushPromises();
+      expect(shell().find(".attachment-preview").exists()).toBe(false);
+
+      // Move to a position where opening a preview would float in-window, then switch back to a1.
+      fitMode = "inWindow";
+      mocks.invoke.mockClear();
+      await wrapper.get('[data-inbox-row="a1"]').trigger("click");
+      await flushPromises();
+      expect(calls("popup_inbox_layout")).toEqual([expect.objectContaining({ preview: true, avoidInWindowPreview: true })]);
+      expect(shell().find(".attachment-preview").exists()).toBe(false);
+      expect(scrim().exists()).toBe(false);
+      expect(activeAttachment(0).classes()).not.toContain("selected");
+
+      // A subsequent manual click on the attachment still opens in-window and reuses the cached content.
+      mocks.invoke.mockClear();
+      await open();
+      expect(calls("popup_inbox_layout")).toEqual([expect.objectContaining({ preview: true })]);
+      expect(calls("popup_inbox_layout")[0].avoidInWindowPreview).toBeUndefined();
+      expect(shell().attributes("data-preview-side")).toBe("overlay");
+      expect(scrim().exists()).toBe(true);
+      expect(calls("popup_preview_read")).toHaveLength(0);
+    });
+
+    it("holds the incoming preview while switching away from an overlay so no drawer flashes before native declines it", async () => {
+      await startMulti(true);
+      // Open b1's preview earlier, then return to a1 and open a1's preview as an in-window drawer.
+      await wrapper.get('[data-inbox-row="b1"]').trigger("click");
+      await flushPromises();
+      await open();
+      await wrapper.get('[data-inbox-row="a1"]').trigger("click");
+      await flushPromises();
+      fitMode = "inWindow";
+      await open();
+      expect(shell().attributes("data-preview-side")).toBe("overlay");
+      expect(scrim().exists()).toBe(true);
+
+      // Pause popup_inbox_layout mid-switch from a1 (overlay) to b1 (remembered preview) via remote completion.
+      let releaseLayout!: (value: InboxLayout) => void;
+      layoutIntercept = () => new Promise<InboxLayout>(resolve => { releaseLayout = resolve; });
+      mocks.invoke.mockClear();
+      emit("popup-inbox-terminal", { requestId: "a1", winner: "remote" });
+      await flushPromises();
+      expect(calls("popup_inbox_layout")).toEqual([expect.objectContaining({ preview: true, avoidInWindowPreview: true })]);
+      // While layout is pending, b1 must not mount a drawer or scrim from a1's stale overlay allocation.
+      expect(wrapper.get('[data-inbox-request="b1"] .popup-shell').find(".attachment-preview").exists()).toBe(false);
+      expect(wrapper.get('[data-inbox-request="b1"] .popup-shell').find(".attachment-preview-scrim").exists()).toBe(false);
+
+      releaseLayout(layout(false));
+      await flushPromises();
+      expect(shell().find(".attachment-preview").exists()).toBe(false);
+      expect(scrim().exists()).toBe(false);
+      expect(activeAttachment(0).classes()).not.toContain("selected");
+    });
+
+    it("restores the target's preview side-by-side when switching from an overlay after room becomes available", async () => {
+      await startMulti(true);
+      await wrapper.get('[data-inbox-row="b1"]').trigger("click");
+      await flushPromises();
+      await open();
+      await wrapper.get('[data-inbox-row="a1"]').trigger("click");
+      await flushPromises();
+      fitMode = "inWindow";
+      await open();
+      expect(shell().attributes("data-preview-side")).toBe("overlay");
+
+      // Window moved into open space: native allows side-by-side restore on switch to b1.
+      fitMode = "beside";
+      mocks.invoke.mockClear();
+      emit("popup-inbox-focus", "b1");
+      await flushPromises();
+      expect(calls("popup_inbox_layout")).toEqual([expect.objectContaining({ preview: true, avoidInWindowPreview: true })]);
+      expect(shell().attributes("data-preview-side")).toBe("right");
+      expect(shell().find(".attachment-preview").exists()).toBe(true);
+      expect(scrim().exists()).toBe(false);
+    });
+
+    it("suppresses non-file panel previews such as expanded inline blocks on message switch too", async () => {
+      await startMulti(true);
+      wrapper.unmount();
+      items = [
+        {
+          ...noteInSession("a1", 1, "sess-a"),
+          interaction: { type: "ask", request: {
+            id: "a1", isMarkdown: true, async: true, replyMode: "interject", selectOnly: true, single: true, outputFormat: "text",
+            message: { text: "```ts\nconst answer = 42;\n```", files: [] },
+            questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+          } },
+        },
+        noteInSession("b1", 2, "sess-b"),
+      ];
+      wrapper = mount(PopupInboxView, { attachTo: document.body,
+        global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
+      await flushPromises();
+      await shell().get(".code-block .blk-expand").trigger("click");
+      await flushPromises();
+      expect(shell().attributes("data-preview-side")).toBe("right");
+
+      await wrapper.get('[data-inbox-row="b1"]').trigger("click");
+      await flushPromises();
+      fitMode = "inWindow";
+      mocks.invoke.mockClear();
+      await wrapper.get('[data-inbox-row="a1"]').trigger("click");
+      await flushPromises();
+      expect(calls("popup_inbox_layout")).toEqual([expect.objectContaining({ preview: true, avoidInWindowPreview: true })]);
+      expect(shell().find(".attachment-preview").exists()).toBe(false);
+      expect(scrim().exists()).toBe(false);
+      // Clicking the expand button manually still opens the block as an in-window drawer.
+      mocks.invoke.mockClear();
+      await shell().get(".code-block .blk-expand").trigger("click");
+      await flushPromises();
+      expect(calls("popup_inbox_layout")[0].avoidInWindowPreview).toBeUndefined();
+      expect(shell().attributes("data-preview-side")).toBe("overlay");
+    });
+
+    it("does not pass avoidInWindowPreview on reconcile or in classic (non-persistent) popup mode", async () => {
+      await startMulti(true);
+      fitMode = "inWindow";
+      await open();
+      mocks.invoke.mockClear();
+      emit("popup-inbox-reconcile");
+      await flushPromises();
+      expect(calls("popup_inbox_layout")).toHaveLength(1);
+      expect(calls("popup_inbox_layout")[0].avoidInWindowPreview).toBeUndefined();
+      expect(shell().attributes("data-preview-side")).toBe("overlay");
+
+      wrapper.unmount();
+      await startMulti(false);
+      await open();
+      await wrapper.get('[data-inbox-row="b1"]').trigger("click");
+      await flushPromises();
+      fitMode = "inWindow";
+      mocks.invoke.mockClear();
+      await wrapper.get('[data-inbox-row="a1"]').trigger("click");
+      await flushPromises();
+      expect(calls("popup_inbox_layout")[0].avoidInWindowPreview).toBeUndefined();
+    });
   });
 });

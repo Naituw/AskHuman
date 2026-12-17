@@ -19,6 +19,7 @@ fn review_attachment(
     state: tauri::State<'_, std::sync::Mutex<ReviewWindow>>,
     open: bool,
     width: f64,
+    avoid_in_window_preview: Option<bool>,
 ) -> tauri::Result<f64> {
     use geometry::Rect;
     use tauri::LogicalSize;
@@ -50,8 +51,14 @@ fn review_attachment(
         // little, or grows only to the screen's edge, exactly as the persistent window does: it is
         // the same rule (`preview_growth`, D134, D146 and D149).
         let growth = geometry::preview_growth(pos.x, size.width, width, Some(work), 1.);
-        state.opened = growth > 0.;
-        size.width + growth
+        let suppress = avoid_in_window_preview.unwrap_or(false)
+            && (growth == 0. || size.width + growth < 719.);
+        state.opened = !suppress && growth > 0.;
+        if suppress {
+            size.width
+        } else {
+            size.width + growth
+        }
     } else if opened {
         width.min(work.width)
     } else {
