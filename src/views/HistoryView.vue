@@ -55,7 +55,6 @@ import AttachmentFilter from "./history/AttachmentFilter.vue";
 import PeriodChip from "./history/PeriodChip.vue";
 import { useAttachmentFilter } from "./history/useAttachmentFilter";
 import { createScopeIntent } from "./history/scopeMenuIntent";
-import { fitHistoryMemory, readHistoryMemory, writeHistoryMemory } from "./history/viewMemory";
 import {
   aliasHitsOf,
   currentTitleFor,
@@ -901,22 +900,6 @@ function toggleCleanupMenu() {
   menuOpen.value = !menuOpen.value;
 }
 
-// How the window was left is remembered (scope, search words, attachment conditions) and put back when a neutral open
-// finds it closed. Nothing is written until the first open request has been applied, or the defaults it starts from
-// would replace the memory before it was read.
-let viewReady = false;
-function rememberView() {
-  writeHistoryMemory({
-    project: selected.value,
-    session: selectedSession.value,
-    query: query.value,
-    attach: attachFilter.value,
-  });
-}
-watch([selected, selectedSession, query, attachFilter], () => {
-  if (viewReady) rememberView();
-}, { deep: true });
-
 let openSeq = 0;
 async function applyOpenRequest(request: HistoryOpenRequest) {
   const seq = ++openSeq;
@@ -936,12 +919,9 @@ async function applyOpenRequest(request: HistoryOpenRequest) {
     if (seq !== openSeq || load !== loadSeq) return;
     acceptEntries(allEntries);
     if (request.keep) {
-      // A neutral open puts the window back as it was left. Only what no longer exists falls back to "all".
-      const memory = fitHistoryMemory(readHistoryMemory(), allEntries);
-      selected.value = memory.project;
-      selectedSession.value = memory.session;
-      query.value = memory.query;
-      attachFilter.value = memory.attach;
+      // Fresh neutral open always starts clean on all projects and sessions.
+      selected.value = ALL;
+      selectedSession.value = ALL_HISTORY_SESSIONS;
       activeId.value = filteredEntries.value[0]?.id ?? null;
       return;
     }
@@ -1007,11 +987,8 @@ async function handleOpenRequest(request: HistoryOpenRequest) {
   pendingDeleteContext.value = null;
   pendingDeleteScopeKind.value = null;
   deleteError.value = "";
-  // A neutral open restores keywords and conditions along with the scope (in `applyOpenRequest`); any other clears them.
-  if (!request.keep) {
-    query.value = "";
-    attach.reset();
-  }
+  query.value = "";
+  attach.reset();
   await applyOpenRequest(request);
 }
 
@@ -1164,14 +1141,11 @@ onMounted(async () => {
     }
   }
   await handleOpenRequest({
-    all: params.get("all") === "1",
+    all: params.get("all") === "1" || params.get("historyKeep") === "1",
     project: currentProject.value,
     target,
     keep: params.get("historyKeep") === "1",
   });
-  // From here on every change of the scope or the filters is the state the window is left in.
-  viewReady = true;
-  rememberView();
 });
 
 onBeforeUnmount(() => {

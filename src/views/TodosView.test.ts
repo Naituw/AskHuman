@@ -67,6 +67,7 @@ const ipc = vi.hoisted(() => ({
 
 const tauriEvents = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  dragDrop: null as null | ((event: { payload: { type: string; position: { x: number; y: number }; paths: string[] } }) => void),
 }));
 
 vi.mock("../lib/ipc", () => ipc);
@@ -86,7 +87,14 @@ vi.mock("@tauri-apps/api/event", () => ({
   ),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => vi.fn()) }),
+  getCurrentWebview: () => ({
+    onDragDropEvent: vi.fn(async (handler: typeof tauriEvents.dragDrop) => {
+      tauriEvents.dragDrop = handler;
+      return () => {
+        tauriEvents.dragDrop = null;
+      };
+    }),
+  }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async (): Promise<string[] | null> => null) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({
@@ -104,9 +112,11 @@ describe("TodosView new-todo clipboard attachments", () => {
     vi.clearAllMocks();
     tauriEvents.listeners.clear();
     i18n.global.locale.value = "zh";
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: "/project" }));
   });
 
   afterEach(() => {
+    window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";
   });
 
@@ -322,14 +332,23 @@ describe("TodosView sidebar", () => {
     // jsdom has no layout, hence no scrollIntoView.
     Element.prototype.scrollIntoView = vi.fn();
     useWorkspace();
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: A }));
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";
   });
 
-  async function open() {
+  async function open(project?: string | null) {
+    if (project !== undefined) {
+      window.history.replaceState(
+        null,
+        "",
+        project ? "?" + new URLSearchParams({ project }) : "/"
+      );
+    }
     const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
     await flushPromises();
     return wrapper;
@@ -421,9 +440,10 @@ describe("TodosView sidebar", () => {
     expect(ipc.todosAllPending).toHaveBeenCalledTimes(1);
     expect(wrapper.get(".td-project").text()).toBe("全部待办");
     expect(wrapper.get(".td-path").text()).toBe("2 个项目 · 3 项");
-    expect(wrapper.findAll(".td-all-name").map((node) => node.text())).toEqual(["a", "b"]);
+    expect(wrapper.findAll(".td-all > .td-all-card .td-all-name").map((node) => node.text())).toEqual(["a", "b"]);
+    expect(wrapper.findAll(".td-all-empty-list .td-all-name").map((node) => node.text())).toEqual(["c"]);
     expect(rowTexts(wrapper)).toEqual(["alpha one", "alpha two", "bravo one"]);
-    // The aggregate has no add box and no project menu.
+    // The aggregate uses per-project inline composers instead of a global footer or project menu.
     expect(wrapper.find(".td-footer").exists()).toBe(false);
     expect(wrapper.find(".td-menu-wrap").exists()).toBe(false);
     wrapper.unmount();
@@ -555,7 +575,7 @@ describe("TodosView sidebar", () => {
     ipc.todosProjectsEnriched.mockResolvedValue(projects);
     const writeText = vi.fn();
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const wrapper = await open();
+    const wrapper = await open(key);
     expect(ipc.todosList).toHaveBeenCalledWith(key);
     expect(wrapper.get(".td-path").text()).toBe(path);
     expect(wrapper.get(".td-path").attributes("title")).toBe(path);
@@ -617,7 +637,8 @@ async function finishFirstPaint() {
   await flushPromises();
 }
 
-async function openSyncedView() {
+async function openSyncedView(project: string = A) {
+  window.history.replaceState(null, "", "?" + new URLSearchParams({ project }));
   const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
   await flushPromises();
   await finishFirstPaint();
@@ -640,6 +661,7 @@ describe("TodosView iCloud sync", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";
   });
 
@@ -663,6 +685,7 @@ describe("TodosView iCloud sync", () => {
 
   it("says how long ago it synced, and nothing about it before the first frame", async () => {
     ipc.todoSyncStatus.mockResolvedValue(syncStatus());
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: A }));
     const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
     await flushPromises();
     // The data is on screen; the status has not been asked for yet (it waits for the first frame).
@@ -776,6 +799,7 @@ describe("TodosView iCloud projects", () => {
     tauriEvents.listeners.clear();
     i18n.global.locale.value = "zh";
     Element.prototype.scrollIntoView = vi.fn();
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: APP_WT }));
     ipc.todosProjects.mockImplementation(async () => projects);
     ipc.todosProjectsEnriched.mockImplementation(async () => projects);
     ipc.todoSyncProjects.mockImplementation(async () => sync);
@@ -804,6 +828,7 @@ describe("TodosView iCloud projects", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";
   });
 
@@ -826,7 +851,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("tags the header with this Mac's directories and the Macs, with hover lists", async () => {
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     const tags = wrapper.findAll(".td-path-row .td-tag");
     expect(tags.map((t) => t.text())).toEqual(["本机 2 个目录", "2 台 Mac"]);
     expect(tags[0].attributes("title")).toBe("~/app\n~/app-wt");
@@ -836,7 +861,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("opens a project that has no directory here, and says so", async () => {
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     expect(ipc.todosList).toHaveBeenLastCalledWith(DOTS_KEY);
@@ -850,7 +875,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("adds to a project without a directory like to any other", async () => {
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-input").setValue("another idea");
@@ -863,7 +888,7 @@ describe("TodosView iCloud projects", () => {
   it("offers the repository address, no folder and removal in the menu of such a project", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
@@ -880,7 +905,7 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("keeps the folder items for a project that has directories", async () => {
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
     expect(
       wrapper.findAll(".td-menu-item").map((i) => i.text().replace(/^在(访达|资源管理器|文件管理器)中显示$/, "在X中显示"))
@@ -891,7 +916,7 @@ describe("TodosView iCloud projects", () => {
 
   it("asks before removing a project from iCloud, naming everything it deletes", async () => {
     ipc.todoSyncHistoryCount.mockResolvedValue(9);
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     await wrapper.get(`[data-key="${DOTS_KEY}"]`).trigger("click");
     await flushPromises();
     await wrapper.get(".td-menu-wrap .td-icon-btn").trigger("click");
@@ -921,7 +946,7 @@ describe("TodosView iCloud projects", () => {
       { id: "h1", text: "done one", createdAtMs: 1, agentKind: null, doneAtMs: 2 },
       { id: "h2", text: "done two", createdAtMs: 1, agentKind: null, doneAtMs: 3 },
     ]);
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     const rows = wrapper.findAll(".td-list > .td-row");
     expect(rows[0].find(".td-origin").exists()).toBe(false);
     expect(rows[0].get(".td-att-hint").text()).toBe("2 个附件 · 在 Air 上");
@@ -936,15 +961,16 @@ describe("TodosView iCloud projects", () => {
   });
 
   it("marks cloud-only and local-only groups in All todos", async () => {
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     await wrapper.get(`[data-key="${ALL_KEY}"]`).trigger("click");
     await flushPromises();
-    const heads = wrapper.findAll(".td-all-head");
+    const heads = wrapper.findAll(".td-all > .td-all-card .td-all-head");
     expect(heads.map((h) => h.get(".td-all-name").text())).toEqual(["app", "dotfiles", "notes"]);
     expect(heads[1].get(".td-tag-cloud").text()).toBe("仅云端 · 本机没有该仓库");
     expect(heads[1].get(".td-all-open").text()).toBe("查看 ›");
     expect(heads[2].get(".td-tag").text()).toBe("仅本机");
     expect(heads[2].get(".td-all-open").text()).toBe("打开项目 ›");
+    expect(wrapper.findAll(".td-all-empty-list .td-all-name").map((n) => n.text())).toEqual(["blog"]);
     expect(wrapper.get(".td-path").text()).toContain("含 1 个仅本机项目");
     wrapper.unmount();
   });
@@ -967,7 +993,7 @@ describe("TodosView iCloud projects", () => {
 
   it("keeps the local layout while nothing is synced", async () => {
     ipc.todoSyncProjects.mockImplementation(async () => []);
-    const wrapper = await openSyncedView();
+    const wrapper = await openSyncedView(APP_WT);
     expect(wrapper.findAll(".td-side-section-title").map((t) => t.text())).toEqual([
       "待办项目",
       "最近项目",
@@ -987,10 +1013,12 @@ describe("TodosView claims and reminders", () => {
   });
 
   afterEach(() => {
+    window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";
   });
 
   async function openWith(entries: unknown[], history: unknown[] = []) {
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: "/project" }));
     const project = [
       { key: "/project", name: "project", count: entries.length, history: history.length, section: "withTodos" },
     ];
@@ -1126,10 +1154,12 @@ describe("TodosView threads", () => {
   });
 
   afterEach(() => {
+    window.history.replaceState(null, "", "/");
     document.body.innerHTML = "";
   });
 
   async function openWith(entries: unknown[]) {
+    window.history.replaceState(null, "", "?" + new URLSearchParams({ project: "/project" }));
     const project = [
       { key: "/project", name: "project", count: entries.length, history: 0, section: "withTodos" },
     ];
@@ -1314,15 +1344,16 @@ describe("TodosView threads", () => {
   });
 });
 
-// ===== A neutral open keeps the last state =====
+// ===== Neutral fresh open & All-todos inline per-project add (D151) =====
 
-describe("TodosView keeps its last state", () => {
-  const MEMORY_KEY = "askhuman.todos.view";
+describe("TodosView neutral open and All todos inline add", () => {
+  const LEGACY_MEMORY_KEY = "askhuman.todos.view";
   let url = "";
 
   beforeEach(() => {
     vi.clearAllMocks();
     tauriEvents.listeners.clear();
+    tauriEvents.dragDrop = null;
     localStorage.clear();
     i18n.global.locale.value = "zh";
     Element.prototype.scrollIntoView = vi.fn();
@@ -1334,78 +1365,145 @@ describe("TodosView keeps its last state", () => {
     document.body.innerHTML = "";
   });
 
-  /** A window created the way the persistent window's sidebar button creates it: no project, `keep`. */
-  async function openKept(extra: Record<string, string> = {}) {
-    window.history.replaceState(null, "", "?" + new URLSearchParams({ keep: "1", ...extra }));
+  async function openAt(params: Record<string, string> = {}) {
+    const query = new URLSearchParams(params).toString();
+    window.history.replaceState(null, "", query ? `?${query}` : "/");
     const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
     await flushPromises();
     return wrapper;
   }
-  const selectedKeys = (wrapper: Awaited<ReturnType<typeof openKept>>) =>
+
+  const selectedKeys = (wrapper: Awaited<ReturnType<typeof openAt>>) =>
     wrapper
       .findAll("[role=option]")
       .filter((node) => node.attributes("aria-selected") === "true")
       .map((node) => node.attributes("data-key"));
 
-  it("opens on the first project the first time", async () => {
-    const wrapper = await openKept();
-    expect(selectedKeys(wrapper)).toEqual([A]);
-    wrapper.unmount();
+  it("opens neutrally on All todos, ignores legacy localStorage memory, and never writes it", async () => {
+    localStorage.setItem(LEGACY_MEMORY_KEY, JSON.stringify({ all: false, project: B }));
+
+    const neutral = await openAt();
+    expect(selectedKeys(neutral)).toEqual([ALL_KEY]);
+    expect(neutral.get(".td-project").text()).toBe("全部待办");
+    await neutral.get(`[data-key="${B}"]`).trigger("click");
+    await flushPromises();
+    neutral.unmount();
+
+    // Closing after viewing project B and reopening neutrally (or with legacy keep=1) starts fresh on All todos.
+    const reopened = await openAt({ keep: "1" });
+    expect(selectedKeys(reopened)).toEqual([ALL_KEY]);
+    expect(reopened.get(".td-project").text()).toBe("全部待办");
+    // Legacy memory was never updated.
+    expect(JSON.parse(localStorage.getItem(LEGACY_MEMORY_KEY) ?? "null")).toEqual({ all: false, project: B });
+    reopened.unmount();
   });
 
-  it("comes back to the project, or to All, that the last window was left on", async () => {
-    const first = await openKept();
-    await first.get(`[data-key="${B}"]`).trigger("click");
-    await flushPromises();
-    first.unmount();
-
-    const second = await openKept();
-    expect(selectedKeys(second)).toEqual([B]);
-    expect(second.get(".td-project").text()).toBe("b");
-    await second.get(`[data-key="${ALL_KEY}"]`).trigger("click");
-    await flushPromises();
-    second.unmount();
-
-    const third = await openKept();
-    expect(selectedKeys(third)).toEqual([ALL_KEY]);
-    expect(third.get(".td-project").text()).toBe("全部待办");
-    third.unmount();
-  });
-
-  it("leaves the default for a project that is gone, and ignores a memory it cannot read", async () => {
-    localStorage.setItem(MEMORY_KEY, JSON.stringify({ all: false, project: "/Users/me/gone" }));
-    const gone = await openKept();
-    expect(selectedKeys(gone)).toEqual([A]);
-    gone.unmount();
-
-    localStorage.setItem(MEMORY_KEY, "{not json");
-    const unreadable = await openKept();
-    expect(selectedKeys(unreadable)).toEqual([A]);
-    unreadable.unmount();
-  });
-
-  it("opens only the explicit project of the URL, or the default of an open that is not neutral", async () => {
-    localStorage.setItem(MEMORY_KEY, JSON.stringify({ all: false, project: B }));
-    window.history.replaceState(null, "", "?" + new URLSearchParams({ keep: "1", project: C }));
-    const explicit = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
-    await flushPromises();
+  it("still opens an explicit project URL directly", async () => {
+    const explicit = await openAt({ project: C });
     expect(selectedKeys(explicit)).toEqual([C]);
+    expect(explicit.get(".td-project").text()).toBe("c");
     explicit.unmount();
-
-    // The tray names no project and does not ask to keep the state: it opens on the first project, as before.
-    window.history.replaceState(null, "", "/");
-    const tray = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
-    await flushPromises();
-    expect(selectedKeys(tray)).toEqual([A]);
-    tray.unmount();
   });
 
-  it("remembers what it was opened on, so an untouched window is what the next one comes back to", async () => {
-    const wrapper = await openKept({ project: B });
+  it("shows default-expanded empty projects with inline composers and lets each card add directly", async () => {
+    const wrapper = await openAt();
+    // Active project cards and default-expanded zero-todo project section.
+    expect(wrapper.findAll(".td-all > .td-all-card").map((c) => c.attributes("data-all-project"))).toEqual([A, B]);
+    expect(wrapper.get(".td-all-empty-toggle").attributes("aria-expanded")).toBe("true");
+    expect(wrapper.findAll(".td-all-empty-list .td-all-card").map((c) => c.attributes("data-all-project"))).toEqual([C]);
+
+    // Placeholder is generic without repeating the project name.
+    const cardB = wrapper.get(`[data-all-project="${B}"]`);
+    expect(cardB.get(".td-all-placeholder").text()).toBe("添加待办…");
+
+    // Collapse and re-expand the zero-todo section.
+    await wrapper.get(".td-all-empty-toggle").trigger("click");
+    expect(wrapper.find(".td-all-empty-list").exists()).toBe(false);
+    await wrapper.get(".td-all-empty-toggle").trigger("click");
+    expect(wrapper.findAll(".td-all-empty-list .td-all-card")).toHaveLength(1);
+
+    // Add a todo inside active project B's card via Cmd/Ctrl+Enter.
+    await cardB.get(".td-all-composer-trigger").trigger("click");
+    const textareaB = cardB.get<HTMLTextAreaElement>(".td-all-textarea");
+    expect(textareaB.attributes("placeholder")).toBe("添加待办…");
+    await textareaB.setValue("bravo two");
+    await textareaB.trigger("keydown", { key: "Enter", ctrlKey: true });
+    await flushPromises();
+    expect(ipc.todosAdd).toHaveBeenCalledWith(B, "bravo two", [], []);
+    expect(textareaB.element.value).toBe("");
+
+    // Add a todo inside zero-todo project C's card and promote it into active groups.
+    const cardC = wrapper.get(`[data-all-project="${C}"]`);
+    await cardC.get(".td-all-composer-trigger").trigger("click");
+    const textareaC = cardC.get<HTMLTextAreaElement>(".td-all-textarea");
+    await textareaC.setValue("first charlie todo");
+    ipc.todosAllPending.mockImplementation(async () => [
+      { key: A, entries: [todo("a1", "alpha one"), todo("a2", "alpha two")] },
+      { key: B, entries: [todo("b1", "bravo one")] },
+      { key: C, entries: [todo("created", "first charlie todo")] },
+    ]);
+    await cardC.get(".td-all-btn-add").trigger("click");
+    await flushPromises();
+    expect(ipc.todosAdd).toHaveBeenCalledWith(C, "first charlie todo", [], []);
+    expect(wrapper.findAll(".td-all > .td-all-card").map((c) => c.attributes("data-all-project"))).toEqual([A, B, C]);
+    expect(wrapper.find(".td-all-empty-sec").exists()).toBe(false);
     wrapper.unmount();
-    expect(JSON.parse(localStorage.getItem(MEMORY_KEY) ?? "null")).toEqual({ all: false, project: B });
-    const next = await openKept();
-    expect(selectedKeys(next)).toEqual([B]);
-    next.unmount();
+  });
+
+  it("supports pasted images, picked files, and drag-dropped files inside a project card composer", async () => {
+    const wrapper = await openAt();
+    const cardA = wrapper.get(`[data-all-project="${A}"]`);
+    await cardA.get(".td-all-composer-trigger").trigger("click");
+
+    // Pick a file for project A.
+    vi.mocked(openDialog).mockResolvedValueOnce(["/tmp/spec.md"]);
+    await cardA.get(".td-all-composer-actions .td-all-btn").trigger("click");
+    await flushPromises();
+    expect(cardA.get(".reply-files").text()).toContain("spec.md");
+
+    // Paste an image into project A's textarea (handled by the card, not the single-project handler).
+    const png = new File(["png"], "clip.png", { type: "image/png" });
+    const items = {
+      0: { kind: "file", type: "image/png", getAsFile: () => png },
+      length: 1,
+    } as unknown as DataTransferItemList;
+    cardA.get(".td-all-textarea").element.dispatchEvent(pasteEvent(items));
+    await flushPromises();
+    expect(ipc.todosAttachPastedImages).not.toHaveBeenCalled();
+    expect(cardA.get(".thumb").attributes("title")).toBe("clip.png");
+
+    // Drop a file onto project B's idle composer opens it with the file attached.
+    const dropEl = wrapper.get(`[data-todo-file-drop="all-new:${B}"]`).element;
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn(() => dropEl);
+    try {
+      tauriEvents.dragDrop?.({ payload: { type: "drop", position: { x: 10, y: 10 }, paths: ["/tmp/drop.txt"] } });
+      await flushPromises();
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+    const cardB = wrapper.get(`[data-all-project="${B}"]`);
+    expect(cardB.get(".reply-files").text()).toContain("drop.txt");
+
+    // Project A kept its draft while project B opened.
+    await cardA.get(".td-all-textarea").setValue("with attachments");
+    await cardA.get(".td-all-btn-add").trigger("click");
+    await flushPromises();
+    expect(ipc.todosAdd).toHaveBeenCalledWith(
+      A,
+      "with attachments",
+      ["/tmp/spec.md"],
+      [{ data: "data:image/png;base64,cG5n", mediaType: "image/png", filename: "clip.png" }]
+    );
+    wrapper.unmount();
+  });
+
+  it("shows all project cards directly when every project has zero pending todos", async () => {
+    ipc.todosAllPending.mockImplementation(async () => []);
+    const wrapper = await openAt();
+    expect(wrapper.get(".empty-title").text()).toBe("暂无待办");
+    expect(wrapper.findAll(".td-all-card").map((c) => c.attributes("data-all-project"))).toEqual([A, B, C]);
+    expect(wrapper.find(".td-all-empty-sec").exists()).toBe(false);
+    wrapper.unmount();
   });
 });

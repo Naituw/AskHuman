@@ -2144,11 +2144,13 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             None,
             None,
         ),
-        // 托盘「历史」无调用方项目上下文 → 默认展示全部项目。
-        "open_history" => open_window(app, WindowKind::History, true, None, None, None, None),
+        // Neutral tray entry: focus without resetting when already open, or start on all projects.
+        "open_history" => {
+            open_window_as(app, WindowKind::History, true, None, None, None, None, true)
+        }
         "open_agents" => open_window(app, WindowKind::Agents, false, None, None, None, None),
-        // 托盘「待办」无项目上下文 → 由前端自选默认项目。
-        "open_todos" => open_window(app, WindowKind::Todos, false, None, None, None, None),
+        // Neutral tray entry: focus without switching when already open, or start on All todos.
+        "open_todos" => open_window_as(app, WindowKind::Todos, false, None, None, None, None, true),
         // 托盘「新建 Agent 任务」（spec gui-agent-task-launch）：无预选打开通用表单。
         "open_new_task" => open_window(app, WindowKind::NewTask, false, None, None, None, None),
         "check_update" => {
@@ -2479,7 +2481,8 @@ pub(crate) fn open_window(
     open_window_as(app, kind, all, param, target, todo, history_target, false);
 }
 
-/// [`open_window`] that can also open History and Todos as their reader left them (`keep`).
+/// [`open_window`] that can also perform a neutral open (`keep`), focusing an already-open
+/// History or Todos window without changing its current scope.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_window_as(
     app: &AppHandle,
@@ -2550,7 +2553,6 @@ pub(crate) fn open_window_as(
             &cfg,
             param.as_deref(),
             todo.as_deref(),
-            keep,
             pin_above_popup,
         ),
         // `param` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。

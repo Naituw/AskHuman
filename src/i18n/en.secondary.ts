@@ -1700,6 +1700,7 @@ export default {
     emptyHint:
       "Queued ideas are handed to the Agent when it asks what to do next, and are removed once it starts working on them.",
     addPlaceholder: "Add a todo for this project…",
+    addInlinePlaceholder: "Add a todo…",
     add: "Add",
     attachment: "Files",
     addAttachment: "Add attachments",

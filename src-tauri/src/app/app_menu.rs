@@ -363,7 +363,7 @@ mod imp {
 
     /// The same open paths the windows' own buttons use, so each entry behaves alike in every process.
     fn run(app: AppHandle, action: Action) {
-        use crate::commands::{open_settings, route_open_window};
+        use crate::commands::{open_settings, route_open_window, route_open_window_as_left};
         use crate::gui_host::WindowKind;
         match action {
             Action::Settings => {
@@ -375,9 +375,9 @@ mod imp {
             Action::OpenInbox => {
                 tauri::async_runtime::spawn(crate::client::open_inbox());
             }
-            // No project in hand, so History shows every project, as the menu bar icon's entry does.
-            Action::History => route_open_window(app, WindowKind::History, true, None, None, None),
-            Action::Todos => route_open_window(app, WindowKind::Todos, false, None, None, None),
+            // Neutral open: focus without resetting when already open, or start on the default overview.
+            Action::History => route_open_window_as_left(app, WindowKind::History),
+            Action::Todos => route_open_window_as_left(app, WindowKind::Todos),
             Action::Agents => route_open_window(app, WindowKind::Agents, false, None, None, None),
         }
     }

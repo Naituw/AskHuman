@@ -286,10 +286,19 @@ mod platform_impl {
         host_open_inner(kind, all, project, target, todo, None, false)
     }
 
-    /// Open the History or Todos window as its reader left it: the window restores its own
-    /// memory, and one that is already open is only brought forward.
+    /// Open the History or Todos window from a neutral entry: a fresh window starts on its
+    /// default overview (History: all projects and sessions; Todos: All todos), and one that is
+    /// already open is only brought forward without changing its current scope.
     pub fn host_open_as_left(kind: WindowKind) -> std::io::Result<()> {
-        host_open_inner(kind, false, None, None, None, None, true)
+        host_open_inner(
+            kind,
+            matches!(kind, WindowKind::History),
+            None,
+            None,
+            None,
+            None,
+            true,
+        )
     }
 
     /// Open or retarget the global history window from a popup's exact caller binding.

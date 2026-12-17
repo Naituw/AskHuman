@@ -43,7 +43,7 @@ vi.mock("../lib/ipc", () => ({
 import HistoryView from "./HistoryView.vue";
 import { i18n } from "../i18n";
 
-const MEMORY_KEY = "askhuman.history.view";
+const LEGACY_MEMORY_KEY = "askhuman.history.view";
 
 function entryOf(id: string, name: string, session: number, text: string): HistoryEntry {
   return {
@@ -78,14 +78,8 @@ const EVERYTHING_LABEL = "All projects · All sessions";
 
 const agent = (sessionId: string) => ({ type: "agent" as const, agentKind: "cursor", sessionId });
 const ALPHA_0 = agent("alpha-session-0");
-const BRAVO_0 = agent("bravo-session-0");
-const token = (sessionId: string) => JSON.stringify(["agent", "cursor", sessionId]);
 
 let wrapper: VueWrapper | undefined;
-/** Opens the window the way the persistent window's sidebar button creates it: a neutral open. */
-async function mountKept() {
-  return mountAt("/?historyKeep=1");
-}
 async function mountAt(url: string) {
   window.history.replaceState({}, "", url);
   wrapper = mount(HistoryView, { attachTo: document.body, global: { plugins: [i18n] } });
@@ -109,13 +103,12 @@ async function send(request: HistoryOpenRequest) {
 
 const summaries = (view: VueWrapper) => view.findAll(".entry").map((item) => item.find(".entry-summary").text());
 const scopeLabel = (view: VueWrapper) => view.get(".scope-btn-label").text();
-const remembered = () => JSON.parse(localStorage.getItem(MEMORY_KEY) ?? "null");
 async function typeQuery(view: VueWrapper, text: string) {
   await view.get(".search-input").setValue(text);
   await settle();
 }
 
-describe("history window: a neutral open keeps the last state", () => {
+describe("history window: neutral fresh open starts clean without cross-close memory", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.listeners.clear();
@@ -136,67 +129,50 @@ describe("history window: a neutral open keeps the last state", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  it("opens on everything the first time", async () => {
-    const view = await mountKept();
+  it("opens on everything on a neutral open and never writes legacy view memory", async () => {
+    const view = await mountAt("/?all=1");
     expect(scopeLabel(view)).toBe(EVERYTHING_LABEL);
     expect(summaries(view)).toEqual(EVERYTHING);
+    await typeQuery(view, "plain");
+    expect(summaries(view)).toEqual(["alpha plain"]);
+    expect(localStorage.getItem(LEGACY_MEMORY_KEY)).toBeNull();
   });
 
-  it("comes back as it was left: scope and keywords", async () => {
-    // Scoped to one session by an explicit open (a list row's menu), then narrowed by a keyword.
+  it("does not carry a targeted session or search across closing and reopening neutrally", async () => {
+    // Opened from a message's History button and narrowed with a keyword, then closed.
     const first = await mountAt(`/?historyTarget=${encodeURIComponent(JSON.stringify(ALPHA_0))}`);
     expect(summaries(first)).toEqual(["alpha zeta", "alpha plain"]);
     await typeQuery(first, "plain");
     expect(summaries(first)).toEqual(["alpha plain"]);
     closeWindow();
 
-    const reopened = await mountKept();
-    expect(summaries(reopened)).toEqual(["alpha plain"]);
-    expect(scopeLabel(reopened)).toContain("alpha-se");
-    expect((reopened.get(".search-input").element as HTMLInputElement).value).toBe("plain");
+    // Next neutral open (sidebar, tray, or Window menu) lands fresh on All projects · All sessions.
+    const reopened = await mountAt("/?all=1");
+    expect(scopeLabel(reopened)).toBe(EVERYTHING_LABEL);
+    expect(summaries(reopened)).toEqual(EVERYTHING);
+    expect((reopened.get(".search-input").element as HTMLInputElement).value).toBe("");
+    closeWindow();
+
+    // Legacy `historyKeep=1` URLs also open clean on everything.
+    const legacy = await mountAt("/?historyKeep=1");
+    expect(scopeLabel(legacy)).toBe(EVERYTHING_LABEL);
+    expect(summaries(legacy)).toEqual(EVERYTHING);
   });
 
-  it("restores a scope the last window was left on after an explicit open, and remembers the tray's open too", async () => {
-    // The popup's "history" button: an explicit session. It clears keywords and goes there, as before.
-    const first = await mountAt(`/?historyTarget=${encodeURIComponent(JSON.stringify(BRAVO_0))}`);
-    expect(summaries(first)).toEqual(["bravo zeta"]);
-    closeWindow();
-    const second = await mountKept();
-    expect(summaries(second)).toEqual(["bravo zeta"]);
-    closeWindow();
-
-    // The tray opens on every project; that is the state this window was left in.
-    const third = await mountAt("/?all=1");
-    expect(summaries(third)).toEqual(EVERYTHING);
-    closeWindow();
-    const fourth = await mountKept();
-    expect(summaries(fourth)).toEqual(EVERYTHING);
-  });
-
-  it("restores the attachment conditions too", async () => {
-    // Only "alpha plain" carries a Markdown file and only "bravo zeta" an image, so the conditions pick one entry.
-    const file = (name: string, isImage: boolean) => ({ path: `/p/${name}`, name, size: 1, isImage });
-    mocks.entries = ENTRIES().map((entry) => {
-      if (entry.id === "alpha-0b") return { ...entry, message: { ...entry.message, files: [file("plan.md", false)] } };
-      if (entry.id === "bravo-0") return { ...entry, message: { ...entry.message, files: [file("shot.png", true)] } };
-      return entry;
-    });
+  it("ignores stale legacy localStorage memory left by an older version", async () => {
     localStorage.setItem(
-      MEMORY_KEY,
+      LEGACY_MEMORY_KEY,
       JSON.stringify({
-        project: "__all__",
-        session: "__all_history_sessions__",
-        query: "",
+        project: "/p/alpha",
+        session: JSON.stringify(["agent", "cursor", "alpha-session-0"]),
+        query: "plain",
         attach: { source: "all", withAttachments: true, exts: ["md"] },
       }),
     );
-    const view = await mountKept();
-    expect(summaries(view)).toEqual(["alpha plain"]);
-
-    // The window holds the conditions as its own state: what it writes next still carries them.
-    localStorage.removeItem(MEMORY_KEY);
-    await typeQuery(view, "plain");
-    expect(remembered()).toMatchObject({ query: "plain", attach: { withAttachments: true, exts: ["md"] } });
+    const view = await mountAt("/?historyKeep=1");
+    expect(scopeLabel(view)).toBe(EVERYTHING_LABEL);
+    expect(summaries(view)).toEqual(EVERYTHING);
+    expect((view.get(".search-input").element as HTMLInputElement).value).toBe("");
   });
 
   it("still sends an open window to an explicit session and clears its keywords", async () => {
@@ -206,36 +182,5 @@ describe("history window: a neutral open keeps the last state", () => {
     await send({ all: false, project: "/p/alpha", target: ALPHA_0 });
     expect(summaries(view)).toEqual(["alpha zeta", "alpha plain"]);
     expect((view.get(".search-input").element as HTMLInputElement).value).toBe("");
-  });
-
-  it("falls back to everything for a project or session that is gone, and keeps the keywords", async () => {
-    localStorage.setItem(
-      MEMORY_KEY,
-      JSON.stringify({ project: "/p/alpha", session: token("alpha-session-7"), query: "zeta", attach: {} }),
-    );
-    const view = await mountKept();
-    // The project still has requests; only its vanished session falls back.
-    expect(scopeLabel(view)).toContain("alpha");
-    expect(scopeLabel(view)).toContain("All sessions");
-    expect(summaries(view)).toEqual(["alpha zeta"]);
-    closeWindow();
-
-    localStorage.setItem(
-      MEMORY_KEY,
-      JSON.stringify({ project: "/p/deleted", session: token("deleted-session-0"), query: "zeta", attach: {} }),
-    );
-    const gone = await mountKept();
-    expect(scopeLabel(gone)).toBe(EVERYTHING_LABEL);
-    expect(summaries(gone)).toEqual(["bravo zeta", "alpha zeta", "charlie zeta"]);
-  });
-
-  it("ignores a memory it cannot read", async () => {
-    localStorage.setItem(MEMORY_KEY, "{not json");
-    const view = await mountKept();
-    expect(scopeLabel(view)).toBe(EVERYTHING_LABEL);
-    expect(summaries(view)).toEqual(EVERYTHING);
-    // The next change writes a good one over it.
-    await typeQuery(view, "plain");
-    expect(remembered()).toMatchObject({ project: "__all__", query: "plain" });
   });
 });

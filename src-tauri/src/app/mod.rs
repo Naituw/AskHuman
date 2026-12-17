@@ -1535,7 +1535,6 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         &config,
                         preselect,
                         None,
-                        false,
                         popup_pin(app, &config),
                     )?;
                 }
@@ -2490,8 +2489,8 @@ where
 /// `project_override` 为 Some 时（宿主路由场景）携带调用方项目 key，让窗口默认过滤到该项目，
 /// 而非宿主进程自身的 `AppState.project`（宿主 cwd 通常无意义）；None 则沿用进程内默认。
 /// `pin_above_popup`：是否浮于置顶弹窗之上（语义同 [`create_settings_window`]，由调用方判定）。
-/// `keep`: open the window as its reader left it. A new window restores its own memory of the scope, search words and
-/// attachment conditions (`historyKeep=1`), and one that is already open is only brought forward, not re-scoped.
+/// `keep`: neutral open. An already-open window is only brought forward without re-scoping;
+/// a fresh window starts on all projects and all sessions (`all=1`).
 pub(crate) fn create_history_window<R, M>(
     manager: &M,
     config: &AppConfig,
@@ -2527,10 +2526,7 @@ where
     let window_bg = background_for(resolved_theme(config));
     // 基础 URL；`all` 与 `project` 经 query 传给前端（前端 onMounted 据此设默认过滤）。
     let mut url = String::from("index.html?view=history");
-    if keep {
-        url.push_str("&historyKeep=1");
-    }
-    if all {
+    if all || keep {
         url.push_str("&all=1");
     }
     if let Some(key) = project_override {
@@ -2736,14 +2732,13 @@ where
 /// 创建（或聚焦已存在的）项目待办窗口（spec todo-whats-next D9）：全局唯一（label `todos`）。
 /// `project_override` 为 Some 时窗口预选该项目（经 URL 参数传递）；None 由前端自选默认项目。
 /// 实时同步：监听 `todos.json` 变化 → `todos-updated` 事件（daemon 不参与，窗口独立可用）。
-/// `keep`: a new window selects the project its reader last had selected (`keep=1`). An open window is only brought
-/// forward, which it already is whenever no project is preselected.
+/// Neutral opens pass `project_override = None`: an already-open window is only brought forward,
+/// and a fresh window starts on the "All todos" overview.
 pub(crate) fn create_todos_window<R, M>(
     manager: &M,
     config: &AppConfig,
     project_override: Option<&str>,
     todo: Option<&str>,
-    keep: bool,
     pin_above_popup: bool,
 ) -> tauri::Result<bool>
 where
@@ -2767,9 +2762,6 @@ where
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
     let mut url = String::from("index.html?view=todos");
-    if keep {
-        url.push_str("&keep=1");
-    }
     if let Some(key) = project_override {
         url.push_str("&project=");
         url.push_str(&urlencode(key));

@@ -1950,8 +1950,7 @@ pub async fn todos_projects_enriched() -> Vec<TodoProjectInfo> {
 
 /// 打开（或聚焦）项目待办窗口（spec todo-whats-next D9）：经统一宿主路由（全局单窗）。
 /// `dir` 为预选项目定位目录（如 agent 的 cwd），后端映射到 git 根 key；None＝前端自选默认。
-/// `keep`: open the window as its reader left it (the persistent window's sidebar button); `dir` and `todo` are then
-/// not used.
+/// `keep`: neutral open from the persistent window's sidebar; `dir` and `todo` are ignored.
 #[tauri::command]
 pub fn open_todos(
     app: AppHandle,
@@ -3476,7 +3475,15 @@ pub(crate) fn route_open_window(
 /// forward. The persistent window's sidebar buttons use it; the entries that name a session or a
 /// project go through [`route_open_window`].
 pub(crate) fn route_open_window_as_left(app: AppHandle, kind: crate::gui_host::WindowKind) {
-    route_open_window_as(app, kind, false, None, None, None, true);
+    route_open_window_as(
+        app,
+        kind,
+        matches!(kind, crate::gui_host::WindowKind::History),
+        None,
+        None,
+        None,
+        true,
+    );
 }
 
 fn route_open_window_as(
@@ -3534,7 +3541,6 @@ fn route_open_window_as(
                     &cfg,
                     project.as_deref(),
                     todo.as_deref(),
-                    keep,
                     pin,
                 ),
                 // `project` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
@@ -3752,8 +3758,8 @@ pub async fn open_console_target(
 }
 
 /// 从弹窗导航栏打开独立历史窗口：路由到统一宿主（全局单窗），默认过滤到弹窗所属项目。
-/// `keep`: open the window as its reader left it (the persistent window's sidebar button) instead of scoped to a
-/// session or project.
+/// `keep`: neutral open from the persistent window's sidebar (focus without resetting when open,
+/// or start on all projects/sessions when closed).
 #[tauri::command]
 pub fn open_history(
     app: AppHandle,
@@ -3770,14 +3776,7 @@ pub fn open_history(
             .try_state::<crate::app::popup_inbox::Inbox>()
             .is_some_and(|i| i.persistent())
     {
-        route_open_window(
-            app,
-            crate::gui_host::WindowKind::History,
-            true,
-            None,
-            None,
-            None,
-        );
+        route_open_window_as_left(app, crate::gui_host::WindowKind::History);
         return Ok(());
     }
     let (project, target) = if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {

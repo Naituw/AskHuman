@@ -19,9 +19,9 @@ import TodoThreadPanel from "./todos/TodoThreadPanel.vue";
 import TodoClaimBadge from "./todos/TodoClaimBadge.vue";
 import { absoluteTimeLabel, relativeTimeLabel } from "../lib/relativeTime";
 import SyncFooter from "./todos/SyncFooter.vue";
+import AllProjectCard from "./todos/AllProjectCard.vue";
 import TodosSidebar from "./todos/TodosSidebar.vue";
 import { useSyncStatus } from "./todos/useSyncStatus";
-import { readTodosMemory, writeTodosMemory } from "./todos/viewMemory";
 import type { SyncAction } from "./todos/syncState";
 import {
   ALL_KEY,
@@ -128,8 +128,6 @@ async function createTaskFrom(e: TodoEntry): Promise<void> {
 
 const projects = ref<TodoProjectInfo[]>([]);
 const selected = ref<string>("");
-/** A neutral open of a fresh window: the first project list puts the selection back as it was left. */
-let restoreOnLoad = false;
 const entries = ref<TodoEntry[]>([]);
 const selectedTodoId = ref<string | null>(null);
 
@@ -140,6 +138,36 @@ const home = ref("");
 /** The "All todos" aggregate is showing instead of one project (`selected` keeps the last project). */
 const showAll = ref(false);
 const allGroups = ref<TodoGroup[]>([]);
+/** Collapsible "projects without todos" section in All todos: expanded by default so every project can add inline. */
+const allEmptyOpen = ref(true);
+/** Briefly highlights a todo newly added inside All todos. */
+const justAddedId = ref<string | null>(null);
+let justAddedTimer: number | undefined;
+type AllCardInstance = InstanceType<typeof AllProjectCard>;
+const activeCardRefs = new Map<string, AllCardInstance>();
+const emptyCardRefs = new Map<string, AllCardInstance>();
+function setAllCardRef(bucket: "active" | "empty", key: string, el: unknown): void {
+  const map = bucket === "active" ? activeCardRefs : emptyCardRefs;
+  if (el && typeof (el as AllCardInstance).focusComposer === "function") {
+    map.set(key, el as AllCardInstance);
+  } else {
+    map.delete(key);
+  }
+}
+function allCardRef(key: string): AllCardInstance | undefined {
+  return activeCardRefs.get(key) ?? emptyCardRefs.get(key);
+}
+async function onAllProjectAdded(projectKey: string, todoId: string): Promise<void> {
+  justAddedId.value = todoId;
+  if (justAddedTimer !== undefined) window.clearTimeout(justAddedTimer);
+  justAddedTimer = window.setTimeout(() => {
+    if (justAddedId.value === todoId) justAddedId.value = null;
+    justAddedTimer = undefined;
+  }, 1800);
+  await reloadAll();
+  await nextTick();
+  await allCardRef(projectKey)?.focusComposer();
+}
 /** How many rows of the aggregate are rendered; "show more" raises it. */
 const allRowLimit = ref(ALL_ROW_LIMIT);
 const sidebarQuery = ref("");
@@ -398,15 +426,6 @@ function doneByLabel(h: TodoDoneEntry): string {
 
 /** Apply a project candidate list without clobbering an existing selection. */
 function applyProjects(list: TodoProjectInfo[]): void {
-  if (restoreOnLoad) {
-    // Only what still exists comes back; a project that is gone leaves the default (the first of the list).
-    restoreOnLoad = false;
-    const memory = readTodosMemory();
-    if (memory) {
-      if (list.some((p) => p.key === memory.project)) selected.value = memory.project;
-      showAll.value = memory.all;
-    }
-  }
   // 预选项目不在候选中（如 daemon 刚退、agent 项目未入 workspace 索引）→ 兜底追加，保持选中稳定。
   if (selected.value && !list.some((p) => p.key === selected.value)) {
     list = list.concat({
@@ -480,12 +499,6 @@ watch(
   },
   { immediate: true }
 );
-
-// How the window is left is remembered, so a neutral open can bring it back (`applyProjects`). Nothing is written before
-// the first load: the defaults it starts from would replace the memory before it was read.
-watch([selected, showAll, loaded], () => {
-  if (loaded.value && selected.value) writeTodosMemory({ all: showAll.value, project: selected.value });
-});
 
 // A completed pull can bring a Mac or a repository without touching todos.json.
 watch(
@@ -1053,8 +1066,8 @@ function onWindowKeydown(event: KeyboardEvent): void {
 async function onTodoPaste(event: ClipboardEvent): Promise<void> {
   const files = clipboardImageFiles(event.clipboardData?.items);
   if (!files.length) return;
-  // The thread panel has its own boxes: a paste there is not an attachment for the selected row.
-  if (event.target instanceof Element && event.target.closest(".td-detail")) return;
+  // The thread panel and per-project All-todos composers handle their own paste events.
+  if (event.target instanceof Element && event.target.closest(".td-detail, .td-all-composer")) return;
   if (event.target === addInputRef.value) {
     event.preventDefault();
     if (adding.value || newAttachmentBusy.value) return;
@@ -1474,9 +1487,13 @@ onMounted(async () => {
   }
   const params = new URLSearchParams(window.location.search);
   const preselect = params.get("project");
-  if (preselect) selected.value = preselect;
-  // A neutral open (the persistent window's sidebar button) names no project: the window comes back as it was left.
-  restoreOnLoad = !preselect && params.get("keep") === "1";
+  if (preselect) {
+    selected.value = preselect;
+    showAll.value = false;
+  } else {
+    // Neutral fresh open always starts on the "All todos" overview.
+    showAll.value = true;
+  }
   // 设置变更实时生效（主题/语言/提交快捷键与设置窗口同宿主进程广播）。
   unlistenSettings = await listen<{
     theme?: ThemeMode;
@@ -1533,6 +1550,11 @@ onMounted(async () => {
       appendNewPaths(event.payload.paths);
       return;
     }
+    if (target?.startsWith("all-new:")) {
+      const key = target.slice("all-new:".length);
+      allCardRef(key)?.appendPaths(event.payload.paths);
+      return;
+    }
     const entry = entries.value.find((item) => item.id === target);
     if (entry) {
       void updateTodoAttachments(entry, event.payload.paths);
@@ -1554,6 +1576,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+  if (justAddedTimer !== undefined) window.clearTimeout(justAddedTimer);
   if (nowTimer !== undefined) window.clearInterval(nowTimer);
   clearAllPendingComplete();
   window.removeEventListener("pointerup", onSortPointerEnd);
@@ -1732,76 +1755,31 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-else-if="showAll">
-        <div v-if="!allModel.total" class="empty">
+        <div v-if="!allModel.total && !allModel.emptyGroups.length" class="empty">
           <p class="empty-title">{{ t("todosWin.allEmpty") }}</p>
           <p class="empty-hint">{{ t("todosWin.emptyHint") }}</p>
         </div>
         <div v-else class="td-all">
-          <section v-for="g in allView.groups" :key="g.key" class="td-all-group">
-            <div class="td-all-head">
-              <span class="td-all-name" :title="g.path">
-                {{ g.name }}<span v-if="g.hint" class="td-hint"> · {{ g.hint }}</span>
-              </span>
-              <span class="td-all-count">{{ t("todosWin.itemCount", { n: g.count }) }}</span>
-              <span v-if="g.scope === 'cloudOnly'" class="td-tag td-tag-cloud">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path :d="CLOUD_PATH" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-dasharray="2 1.6" /></svg>
-                {{ t("todosWin.allCloudOnlyTag") }}
-              </span>
-              <span v-else-if="g.scope === 'localOnly'" class="td-tag">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path :d="LAPTOP_PATH" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
-                {{ t("todosWin.localOnlyTag") }}
-              </span>
-              <button type="button" class="td-all-open" @click.stop="openProject(g.key)">
-                {{ g.scope === "cloudOnly" ? t("todosWin.viewProject") : t("todosWin.openProject") }} ›
-              </button>
-            </div>
-            <ul class="td-list">
-              <li
-                v-for="e in g.entries"
-                :key="e.id"
-                class="td-row td-all-row"
-                :class="{ completing: isCompleting(e.id) }"
-                @click="openProject(g.key, e.id)"
-              >
-                <button
-                  type="button"
-                  class="td-check"
-                  :class="{ checked: isCompleting(e.id) }"
-                  :aria-label="
-                    isCompleting(e.id) ? t('todosWin.undoComplete') : t('todosWin.complete')
-                  "
-                  :aria-pressed="isCompleting(e.id)"
-                  @click.stop="onPendingCheck(e.id, g.key)"
-                >
-                  <svg v-if="isCompleting(e.id)" viewBox="0 0 16 16" aria-hidden="true">
-                    <circle cx="8" cy="8" r="7" fill="currentColor" />
-                    <path
-                      d="M5 8.2 L7.1 10.3 L11.2 5.8"
-                      fill="none"
-                      stroke="#fff"
-                      stroke-width="1.6"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                  <svg v-else viewBox="0 0 16 16" aria-hidden="true">
-                    <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.4" />
-                  </svg>
-                </button>
-                <span class="td-text td-all-text">{{ e.text }}</span>
-                <button
-                  v-if="e.waiting"
-                  type="button"
-                  class="td-waiting-tag"
-                  :title="e.waiting.question"
-                  @click.stop="openThreadIn(g.key, e.id)"
-                >
-                  {{ t("todosWin.thread.waitingTag") }}
-                </button>
-                <span class="td-all-time">{{ relativeTime(e.createdAtMs) }}</span>
-              </li>
-            </ul>
-          </section>
+          <div v-if="!allModel.total" class="empty compact td-all-empty-banner">
+            <p class="empty-title">{{ t("todosWin.allEmpty") }}</p>
+            <p class="empty-hint">{{ t("todosWin.emptyHint") }}</p>
+          </div>
+          <AllProjectCard
+            v-for="g in allView.groups"
+            :key="g.key"
+            :ref="(el) => setAllCardRef('active', g.key, el)"
+            :group="g"
+            :submit-with-bare-enter="submitWithBareEnter"
+            :submit-key-label="submitKeyLabel"
+            :is-completing="isCompleting"
+            :relative-time="relativeTime"
+            :file-drop-active="fileDropTarget === `all-new:${g.key}`"
+            :just-added-id="justAddedId"
+            @open-project="openProject"
+            @complete-check="onPendingCheck"
+            @open-thread="openThreadIn"
+            @added="onAllProjectAdded"
+          />
           <button
             v-if="allView.hidden"
             type="button"
@@ -1810,6 +1788,55 @@ onBeforeUnmount(() => {
           >
             {{ t("todosWin.showMore", { n: allView.hidden }) }}
           </button>
+          <template v-if="allModel.emptyGroups.length">
+            <div v-if="allModel.total" class="td-all-empty-sec">
+              <button
+                type="button"
+                class="td-all-empty-toggle"
+                :aria-expanded="allEmptyOpen"
+                @click.stop="allEmptyOpen = !allEmptyOpen"
+              >
+                <span class="td-all-empty-caret" :class="{ open: allEmptyOpen }" aria-hidden="true">▸</span>
+                <span>{{ t("todosWin.sectionEmpty", { n: allModel.emptyGroups.length }) }}</span>
+              </button>
+              <div v-if="allEmptyOpen" class="td-all-empty-list">
+                <AllProjectCard
+                  v-for="g in allModel.emptyGroups"
+                  :key="g.key"
+                  :ref="(el) => setAllCardRef('empty', g.key, el)"
+                  :group="g"
+                  :submit-with-bare-enter="submitWithBareEnter"
+                  :submit-key-label="submitKeyLabel"
+                  :is-completing="isCompleting"
+                  :relative-time="relativeTime"
+                  :file-drop-active="fileDropTarget === `all-new:${g.key}`"
+                  :just-added-id="justAddedId"
+                  @open-project="openProject"
+                  @complete-check="onPendingCheck"
+                  @open-thread="openThreadIn"
+                  @added="onAllProjectAdded"
+                />
+              </div>
+            </div>
+            <template v-else>
+              <AllProjectCard
+                v-for="g in allModel.emptyGroups"
+                :key="g.key"
+                :ref="(el) => setAllCardRef('empty', g.key, el)"
+                :group="g"
+                :submit-with-bare-enter="submitWithBareEnter"
+                :submit-key-label="submitKeyLabel"
+                :is-completing="isCompleting"
+                :relative-time="relativeTime"
+                :file-drop-active="fileDropTarget === `all-new:${g.key}`"
+                :just-added-id="justAddedId"
+                @open-project="openProject"
+                @complete-check="onPendingCheck"
+                @open-thread="openThreadIn"
+                @added="onAllProjectAdded"
+              />
+            </template>
+          </template>
         </div>
       </template>
 
@@ -3468,69 +3495,52 @@ onBeforeUnmount(() => {
   padding: 28px 0 20px;
 }
 /* ===== 执行历史折叠区 ===== */
-/* "All todos" aggregate: compact read-and-complete rows grouped by project. */
+/* "All todos" aggregate: project cards with integrated inline add composer. */
 .td-all {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
-.td-all-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 0 2px 6px;
+.td-all-empty-banner {
+  padding: 14px 0 6px;
 }
-.td-all-name {
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.td-all-empty-sec {
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: var(--hairline) solid var(--border);
 }
-.td-all-count {
-  flex: 0 0 auto;
-  font-size: 11.5px;
-  color: var(--text-tertiary);
-}
-.td-all-open {
-  flex: 0 0 auto;
-  margin-left: auto;
-  padding: 0 2px;
+.td-all-empty-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
   border: none;
+  border-radius: 6px;
   background: transparent;
-  color: var(--accent);
+  color: var(--text-secondary);
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
-.td-all-open:hover {
-  text-decoration: underline;
+.td-all-empty-toggle:hover {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
 }
-.td-all-row {
-  align-items: center;
-  padding: 7px 12px;
-  cursor: pointer;
+.td-all-empty-caret {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 0.14s ease;
 }
-.td-all-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-elevated));
+.td-all-empty-caret.open {
+  transform: rotate(90deg);
 }
-.td-all-row .td-check {
-  margin-top: 0;
-}
-.td-all-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.td-all-time {
-  flex: 0 0 auto;
-  font-size: 11.5px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
+.td-all-empty-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 .td-all-more {
   align-self: center;

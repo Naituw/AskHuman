@@ -398,6 +398,8 @@ export interface AllGroup extends ProjectLabel {
 
 export interface AllModel {
   groups: AllGroup[];
+  /** Known projects that currently have zero pending todos, in display order. */
+  emptyGroups: AllGroup[];
   projectCount: number;
   total: number;
   /** Projects without a remote (iCloud mode only; 0 otherwise). */
@@ -406,7 +408,8 @@ export interface AllModel {
 
 /**
  * Orders the aggregate like the sidebar (projects the sidebar does not know come last, by name),
- * drops empty groups and labels each group like its sidebar row.
+ * separates projects with pending todos from zero-todo projects, and labels each group like its
+ * sidebar row.
  */
 export function buildAllModel(
   groups: ReadonlyArray<TodoGroup>,
@@ -424,9 +427,11 @@ export function buildAllModel(
   projects.forEach((project, index) => rank.set(project.key, index));
 
   const out: AllGroup[] = [];
+  const withPending = new Set<string>();
   let total = 0;
   for (const group of groups) {
     if (!group.entries.length) continue;
+    withPending.add(group.key);
     const label = labels.get(group.key) ?? {
       name: baseName(group.key),
       hint: "",
@@ -442,12 +447,23 @@ export function buildAllModel(
     if (ra !== rb) return ra - rb;
     return a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
   });
-  return { groups: out, projectCount: out.length, total, localOnlyCount: 0 };
+  const emptyGroups: AllGroup[] = [];
+  for (const project of projects) {
+    if (withPending.has(project.key)) continue;
+    const label = labels.get(project.key) ?? {
+      name: project.name,
+      hint: "",
+      path: abbreviateHome(project.key, home),
+    };
+    emptyGroups.push({ ...label, key: project.key, entries: [], count: 0 });
+  }
+  return { groups: out, emptyGroups, projectCount: out.length, total, localOnlyCount: 0 };
 }
 
 /**
  * iCloud mode: the replicas of one repository are one group (the one under the project's own row
- * key, else any that has entries); groups the project list does not know come last, as local-only.
+ * key, else any that has entries); projects without pending todos go to `emptyGroups`; groups the
+ * project list does not know come last, as local-only.
  */
 function buildSyncedAllModel(
   groups: ReadonlyArray<TodoGroup>,
@@ -461,6 +477,7 @@ function buildSyncedAllModel(
   for (const group of groups) byKey.set(group.key, group);
 
   const out: AllGroup[] = [];
+  const emptyGroups: AllGroup[] = [];
   const used = new Set<string>();
   let total = 0;
   let localOnlyCount = 0;
@@ -471,8 +488,11 @@ function buildSyncedAllModel(
       : m.keys.map((key) => byKey.get(key)).find((g) => g?.entries.length);
     for (const key of m.keys) used.add(key);
     used.add(m.key);
-    if (!group?.entries.length) continue;
     const label = labels.get(m) as ProjectLabel;
+    if (!group?.entries.length) {
+      emptyGroups.push({ ...label, key: m.key, entries: [], count: 0, scope: m.scope });
+      continue;
+    }
     out.push({ ...label, key: group.key, entries: group.entries, count: group.entries.length, scope: m.scope });
     total += group.entries.length;
     if (m.scope === "localOnly") localOnlyCount += 1;
@@ -480,6 +500,7 @@ function buildSyncedAllModel(
   // Like the sidebar: projects without a remote come after the synced ones (stable, so each part
   // keeps the backend's ranking).
   out.sort((a, b) => Number(a.scope === "localOnly") - Number(b.scope === "localOnly"));
+  emptyGroups.sort((a, b) => Number(a.scope === "localOnly") - Number(b.scope === "localOnly"));
   const strangers = groups
     .filter((group) => group.entries.length && !used.has(group.key))
     .map((group) => ({ key: group.key, name: baseName(group.key) }));
@@ -498,7 +519,7 @@ function buildSyncedAllModel(
     total += group.entries.length;
     localOnlyCount += 1;
   }
-  return { groups: out, projectCount: out.length, total, localOnlyCount };
+  return { groups: out, emptyGroups, projectCount: out.length, total, localOnlyCount };
 }
 
 /** Keeps the first `limit` entries (in display order); groups left without entries are dropped. */

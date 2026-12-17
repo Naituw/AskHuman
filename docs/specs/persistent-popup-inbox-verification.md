@@ -954,3 +954,33 @@ WKWebView 的截图里，去掉新规则时是一个浅蓝小方块，数字挤�
 - 自动化脚本在隔离实例里驱动真实窗口点击切换：当前终端进程未获辅助功能权限（`osascript` 报 `-25211`），由用户在另一台 Mac 的真实常驻窗口中直接实测确认。
 - 原生审阅窗口（`persistent_inbox_preview.rs`）与离线原型通过编译 / 类型检查 / 全量测试，未交互运行。
 - Windows 与 Linux 未实机测试。
+
+## 37. 历史与待办取消跨关窗记忆与全部待办卡片内嵌添加
+
+2026-12-17，D151。待办指出：常驻窗口左边栏的「历史」目前记住状态，但也会把正文右上角打开历史时自动设置的状态一并记住，导致再次从侧栏进入时体验不好，需要重新设计。确认后的完整规则与交互原型定案见[规格里的 D151](persistent-popup-inbox.md)。
+
+**改动前。** D147 将历史窗口和待办窗口每次关闭前的视图写入 `localStorage`（`askhuman.history.view`、`askhuman.todos.view`），包括从正文右上角定位图标进入的会话/项目；状态栏图标菜单与 macOS 窗口菜单打开历史时走 `keep = false`，会覆盖已打开窗口的当前筛选；待办窗口的「全部待办」仅有勾选完成和跳转项目，没有直接添加待办的入口。
+
+**改动。**
+
+- **中性入口与窗口路由**（[`gui_host/mod.rs`](../../src-tauri/src/gui_host/mod.rs)、[`commands.rs`](../../src-tauri/src/commands.rs)、[`app/gui_host.rs`](../../src-tauri/src/app/gui_host.rs)、[`app/app_menu.rs`](../../src-tauri/src/app/app_menu.rs)、[`app/mod.rs`](../../src-tauri/src/app/mod.rs)）：
+  - 常驻窗口侧栏「历史 / 待办」、状态栏图标菜单「历史记录 / 项目待办」、macOS 窗口菜单「历史记录 / 待办」三处中性入口统一走 `keep = true`；
+  - 历史窗口已开时仅前置不重置当前筛选，已关时新开直入「全部项目 · 全部会话」（`all=1`）；待办窗口已开时仅前置不切换视图，已关时新开直入「全部待办」；
+  - 定位入口（正文右上角图标、行右键菜单、会话卡标题历史、离开模式「查看记录」、经典弹窗、CLI `--history` / `--todos`）照常切到目标会话或项目。
+- **移除跨关窗 `localStorage` 记忆**（[`HistoryView.vue`](../../src/views/HistoryView.vue)、[`TodosView.vue`](../../src/views/TodosView.vue)）：删除 `src/lib/viewMemory.ts`、`src/views/history/viewMemory.ts`、`src/views/todos/viewMemory.ts` 及对应单测；历史窗口和待办窗口不再读写旧 `localStorage` 键，兼容旧版 `historyKeep=1` / `keep=1` 查询参数并统一落到干净总览页；同步更新离线原型（[`persistent-inbox-main.ts`](../../src/prototype/persistent-inbox-main.ts)）提示文案。
+- **「全部待办」卡片化分组与每个项目内置添加框**（[`todoProjects.ts`](../../src/views/todos/todoProjects.ts)、[`AllProjectCard.vue`](../../src/views/todos/AllProjectCard.vue)、[`TodosView.vue`](../../src/views/TodosView.vue)、[`zh.secondary.ts`](../../src/i18n/zh.secondary.ts)、[`en.secondary.ts`](../../src/i18n/en.secondary.ts)）：
+  - `buildAllModel` 同步产出排序与去重（含 iCloud 多目录合并与仅云端/仅本机标签）后的 `emptyGroups`；
+  - 每个项目渲染为圆角卡片（`AllProjectCard.vue`），底栏内嵌专属添加输入框：常态为前置极简纯加号 `+`（18×18 对齐上方复选框列）与占位文案「添加待办… / Add a todo…」；点击原地展开多行输入、`附件` / `取消` / `添加 ⌘↵`（跟随全局提交快捷键设置），支持粘贴图片、选取文件与拖拽文件直落目标卡片，多项目草稿互不干扰，提交后短暂高亮新行并保持焦点（含 0 待办项目晋升至上方有待办区后）；
+  - 列表底部「暂无待办的项目（N）」区可折叠且默认展开；全部项目均为 0 待办时直接展示各项目卡片。
+
+**自动化。**
+
+- [`HistoryView.keepState.test.ts`](../../src/views/HistoryView.keepState.test.ts)（4 项）：覆盖中性新开落到全部项目与全部会话、不写 `localStorage`、从定位入口关窗后再次中性重开回到干净总览、忽略旧版残留 `localStorage`、已开窗仍响应显式定位并清关键词。
+- [`TodosView.test.ts`](../../src/views/TodosView.test.ts)（60 项）与 [`todoProjects.test.ts`](../../src/views/todos/todoProjects.test.ts)（40 项）：覆盖无 `?project` 中性新开默认进入「全部待办」、忽略且不写旧 `localStorage`、显式 `?project` 仍直达单项目、默认展开且可折叠的「暂无待办的项目」、纯加号与精简占位文案「添加待办…」、活跃项目与 0 待办项目卡片内直接添加与晋升、卡片内选文件 / 粘贴图片 / 拖拽文件与多项目并行草稿、以及全部 0 待办时直接平铺各项目卡片。
+- 全量验证：`pnpm run typecheck` 通过；`pnpm test` 全量通过（前端 303 个文件、4,769 项通过；脚本全量通过，含仓库不变量与公开仓库卫生检查）；`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 全量通过（`ah-preview` 15 项、`AskHuman` 5,288 项通过、14 项忽略）。
+
+**装好的版本。** `./scripts/install.sh` 构建并安装到本机 `~/.local/bin/AskHuman`（指纹 `2cf8696f`），daemon 与 `--gui-host` 自动换新至新版本，并通过 `AskHuman popup reload` 无损换新正在运行的常驻弹窗进程（保留 3 个待处理请求及草稿，`popup status` 确认 `adopted=false`）；用户在本机真实窗口中实测确认手感正常。
+
+**没有验证到的。**
+
+- Windows 与 Linux 未实机测试。

@@ -420,9 +420,9 @@ function workspace(action: WorkspaceAction) {
 function previewAction(command: string, data?: unknown) {
   const args = (data ?? {}) as { requestId?: string; dir?: string | null };
   const names: Record<string, string> = {
-    open_history: args.requestId ? "历史记录窗口，定位到这个会话" : "历史记录窗口，回到上次关窗时的样子",
+    open_history: args.requestId ? "历史记录窗口，定位到这个会话" : "历史记录窗口（已开窗保持现状，新开为全部）",
     open_settings: "设置",
-    open_todos: args.dir ? "待办窗口，切到这个项目" : "待办窗口，回到上次选中的项目",
+    open_todos: args.dir ? "待办窗口，切到这个项目" : "待办窗口（已开窗保持现状，新开为全部待办）",
     open_path: "项目目录", open_console_target: "Agent", open_agent_console: "Agent", focus_agent_terminal: "终端",
     popup_open_terminal: "终端", popup_remote_todos_open: "远端待办",
   };

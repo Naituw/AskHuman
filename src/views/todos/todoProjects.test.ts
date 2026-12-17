@@ -190,6 +190,8 @@ describe("buildAllModel", () => {
     );
     expect(model.groups.map((g) => g.key)).toEqual(["/w/a", "/w/b"]);
     expect(model.groups[0].count).toBe(2);
+    expect(model.emptyGroups.map((g) => g.key)).toEqual(["/w/c"]);
+    expect(model.emptyGroups[0].count).toBe(0);
     expect(model.projectCount).toBe(2);
     expect(model.total).toBe(3);
   });
@@ -411,6 +413,10 @@ describe("buildAllModel in iCloud mode", () => {
     expect(model.total).toBe(7);
     expect(model.projectCount).toBe(3);
     expect(model.localOnlyCount).toBe(1);
+    expect(model.emptyGroups.map((g) => [g.name, g.scope, g.count])).toEqual([
+      ["blog", "synced", 0],
+      ["lonely", "localOnly", 0],
+    ]);
     // The group opens the directory that has the entries, preferring the row's own.
     expect(model.groups[0].key).toBe("/Users/me/dev/app-wt");
   });

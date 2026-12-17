@@ -1677,6 +1677,7 @@ export default {
     empty: "本项目暂无待办",
     emptyHint: "记下的想法会在 Agent 询问「接下来做什么」时供选择，开始执行即自动从列表移除。",
     addPlaceholder: "为本项目添加待办…",
+    addInlinePlaceholder: "添加待办…",
     add: "添加",
     attachment: "附件",
     addAttachment: "添加附件",
