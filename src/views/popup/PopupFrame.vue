@@ -7,7 +7,7 @@ const workspace = useWorkspace();
 // Folding a note editor on mouse-down would move the choice away before its click.
 function keepChoiceInPlace(event: MouseEvent) {
   if (!workspace.value || !(event.target instanceof Element) || !event.target.closest(".option")
-      || event.target.closest("button")) return;
+      || event.target.closest("button") || event.target.closest("[data-session-history-thread]")) return;
   const editor = document.activeElement;
   if (!(editor instanceof HTMLElement) || !editor.closest(".ng-reply.is-typing")) return;
   if (event.type === "mousedown") event.preventDefault();

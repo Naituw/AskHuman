@@ -389,13 +389,19 @@ function openAnnotationTarget(target: AttachmentAnnotationTarget) {
 
 defineExpose({ locateMessageAnnotation, openAnnotationTarget, turnRootEl });
 
-// ===== Per-question unselected options disclosure (when message is folded) =====
+// ===== Per-question unselected options disclosure (always folded by default) =====
 const expandedOptionQs = ref<Set<number>>(new Set());
 function toggleQuestionOptions(qi: number) {
   const next = new Set(expandedOptionQs.value);
   if (next.has(qi)) next.delete(qi);
   else next.add(qi);
   expandedOptionQs.value = next;
+}
+
+function localSelectedPredefinedCount(q: HistoryEntry["questions"][number], qi: number): number {
+  const selected = localAnswerOf(qi)?.selectedOptions ?? [];
+  if (selected.length === 0) return 0;
+  return q.predefinedOptions.filter((opt) => selected.includes(opt.text)).length;
 }
 
 function isLocalAnswerEmpty(a: HistoryAnswer | null): boolean {
@@ -627,68 +633,83 @@ function onOpenAnnotationsClick(event: MouseEvent) {
         </button>
       </div>
 
-      <!-- Local message attachments (always reachable even while long message is folded) -->
-      <div v-if="localAttachments.length" class="sh-att-row" data-find-skip>
-        <template v-for="(file, idx) in localAttachments" :key="`${file.path}-${idx}`">
+      <!-- Local message attachments (exact live popup .attachments / .attachment look) -->
+      <div v-if="localAttachments.length" class="attachments sh-attachments" data-find-skip>
+        <div class="att-list">
           <button
-            v-if="file.isImage"
-            :ref="(el) => localImages.observe(el, file.path)"
+            v-for="(file, idx) in localAttachments"
+            :key="`${file.path}-${idx}`"
+            :ref="file.isImage ? (el) => localImages.observe(el, file.path) : undefined"
             type="button"
-            class="sh-att-thumb"
-            :class="{ active: isAttachmentActive(idx) }"
-            :title="file.name"
-            @click="localEntry && history.openLocalAttachment(localEntry, idx, $event)"
-          >
-            <img v-if="thumbs[file.path]" :src="thumbs[file.path]" :alt="file.name" loading="lazy" decoding="async" draggable="false" @error="localImages.fail(file.path, $event)" />
-            <span v-else class="sh-att-thumb-fallback">{{ file.name }}</span>
-            <span v-if="attachmentAnnotCount(idx, file.path) > 0" class="att-an-badge">{{ attachmentAnnotCount(idx, file.path) }}</span>
-            <span class="sh-att-thumb-label">{{ file.name }}</span>
-          </button>
-          <button
-            v-else
-            type="button"
-            class="sh-att-chip"
-            :class="{ active: isAttachmentActive(idx) }"
+            class="attachment"
+            :class="[
+              file.isImage ? 'sh-att-thumb' : 'sh-att-chip',
+              { selected: isAttachmentActive(idx), active: isAttachmentActive(idx) },
+            ]"
             :title="file.path"
             @click="localEntry && history.openLocalAttachment(localEntry, idx, $event)"
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M14 3v4a1 1 0 0 0 1 1h4" />
-              <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
-            </svg>
-            <span class="sh-att-name">{{ file.name }}</span>
-            <small v-if="file.size">{{ formatBytes(file.size) }}</small>
+            <span class="att-icon" :class="{ 'is-image': file.isImage && thumbs[file.path] }">
+              <img
+                v-if="file.isImage && thumbs[file.path]"
+                :src="thumbs[file.path]"
+                :alt="file.name"
+                loading="lazy"
+                decoding="async"
+                draggable="false"
+                @error="localImages.fail(file.path, $event)"
+              />
+              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 3v4a1 1 0 0 0 1 1h4" />
+                <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
+              </svg>
+            </span>
+            <span class="att-meta">
+              <span class="att-name">{{ file.name }}</span>
+              <span v-if="file.size" class="att-size">{{ formatBytes(file.size) }}</span>
+            </span>
             <span v-if="attachmentAnnotCount(idx, file.path) > 0" class="att-an-badge">{{ attachmentAnnotCount(idx, file.path) }}</span>
           </button>
-        </template>
+        </div>
       </div>
 
       <!-- Remote message pictures + non-image file count -->
-      <div v-if="remotePictures.length || remoteNonImageAttachmentCount > 0" class="sh-att-row" data-find-skip>
-        <button
-          v-for="pic in remotePictures"
-          :key="pic.assetId"
-          type="button"
-          class="sh-att-thumb"
-          :class="{ active: isRemoteAssetActive(pic.assetId) }"
-          :title="pic.name"
-          @click="remoteExchange && history.openRemoteAsset(remoteExchange, pic)"
-        >
-          <img
-            v-if="pic.thumb"
-            :src="`data:image/jpeg;base64,${pic.thumb}`"
-            :alt="pic.name"
-            loading="lazy"
-            decoding="async"
-            draggable="false"
-          />
-          <span v-else class="sh-att-thumb-fallback">{{ pic.name }}</span>
-          <span v-if="remotePictureAnnotCount(pic.assetId) > 0" class="att-an-badge">{{ remotePictureAnnotCount(pic.assetId) }}</span>
-          <span class="sh-att-thumb-label">{{ pic.name }}</span>
-        </button>
-        <span v-if="remoteNonImageAttachmentCount > 0" class="sh-meta-pill">
-          {{ t("popup.sessionHistory.remoteFilesCount", { n: remoteNonImageAttachmentCount }) }}
-        </span>
+      <div v-if="remotePictures.length || remoteNonImageAttachmentCount > 0" class="attachments sh-attachments" data-find-skip>
+        <div class="att-list">
+          <button
+            v-for="pic in remotePictures"
+            :key="pic.assetId"
+            type="button"
+            class="attachment sh-att-thumb"
+            :class="{ selected: isRemoteAssetActive(pic.assetId), active: isRemoteAssetActive(pic.assetId) }"
+            :title="pic.name"
+            @click="remoteExchange && history.openRemoteAsset(remoteExchange, pic)"
+          >
+            <span class="att-icon" :class="{ 'is-image': !!pic.thumb }">
+              <img
+                v-if="pic.thumb"
+                :src="`data:image/jpeg;base64,${pic.thumb}`"
+                :alt="pic.name"
+                loading="lazy"
+                decoding="async"
+                draggable="false"
+              />
+              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2" />
+                <circle cx="9" cy="10" r="1.5" />
+                <path d="m21 15-5-5L5 21" />
+              </svg>
+            </span>
+            <span class="att-meta">
+              <span class="att-name">{{ pic.name }}</span>
+              <span v-if="pic.size" class="att-size">{{ formatBytes(pic.size) }}</span>
+            </span>
+            <span v-if="remotePictureAnnotCount(pic.assetId) > 0" class="att-an-badge">{{ remotePictureAnnotCount(pic.assetId) }}</span>
+          </button>
+          <span v-if="remoteNonImageAttachmentCount > 0" class="sh-meta-pill">
+            {{ t("popup.sessionHistory.remoteFilesCount", { n: remoteNonImageAttachmentCount }) }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -697,19 +718,29 @@ function onOpenAnnotationsClick(event: MouseEvent) {
       <template v-if="localEntry">
         <template v-if="localNoteReply">
           <pre v-if="localNoteReply.text.trim()" class="sh-reply-text is-note">{{ localNoteReply.text }}</pre>
-          <div v-if="localNoteAttachments.length" class="sh-att-row" data-find-skip>
-            <button
-              v-for="(file, idx) in localNoteAttachments"
-              :key="`${file.path}-${idx}`"
-              type="button"
-              class="sh-att-chip"
-              :class="{ active: isAttachmentActive(localAttachments.length + idx) }"
-              :title="file.path"
-              @click="history.openLocalAttachment(localEntry, localAttachments.length + idx, $event)"
-            >
-              <span class="sh-att-name">{{ file.name }}</span>
-              <small v-if="file.size">{{ formatBytes(file.size) }}</small>
-            </button>
+          <div v-if="localNoteAttachments.length" class="attachments sh-attachments" data-find-skip>
+            <div class="att-list">
+              <button
+                v-for="(file, idx) in localNoteAttachments"
+                :key="`${file.path}-${idx}`"
+                type="button"
+                class="attachment sh-att-chip"
+                :class="{ selected: isAttachmentActive(localAttachments.length + idx), active: isAttachmentActive(localAttachments.length + idx) }"
+                :title="file.path"
+                @click="history.openLocalAttachment(localEntry, localAttachments.length + idx, $event)"
+              >
+                <span class="att-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 3v4a1 1 0 0 0 1 1h4" />
+                    <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
+                  </svg>
+                </span>
+                <span class="att-meta">
+                  <span class="att-name">{{ file.name }}</span>
+                  <span v-if="file.size" class="att-size">{{ formatBytes(file.size) }}</span>
+                </span>
+              </button>
+            </div>
           </div>
         </template>
         <p v-else class="sh-note-received">
@@ -731,10 +762,10 @@ function onOpenAnnotationsClick(event: MouseEvent) {
       </template>
     </div>
 
-    <!-- Local questions + read-only answers (no redundant "你的回复" caption!) -->
+    <!-- Local questions + read-only answers (exact live popup classes + folded unselected options) -->
     <div v-else-if="localEntry && localQuestions.length" class="sh-qa-stack">
       <div v-for="(q, qi) in localQuestions" :key="qi" class="sh-q-block">
-        <div v-if="q.message.trim()" class="sh-q-head">
+        <div v-if="q.message.trim()" class="sh-q-head" :class="{ 'has-index': localQuestions.length > 1 }">
           <span v-if="localQuestions.length > 1" class="workspace-index">{{ qi + 1 }}</span>
           <div class="sh-q-prompt">
             <MarkdownContent v-if="isMarkdown" :source="q.message" :base-directory="baseDirectory" />
@@ -742,97 +773,116 @@ function onOpenAnnotationsClick(event: MouseEvent) {
           </div>
         </div>
 
-        <!-- Native grouped read-only options: selected only while message is folded (with disclosure), all when expanded -->
-        <div v-if="q.predefinedOptions.length" class="sh-options-group">
-          <template v-for="(opt, oi) in q.predefinedOptions" :key="oi">
-            <div
-              v-if="
-                !isClipped ||
-                expandedOptionQs.has(qi) ||
-                (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) ||
-                (localAnswerOf(qi)?.selectedOptions ?? []).length === 0
-              "
-              class="sh-opt-row"
-              :class="{ selected: (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) }"
-            >
-              <span class="sh-opt-check" aria-hidden="true">
-                {{ (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) ? "✓" : "" }}
-              </span>
-              <span class="sh-opt-label">
-                {{ opt.text }}
-                <span v-if="opt.recommended" class="sh-rec-pill">{{ t("popup.recommended") }}</span>
-              </span>
-            </div>
-          </template>
+        <div class="sh-ans-stack">
+          <!-- Native live popup .options / .option rows (all unselected options folded by default, including 0-selected replies) -->
           <button
-            v-if="
-              isClipped &&
-              (localAnswerOf(qi)?.selectedOptions ?? []).length > 0 &&
-              q.predefinedOptions.length > (localAnswerOf(qi)?.selectedOptions ?? []).length
-            "
+            v-if="q.predefinedOptions.length && localSelectedPredefinedCount(q, qi) === 0 && !expandedOptionQs.has(qi)"
             type="button"
-            class="sh-opt-more"
+            class="sh-opt-fold-link"
             @click.stop="toggleQuestionOptions(qi)"
           >
-            {{
-              expandedOptionQs.has(qi)
-                ? t("popup.sessionHistory.hideUnselectedOptions")
-                : t("popup.sessionHistory.showUnselectedOptions", {
-                    n: q.predefinedOptions.length - (localAnswerOf(qi)?.selectedOptions ?? []).length,
-                  })
-            }}
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            <span>{{ t("popup.sessionHistory.showAllUnselectedOptions", { n: q.predefinedOptions.length }) }}</span>
           </button>
+          <div v-else-if="q.predefinedOptions.length" class="options sh-options-group">
+            <template v-for="(opt, oi) in q.predefinedOptions" :key="oi">
+              <div
+                v-if="
+                  expandedOptionQs.has(qi) ||
+                  (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text)
+                "
+                class="option sh-opt-row"
+                :class="{ selected: (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) }"
+              >
+                <span class="check" aria-hidden="true">
+                  {{ (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) ? "✓" : "" }}
+                </span>
+                <span class="label">
+                  <span v-if="opt.recommended" class="rec-badge" data-find-skip>
+                    <span class="rec-badge-pill">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z" />
+                        <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+                      </svg>
+                      {{ t("popup.recommended") }}
+                    </span>
+                  </span>
+                  <span class="option-copy">{{ opt.text }}</span>
+                </span>
+              </div>
+            </template>
+            <button
+              v-if="q.predefinedOptions.length > localSelectedPredefinedCount(q, qi)"
+              type="button"
+              class="sh-opt-more"
+              @click.stop="toggleQuestionOptions(qi)"
+            >
+              {{
+                expandedOptionQs.has(qi)
+                  ? t("popup.sessionHistory.hideUnselectedOptions")
+                  : t("popup.sessionHistory.showUnselectedOptions", {
+                      n: q.predefinedOptions.length - localSelectedPredefinedCount(q, qi),
+                    })
+              }}
+            </button>
+          </div>
+
+          <!-- Read-only written reply (exact live popup composer surface, no extra caption) -->
+          <p v-if="isLocalAnswerEmpty(localAnswerOf(qi))" class="sh-unanswered">
+            {{ localElsewhere ? t("history.remote.unansweredElsewhere") : t("history.unanswered") }}
+          </p>
+          <template v-else>
+            <pre
+              v-if="(localAnswerOf(qi)?.userInput ?? '').trim()"
+              class="sh-reply-text"
+              :class="{ 'is-away': isAutoReply }"
+            >{{ localAnswerOf(qi)?.userInput }}</pre>
+
+            <div v-if="(localAnswerOf(qi)?.images ?? []).length" class="thumbs sh-reply-thumbs" data-find-skip>
+              <div
+                v-for="(img, ii) in localAnswerOf(qi)?.images ?? []"
+                :key="`${img}-${ii}`"
+                :ref="(el) => localImages.observe(el, img)"
+                class="thumb previewable sh-att-thumb"
+                :class="{ selected: isReplyImageActive(qi, ii), active: isReplyImageActive(qi, ii) }"
+                :title="fileNameOf(img)"
+              >
+                <button
+                  type="button"
+                  class="thumb-preview"
+                  :aria-label="`${t('popup.preview.title')}: ${fileNameOf(img)}`"
+                  :aria-pressed="isReplyImageActive(qi, ii)"
+                  @click="history.openLocalReplyImage(localEntry, qi, ii, $event)"
+                >
+                  <img v-if="thumbs[img]" :src="thumbs[img]" :alt="fileNameOf(img)" loading="lazy" decoding="async" draggable="false" @error="localImages.fail(img, $event)" />
+                  <span v-else class="sh-att-thumb-fallback">{{ t("history.imageUnavailable") }}</span>
+                </button>
+                <span v-if="replyImageAnnotCount(qi, ii) > 0" class="thumb-an-badge att-an-badge">{{ replyImageAnnotCount(qi, ii) }}</span>
+              </div>
+            </div>
+
+            <div v-if="(localAnswerOf(qi)?.files ?? []).length" class="reply-files sh-reply-files" data-find-skip>
+              <button
+                v-for="(file, fi) in localAnswerOf(qi)?.files ?? []"
+                :key="`${file}-${fi}`"
+                type="button"
+                class="reply-file sh-att-chip"
+                :title="file"
+                @click="openExternalFile(file)"
+              >
+                <span class="rf-icon" aria-hidden="true">📄</span>
+                <span class="rf-name">{{ fileNameOf(file) }}</span>
+              </button>
+            </div>
+          </template>
         </div>
-
-        <!-- Read-only written reply (no extra caption, matching live popup) -->
-        <p v-if="isLocalAnswerEmpty(localAnswerOf(qi))" class="sh-unanswered">
-          {{ localElsewhere ? t("history.remote.unansweredElsewhere") : t("history.unanswered") }}
-        </p>
-        <template v-else>
-          <pre
-            v-if="(localAnswerOf(qi)?.userInput ?? '').trim()"
-            class="sh-reply-text"
-            :class="{ 'is-away': isAutoReply }"
-          >{{ localAnswerOf(qi)?.userInput }}</pre>
-
-          <div v-if="(localAnswerOf(qi)?.images ?? []).length" class="sh-att-row" data-find-skip>
-            <button
-              v-for="(img, ii) in localAnswerOf(qi)?.images ?? []"
-              :key="`${img}-${ii}`"
-              :ref="(el) => localImages.observe(el, img)"
-              type="button"
-              class="sh-att-thumb"
-              :class="{ active: isReplyImageActive(qi, ii) }"
-              :title="fileNameOf(img)"
-              @click="history.openLocalReplyImage(localEntry, qi, ii, $event)"
-            >
-              <img v-if="thumbs[img]" :src="thumbs[img]" :alt="fileNameOf(img)" loading="lazy" decoding="async" draggable="false" @error="localImages.fail(img, $event)" />
-              <span v-else class="sh-att-thumb-fallback">{{ t("history.imageUnavailable") }}</span>
-              <span v-if="replyImageAnnotCount(qi, ii) > 0" class="att-an-badge">{{ replyImageAnnotCount(qi, ii) }}</span>
-              <span class="sh-att-thumb-label">{{ fileNameOf(img) }}</span>
-            </button>
-          </div>
-
-          <div v-if="(localAnswerOf(qi)?.files ?? []).length" class="sh-att-row" data-find-skip>
-            <button
-              v-for="(file, fi) in localAnswerOf(qi)?.files ?? []"
-              :key="`${file}-${fi}`"
-              type="button"
-              class="sh-att-chip"
-              :title="file"
-              @click="openExternalFile(file)"
-            >
-              <span class="sh-att-name">{{ fileNameOf(file) }}</span>
-            </button>
-          </div>
-        </template>
       </div>
     </div>
 
     <!-- Remote questions + read-only answers -->
     <div v-else-if="remoteExchange && remoteQuestions.length" class="sh-qa-stack">
       <div v-for="(q, qi) in remoteQuestions" :key="qi" class="sh-q-block">
-        <div v-if="q.text.trim()" class="sh-q-head">
+        <div v-if="q.text.trim()" class="sh-q-head" :class="{ 'has-index': remoteQuestions.length > 1 }">
           <span v-if="remoteQuestions.length > 1" class="workspace-index">{{ qi + 1 }}</span>
           <div class="sh-q-prompt">
             <MarkdownContent v-if="isMarkdown" :source="q.text" remote />
@@ -840,52 +890,59 @@ function onOpenAnnotationsClick(event: MouseEvent) {
           </div>
         </div>
 
-        <div v-if="(q.selected ?? []).length" class="sh-options-group">
-          <div v-for="(opt, oi) in q.selected ?? []" :key="oi" class="sh-opt-row selected">
-            <span class="sh-opt-check" aria-hidden="true">✓</span>
-            <span class="sh-opt-label">{{ opt }}</span>
+        <div class="sh-ans-stack">
+          <div v-if="(q.selected ?? []).length" class="options sh-options-group">
+            <div v-for="(opt, oi) in q.selected ?? []" :key="oi" class="option sh-opt-row selected">
+              <span class="check" aria-hidden="true">✓</span>
+              <span class="label"><span class="option-copy">{{ opt }}</span></span>
+            </div>
           </div>
-        </div>
 
-        <pre
-          v-if="(q.input ?? '').trim()"
-          class="sh-reply-text"
-          :class="{ 'is-away': isAutoReply }"
-        >{{ q.input }}</pre>
+          <pre
+            v-if="(q.input ?? '').trim()"
+            class="sh-reply-text"
+            :class="{ 'is-away': isAutoReply }"
+          >{{ q.input }}</pre>
 
-        <div v-if="(q.pictures ?? []).length || (q.files ?? 0) > 0" class="sh-att-row" data-find-skip>
-          <button
-            v-for="pic in q.pictures ?? []"
-            :key="pic.assetId"
-            type="button"
-            class="sh-att-thumb"
-            :class="{ active: isRemoteAssetActive(pic.assetId) }"
-            :title="pic.name"
-            @click="history.openRemoteAsset(remoteExchange, pic)"
+          <div v-if="(q.pictures ?? []).length || (q.files ?? 0) > 0" class="thumbs sh-reply-thumbs" data-find-skip>
+            <div
+              v-for="pic in q.pictures ?? []"
+              :key="pic.assetId"
+              class="thumb previewable sh-att-thumb"
+              :class="{ selected: isRemoteAssetActive(pic.assetId), active: isRemoteAssetActive(pic.assetId) }"
+              :title="pic.name"
+            >
+              <button
+                type="button"
+                class="thumb-preview"
+                :aria-label="`${t('popup.preview.title')}: ${pic.name}`"
+                :aria-pressed="isRemoteAssetActive(pic.assetId)"
+                @click="history.openRemoteAsset(remoteExchange, pic)"
+              >
+                <img
+                  v-if="pic.thumb"
+                  :src="`data:image/jpeg;base64,${pic.thumb}`"
+                  :alt="pic.name"
+                  loading="lazy"
+                  decoding="async"
+                  draggable="false"
+                />
+                <span v-else class="sh-att-thumb-fallback">{{ pic.name }}</span>
+              </button>
+              <span v-if="remotePictureAnnotCount(pic.assetId) > 0" class="thumb-an-badge att-an-badge">{{ remotePictureAnnotCount(pic.assetId) }}</span>
+            </div>
+            <span v-if="(q.files ?? 0) > 0" class="sh-meta-pill">
+              {{ t("popup.sessionHistory.remoteFilesCount", { n: q.files }) }}
+            </span>
+          </div>
+
+          <p
+            v-if="!(q.selected ?? []).length && !(q.input ?? '').trim() && !(q.pictures ?? []).length && !(q.files ?? 0)"
+            class="sh-unanswered"
           >
-            <img
-              v-if="pic.thumb"
-              :src="`data:image/jpeg;base64,${pic.thumb}`"
-              :alt="pic.name"
-              loading="lazy"
-              decoding="async"
-              draggable="false"
-            />
-            <span v-else class="sh-att-thumb-fallback">{{ pic.name }}</span>
-            <span v-if="remotePictureAnnotCount(pic.assetId) > 0" class="att-an-badge">{{ remotePictureAnnotCount(pic.assetId) }}</span>
-            <span class="sh-att-thumb-label">{{ pic.name }}</span>
-          </button>
-          <span v-if="(q.files ?? 0) > 0" class="sh-meta-pill">
-            {{ t("popup.sessionHistory.remoteFilesCount", { n: q.files }) }}
-          </span>
+            {{ t("history.unanswered") }}
+          </p>
         </div>
-
-        <p
-          v-if="!(q.selected ?? []).length && !(q.input ?? '').trim() && !(q.pictures ?? []).length && !(q.files ?? 0)"
-          class="sh-unanswered"
-        >
-          {{ t("history.unanswered") }}
-        </p>
       </div>
     </div>
   </section>

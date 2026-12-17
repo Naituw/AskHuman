@@ -256,10 +256,13 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     expect(wrapper.find(".sh-reply-text").text()).toBe("Go with A.");
     expect(wrapper.find(".sh-opt-more").text()).toContain("Show 1 unselected options");
 
-    // Expanding full message unclips and reveals all options directly.
+    // Expanding full message unclips while unselected options stay independently folded until clicked.
     await wrapper.find(".sh-expand-link").trigger("click");
     await nextTick();
     expect(wrapper.find(".sh-msg-wrap").classes()).not.toContain("is-clipped");
+    expect(wrapper.findAll(".sh-opt-row").length).toBe(1);
+    await wrapper.find(".sh-opt-more").trigger("click");
+    await nextTick();
     expect(wrapper.findAll(".sh-opt-row").length).toBe(2);
 
     // Load older page and verify scrollHeight delta anchoring preserves scroll position.
@@ -396,10 +399,10 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       expect(scroller.scrollTop).toBe(1040);
       expect(currentEl.getBoundingClientRect().top).toBe(16);
 
-      // Frame 2: gently glides from 1040 -> dividerTop (1016) - peek (46) = 970 (only 70px reveal).
+      // Frame 2: gently glides from 1040 -> dividerTop (1016) - peek (108) = 908.
       expect(rafQueue.length).toBeGreaterThan(0);
       flushRafFrame(32);
-      expect(scroller.scrollTop).toBe(970);
+      expect(scroller.scrollTop).toBe(908);
 
       // Close while browsing history -> restores pre-open scrollTop (0).
       scroller.scrollTop = 180;
@@ -423,7 +426,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       expect(scroller.scrollTop).toBe(1300);
       // Frame 2 peeks above the divider.
       flushRafFrame(64);
-      expect(scroller.scrollTop).toBe(970);
+      expect(scroller.scrollTop).toBe(908);
 
       // Closing restores 260.
       history.collapse();
@@ -450,6 +453,55 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     } finally {
       rafSpy.mockRestore();
     }
+  });
+
+  it("folds all unselected options behind a lightweight link when the user replied with free text only (0 selected)", async () => {
+    const turn = makeEntry({
+      id: "e-free-text",
+      timestampMs: 1_700_000_030_000,
+      questions: [
+        {
+          message: "Pick a layout direction?",
+          predefinedOptions: [
+            { text: "Option 1", recommended: true },
+            { text: "Option 2", recommended: false },
+            { text: "Option 3", recommended: false },
+          ],
+        },
+      ],
+      answers: [{ selectedOptions: [], userInput: "Refine typography without extra cards.", images: [], files: [] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [turn],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const { wrapper, history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    await nextTick();
+
+    // Initially collapsed behind the lightweight inline link (no .options container, reply stays visible).
+    expect(wrapper.find(".sh-opt-fold-link").exists()).toBe(true);
+    expect(wrapper.find(".sh-opt-fold-link").text()).toContain("Show 3 unselected options");
+    expect(wrapper.find(".sh-options-group").exists()).toBe(false);
+    expect(wrapper.findAll(".sh-opt-row").length).toBe(0);
+    expect(wrapper.find(".sh-reply-text").text()).toBe("Refine typography without extra cards.");
+
+    // Expanding shows the native .options list and a collapse row.
+    await wrapper.find(".sh-opt-fold-link").trigger("click");
+    await nextTick();
+    expect(wrapper.find(".sh-opt-fold-link").exists()).toBe(false);
+    expect(wrapper.findAll(".sh-opt-row").length).toBe(3);
+    expect(wrapper.find(".sh-opt-more").text()).toContain("Hide unselected options");
+
+    // Collapsing returns to the lightweight inline link.
+    await wrapper.find(".sh-opt-more").trigger("click");
+    await nextTick();
+    expect(wrapper.find(".sh-opt-fold-link").exists()).toBe(true);
+    expect(wrapper.find(".sh-options-group").exists()).toBe(false);
   });
 
   it("restores pre-open scroll position when closing an empty-history notice", async () => {

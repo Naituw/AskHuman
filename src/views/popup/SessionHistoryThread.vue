@@ -360,9 +360,10 @@ function threadSpanInScroller(scroller: HTMLElement): number {
 function computePeekTarget(scroller: HTMLElement, divider: HTMLElement): number {
   const { start: topInset, end: bottomInset } = readingInsetsOf(scroller);
   const visibleHeight = Math.max(120, scroller.clientHeight - topInset - bottomInset);
-  // Show only a modest sliver (~46-64px) above the "Current request" divider so the user sees
-  // earlier history is ready right above while keeping ~80% of the active request in view.
-  const peekAboveDivider = Math.min(64, Math.max(46, Math.round(visibleHeight * 0.11)));
+  // Show a modest sliver (~32-56px of the newest turn above the divider's 76px breathing gap)
+  // so the user immediately sees history is ready above while keeping most of the active request visible.
+  const idealPeek = Math.min(132, Math.max(108, Math.round(visibleHeight * 0.22)));
+  const peekAboveDivider = Math.min(idealPeek, Math.round(visibleHeight * 0.38));
   const dividerTop = offsetInScroller(scroller, divider);
   return Math.max(0, dividerTop - topInset - peekAboveDivider);
 }

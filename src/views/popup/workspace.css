@@ -769,13 +769,53 @@ button.workspace-counts:active { background:var(--ws-selected); }
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
-.inbox-workspace .sh-topbar,
-.inbox-workspace .sh-turn + .sh-turn {
-  border-color: var(--ws-rule);
-}
+.inbox-workspace .sh-topbar { border-color: var(--ws-rule); }
+.inbox-workspace .sh-turn + .sh-turn { border-top-color: var(--ws-rule); }
 .inbox-workspace .sh-head .note-tag {
   border-radius: 5px;
   padding: 3px 6px;
   font-size: 11px;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+/* Match live persistent-workspace question heading, grouped options, disclosure row, and reply composer 1:1. */
+.inbox-workspace .sh-q-prompt > :is(.markdown-body, .plain-body) {
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.inbox-workspace .sh-turn .options .option:not(.selected):hover {
+  background-color: transparent;
+}
+.inbox-workspace .sh-turn .options .sh-opt-more {
+  border: 0;
+  border-radius: 0 0 var(--ws-radius) var(--ws-radius);
+  min-height: 38px;
+  padding: 9px var(--option-inset) 9px var(--option-label-start);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  background-color: transparent;
+  background-image: linear-gradient(var(--ws-rule), var(--ws-rule));
+  background-size: calc(100% - var(--option-label-start) - var(--option-inset)) var(--hairline);
+  background-position: var(--option-label-start) top;
+  background-repeat: no-repeat;
+}
+.inbox-workspace .sh-turn .options .sh-opt-more:hover {
+  background-color: var(--ws-hover);
+  color: var(--text-primary);
+}
+.inbox-workspace .sh-reply-text {
+  padding: 10px 13px;
+  border-radius: var(--ws-radius);
+  border: 1px solid transparent;
+  background: var(--ws-group);
+  box-shadow: var(--ws-depth);
+}
+.inbox-workspace .sh-reply-text.is-note {
+  border-color: color-mix(in srgb, var(--note) 26%, transparent);
+  background: color-mix(in srgb, var(--note) 7%, var(--ws-group));
+}
+.inbox-workspace .sh-reply-text.is-away {
+  border-color: color-mix(in srgb, var(--away) 26%, transparent);
+  background: color-mix(in srgb, var(--away) 7%, var(--ws-group));
 }

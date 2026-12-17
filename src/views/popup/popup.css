@@ -3464,7 +3464,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   gap: 8px;
   flex-wrap: wrap;
   padding: 0 0 10px;
-  margin-bottom: 14px;
+  margin-bottom: 24px;
   border-bottom: var(--hairline) solid var(--border);
   user-select: none;
 }
@@ -3535,17 +3535,23 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 .sh-turn {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding-bottom: 20px;
+  padding-bottom: 76px;
+}
+.sh-turn:last-child {
+  padding-bottom: 0;
 }
 .sh-turn + .sh-turn {
-  padding-top: 18px;
+  padding-top: 24px;
   border-top: var(--hairline) solid var(--border);
 }
 .sh-turn.is-away .sh-msg-area {
   opacity: 0.78;
 }
 .sh-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
   user-select: none;
 }
 .sh-head .note-tag.sh-away-tag {
@@ -3555,12 +3561,14 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 .sh-channel {
   font-size: 11px;
   color: var(--text-tertiary);
+  flex: none;
 }
 .sh-tools {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
 }
 .sh-tool-btn {
   appearance: none;
@@ -3610,7 +3618,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 .sh-msg-area {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 .sh-msg-wrap {
@@ -3671,86 +3679,18 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   stroke-linejoin: round;
 }
 
-.sh-att-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.sh-att-chip {
-  position: relative;
+/* Native attachment pills inside historical turns (reusing live .attachments / .attachment) */
+.sh-attachments .attachment {
   appearance: none;
-  border: var(--hairline) solid var(--border);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
   font: inherit;
-  font-size: 12px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  max-width: 260px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  color: var(--text-primary);
+  text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
 }
-.sh-att-chip:hover {
-  background: color-mix(in srgb, var(--text-primary) 7%, var(--bg-elevated));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-}
-.sh-att-chip.active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.sh-att-chip svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-  stroke: var(--text-secondary);
-  fill: none;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.sh-att-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sh-att-chip small {
-  color: var(--text-tertiary);
-  font-size: 11px;
-  flex: none;
-}
-.sh-att-chip .att-an-badge {
-  position: static;
-  margin-left: 2px;
-}
-.sh-att-thumb {
-  position: relative;
+.sh-reply-files .reply-file {
   appearance: none;
-  border: var(--hairline) solid var(--border);
-  background: var(--bg-elevated);
-  padding: 0;
-  width: 104px;
-  height: 68px;
-  border-radius: 8px;
-  overflow: hidden;
+  font: inherit;
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: border-color 120ms ease;
-}
-.sh-att-thumb:hover,
-.sh-att-thumb.active {
-  border-color: var(--accent);
-}
-.sh-att-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
 }
 .sh-att-thumb-fallback {
   font-size: 10px;
@@ -3759,25 +3699,6 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.sh-att-thumb-label {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 2px 5px;
-  font-size: 9.5px;
-  color: #fff;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.7));
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sh-att-thumb .att-an-badge {
-  position: absolute;
-  top: 4px;
-  right: 4px;
 }
 .sh-meta-pill {
   font-size: 11px;
@@ -3790,123 +3711,107 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 .sh-qa-stack {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 28px;
+}
+.sh-msg-area + .sh-qa-stack {
+  margin-top: 32px;
 }
 .sh-q-block {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-.sh-q-block + .sh-q-block {
-  padding-top: 10px;
-  border-top: var(--hairline) solid color-mix(in srgb, var(--border) 80%, transparent);
+  gap: 12px;
 }
 .sh-q-head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
+}
+.sh-q-head .workspace-index {
+  flex: none;
+  margin-top: 1px;
 }
 .sh-q-prompt {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
-  font-weight: 560;
 }
-.sh-options-group {
+.sh-ans-stack {
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-md);
-  border: var(--hairline) solid var(--border);
-  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
-  overflow: hidden;
+  gap: 14px;
 }
-.sh-opt-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 8px 12px;
-  font-size: 13px;
-  line-height: 1.48;
+/* Read-only reuse of native live .options / .option rows */
+.sh-turn .option {
+  cursor: default;
+}
+.sh-turn .option:not(.selected):hover {
+  background: var(--control-bg);
+}
+.sh-opt-fold-link {
+  align-self: flex-start;
+  appearance: none;
+  border: 0;
+  background: transparent;
   color: var(--text-secondary);
-}
-.sh-opt-row + .sh-opt-row {
-  border-top: var(--hairline) solid var(--border);
-}
-.sh-opt-row.selected {
-  background: color-mix(in srgb, var(--accent) 8.5%, transparent);
-  color: var(--text-primary);
-  font-weight: 510;
-}
-.sh-opt-check {
-  width: 15px;
-  height: 15px;
-  margin-top: 2px;
-  border-radius: 4px;
-  border: 1.5px solid var(--control-border);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 520;
+  padding: 2px 6px 2px 0;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 700;
-  flex: none;
+  gap: 4px;
+  cursor: pointer;
 }
-.sh-opt-row.selected .sh-opt-check {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+.sh-opt-fold-link:hover {
+  color: var(--accent);
 }
-.sh-opt-label {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.sh-rec-pill {
-  display: inline-flex;
-  align-items: center;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 4px;
-  margin-left: 6px;
-  color: var(--rec-badge-fg);
-  background: color-mix(in srgb, var(--accent-green) 14%, transparent);
-  vertical-align: 1px;
+.sh-opt-fold-link svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .sh-opt-more {
   appearance: none;
-  border: 0;
-  border-top: var(--hairline) solid var(--border);
+  border: var(--hairline) solid var(--control-border);
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   text-align: left;
-  padding: 6px 12px 6px 36px;
+  padding: 7px 12px;
   cursor: pointer;
 }
 .sh-opt-more:hover {
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
   color: var(--text-primary);
 }
+/* Read-only written reply matching live popup .textarea / composer surface */
 .sh-reply-text {
   margin: 0;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: var(--hairline) solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--control-bg);
+  border: var(--hairline) solid var(--control-border);
+  box-shadow: var(--clickable-shadow);
   font-family: inherit;
-  font-size: 13.5px;
-  line-height: 1.58;
+  font-size: 14px;
+  line-height: 1.5;
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .sh-reply-text.is-note {
   border-color: color-mix(in srgb, var(--note) 26%, transparent);
-  background: color-mix(in srgb, var(--note) 7%, transparent);
+  background: color-mix(in srgb, var(--note) 7%, var(--control-bg));
 }
 .sh-reply-text.is-away {
   border-color: color-mix(in srgb, var(--away) 26%, transparent);
-  background: color-mix(in srgb, var(--away) 7%, transparent);
+  background: color-mix(in srgb, var(--away) 7%, var(--control-bg));
 }
 .sh-note-received {
   align-self: flex-start;
@@ -3937,12 +3842,12 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   font-style: italic;
 }
 
-/* Current request divider */
+/* Current request divider (bottom subtracts .content flex gap so net spacing below is 24px) */
 .sh-current-divider {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 0 0 12px;
+  margin: 76px 0 calc(24px - var(--space-3));
   user-select: none;
 }
 .sh-current-divider::before,
