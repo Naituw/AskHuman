@@ -1511,18 +1511,18 @@ mod tests {
     fn whats_next_files_or_images_only_and_end_with_files_do_not_cancel_or_end() {
         // File-only submission must deliver [files] instead of being treated as Cancelled.
         let mut files_only = wn_result(&[], None);
-        files_only.answers[0].files = vec!["/Users/wutian/Downloads/Sample.app".into()];
+        files_only.answers[0].files = vec!["/Users/me/Downloads/Sample.app".into()];
         let reply = whats_next_reply(Lang::En, &wn_request(), &files_only);
         assert_eq!(reply, WhatsNextReply::FilesOnly);
         assert_eq!(
             whats_next_output(
                 &reply,
-                &s(&["/Users/wutian/Downloads/Sample.app"]),
+                &s(&["/Users/me/Downloads/Sample.app"]),
                 &[],
                 &[],
                 Lang::En
             ),
-            "[files]\n/Users/wutian/Downloads/Sample.app"
+            "[files]\n/Users/me/Downloads/Sample.app"
         );
 
         // Image-only submission behaves the same way.
@@ -1555,7 +1555,7 @@ mod tests {
         assert_eq!(
             whats_next_output(
                 &cancel_reply,
-                &s(&["/Users/wutian/Downloads/Sample.app"]),
+                &s(&["/Users/me/Downloads/Sample.app"]),
                 &[],
                 &[],
                 Lang::En

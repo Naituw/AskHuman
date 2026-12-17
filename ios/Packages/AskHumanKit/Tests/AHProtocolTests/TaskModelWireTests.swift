@@ -136,7 +136,7 @@ final class TaskModelWireTests: XCTestCase {
                     "remainingPercent": 72,
                     "estimated": true
                 },
-                "workspace": "/Users/wutian/Developer/HumanInLoop",
+                "workspace": "/Users/me/Developer/HumanInLoop",
                 "reportedAt": 1700000000000
             },
             "source": "Antigravity",
@@ -150,7 +150,7 @@ final class TaskModelWireTests: XCTestCase {
         XCTAssertEqual(decoded.sessionInfo?.maxMode, true)
         XCTAssertEqual(decoded.sessionInfo?.context?.remainingPercent, 72)
         XCTAssertEqual(decoded.sessionInfo?.context?.estimated, true)
-        XCTAssertEqual(decoded.sessionInfo?.workspace, "/Users/wutian/Developer/HumanInLoop")
+        XCTAssertEqual(decoded.sessionInfo?.workspace, "/Users/me/Developer/HumanInLoop")
 
         let reencoded = try AHJSON.tree(decoded)
         let roundTripped = try AHJSON.value(RequestView.self, from: reencoded)

@@ -8,11 +8,13 @@
 // Prints one line per sample whenever size/mtime changes (plus a heartbeat every ~5s).
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
+const DEFAULT_PROJECT_SLUG = path.resolve(__dirname, '../agents/claude').replace(/[^A-Za-z0-9]/g, '-');
 const PROJ =
   process.argv[2] ||
-  '/Users/wutian/.claude/projects/-Users-wutian-Developer-HumanInLoop-demo-agent-lifecycle-agents-claude';
+  path.join(os.homedir(), '.claude', 'projects', DEFAULT_PROJECT_SLUG);
 const RUN_SECS = Number(process.argv[3] || 900);
 const INTERVAL_MS = 500;
 

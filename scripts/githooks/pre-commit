@@ -10,6 +10,8 @@ cd "$ROOT"
 if command -v node >/dev/null 2>&1; then
   echo "==> pre-commit: English code comments check"
   node "$ROOT/scripts/lint-comments.mjs" --staged
+  echo "==> pre-commit: public repository hygiene check"
+  node "$ROOT/scripts/lint-public-hygiene.mjs" --staged
 fi
 
 # Only gate rustfmt when staged Rust sources change (docs/frontend-only commits stay fast).

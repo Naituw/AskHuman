@@ -409,7 +409,7 @@
       "awaitResult": {
         "taskId": "66229",
         "runtimeMs": "6269",
-        "outputFilePath": "/Users/wutian/.cursor/projects/tmp-ah-desktop-restore-qa-3-14-agents-workspace/terminals/66229.txt",
+        "outputFilePath": "/Users/me/.cursor/projects/tmp-ah-desktop-restore-qa-3-14-agents-workspace/terminals/66229.txt",
         "outputLength": "329",
         "regexRequested": true,
         "regexMatch": "AH_AWAIT_DONE",
@@ -491,7 +491,7 @@
       "awaitResult": {
         "taskId": "662189",
         "runtimeMs": "6271",
-        "outputFilePath": "/Users/wutian/.cursor/projects/tmp-ah-desktop-restore-qa-3-14-ide-workspace/terminals/662189.txt",
+        "outputFilePath": "/Users/me/.cursor/projects/tmp-ah-desktop-restore-qa-3-14-ide-workspace/terminals/662189.txt",
         "outputLength": "331",
         "regexRequested": true,
         "regexMatch": "AH_AWAIT_DONE",
@@ -573,7 +573,7 @@
       "awaitResult": {
         "taskId": "945319",
         "runtimeMs": "6260",
-        "outputFilePath": "/Users/wutian/.cursor/projects/tmp-ah-desktop-restore-qa-3-18-agents-workspace/terminals/945319.txt",
+        "outputFilePath": "/Users/me/.cursor/projects/tmp-ah-desktop-restore-qa-3-18-agents-workspace/terminals/945319.txt",
         "outputLength": "334",
         "regexRequested": true,
         "regexMatch": "AH_AWAIT_DONE",
@@ -655,7 +655,7 @@
       "awaitResult": {
         "taskId": "302901",
         "runtimeMs": "7110",
-        "outputFilePath": "/Users/wutian/.cursor/projects/tmp-ah-desktop-restore-qa-3-18-ide-workspace/terminals/302901.txt",
+        "outputFilePath": "/Users/me/.cursor/projects/tmp-ah-desktop-restore-qa-3-18-ide-workspace/terminals/302901.txt",
         "outputLength": "326",
         "regexRequested": true,
         "regexMatch": "AH_AWAIT_DONE",

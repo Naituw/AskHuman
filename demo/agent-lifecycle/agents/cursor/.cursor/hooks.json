@@ -3,39 +3,39 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor sessionStart project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor sessionStart project"
       }
     ],
     "sessionEnd": [
       {
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor sessionEnd project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor sessionEnd project"
       }
     ],
     "beforeSubmitPrompt": [
       {
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor beforeSubmitPrompt project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor beforeSubmitPrompt project"
       }
     ],
     "stop": [
       {
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor stop project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor stop project"
       }
     ],
     "preToolUse": [
       {
         "matcher": "Shell",
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor preToolUse project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor preToolUse project"
       }
     ],
     "postToolUse": [
       {
         "matcher": "Shell",
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor postToolUse project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor postToolUse project"
       }
     ],
     "afterFileEdit": [
       {
-        "command": "/opt/homebrew/bin/node \"/Users/wutian/Developer/HumanInLoop/demo/agent-lifecycle/harness/hooklog.cjs\" cursor afterFileEdit project"
+        "command": "node \"../../harness/hooklog.cjs\" cursor afterFileEdit project"
       }
     ]
   }

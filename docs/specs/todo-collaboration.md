@@ -557,7 +557,7 @@ DoneTodoEntry { …TodoEntry, doneAt, doneBy: Actor, doneHow }
 
 ## 13. 实现进度（滚动更新，记录实现过程中的发现与自行做的小决定）
 
-- 工作树：`/Users/wutian/Developer/HumanInLoop-todo-collab`，分支 `feat/todo-collaboration`（从 main 开）。
+- 工作树：`~/Developer/HumanInLoop-todo-collab`，分支 `feat/todo-collaboration`（从 main 开）。
 - 状态：**P0（`94f1c380`）、P1（`fed28ffa`）、P2（`9015dffa`）、P3a（`9d9bd59f`）、P3b（`53184bdb`）、P3c（`14190bb3`）、P3d（`e60590f1`）、P4a（`f47e1e5a`）、P4b（`251a94da`，随带 CLI 修正 `0e2b05f0`）、P4c（`7f09560d`，随带标签修正 `6f92ee54`、输入法组字测试 `6a15aac7`）、P5a（`791ac6a3`）、P5b（`16a8f897` 线协议与 Mac 端，`42099804` 手机引擎）、P5c（`c90c799e` 链接识别与能力位，`248108da` 手机界面）、P6（`8a0b50cb`）全部完成并验证；另有 Mac ↔ 手机引擎的端到端测试（`da807533`）。P0–P6 到此做完；要你定的事与合并说明见 13.12；Codex 复核后的修复见 13.14。**
 
 ### 13.1 P0 ⚡ 下线（实现记录）

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {fileURLToPath} from 'node:url';
@@ -10,7 +11,7 @@ const server=http.createServer((req,res)=>{
  try{res.setHeader('Content-Type',file.endsWith('.png')?'image/png':'text/html');res.end(fs.readFileSync(file));}catch{res.writeHead(404).end();}
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=await chromium.launch({executablePath:process.env.AH_MOTION_CHROMIUM||'/Users/wutian/Library/Caches/ms-playwright/chromium_headless_shell-1161/chrome-mac/headless_shell',headless:true});
+const browser=await chromium.launch({executablePath:process.env.AH_MOTION_CHROMIUM||path.join(os.homedir(),'Library/Caches/ms-playwright/chromium_headless_shell-1161/chrome-mac/headless_shell'),headless:true});
 const page=await browser.newPage({viewport:{width:800,height:1900},deviceScaleFactor:1});
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 await page.goto(`http://127.0.0.1:${server.address().port}/index.html?render=1`);

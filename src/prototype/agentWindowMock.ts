@@ -5,7 +5,7 @@ import type { StoredSessionMark } from "../lib/sessionMarks";
 
 export type SceneId = "default" | "multi" | "waiting" | "many" | "empty" | "loading";
 
-const HOME = "/Users/wutian/Developer";
+const HOME = "/Users/me/Developer";
 const now = () => Math.floor(Date.now() / 1000);
 let seq = 0;
 

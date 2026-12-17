@@ -235,7 +235,7 @@ Daemon 在内存中为每个 `sub_session` 维护两个独立计数器：
 为保持系统克制、边界清晰，以下内容**明确排除或暂不纳入一期/二期计划**：
 
 1. **不做 AskHuman 内置代码 Diff 逐行批注器与 A/B 并排 Diff 对比 UI（明确砍除）**
-   - AskHuman 的核心定位是**轻量人机对齐与多渠道决策网关**，不是重造一个替代编辑器 / `lazygit` / GitHub PR 的图形 IDE。代码变更已在交卷前经过本地测试门禁与二期异构 Reviewer 分屏初审；常规文档/图片附件如需批注直接复用既有的 [`attachment-annotations.md`](file:///Users/wutian/Developer/AskHuman/docs/specs/attachment-annotations.md) 能力即可。
+   - AskHuman 的核心定位是**轻量人机对齐与多渠道决策网关**，不是重造一个替代编辑器 / `lazygit` / GitHub PR 的图形 IDE。代码变更已在交卷前经过本地测试门禁与二期异构 Reviewer 分屏初审；常规文档/图片附件如需批注直接复用既有的 [`attachment-annotations.md`](attachment-annotations.md) 能力即可。
 2. **暂不包含自动 APFS 热克隆 Git Worktree 编排与一键合入清理（Items 7–8 暂缓）**
    - 讨论中曾评估过借鉴 `Worktrunk (wt)` 利用 macOS APFS `cp -cR` 写时复制秒克隆 `node_modules` / `target/` 暖缓存、同步 `.env`、升级 `agent-fork` 做隔离代码赛马及收尾自动合入删树。
    - 鉴于其与「单任务大会话内的多 Agent 主从编排」正交，且自动合并/冲突处理容易引入额外状态复杂度，**现阶段暂不包含**；日常子 Agent 默认在当前工作树内按明确文件边界轻量并行，未来确有高频同仓多分支赛马痛点时再独立评估。

@@ -2066,8 +2066,8 @@ mod tests {
         let rex_bundle = ProcEntry {
             pid: 16871,
             ppid: 1,
-            comm: "/Users/wutian/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex".into(),
-            command: "/Users/wutian/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex server run".into(),
+            comm: "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex".into(),
+            command: "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex server run".into(),
         };
         assert_eq!(terminal_of_entry(&rex_bundle), Some("rex"));
 

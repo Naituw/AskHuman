@@ -1086,8 +1086,8 @@ mod tests {
     #[test]
     fn parse_rex_pwd_and_unique_pwd_matching_handle_file_uris_and_duplicates() {
         assert_eq!(
-            parse_rex_pwd_path("file://dev-mac/Users/wutian/Developer/HumanInLoop"),
-            Some(PathBuf::from("/Users/wutian/Developer/HumanInLoop"))
+            parse_rex_pwd_path("file://dev-mac/Users/me/Developer/HumanInLoop"),
+            Some(PathBuf::from("/Users/me/Developer/HumanInLoop"))
         );
         assert_eq!(
             parse_rex_pwd_path("file:///Users/me/My%20Repo/"),
@@ -1102,27 +1102,27 @@ mod tests {
         let unique = vec![
             (
                 "session:askhuman".into(),
-                vec!["/Users/wutian/Developer/HumanInLoop".into()],
+                vec!["/Users/me/Developer/HumanInLoop".into()],
             ),
-            ("session:other".into(), vec!["/Users/wutian".into()]),
+            ("session:other".into(), vec!["/Users/me".into()]),
         ];
         assert_eq!(
-            unique_session_matching_pwd("/Users/wutian/Developer/HumanInLoop", &unique).as_deref(),
+            unique_session_matching_pwd("/Users/me/Developer/HumanInLoop", &unique).as_deref(),
             Some("session:askhuman")
         );
 
         let ambiguous = vec![
             (
                 "session:1".into(),
-                vec!["/Users/wutian/Developer/HumanInLoop".into()],
+                vec!["/Users/me/Developer/HumanInLoop".into()],
             ),
             (
                 "session:2".into(),
-                vec!["/Users/wutian/Developer/HumanInLoop".into()],
+                vec!["/Users/me/Developer/HumanInLoop".into()],
             ),
         ];
         assert_eq!(
-            unique_session_matching_pwd("/Users/wutian/Developer/HumanInLoop", &ambiguous),
+            unique_session_matching_pwd("/Users/me/Developer/HumanInLoop", &ambiguous),
             None
         );
     }

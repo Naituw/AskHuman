@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkVocabSwift } from "./gen-session-mark-vocab-swift.mjs";
+import { checkPublicHygiene } from "./lint-public-hygiene.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, "..");
@@ -407,6 +408,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["retired-env-names", () => checkRetiredEnvNames(root)],
     ["session-mark-vocab-swift", () => checkVocabSwift(root)],
     ["ios-mark-icons", () => checkIosMarkIcons(root)],
+    ["public-hygiene", () => checkPublicHygiene(root)],
   ];
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);

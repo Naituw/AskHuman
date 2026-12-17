@@ -721,19 +721,19 @@ mod tests {
         );
         // Workspace paths ending in `/AskHuman` must never trigger a 24h timeout on normal or `__bg` commands.
         assert_eq!(
-            run_script("AskHuman __bg start --cwd /Users/wutian/Developer/AskHuman -- cargo test"),
+            run_script("AskHuman __bg start --cwd /Users/me/Developer/AskHuman -- cargo test"),
             serde_json::json!({})
         );
         assert_eq!(
-            run_script("cd /Users/wutian/Developer/AskHuman && cargo test"),
+            run_script("cd /Users/me/Developer/AskHuman && cargo test"),
             serde_json::json!({})
         );
         assert_eq!(
-            run_script("git -C \"/Users/wutian/Developer/AskHuman\" status"),
+            run_script("git -C \"/Users/me/Developer/AskHuman\" status"),
             serde_json::json!({})
         );
         assert_eq!(
-            run_script("FOO=1 /Users/wutian/.local/bin/AskHuman --whats-next"),
+            run_script("FOO=1 /Users/me/.local/bin/AskHuman --whats-next"),
             serde_json::json!({"updated_input": {"timeout": 86400000}})
         );
         assert_eq!(

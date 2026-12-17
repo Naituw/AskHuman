@@ -736,14 +736,14 @@ mod tests {
         let hash = trusted_hash(
             "permission_request",
             None,
-            "\"/Users/wutian/.local/bin/AskHuman\" __permission-hook codex",
+            "\"/Users/me/.local/bin/AskHuman\" __permission-hook codex",
             TIMEOUT_SECS,
             Some(STATUS_MESSAGE),
             None,
         );
         assert_eq!(
             hash,
-            "sha256:7ef2b2088c8e2c086cd1fb9ab238dfdc4f502d5da25e3b54dbab63ab74299d50"
+            "sha256:394dd6067392aee4efebd5772198160442334f0efe3abe799280b4cce0dff05a"
         );
     }
 
@@ -776,7 +776,7 @@ mod tests {
     /// Codex reported all of them `trusted` with AskHuman's hashes, so the hash must stay equal.
     #[test]
     fn trusted_hash_matches_real_codex_for_the_session_start_handlers() {
-        let exe = "\"/Users/wutian/Developer/HumanInLoop/src-tauri/target/debug/AskHuman\"";
+        let exe = "\"/Users/me/Developer/HumanInLoop/src-tauri/target/debug/AskHuman\"";
         // Protocol hook: `additionalContextLimit: 0`, no matcher.
         assert_eq!(
             trusted_hash(
@@ -787,7 +787,7 @@ mod tests {
                 None,
                 Some(0),
             ),
-            "sha256:9202196705b26b5efb3373d668a83e91bb22fdef37f1fd6d8942c52769b11aaa"
+            "sha256:47491fc5f4283ea1a596d9591e453494a2b03c8c50f77acb7c4034347a27db63"
         );
         // Lifecycle SessionStart handler: no limit field at all.
         assert_eq!(
@@ -799,7 +799,7 @@ mod tests {
                 None,
                 None,
             ),
-            "sha256:3b47259fef106edb7f5fca45a3cb5d795b77fada16fdf92772c3b3a034531b2e"
+            "sha256:d0668d7c500850b6fc21a6e94d46cfcb95e727845cee2751dfcb3fc45b7712f9"
         );
     }
 

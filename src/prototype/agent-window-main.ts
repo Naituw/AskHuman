@@ -105,11 +105,11 @@ mockIPC((cmd, args) => {
     case "new_task_projects":
     case "new_task_projects_refreshed":
       return [
-        { path: "/Users/wutian/Developer/HumanInLoop", label: "HumanInLoop", pinned: true, source: "workspace" },
-        { path: "/Users/wutian/Developer/DemoApp", label: "DemoApp", pinned: false, source: "workspace" },
-        { path: "/Users/wutian/Developer/ios-notes", label: "ios-notes", pinned: false, source: "workspace" },
-        { path: "/Users/wutian/Developer/relay", label: "relay", pinned: false, source: "workspace" },
-        { path: "/Users/wutian/Developer/docs", label: "docs", pinned: false, source: "todos" },
+        { path: "/Users/me/Developer/HumanInLoop", label: "HumanInLoop", pinned: true, source: "workspace" },
+        { path: "/Users/me/Developer/DemoApp", label: "DemoApp", pinned: false, source: "workspace" },
+        { path: "/Users/me/Developer/ios-notes", label: "ios-notes", pinned: false, source: "workspace" },
+        { path: "/Users/me/Developer/relay", label: "relay", pinned: false, source: "workspace" },
+        { path: "/Users/me/Developer/docs", label: "docs", pinned: false, source: "todos" },
       ];
     case "new_task_init":
       return { theme: dark ? "dark" : "light", lang, popupSubmitKey: "cmdEnter", permissionPrompt: "ask" };
@@ -124,7 +124,7 @@ mockIPC((cmd, args) => {
     case "todos_list":
       return String(payload.project).endsWith("HumanInLoop") ? sampleTodos() : [];
     case "todos_projects":
-      return [{ key: "/Users/wutian/Developer/HumanInLoop", name: "HumanInLoop", count: 7, history: 3, kind: "withTodos" }];
+      return [{ key: "/Users/me/Developer/HumanInLoop", name: "HumanInLoop", count: 7, history: 3, kind: "withTodos" }];
     default:
       console.debug("[agent-window prototype] unhandled command", cmd, args);
       return null;
