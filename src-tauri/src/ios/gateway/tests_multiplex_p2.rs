@@ -1339,5 +1339,218 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn mac_peer_fetches_remote_session_history_and_history_picture() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+
+    let picture_id = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let picture_bytes = b"remote-history-png-bytes".to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let picture_path = dir.path().join("shot.png");
+    std::fs::write(&picture_path, &picture_bytes).unwrap();
+    let picture_sha256 = crate::ios::crypto::sha256_hex(&picture_bytes);
+    origin.host.history_pictures.lock().unwrap().insert(
+        picture_id.into(),
+        crate::ios::views::AssetSource {
+            asset_id: picture_id.into(),
+            path: picture_path,
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            size: picture_bytes.len() as u64,
+            sha256: Some(picture_sha256.clone()),
+        },
+    );
+    origin.host.session_pages.lock().unwrap().insert(
+        "codex:remote:1".into(),
+        wire::SessionHistory {
+            req_id: String::new(),
+            agent_key: "codex:remote:1".into(),
+            items: vec![wire::SessionExchange {
+                id: "ex-1".into(),
+                at: 1_700_000_000_000,
+                channel: "popup".into(),
+                markdown: true,
+                message: "Earlier turn from origin Mac.".into(),
+                attachments: 1,
+                pictures: vec![wire::AssetRef {
+                    asset_id: picture_id.into(),
+                    name: "shot.png".into(),
+                    size: picture_bytes.len() as u64,
+                    mime: "image/png".into(),
+                    is_image: true,
+                    sha256: Some(picture_sha256),
+                    thumb: None,
+                    preview: false,
+                    gone: false,
+                    too_large: false,
+                    project_file_links: false,
+                }],
+                qs: vec![wire::SessionQuestion {
+                    text: "Ship it?".into(),
+                    selected: vec!["Yes".into()],
+                    input: Some("Looks good".into()),
+                    images: 0,
+                    files: 0,
+                    pictures: vec![],
+                }],
+                notes: 0,
+                attachment_annotations: vec![],
+                r#async: false,
+                away_report: false,
+                note_reply: None,
+                inline_assets: vec![],
+                refs: vec![],
+            }],
+            more: true,
+            title_history: vec![],
+        },
+    );
+
+    net.command(
+        "peer",
+        "origin",
+        &wire::SessionHistoryGet {
+            req_id: "hist-op-1".into(),
+            agent_key: "codex:remote:1".into(),
+            before_ms: 1_700_000_100_000,
+            before_id: None,
+            limit: 5,
+            pictures: true,
+            inline_assets: true,
+            refs: true,
+        },
+    )
+    .await;
+
+    net.settle_until(|| !peer.host.remote_values(t::HISTORY_SESSION).is_empty())
+        .await;
+    let pages = peer.host.remote_values(t::HISTORY_SESSION);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0]["reqId"], "hist-op-1");
+    assert_eq!(pages[0]["more"], true);
+    assert_eq!(pages[0]["items"][0]["id"], "ex-1");
+    assert_eq!(pages[0]["items"][0]["pictures"][0]["assetId"], picture_id);
+    assert_eq!(origin.host.session_history_calls.lock().unwrap().len(), 1);
+
+    // Fetching a history picture via `asset.get` from the same peer also completes end-to-end.
+    net.command(
+        "peer",
+        "origin",
+        &wire::AssetGet {
+            asset_id: picture_id.into(),
+            from: 0,
+            count: 1,
+            variant: None,
+        },
+    )
+    .await;
+    net.settle_until(|| !peer.host.remote_values("asset").is_empty())
+        .await;
+    let assets = peer.host.remote_values("asset");
+    assert_eq!(assets[0]["id"], picture_id);
+    assert_eq!(
+        assets[0]["sha256"],
+        crate::ios::crypto::sha256_hex(&picture_bytes)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn mac_peer_correlates_origin_error_for_session_history_get() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+
+    // Drop the outbound `history.session.get` before origin sees it, capture its envelope message id,
+    // and inject an `error` referencing that envelope id (the exact reply an older origin Mac sends).
+    let up_topic = wire::topic_up(USER, &origin.mac_id);
+    let (peer_p2m, peer_m2p) = {
+        let disk = net.disk("origin");
+        let keys = disk.mesh_peer_keys(&peer.mac_id).unwrap();
+        (keys.p2m, keys.m2p)
+    };
+    let captured_id = Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+    let captured_ref = captured_id.clone();
+    net.broker.fault_next_delivery(
+        &format!("mac-{}", origin.mac_id),
+        DeliveryAction::Drop,
+        move |path, bytes| {
+            if path != up_topic {
+                return false;
+            }
+            let Ok(frame) = envelope::parse_frame(bytes) else {
+                return false;
+            };
+            let Ok(Opened::Message(plain)) =
+                envelope::open_message(&peer_p2m, Scope::Topic(path), &frame)
+            else {
+                return false;
+            };
+            if plain.t == t::HISTORY_SESSION_GET {
+                let session = plain.b["macSession"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                *captured_ref.lock().unwrap() = Some((plain.i, session));
+                return true;
+            }
+            false
+        },
+    );
+
+    net.command(
+        "peer",
+        "origin",
+        &wire::SessionHistoryGet {
+            req_id: "hist-op-legacy".into(),
+            agent_key: "codex:remote:1".into(),
+            before_ms: 1_700_000_100_000,
+            before_id: None,
+            limit: 5,
+            pictures: true,
+            inline_assets: true,
+            refs: true,
+        },
+    )
+    .await;
+
+    net.settle_until(|| captured_id.lock().unwrap().is_some())
+        .await;
+    let (envelope_msg_id, mac_session) = captured_id.lock().unwrap().clone().unwrap();
+
+    // Synthesize origin's `unknown_type` error referring to the envelope id (`plain.i`).
+    let down_topic = wire::topic_down(USER, &peer.mac_id);
+    let mut err_body = wire::ErrorBody {
+        reference: envelope_msg_id,
+        code: "unknown_type".into(),
+        message: None,
+    }
+    .to_value();
+    err_body["macSession"] = mac_session.into();
+    let plain = Plain::new(t::ERROR, err_body, origin.host.now_ms());
+    let packet = envelope::seal_plain_as(
+        &peer_m2p,
+        Scope::Topic(&down_topic),
+        &origin.mac_id,
+        wire::KID_PAIR,
+        &plain,
+        false,
+        Format::Binary,
+    );
+    let (injector, _rx) = net.broker.connect("legacy-origin-error", None, None);
+    injector.publish(&down_topic, packet, false).await.unwrap();
+
+    net.settle_until(|| {
+        peer.host
+            .remote_values("error")
+            .iter()
+            .any(|v| v["op"] == "hist-op-legacy" && v["reason"] == "unknown_type")
+    })
+    .await;
+}
+
 #[path = "tests_multiplex_recovery.rs"]
 mod recovery;

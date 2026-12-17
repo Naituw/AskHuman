@@ -610,7 +610,8 @@ impl Actor {
             | t::TASK_SKILLS_GET
             | t::TASK_TODOS_GET
             | t::TASK_CREATE
-            | t::SESSION_EDIT => self.dispatch(&key, plain, blob, wire_len).await,
+            | t::SESSION_EDIT
+            | t::HISTORY_SESSION_GET => self.dispatch(&key, plain, blob, wire_len).await,
             _ => self.send_error(&key, &plain.i, "unknown_type", None),
         }
     }

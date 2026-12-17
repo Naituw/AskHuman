@@ -68,6 +68,9 @@ pub(super) struct HostSession {
     watch_seq: u64,
     desktop_generation: Option<u64>,
     last_submit: HashMap<String, i64>,
+    // Maps outbound `history.session.get` envelope message IDs (`plain.i`) to their `reqId`,
+    // so an `error` referencing `plain.i` (e.g. `unknown_type` from an older Origin Mac) fails fast.
+    history_ops: HashMap<String, String>,
     dedup: Dedup,
 }
 
@@ -87,6 +90,7 @@ impl HostSession {
         self.assets.clear();
         self.watch_seq = 0;
         self.last_submit.clear();
+        self.history_ops.clear();
         self.last_outcome_query = None;
         for entry in self.unresolved_held.values_mut() {
             entry.awaiting_reply = false;
@@ -275,33 +279,31 @@ impl IosGateway {
 }
 
 impl Actor {
-    fn uplink(
+    fn uplink(&self, id: &str, nonce: &str, ty: &str, body: Value, blob: Option<&[u8]>) -> bool {
+        self.uplink_id(id, nonce, ty, body, blob).is_some()
+    }
+
+    fn uplink_id(
         &self,
         id: &str,
         nonce: &str,
         ty: &str,
         mut body: Value,
         blob: Option<&[u8]>,
-    ) -> bool {
+    ) -> Option<String> {
         if !self.connected || !self.active_pair(id) {
-            return false;
+            return None;
         }
-        let Some(keys) = self.store.mesh_host_keys(id) else {
-            return false;
-        };
+        let keys = self.store.mesh_host_keys(id)?;
         let topic = wire::topic_up(&self.user, id);
         let scope = Scope::Topic(&topic);
         if ty != t::HELLO {
             body["macSession"] = nonce.into();
         }
         let plain = Plain::new(ty, body, self.now());
+        let msg_id = plain.i.clone();
         let packet = if let Some(bytes) = blob {
-            let Some(frame) =
-                envelope::seal_blob(&keys.p2m, scope, &self.mac_id, keys.kid, &plain, bytes)
-            else {
-                return false;
-            };
-            frame
+            envelope::seal_blob(&keys.p2m, scope, &self.mac_id, keys.kid, &plain, bytes)?
         } else {
             envelope::seal_plain_as(
                 &keys.p2m,
@@ -318,10 +320,10 @@ impl Actor {
             )
         };
         if packet.len() > wire::MAX_ENVELOPE_BYTES {
-            return false;
+            return None;
         }
         self.outbox.send(topic, packet, false);
-        true
+        Some(msg_id)
     }
 
     pub(super) fn update_receive_mode(&mut self, id: &str) {
@@ -659,10 +661,22 @@ impl Actor {
             );
             body["count"] = 1.into();
         }
+        let history_req_id = (ty == t::HISTORY_SESSION_GET)
+            .then(|| body["reqId"].as_str().map(str::to_owned))
+            .flatten();
         let nonce = s.nonce.clone();
-        self.uplink(id, &nonce, ty, body, None)
-            .then_some(())
-            .ok_or_else(|| "message could not be sent".into())
+        let Some(msg_id) = self.uplink_id(id, &nonce, ty, body, None) else {
+            return Err("message could not be sent".into());
+        };
+        if let Some(req_id) = history_req_id {
+            if let Some(s) = self.host_sessions.get_mut(id) {
+                if s.history_ops.len() >= 64 {
+                    s.history_ops.clear();
+                }
+                s.history_ops.insert(msg_id, req_id);
+            }
+        }
+        Ok(())
     }
 
     fn fetch_body(&self, id: &str, nonce: &str, request: &str, fetch: &mut Fetch) {
@@ -1042,8 +1056,9 @@ impl Actor {
                 self.host.on_remote_todos(reply())
             }
             t::HISTORY_SESSION => {
-                self.host
-                    .on_remote_session_history(id, &body!(wire::SessionHistory));
+                let page = body!(wire::SessionHistory);
+                s.history_ops.retain(|_, req_id| req_id != &page.req_id);
+                self.host.on_remote_session_history(id, &page);
             }
             t::INTERJECT_ACK | t::INTERJECT_CONSUMED | t::INTERJECT_STATE => {
                 self.host.on_remote_interject(reply())
@@ -1071,6 +1086,9 @@ impl Actor {
                         .entry(e.reference.clone())
                         .or_insert_with(|| UnresolvedEntry::new(self.now()));
                     self.query_unresolved(id, s, self.now());
+                }
+                if let Some(req_id) = s.history_ops.remove(&e.reference) {
+                    self.host.on_remote_error(id, &req_id, &e.code);
                 }
                 self.host.on_remote_error(id, &e.reference, &e.code);
             }
