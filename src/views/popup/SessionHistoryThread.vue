@@ -294,7 +294,6 @@ interface OpenPin {
   anchorViewportY: number;
   hasLayoutRect: boolean;
   savedScrollTop: number;
-  shouldPeek: boolean;
 }
 let activePin: OpenPin | null = null;
 let pinResizeObserver: ResizeObserver | null = null;
@@ -394,7 +393,6 @@ function captureAnchorPin(
     anchorViewportY,
     hasLayoutRect,
     savedScrollTop,
-    shouldPeek: savedScrollTop <= 48,
   };
 }
 
@@ -597,17 +595,12 @@ async function scheduleInitialReveal(reqId: string, token: number) {
     if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
     repinCurrentRequest();
     // 3. Frame 2: compositor now owns the anchored scrollTop; hand off to the off-screen turn
-    //    ResizeObserver and, if the user opened from near the top of the current request, gently
-    //    nudge upward just enough to peek the divider + bottom edge of the newest historical turn.
+    //    ResizeObserver and gently glide upward to reveal the divider + bottom edge of the newest
+    //    historical turn (even when opened while scrolled down; closing restores pre-open scrollTop).
     requestAnimationFrame(() => {
       if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
-      const shouldPeek = activePin?.shouldPeek ?? false;
       stopPinObserver();
       syncTurnResizeObserver();
-      if (!shouldPeek) {
-        updateFarAbove();
-        return;
-      }
       const scroller = props.contentEl;
       const divider = dividerEl.value;
       if (!scroller || !divider) return;
@@ -743,9 +736,10 @@ watch(
       updateFarAbove();
     } else {
       // Still loading (slow remote Mac): if user opened from near top, let the loading bar sit visibly
-      // at the top so they get immediate feedback; if scrolled deeper, keep their reading spot pinned.
+      // at the top so they get immediate feedback; if scrolled deeper, hold steady until turns arrive
+      // and then perform a single smooth upward glide to reveal the history.
       pendingInitialFrame = true;
-      if (activePin && !activePin.shouldPeek) {
+      if (activePin && activePin.savedScrollTop > 48) {
         startPinObserver();
         repinCurrentRequest();
       } else {

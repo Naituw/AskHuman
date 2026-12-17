@@ -424,9 +424,9 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       // Frame 1 holds currentEl at its exact pre-open viewport Y (16 - 260 = -244 -> scrollTop = 1300).
       flushRafFrame(48);
       expect(scroller.scrollTop).toBe(1300);
-      // Frame 2 must NOT yank a scrolled reader back up to the divider.
+      // Frame 2 smoothly glides upward above the divider so the history is immediately revealed.
       flushRafFrame(64);
-      expect(scroller.scrollTop).toBe(1300);
+      expect(scroller.scrollTop).toBe(908);
 
       // Closing restores 260.
       history.collapse();
