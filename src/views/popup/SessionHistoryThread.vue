@@ -294,14 +294,40 @@ interface OpenPin {
   anchorViewportY: number;
   hasLayoutRect: boolean;
   savedScrollTop: number;
+  shouldPeek: boolean;
 }
 let activePin: OpenPin | null = null;
 let pinResizeObserver: ResizeObserver | null = null;
+let turnResizeObserver: ResizeObserver | null = null;
+const lastTurnHeights = new WeakMap<Element, number>();
+let lastDividerViewportY: number | null = null;
+let recentTurnClickUntil = 0;
+let preOpenAnchorByRequest = new Map<string, { viewportY: number; scrollTop: number }>();
 
 function stopPinObserver() {
   pinResizeObserver?.disconnect();
   pinResizeObserver = null;
   activePin = null;
+}
+
+function stopTurnResizeObserver() {
+  turnResizeObserver?.disconnect();
+  turnResizeObserver = null;
+  lastDividerViewportY = null;
+}
+
+function snapshotDividerViewportY() {
+  const scroller = props.contentEl;
+  const divider = dividerEl.value;
+  if (!scroller || !divider || !props.history.open.value) {
+    lastDividerViewportY = null;
+    return;
+  }
+  const scrollerRect = scroller.getBoundingClientRect();
+  const dividerRect = divider.getBoundingClientRect();
+  if (scrollerRect.height > 0 || dividerRect.height > 0) {
+    lastDividerViewportY = dividerRect.top - scrollerRect.top;
+  }
 }
 
 function readingInsetsOf(scroller: HTMLElement): { start: number; end: number } {
@@ -320,13 +346,18 @@ function offsetInScroller(scroller: HTMLElement, el: HTMLElement): number {
   return el.offsetTop;
 }
 
+function isFlowContentChild(el: Element): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.hasAttribute("data-session-history-thread")) return false;
+  if (el.classList.contains("question-skip")) return false;
+  const pos = getComputedStyle(el).position;
+  if (pos === "absolute" || pos === "fixed") return false;
+  return el.getBoundingClientRect().height > 0 || el.offsetHeight > 0;
+}
+
 function findCurrentContentAnchor(scroller: HTMLElement): HTMLElement | null {
   for (const child of Array.from(scroller.children)) {
-    if (!(child instanceof HTMLElement)) continue;
-    if (child.hasAttribute("data-session-history-thread")) continue;
-    if (child.getBoundingClientRect().height > 0 || child.offsetHeight > 0) {
-      return child;
-    }
+    if (isFlowContentChild(child)) return child;
   }
   return null;
 }
@@ -334,12 +365,37 @@ function findCurrentContentAnchor(scroller: HTMLElement): HTMLElement | null {
 function nextVisibleSibling(el: HTMLElement): HTMLElement | null {
   let cur = el.nextElementSibling;
   while (cur) {
-    if (cur instanceof HTMLElement) {
-      if (cur.getBoundingClientRect().height > 0 || cur.offsetHeight > 0) return cur;
-    }
+    if (isFlowContentChild(cur)) return cur;
     cur = cur.nextElementSibling;
   }
   return null;
+}
+
+function captureAnchorPin(
+  reqId: string,
+  token: number,
+  scroller: HTMLElement | null,
+  overridePreOpen?: { viewportY: number; scrollTop: number },
+): OpenPin {
+  const savedScrollTop = overridePreOpen?.scrollTop ?? (scroller ? scroller.scrollTop : 0);
+  const anchorEl = scroller ? findCurrentContentAnchor(scroller) : null;
+  const scrollerRect = scroller?.getBoundingClientRect();
+  const elRect = anchorEl?.getBoundingClientRect();
+  const hasLayoutRect = Boolean(
+    anchorEl && scrollerRect && elRect && (scrollerRect.height > 0 || elRect.height > 0),
+  );
+  const measuredY = hasLayoutRect && scrollerRect && elRect ? elRect.top - scrollerRect.top : 0;
+  const anchorViewportY =
+    overridePreOpen && hasLayoutRect ? overridePreOpen.viewportY : measuredY;
+  return {
+    reqId,
+    token,
+    anchorEl,
+    anchorViewportY,
+    hasLayoutRect,
+    savedScrollTop,
+    shouldPeek: savedScrollTop <= 48,
+  };
 }
 
 function threadSpanInScroller(scroller: HTMLElement): number {
@@ -413,6 +469,80 @@ function startPinObserver() {
   pinResizeObserver.observe(thread);
 }
 
+/**
+ * Compensate for async off-screen turn resizes (Mermaid, HTML sandbox height, image decode, wide
+ * tables) ONLY for the uncompensated portion of viewport drift, so we neither drift on engines
+ * without CSS `overflow-anchor` nor double-shift when WebKit's native scroll anchoring already
+ * compensated the height change. Explicit clicks inside turns are exempt so expanding flows down.
+ */
+function syncTurnResizeObserver() {
+  stopTurnResizeObserver();
+  const thread = threadEl.value;
+  if (!thread || !props.history.open.value || typeof ResizeObserver === "undefined") return;
+  const turnNodes = Array.from(thread.querySelectorAll<HTMLElement>("[data-sh-turn]"));
+  if (!turnNodes.length) return;
+  for (const el of turnNodes) {
+    const h = el.getBoundingClientRect().height;
+    if (h > 0) lastTurnHeights.set(el, h);
+  }
+  snapshotDividerViewportY();
+  turnResizeObserver = new ResizeObserver((entries) => {
+    const scroller = props.contentEl;
+    if (!scroller || !props.history.open.value) return;
+    if (activePin) {
+      for (const entry of entries) {
+        const h = entry.target.getBoundingClientRect().height;
+        if (h > 0) lastTurnHeights.set(entry.target, h);
+      }
+      repinCurrentRequest();
+      snapshotDividerViewportY();
+      return;
+    }
+    const skipCompensate = Date.now() < recentTurnClickUntil;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const { start: topInset } = readingInsetsOf(scroller);
+    let totalDelta = 0;
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement;
+      const nextH = el.getBoundingClientRect().height;
+      const prevH = lastTurnHeights.get(el);
+      lastTurnHeights.set(el, nextH);
+      if (skipCompensate || prevH === undefined || prevH <= 0) continue;
+      const delta = nextH - prevH;
+      if (Math.abs(delta) < 0.5) continue;
+      const elRect = el.getBoundingClientRect();
+      // Only compensate turns whose top edge is already scrolled above the reading line.
+      if (elRect.top < scrollerRect.top + topInset - 4) {
+        totalDelta += delta;
+      }
+    }
+    const divider = dividerEl.value;
+    if (Math.abs(totalDelta) >= 0.5 && scroller.scrollTop > 0 && divider && lastDividerViewportY !== null) {
+      const actualDividerY = divider.getBoundingClientRect().top - scrollerRect.top;
+      const drift = actualDividerY - lastDividerViewportY;
+      // Compensate only what the browser did not already absorb via native scroll anchoring.
+      const correction =
+        totalDelta > 0
+          ? Math.max(0, Math.min(totalDelta, drift))
+          : Math.min(0, Math.max(totalDelta, drift));
+      if (Math.abs(correction) >= 0.5) {
+        const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        scroller.scrollTop = Math.max(0, Math.min(max, scroller.scrollTop + correction));
+        updateFarAbove();
+      }
+    }
+    snapshotDividerViewportY();
+  });
+  for (const el of turnNodes) turnResizeObserver.observe(el);
+}
+
+function onThreadPointerDown(event: MouseEvent) {
+  const target = event.target as Element | null;
+  if (target?.closest("[data-sh-turn] button, [data-sh-turn] .sh-msg-wrap.is-clipped")) {
+    recentTurnClickUntil = Date.now() + 450;
+  }
+}
+
 async function handleLoadOlder() {
   openFrameToken++;
   stopPinObserver();
@@ -425,6 +555,7 @@ async function handleLoadOlder() {
     await nextTick();
     const delta = scroller.scrollHeight - prevHeight;
     if (delta > 0) scroller.scrollTop = prevTop + delta;
+    syncTurnResizeObserver();
   }
   updateFarAbove();
 }
@@ -448,9 +579,11 @@ function scrollToCurrent(smooth = true) {
 async function scheduleInitialReveal(reqId: string, token: number) {
   // 1. Hold the current request completely still through mount + child onMounted() folding ticks.
   startPinObserver();
+  syncTurnResizeObserver();
   repinCurrentRequest();
   await nextTick();
   if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
+  syncTurnResizeObserver();
   repinCurrentRequest();
   await nextTick();
   if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
@@ -463,11 +596,18 @@ async function scheduleInitialReveal(reqId: string, token: number) {
   requestAnimationFrame(() => {
     if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
     repinCurrentRequest();
-    // 3. Frame 2: compositor now owns the anchored scrollTop; release the pin and smoothly nudge
-    //    upward just enough to peek the divider + bottom edge of the latest historical turn.
+    // 3. Frame 2: compositor now owns the anchored scrollTop; hand off to the off-screen turn
+    //    ResizeObserver and, if the user opened from near the top of the current request, gently
+    //    nudge upward just enough to peek the divider + bottom edge of the newest historical turn.
     requestAnimationFrame(() => {
       if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
+      const shouldPeek = activePin?.shouldPeek ?? false;
       stopPinObserver();
+      syncTurnResizeObserver();
+      if (!shouldPeek) {
+        updateFarAbove();
+        return;
+      }
       const scroller = props.contentEl;
       const divider = dividerEl.value;
       if (!scroller || !divider) return;
@@ -502,56 +642,74 @@ function updateFarAbove() {
 let pendingInitialFrame = false;
 let pendingCloseRestore: { reqId: string; token: number; top: number } | null = null;
 
-// Capture pre-DOM-change scroll geometry and anchor element synchronously before Vue mutates DOM.
+// Capture pre-DOM-change scroll geometry and anchor element synchronously before Vue mutates DOM,
+// covering BOTH immediate open (`open: false -> true`) AND async turn arrival (`turns: 0 -> N`
+// from slow remote Mac fetches, post-wheel arrivals, or clicking Retry after an error).
 watch(
-  () => [props.requestId, props.history.open.value] as const,
-  ([reqId, isOpen], [prevReqId, prevOpen]) => {
-    openFrameToken++;
-    stopPinObserver();
+  () => [props.requestId, props.history.open.value, props.history.turns.value.length] as const,
+  ([reqId, isOpen, count], [prevReqId, prevOpen, prevCount]) => {
     closePopover();
     if (reqId !== prevReqId) {
+      openFrameToken++;
+      stopPinObserver();
+      stopTurnResizeObserver();
       pendingInitialFrame = false;
       pendingCloseRestore = null;
       return;
     }
-    if (isOpen === prevOpen) return;
     const scroller = props.contentEl;
-    if (!isOpen) {
-      pendingInitialFrame = false;
-      const hadFramed = framedRequests.has(reqId);
-      const saved = savedScrollByRequest.get(reqId);
-      framedRequests.delete(reqId);
-      savedScrollByRequest.delete(reqId);
-      let restoreTop = saved ?? 0;
-      if (scroller && hadFramed) {
-        const span = threadSpanInScroller(scroller);
-        // If the user explicitly scrolled past the history thread into the current request while
-        // history was open, keep their current reading spot; otherwise restore pre-open scrollTop.
-        if (span > 0 && scroller.scrollTop > span + 8) {
-          restoreTop = scroller.scrollTop - span;
+    if (isOpen !== prevOpen) {
+      openFrameToken++;
+      stopPinObserver();
+      if (!isOpen) {
+        stopTurnResizeObserver();
+        pendingInitialFrame = false;
+        const hadFramed = framedRequests.has(reqId);
+        const saved = savedScrollByRequest.get(reqId);
+        framedRequests.delete(reqId);
+        savedScrollByRequest.delete(reqId);
+        preOpenAnchorByRequest.delete(reqId);
+        let restoreTop = saved ?? 0;
+        if (scroller && hadFramed) {
+          const span = threadSpanInScroller(scroller);
+          // If the user explicitly scrolled past the history thread into the current request while
+          // history was open, keep their current reading spot; otherwise restore pre-open scrollTop.
+          if (span > 0 && scroller.scrollTop > span + 8) {
+            restoreTop = scroller.scrollTop - span;
+          }
         }
+        pendingCloseRestore = { reqId, token: openFrameToken, top: Math.max(0, restoreTop) };
+        return;
       }
-      pendingCloseRestore = { reqId, token: openFrameToken, top: Math.max(0, restoreTop) };
+      pendingCloseRestore = null;
+      const savedScrollTop = scroller ? scroller.scrollTop : 0;
+      savedScrollByRequest.set(reqId, savedScrollTop);
+      framedRequests.delete(reqId);
+      const pin = captureAnchorPin(reqId, openFrameToken, scroller);
+      preOpenAnchorByRequest.set(reqId, {
+        viewportY: pin.anchorViewportY,
+        scrollTop: pin.savedScrollTop,
+      });
+      activePin = pin;
       return;
     }
-    pendingCloseRestore = null;
-    const savedScrollTop = scroller ? scroller.scrollTop : 0;
-    savedScrollByRequest.set(reqId, savedScrollTop);
-    framedRequests.delete(reqId);
-    const anchorEl = scroller ? findCurrentContentAnchor(scroller) : null;
-    const scrollerRect = scroller?.getBoundingClientRect();
-    const elRect = anchorEl?.getBoundingClientRect();
-    const hasLayoutRect = Boolean(
-      anchorEl && scrollerRect && elRect && (scrollerRect.height > 0 || elRect.height > 0),
-    );
-    activePin = {
-      reqId,
-      token: openFrameToken,
-      anchorEl,
-      anchorViewportY: hasLayoutRect && scrollerRect && elRect ? elRect.top - scrollerRect.top : 0,
-      hasLayoutRect,
-      savedScrollTop,
-    };
+    // Async arrival while already open (slow remote Mac fetch or Retry): capture a fresh live pin
+    // synchronously BEFORE Vue mounts the turns into `.sh-list`, even if user scrolled while waiting.
+    if (isOpen && prevCount === 0 && count > 0) {
+      openFrameToken++;
+      stopPinObserver();
+      pendingInitialFrame = true;
+      const preOpen = preOpenAnchorByRequest.get(reqId);
+      const keepPreOpenNearTop = Boolean(
+        preOpen && preOpen.scrollTop <= 48 && (!scroller || scroller.scrollTop <= 48),
+      );
+      activePin = captureAnchorPin(
+        reqId,
+        openFrameToken,
+        scroller,
+        keepPreOpenNearTop ? preOpen : undefined,
+      );
+    }
   },
   { flush: "sync" },
 );
@@ -584,10 +742,15 @@ watch(
       }
       updateFarAbove();
     } else {
-      // Still loading (slow remote Mac): pin current content while the loading bar sits above.
+      // Still loading (slow remote Mac): if user opened from near top, let the loading bar sit visibly
+      // at the top so they get immediate feedback; if scrolled deeper, keep their reading spot pinned.
       pendingInitialFrame = true;
-      startPinObserver();
-      repinCurrentRequest();
+      if (activePin && !activePin.shouldPeek) {
+        startPinObserver();
+        repinCurrentRequest();
+      } else {
+        stopPinObserver();
+      }
     }
   },
   { flush: "post" },
@@ -609,6 +772,9 @@ watch(
         updateFarAbove();
       }
     } else {
+      if (props.history.open.value && count > 0) {
+        syncTurnResizeObserver();
+      }
       updateFarAbove();
     }
   },
@@ -617,6 +783,7 @@ watch(
 
 function onScroll() {
   if (popover.value) closePopover();
+  snapshotDividerViewportY();
   updateFarAbove();
 }
 
@@ -661,6 +828,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopPinObserver();
+  stopTurnResizeObserver();
   props.contentEl?.removeEventListener("scroll", onScroll);
   props.contentEl?.removeEventListener("wheel", onUserScrollIntent);
   props.contentEl?.removeEventListener("touchstart", onUserScrollIntent);
@@ -678,7 +846,13 @@ defineExpose({ scrollToCurrent, updateFarAbove });
 </script>
 
 <template>
-  <div v-if="history.open.value" ref="threadEl" class="sh-thread" data-session-history-thread>
+  <div
+    v-if="history.open.value"
+    ref="threadEl"
+    class="sh-thread"
+    data-session-history-thread
+    @mousedown.capture="onThreadPointerDown"
+  >
     <div class="sh-topbar" data-find-skip>
       <div class="sh-topbar-left">
         <span v-if="history.loading.value || history.loadingOlder.value" class="sh-status-text">

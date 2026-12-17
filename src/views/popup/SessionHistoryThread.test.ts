@@ -424,9 +424,9 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       // Frame 1 holds currentEl at its exact pre-open viewport Y (16 - 260 = -244 -> scrollTop = 1300).
       flushRafFrame(48);
       expect(scroller.scrollTop).toBe(1300);
-      // Frame 2 peeks above the divider.
+      // Frame 2 must NOT yank a scrolled reader back up to the divider.
       flushRafFrame(64);
-      expect(scroller.scrollTop).toBe(908);
+      expect(scroller.scrollTop).toBe(1300);
 
       // Closing restores 260.
       history.collapse();
@@ -523,5 +523,327 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     history.collapse();
     await nextTick();
     expect(scroller.scrollTop).toBe(320);
+  });
+
+  it("ignores out-of-flow QuestionSkipLink siblings when anchoring open and measuring span on close", async () => {
+    const turn = makeEntry({ id: "e-skip", timestampMs: 1_700_000_000_000 });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [turn],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const flushRafFrame = (ts: number) => {
+      const batch = rafQueue.splice(0);
+      for (const cb of batch) cb(ts);
+    };
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    try {
+      const { wrapper, history, scroller } = mountThread();
+      const threadHeight = 1040;
+      const mountedHeight = () => (wrapper.find("[data-session-history-thread]").exists() ? threadHeight : 0);
+
+      // Simulate PopupRegions mixed page: an out-of-flow QuestionSkipLink precedes the real content.
+      const skipLink = document.createElement("button");
+      skipLink.className = "question-skip";
+      skipLink.style.position = "absolute";
+      skipLink.getBoundingClientRect = () => new DOMRect(0, 0, 120, 24);
+      scroller.appendChild(skipLink);
+
+      const currentEl = document.createElement("div");
+      currentEl.className = "message";
+      scroller.appendChild(currentEl);
+
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 400);
+      currentEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + mountedHeight() - scroller.scrollTop, 520, 900);
+      Object.defineProperty(scroller, "scrollHeight", {
+        configurable: true,
+        get: () => 16 + mountedHeight() + 900,
+      });
+
+      scroller.scrollTop = 0;
+      await history.toggle();
+      await flushPromises();
+      await nextTick();
+
+      const threadEl = wrapper.find("[data-session-history-thread]").element as HTMLElement;
+      const dividerEl = wrapper.find(".sh-current-divider").element as HTMLElement;
+      threadEl.getBoundingClientRect = () => new DOMRect(0, 16 - scroller.scrollTop, 520, mountedHeight());
+      dividerEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + mountedHeight() - 40 - scroller.scrollTop, 520, 24);
+
+      await nextTick();
+      await nextTick();
+      flushRafFrame(16);
+      expect(scroller.scrollTop).toBe(1040);
+      expect(currentEl.getBoundingClientRect().top).toBe(16);
+
+      flushRafFrame(32);
+      expect(scroller.scrollTop).toBe(908);
+
+      // Scroll inside current request and close: span calculation must also ignore QuestionSkipLink.
+      scroller.scrollTop = 1040 + 310;
+      history.collapse();
+      await nextTick();
+      expect(scroller.scrollTop).toBe(310);
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  it("anchors slow remote fetches after wheel events during loading and after Retry", async () => {
+    vi.useFakeTimers();
+    const rafQueue: FrameRequestCallback[] = [];
+    const flushRafFrame = (ts: number) => {
+      const batch = rafQueue.splice(0);
+      for (const cb of batch) cb(ts);
+    };
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    try {
+      const remoteTurn: RemoteSessionExchange = {
+        id: "rx-slow",
+        at: 1_700_000_120_000,
+        channel: "popup",
+        markdown: true,
+        message: "Remote turn arriving after loading bar appeared.",
+        attachments: 0,
+        pictures: [],
+        qs: [{ text: "Proceed?", selected: ["Yes"], input: "", images: 0, files: 0, pictures: [] }],
+        notes: 0,
+      };
+
+      // Part 1: Slow remote fetch (>120ms) with a wheel event while waiting.
+      let resolveSlow!: (page: PopupSessionHistoryPage) => void;
+      sessionHistoryMock.mockImplementationOnce(
+        () => new Promise<PopupSessionHistoryPage>((resolve) => { resolveSlow = resolve; }),
+      );
+      const { wrapper, history, scroller, farAboveEvents } = mountThread({
+        requestId: "remote/mac-a:slow-1",
+        isRemote: true,
+      });
+      const threadHeight = () => {
+        if (!wrapper.find("[data-session-history-thread]").exists()) return 0;
+        return history.turns.value.length > 0 ? 1040 : 60;
+      };
+      const currentEl = document.createElement("div");
+      currentEl.className = "message";
+      scroller.appendChild(currentEl);
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 400);
+      currentEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + threadHeight() - scroller.scrollTop, 520, 900);
+      Object.defineProperty(scroller, "scrollHeight", {
+        configurable: true,
+        get: () => 16 + threadHeight() + 900,
+      });
+
+      const togglePromise = history.toggle();
+      // Advance past the 120ms threshold so the loading topbar mounts visibly at scrollTop = 0.
+      vi.advanceTimersByTime(150);
+      await nextTick();
+      expect(history.open.value).toBe(true);
+      expect(scroller.scrollTop).toBe(0);
+
+      // User wheels during the remote wait (previously dropped activePin and left scrollTop at 0).
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 12 }));
+
+      resolveSlow({ origin: "remote", items: [remoteTurn], more: false });
+      await togglePromise;
+      await flushPromises();
+      await nextTick();
+
+      const threadEl = wrapper.find("[data-session-history-thread]").element as HTMLElement;
+      const dividerEl = wrapper.find(".sh-current-divider").element as HTMLElement;
+      threadEl.getBoundingClientRect = () => new DOMRect(0, 16 - scroller.scrollTop, 520, threadHeight());
+      dividerEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + threadHeight() - 40 - scroller.scrollTop, 520, 24);
+
+      await nextTick();
+      await nextTick();
+      flushRafFrame(16);
+      expect(scroller.scrollTop).toBe(1040);
+      expect(currentEl.getBoundingClientRect().top).toBe(16);
+      flushRafFrame(32);
+      expect(scroller.scrollTop).toBe(908);
+      expect(farAboveEvents[farAboveEvents.length - 1] ?? false).toBe(false);
+
+      // Part 2: Initial remote fetch fails, then user clicks Retry while thread is already open.
+      let rejectFirst!: (err: Error) => void;
+      sessionHistoryMock.mockImplementationOnce(
+        () => new Promise<PopupSessionHistoryPage>((_, reject) => { rejectFirst = reject; }),
+      );
+      const retryMount = mountThread({ requestId: "remote/mac-a:retry-1", isRemote: true });
+      const retryHeight = () => {
+        if (!retryMount.wrapper.find("[data-session-history-thread]").exists()) return 0;
+        return retryMount.history.turns.value.length > 0 ? 1040 : 60;
+      };
+      const retryCurrent = document.createElement("div");
+      retryCurrent.className = "message";
+      retryMount.scroller.appendChild(retryCurrent);
+      retryMount.scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 400);
+      retryCurrent.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + retryHeight() - retryMount.scroller.scrollTop, 520, 900);
+      Object.defineProperty(retryMount.scroller, "scrollHeight", {
+        configurable: true,
+        get: () => 16 + retryHeight() + 900,
+      });
+
+      const firstAttempt = retryMount.history.toggle();
+      vi.advanceTimersByTime(150);
+      await nextTick();
+      rejectFirst(new Error("remote session history request timed out"));
+      await firstAttempt;
+      await flushPromises();
+      await nextTick();
+      expect(retryMount.history.open.value).toBe(true);
+      expect(retryMount.history.error.value).toContain("timed out");
+
+      let resolveRetry!: (page: PopupSessionHistoryPage) => void;
+      sessionHistoryMock.mockImplementationOnce(
+        () => new Promise<PopupSessionHistoryPage>((resolve) => { resolveRetry = resolve; }),
+      );
+      retryMount.history.retry();
+      await nextTick();
+      resolveRetry({ origin: "remote", items: [remoteTurn], more: false });
+      await flushPromises();
+      await nextTick();
+
+      const retryThreadEl = retryMount.wrapper.find("[data-session-history-thread]").element as HTMLElement;
+      const retryDividerEl = retryMount.wrapper.find(".sh-current-divider").element as HTMLElement;
+      retryThreadEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 - retryMount.scroller.scrollTop, 520, retryHeight());
+      retryDividerEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + retryHeight() - 40 - retryMount.scroller.scrollTop, 520, 24);
+
+      await nextTick();
+      await nextTick();
+      flushRafFrame(48);
+      expect(retryMount.scroller.scrollTop).toBe(1040);
+      flushRafFrame(64);
+      expect(retryMount.scroller.scrollTop).toBe(908);
+    } finally {
+      rafSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("compensates off-screen turn resizes only for uncompensated drift without double-shifting native scroll anchoring", async () => {
+    const t1 = makeEntry({ id: "e-top", timestampMs: 1_700_000_000_000 });
+    const t2 = makeEntry({ id: "e-bot", timestampMs: 1_700_000_060_000 });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [t2, t1],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OriginalRO = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      private record: { callback: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.record = { callback: cb, targets: new Set() };
+        observers.push(this.record);
+      }
+      observe(el: Element) {
+        this.record.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.record.targets.delete(el);
+      }
+      disconnect() {
+        this.record.targets.clear();
+      }
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const flushRafFrame = (ts: number) => {
+      const batch = rafQueue.splice(0);
+      for (const cb of batch) cb(ts);
+    };
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    try {
+      const { wrapper, history, scroller } = mountThread();
+      let turn1Height = 500;
+      const turn2Height = 540;
+      const threadHeight = () =>
+        wrapper.find("[data-session-history-thread]").exists() ? turn1Height + turn2Height : 0;
+
+      const currentEl = document.createElement("div");
+      currentEl.className = "message";
+      scroller.appendChild(currentEl);
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 400);
+      currentEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + threadHeight() - scroller.scrollTop, 520, 900);
+      Object.defineProperty(scroller, "scrollHeight", {
+        configurable: true,
+        get: () => 16 + threadHeight() + 900,
+      });
+
+      await history.toggle();
+      await flushPromises();
+      await nextTick();
+
+      const threadEl = wrapper.find("[data-session-history-thread]").element as HTMLElement;
+      const dividerEl = wrapper.find(".sh-current-divider").element as HTMLElement;
+      const turn1El = wrapper.find("[data-sh-turn='e-top']").element as HTMLElement;
+      const turn2El = wrapper.find("[data-sh-turn='e-bot']").element as HTMLElement;
+
+      threadEl.getBoundingClientRect = () => new DOMRect(0, 16 - scroller.scrollTop, 520, threadHeight());
+      turn1El.getBoundingClientRect = () => new DOMRect(0, 16 - scroller.scrollTop, 520, turn1Height);
+      turn2El.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + turn1Height - scroller.scrollTop, 520, turn2Height);
+      dividerEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + threadHeight() - 40 - scroller.scrollTop, 520, 24);
+
+      await nextTick();
+      await nextTick();
+      flushRafFrame(16);
+      flushRafFrame(32);
+      // Settled after Frame 2 peek (scrollTop = 908, divider viewport Y = 108).
+      expect(scroller.scrollTop).toBe(908);
+      expect(dividerEl.getBoundingClientRect().top).toBe(108);
+      // Dispatch scroll event so lastDividerViewportY snapshots the post-peek coordinate.
+      scroller.dispatchEvent(new Event("scroll"));
+
+      const turnObserver = observers.find((o) => o.targets.has(turn1El));
+      expect(turnObserver).toBeTruthy();
+
+      // Case A: Engine without native scroll anchoring — Turn 1 grows +300px off-screen, drifting divider by +300px.
+      turn1Height += 300;
+      turnObserver!.callback([{ target: turn1El } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      expect(scroller.scrollTop).toBe(1208);
+      expect(dividerEl.getBoundingClientRect().top).toBe(108);
+
+      // Case B: Engine WITH native scroll anchoring — Turn 1 grows +300px AND browser already moved scrollTop +300px.
+      turn1Height += 300;
+      scroller.scrollTop += 300;
+      expect(dividerEl.getBoundingClientRect().top).toBe(108);
+      turnObserver!.callback([{ target: turn1El } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      // Must NOT double-compensate beyond 1508.
+      expect(scroller.scrollTop).toBe(1508);
+      expect(dividerEl.getBoundingClientRect().top).toBe(108);
+    } finally {
+      rafSpy.mockRestore();
+      globalThis.ResizeObserver = OriginalRO;
+    }
   });
 });
