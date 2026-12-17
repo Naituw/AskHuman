@@ -26,6 +26,45 @@ export function rowSessionTools(request: Pick<PopupInboxRequest, "project" | "ag
   return tools;
 }
 
+/**
+ * The general tools for a session row in the Agent Console sidebar (omitting `console`, which is
+ * already this window). Remote sessions omit local project actions (todos, folder, terminal).
+ */
+export function consoleSessionTools(opts: {
+  sessionId?: string | null;
+  cwd?: string | null;
+  isRemote: boolean;
+  unknownProjectKey?: string;
+}): SessionTool[] {
+  const sessionId = opts.sessionId?.trim() ?? "";
+  const cwd = opts.cwd?.trim() ?? "";
+  const hasLocalProject = !opts.isRemote && !!cwd && cwd !== opts.unknownProjectKey;
+  const tools: SessionTool[] = [];
+  if (sessionId) tools.push("history");
+  if (hasLocalProject) tools.push("todos", "folder", "terminal");
+  if (sessionId) tools.push("copyId");
+  return tools;
+}
+
+/**
+ * The general tools for a session or request row in the History window (omitting `history`, which
+ * is already this window). Only rows carrying an Agent session id offer `console` and `copyId`;
+ * remote entries omit local project actions (todos, folder, terminal).
+ */
+export function historySessionTools(opts: {
+  sessionId?: string | null;
+  project?: string | null;
+  isRemote: boolean;
+}): SessionTool[] {
+  const sessionId = opts.sessionId?.trim() ?? "";
+  const project = opts.project?.trim() ?? "";
+  const tools: SessionTool[] = [];
+  if (sessionId) tools.push("console");
+  if (!opts.isRemote && project) tools.push("todos", "folder", "terminal");
+  if (sessionId) tools.push("copyId");
+  return tools;
+}
+
 /** The glyph of each tool, drawn by the menus (SessionToolMenuItems) and by the page heading's own buttons. */
 export const SESSION_TOOL_ICONS: Record<SessionTool, string> = {
   console: "M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4",

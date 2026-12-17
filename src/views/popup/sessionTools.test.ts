@@ -1,6 +1,6 @@
 // Which general actions a list row's menu offers for the request it shows (sessionTools.ts).
 import { describe, expect, it } from "vitest";
-import { rowSessionTools, SESSION_TOOL_GROUPS, type SessionTool } from "./sessionTools";
+import { consoleSessionTools, historySessionTools, rowSessionTools, SESSION_TOOL_GROUPS, type SessionTool } from "./sessionTools";
 
 const local = { project: "/work/app", agentSessionId: "s1", agentConsoleSessionId: "console-1" };
 
@@ -47,6 +47,53 @@ describe("the tools of a list row", () => {
     it("does not take this Mac's matched session for the one on that Mac", () => {
       const tools: SessionTool[] = rowSessionTools({ ...studio, agentConsoleSessionId: "console-1", agentSessionId: null }, "mac2");
       expect(tools).not.toContain("console");
+    });
+  });
+
+  describe("consoleSessionTools", () => {
+    it("offers history, local project tools, and copyId for a local Agent session", () => {
+      expect(consoleSessionTools({ sessionId: "s1", cwd: "/work/app", isRemote: false, unknownProjectKey: "__unknown__" })).toEqual([
+        "history", "todos", "folder", "terminal", "copyId",
+      ]);
+    });
+
+    it("omits local project tools for a remote session and keeps history and copyId", () => {
+      expect(consoleSessionTools({ sessionId: "s1", cwd: "/work/app", isRemote: true })).toEqual([
+        "history", "copyId",
+      ]);
+    });
+
+    it("omits history and copyId when a session has not reported its id yet", () => {
+      expect(consoleSessionTools({ sessionId: "", cwd: "/work/app", isRemote: false })).toEqual([
+        "todos", "folder", "terminal",
+      ]);
+    });
+
+    it("ignores the synthetic unknown-project key", () => {
+      expect(consoleSessionTools({ sessionId: "s1", cwd: "__unknown__", isRemote: false, unknownProjectKey: "__unknown__" })).toEqual([
+        "history", "copyId",
+      ]);
+    });
+  });
+
+  describe("historySessionTools", () => {
+    it("offers console, local project tools, and copyId for a local Agent entry", () => {
+      expect(historySessionTools({ sessionId: "s1", project: "/work/app", isRemote: false })).toEqual([
+        "console", "todos", "folder", "terminal", "copyId",
+      ]);
+    });
+
+    it("omits local project tools for a remote entry and keeps console and copyId", () => {
+      expect(historySessionTools({ sessionId: "s1", project: "/work/app", isRemote: true })).toEqual([
+        "console", "copyId",
+      ]);
+    });
+
+    it("omits console and copyId for MCP-only entries with no Agent session id", () => {
+      expect(historySessionTools({ sessionId: "", project: "/work/app", isRemote: false })).toEqual([
+        "todos", "folder", "terminal",
+      ]);
+      expect(historySessionTools({ sessionId: null, project: "/work/app", isRemote: true })).toEqual([]);
     });
   });
 });

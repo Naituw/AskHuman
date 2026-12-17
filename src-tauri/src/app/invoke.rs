@@ -209,6 +209,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::confirm_popup_ready,
         crate::commands::cancel_popup,
         crate::commands::open_path,
+        crate::commands::open_terminal_path,
         crate::commands::popup_preview_layout,
         crate::commands::popup_preview_prepare,
         crate::commands::popup_preview_read,

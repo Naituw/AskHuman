@@ -12,6 +12,8 @@ import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import StatusInd from "./StatusInd.vue";
 import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import InboxRowMenu from "../popup/InboxRowMenu.vue";
+import SessionToolMenuItems from "../popup/SessionToolMenuItems.vue";
+import { consoleSessionTools, type SessionTool } from "../popup/sessionTools";
 import { useSessionMarks } from "../../lib/useSessionMarks";
 import { markBlockOf } from "../../lib/sessionMarkHosts";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
@@ -51,6 +53,8 @@ const emit = defineEmits<{
   todos: [projectPath: string];
   /** The mark editor was asked for from a row's menu (docs/specs/session-marks.md); the page hosts it. */
   editMark: [record: AgentRecord, at: { x: number; y: number }];
+  /** A general session action chosen from a row's right-click menu (aligned with D128). */
+  rowTool: [tool: SessionTool, record: AgentRecord];
 }>();
 
 // The mark of a session: a chip on its avatar, its label under the title, and a right-click menu. A session of another Mac
@@ -70,6 +74,21 @@ const markMenuBlocked = computed(() => {
   const block = markBlockOf(props.remoteHosts?.find((host) => host.hostId === record.hostId));
   return block ? t(`sessionMarks.remote.${block}`, { mac: record.hostName || record.hostId }) : undefined;
 });
+const markMenuTools = computed<SessionTool[]>(() => {
+  const record = markMenu.value?.record;
+  if (!record) return [];
+  return consoleSessionTools({
+    sessionId: record.sessionId,
+    cwd: record.cwd,
+    isRemote: !isLocal(record),
+    unknownProjectKey: UNKNOWN_PROJECT_KEY,
+  });
+});
+function chooseRowTool(tool: SessionTool): void {
+  const open = markMenu.value;
+  markMenu.value = null;
+  if (open) emit("rowTool", tool, open.record);
+}
 function editMark(): void {
   const open = markMenu.value;
   markMenu.value = null;
@@ -446,6 +465,8 @@ function forkParentLabel(a: AgentRecord): string {
       </div>
     </section>
     <InboxRowMenu v-if="markMenu" :x="markMenu.x" :y="markMenu.y" :row-actions="false" @close="markMenu = null">
+      <SessionToolMenuItems v-if="markMenuTools.length" :tools="markMenuTools" @choose="chooseRowTool" />
+      <div v-if="markMenuTools.length" class="irm-separator" role="separator" />
       <SessionMarkMenuItems
         v-if="markMenu.record.sessionId"
         :agent-kind="markMenu.record.kind"

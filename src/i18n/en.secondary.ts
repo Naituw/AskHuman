@@ -1327,6 +1327,7 @@ export default {
     sessionUnboundCompact: "No session information",
     sessionMeta: "Session · {value}",
     sessionCurrentInline: " (now: {title})",
+    copySessionIdHint: "Click to copy full session ID",
     cleanup: "Clean up",
     deleteSearchResults: "Delete current search results ({n})",
     clearSelectedSession: "Clear selected session history ({n})",

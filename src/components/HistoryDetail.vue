@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "./MarkdownContent.vue";
 import DeviceIcon from "./DeviceIcon.vue";
@@ -7,6 +7,7 @@ import HistoryAttachments from "./HistoryAttachments.vue";
 import BrandBadge from "../views/setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../views/setup/brandBadges";
 import { useLocalImageUrls } from "../lib/localImageUrls";
+import { copyToClipboard } from "../lib/clipboard";
 import { openPath } from "../lib/ipc";
 import {
   formatAttachmentGroupsPlainText,
@@ -30,6 +31,7 @@ import {
 import { useHistoryPreviewContext } from "../views/history/useHistoryPreview";
 
 const props = defineProps<{ entry: HistoryEntry; sessionTitle?: string }>();
+const emit = defineEmits<{ "session-id-copied": [ok: boolean] }>();
 const { t, locale } = useI18n();
 
 // —— 来源 meta（agent 家族 / 自定义来源名 / workspace）——
@@ -327,6 +329,27 @@ function draftLines(): string[] {
   return lines;
 }
 
+const copiedSessionId = ref(false);
+let copiedSessionIdTimer: ReturnType<typeof setTimeout> | null = null;
+const copyableAgentSessionId = computed(() =>
+  sessionRef.value.type === "agent" ? sessionRef.value.sessionId : ""
+);
+
+async function copySessionId() {
+  const id = copyableAgentSessionId.value;
+  if (!id) return;
+  const ok = await copyToClipboard(id);
+  emit("session-id-copied", ok);
+  if (ok) {
+    copiedSessionId.value = true;
+    if (copiedSessionIdTimer) clearTimeout(copiedSessionIdTimer);
+    copiedSessionIdTimer = setTimeout(() => {
+      copiedSessionId.value = false;
+      copiedSessionIdTimer = null;
+    }, 1500);
+  }
+}
+
 async function copyEntry() {
   try {
     await navigator.clipboard.writeText(buildPlainText());
@@ -407,6 +430,13 @@ onMounted(() => {
   void preview.loadDragIcons();
 });
 
+onBeforeUnmount(() => {
+  if (copiedSessionIdTimer) {
+    clearTimeout(copiedSessionIdTimer);
+    copiedSessionIdTimer = null;
+  }
+});
+
 const imagePaths = computed(() => [
   ...props.entry.answers.flatMap(answer => answer.images),
   ...(draft.value?.answers ?? []).flatMap(answer => answer.images),
@@ -471,8 +501,29 @@ const thumbs = images.urls;
         <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="chip" />
         <span>{{ agentLabel }}</span>
       </span>
+      <button
+        v-if="sessionLabel && copyableAgentSessionId"
+        type="button"
+        class="meta-chip meta-session is-copyable"
+        :class="{ 'has-current': !!renamedCurrentTitle, 'is-copied': copiedSessionId }"
+        data-testid="history-detail-session-copy"
+        :title="sessionTooltip"
+        :aria-label="`${sessionTooltip} — ${t('history.copySessionIdHint')}`"
+        @click.stop="copySessionId"
+      >
+        <template v-if="renamedCurrentTitle">
+          <span class="meta-session-main">{{ t("history.sessionMeta", { value: primarySessionTitle }) }}</span>
+          <span class="meta-session-current">{{ t("history.sessionCurrentInline", { title: renamedCurrentTitle }) }}</span>
+          <span class="meta-session-id"> · {{ shortAgentSessionId }}</span>
+        </template>
+        <template v-else>
+          <span class="meta-session-main">{{ t("history.sessionMeta", { value: sessionLabel }) }}</span>
+        </template>
+        <svg v-if="copiedSessionId" class="meta-copy-icon is-done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+        <svg v-else class="meta-copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+      </button>
       <span
-        v-if="sessionLabel"
+        v-else-if="sessionLabel"
         class="meta-chip meta-session"
         :class="{ 'has-current': !!renamedCurrentTitle }"
         :title="sessionTooltip"
@@ -938,6 +989,25 @@ const thumbs = images.urls;
 .meta-session-id {
   flex: 0 0 auto;
   white-space: pre;
+}
+.meta-session.is-copyable {
+  cursor: pointer;
+}
+.meta-session.is-copyable:hover {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+.meta-session.is-copyable .meta-copy-icon {
+  opacity: 0.6;
+}
+.meta-session.has-current.is-copyable .meta-copy-icon {
+  margin-left: 4px;
+}
+.meta-session.is-copyable:hover .meta-copy-icon {
+  opacity: 0.95;
+}
+.meta-session.is-copyable .meta-copy-icon.is-done {
+  color: var(--accent-green, #22a355);
+  opacity: 1;
 }
 .meta-workspace {
   cursor: pointer;

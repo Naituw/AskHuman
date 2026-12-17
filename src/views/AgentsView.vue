@@ -23,6 +23,9 @@ import {
   focusRequest,
   interjectAppend,
   openHistoryChannel,
+  openHistorySession,
+  openPath,
+  openTerminalPath,
   interjectClear,
   interjectPeek,
   newTaskProjects,
@@ -31,6 +34,8 @@ import {
   todosProjects,
 } from "../lib/ipc";
 import { isFocusableTerminal } from "../lib/terminals";
+import { copyToClipboard } from "../lib/clipboard";
+import { desktopPlatform } from "../lib/platform";
 import { useSessionMarks } from "../lib/useSessionMarks";
 import { markBlockOf } from "../lib/sessionMarkHosts";
 import { useSessionTitleTimeline } from "../lib/useSessionTitleTimeline";
@@ -52,6 +57,7 @@ import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
 import { SIDEBAR_MIN, useSidebarWidth } from "./console/useSidebarWidth";
 import InboxRowMenu from "./popup/InboxRowMenu.vue";
+import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import WatchPane from "./console/WatchPane.vue";
@@ -497,6 +503,10 @@ function onMenuTodos(): void {
   headMenu.value = null;
   if (sel.value) void onOpenTodos(sel.value);
 }
+function onMenuSessionTool(tool: SessionTool): void {
+  headMenu.value = null;
+  if (sel.value) void onRowTool(tool, sel.value);
+}
 function onMenuIdle(): void {
   headMenu.value = null;
   confirmIdle.value = true;
@@ -681,6 +691,58 @@ async function onOpenTodosPath(path: string): Promise<void> {
     await openTodos(path);
   } catch (err) {
     console.warn("open todos failed", err);
+  }
+}
+
+// Floating transient notice for clipboard and folder/terminal tool actions.
+const consoleNotice = ref("");
+const consoleNoticeLevel = ref<"info" | "warn">("info");
+let consoleNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+function showConsoleNotice(text: string, level: "info" | "warn" = "info"): void {
+  consoleNotice.value = text;
+  consoleNoticeLevel.value = level;
+  if (consoleNoticeTimer) clearTimeout(consoleNoticeTimer);
+  consoleNoticeTimer = setTimeout(() => {
+    consoleNotice.value = "";
+    consoleNoticeTimer = null;
+  }, 2400);
+}
+
+const CONSOLE_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {
+  folder: "popup.sessionTools.folderFailed",
+  terminal: "sourceInfo.terminalFailed",
+  copyId: "popup.sessionTools.copyFailed",
+};
+
+async function onRowTool(tool: SessionTool, record: AgentRecord): Promise<void> {
+  const sessionId = record.sessionId.trim();
+  const cwd = record.cwd?.trim() ?? "";
+  const isRemote = !!record.hostId && record.hostId !== "local";
+  try {
+    if (tool === "history") {
+      if (!sessionId) return;
+      await openHistorySession(record.kind, sessionId);
+    } else if (tool === "todos") {
+      if (isRemote || !cwd) return;
+      await openTodos(cwd);
+    } else if (tool === "folder") {
+      if (isRemote || !cwd) return;
+      await openPath(cwd);
+    } else if (tool === "terminal") {
+      if (isRemote || !cwd) return;
+      await openTerminalPath(cwd);
+    } else if (tool === "copyId") {
+      if (!sessionId) return;
+      const ok = await copyToClipboard(sessionId);
+      showConsoleNotice(
+        t(ok ? "popup.sessionTools.copied" : "popup.sessionTools.copyFailed"),
+        ok ? "info" : "warn",
+      );
+    }
+  } catch (err) {
+    console.warn("console session tool failed", tool, err);
+    const failure = CONSOLE_TOOL_FAILURE[tool];
+    if (failure) showConsoleNotice(t(failure), "warn");
   }
 }
 
@@ -1282,6 +1344,10 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  if (consoleNoticeTimer) {
+    clearTimeout(consoleNoticeTimer);
+    consoleNoticeTimer = null;
+  }
   if (v7ReconnectTimer !== null) {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
@@ -1353,6 +1419,7 @@ onBeforeUnmount(() => {
           @plus-host="onPlusHost"
           @todos="onOpenTodosPath"
           @edit-mark="onEditMark"
+          @row-tool="onRowTool"
         />
         <p v-if="!groups.length && !recent.length && !isEmpty" class="ws-list-note">{{ t("console.noSessions") }}</p>
       </template>
@@ -1527,10 +1594,29 @@ onBeforeUnmount(() => {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v1M6 3a2 2 0 1 0 0 .01M18 21a2 2 0 1 0 0-.01M6 21v-6" /></svg>
             <span>{{ t("agents.fork") }}</span>
           </button>
+          <button v-if="sel.sessionId" class="irm-item" type="button" role="menuitem" data-session-tool="history" @click="onMenuSessionTool('history')">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS.history" /></svg>
+            <span>{{ t("popup.sessionTools.history") }}</span>
+          </button>
           <button v-if="!isRemoteSel && sel.cwd" class="irm-item" type="button" role="menuitem" data-testid="console-todos" @click="onMenuTodos">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9" /></svg>
             <span>{{ t("agents.openTodos") }}</span>
           </button>
+          <template v-if="(!isRemoteSel && sel.cwd) || sel.sessionId">
+            <div class="irm-separator" role="separator" />
+            <button v-if="!isRemoteSel && sel.cwd" class="irm-item" type="button" role="menuitem" data-session-tool="folder" @click="onMenuSessionTool('folder')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS.folder" /></svg>
+              <span>{{ t(`popup.sessionTools.folder.${desktopPlatform}`) }}</span>
+            </button>
+            <button v-if="!isRemoteSel && sel.cwd" class="irm-item" type="button" role="menuitem" data-session-tool="terminal" @click="onMenuSessionTool('terminal')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS.terminal" /></svg>
+              <span>{{ t("popup.sessionTools.terminal") }}</span>
+            </button>
+            <button v-if="sel.sessionId" class="irm-item" type="button" role="menuitem" data-session-tool="copyId" @click="onMenuSessionTool('copyId')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS.copyId" /></svg>
+              <span>{{ t("popup.sessionTools.copyId") }}</span>
+            </button>
+          </template>
           <template v-if="canSetAway">
             <div class="irm-separator" role="separator" />
             <div class="irm-title">{{ t("console.away.menuLabel") }}</div>
@@ -1626,6 +1712,13 @@ onBeforeUnmount(() => {
       </div>
     </main>
     <SessionMarkEditor v-if="editingMark" v-bind="editingMark" @close="editingMark = null" />
+    <div
+      v-if="consoleNotice"
+      class="console-toast"
+      :data-level="consoleNoticeLevel"
+      :role="consoleNoticeLevel === 'warn' ? 'alert' : 'status'"
+      data-testid="console-toast"
+    >{{ consoleNotice }}</div>
   </div>
 </template>
 
@@ -1711,5 +1804,24 @@ onBeforeUnmount(() => {
   height: 26px;
   padding: 0 11px;
   font-size: 12px;
+}
+.console-toast {
+  position: fixed;
+  z-index: 110;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: var(--hairline) solid var(--ws-rule);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.console-toast[data-level="warn"] {
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22), inset 3px 0 0 var(--accent-orange, #ff9500);
 }
 </style>

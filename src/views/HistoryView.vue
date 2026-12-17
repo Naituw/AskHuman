@@ -11,11 +11,16 @@ import {
   getHistory,
   getHistoryProjects,
   historyInit,
+  openConsoleTarget,
+  openPath,
+  openTerminalPath,
+  openTodos,
   resolveHistorySessionTitles,
   resolveHistoryTitleTimelines,
   searchSessionTitles,
 } from "../lib/ipc";
 import type {
+  AgentKind,
   HistoryAnswer,
   HistoryEntry,
   HistoryOpenRequest,
@@ -42,11 +47,17 @@ import {
 } from "../lib/history";
 import HistoryDetail from "../components/HistoryDetail.vue";
 import MarkLabelPill from "../components/MarkLabelPill.vue";
+import SessionMarkEditor from "../components/SessionMarkEditor.vue";
+import SessionMarkMenuItems from "../components/SessionMarkMenuItems.vue";
+import { copyToClipboard } from "../lib/clipboard";
 import { useSessionMarks } from "../lib/useSessionMarks";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
 import FindBar from "./popup/FindBar.vue";
+import InboxRowMenu from "./popup/InboxRowMenu.vue";
+import SessionToolMenuItems from "./popup/SessionToolMenuItems.vue";
+import { historySessionTools, type SessionTool } from "./popup/sessionTools";
 import { provideAttachmentPanel } from "./popup/attachmentPanelContext";
 import { frozenMainStyle, PREVIEW_DIVIDER_WIDTH, usePreviewDivider } from "./popup/usePreviewDivider";
 import { LIST_COLLAPSE_BELOW, provideHistoryPreview, useHistoryPreview } from "./history/useHistoryPreview";
@@ -1028,10 +1039,148 @@ function closeConfirm() {
   deleteError.value = "";
 }
 
-function showDeleteNotice(count: number) {
-  deleteNotice.value = t("history.deletedCount", { n: count });
+function showNotice(text: string) {
+  deleteNotice.value = text;
   if (noticeTimer) clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => (deleteNotice.value = ""), 2500);
+}
+
+function showDeleteNotice(count: number) {
+  showNotice(t("history.deletedCount", { n: count }));
+}
+
+function onDetailSessionIdCopied(ok: boolean) {
+  showNotice(t(ok ? "popup.sessionTools.copied" : "popup.sessionTools.copyFailed"));
+}
+
+// Right-click menu on history request rows and title-search session rows (aligned with D128).
+interface HistoryRowMenuTarget {
+  x: number;
+  y: number;
+  sessionId: string;
+  agentKind: string;
+  project: string;
+  hostId?: string;
+  hostName?: string;
+  title: string;
+  filterToken: string | null;
+}
+const rowMenu = ref<HistoryRowMenuTarget | null>(null);
+const editingMark = ref<{
+  agentKind: AgentKind;
+  sessionId: string;
+  hostId?: string;
+  hostName?: string;
+  title: string;
+  x: number;
+  y: number;
+} | null>(null);
+
+const rowMenuTools = computed<SessionTool[]>(() => {
+  const m = rowMenu.value;
+  if (!m) return [];
+  return historySessionTools({
+    sessionId: m.sessionId,
+    project: m.project,
+    isRemote: !!m.hostId,
+  });
+});
+
+const rowMenuMarkTarget = computed(() => {
+  const m = rowMenu.value;
+  if (!m || !m.sessionId || !hasAgentBadge(m.agentKind)) return null;
+  return {
+    agentKind: m.agentKind as AgentKind,
+    sessionId: m.sessionId,
+    ...(m.hostId ? { hostId: m.hostId, hostName: m.hostName } : {}),
+    title: m.title,
+  };
+});
+
+function openEntryMenu(event: MouseEvent, e: HistoryEntry) {
+  event.preventDefault();
+  const session = historySessionOf(e);
+  const token = session.type === "unbound" ? null : historySessionToken(session);
+  const canFilter =
+    !!token &&
+    (selectedSession.value !== token || query.value.trim() !== "" || !!period.value);
+  rowMenu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    sessionId: e.agentSessionId?.trim() ?? "",
+    agentKind: agentKindOf(e),
+    project: e.project?.trim() ?? "",
+    ...(e.remote?.hostId ? { hostId: e.remote.hostId, hostName: e.remote.hostName } : {}),
+    title: rowTitleOf(e),
+    filterToken: canFilter ? token : null,
+  };
+}
+
+function openSessionRowMenu(
+  event: MouseEvent,
+  row: { token: string; hit: SessionTitleSearchHit; requests: number },
+) {
+  event.preventDefault();
+  const canFilter =
+    row.requests > 0 &&
+    (selectedSession.value !== row.token || query.value.trim() !== "" || !!period.value);
+  rowMenu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    sessionId: row.hit.sessionId.trim(),
+    agentKind: row.hit.agentKind,
+    project: row.hit.project?.trim() ?? "",
+    title: row.hit.currentTitle,
+    filterToken: canFilter ? row.token : null,
+  };
+}
+
+function chooseRowFilterSession() {
+  const token = rowMenu.value?.filterToken;
+  rowMenu.value = null;
+  if (token) viewWholeSession(token);
+}
+
+function editRowMark() {
+  const target = rowMenuMarkTarget.value;
+  const m = rowMenu.value;
+  rowMenu.value = null;
+  if (target && m) editingMark.value = { ...target, x: m.x, y: m.y };
+}
+
+const HISTORY_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {
+  folder: "popup.sessionTools.folderFailed",
+  terminal: "sourceInfo.terminalFailed",
+  copyId: "popup.sessionTools.copyFailed",
+};
+
+async function chooseRowTool(tool: SessionTool) {
+  const m = rowMenu.value;
+  rowMenu.value = null;
+  if (!m) return;
+  try {
+    if (tool === "console") {
+      if (!m.sessionId) return;
+      await openConsoleTarget(m.hostId ?? null, m.sessionId);
+    } else if (tool === "todos") {
+      if (m.hostId || !m.project) return;
+      await openTodos(m.project);
+    } else if (tool === "folder") {
+      if (m.hostId || !m.project) return;
+      await openPath(m.project);
+    } else if (tool === "terminal") {
+      if (m.hostId || !m.project) return;
+      await openTerminalPath(m.project);
+    } else if (tool === "copyId") {
+      if (!m.sessionId) return;
+      const ok = await copyToClipboard(m.sessionId);
+      showNotice(t(ok ? "popup.sessionTools.copied" : "popup.sessionTools.copyFailed"));
+    }
+  } catch (err) {
+    console.warn("history session tool failed", tool, err);
+    const failure = HISTORY_TOOL_FAILURE[tool];
+    if (failure) showNotice(t(failure));
+  }
 }
 
 function onWindowPointerDown(event: PointerEvent) {
@@ -1364,6 +1513,7 @@ onBeforeUnmount(() => {
             class="entry"
             :class="{ active: e.id === activeId }"
             @click="activeId = e.id"
+            @contextmenu="openEntryMenu($event, e)"
           >
             <BrandBadge
               :id="resolveAgentBadgeId(agentKindOf(e))"
@@ -1458,6 +1608,7 @@ onBeforeUnmount(() => {
             :key="`session:${row.token}`"
             class="entry session-row"
             data-testid="history-session-row"
+            @contextmenu="openSessionRowMenu($event, row)"
           >
             <BrandBadge
               :id="resolveAgentBadgeId(row.hit.agentKind)"
@@ -1538,6 +1689,7 @@ onBeforeUnmount(() => {
               :key="activeEntry.id"
               :entry="activeEntry"
               :session-title="activeSessionTitle"
+              @session-id-copied="onDetailSessionIdCopied"
             />
             <div v-else class="select-hint">{{ t("history.selectHint") }}</div>
           </div>
@@ -1624,6 +1776,44 @@ onBeforeUnmount(() => {
       @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
     />
     <AttachmentPreviewPanel v-if="previewOpen && panelShown" :find="recordFind" />
+    <InboxRowMenu v-if="rowMenu" :x="rowMenu.x" :y="rowMenu.y" :row-actions="false" @close="rowMenu = null">
+      <button
+        v-if="rowMenu.filterToken"
+        class="irm-item"
+        type="button"
+        role="menuitem"
+        data-history-tool="filterSession"
+        @click="chooseRowFilterSession"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z" /></svg>
+        {{ t("history.titleHistory.viewSession") }}
+      </button>
+      <SessionToolMenuItems v-if="rowMenuTools.length" :tools="rowMenuTools" @choose="chooseRowTool" />
+      <div
+        v-if="(rowMenu.filterToken || rowMenuTools.length) && rowMenuMarkTarget"
+        class="irm-separator"
+        role="separator"
+      />
+      <SessionMarkMenuItems
+        v-if="rowMenuMarkTarget"
+        :agent-kind="rowMenuMarkTarget.agentKind"
+        :session-id="rowMenuMarkTarget.sessionId"
+        :host-id="rowMenuMarkTarget.hostId"
+        @edit="editRowMark"
+        @done="rowMenu = null"
+      />
+      <button
+        v-else-if="!rowMenu.filterToken && !rowMenuTools.length"
+        class="irm-item"
+        type="button"
+        role="menuitem"
+        disabled
+        data-testid="mark-unavailable"
+      >
+        {{ t("sessionMarks.menu.unavailable") }}
+      </button>
+    </InboxRowMenu>
+    <SessionMarkEditor v-if="editingMark" v-bind="editingMark" @close="editingMark = null" />
   </div>
 </template>
 

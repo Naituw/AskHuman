@@ -528,4 +528,37 @@ describe("HistoryDetail", () => {
       cancelled.unmount();
     });
   });
+
+  it("copies the full Agent session ID when clicking the session chip, and leaves MCP chips non-copyable", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+    const agentEntry = baseEntry({
+      id: "agent-copy",
+      agentKind: "codex",
+      agentSessionId: "019d3a52-7c1e-7e41-b9a8-3f6a0c2d9e10",
+      sessionTitle: "Fix scrolling",
+    });
+    const { wrapper } = mountDetail(agentEntry);
+    const chip = wrapper.get("[data-testid='history-detail-session-copy']");
+    expect(chip.element.tagName).toBe("BUTTON");
+    await chip.trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith("019d3a52-7c1e-7e41-b9a8-3f6a0c2d9e10");
+    expect(chip.classes()).toContain("is-copied");
+    expect(wrapper.getComponent(HistoryDetail).emitted("session-id-copied")).toEqual([[true]]);
+    wrapper.unmount();
+
+    const mcpEntry = baseEntry({
+      id: "mcp-only",
+      project: "/work/app",
+      agentKind: null,
+      agentSessionId: null,
+      mcpInstanceId: "mcp-instance-99",
+    });
+    const { wrapper: mcpWrapper } = mountDetail(mcpEntry);
+    expect(mcpWrapper.find("[data-testid='history-detail-session-copy']").exists()).toBe(false);
+    expect(mcpWrapper.get(".meta-session").element.tagName).toBe("SPAN");
+    mcpWrapper.unmount();
+  });
 });

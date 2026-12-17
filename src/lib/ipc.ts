@@ -229,6 +229,7 @@ export const confirmPopupReady = (requestId?: string) => invoke<void>("confirm_p
 export const cancelPopup = (requestId?: string) => invoke<void>("cancel_popup", { requestId });
 
 export const openPath = (path: string, requestId?: string) => invoke<void>("open_path", { path, requestId });
+export const openTerminalPath = (path: string) => invoke<void>("open_terminal_path", { path });
 
 /**
  * Register the file a text links to with its owner (the request id in a Popup, `history:<entry id>` in History).

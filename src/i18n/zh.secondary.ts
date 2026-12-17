@@ -1315,6 +1315,7 @@ export default {
     sessionUnboundCompact: "无会话信息",
     sessionMeta: "会话 · {value}",
     sessionCurrentInline: "（现：{title}）",
+    copySessionIdHint: "点击复制完整会话 ID",
     cleanup: "清理",
     deleteSearchResults: "删除当前搜索结果（{n} 条）",
     clearSelectedSession: "清空所选会话的记录（{n} 条）",

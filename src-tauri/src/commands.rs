@@ -2394,6 +2394,20 @@ pub fn open_path(
     open_with_system(&path)
 }
 
+#[tauri::command]
+pub async fn open_terminal_path(window: tauri::Window, path: String) -> Result<(), String> {
+    crate::app::attachment_owner::allow_local_files(window.app_handle(), window.label(), None)?;
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("directory unavailable".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::project_info::open_terminal(std::path::Path::new(&trimmed))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // The preview commands below take an owner id (`request_id`: the Popup's active request, or
 // `history:<entry id>` in the History window) and an index. The file always comes from
 // `attachment_owner`, never from the frontend. Their names predate the History window.
