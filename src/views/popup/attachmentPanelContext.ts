@@ -39,6 +39,8 @@ export type AttachmentPanelContext = Pick<Attachments,
 > & {
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: Readonly<Ref<string>>;
+  /** Optional calm origin subtitle shown under the file name (e.g. inline session history turn time). */
+  previewOriginLabel?: Readonly<Ref<string | null>>;
   /**
    * The attachments, in the order of their indexes, for the picker the file name in the header opens. A host that does not
    * hand them over (History) keeps a plain name; the persistent window needs it because a drawer's scrim hides the answer's own list.

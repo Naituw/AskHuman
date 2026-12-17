@@ -763,3 +763,19 @@ button.workspace-counts:active { background:var(--ws-selected); }
   :root:not(.macos) .inbox-workspace .popup-main .footer.workspace-navigation > .btn:first-child { min-width:44px; padding-inline:4px; font-size:12px; }
   :root:not(.macos) .inbox-workspace .popup-main .footer.workspace-navigation .an-chip { padding-inline:3px; gap:3px; }
 }
+/* Inline session history surface & active navbar toggle inside the persistent workspace. */
+.inbox-workspace .inbox-body { --sh-surface: var(--ws-paper); }
+.inbox-workspace .workspace-heading .heading-tool.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.inbox-workspace .sh-topbar,
+.inbox-workspace .sh-turn + .sh-turn {
+  border-color: var(--ws-rule);
+}
+.inbox-workspace .sh-head .note-tag {
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 11px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}

@@ -10,7 +10,7 @@ import AttachmentPreviewPanel from "./AttachmentPreviewPanel.vue";
 const props = defineProps<{ layout: Pick<PreviewLayout, "side" | "mainWidth" | "revision" | "previewWidth"> }>();
 
 const { t } = useI18n();
-const { find, isConfirm, previewOpen, resizePreview, stopPreview } = usePopupContext();
+const { find, isConfirm, previewOpen, resizePreview, stopPreview, sessionHistory } = usePopupContext();
 // Beside the answer the divider is where the answer ends; on a drawer it is the drawer's own left edge.
 const divider = computed(() => dividerAt(props.layout));
 const { beginDivider } = usePreviewDivider({ mainWidth: () => divider.value, resize: resizePreview });
@@ -38,7 +38,7 @@ const moving = ref(false);
   />
   <Transition name="drawer-card" :css="floating" @before-enter="moving = true" @after-enter="moving = false" @enter-cancelled="moving = false"
     @before-leave="moving = true" @after-leave="moving = false" @leave-cancelled="moving = false">
-    <AttachmentPreviewPanel v-if="previewOpen && layout.side !== 'closed' && !isConfirm" :class="{ drawer: floating }" :style="drawerStyle"
+    <AttachmentPreviewPanel v-if="previewOpen && layout.side !== 'closed' && (!isConfirm || sessionHistory.previewOpen.value)" :class="{ drawer: floating }" :style="drawerStyle"
       :find="find" :layout-revision="layout.revision" :moving="moving" />
   </Transition>
 </template>

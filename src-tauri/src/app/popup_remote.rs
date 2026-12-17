@@ -281,6 +281,27 @@ impl Inbox {
             }
         });
         drop(cache);
+        let mut history_cache = self.remote_history_assets.lock().unwrap();
+        history_cache.retain(|(req_id, _), path| {
+            if req_id == id {
+                let _ = std::fs::remove_file(&*path);
+                if let Some(parent) = path.parent() {
+                    dirs.insert(parent.to_path_buf());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        drop(history_cache);
+        self.remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .retain(|(req_id, _), _| req_id != id);
+        self.remote_history_inline_assets
+            .lock()
+            .unwrap()
+            .retain(|(req_id, _), _| req_id != id);
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -290,6 +311,9 @@ impl Inbox {
 
     pub(super) fn clear_all_remote_assets(&self) {
         self.remote_assets.lock().unwrap().clear();
+        self.remote_history_assets.lock().unwrap().clear();
+        self.remote_history_asset_meta.lock().unwrap().clear();
+        self.remote_history_inline_assets.lock().unwrap().clear();
         let _ = std::fs::remove_dir_all(&self.remote_asset_root);
     }
 
@@ -493,6 +517,266 @@ impl Inbox {
                 }
                 Ok(Linked::File {
                     index,
+                    file: FileAttachment {
+                        path: asset.asset_id.clone(),
+                        name: asset.name.clone(),
+                        size: asset.size,
+                        is_image: asset.is_image,
+                    },
+                })
+            }
+            wire::InlineAssetStatus::Directory => Ok(Linked::Other),
+            wire::InlineAssetStatus::Missing => Err("file does not exist on origin Mac".into()),
+            wire::InlineAssetStatus::TooLarge => Err("file exceeds 10 MB transfer limit".into()),
+        }
+    }
+
+    pub async fn remote_session_history_get(
+        &self,
+        id: &str,
+        before_ms: i64,
+        before_id: Option<String>,
+        limit: u32,
+    ) -> Result<wire::SessionHistory, String> {
+        let request = self
+            .request(id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+        let op_id = uuid::Uuid::new_v4().to_string();
+        let mut events = self.history_events.subscribe();
+        self.send(ClientMsg::DesktopV7(Box::new(
+            DesktopOp::PopupSessionHistoryGet {
+                request: request.clone(),
+                op_id: op_id.clone(),
+                before_ms,
+                before_id,
+                limit,
+            },
+        )))?;
+        let result = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match events.recv().await {
+                    Ok(DesktopEvent::PopupSessionHistoryResult {
+                        request: ev_req,
+                        op_id: ev_op,
+                        page,
+                        error,
+                    }) if ev_req == request && ev_op == op_id => {
+                        return Ok::<_, String>((page, error));
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return Err("remote session history channel closed".into()),
+                }
+            }
+        })
+        .await
+        .map_err(|_| "remote session history request timed out".to_string())??;
+        let (page, error) = result;
+        if let Some(err) = error {
+            return Err(err);
+        }
+        let page = page.ok_or_else(|| "remote session history response was empty".to_string())?;
+        if self.request(id).is_ok() {
+            let mut meta = self.remote_history_asset_meta.lock().unwrap();
+            let mut inline_map = self.remote_history_inline_assets.lock().unwrap();
+            for exchange in &page.items {
+                for pic in &exchange.pictures {
+                    meta.insert((id.to_owned(), pic.asset_id.clone()), pic.clone());
+                }
+                for q in &exchange.qs {
+                    for pic in &q.pictures {
+                        meta.insert((id.to_owned(), pic.asset_id.clone()), pic.clone());
+                    }
+                }
+                for inline in &exchange.inline_assets {
+                    if let Some(asset) = inline.asset.as_ref() {
+                        meta.insert((id.to_owned(), asset.asset_id.clone()), asset.clone());
+                    }
+                }
+                if !exchange.inline_assets.is_empty() {
+                    inline_map.insert(
+                        (id.to_owned(), exchange.id.clone()),
+                        exchange.inline_assets.clone(),
+                    );
+                }
+            }
+        }
+        Ok(page)
+    }
+
+    pub fn cached_remote_history_preview_file(
+        &self,
+        id: &str,
+        asset_id: &str,
+    ) -> Result<FileAttachment, String> {
+        let _ = self
+            .request(id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+        let asset = self
+            .remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .get(&(id.to_owned(), asset_id.to_owned()))
+            .cloned()
+            .ok_or_else(|| "unknown remote history attachment".to_string())?;
+        let path = self
+            .remote_history_assets
+            .lock()
+            .unwrap()
+            .get(&(id.to_owned(), asset_id.to_owned()))
+            .cloned()
+            .filter(|path| path.is_file())
+            .ok_or_else(|| "remote history attachment has not been downloaded yet".to_string())?;
+        Ok(FileAttachment {
+            path: path.to_string_lossy().into_owned(),
+            name: asset.name,
+            size: asset.size,
+            is_image: asset.is_image,
+        })
+    }
+
+    pub async fn resolve_remote_history_preview_file(
+        &self,
+        id: &str,
+        asset_id: &str,
+        generation: u64,
+    ) -> Result<FileAttachment, String> {
+        let request = self
+            .request(id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+        let asset = self
+            .remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .get(&(id.to_owned(), asset_id.to_owned()))
+            .cloned()
+            .ok_or_else(|| "unknown remote history attachment".to_string())?;
+        if asset.gone {
+            return Err("remote attachment is no longer available".into());
+        }
+        if asset.too_large {
+            return Err("remote attachment exceeds transfer limit".into());
+        }
+        let cache_key = (id.to_owned(), asset_id.to_owned());
+        if let Some(existing) = self
+            .remote_history_assets
+            .lock()
+            .unwrap()
+            .get(&cache_key)
+            .cloned()
+        {
+            if existing.is_file() {
+                return Ok(FileAttachment {
+                    path: existing.to_string_lossy().into_owned(),
+                    name: asset.name,
+                    size: asset.size,
+                    is_image: asset.is_image,
+                });
+            }
+        }
+        let mut events = self.history_events.subscribe();
+        self.send(ClientMsg::DesktopV7(Box::new(
+            DesktopOp::PopupSessionHistoryAssetGet {
+                request: request.clone(),
+                asset_id: asset_id.to_owned(),
+                generation,
+                variant: None,
+            },
+        )))?;
+        let event = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match events.recv().await {
+                    Ok(DesktopEvent::PopupSessionHistoryAssetResult {
+                        request: ev_req,
+                        asset_id: ev_asset,
+                        generation: ev_gen,
+                        data,
+                        error,
+                        ..
+                    }) if ev_req == request && ev_asset == asset_id && ev_gen == generation => {
+                        return Ok::<_, String>((data, error));
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return Err("remote history attachment channel closed".into()),
+                }
+            }
+        })
+        .await
+        .map_err(|_| "remote attachment download timed out".to_string())??;
+        let (data, error) = event;
+        if let Some(err) = error {
+            return Err(err);
+        }
+        let encoded = data.ok_or_else(|| "remote attachment response was empty".to_string())?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&encoded)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > wire::MAX_ASSET_BYTES {
+            return Err("remote attachment exceeds size limit".into());
+        }
+        let asset_hash = format!("{:x}", Sha256::digest(asset_id.as_bytes()));
+        let dir = self
+            .remote_request_dir(id)
+            .join("history")
+            .join(&asset_hash[..24]);
+        let file_name = sanitized_preview_filename(&asset.name, 0);
+        let path = write_private_preview_file(&dir, &file_name, &bytes)?;
+        let still_pending = self.commit_remote_history_asset(id, asset_id.to_owned(), path.clone());
+        if !still_pending {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err("popup request is no longer pending".into());
+        }
+        Ok(FileAttachment {
+            path: path.to_string_lossy().into_owned(),
+            name: asset.name,
+            size: bytes.len() as u64,
+            is_image: asset.is_image,
+        })
+    }
+
+    pub fn resolve_remote_history_inline_link(
+        &self,
+        id: &str,
+        exchange_id: &str,
+        raw_path: &str,
+    ) -> Result<crate::app::linked_files::Linked, String> {
+        use crate::app::linked_files::Linked;
+        let _ = self
+            .request(id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+        let norm = crate::inline_links::normalize_inline_href(raw_path)
+            .ok_or_else(|| "file does not exist on origin Mac".to_string())?;
+        let inline_assets = self
+            .remote_history_inline_assets
+            .lock()
+            .unwrap()
+            .get(&(id.to_owned(), exchange_id.to_owned()))
+            .cloned()
+            .unwrap_or_default();
+        let entry = inline_assets
+            .iter()
+            .find(|item| item.ref_keys.iter().any(|key| key == &norm.ref_key))
+            .ok_or_else(|| "file does not exist on origin Mac".to_string())?;
+        match entry.status {
+            wire::InlineAssetStatus::File => {
+                let asset = entry
+                    .asset
+                    .as_ref()
+                    .ok_or_else(|| "remote inline asset unavailable".to_string())?;
+                if asset.gone {
+                    return Err("file is no longer available on origin Mac".into());
+                }
+                if asset.too_large {
+                    return Err("file exceeds 10 MB transfer limit".into());
+                }
+                Ok(Linked::File {
+                    index: 0,
                     file: FileAttachment {
                         path: asset.asset_id.clone(),
                         name: asset.name.clone(),
@@ -1308,6 +1592,156 @@ mod tests {
         std::fs::remove_file(&file.path).unwrap();
         assert!(inbox
             .cached_remote_preview_file("remote/r-note", 0)
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_session_history_fetches_page_caches_picture_and_resolves_inline_link() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let show = sample_remote_show("remote/r-hist", true, "ask");
+        let expected_ref = show.remote_ref().unwrap();
+        inbox.insert_for_test(show);
+
+        let history_tx = inbox.history_events.clone();
+        let responder = tokio::spawn(async move {
+            let msg = rx.recv().await.unwrap();
+            let ClientMsg::DesktopV7(op) = msg else {
+                panic!("expected DesktopV7");
+            };
+            let DesktopOp::PopupSessionHistoryGet { op_id, limit, .. } = *op else {
+                panic!("expected PopupSessionHistoryGet");
+            };
+            assert_eq!(limit, 5);
+            let pic = wire::AssetRef {
+                asset_id: "hp:ex-1:m:0".into(),
+                name: "diagram.png".into(),
+                size: 4,
+                mime: "image/png".into(),
+                is_image: true,
+                thumb: None,
+                too_large: false,
+                gone: false,
+                preview: false,
+                project_file_links: false,
+                sha256: None,
+            };
+            let inline_doc = wire::AssetRef {
+                asset_id: "hi:ex-1:0".into(),
+                name: "spec.md".into(),
+                size: 6,
+                mime: "text/markdown".into(),
+                is_image: false,
+                thumb: None,
+                too_large: false,
+                gone: false,
+                preview: false,
+                project_file_links: false,
+                sha256: None,
+            };
+            let _ = history_tx.send(DesktopEvent::PopupSessionHistoryResult {
+                request: expected_ref.clone(),
+                op_id: op_id.clone(),
+                page: Some(wire::SessionHistory {
+                    req_id: op_id,
+                    agent_key: "claude:s1".into(),
+                    items: vec![wire::SessionExchange {
+                        id: "ex-1".into(),
+                        at: 1000,
+                        channel: "popup".into(),
+                        markdown: true,
+                        message: "See [spec](docs/spec.md)".into(),
+                        attachments: 1,
+                        pictures: vec![pic],
+                        qs: Vec::new(),
+                        notes: 0,
+                        attachment_annotations: Vec::new(),
+                        r#async: false,
+                        away_report: false,
+                        note_reply: None,
+                        inline_assets: vec![wire::InlineAssetRef {
+                            ref_keys: vec![
+                                crate::inline_links::normalize_inline_href("docs/spec.md")
+                                    .unwrap()
+                                    .ref_key,
+                            ],
+                            status: wire::InlineAssetStatus::File,
+                            asset: Some(inline_doc),
+                            name: Some("spec.md".into()),
+                        }],
+                        refs: Vec::new(),
+                    }],
+                    more: false,
+                    title_history: Vec::new(),
+                }),
+                error: None,
+            });
+
+            // Second IPC call downloads the history picture on demand.
+            let msg2 = rx.recv().await.unwrap();
+            let ClientMsg::DesktopV7(op2) = msg2 else {
+                panic!("expected DesktopV7");
+            };
+            let DesktopOp::PopupSessionHistoryAssetGet {
+                asset_id,
+                generation,
+                ..
+            } = *op2
+            else {
+                panic!("expected PopupSessionHistoryAssetGet");
+            };
+            assert_eq!(asset_id, "hp:ex-1:m:0");
+            assert_eq!(generation, 1);
+            let _ = history_tx.send(DesktopEvent::PopupSessionHistoryAssetResult {
+                request: expected_ref,
+                asset_id,
+                generation,
+                data: Some(base64::engine::general_purpose::STANDARD.encode(b"PNG!")),
+                variant: None,
+                error: None,
+            });
+        });
+
+        let page = inbox
+            .remote_session_history_get("remote/r-hist", 2000, None, 5)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "ex-1");
+
+        let linked = inbox
+            .resolve_remote_history_inline_link("remote/r-hist", "ex-1", "docs/spec.md")
+            .unwrap();
+        assert!(matches!(
+            linked,
+            crate::app::linked_files::Linked::File { index: 0, ref file } if file.path == "hi:ex-1:0" && file.name == "spec.md"
+        ));
+
+        let file = inbox
+            .resolve_remote_history_preview_file("remote/r-hist", "hp:ex-1:m:0", 1)
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"PNG!");
+        assert_eq!(
+            inbox
+                .cached_remote_history_preview_file("remote/r-hist", "hp:ex-1:m:0")
+                .unwrap()
+                .path,
+            file.path
+        );
+
+        // Unknown asset ids not returned by Origin are rejected.
+        assert!(inbox
+            .resolve_remote_history_preview_file("remote/r-hist", "hp:evil:m:0", 2)
+            .await
+            .is_err());
+
+        // Cleanup removes the cached file and metadata.
+        inbox.clear_remote_assets_for("remote/r-hist");
+        assert!(!Path::new(&file.path).exists());
+        assert!(inbox
+            .cached_remote_history_preview_file("remote/r-hist", "hp:ex-1:m:0")
             .is_err());
     }
 }

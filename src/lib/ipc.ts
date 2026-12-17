@@ -39,6 +39,7 @@ import type {
   ForkTaskInit,
   PopupInit,
   PopupInboxSnapshot,
+  PopupSessionHistoryPage,
   PermissionDiffModel,
   PopupSoundSupport,
   PushedAgent,
@@ -235,6 +236,30 @@ export const openPath = (path: string, requestId?: string) => invoke<void>("open
  */
 export const popupPreviewLink = (requestId: string, path: string) =>
   invoke<LinkedFile>("popup_preview_link", { requestId, path });
+
+export const popupSessionHistory = (
+  requestId: string,
+  beforeMs: number,
+  beforeId?: string | null,
+  limit = 5,
+) =>
+  invoke<PopupSessionHistoryPage>("popup_session_history", {
+    requestId,
+    beforeMs,
+    beforeId: beforeId ?? null,
+    limit,
+  });
+
+export const popupRemoteHistoryLink = (
+  requestId: string,
+  exchangeId: string,
+  path: string,
+) =>
+  invoke<LinkedFile>("popup_remote_history_link", {
+    requestId,
+    exchangeId,
+    path,
+  });
 
 export const previewAttachments = (paths: string[], index: number) =>
   invoke<void>("preview_attachments", { paths, index });

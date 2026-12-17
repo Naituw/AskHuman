@@ -158,6 +158,10 @@ impl LinkedFiles {
     pub fn forget(&self, owner: &str) {
         let mut inner = self.0.lock().unwrap();
         inner.popup.remove(owner);
+        let history_prefix = format!("{}{owner}::", super::attachment_owner::POPUP_HISTORY_PREFIX);
+        inner
+            .popup
+            .retain(|key, _| !key.starts_with(&history_prefix));
         if inner.history.as_ref().is_some_and(|(id, _)| id == owner) {
             inner.history = None;
         }
@@ -335,5 +339,26 @@ mod tests {
     fn tidy_never_climbs_above_the_root() {
         assert_eq!(tidy(Path::new("/a/b/../../../c")), PathBuf::from("/c"));
         assert_eq!(tidy(Path::new("/a/./b")), PathBuf::from("/a/b"));
+    }
+
+    #[test]
+    fn forget_clears_popup_history_linked_files_for_that_request() {
+        let linked = LinkedFiles::default();
+        linked.add("req-1", &[], file("/a/live.md")).unwrap();
+        linked
+            .add("popup-history:req-1::e1", &[], file("/a/old.md"))
+            .unwrap();
+        linked
+            .add("popup-history:req-2::e2", &[], file("/a/keep.md"))
+            .unwrap();
+
+        linked.forget("req-1");
+
+        assert!(linked.of("req-1").is_empty());
+        assert!(linked.of("popup-history:req-1::e1").is_empty());
+        assert_eq!(
+            linked.of("popup-history:req-2::e2"),
+            vec![file("/a/keep.md")]
+        );
     }
 }

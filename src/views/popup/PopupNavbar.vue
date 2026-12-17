@@ -78,6 +78,7 @@ const {
   todosShortcutAvailable,
   onTodosShortcut,
   openHistoryWindow,
+  sessionHistory,
   openSettingsWindow,
 } = usePopupContext();
 
@@ -112,12 +113,22 @@ function toggleMore(event: MouseEvent) {
   const { right, bottom } = anchor.getBoundingClientRect();
   more.value = more.value ? null : { anchor, x: right, y: bottom + 4 };
 }
+const sessionHistoryOpen = computed(() => !!sessionHistory?.open.value);
 const headerTools = computed<SessionTool[]>(() => ["history", ...(todosShortcutAvailable?.value ? ["todos" as const] : [])]);
-const toolLabel = (tool: SessionTool) => t(`popup.sessionTools.${tool}`);
+const toolLabel = (tool: SessionTool) => {
+  if (tool === "history" && sessionHistory) {
+    return t(sessionHistoryOpen.value ? "popup.sessionHistory.hide" : "popup.sessionHistory.show");
+  }
+  return t(`popup.sessionTools.${tool}`);
+};
 function chooseTool(tool: SessionTool) {
   more.value = null;
-  if (tool === "history") openHistoryWindow?.();
-  else if (tool === "todos") void onTodosShortcut?.();
+  if (tool === "history") {
+    if (sessionHistory) void sessionHistory.toggle();
+    else openHistoryWindow?.();
+  } else if (tool === "todos") {
+    void onTodosShortcut?.();
+  }
 }
 // A page that stops being the open one takes its menu with it.
 watch(() => popupActive?.value, active => { if (!active) more.value = null; });
@@ -171,7 +182,18 @@ const titles = useSessionTitleTimeline({
         </button>
       </SourcePopover>
       <span class="heading-tools" :class="{ joined: !!projectName }">
-        <button v-for="tool in headerTools" :key="tool" type="button" class="heading-tool" :data-session-tool="tool" :aria-label="toolLabel(tool)" :title="toolLabel(tool)" @click="chooseTool(tool)">
+        <button
+          v-for="tool in headerTools"
+          :key="tool"
+          type="button"
+          class="heading-tool"
+          :class="{ active: tool === 'history' && sessionHistoryOpen }"
+          :data-session-tool="tool"
+          :aria-label="toolLabel(tool)"
+          :aria-pressed="tool === 'history' ? sessionHistoryOpen : undefined"
+          :title="toolLabel(tool)"
+          @click="chooseTool(tool)"
+        >
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="SESSION_TOOL_ICONS[tool]" /></svg>
         </button>
       </span>
@@ -408,9 +430,11 @@ const titles = useSessionTitleTimeline({
         </button>
         <button
           class="nav-btn"
+          :class="{ active: sessionHistoryOpen }"
           type="button"
-          :title="t('popup.nav.history')"
-          @click="openHistoryWindow"
+          :aria-pressed="sessionHistoryOpen"
+          :title="sessionHistory ? t(sessionHistoryOpen ? 'popup.sessionHistory.hide' : 'popup.sessionHistory.show') : t('popup.nav.history')"
+          @click="sessionHistory ? sessionHistory.toggle() : openHistoryWindow?.()"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 3v5h5" />

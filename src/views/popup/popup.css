@@ -10,7 +10,7 @@
   overflow: hidden;
 }
 .popup-shell { position: relative; display: grid; height: 100vh; overflow: hidden; }
-.popup-main { grid-area: main; height: 100%; min-width: 0; min-height: 0; container-type: inline-size; }
+.popup-main { grid-area: main; position: relative; height: 100%; min-width: 0; min-height: 0; container-type: inline-size; }
 .attachment-preview { grid-area: preview; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); container-type: inline-size; }
 .attachment-preview-toolbar { display: flex; align-items: center; gap: 6px; flex: 0 0 48px; min-width: 0; padding: 0 10px; border-bottom: var(--hairline) solid var(--border); white-space: nowrap; overflow-x: auto; }
 .attachment-preview-title { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
@@ -3387,4 +3387,737 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   background: color-mix(in srgb, var(--accent-annotation) 16%, transparent) !important;
   box-shadow: inset 3px 0 0 var(--accent-annotation);
   cursor: pointer;
+}
+
+/* ===== Preview origin subtitle & read-only document annotation popover ===== */
+.attachment-preview-name-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 0 1 auto;
+  line-height: 1.25;
+}
+.attachment-preview-origin {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-preview .doc-an-readonly {
+  width: min(320px, calc(100% - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.doc-an-ro-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent-annotation);
+}
+.doc-an-ro-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.doc-an-ro-close:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+.doc-an-ro-text {
+  margin: 0;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ===== Inline Session History Thread (Read-Only Native Thread) ===== */
+.nav-btn.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.sh-thread {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.sh-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 0 10px;
+  margin-bottom: 14px;
+  border-bottom: var(--hairline) solid var(--border);
+  user-select: none;
+}
+.sh-topbar-left,
+.sh-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sh-status-text {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.sh-error-text {
+  font-size: 11.5px;
+  color: #ff453a;
+  overflow-wrap: anywhere;
+}
+.sh-tb-btn {
+  appearance: none;
+  border: var(--hairline) solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 560;
+  padding: 4px 8px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.sh-tb-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+.sh-tb-btn.sh-load-more {
+  border-color: var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  padding: 4px 11px;
+  border-radius: 999px;
+}
+.sh-tb-btn.sh-load-more:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+.sh-tb-btn.sh-tb-retry {
+  color: var(--accent);
+}
+.sh-tb-btn svg {
+  width: 12.5px;
+  height: 12.5px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sh-list {
+  display: flex;
+  flex-direction: column;
+}
+.sh-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-bottom: 20px;
+}
+.sh-turn + .sh-turn {
+  padding-top: 18px;
+  border-top: var(--hairline) solid var(--border);
+}
+.sh-turn.is-away .sh-msg-area {
+  opacity: 0.78;
+}
+.sh-head {
+  user-select: none;
+}
+.sh-head .note-tag.sh-away-tag {
+  color: var(--away-ink);
+  background: color-mix(in srgb, var(--away) 12%, transparent);
+}
+.sh-channel {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.sh-tools {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sh-tool-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 540;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sh-tool-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+.sh-an-chip {
+  appearance: none;
+  border: var(--hairline) solid color-mix(in srgb, var(--accent-annotation) 30%, transparent);
+  background: color-mix(in srgb, var(--accent-annotation) 9%, transparent);
+  color: var(--accent-annotation);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.sh-an-chip:hover {
+  background: color-mix(in srgb, var(--accent-annotation) 17%, transparent);
+}
+.sh-an-chip svg {
+  width: 11.5px;
+  height: 11.5px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sh-msg-area {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.sh-msg-wrap {
+  position: relative;
+  min-width: 0;
+}
+/* Clamp tall messages to folded height on frame 0 before mount measurement settles, preventing
+   an initial unfolded-to-folded height collapse that would shift scroll position in WebKit. */
+.sh-msg-wrap.is-premeasure {
+  max-height: 156px;
+  overflow: hidden;
+}
+/* Generous ~5-6 line clipped preview for long historical messages. */
+.sh-msg-wrap.is-clipped {
+  max-height: 156px;
+  overflow: hidden;
+  cursor: pointer;
+}
+.sh-msg-wrap.is-clipped::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  background: linear-gradient(transparent, var(--sh-surface, var(--bg)) 92%);
+  pointer-events: none;
+}
+.sh-fold-bar {
+  display: flex;
+  align-items: center;
+  margin-top: -4px;
+}
+.sh-expand-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  padding: 2px 6px 2px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.sh-expand-link:hover {
+  color: var(--accent);
+}
+.sh-expand-link svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sh-att-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sh-att-chip {
+  position: relative;
+  appearance: none;
+  border: var(--hairline) solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  max-width: 260px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.sh-att-chip:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.sh-att-chip.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.sh-att-chip svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  stroke: var(--text-secondary);
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sh-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-att-chip small {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  flex: none;
+}
+.sh-att-chip .att-an-badge {
+  position: static;
+  margin-left: 2px;
+}
+.sh-att-thumb {
+  position: relative;
+  appearance: none;
+  border: var(--hairline) solid var(--border);
+  background: var(--bg-elevated);
+  padding: 0;
+  width: 104px;
+  height: 68px;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 120ms ease;
+}
+.sh-att-thumb:hover,
+.sh-att-thumb.active {
+  border-color: var(--accent);
+}
+.sh-att-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sh-att-thumb-fallback {
+  font-size: 10px;
+  color: var(--text-secondary);
+  padding: 6px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sh-att-thumb-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 5px;
+  font-size: 9.5px;
+  color: #fff;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.7));
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sh-att-thumb .att-an-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.sh-meta-pill {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.sh-qa-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.sh-q-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sh-q-block + .sh-q-block {
+  padding-top: 10px;
+  border-top: var(--hairline) solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+.sh-q-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.sh-q-prompt {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 560;
+}
+.sh-options-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: var(--hairline) solid var(--border);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  overflow: hidden;
+}
+.sh-opt-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+.sh-opt-row + .sh-opt-row {
+  border-top: var(--hairline) solid var(--border);
+}
+.sh-opt-row.selected {
+  background: color-mix(in srgb, var(--accent) 8.5%, transparent);
+  color: var(--text-primary);
+  font-weight: 510;
+}
+.sh-opt-check {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border-radius: 4px;
+  border: 1.5px solid var(--control-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  flex: none;
+}
+.sh-opt-row.selected .sh-opt-check {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.sh-opt-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sh-rec-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 6px;
+  color: var(--rec-badge-fg);
+  background: color-mix(in srgb, var(--accent-green) 14%, transparent);
+  vertical-align: 1px;
+}
+.sh-opt-more {
+  appearance: none;
+  border: 0;
+  border-top: var(--hairline) solid var(--border);
+  background: transparent;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  padding: 6px 12px 6px 36px;
+  cursor: pointer;
+}
+.sh-opt-more:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+}
+.sh-reply-text {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: var(--hairline) solid color-mix(in srgb, var(--border) 85%, transparent);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sh-reply-text.is-note {
+  border-color: color-mix(in srgb, var(--note) 26%, transparent);
+  background: color-mix(in srgb, var(--note) 7%, transparent);
+}
+.sh-reply-text.is-away {
+  border-color: color-mix(in srgb, var(--away) 26%, transparent);
+  background: color-mix(in srgb, var(--away) 7%, transparent);
+}
+.sh-note-received {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--note-ink);
+  background: color-mix(in srgb, var(--note) 14%, transparent);
+}
+.sh-note-received svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sh-unanswered {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+/* Current request divider */
+.sh-current-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 12px;
+  user-select: none;
+}
+.sh-current-divider::before,
+.sh-current-divider::after {
+  content: "";
+  flex: 1;
+  height: var(--hairline);
+  background: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+.sh-current-divider span {
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--accent);
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sh-current-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Floating return capsule (bottom-center of main pane) */
+.sh-return-capsule {
+  position: absolute;
+  left: 50%;
+  bottom: 68px;
+  transform: translateX(-50%);
+  z-index: 16;
+  appearance: none;
+  border: var(--hairline) solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: var(--surface-overlay);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 999px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.08);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.sh-return-capsule:hover {
+  color: var(--accent);
+}
+.sh-return-capsule svg {
+  width: 13px;
+  height: 13px;
+  stroke: var(--accent);
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sh-return-fade-enter-active,
+.sh-return-fade-leave-active {
+  transition: opacity 170ms ease, transform 190ms cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+.sh-return-fade-enter-from,
+.sh-return-fade-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 10px);
+}
+
+/* Floating read-only annotation popover & jump list */
+.sh-an-popover {
+  position: fixed;
+  z-index: 80;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  max-height: min(360px, calc(100vh - 32px));
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-overlay);
+  border: var(--hairline) solid color-mix(in srgb, var(--accent-annotation) 30%, var(--border));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sh-an-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent-annotation);
+}
+.sh-an-pop-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.sh-an-pop-close:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+.sh-an-pop-note {
+  margin: 0;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sh-an-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sh-an-pop-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 7px;
+  text-align: left;
+  font: inherit;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.sh-an-pop-item:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+.sh-an-pop-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sh-an-pop-item-head {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-an-pop-item-head.is-att {
+  color: var(--accent-annotation);
+  font-weight: 600;
+}
+.sh-an-pop-item-note {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sh-an-pop-remote-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
 }

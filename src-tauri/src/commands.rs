@@ -2581,6 +2581,142 @@ pub fn preview_attachments(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "origin",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PopupSessionHistoryPage {
+    Local {
+        items: Vec<crate::history::HistoryEntry>,
+        more: bool,
+        history_enabled: bool,
+    },
+    Remote {
+        items: Vec<crate::ios::wire::SessionExchange>,
+        more: bool,
+    },
+}
+
+/// Paginated earlier exchanges for the session of one Popup request (Ask, Note, or Confirm).
+/// Local requests return full desktop `HistoryEntry` records; remote Mac requests forward through
+/// the origin Mac's `history.session.get` wire protocol.
+#[tauri::command]
+pub async fn popup_session_history(
+    window: tauri::Window,
+    request_id: String,
+    before_ms: i64,
+    before_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<PopupSessionHistoryPage, String> {
+    let target = crate::app::popup_preview::assigned_session_target(&window, &request_id, false)?;
+    let clamped = limit
+        .unwrap_or(5)
+        .clamp(1, crate::ios::wire::SESSION_HISTORY_PAGE_MAX as u32);
+    if target.is_remote {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or("popup inbox is unavailable")?;
+        let page = inbox
+            .remote_session_history_get(&request_id, before_ms, before_id, clamped)
+            .await?;
+        return Ok(PopupSessionHistoryPage::Remote {
+            items: page.items,
+            more: page.more,
+        });
+    }
+    let page = tauri::async_runtime::spawn_blocking(move || {
+        let history_enabled = crate::config::AppConfig::load_without_secrets()
+            .general
+            .history_limit
+            > 0;
+        if !history_enabled {
+            return PopupSessionHistoryPage::Local {
+                items: Vec::new(),
+                more: false,
+                history_enabled: false,
+            };
+        }
+        let found = if let (Some(kind), Some(sid)) = (
+            target
+                .agent_kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            target
+                .agent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            crate::history::sends_for_session_before(
+                kind,
+                sid,
+                before_ms,
+                before_id.as_deref(),
+                clamped as usize,
+            )
+        } else if let Some(mcp_id) = target
+            .mcp_instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if target.project.is_empty() {
+                crate::history::SendsPage {
+                    entries: Vec::new(),
+                    more: false,
+                }
+            } else {
+                crate::history::sends_for_mcp_instance_before(
+                    mcp_id,
+                    &target.project,
+                    before_ms,
+                    before_id.as_deref(),
+                    clamped as usize,
+                )
+            }
+        } else {
+            crate::history::SendsPage {
+                entries: Vec::new(),
+                more: false,
+            }
+        };
+        PopupSessionHistoryPage::Local {
+            items: found.entries,
+            more: found.more,
+            history_enabled: true,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(page)
+}
+
+/// Resolve a clicked Markdown file link inside a remote historical exchange against the origin
+/// Mac's `inline_assets` metadata cached when that page was fetched.
+#[tauri::command]
+pub fn popup_remote_history_link(
+    window: tauri::Window,
+    request_id: String,
+    exchange_id: String,
+    path: String,
+) -> Result<crate::app::linked_files::Linked, String> {
+    if window.label() != crate::app::attachment_owner::POPUP {
+        return Err("attachment preview is unavailable in this window".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or_else(|| "attachment preview is unavailable in this window".to_string())?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    inbox.resolve_remote_history_inline_link(&request_id, &exchange_id, &path)
+}
+
 /// Read only an attachment assigned to the owner, off the GUI thread.
 #[tauri::command]
 pub async fn popup_preview_read(
@@ -2617,11 +2753,23 @@ pub async fn popup_preview_read(
         if !epoch.current(&request_id, generation) {
             return Err("stale attachment read".into());
         }
-        let file = inbox
-            .resolve_remote_preview_file(&request_id, index, generation, None)
-            .await?;
+        let underlying = crate::app::attachment_owner::underlying_request_id(&request_id);
+        let file = if let Some((req_id, asset_id)) =
+            crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id)
+        {
+            if index != 0 {
+                return Err("invalid attachment index".into());
+            }
+            inbox
+                .resolve_remote_history_preview_file(req_id, asset_id, generation)
+                .await?
+        } else {
+            inbox
+                .resolve_remote_preview_file(&request_id, index, generation, None)
+                .await?
+        };
         if !inbox.active(&request_id) || !epoch.current(&request_id, generation) {
-            inbox.cancel_remote_read(&request_id, generation);
+            inbox.cancel_remote_read(underlying, generation);
             return Err("stale attachment read".into());
         }
         file.path
@@ -2858,7 +3006,8 @@ pub fn popup_preview_cancel_read(
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
         {
-            inbox.cancel_remote_read(&request_id, generation);
+            let underlying = crate::app::attachment_owner::underlying_request_id(&request_id);
+            inbox.cancel_remote_read(underlying, generation);
         }
     }
     Ok(())
@@ -2870,6 +3019,9 @@ pub async fn popup_preview_thumbnail(
     index: usize,
 ) -> Result<Option<String>, String> {
     if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
+            return Ok(None);
+        }
         let inbox = window
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
@@ -2954,6 +3106,9 @@ pub async fn popup_preview_link(
             .ok_or_else(|| "attachment preview is unavailable in this window".to_string())?;
         if !inbox.active(&request_id) {
             return Err("Popup request is not active".into());
+        }
+        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
+            return Err("remote history link requires exchange context".into());
         }
         return inbox.resolve_remote_inline_link(&request_id, &path);
     }

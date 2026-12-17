@@ -36,7 +36,7 @@ const { t } = useI18n();
 const persistent = useWorkspace();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
-  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, previewList, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
+  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, previewOriginLabel, remote, previewList, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
   activeBlock, blockMode, isInlineBlockPreview, activeTodoId, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
   attachmentAnnotations } = useAttachmentPanelContext();
@@ -281,6 +281,7 @@ interface DocEditorState {
 
 const docSelection = ref<PendingDocSelection | null>(null);
 const docEditor = ref<DocEditorState | null>(null);
+const docReadonlyNote = ref<{ number: number; quote: string; note: string; top: number } | null>(null);
 const docEditorCard = ref<HTMLElement | null>(null);
 const docEditorInput = ref<HTMLTextAreaElement | null>(null);
 const docEditorPos = ref<{ x: number; y: number } | null>(null);
@@ -564,7 +565,17 @@ function openDocEditorById(noteId: number) {
 
 function openDiffLineAnnotation(lineNumber: number) {
   const hit = currentDocNotes.value.find((n) => n.lineStart && lineNumber >= n.lineStart && lineNumber <= (n.lineEnd ?? n.lineStart));
-  if (hit) openDocEditorById(hit.id);
+  if (!hit) return;
+  if (canAnnotateAttachment.value) {
+    openDocEditorById(hit.id);
+  } else if (attachmentAnnotations?.readonly) {
+    docReadonlyNote.value = {
+      number: currentDocNotes.value.indexOf(hit) + 1,
+      quote: hit.quote,
+      note: hit.note,
+      top: (body.value?.scrollTop ?? 0) + 12,
+    };
+  }
 }
 
 function saveDocEditor() {
@@ -616,14 +627,33 @@ function onDocEditorKeydown(event: KeyboardEvent) {
 function onBodyClick(event: MouseEvent) {
   const target = event.target as Element | null;
   const markEl = target?.closest<HTMLElement>(`mark[${annotationsEngine.ID_ATTR}]`);
-  if (markEl && canAnnotateAttachment.value) {
+  if (markEl) {
     const id = Number(markEl.getAttribute(annotationsEngine.ID_ATTR));
     if (Number.isInteger(id)) {
-      event.preventDefault();
-      event.stopPropagation();
-      openDocEditorById(id);
-      return;
+      if (canAnnotateAttachment.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        openDocEditorById(id);
+        return;
+      }
+      if (attachmentAnnotations?.readonly) {
+        event.preventDefault();
+        event.stopPropagation();
+        const hit = currentDocNotes.value.find((n) => n.id === id);
+        if (hit) {
+          docReadonlyNote.value = {
+            number: currentDocNotes.value.indexOf(hit) + 1,
+            quote: hit.quote,
+            note: hit.note,
+            top: (body.value?.scrollTop ?? 0) + 12,
+          };
+        }
+        return;
+      }
     }
+  }
+  if (docReadonlyNote.value && !target?.closest(".doc-an-readonly")) {
+    docReadonlyNote.value = null;
   }
   if (docEditor.value && !target?.closest(".doc-an-editor, .doc-an-fab") && !docEditor.value.draft.trim()) {
     docEditor.value = null;
@@ -691,6 +721,12 @@ function onPanelKeydown(event: KeyboardEvent) {
       event.stopPropagation();
       return;
     }
+    if (docReadonlyNote.value) {
+      docReadonlyNote.value = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (attachmentAnnotations?.activeMarkId.value) {
       attachmentAnnotations.activeMarkId.value = null;
       event.preventDefault();
@@ -737,6 +773,9 @@ function onPanelKeydown(event: KeyboardEvent) {
   }
 }
 
+watch([previewKey, raw], () => {
+  docReadonlyNote.value = null;
+});
 const documentImages = computed(() => {
   if (isRemoteAttachment.value || activeBlock.value || !previewFile.value || !ownerProject?.value) return;
   return { directory: directoryOf(previewFile.value.path), project: ownerProject.value, requestId: ownerId.value };
@@ -805,7 +844,10 @@ function markdownContextMenu(event: MouseEvent) {
           <span>{{ previewName }}</span>
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.4 3.5-3.4" /></svg>
         </button>
-        <span v-else class="attachment-preview-name" :title="previewName || t('popup.replyImage')" data-tauri-drag-region>{{ previewName || t('popup.replyImage') }}</span>
+        <span v-else class="attachment-preview-name-stack" data-tauri-drag-region>
+          <span class="attachment-preview-name" :title="previewName || t('popup.replyImage')" data-tauri-drag-region>{{ previewName || t('popup.replyImage') }}</span>
+          <span v-if="previewOriginLabel" class="attachment-preview-origin" :title="previewOriginLabel" data-tauri-drag-region>{{ previewOriginLabel }}</span>
+        </span>
         <span v-if="!isInlineBlockPreview && (!persistent || canToggle)" class="attachment-preview-mode-slot" data-tauri-drag-region>
           <button v-if="canToggle" type="button" class="attachment-preview-mode" @click="toggleRaw">{{ t(raw ? 'popup.preview.rendered' : 'popup.preview.raw') }}</button>
         </span>
@@ -980,6 +1022,23 @@ function markdownContextMenu(event: MouseEvent) {
         </svg>
         {{ docSelection.overlapId !== null ? t('popup.annotations.edit') : t('popup.annotations.add') }}
       </button>
+
+      <!-- Read-only document annotation popover when viewing historical attachments -->
+      <div
+        v-if="docReadonlyNote && attachmentAnnotations?.readonly"
+        class="doc-an-editor doc-an-readonly"
+        role="dialog"
+        :aria-label="t('popup.annotations.dialog')"
+        :style="{ left: '14px', top: `${docReadonlyNote.top}px` }"
+        @click.stop
+      >
+        <div class="doc-an-ro-head">
+          <span>{{ t('popup.sessionHistory.readonlyAnnotation', { n: docReadonlyNote.number }) }}</span>
+          <button type="button" class="doc-an-ro-close" :aria-label="t('popup.preview.close')" @click="docReadonlyNote = null">×</button>
+        </div>
+        <div class="an-quote">{{ docReadonlyNote.quote }}</div>
+        <pre class="doc-an-ro-text">{{ docReadonlyNote.note }}</pre>
+      </div>
 
       <!-- Inline document annotation editor anchored directly beside the selected passage -->
       <div

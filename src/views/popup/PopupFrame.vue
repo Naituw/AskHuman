@@ -70,6 +70,7 @@ defineProps<{
       >
         <slot name="content" />
       </div>
+      <slot name="floating" />
       <slot name="composer-dock" />
       <slot name="armed-bar" />
       <slot name="file-input" />

@@ -202,6 +202,11 @@ impl Host for DaemonHost {
             Bridge::reply(&state, reply);
         }
     }
+    fn on_remote_session_history(&self, origin: &str, page: &wire::SessionHistory) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::session_history(&state, origin, page);
+        }
+    }
     fn on_remote_interject(&self, reply: RemoteReply<'_>) {
         if let Some(state) = self.state.upgrade() {
             Bridge::reply(&state, reply);

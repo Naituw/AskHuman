@@ -129,6 +129,7 @@ struct HostView {
 }
 
 type AssetTargets = Map<(String, String, Option<String>), Vec<(PopupRef, usize, u64)>>;
+type HistoryAssetTargets = Map<(String, String, Option<String>), Vec<(PopupRef, u64)>>;
 
 #[derive(Default)]
 struct BridgeState {
@@ -145,6 +146,8 @@ struct BridgeState {
     bodies: Map<PopupRef, u64>,
     uploads: Map<(String, String), PopupRef>,
     assets: AssetTargets,
+    history_assets: HistoryAssetTargets,
+    session_history: Map<(String, String), (PopupRef, String)>,
     away_replies: Map<(String, String), tokio::sync::oneshot::Sender<ipc::AwayResult>>,
     /// The edits of the mark or the title of another Mac's session that wait for that Mac's answer, by `(host, client_msg_id)`.
     session_edit_replies:
@@ -259,6 +262,8 @@ fn emit(state: &ServerState, event: DesktopEvent) {
             | DesktopEvent::PopupBodyState { .. }
             | DesktopEvent::PopupAssetResult { .. }
             | DesktopEvent::PopupTodoResult { .. }
+            | DesktopEvent::PopupSessionHistoryResult { .. }
+            | DesktopEvent::PopupSessionHistoryAssetResult { .. }
             | DesktopEvent::UploadResult { .. }
     );
     if popup {
@@ -873,11 +878,13 @@ impl RemoteBridge {
         bytes: &[u8],
     ) {
         use base64::Engine as _;
-        let target = state.remote.inner.lock().unwrap().assets.remove(&(
-            host.into(),
-            id.into(),
-            requested.map(str::to_owned),
-        ));
+        let key = (host.into(), id.into(), requested.map(str::to_owned));
+        let (target, history_target) = {
+            let mut inner = state.remote.inner.lock().unwrap();
+            (inner.assets.remove(&key), inner.history_assets.remove(&key))
+        };
+        let encoded = (target.is_some() || history_target.is_some())
+            .then(|| base64::engine::general_purpose::STANDARD.encode(bytes));
         for (request, index, generation) in target.into_iter().flatten() {
             emit(
                 state,
@@ -886,7 +893,44 @@ impl RemoteBridge {
                     index,
                     generation,
                     variant: variant.map(str::to_owned),
-                    data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                    data: encoded.clone(),
+                    error: None,
+                },
+            );
+        }
+        for (request, generation) in history_target.into_iter().flatten() {
+            emit(
+                state,
+                DesktopEvent::PopupSessionHistoryAssetResult {
+                    request,
+                    asset_id: id.into(),
+                    generation,
+                    variant: variant.map(str::to_owned),
+                    data: encoded.clone(),
+                    error: None,
+                },
+            );
+        }
+    }
+    pub(super) fn session_history(
+        state: &Arc<ServerState>,
+        host: &str,
+        page: &wire::SessionHistory,
+    ) {
+        let target = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .session_history
+            .remove(&(host.into(), page.req_id.clone()));
+        if let Some((request, op_id)) = target {
+            emit(
+                state,
+                DesktopEvent::PopupSessionHistoryResult {
+                    request,
+                    op_id,
+                    page: Some(page.clone()),
                     error: None,
                 },
             );
@@ -945,7 +989,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         );
         return;
     }
-    let (submission, assets, todos) = {
+    let (submission, assets, history_assets, todos, session_history) = {
         let mut inner = state.remote.inner.lock().unwrap();
         let sub_key = format!("{host}/{op}");
         let submission = inner
@@ -963,11 +1007,29 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
             failed.extend(targets.drain(..).map(|target| (target, variant.clone())));
             false
         });
+        let mut failed_history_assets = Vec::new();
+        inner
+            .history_assets
+            .retain(|(origin, id, variant), targets| {
+                if origin != host || id != op {
+                    return true;
+                }
+                failed_history_assets
+                    .extend(targets.drain(..).map(|target| (target, variant.clone())));
+                false
+            });
         let todos = inner
             .todos
             .remove(&(host.into(), op.into()))
             .unwrap_or_default();
-        (submission, failed, todos)
+        let session_history = inner.session_history.remove(&(host.into(), op.into()));
+        (
+            submission,
+            failed,
+            failed_history_assets,
+            todos,
+            session_history,
+        )
     };
     if let Some(request) = submission {
         // Withdraw the unacknowledged popup submission from the durable peer outbox so the user
@@ -1006,13 +1068,38 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         }
         return;
     }
-    if !assets.is_empty() {
+    if let Some((request, op_id)) = session_history {
+        emit(
+            state,
+            DesktopEvent::PopupSessionHistoryResult {
+                request,
+                op_id,
+                page: None,
+                error: Some(reason.into()),
+            },
+        );
+        return;
+    }
+    if !assets.is_empty() || !history_assets.is_empty() {
         for ((request, index, generation), variant) in assets {
             emit(
                 state,
                 DesktopEvent::PopupAssetResult {
                     request,
                     index,
+                    generation,
+                    variant,
+                    data: None,
+                    error: Some(reason.into()),
+                },
+            );
+        }
+        for ((request, generation), variant) in history_assets {
+            emit(
+                state,
+                DesktopEvent::PopupSessionHistoryAssetResult {
+                    request,
+                    asset_id: op.into(),
                     generation,
                     variant,
                     data: None,
@@ -1084,6 +1171,8 @@ impl RemoteBridge {
             // Nothing is answered once the pairing is gone.
             inner.task.retain(|(h, _), _| h != host);
             inner.session_edit_replies.retain(|(h, _), _| h != host);
+            inner.session_history.retain(|(h, _), _| h != host);
+            inner.history_assets.retain(|(h, _, _), _| h != host);
         }
         for id in state.remote.held_ids(&state.registry, host) {
             Self::resolved(
@@ -1153,6 +1242,10 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         }
         inner.assets.retain(|_, targets| {
             targets.retain(|(form, _, gen)| form != r || gen != generation);
+            !targets.is_empty()
+        });
+        inner.history_assets.retain(|_, targets| {
+            targets.retain(|(form, gen)| form != r || gen != generation);
             !targets.is_empty()
         });
         return Ok(());
@@ -1359,6 +1452,121 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 vec![(r.clone(), operation.client_msg_id.clone())],
             );
             g.remote_send(host, operation).await
+        }
+        DesktopOp::PopupSessionHistoryGet {
+            op_id,
+            before_ms,
+            before_id,
+            limit,
+            ..
+        } => {
+            let Some(view) = view.as_ref() else {
+                emit(
+                    state,
+                    DesktopEvent::PopupSessionHistoryResult {
+                        request: r.clone(),
+                        op_id: op_id.clone(),
+                        page: None,
+                        error: Some("waiting for the complete request from Origin".into()),
+                    },
+                );
+                return Ok(());
+            };
+            let Some(agent_key) = view
+                .agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            else {
+                emit(
+                    state,
+                    DesktopEvent::PopupSessionHistoryResult {
+                        request: r.clone(),
+                        op_id: op_id.clone(),
+                        page: Some(wire::SessionHistory::empty(op_id, "")),
+                        error: None,
+                    },
+                );
+                return Ok(());
+            };
+            let key = (host.clone(), op_id.clone());
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .session_history
+                .insert(key.clone(), (r.clone(), op_id.clone()));
+            let get = wire::SessionHistoryGet {
+                req_id: op_id.clone(),
+                agent_key: agent_key.to_string(),
+                before_ms: *before_ms,
+                before_id: before_id.clone(),
+                limit: (*limit).clamp(1, wire::SESSION_HISTORY_PAGE_MAX as u32),
+                pictures: true,
+                inline_assets: true,
+                refs: true,
+            };
+            let sent = g.remote_send(host, &get).await;
+            if let Err(reason) = &sent {
+                if let Some((request, op_id)) = state
+                    .remote
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .session_history
+                    .remove(&key)
+                {
+                    emit(
+                        state,
+                        DesktopEvent::PopupSessionHistoryResult {
+                            request,
+                            op_id,
+                            page: None,
+                            error: Some(reason.clone()),
+                        },
+                    );
+                }
+            }
+            sent
+        }
+        DesktopOp::PopupSessionHistoryAssetGet {
+            asset_id,
+            generation,
+            variant,
+            ..
+        } => {
+            if asset_id.trim().is_empty() {
+                return Err("unknown history asset".into());
+            }
+            let key = (host.clone(), asset_id.clone(), variant.clone());
+            let target = (r.clone(), *generation);
+            {
+                let mut inner = state.remote.inner.lock().unwrap();
+                let waiting = inner.history_assets.entry(key.clone()).or_default();
+                if !waiting.is_empty() {
+                    if !waiting.contains(&target) {
+                        waiting.push(target);
+                    }
+                    return Ok(());
+                }
+                waiting.push(target);
+            }
+            let sent = g
+                .remote_send(
+                    host,
+                    &wire::AssetGet {
+                        asset_id: asset_id.clone(),
+                        from: 0,
+                        count: 1,
+                        variant: variant.clone(),
+                    },
+                )
+                .await;
+            if let Err(reason) = sent {
+                error(state, host, asset_id, &reason);
+            }
+            Ok(())
         }
         DesktopOp::PopupAnswer { submission, .. }
             if submission.request_id == id

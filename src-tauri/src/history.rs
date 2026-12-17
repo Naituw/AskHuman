@@ -330,6 +330,26 @@ pub fn sends_for_session_before(
     )
 }
 
+/// Completed exchanges of one MCP instance + project that are older than the cursor, newest first.
+/// Used by desktop inline session history when a local request has an MCP instance id but no native
+/// Agent session identity.
+pub fn sends_for_mcp_instance_before(
+    mcp_instance_id: &str,
+    project: &str,
+    before_ms: i64,
+    before_id: Option<&str>,
+    limit: usize,
+) -> SendsPage {
+    sends_for_mcp_instance_before_at(
+        &paths::history_file(),
+        mcp_instance_id,
+        project,
+        before_ms,
+        before_id,
+        limit,
+    )
+}
+
 /// One recorded entry by its id, the id of the request it answered; `None` when the store has no such
 /// entry (it keeps the most recent few hundred). Whatever the action: a cancelled ask is an entry too.
 pub fn entry_by_id(id: &str) -> Option<HistoryEntry> {
@@ -519,7 +539,7 @@ fn claim_draft_at(
 /// Whether the entry records a reply to one of this Mac's own requests. What another Mac asked and this one only
 /// received is listed in the History window like the rest, yet no Agent here got a reply to it: the lookups
 /// that stand for what this Mac's Agents received or did leave it out.
-fn is_own(entry: &HistoryEntry) -> bool {
+pub(crate) fn is_own(entry: &HistoryEntry) -> bool {
     entry.remote.is_none()
 }
 
@@ -603,6 +623,32 @@ fn sends_for_session_before_at(
     before_id: Option<&str>,
     limit: usize,
 ) -> SendsPage {
+    sends_before_at(path, before_ms, before_id, limit, |entry| {
+        entry.agent_kind.as_deref() == Some(agent_kind)
+            && entry.agent_session_id.as_deref() == Some(session_id)
+    })
+}
+
+fn sends_for_mcp_instance_before_at(
+    path: &Path,
+    mcp_instance_id: &str,
+    project: &str,
+    before_ms: i64,
+    before_id: Option<&str>,
+    limit: usize,
+) -> SendsPage {
+    sends_before_at(path, before_ms, before_id, limit, |entry| {
+        entry.mcp_instance_id.as_deref() == Some(mcp_instance_id) && entry.project == project
+    })
+}
+
+fn sends_before_at(
+    path: &Path,
+    before_ms: i64,
+    before_id: Option<&str>,
+    limit: usize,
+    predicate: impl Fn(&HistoryEntry) -> bool,
+) -> SendsPage {
     let older = |entry: &HistoryEntry| match before_id {
         Some(id) => (entry.timestamp_ms, entry.id.as_str()) < (before_ms, id),
         None => entry.timestamp_ms < before_ms,
@@ -610,11 +656,7 @@ fn sends_for_session_before_at(
     let mut matching: Vec<HistoryEntry> = read_all_at(path)
         .into_iter()
         .filter(|entry| {
-            is_own(entry)
-                && entry.action == ChannelAction::Send
-                && entry.agent_kind.as_deref() == Some(agent_kind)
-                && entry.agent_session_id.as_deref() == Some(session_id)
-                && older(entry)
+            is_own(entry) && entry.action == ChannelAction::Send && predicate(entry) && older(entry)
         })
         .collect();
     matching.sort_by(|a, b| (b.timestamp_ms, b.id.as_str()).cmp(&(a.timestamp_ms, a.id.as_str())));
@@ -1781,5 +1823,55 @@ mod tests {
         );
         assert!(entry_by_id_at(&path, "missing").is_none());
         assert!(entry_by_id_at(&path, "").is_none());
+    }
+
+    #[test]
+    fn sends_for_mcp_instance_before_paginates_and_skips_remote_and_cancel() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let make = |id: &str, ts: i64, mcp: Option<&str>, project: &str| {
+            let mut e = entry(id, project, ts);
+            e.mcp_instance_id = mcp.map(str::to_string);
+            e
+        };
+        record_at(&path, make("e1", 100, Some("mcp-1"), "/work/app"), 200);
+        record_at(&path, make("e2", 200, Some("mcp-1"), "/work/app"), 200);
+        record_at(&path, make("e3", 200, Some("mcp-1"), "/work/app"), 200);
+        let mut note = make("e4", 300, Some("mcp-1"), "/work/app");
+        note.r#async = true;
+        record_at(&path, note, 200);
+        let mut cancel = make("e5", 350, Some("mcp-1"), "/work/app");
+        cancel.action = ChannelAction::Cancel;
+        record_at(&path, cancel, 200);
+        let mut remote = make("e6", 360, Some("mcp-1"), "/work/app");
+        remote.remote = Some(RemoteRecord {
+            host_id: "mac-b".into(),
+            host_name: "Studio".into(),
+            host_icon: None,
+            outcome: RemoteOutcome::Answered,
+            by: None,
+        });
+        record_at(&path, remote, 200);
+        record_at(
+            &path,
+            make("other-proj", 400, Some("mcp-1"), "/work/other"),
+            200,
+        );
+        record_at(
+            &path,
+            make("other-mcp", 400, Some("mcp-2"), "/work/app"),
+            200,
+        );
+
+        let page1 = sends_for_mcp_instance_before_at(&path, "mcp-1", "/work/app", 500, None, 2);
+        let ids1: Vec<&str> = page1.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids1, vec!["e4", "e3"]);
+        assert!(page1.more);
+
+        let page2 =
+            sends_for_mcp_instance_before_at(&path, "mcp-1", "/work/app", 200, Some("e3"), 2);
+        let ids2: Vec<&str> = page2.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids2, vec!["e2", "e1"]);
+        assert!(!page2.more);
     }
 }

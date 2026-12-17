@@ -92,6 +92,7 @@ import {
 } from "./dropFeedback";
 import { useSpeech } from "./useSpeech";
 import { useAttachments } from "./useAttachments";
+import { usePopupSessionHistory } from "./usePopupSessionHistory";
 import { useUpdateState } from "./useUpdateState";
 import { createFindParticipant, usePopupFind } from "./usePopupFind";
 import type { AttachmentFindAdapter } from "./attachmentFind";
@@ -2652,6 +2653,59 @@ export function usePopupCore(scope?: PopupScope) {
     return () => localFind!.registerAttachmentFind(null);
   }
 
+  const nativePreviewBlocked = computed(
+    () =>
+      !popupActive.value ||
+      !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value ||
+      showCancelConfirm.value ||
+      showConfirmCloseWarning.value ||
+      wakeAsked.value ||
+      submitting.value,
+  );
+
+  // Inline session history above the current request (local HistoryEntry or remote Mac SessionExchange),
+  // sharing the window's right-side AttachmentPreviewPanel.
+  const sessionHistory = usePopupSessionHistory({
+    requestId: computed(() => scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id ?? ""),
+    createdAtMs,
+    isRemote,
+    popupActive,
+    projectPath,
+    layout: scope?.preview,
+    mayCancelPreviewRead: scope?.mayCancelPreviewRead,
+    nativePreviewBlocked,
+    submitWithBareEnter,
+    dispatchNativePreview: scope?.dispatchNativePreview,
+    registerNativePreviewSync: scope?.nativePreviewSync,
+    find,
+    registerAttachmentFind,
+    refreshFind: () => find.value.refreshFind(),
+    currentPreviewOpen: attach.previewOpen,
+    onActivatePreview: () => {
+      if (attach.previewOpen.value) attach.stopPreview(true);
+    },
+  });
+
+  const combinedPreviewOpen = computed(() => attach.previewOpen.value || sessionHistory.previewOpen.value);
+  const combinedPreviewLayout = computed(() =>
+    sessionHistory.previewOpen.value ? sessionHistory.previewLayout.value : attach.previewLayout.value,
+  );
+  const combinedPreviewTransition = computed(() =>
+    sessionHistory.previewOpen.value ? sessionHistory.previewTransition.value : attach.previewTransition.value,
+  );
+  function stopAnyPreview(finalizing = false) {
+    if (sessionHistory.previewOpen.value) sessionHistory.stopPreview(finalizing);
+    if (attach.previewOpen.value) attach.stopPreview(finalizing);
+  }
+  function resizeAnyPreview(mainExtent: number, finished = true) {
+    if (sessionHistory.previewOpen.value) sessionHistory.resizePreview(mainExtent, finished);
+    else attach.resizePreview(mainExtent, finished);
+  }
+  function handleAnyAttachmentKey(event: KeyboardEvent): boolean {
+    if (sessionHistory.previewOpen.value && sessionHistory.handleAttachmentKey(event)) return true;
+    return attach.handleAttachmentKey(event);
+  }
+
   function noteFindInteraction(event: Event) {
     if (!acceptsInput() || showCancelConfirm.value || showConfirmCloseWarning.value) return;
     find.value.noteFindInteraction(event);
@@ -3133,7 +3187,7 @@ export function usePopupCore(scope?: PopupScope) {
     }
     // On a note group page the attachment keys go to the card they are for.
     const attachmentKey = (event: KeyboardEvent) => onPage || mixedSend.value
-      ? group!.routeAttachmentKey(event) : attach.handleAttachmentKey(event);
+      ? group!.routeAttachmentKey(event) : handleAnyAttachmentKey(event);
     if (e.key === "Escape" && attachmentKey(e)) return;
     // Esc in the reply field being typed in only leaves the field (it never closes the window).
     if (e.key === "Escape" && (scope?.groupKind === "note" || mixedSend.value) && group!.escapeKey(e)) return;
@@ -3573,12 +3627,20 @@ export function usePopupCore(scope?: PopupScope) {
             }
           })
         : Promise.resolve(null),
-      attach.initAttachmentPreviewListeners(),
+      Promise.all([attach.initAttachmentPreviewListeners(), sessionHistory.initPreviewListeners()]),
       listen<{ requestId: string; index: number; key: string; metaKey: boolean; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; selection?: string }>("popup-preview-native-key", event => {
         if (!acceptsInput()) return;
         const key = event.payload;
-        if (key.requestId !== request.value?.id || key.index !== attach.previewIndex.value
-            || attach.previewContent.value?.kind !== "native" || showCancelConfirm.value || showConfirmCloseWarning.value) return;
+        const histActive =
+          sessionHistory.previewOpen.value &&
+          key.requestId === sessionHistory.previewOwnerId.value &&
+          key.index === sessionHistory.previewPanelContext.previewIndex.value &&
+          sessionHistory.previewPanelContext.panelContent.value?.kind === "native";
+        const liveActive =
+          key.requestId === request.value?.id &&
+          key.index === attach.previewIndex.value &&
+          attach.previewContent.value?.kind === "native";
+        if ((!histActive && !liveActive) || showCancelConfirm.value || showConfirmCloseWarning.value) return;
         find.value.noteFindRegion("attachment");
         if (key.key === "interaction") return;
         if (key.key === "f" && key.metaKey && !key.altKey && !key.shiftKey) {
@@ -3771,6 +3833,7 @@ export function usePopupCore(scope?: PopupScope) {
     window.removeEventListener("blur", onWindowBlur);
     document.removeEventListener("mouseup", speech.onDocMouseUp);
     scope?.group?.register(null);
+    sessionHistory.dispose();
     attach.disposeAttachments();
     unlistenDrop?.();
     unlistenSettings?.();
@@ -3822,9 +3885,9 @@ export function usePopupCore(scope?: PopupScope) {
       // The keys are this card's when the focus is in it or in the panel it opened; Esc closes the one panel that is open.
       const target = e.target instanceof Text ? e.target.parentElement : e.target instanceof Element ? e.target : document.activeElement;
       const own = noteMemberOf(target) === scope!.requestId
-        || (attach.previewOpen.value && !!target?.closest(".attachment-preview"));
-      if (!own && !(e.key === "Escape" && attach.previewOpen.value)) return false;
-      return attach.handleAttachmentKey(e);
+        || (combinedPreviewOpen.value && !!target?.closest(".attachment-preview"));
+      if (!own && !(e.key === "Escape" && combinedPreviewOpen.value)) return false;
+      return handleAnyAttachmentKey(e);
     },
     state: {
       discardSummary,
@@ -3905,7 +3968,7 @@ export function usePopupCore(scope?: PopupScope) {
     hasDraft,
     // Native preview uses the same submit policy and temporarily yields to root overlays.
     submitWithBareEnter,
-    nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || wakeAsked.value || submitting.value),
+    nativePreviewBlocked,
     registerNativePreviewSync: scope?.nativePreviewSync,
     dispatchNativePreview: scope?.dispatchNativePreview,
     // In-page find
@@ -4168,6 +4231,13 @@ export function usePopupCore(scope?: PopupScope) {
     // On a note group page one card dictates at a time, so the mic button and the hotkey go through this.
     toggleSpeech: toggleSpeechHere,
     ...attach,
+    previewOpen: combinedPreviewOpen,
+    previewLayout: combinedPreviewLayout,
+    previewTransition: combinedPreviewTransition,
+    stopPreview: stopAnyPreview,
+    resizePreview: resizeAnyPreview,
+    handleAttachmentKey: handleAnyAttachmentKey,
+    sessionHistory,
     ...update,
   };
 }

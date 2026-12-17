@@ -738,6 +738,70 @@ export interface RemoteTodoRef {
   project?: string;
 }
 
+export interface RemoteSessionQuestion {
+  text: string;
+  selected?: string[];
+  input?: string | null;
+  images?: number;
+  files?: number;
+  pictures?: RemoteAttachmentRef[];
+}
+
+export interface RemoteSessionTextAnnotation {
+  quote: string;
+  note: string;
+  location?: string | null;
+}
+
+export interface RemoteSessionAttachmentAnnotation {
+  kind: "text" | "image" | "html";
+  name: string;
+  pictureId?: string | null;
+  blockIndex?: number | null;
+  viewport?: HtmlViewport | null;
+  entries?: RemoteSessionTextAnnotation[];
+  marks?: ImageMark[];
+  htmlEntries?: HtmlAnnotationEntry[];
+}
+
+export interface RemoteSessionNoteReply {
+  delivery: NoteDelivery;
+  text: string;
+  attachments?: number;
+  notes?: number;
+}
+
+export interface RemoteSessionExchange {
+  id: string;
+  at: number;
+  channel: string;
+  markdown?: boolean;
+  message: string;
+  attachments?: number;
+  pictures?: RemoteAttachmentRef[];
+  qs: RemoteSessionQuestion[];
+  notes?: number;
+  attachmentAnnotations?: RemoteSessionAttachmentAnnotation[];
+  async?: boolean;
+  awayReport?: boolean;
+  noteReply?: RemoteSessionNoteReply | null;
+  inlineAssets?: InlineAssetRef[];
+  refs?: RemoteTodoRef[];
+}
+
+export type PopupSessionHistoryPage =
+  | {
+      origin: "local";
+      items: HistoryEntry[];
+      more: boolean;
+      historyEnabled: boolean;
+    }
+  | {
+      origin: "remote";
+      items: RemoteSessionExchange[];
+      more: boolean;
+    };
+
 export interface RemoteOrigin {
   kind: "remote";
   hostId: string;

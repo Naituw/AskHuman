@@ -144,6 +144,59 @@ describe("the History and Todos buttons of the persistent page", () => {
     expect(toolNames(remote.get(".heading-tools").element)).toEqual(["history"]);
   });
 
+  it("toggles inline session history and highlights the pure icon button when sessionHistory is provided", async () => {
+    const open = ref(false);
+    const toggle = vi.fn(async () => {
+      open.value = !open.value;
+      return open.value ? "opened" : "closed";
+    });
+    const context = {
+      request: ref(null),
+      isRemote: ref(false),
+      remoteHostName: ref(null),
+      remoteHostId: ref(null),
+      agentKind: ref("claude"),
+      agentLabel: ref("Claude Code"),
+      agentSessionId: ref("s1"),
+      agentSessionTitle: ref("Fix the cache"),
+      projectName: ref("app"),
+      projectPath: ref("/work/app"),
+      popupRequestId: ref("req-1"),
+      popupActive: ref(true),
+      agentConsoleAvailable: ref(true),
+      todosShortcutAvailable: ref(true),
+      openAgentConsoleWindow: calls.console,
+      openHistoryWindow: calls.history,
+      onTodosShortcut: calls.todos,
+      sessionHistory: { open, toggle },
+    };
+    const wrapper = mount(PopupNavbar, {
+      attachTo: document.body,
+      props: { grouped: false },
+      global: {
+        plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+        provide: { [PopupCtxKey as symbol]: context as unknown as PopupContext, [workspaceKey as symbol]: ref(true) },
+        stubs: { transition: false },
+      },
+    });
+    wrappers.push(wrapper);
+
+    const btn = wrapper.get('.heading-tool[data-session-tool="history"]');
+    // Pure icon without numeric count badge.
+    expect(btn.text().trim()).toBe("");
+    expect(btn.classes()).not.toContain("active");
+    expect(btn.attributes("aria-pressed")).toBe("false");
+    expect(btn.attributes("title")).toBe("Show Session History");
+
+    await btn.trigger("click");
+    await nextTick();
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(calls.history).not.toHaveBeenCalled();
+    expect(btn.classes()).toContain("active");
+    expect(btn.attributes("aria-pressed")).toBe("true");
+    expect(btn.attributes("title")).toBe("Hide Session History");
+  });
+
   describe("where the strip is too narrow for them", () => {
     it("folds them into a button named More, whose menu holds the same entries", async () => {
       const { wrapper } = navbar();

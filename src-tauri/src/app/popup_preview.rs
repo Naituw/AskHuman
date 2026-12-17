@@ -288,6 +288,113 @@ pub fn assigned_request(
     Ok(request)
 }
 
+/// Session identity of an assigned Popup interaction (Ask, Note, or Confirm), used by inline
+/// session history and popup-scoped historical attachment preview authorization.
+#[derive(Debug, Clone)]
+pub struct PopupSessionTarget {
+    pub agent_kind: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub mcp_instance_id: Option<String>,
+    pub project: String,
+    pub is_remote: bool,
+}
+
+impl PopupSessionTarget {
+    fn from_show(show: &crate::ipc::ShowPayload) -> Self {
+        Self {
+            agent_kind: show.agent_kind.clone(),
+            agent_session_id: show.agent_session_id.clone(),
+            mcp_instance_id: show.mcp_instance_id.clone(),
+            project: show.project.clone(),
+            is_remote: show.remote_ref().is_some(),
+        }
+    }
+
+    pub fn matches_history_entry(&self, entry: &crate::history::HistoryEntry) -> bool {
+        if self.is_remote || !crate::history::is_own(entry) {
+            return false;
+        }
+        if let (Some(kind), Some(sid)) = (
+            self.agent_kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            self.agent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            return entry.agent_kind.as_deref() == Some(kind)
+                && entry.agent_session_id.as_deref() == Some(sid);
+        }
+        if let Some(mcp_id) = self
+            .mcp_instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return !self.project.is_empty()
+                && entry.mcp_instance_id.as_deref() == Some(mcp_id)
+                && entry.project == self.project;
+        }
+        false
+    }
+}
+
+pub fn assigned_session_target(
+    window: &Window,
+    request_id: &str,
+    require_presented: bool,
+) -> Result<PopupSessionTarget, String> {
+    if window.label() != "popup" {
+        return Err("session history requires a Popup".into());
+    }
+    let app = window.app_handle();
+    if let Some(inbox) = app.try_state::<super::popup_inbox::Inbox>() {
+        if require_presented && !inbox.active(request_id) {
+            return Err("Popup request is not active".into());
+        }
+        return Ok(PopupSessionTarget::from_show(&inbox.request(request_id)?));
+    }
+    let bridge = app
+        .try_state::<super::GuiBridge>()
+        .ok_or("Popup is not assigned")?;
+    if bridge.is_done()
+        || (require_presented && !bridge.presented.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return Err("Popup is not active".into());
+    }
+    if let Some(warm) = app.try_state::<super::WarmPopup>() {
+        let show = warm
+            .show
+            .lock()
+            .map_err(|_| "Popup unavailable")?
+            .clone()
+            .ok_or("Popup is not assigned")?;
+        if show.request_id != request_id {
+            return Err("Popup request changed".into());
+        }
+        return Ok(PopupSessionTarget::from_show(&show));
+    }
+    let app_state = app.state::<super::AppState>();
+    let current_id = app_state
+        .interaction
+        .ask()
+        .map(|a| a.id.as_str())
+        .or_else(|| app_state.interaction.confirm().map(|c| c.id.as_str()))
+        .ok_or("Popup is not assigned")?;
+    if current_id != request_id {
+        return Err("Popup request changed".into());
+    }
+    Ok(PopupSessionTarget {
+        agent_kind: app_state.agent_kind.clone(),
+        agent_session_id: app_state.agent_session_id.clone(),
+        mcp_instance_id: app_state.mcp_instance_id.clone(),
+        project: app_state.project.clone(),
+        is_remote: false,
+    })
+}
+
 fn sample(window: &Window) -> Result<Native, String> {
     let inner = window.inner_size().map_err(|e| e.to_string())?;
     let outer = window.outer_size().map_err(|e| e.to_string())?;

@@ -123,6 +123,19 @@ pub enum DesktopOp {
         request: PopupRef,
         operation: wire::TodoOp,
     },
+    PopupSessionHistoryGet {
+        request: PopupRef,
+        op_id: String,
+        before_ms: i64,
+        before_id: Option<String>,
+        limit: u32,
+    },
+    PopupSessionHistoryAssetGet {
+        request: PopupRef,
+        asset_id: String,
+        generation: u64,
+        variant: Option<String>,
+    },
     PopupAnswer {
         request: PopupRef,
         submission: wire::AnswerSubmit,
@@ -211,6 +224,8 @@ impl DesktopOp {
             | Self::PopupAssetGet { request, .. }
             | Self::PopupTodosGet { request, .. }
             | Self::PopupTodoOp { request, .. }
+            | Self::PopupSessionHistoryGet { request, .. }
+            | Self::PopupSessionHistoryAssetGet { request, .. }
             | Self::PopupAnswer { request, .. }
             | Self::PopupConfirm { request, .. }
             | Self::PopupClosed { request } => Some(request),
@@ -316,6 +331,20 @@ pub enum DesktopEvent {
         request: PopupRef,
         op_id: String,
         body: Value,
+    },
+    PopupSessionHistoryResult {
+        request: PopupRef,
+        op_id: String,
+        page: Option<wire::SessionHistory>,
+        error: Option<String>,
+    },
+    PopupSessionHistoryAssetResult {
+        request: PopupRef,
+        asset_id: String,
+        generation: u64,
+        data: Option<String>,
+        variant: Option<String>,
+        error: Option<String>,
     },
     PopupSubmissionAck {
         request: PopupRef,

@@ -1041,6 +1041,10 @@ impl Actor {
             t::TODO_ACK | t::TODO_CHANGED | t::TODO_LIST | t::TODO_PROJECTS => {
                 self.host.on_remote_todos(reply())
             }
+            t::HISTORY_SESSION => {
+                self.host
+                    .on_remote_session_history(id, &body!(wire::SessionHistory));
+            }
             t::INTERJECT_ACK | t::INTERJECT_CONSUMED | t::INTERJECT_STATE => {
                 self.host.on_remote_interject(reply())
             }

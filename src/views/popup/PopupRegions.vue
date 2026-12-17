@@ -32,6 +32,7 @@ import AnnotationLayer from "./AnnotationLayer.vue";
 import NoteBody from "./NoteBody.vue";
 import NoteDropFrame from "./NoteDropFrame.vue";
 import PageCardHead from "./PageCardHead.vue";
+import SessionHistoryThread from "./SessionHistoryThread.vue";
 import "./popup.css";
 
 const props = defineProps<{
@@ -61,6 +62,8 @@ const questionError = computed(() => props.members.find(member => member.id === 
 const hasDisplayedCard = computed(() => readyMembers.value.length > 0);
 
 const contentEl = ref<HTMLElement | null>(null);
+const sessionHistoryRef = ref<InstanceType<typeof SessionHistoryThread> | null>(null);
+const historyFarAbove = ref(false);
 function setContentRef(el: HTMLElement | null) {
   const previous = contentEl.value;
   contentEl.value = el;
@@ -164,6 +167,11 @@ function onContentWheel(event: WheelEvent) {
 const previewOwner = computed(() => props.previewOwnerId == null
   ? face.value!
   : readyMembers.value.find(member => member.id === props.previewOwnerId)!);
+const historyPreviewActive = computed(() => !!facePage.value.sessionHistory.previewOpen.value);
+const previewPanelOverride = computed(() =>
+  historyPreviewActive.value ? facePage.value.sessionHistory.previewPanelContext : undefined,
+);
+const previewProviderKey = computed(() => `${previewOwner.value.id}:${historyPreviewActive.value ? "history" : "live"}`);
 const shownPreview = computed(() => {
   if (props.previewOwnerId === undefined) return page.value.previewLayout.value;
   const allocation = representative.value.scope!.layout!.value;
@@ -319,6 +327,15 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       </MemberProvider>
     </template>
     <template #content>
+      <SessionHistoryThread
+        v-if="face"
+        ref="sessionHistoryRef"
+        :history="facePage.sessionHistory"
+        :request-id="face.id"
+        :content-el="contentEl"
+        :open-history-window="facePage.openHistoryWindow"
+        @far-above-change="historyFarAbove = $event"
+      />
       <QuestionSkipLink v-if="answerShown && questionId && flatNotes && actionRepresentative"
         @activate="actionRepresentative.contexts.ctx.skipToQuestion()" />
       <DevVerificationBanner v-if="development" :info="development" />
@@ -343,6 +360,20 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
         {{ t("popup.loadError", { msg: questionError }) }}
       </p>
       <p v-else-if="waitingForQuestion" class="status-loading question-status" role="status">{{ t("popup.loading") }}</p>
+    </template>
+    <template #floating>
+      <Transition name="sh-return-fade">
+        <button
+          v-if="historyFarAbove && facePage.sessionHistory.open.value"
+          type="button"
+          class="sh-return-capsule"
+          data-find-skip
+          @click="sessionHistoryRef?.scrollToCurrent(true)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+          <span>{{ t("popup.sessionHistory.backToCurrent") }}</span>
+        </button>
+      </Transition>
     </template>
     <template #composer-dock>
       <ComposerDock v-if="noteDockTargetId" :owner="dockOwner" :target-id="noteDockTargetId" />
@@ -373,7 +404,12 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       <PopupFooter v-if="actionRepresentative || waitingForQuestion" :member="actionRepresentative" :question-is-multi="questionIsMulti" />
     </template>
     <template #preview>
-      <MemberProvider v-if="previewOwnerId != null || face" :key="previewOwner.id" :contexts="previewOwner.contexts">
+      <MemberProvider
+        v-if="previewOwnerId != null || face"
+        :key="previewProviderKey"
+        :contexts="previewOwner.contexts"
+        :attachment-panel="previewPanelOverride"
+      >
         <PopupMemberPreview :layout="shownPreview" />
       </MemberProvider>
     </template>

@@ -206,12 +206,19 @@ impl Inner {
     }
 }
 type RemoteAssetCache = HashMap<(String, usize, Option<String>), std::path::PathBuf>;
+type RemoteHistoryAssetCache = HashMap<(String, String), std::path::PathBuf>;
+type RemoteHistoryAssetMeta = HashMap<(String, String), crate::ios::wire::AssetRef>;
+type RemoteHistoryInlineAssets = HashMap<(String, String), Vec<crate::ios::wire::InlineAssetRef>>;
 
 pub struct Inbox {
     pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
     pub(super) asset_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
     pub(super) todo_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) history_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
     pub(super) remote_assets: Mutex<RemoteAssetCache>,
+    pub(super) remote_history_assets: Mutex<RemoteHistoryAssetCache>,
+    pub(super) remote_history_asset_meta: Mutex<RemoteHistoryAssetMeta>,
+    pub(super) remote_history_inline_assets: Mutex<RemoteHistoryInlineAssets>,
     pub(super) remote_asset_root: std::path::PathBuf,
     recoverable: bool,
     inner: Mutex<Inner>,
@@ -260,7 +267,11 @@ impl Inbox {
             upload_events: tokio::sync::broadcast::channel(32).0,
             asset_events: tokio::sync::broadcast::channel(32).0,
             todo_events: tokio::sync::broadcast::channel(32).0,
+            history_events: tokio::sync::broadcast::channel(32).0,
             remote_assets: Mutex::new(HashMap::new()),
+            remote_history_assets: Mutex::new(HashMap::new()),
+            remote_history_asset_meta: Mutex::new(HashMap::new()),
+            remote_history_inline_assets: Mutex::new(HashMap::new()),
             remote_asset_root,
             recoverable: false,
             inner: Mutex::new(Inner::default()),
@@ -382,15 +393,38 @@ impl Inbox {
         self.remote_assets.lock().unwrap().insert(key, path);
         true
     }
+    pub(super) fn commit_remote_history_asset(
+        &self,
+        id: &str,
+        asset_id: String,
+        path: std::path::PathBuf,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        if !state.requests.contains_key(id) {
+            return false;
+        }
+        self.remote_history_assets
+            .lock()
+            .unwrap()
+            .insert((id.to_owned(), asset_id), path);
+        true
+    }
     pub fn allow_local_files(&self, owner: Option<&str>) -> Result<(), String> {
         let inner = self.inner.lock().unwrap();
         let remote = match owner {
-            Some(id) => inner
-                .requests
-                .get(id)
-                .ok_or("popup owner is no longer pending")?
-                .remote_ref()
-                .is_some(),
+            Some(raw) => {
+                if super::attachment_owner::parse_popup_remote_history_owner(raw).is_some() {
+                    true
+                } else {
+                    let id = super::attachment_owner::underlying_request_id(raw);
+                    inner
+                        .requests
+                        .get(id)
+                        .ok_or("popup owner is no longer pending")?
+                        .remote_ref()
+                        .is_some()
+                }
+            }
             None => match inner.active.as_deref() {
                 Some(active_id) => {
                     inner
@@ -420,6 +454,7 @@ impl Inbox {
         self.inner.lock().unwrap().launch_ids.get(id).cloned()
     }
     pub fn active(&self, id: &str) -> bool {
+        let id = super::attachment_owner::underlying_request_id(id);
         let state = self.inner.lock().unwrap();
         state.presented
             && state.requests.contains_key(id)
@@ -994,6 +1029,10 @@ impl Inbox {
                 }
                 event @ crate::ipc::DesktopEvent::PopupTodoResult { .. } => {
                     let _ = self.todo_events.send(event);
+                }
+                event @ crate::ipc::DesktopEvent::PopupSessionHistoryResult { .. }
+                | event @ crate::ipc::DesktopEvent::PopupSessionHistoryAssetResult { .. } => {
+                    let _ = self.history_events.send(event);
                 }
                 crate::ipc::DesktopEvent::UploadResult { host_id, body } => {
                     if let Ok(ack) = serde_json::from_value(body) {

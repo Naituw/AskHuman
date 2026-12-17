@@ -154,6 +154,7 @@ pub trait Host: Send + Sync + 'static {
     fn on_remote_session_edit(&self, _origin: &str, _result: &wire::SessionEditResult) {}
     fn on_remote_task_result(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_todos(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_session_history(&self, _origin: &str, _page: &wire::SessionHistory) {}
     fn on_remote_interject(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_upload(&self, _reply: RemoteReply<'_>) {}
     fn on_remote_asset_ready(
