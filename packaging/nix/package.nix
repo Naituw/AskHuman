@@ -94,6 +94,7 @@ rustPlatform.buildRustPackage {
     pkgs.pkg-config
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [
+    pkgs.patchelf
     pkgs.wrapGAppsHook3
   ]
   ++ lib.optionals stdenv.hostPlatform.isDarwin [
@@ -154,13 +155,23 @@ rustPlatform.buildRustPackage {
     )
   '';
 
+  # libayatana-appindicator is loaded via dlopen at tray startup rather than DT_NEEDED,
+  # so add its RUNPATH after wrapGAppsHook3 and patchelf --shrink-rpath have completed.
+  postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
+    target="$out/bin/.AskHuman-wrapped"
+    if [ ! -e "$target" ]; then
+      target="$out/bin/AskHuman"
+    fi
+    patchelf --add-rpath "${lib.makeLibraryPath [ pkgs.libayatana-appindicator ]}" "$target"
+  '';
+
   postInstall = lib.optionalString stdenv.hostPlatform.isLinux ''
     mkdir -p "$out/share/applications"
     cat > "$out/share/applications/askhuman.desktop" <<'EOF'
     [Desktop Entry]
     Name=AskHuman
     Comment=Human-in-the-loop interaction tool for AI agents
-    Exec=AskHuman
+    Exec=AskHuman --settings
     Icon=askhuman
     Terminal=false
     Type=Application
@@ -181,7 +192,15 @@ rustPlatform.buildRustPackage {
     for flag in --help --agent-help --scripting-help --version; do
       "$out/bin/AskHuman" "$flag" >/dev/null
     done
-
+  ''
+  + lib.optionalString stdenv.hostPlatform.isLinux ''
+    target="$out/bin/.AskHuman-wrapped"
+    if [ ! -e "$target" ]; then
+      target="$out/bin/AskHuman"
+    fi
+    patchelf --print-rpath "$target" | grep -q 'libayatana-appindicator'
+  ''
+  + ''
     runHook postInstallCheck
   '';
 
