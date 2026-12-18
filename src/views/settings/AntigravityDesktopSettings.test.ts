@@ -325,12 +325,15 @@ it("keeps the editor open and shows the reason when a rule is not accepted", asy
 
 it("does not talk to the daemon about sidecars off macOS, and offers neither switch nor App route", async () => {
   api.mac = false;
+  config.value.antigravityDesktop = { launchPreference: undefined as unknown as string, manageSidecars: false };
+  api.launch.mockResolvedValue(launch("terminal", "terminal", { desktopReason: "unsupportedPlatform", terminalReason: null }));
   const row = await mountRow();
   expect(operations()).toEqual([]);
   expect(manageSwitch(row).attributes("disabled")).toBeDefined();
   expect(row.text()).toContain("available on macOS only");
   expect(buttons(row)[0].attributes("disabled")).toBeDefined();
   expect(buttons(row)[1].attributes("disabled")).toBeUndefined();
+  expect(buttons(row)[1].attributes("aria-pressed")).toBe("true");
   expect(row.text()).not.toContain("Sidecars (");
 });
 

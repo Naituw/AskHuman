@@ -352,7 +352,12 @@ pub fn set_stop(enabled: bool) -> Result<()> {
 /// the same rendering that publishes them, so a preview cannot drift from what is written.
 pub fn planned_files(request: Request) -> Vec<PathBuf> {
     let dir = crate::paths::antigravity_plugin_dir_in(&crate::paths::integration_home());
-    render(request.into(), "/AskHuman", b"")
+    let placeholder = if cfg!(windows) {
+        r"C:\AskHuman.exe"
+    } else {
+        "/AskHuman"
+    };
+    render(request.into(), placeholder, b"")
         .map(|files| files.keys().map(|rel| dir.join(rel)).collect())
         .unwrap_or_default()
 }
@@ -414,10 +419,36 @@ fn host_view_at(path: &Path) -> HostView {
 }
 
 fn executable() -> Result<String> {
-    Ok(crate::development::routing::program_path()
+    let raw = crate::development::routing::program_path()
         .context("failed to resolve the AskHuman executable")?
         .to_string_lossy()
-        .into_owned())
+        .into_owned();
+    Ok(normalize_executable(&raw))
+}
+
+fn normalize_executable(raw: &str) -> String {
+    if cfg!(windows) {
+        strip_windows_verbatim_drive(raw).to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Turn `\\?\C:\path` into `C:\path` so `cmd /s /c` hook commands and `mcp_config.json` get a
+/// plain drive path; non-drive verbatim paths (such as `\\?\UNC\...`) stay untouched so
+/// `command_safe` refuses them.
+fn strip_windows_verbatim_drive(raw: &str) -> &str {
+    match raw.strip_prefix(r"\\?\") {
+        Some(rest)
+            if matches!(
+                rest.as_bytes(),
+                [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()
+            ) =>
+        {
+            rest
+        }
+        _ => raw,
+    }
 }
 
 // MARK: - Content
@@ -522,14 +553,27 @@ fn json_bytes(value: &Value) -> Vec<u8> {
     bytes
 }
 
-/// Hook commands run through `sh -c` inside double quotes.
+/// Hook commands run inside double quotes through `sh -c` on Unix and `cmd /s /c` on Windows.
 fn command_safe(executable: &str) -> Result<()> {
-    if executable.is_empty()
-        || !Path::new(executable).is_absolute()
-        || executable
-            .chars()
-            .any(|c| matches!(c, '"' | '`' | '$' | '\\' | '\n' | '\r' | '\0'))
-    {
+    command_safe_for(executable, cfg!(windows))
+}
+
+fn command_safe_for(executable: &str, windows: bool) -> Result<()> {
+    let valid = if windows {
+        matches!(
+            executable.as_bytes(),
+            [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()
+        ) && !executable.ends_with('\\')
+            && !executable
+                .chars()
+                .any(|c| matches!(c, '"' | '%' | '!' | '\n' | '\r' | '\0'))
+    } else {
+        executable.starts_with('/')
+            && !executable
+                .chars()
+                .any(|c| matches!(c, '"' | '`' | '$' | '\\' | '\n' | '\r' | '\0'))
+    };
+    if !valid {
         bail!(
             "the AskHuman executable path {executable:?} cannot be written into an Antigravity hook command"
         );
@@ -615,10 +659,23 @@ enum Entry {
     Other(&'static str),
 }
 
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// What lives at a path, without following a link at the last component.
 fn entry(path: &Path) -> Result<Entry> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Ok(Entry::Other("a symbolic link")),
+        Ok(meta) if meta.file_type().is_symlink() || is_reparse_point(&meta) => {
+            Ok(Entry::Other("a symbolic link"))
+        }
         Ok(meta) if meta.is_dir() => Ok(Entry::Dir(meta)),
         Ok(meta) if meta.is_file() => Ok(Entry::File(meta)),
         Ok(_) => Ok(Entry::Other("neither a regular file nor a directory")),
@@ -1039,7 +1096,7 @@ fn sweep_staging(layout: &Layout) {
 }
 
 fn require_platform() -> Result<()> {
-    if cfg!(unix) {
+    if cfg!(any(unix, windows)) {
         Ok(())
     } else {
         bail!("the Antigravity integration is not supported on this platform")
@@ -1181,12 +1238,20 @@ fn uninstall_at(layout: &Layout) -> Result<()> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    const EXE: &str = "/opt/Ask Human/AskHuman";
+    const EXE: &str = if cfg!(windows) {
+        r"C:\Program Files\Ask Human\AskHuman.exe"
+    } else {
+        "/opt/Ask Human/AskHuman"
+    };
+    const OTHER_EXE: &str = if cfg!(windows) {
+        r"C:\elsewhere\AskHuman.exe"
+    } else {
+        "/elsewhere/AskHuman"
+    };
 
     struct Fixture {
         _root: tempfile::TempDir,
@@ -1243,7 +1308,7 @@ mod tests {
                         .strip_prefix(base)
                         .unwrap()
                         .to_string_lossy()
-                        .into_owned();
+                        .replace('\\', "/");
                     if path.is_dir() {
                         out.insert(rel, "dir".into());
                         walk(base, &path, out);
@@ -1292,18 +1357,22 @@ mod tests {
         );
         assert_eq!(fixture.read("rules/AGENTS.md"), "mcp rules\n");
         assert_eq!(fixture.json("plugin.json")["name"], PLUGIN_NAME);
-        for rel in ORDER {
-            let mode = std::fs::metadata(fixture.path(rel))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for rel in ORDER {
+                let mode = std::fs::metadata(fixture.path(rel))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600, "{rel}");
+            }
+            let mode = std::fs::metadata(&fixture.layout.dir)
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o600, "{rel}");
+            assert_eq!(mode & 0o777, 0o700);
         }
-        let mode = std::fs::metadata(&fixture.layout.dir)
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
 
         let marker = fixture.json(MARKER);
         assert_eq!(marker["managedBy"], "AskHuman");
@@ -1384,6 +1453,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unchanged_request_rewrites_nothing() {
         use std::os::unix::fs::MetadataExt;
@@ -1408,6 +1478,7 @@ mod tests {
         assert_eq!(identity(&fixture), before);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_update_rewrites_only_the_files_that_changed() {
         use std::os::unix::fs::MetadataExt;
@@ -1448,7 +1519,7 @@ mod tests {
     fn a_changed_executable_or_rule_makes_the_plugin_outdated_until_it_is_updated() {
         let fixture = Fixture::new();
         fixture.install(manifest(Variant::Mcp, true)).unwrap();
-        let moved = snapshot_at(&fixture.layout, Some("/elsewhere/AskHuman"), &rules).unwrap();
+        let moved = snapshot_at(&fixture.layout, Some(OTHER_EXE), &rules).unwrap();
         assert_eq!(moved.state, State::OwnedOutdated);
         assert_eq!(moved.variant, Some(Variant::Mcp));
         assert!(moved.lifecycle);
@@ -1525,7 +1596,7 @@ mod tests {
         assert_eq!(fixture.state(), State::Conflict);
         let mut ledger = fixture.ledger();
         ledger.path = fixture.layout.dir.to_string_lossy().into_owned();
-        ledger.uid = Some(effective_uid().unwrap().wrapping_add(1));
+        ledger.uid = Some(effective_uid().map_or(1, |uid| uid.wrapping_add(1)));
         write_ledger(&fixture.layout.ledger, &ledger).unwrap();
         assert_eq!(fixture.state(), State::Conflict);
 
@@ -1534,6 +1605,7 @@ mod tests {
         assert!(fixture.install(manifest(Variant::Cli, false)).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_are_refused_at_every_level() {
         use std::os::unix::fs::symlink;
@@ -1717,6 +1789,7 @@ mod tests {
         assert!(!fixture.json(MARKER)["lifecycle"].as_bool().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_staging_directories_are_swept_but_foreign_ones_are_not() {
         let fixture = Fixture::new();
@@ -1742,7 +1815,6 @@ mod tests {
 
     #[test]
     fn an_executable_path_that_would_break_the_hook_command_is_refused() {
-        let manifest = manifest(Variant::Mcp, true);
         for bad in [
             "relative/AskHuman",
             "",
@@ -1751,15 +1823,82 @@ mod tests {
             "/opt/`x`/AskHuman",
             "/opt/a\\b/AskHuman",
             "/opt/line\nbreak/AskHuman",
+            "/opt/cr\r/AskHuman",
+            "/opt/nul\0/AskHuman",
         ] {
-            assert!(render(manifest, bad, b"r").is_err(), "{bad:?}");
+            assert!(command_safe_for(bad, false).is_err(), "unix {bad:?}");
         }
-        assert!(render(
-            manifest,
-            "/Applications/Ask Human.app/Contents/MacOS/AskHuman",
-            b"r"
-        )
-        .is_ok());
+        assert!(
+            command_safe_for("/Applications/Ask Human.app/Contents/MacOS/AskHuman", false).is_ok()
+        );
+
+        for bad in [
+            r"relative\AskHuman.exe",
+            "C:AskHuman.exe",
+            "",
+            r#"C:\opt\"quoted"\AskHuman.exe"#,
+            r"C:\opt\%USERPROFILE%\AskHuman.exe",
+            r"C:\opt\!PATH!\AskHuman.exe",
+            "C:\\opt\\line\nbreak\\AskHuman.exe",
+            "C:\\opt\\cr\r\\AskHuman.exe",
+            "C:\\opt\\nul\0\\AskHuman.exe",
+            r"C:\opt\trailing\",
+            r"\\server\share\AskHuman.exe",
+            r"\\?\C:\AskHuman.exe",
+            r"\\?\UNC\server\share\AskHuman.exe",
+        ] {
+            assert!(command_safe_for(bad, true).is_err(), "windows {bad:?}");
+        }
+        for good in [
+            r"C:\Program Files\Ask Human\AskHuman.exe",
+            r"C:\Users\me\AppData\Local\Programs\AskHuman\AskHuman.exe",
+            r"D:\Program Files (x86)\AskHuman\AskHuman.exe",
+        ] {
+            assert!(command_safe_for(good, true).is_ok(), "windows {good:?}");
+        }
+        assert_eq!(
+            strip_windows_verbatim_drive(r"\\?\C:\Users\me\AskHuman.exe"),
+            r"C:\Users\me\AskHuman.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_drive(r"\\?\UNC\server\share\AskHuman.exe"),
+            r"\\?\UNC\server\share\AskHuman.exe"
+        );
+
+        let manifest = manifest(Variant::Mcp, true);
+        assert!(render(manifest, EXE, b"r").is_ok());
+        assert!(render(manifest, "relative/AskHuman", b"r").is_err());
+        assert!(!planned_files(Request {
+            variant: Variant::Mcp,
+            lifecycle: true,
+            stop: false,
+        })
+        .is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_junctions_are_refused() {
+        let fixture = Fixture::new();
+        let elsewhere = fixture.layout.config.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(fixture.layout.dir.parent().unwrap()).unwrap();
+        let status = std::process::Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &fixture.layout.dir.to_string_lossy(),
+                &elsewhere.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "mklink /J should succeed without elevation"
+        );
+        assert_eq!(fixture.state(), State::Conflict);
+        assert!(fixture.install(manifest(Variant::Mcp, true)).is_err());
     }
 
     fn host(config: &str) -> HostView {

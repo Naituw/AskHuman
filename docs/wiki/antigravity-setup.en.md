@@ -2,7 +2,7 @@
 
 [简体中文](./antigravity-setup.md) | English
 
-AskHuman can integrate with Antigravity on Unix hosts as **one Antigravity plugin**. The Antigravity app and the `agy` command line share it, and it carries the interaction rules, AskHuman's MCP server and the lifecycle hooks.
+AskHuman can integrate with Antigravity on macOS, Linux, and Windows as **one Antigravity plugin**. The Antigravity app (macOS) and the `agy` command line (macOS, Linux, Windows) share it, and it carries the interaction rules, AskHuman's MCP server and the lifecycle hooks.
 Open **Settings → Agents → Antigravity** and select one of three mutually exclusive modes:
 
 | Mode | Result |
@@ -111,8 +111,8 @@ At most 20 are kept. Conversations already created inside Antigravity belong to 
 
 ## Platform and client scope
 
-- Antigravity plugin and configuration changes are supported by the Unix integration path. Windows returns an explicit unsupported error instead of writing a partial integration.
-- The host contract (hook payloads, MCP metadata, plugin loading) was observed on macOS with Antigravity app 2.32.1 and `agy` 1.5.9. Linux shares the implementation but has not been tested. This documentation does not claim hosted CI, Windows, IDE, or extension acceptance.
+- The Antigravity plugin, lifecycle hooks, MCP server, and `agy` terminal task launch are supported on macOS, Linux, and Windows (on Windows, the plugin lives in `%USERPROFILE%\.gemini\config\plugins\askhuman\`, hooks execute through `cmd /s /c`, and binary discovery falls back to the official `%LOCALAPPDATA%\agy\bin\agy.exe` path when `PATH` has not been refreshed yet).
+- The host contract (hook payloads, MCP metadata, plugin loading) was observed on macOS (Antigravity app 2.32.1 and `agy` 1.5.9) and Windows 11 (`agy` 1.6.0). Linux shares the implementation but has not been tested. This documentation does not claim hosted CI, IDE, or extension acceptance.
 - The plugin does not guarantee that every Antigravity client reads the rules, exposes a command tool, or supports MCP. Check the behavior in the app or `agy` you actually use.
 
 ## Unsupported capabilities
@@ -122,7 +122,7 @@ Antigravity currently has no AskHuman integration for:
 - native permission interception
 - context recovery hooks
 - Fork
-- Windows, and App task creation on Linux (the App route is macOS only)
+- App task creation on Windows and Linux (sidecars and the App route are macOS only; Windows and Linux default to the `agy` terminal route)
 
 ## Switching modes safely, and migration
 

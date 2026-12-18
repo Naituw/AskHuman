@@ -143,10 +143,9 @@ fn rows(detected: &[&str], integrated: &[(&str, &str)]) -> Vec<AgentScanRow> {
 }
 
 /// "Antigravity" followed by `separator` where the wizard offers that Agent, nothing where it does
-/// not: its integration is unix-only (`agents::available`), so on Windows the Agent lists the task
-/// question prints have no such entry.
+/// not (`agents::available`).
 fn antigravity_entry(separator: &str) -> String {
-    if cfg!(unix) {
+    if cfg!(any(unix, windows)) {
         format!("Antigravity{separator}")
     } else {
         String::new()

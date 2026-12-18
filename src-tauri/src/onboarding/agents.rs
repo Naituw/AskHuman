@@ -90,11 +90,11 @@ pub fn all() -> &'static [AgentDef] {
     &ALL
 }
 
-/// Agents the wizard can offer on this platform. Antigravity's integration is unix-only, the same
+/// Agents the wizard can offer on this platform. Antigravity's integration matches the same
 /// platform scope `collaboration_style_apply_integrations` uses.
 pub fn available() -> Vec<&'static AgentDef> {
     ALL.iter()
-        .filter(|def| def.target != AgentTarget::Antigravity || cfg!(unix))
+        .filter(|def| def.target != AgentTarget::Antigravity || cfg!(any(unix, windows)))
         .collect()
 }
 
@@ -167,8 +167,9 @@ mod tests {
     #[test]
     fn antigravity_is_listed_only_where_it_is_supported() {
         let has = available().iter().any(|def| def.id == "antigravity");
-        assert_eq!(has, cfg!(unix));
-        assert_eq!(available().len(), if cfg!(unix) { 7 } else { 6 });
+        let supported = cfg!(any(unix, windows));
+        assert_eq!(has, supported);
+        assert_eq!(available().len(), if supported { 7 } else { 6 });
     }
 
     /// The Settings page keeps its own `AGENTS` list (`useIntegration.ts`); both must agree on

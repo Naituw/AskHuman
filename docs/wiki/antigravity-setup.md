@@ -2,7 +2,7 @@
 
 简体中文 | [English](./antigravity-setup.en.md)
 
-AskHuman 可在 Unix 主机上集成 Antigravity，形式是**一个 Antigravity 插件**：Antigravity App 与 `agy` 命令行共用它，里面有交互规则、AskHuman 的 MCP server 和生命周期 hooks。
+AskHuman 可在 macOS、Linux 与 Windows 上集成 Antigravity，形式是**一个 Antigravity 插件**：Antigravity App（macOS）与 `agy` 命令行（macOS / Linux / Windows）共用它，里面有交互规则、AskHuman 的 MCP server 和生命周期 hooks。
 打开 **设置 → Agents → Antigravity**，从三种互斥模式中选择一种：
 
 | 模式 | 行为 |
@@ -111,8 +111,8 @@ AskHuman agents sidecars remove --all
 
 ## 平台与客户端范围
 
-- Antigravity 插件与配置变更由 Unix 集成路径提供。Windows 会明确返回不支持，不会写入半套集成。
-- 宿主契约（hooks 载荷、MCP 元数据、插件加载）在 macOS 上用 Antigravity App 2.32.1 与 `agy` 1.5.9 观察过；Linux 沿用同一实现但尚未实测。本文不宣称已通过托管 CI、Windows、IDE、扩展验收。
+- Antigravity 插件、生命周期 hooks、MCP server 与 `agy` 终端新建任务支持 macOS、Linux 与 Windows（Windows 插件目录为 `%USERPROFILE%\.gemini\config\plugins\askhuman\`，通过 `cmd /s /c` 执行 hook 命令，未刷新 `PATH` 时也会回退检测官方安装路径 `%LOCALAPPDATA%\agy\bin\agy.exe`）。
+- 宿主契约（hooks 载荷、MCP 元数据、插件加载）已在 macOS（Antigravity App 2.32.1 与 `agy` 1.5.9）和 Windows 11（`agy` 1.6.0）上实测；Linux 沿用同一实现但尚未实测。本文不宣称已通过托管 CI、IDE、扩展验收。
 - 插件不保证每个 Antigravity 客户端都会读取规则、提供命令工具或支持 MCP；请在实际使用的 App 或 `agy` 中检查行为。
 
 ## 未支持能力
@@ -122,7 +122,7 @@ Antigravity 目前没有以下 AskHuman 集成：
 - 原生权限拦截
 - 上下文恢复 Hook
 - Fork
-- Windows，以及 Linux 上的 App 新建任务（App 路线仅 macOS）
+- Windows 与 Linux 上的 App 新建任务（sidecar 与 App 路线仅 macOS；Windows / Linux 默认走 `agy` 终端路线）
 
 ## 安全切换模式与迁移
 

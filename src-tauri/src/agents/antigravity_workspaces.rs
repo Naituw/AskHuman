@@ -82,15 +82,40 @@ fn read(database: &Path) -> Vec<(PathBuf, u64)> {
     folders
 }
 
-/// `file:<path>?immutable=1`, the path percent-encoded so that `?`, `#` and `%` in a folder name
-/// stay part of it.
+/// `file:<path>?immutable=1` (or `file:///C:/...?immutable=1` for Windows drive paths),
+/// percent-encoded so that `?`, `#` and `%` in a folder name stay part of it.
 fn immutable_uri(database: &Path) -> String {
-    let mut uri = String::from("file:");
-    for byte in database.to_string_lossy().bytes() {
+    immutable_uri_from_str(&database.to_string_lossy())
+}
+
+fn immutable_uri_from_str(raw: &str) -> String {
+    let stripped = match raw.strip_prefix(r"\\?\") {
+        Some(rest)
+            if matches!(
+                rest.as_bytes(),
+                [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()
+            ) =>
+        {
+            rest
+        }
+        _ => raw,
+    };
+    let (prefix, drive_prefix, rest) = match stripped.as_bytes() {
+        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => {
+            ("file:///", Some(&stripped[..2]), &stripped[2..])
+        }
+        _ => ("file:", None, stripped),
+    };
+    let mut uri = String::from(prefix);
+    if let Some(drive) = drive_prefix {
+        uri.push_str(drive);
+    }
+    for byte in rest.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
                 uri.push(byte as char)
             }
+            b'\\' if drive_prefix.is_some() => uri.push('/'),
             other => uri.push_str(&format!("%{other:02X}")),
         }
     }
@@ -160,11 +185,30 @@ fn parse_time(text: &str) -> Option<u64> {
         .filter(|&seconds| seconds > 0)
 }
 
-// Antigravity's integration is Unix-only (spec antigravity-deep-integration §14), and these
-// fixtures name folders the POSIX way, which is not an absolute path on Windows.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    const SAMPLE_URI_A: &str = if cfg!(windows) {
+        r#"["file:///C:/work/a"]"#
+    } else {
+        r#"["file:///work/a"]"#
+    };
+    const SAMPLE_URI_B: &str = if cfg!(windows) {
+        r#"["file:///C:/work/b"]"#
+    } else {
+        r#"["file:///work/b"]"#
+    };
+    const SAMPLE_PATH_A: &str = if cfg!(windows) {
+        "C:/work/a"
+    } else {
+        "/work/a"
+    };
+    const SAMPLE_PATH_B: &str = if cfg!(windows) {
+        "C:/work/b"
+    } else {
+        "/work/b"
+    };
 
     fn database(dir: &Path, name: &str, rows: &[(&str, &str)]) -> PathBuf {
         let path = dir.join(name);
@@ -188,15 +232,44 @@ mod tests {
     }
 
     #[test]
+    fn immutable_uri_encodes_unix_and_windows_paths() {
+        assert_eq!(
+            immutable_uri_from_str("/Users/me/a b#c?d%e/conversation_summaries.db"),
+            "file:/Users/me/a%20b%23c%3Fd%25e/conversation_summaries.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri_from_str(r"C:\Users\me\a b#c%e\conversation_summaries.db"),
+            "file:///C:/Users/me/a%20b%23c%25e/conversation_summaries.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri_from_str(
+                r"\\?\C:\Users\me\.gemini\antigravity-cli\conversation_summaries.db"
+            ),
+            "file:///C:/Users/me/.gemini/antigravity-cli/conversation_summaries.db?immutable=1"
+        );
+    }
+
+    #[test]
     fn a_folder_uri_becomes_its_path() {
-        assert_eq!(
-            path_from_uri("file:///Users/me/My%20Project/%C3%A4%281%29%23"),
-            Some(PathBuf::from("/Users/me/My Project/ä(1)#"))
-        );
-        assert_eq!(
-            path_from_uri("file://localhost/Users/me/p"),
-            Some(PathBuf::from("/Users/me/p"))
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                path_from_uri("file:///C:/Users/me/My%20Project/%C3%A4%281%29%23"),
+                Some(PathBuf::from("C:/Users/me/My Project/ä(1)#"))
+            );
+            assert_eq!(
+                path_from_uri("file://localhost/C:/Users/me/p"),
+                Some(PathBuf::from("C:/Users/me/p"))
+            );
+        } else {
+            assert_eq!(
+                path_from_uri("file:///Users/me/My%20Project/%C3%A4%281%29%23"),
+                Some(PathBuf::from("/Users/me/My Project/ä(1)#"))
+            );
+            assert_eq!(
+                path_from_uri("file://localhost/Users/me/p"),
+                Some(PathBuf::from("/Users/me/p"))
+            );
+        }
     }
 
     #[test]
@@ -213,10 +286,17 @@ mod tests {
 
     #[test]
     fn a_row_may_name_several_folders() {
-        assert_eq!(
-            parse_folders(r#"["file:///a/b","file:///c","https://x/y"]"#),
-            vec![PathBuf::from("/a/b"), PathBuf::from("/c")]
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                parse_folders(r#"["file:///C:/a/b","file:///D:/c","https://x/y"]"#),
+                vec![PathBuf::from("C:/a/b"), PathBuf::from("D:/c")]
+            );
+        } else {
+            assert_eq!(
+                parse_folders(r#"["file:///a/b","file:///c","https://x/y"]"#),
+                vec![PathBuf::from("/a/b"), PathBuf::from("/c")]
+            );
+        }
     }
 
     #[test]
@@ -241,15 +321,15 @@ mod tests {
             app.parent().unwrap(),
             "conversation_summaries.db",
             &[
-                (r#"["file:///work/a"]"#, "2026-11-16 03:00:00+00:00"),
-                (r#"["file:///work/b"]"#, "2026-11-10 03:00:00+00:00"),
+                (SAMPLE_URI_A, "2026-11-16 03:00:00+00:00"),
+                (SAMPLE_URI_B, "2026-11-10 03:00:00+00:00"),
             ],
         );
         database(
             cli.parent().unwrap(),
             "conversation_summaries.db",
             &[
-                (r#"["file:///work/a"]"#, "2026-11-17 03:00:00+00:00"),
+                (SAMPLE_URI_A, "2026-11-17 03:00:00+00:00"),
                 // A conversation `agy` ran outside any folder it knows records none.
                 ("", "2026-11-18 03:00:00+00:00"),
             ],
@@ -259,8 +339,8 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                (PathBuf::from("/work/a"), 1_794_884_400),
-                (PathBuf::from("/work/b"), 1_794_279_600),
+                (PathBuf::from(SAMPLE_PATH_A), 1_794_884_400),
+                (PathBuf::from(SAMPLE_PATH_B), 1_794_279_600),
             ]
         );
     }
@@ -284,12 +364,17 @@ mod tests {
     #[test]
     fn a_folder_name_with_uri_punctuation_still_opens() {
         let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("a b#c?d%e");
+        let folder_name = if cfg!(windows) {
+            "a b#c%e"
+        } else {
+            "a b#c?d%e"
+        };
+        let dir = home.path().join(folder_name);
         std::fs::create_dir_all(&dir).unwrap();
         let path = database(
             &dir,
             "conversation_summaries.db",
-            &[(r#"["file:///work/a"]"#, "2026-11-16 03:00:00+00:00")],
+            &[(SAMPLE_URI_A, "2026-11-16 03:00:00+00:00")],
         );
         assert_eq!(read(&path).len(), 1);
     }

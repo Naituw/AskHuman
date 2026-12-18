@@ -5267,7 +5267,7 @@ fn apply_collaboration_target(kind: crate::agents::AgentKind) -> Result<bool, St
     use crate::integrations::agent_mode::{self, Mode};
     use crate::integrations::agent_rules::AgentTarget;
     let target = AgentTarget::parse(kind.as_str()).unwrap();
-    if target == AgentTarget::Antigravity && !cfg!(unix) {
+    if target == AgentTarget::Antigravity && !cfg!(any(unix, windows)) {
         return Ok(false);
     }
     let mode = if target == AgentTarget::Antigravity {

@@ -29,7 +29,7 @@ pub(super) fn aggregate_agents() -> Vec<&'static str> {
     AGENTS
         .iter()
         .copied()
-        .filter(|name| *name != "antigravity" || cfg!(unix))
+        .filter(|name| *name != "antigravity" || cfg!(any(unix, windows)))
         .collect()
 }
 
@@ -1602,9 +1602,10 @@ mod antigravity_aggregate_tests {
 
     #[test]
     fn aggregate_queries_preserve_existing_agents_and_dedicated_family_parse() {
+        let supported = cfg!(any(unix, windows));
         let targets = aggregate_agents();
         assert_eq!(&targets[..5], &["cursor", "claude", "codex", "grok", "pi"]);
-        assert_eq!(targets.contains(&"antigravity"), cfg!(unix));
+        assert_eq!(targets.contains(&"antigravity"), supported);
         for kind in AgentKind::ALL {
             if kind != AgentKind::Antigravity {
                 assert!(targets.contains(&kind.as_str()), "missing {kind:?}");
@@ -1612,13 +1613,13 @@ mod antigravity_aggregate_tests {
         }
         assert_eq!(
             targets.len(),
-            AgentKind::ALL.len() - usize::from(!cfg!(unix))
+            AgentKind::ALL.len() - usize::from(!supported)
         );
         let cleanup = cleanup_targets();
         assert_eq!(cleanup.len(), targets.len());
         assert_eq!(
             cleanup.contains(&(AgentTarget::Antigravity, AgentKind::Antigravity)),
-            cfg!(unix)
+            supported
         );
         for (name, (target, kind)) in targets.iter().zip(cleanup) {
             assert_eq!(AgentTarget::parse(name), Some(target));

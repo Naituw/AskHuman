@@ -686,6 +686,10 @@ fn antigravity_artifact_status() -> Result<(Mode, ArtifactUpdates, bool)> {
             earlier_antigravity_left(),
         ));
     }
+    // The earlier standalone rule and global MCP design only ever shipped on Unix.
+    if !cfg!(unix) {
+        return Ok((Mode::None, ArtifactUpdates::default(), false));
+    }
     let snapshot = agent_rules::antigravity_snapshot()?;
     let (mcp_installed, mcp_outdated) = mcp_config::antigravity_config_status()?;
     let (mode, mut updates, rule_installed) =
@@ -701,6 +705,9 @@ fn antigravity_artifact_status() -> Result<(Mode, ArtifactUpdates, bool)> {
 /// Whether the earlier design left a standalone rule file or a global MCP entry behind. What
 /// cannot be read or proven to be AskHuman's counts as left behind: retiring it reports why.
 fn earlier_antigravity_left() -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
     agent_rules::antigravity_snapshot().map_or(true, |snapshot| {
         snapshot.state != super::antigravity_rule::RuleState::Missing
     }) || mcp_config::antigravity_config_status().is_ok_and(|(installed, _)| installed)

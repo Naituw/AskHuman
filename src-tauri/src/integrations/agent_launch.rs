@@ -2477,6 +2477,18 @@ pub(crate) fn resolve_windows_terminal() -> Option<String> {
 
 #[cfg(windows)]
 fn resolve_windows_executable(name: &str) -> Option<String> {
+    if let Some(found) = where_windows_executable(name) {
+        return Some(found);
+    }
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    windows_known_executable_in(name, local_app_data.as_deref())
+        .and_then(|path| fs::canonicalize(path).ok())
+        .filter(|path| is_windows_launchable(path))
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+#[cfg(windows)]
+fn where_windows_executable(name: &str) -> Option<String> {
     let output = Command::new("where.exe")
         .arg(name)
         .stdin(Stdio::null())
@@ -2497,6 +2509,19 @@ fn resolve_windows_executable(name: &str) -> Option<String> {
         .find_map(|path| fs::canonicalize(path).ok())
         .filter(|path| is_windows_launchable(path))
         .map(|path| path.to_string_lossy().to_string())
+}
+
+/// Official Windows installer fallback when `PATH` has not been refreshed yet (for example right
+/// after `antigravity.google/cli/install.ps1` without restarting the daemon).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_known_executable_in(name: &str, local_app_data: Option<&Path>) -> Option<PathBuf> {
+    if name == "agy" {
+        let candidate = local_app_data?.join("agy").join("bin").join("agy.exe");
+        if is_windows_launchable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn target(kind: AgentKind) -> AgentTarget {
@@ -2936,6 +2961,24 @@ mod tests {
             prompt
         )
         .is_empty());
+    }
+
+    #[test]
+    fn windows_known_executable_finds_the_official_agy_installer_location() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(windows_known_executable_in("agy", Some(dir.path())), None);
+        assert_eq!(
+            windows_known_executable_in("claude", Some(dir.path())),
+            None
+        );
+        let agy = dir.path().join("agy").join("bin").join("agy.exe");
+        fs::create_dir_all(agy.parent().unwrap()).unwrap();
+        fs::write(&agy, b"").unwrap();
+        assert_eq!(
+            windows_known_executable_in("agy", Some(dir.path())),
+            Some(agy)
+        );
+        assert_eq!(windows_known_executable_in("agy", None), None);
     }
 
     #[test]

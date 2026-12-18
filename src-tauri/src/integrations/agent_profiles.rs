@@ -199,8 +199,8 @@ fn normalize_lookup_path(kind: AgentKind, raw: &str) -> PathBuf {
 
 /// Normalize and validate an extra profile root before enrollment.
 pub fn normalize_root_for_add(kind: AgentKind, raw: &Path) -> Result<PathBuf> {
-    if kind == AgentKind::Antigravity && !cfg!(unix) {
-        bail!("Antigravity integration is only supported on Unix platforms");
+    if kind == AgentKind::Antigravity && !cfg!(any(unix, windows)) {
+        bail!("Antigravity integration is not supported on this platform");
     }
     let raw_str = raw.to_string_lossy();
     if raw_str.trim().is_empty() || raw_str.contains('\0') {
@@ -310,14 +310,23 @@ fn is_user_owned_real_dir(path: &Path) -> bool {
     meta.uid() == unsafe { libc::geteuid() }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_user_owned_real_dir(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    !meta.file_type().is_symlink() && (meta.file_attributes() & 0x400 == 0) && meta.is_dir()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn is_user_owned_real_dir(_path: &Path) -> bool {
     false
 }
 
 /// Read-only scan for un-enrolled isolated Antigravity homes created by an external host.
 pub fn discover_for_agent(kind: AgentKind) -> Vec<DiscoveredProfile> {
-    if kind != AgentKind::Antigravity || !cfg!(unix) || dev_isolated(kind) {
+    if kind != AgentKind::Antigravity || !cfg!(any(unix, windows)) || dev_isolated(kind) {
         return Vec::new();
     }
     let store = load_store_lenient();
@@ -410,7 +419,7 @@ fn host_instance_names_by_hash(home: &Path) -> BTreeMap<String, String> {
 }
 
 fn discover_isolated_homes_in(home: &Path, store: &Store) -> Vec<DiscoveredProfile> {
-    if !cfg!(unix) {
+    if !cfg!(any(unix, windows)) {
         return Vec::new();
     }
     let providers = host_providers_dir_in(home);
@@ -1084,7 +1093,7 @@ mod tests {
         assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn normalize_antigravity_config_subdir_to_gemini_root() {
         let dir = tempfile::tempdir().unwrap();
@@ -1103,15 +1112,15 @@ mod tests {
         assert_eq!(direct, normalized);
     }
 
-    // The Antigravity integration is Unix-only, so enrolling one of its directories is refused
-    // on every other platform before the path is even looked at.
-    #[cfg(not(unix))]
+    // On unsupported platforms, enrolling an Antigravity directory is refused before the path is
+    // even looked at.
+    #[cfg(not(any(unix, windows)))]
     #[test]
-    fn an_antigravity_directory_is_refused_off_unix() {
+    fn an_antigravity_directory_is_refused_off_supported_platforms() {
         let dir = tempfile::tempdir().unwrap();
         let error = normalize_root_for_add(AgentKind::Antigravity, dir.path()).unwrap_err();
         assert!(
-            error.to_string().contains("only supported on Unix"),
+            error.to_string().contains("not supported on this platform"),
             "unexpected refusal: {error}"
         );
     }
@@ -1131,7 +1140,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn discovers_isolated_antigravity_homes_and_respects_enrolled_and_dismissed() {
         let home = tempfile::tempdir().unwrap();

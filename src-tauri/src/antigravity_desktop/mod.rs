@@ -48,7 +48,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            launch_preference: LaunchTarget::Desktop,
+            launch_preference: if cfg!(target_os = "macos") {
+                LaunchTarget::Desktop
+            } else {
+                LaunchTarget::Terminal
+            },
             manage_sidecars: false,
         }
     }
@@ -433,14 +437,28 @@ mod tests {
     fn nothing_is_managed_until_the_user_allows_it_and_the_app_goes_first() {
         let config = Config::default();
         assert!(!config.manage_sidecars);
-        assert_eq!(config.launch_preference, LaunchTarget::Desktop);
+        assert_eq!(
+            config.launch_preference,
+            if cfg!(target_os = "macos") {
+                LaunchTarget::Desktop
+            } else {
+                LaunchTarget::Terminal
+            }
+        );
     }
 
     #[test]
     fn a_config_written_before_the_route_existed_reads_as_the_defaults() {
         let config: Config = serde_json::from_str("{}").unwrap();
         assert!(!config.manage_sidecars);
-        assert_eq!(config.launch_preference, LaunchTarget::Desktop);
+        assert_eq!(
+            config.launch_preference,
+            if cfg!(target_os = "macos") {
+                LaunchTarget::Desktop
+            } else {
+                LaunchTarget::Terminal
+            }
+        );
         let value = serde_json::to_value(Config {
             launch_preference: LaunchTarget::Terminal,
             manage_sidecars: true,

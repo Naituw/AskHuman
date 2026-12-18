@@ -27,7 +27,9 @@ const { t } = useI18n();
 const { config, persist, modeBusy } = useSettingsContext();
 
 const managing = computed(() => config.value?.antigravityDesktop?.manageSidecars ?? false);
-const launchPreference = computed(() => config.value?.antigravityDesktop?.launchPreference ?? "desktop");
+const launchPreference = computed(
+  () => config.value?.antigravityDesktop?.launchPreference ?? (isMac ? "desktop" : "terminal"),
+);
 
 let disposed = false;
 let unlisten: UnlistenFn | undefined;
