@@ -966,6 +966,17 @@
   width: 100%;
   height: calc(var(--space-4) - var(--space-3));
 }
+/* Bottom scroll runway while inline session history is open on a short active request so the
+   current request can stay anchored before smoothly gliding to reveal history above (negative
+   margin cancels `.content` flex gap so added scroll height equals `--sh-bottom-runway`). */
+.content[data-sh-runway]::after {
+  content: "";
+  flex: 0 0 var(--sh-bottom-runway, 0px);
+  width: 100%;
+  height: var(--sh-bottom-runway, 0px);
+  margin-top: calc(-1 * var(--space-3));
+  pointer-events: none;
+}
 
 /* Request-scoped find occupies a temporary row below its pane toolbar. */
 .popup-find-bar {
@@ -3535,33 +3546,87 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 .sh-turn {
   display: flex;
   flex-direction: column;
-  padding-bottom: 76px;
+  padding-bottom: 64px;
 }
-.sh-turn:last-child {
+.sh-turn:last-child,
+.sh-turn.has-elapsed-after {
   padding-bottom: 0;
 }
-.sh-turn + .sh-turn {
-  padding-top: 24px;
-  border-top: var(--hairline) solid var(--border);
+/* Consecutive Agent-only turns (e.g. acknowledged Notes with no Human reply) sit tightly grouped. */
+.sh-turn.is-agent-only {
+  padding-bottom: 10px;
+}
+.sh-turn.is-agent-only:last-child {
+  padding-bottom: 0;
 }
 .sh-turn.is-away .sh-msg-area {
   opacity: 0.78;
+}
+
+/* Staggered Dual-Card: left soft neutral Agent card (green-tinted for Notes) */
+.sh-agent-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-right: clamp(28px, 11%, 74px);
+  padding: 12px 15px 14px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg)));
+  border: var(--hairline) solid color-mix(in srgb, var(--text-primary) 10%, var(--ws-rule, var(--border)));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+.theme-dark .sh-agent-card {
+  background: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
+  border-color: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .sh-agent-card {
+    background: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
+    border-color: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
+  }
+}
+.sh-agent-card.is-note-card {
+  background: color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg)));
+  border-color: color-mix(in srgb, var(--note) 24%, var(--ws-rule, var(--border)));
+}
+.sh-agent-card.is-header-only {
+  padding-block: 10px;
 }
 .sh-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
   user-select: none;
 }
-.sh-head .note-tag.sh-away-tag {
-  color: var(--away-ink);
-  background: color-mix(in srgb, var(--away) 12%, transparent);
+.sh-head:last-child {
+  margin-bottom: 0;
 }
-.sh-channel {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  flex: none;
+.sh-agent-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.sh-speaker-name {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.sh-turn-kind {
+  font-size: 10.5px;
+  font-weight: 560;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--note-ink, var(--text-secondary));
+  background: color-mix(in srgb, var(--note) 13%, transparent);
+  white-space: nowrap;
+}
+.sh-turn-kind.is-away {
+  color: var(--away-ink, var(--text-secondary));
+  background: color-mix(in srgb, var(--away) 14%, transparent);
 }
 .sh-tools {
   margin-left: auto;
@@ -3644,8 +3709,31 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   right: 0;
   bottom: 0;
   height: 44px;
-  background: linear-gradient(transparent, var(--sh-surface, var(--bg)) 92%);
+  background: linear-gradient(
+    transparent,
+    color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg))) 92%
+  );
   pointer-events: none;
+}
+.theme-dark .sh-agent-card .sh-msg-wrap.is-clipped::after {
+  background: linear-gradient(
+    transparent,
+    color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg))) 92%
+  );
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .sh-agent-card .sh-msg-wrap.is-clipped::after {
+    background: linear-gradient(
+      transparent,
+      color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg))) 92%
+    );
+  }
+}
+.sh-agent-card.is-note-card .sh-msg-wrap.is-clipped::after {
+  background: linear-gradient(
+    transparent,
+    color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg))) 92%
+  );
 }
 .sh-fold-bar {
   display: flex;
@@ -3708,43 +3796,183 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   border-radius: 999px;
 }
 
+/* Staggered Dual-Card: right soft accent-blue Human card (unified for asks & note replies) */
 .sh-qa-stack {
+  --sh-q-ink: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 68%,
+    transparent
+  );
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 13px;
+  min-width: 0;
+  margin-left: clamp(28px, 11%, 74px);
+  padding: 12px 15px 14px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--ws-paper, var(--bg)));
+  border: var(--hairline) solid color-mix(in srgb, var(--accent) 20%, var(--ws-rule, var(--border)));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 6%, transparent);
 }
-.sh-msg-area + .sh-qa-stack {
-  margin-top: 32px;
+.theme-dark .sh-qa-stack {
+  --sh-q-ink: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 70%,
+    transparent
+  );
+  background: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
+  border-color: color-mix(in srgb, var(--accent) 16%, var(--ws-rule, var(--border)));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .sh-qa-stack {
+    --sh-q-ink: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 70%,
+      transparent
+    );
+    background: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
+    border-color: color-mix(in srgb, var(--accent) 16%, var(--ws-rule, var(--border)));
+  }
+}
+.sh-agent-card + .sh-qa-stack {
+  margin-top: 12px;
+}
+.sh-human-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 22px;
+  margin-bottom: 0;
+  user-select: none;
+  flex-wrap: wrap;
+}
+.sh-human-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.sh-human-tools:empty {
+  display: none;
+}
+.sh-human-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.sh-human-meta time {
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+.sh-human-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.sh-human-name {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+.sh-human-avatar {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #4da3ff, #0a84ff);
+  color: #fff;
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.28),
+    0 0.5px 1.5px rgba(10, 132, 255, 0.32);
+}
+.sh-human-avatar svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
 }
 .sh-q-block {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
+}
+.sh-q-block + .sh-q-block {
+  margin-top: 13px;
 }
 .sh-q-head {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 7px;
 }
 .sh-q-head .workspace-index {
   flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
   margin-top: 1px;
+  color: var(--sh-q-ink);
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+}
+.sh-q-head .workspace-index.is-single {
+  font-size: 11px;
+  font-weight: 650;
 }
 .sh-q-prompt {
   flex: 1;
   min-width: 0;
 }
+.sh-q-prompt > :is(.markdown-body, .plain-body) {
+  font-size: 13.5px;
+  font-weight: 480;
+  line-height: 1.45;
+  color: var(--sh-q-ink);
+}
+.sh-q-prompt .markdown-body :is(p, ul, ol) {
+  margin: 0 0 5px;
+}
+.sh-q-prompt .markdown-body > :last-child {
+  margin-bottom: 0;
+}
+.sh-q-prompt .markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 4px;
+  color: var(--sh-q-ink);
+}
+.sh-q-prompt .markdown-body code {
+  font-size: 12px;
+}
 .sh-ans-stack {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
 }
-/* Read-only reuse of native live .options / .option rows */
+/* Read-only reuse of native live .options / .option rows (neutral surface inside the blue Human card) */
 .sh-turn .option {
   cursor: default;
 }
+.sh-turn .option.selected {
+  background: var(--control-bg);
+  border-color: var(--control-border);
+}
 .sh-turn .option:not(.selected):hover {
   background: var(--control-bg);
+}
+.sh-turn .option:not(.selected) .option-copy {
+  color: var(--text-secondary);
 }
 .sh-opt-fold-link {
   align-self: flex-start;
@@ -3753,9 +3981,10 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12.5px;
-  font-weight: 520;
-  padding: 2px 6px 2px 0;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 1px 6px 1px 0;
+  margin-top: -1px;
   border-radius: 6px;
   display: inline-flex;
   align-items: center;
@@ -3783,21 +4012,21 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   font: inherit;
   font-size: 12px;
   text-align: left;
-  padding: 7px 12px;
+  padding: 6px 12px;
   cursor: pointer;
 }
 .sh-opt-more:hover {
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
   color: var(--text-primary);
 }
-/* Read-only written reply matching live popup .textarea / composer surface */
+/* Read-only written reply inside the right Human card */
 .sh-reply-text {
   margin: 0;
-  padding: 10px 12px;
+  padding: 9px 13px;
   border-radius: var(--radius-md);
-  background: var(--control-bg);
-  border: var(--hairline) solid var(--control-border);
-  box-shadow: var(--clickable-shadow);
+  background: var(--ws-group, var(--control-bg));
+  border: var(--hairline) solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+  box-shadow: none;
   font-family: inherit;
   font-size: 14px;
   line-height: 1.5;
@@ -3805,13 +4034,9 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   white-space: pre-wrap;
   word-break: break-word;
 }
-.sh-reply-text.is-note {
-  border-color: color-mix(in srgb, var(--note) 26%, transparent);
-  background: color-mix(in srgb, var(--note) 7%, var(--control-bg));
-}
 .sh-reply-text.is-away {
   border-color: color-mix(in srgb, var(--away) 26%, transparent);
-  background: color-mix(in srgb, var(--away) 7%, var(--control-bg));
+  background: color-mix(in srgb, var(--away) 9%, var(--ws-group, var(--control-bg)));
 }
 .sh-note-received {
   align-self: flex-start;
@@ -3842,13 +4067,37 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   font-style: italic;
 }
 
+/* Quiet centered inter-turn elapsed duration label inside the 64px breathing space */
+.sh-elapsed-gap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 64px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 460;
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  pointer-events: none;
+}
+.sh-elapsed-gap > span {
+  opacity: 0.78;
+}
+.sh-elapsed-gap.is-before-current {
+  height: 56px;
+}
+
 /* Current request divider (bottom subtracts .content flex gap so net spacing below is 24px) */
 .sh-current-divider {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 76px 0 calc(24px - var(--space-3));
+  margin: 64px 0 calc(24px - var(--space-3));
   user-select: none;
+}
+.sh-current-divider.has-elapsed-before {
+  margin-top: 8px;
 }
 .sh-current-divider::before,
 .sh-current-divider::after {
@@ -4025,4 +4274,125 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   margin: 0;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+/* Desktop pull-at-top session history reveal (zero-scrollbar safe on short active requests) */
+.content[data-sh-pull-no-bar] {
+  scrollbar-width: none;
+}
+.content[data-sh-pull-no-bar]::-webkit-scrollbar-thumb {
+  visibility: hidden !important;
+  background: transparent !important;
+}
+.content[data-sh-pull-active] > :not(.question-skip) {
+  transform: translateY(var(--sh-pull-y, 0px));
+  will-change: transform;
+}
+.content[data-sh-pull-spring] > :not(.question-skip) {
+  transition: transform 320ms cubic-bezier(0.16, 1.12, 0.32, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .content[data-sh-pull-spring] > :not(.question-skip),
+  .sh-pull-indicator {
+    transition: none;
+  }
+}
+.sh-pull-stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 96px;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+.sh-pull-indicator {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  transform: translate(-50%, -18px);
+  transition: opacity 140ms ease, color 140ms ease, transform 240ms cubic-bezier(0.2, 1.08, 0.32, 1);
+}
+.sh-pull-indicator.is-visible {
+  opacity: var(--sh-pull-opacity, 1);
+  transform: translate(-50%, var(--sh-pull-offset, 0px));
+  transition: opacity 90ms ease, color 140ms ease;
+}
+.sh-pull-indicator.is-armed {
+  color: var(--accent);
+}
+.sh-pull-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.sh-pull-hr-svg {
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+}
+.sh-pull-hr-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  stroke-width: 1.85;
+}
+.sh-pull-hr-arc {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-dasharray: 53.41;
+  stroke-dashoffset: var(--sh-pull-hr-dash, 53.41);
+}
+.sh-pull-hr-lead {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform-origin: 12px 12px;
+  transform: rotate(var(--sh-pull-turn, 0deg));
+  opacity: var(--sh-pull-lead-opacity, 0);
+}
+.sh-pull-hr-hands {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 140ms ease;
+}
+/* Stacked fixed-width grid slot guarantees 0px horizontal shift of the icon when text switches at 100%. */
+.sh-pull-label-slot {
+  display: inline-grid;
+  align-items: center;
+  justify-items: start;
+}
+.sh-pull-label-idle,
+.sh-pull-label-armed {
+  grid-area: 1 / 1;
+  transition: opacity 110ms ease;
+}
+.sh-pull-label-armed {
+  opacity: 0;
+}
+.sh-pull-indicator.is-armed .sh-pull-label-idle {
+  opacity: 0;
+}
+.sh-pull-indicator.is-armed .sh-pull-label-armed {
+  opacity: 1;
 }

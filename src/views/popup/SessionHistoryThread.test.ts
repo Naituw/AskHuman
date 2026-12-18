@@ -70,7 +70,17 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     document.body.innerHTML = "";
   });
 
-  function mountThread(options: { requestId?: string; isRemote?: boolean; openHistoryWindow?: () => void } = {}) {
+  function mountThread(
+    options: {
+      requestId?: string;
+      isRemote?: boolean;
+      openHistoryWindow?: () => void;
+      currentCreatedAtMs?: number;
+      agentKind?: string | null;
+      agentLabel?: string;
+      sourceName?: string;
+    } = {},
+  ) {
     const requestId = ref(options.requestId ?? "req-current");
     const isRemote = ref(options.isRemote ?? false);
     const currentPreviewOpen = ref(false);
@@ -120,6 +130,10 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
             history,
             requestId: requestId.value,
             contentEl: scroller,
+            currentCreatedAtMs: options.currentCreatedAtMs,
+            agentKind: options.agentKind,
+            agentLabel: options.agentLabel,
+            sourceName: options.sourceName,
             openHistoryWindow,
             onFarAboveChange: (v: boolean) => farAboveEvents.push(v),
           });
@@ -845,5 +859,426 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       rafSpy.mockRestore();
       globalThis.ResizeObserver = OriginalRO;
     }
+  });
+
+  it("adds an exact bottom scroll runway on short active bodies so reveal animation runs for both tall and short history, shrinks as content grows, and clears on close", async () => {
+    const turn = makeEntry({ id: "e-short-body", timestampMs: 1_700_000_000_000 });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [turn],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OriginalRO = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      private record: { callback: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.record = { callback: cb, targets: new Set() };
+        observers.push(this.record);
+      }
+      observe(el: Element) {
+        this.record.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.record.targets.delete(el);
+      }
+      disconnect() {
+        this.record.targets.clear();
+      }
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const flushRafFrame = (ts: number) => {
+      const batch = rafQueue.splice(0);
+      for (const cb of batch) cb(ts);
+    };
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    try {
+      // Part 1: Short body (120px) + tall history (1040px) in a 500px viewport.
+      const { wrapper, history, scroller } = mountThread();
+      const threadHeight = 1040;
+      let currentHeight = 120;
+      const mountedHeight = () => (wrapper.find("[data-session-history-thread]").exists() ? threadHeight : 0);
+      const runwayPx = () =>
+        scroller.hasAttribute("data-sh-runway")
+          ? parseFloat(scroller.style.getPropertyValue("--sh-bottom-runway")) || 0
+          : 0;
+
+      scroller.style.paddingBottom = "12px";
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 500);
+
+      const currentEl = document.createElement("div");
+      currentEl.className = "message";
+      scroller.appendChild(currentEl);
+      currentEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + mountedHeight() - scroller.scrollTop, 520, currentHeight);
+      Object.defineProperty(scroller, "scrollHeight", {
+        configurable: true,
+        // Mirror CSSOM View: scrollHeight is never smaller than clientHeight.
+        get: () => Math.max(500, 16 + mountedHeight() + currentHeight + 12 + runwayPx()),
+      });
+
+      scroller.scrollTop = 0;
+      await history.toggle();
+      await flushPromises();
+      await nextTick();
+
+      const threadEl = wrapper.find("[data-session-history-thread]").element as HTMLElement;
+      const dividerEl = wrapper.find(".sh-current-divider").element as HTMLElement;
+      threadEl.getBoundingClientRect = () => new DOMRect(0, 16 - scroller.scrollTop, 520, mountedHeight());
+      dividerEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + mountedHeight() - 40 - scroller.scrollTop, 520, 24);
+
+      await nextTick();
+      await nextTick();
+
+      // Exact deficit: (500 - 16) - (120 + 12) = 352px.
+      expect(scroller.hasAttribute("data-sh-runway")).toBe(true);
+      expect(scroller.style.getPropertyValue("--sh-bottom-runway")).toBe("352px");
+
+      // Frame 1 pins currentEl at its exact pre-open Y = 16 (scrollTop = 1040, never clamped).
+      flushRafFrame(16);
+      expect(scroller.scrollTop).toBe(1040);
+      expect(currentEl.getBoundingClientRect().top).toBe(16);
+
+      // Frame 2 smoothly glides upward to reveal the divider + sliver of history.
+      const scrollToSpy = scroller.scrollTo as unknown as ReturnType<typeof vi.fn>;
+      scrollToSpy.mockClear();
+      flushRafFrame(32);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 906, behavior: "smooth" });
+      expect(scroller.scrollTop).toBe(906);
+
+      // Current body grows +100px (e.g. user types reply) -> runway shrinks by 100px.
+      const runwayObserver = observers.find((o) => o.targets.has(currentEl));
+      expect(runwayObserver).toBeTruthy();
+      currentHeight = 220;
+      runwayObserver!.callback([{ target: currentEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      expect(scroller.style.getPropertyValue("--sh-bottom-runway")).toBe("252px");
+
+      // Current body grows past full viewport -> runway clears automatically.
+      currentHeight = 520;
+      runwayObserver!.callback([{ target: currentEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      expect(scroller.hasAttribute("data-sh-runway")).toBe(false);
+      expect(scroller.style.getPropertyValue("--sh-bottom-runway")).toBe("");
+
+      // Shrink back, verify runway restores, then collapse clears runway and restores scrollTop = 0.
+      currentHeight = 120;
+      runwayObserver!.callback([{ target: currentEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      expect(scroller.style.getPropertyValue("--sh-bottom-runway")).toBe("352px");
+      history.collapse();
+      await nextTick();
+      expect(scroller.hasAttribute("data-sh-runway")).toBe(false);
+      expect(scroller.style.getPropertyValue("--sh-bottom-runway")).toBe("");
+      expect(scroller.scrollTop).toBe(0);
+
+      // Part 2: Short body (120px) + SHORT history (160px) where total natural height < clientHeight (500px).
+      sessionHistoryMock.mockResolvedValueOnce({
+        origin: "local",
+        items: [makeEntry({ id: "e-tiny", timestampMs: 1_700_000_000_000 })],
+        more: false,
+        historyEnabled: true,
+      });
+      const tiny = mountThread({ requestId: "req-tiny" });
+      const tinyThreadH = 160;
+      const tinyMountedH = () => (tiny.wrapper.find("[data-session-history-thread]").exists() ? tinyThreadH : 0);
+      const tinyRunwayPx = () =>
+        tiny.scroller.hasAttribute("data-sh-runway")
+          ? parseFloat(tiny.scroller.style.getPropertyValue("--sh-bottom-runway")) || 0
+          : 0;
+      tiny.scroller.style.paddingBottom = "12px";
+      Object.defineProperty(tiny.scroller, "clientHeight", { configurable: true, value: 500 });
+      tiny.scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 500);
+      const tinyCurrentEl = document.createElement("div");
+      tinyCurrentEl.className = "message";
+      tiny.scroller.appendChild(tinyCurrentEl);
+      tinyCurrentEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + tinyMountedH() - tiny.scroller.scrollTop, 520, 120);
+      Object.defineProperty(tiny.scroller, "scrollHeight", {
+        configurable: true,
+        get: () => Math.max(500, 16 + tinyMountedH() + 120 + 12 + tinyRunwayPx()),
+      });
+
+      tiny.scroller.scrollTop = 0;
+      await tiny.history.toggle();
+      await flushPromises();
+      await nextTick();
+      const tinyThreadEl = tiny.wrapper.find("[data-session-history-thread]").element as HTMLElement;
+      const tinyDividerEl = tiny.wrapper.find(".sh-current-divider").element as HTMLElement;
+      tinyThreadEl.getBoundingClientRect = () => new DOMRect(0, 16 - tiny.scroller.scrollTop, 520, tinyMountedH());
+      tinyDividerEl.getBoundingClientRect = () =>
+        new DOMRect(0, 16 + tinyMountedH() - 40 - tiny.scroller.scrollTop, 520, 24);
+      await nextTick();
+      await nextTick();
+
+      flushRafFrame(48);
+      expect(tiny.scroller.scrollTop).toBe(160);
+      expect(tinyCurrentEl.getBoundingClientRect().top).toBe(16);
+      const tinyScrollTo = tiny.scroller.scrollTo as unknown as ReturnType<typeof vi.fn>;
+      tinyScrollTo.mockClear();
+      flushRafFrame(64);
+      expect(tinyScrollTo).toHaveBeenCalledWith({ top: 26, behavior: "smooth" });
+      expect(tiny.scroller.scrollTop).toBe(26);
+
+      // Part 3: Empty history on a short body must NOT add any bottom runway.
+      sessionHistoryMock.mockResolvedValueOnce({
+        origin: "local",
+        items: [],
+        more: false,
+        historyEnabled: true,
+      });
+      const empty = mountThread({ requestId: "req-empty-short" });
+      empty.scroller.style.paddingBottom = "12px";
+      Object.defineProperty(empty.scroller, "clientHeight", { configurable: true, value: 500 });
+      empty.scroller.getBoundingClientRect = () => new DOMRect(0, 0, 560, 500);
+      const emptyCurrentEl = document.createElement("div");
+      emptyCurrentEl.className = "message";
+      emptyCurrentEl.getBoundingClientRect = () => new DOMRect(0, 16, 520, 120);
+      empty.scroller.appendChild(emptyCurrentEl);
+
+      await empty.history.toggle();
+      await flushPromises();
+      await nextTick();
+      expect(empty.scroller.hasAttribute("data-sh-runway")).toBe(false);
+      expect(empty.scroller.style.getPropertyValue("--sh-bottom-runway")).toBe("");
+    } finally {
+      rafSpy.mockRestore();
+      globalThis.ResizeObserver = OriginalRO;
+    }
+  });
+
+  it("renders staggered dual cards with ask/reply timestamps, places annotations in Human header and 0-selected fold link below written reply, hides ack-only notes, and renders quiet elapsed gaps", async () => {
+    const base = 1_700_000_000_000;
+    const min = 60_000;
+    const ackNote = makeEntry({
+      id: "t-ack-note",
+      askedAtMs: base,
+      timestampMs: base,
+      async: true,
+      message: { text: "Background check finished.", files: [] },
+      questions: [],
+      answers: [],
+    });
+    const askWithZeroSelected = makeEntry({
+      id: "t-ask-1",
+      askedAtMs: base + 2 * min,
+      timestampMs: base + 6 * min,
+      message: { text: "Choose a rollout style.", files: [] },
+      questions: [
+        {
+          message: "Preferred style?",
+          predefinedOptions: [
+            { text: "Option A", recommended: true },
+            { text: "Option B", recommended: false },
+          ],
+        },
+      ],
+      answers: [{ selectedOptions: [], userInput: "Custom free-text answer", images: [], files: [] }],
+      annotations: [{ quote: "rollout style", note: "Keep it subtle" }],
+    });
+    const repliedNote = makeEntry({
+      id: "t-replied-note",
+      askedAtMs: base + 12 * min,
+      timestampMs: base + 14 * min,
+      async: true,
+      message: { text: "Updated CSS tokens.", files: [] },
+      questions: [],
+      answers: [],
+      noteReply: {
+        delivery: "interject",
+        text: "Also check dark mode contrast.",
+        attachments: [],
+        annotations: [],
+      },
+    });
+
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      // Server returns newest-first.
+      items: [repliedNote, askWithZeroSelected, ackNote],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const { wrapper, history } = mountThread({
+      currentCreatedAtMs: base + 19 * min,
+      agentKind: "codex",
+      sourceName: "Codex",
+    });
+    await history.toggle();
+    await flushPromises();
+    await nextTick();
+
+    const turns = wrapper.findAll("[data-sh-turn]");
+    expect(turns).toHaveLength(3);
+
+    // 1. Ack-only note: Agent-only card (no Human card, no "Received" pill, and no elapsed gap after it).
+    expect(turns[0].classes()).toContain("is-agent-only");
+    expect(turns[0].find(".sh-agent-card.is-note-card").exists()).toBe(true);
+    expect(turns[0].find(".sh-human-card").exists()).toBe(false);
+    expect(turns[0].find(".sh-note-received").exists()).toBe(false);
+
+    // 2. Ask turn with 0 selected options: annotation chip lives in right Human header,
+    //    single question renders "?" prefix badge, and "Show 2 unselected options" sits AFTER the written reply.
+    const askTurn = turns[1];
+    expect(askTurn.find(".sh-agent-card .sh-an-chip").exists()).toBe(false);
+    expect(askTurn.find(".sh-human-head .sh-an-chip").exists()).toBe(true);
+    expect(askTurn.find(".sh-human-head .sh-human-name").text()).toBe("Human");
+    expect(askTurn.find(".sh-human-head .sh-human-avatar").exists()).toBe(true);
+    expect(askTurn.find(".sh-q-head .workspace-index.is-single").text().trim()).toBe("?");
+    const humanIdentityEl = askTurn.find(".sh-human-head .sh-human-identity").element;
+    const humanToolsEl = askTurn.find(".sh-human-head .sh-human-tools").element;
+    expect(Boolean(humanIdentityEl.compareDocumentPosition(humanToolsEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const ansStack = askTurn.find(".sh-ans-stack").element;
+    const replyEl = askTurn.find(".sh-reply-text").element;
+    const foldBtn = askTurn.find(".sh-opt-fold-link").element;
+    expect(ansStack.contains(replyEl)).toBe(true);
+    expect(Boolean(replyEl.compareDocumentPosition(foldBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    // 3. Replied note: Agent card keeps green note tint, Human card stays unified blue (no .is-note on reply).
+    const noteTurn = turns[2];
+    expect(noteTurn.classes()).not.toContain("is-agent-only");
+    expect(noteTurn.find(".sh-agent-card.is-note-card").exists()).toBe(true);
+    expect(noteTurn.find(".sh-human-card .sh-reply-text").text()).toBe("Also check dark mode contrast.");
+    expect(noteTurn.find(".sh-reply-text.is-note").exists()).toBe(false);
+
+    // 4. Elapsed gaps: omitted after ack-only note, shown between ask -> repliedNote (6m later),
+    //    and shown above Current Request divider (5m later).
+    const elapsedLabels = wrapper.findAll(".sh-elapsed-gap").map((n) => n.text().trim());
+    expect(elapsedLabels).toEqual(["6m later", "5m later"]);
+  });
+
+  it("converts base64url remote thumbnails to padded standard base64 and shows '?' prefix on single remote question", async () => {
+    // Unpadded base64url containing both `-` and `_` (for bytes [0xFB, 0xEF, 0xBE, 0xFF, 0xFF]).
+    const b64u = "--_-_--";
+    const expectedDataUrl = "data:image/jpeg;base64,++/+/++=";
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "remote",
+      more: false,
+      items: [
+        {
+          id: "rx-thumb-1",
+          at: 2_000_000,
+          askedAt: 1_990_000,
+          channel: "ios",
+          markdown: true,
+          message: "Attached comparison renders.",
+          pictures: [
+            {
+              assetId: "hp:rx-thumb-1:m:0",
+              name: "light.png",
+              size: 513_300,
+              mime: "image/png",
+              isImage: true,
+              thumb: b64u,
+            },
+          ],
+          qs: [
+            {
+              text: "What next?",
+              input: "Looks good",
+              pictures: [
+                {
+                  assetId: "hp:rx-thumb-1:q:0:0",
+                  name: "image.png",
+                  size: 42_000,
+                  mime: "image/png",
+                  isImage: true,
+                  thumb: b64u,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const { wrapper, history } = mountThread({ isRemote: true });
+    await history.toggle();
+    await flushPromises();
+    await nextTick();
+
+    const turn = wrapper.find("[data-sh-turn='rx-thumb-1']");
+    expect(turn.find(".sh-q-head .workspace-index.is-single").text().trim()).toBe("?");
+    const imgs = turn.findAll("img");
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0].attributes("src")).toBe(expectedDataUrl);
+    expect(imgs[1].attributes("src")).toBe(expectedDataUrl);
+  });
+
+  it("hides unselected project todo options in history disclosures while keeping a selected todo visible", async () => {
+    const unselectedTodoTurn = makeEntry({
+      id: "h-todo-unselected",
+      timestampMs: 2_000_000,
+      questions: [
+        {
+          message: "What next?",
+          predefinedOptions: [
+            { text: "Commit changes", recommended: true },
+            { text: "Run todo: Fix debugger", recommended: false, todoId: "todo-1" },
+            { text: "Run todo: Speed up indexing", recommended: false, todoId: "todo-2" },
+            { text: "End turn", recommended: false },
+          ],
+        },
+      ],
+      answers: [{ selectedOptions: [], userInput: "Custom direction", images: [], files: [] }],
+    });
+    const selectedTodoTurn = makeEntry({
+      id: "h-todo-selected",
+      timestampMs: 2_060_000,
+      questions: [
+        {
+          message: "What next?",
+          predefinedOptions: [
+            { text: "Commit changes", recommended: true },
+            { text: "Run todo: Fix debugger", recommended: false, todoId: "todo-1" },
+            { text: "Run todo: Speed up indexing", recommended: false, todoId: "todo-2" },
+          ],
+        },
+      ],
+      answers: [{ selectedOptions: ["Run todo: Fix debugger"], userInput: "", images: [], files: [] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [selectedTodoTurn, unselectedTodoTurn],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const { wrapper, history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    await nextTick();
+
+    // 1. 0-selected turn: only the 2 non-todo options are counted and expanded.
+    const t0 = wrapper.find("[data-sh-turn='h-todo-unselected']");
+    expect(t0.find(".sh-opt-fold-link").text()).toContain("2");
+    await t0.find(".sh-opt-fold-link").trigger("click");
+    await nextTick();
+    expect(t0.findAll(".sh-opt-row").map((n) => n.text())).toEqual([
+      expect.stringContaining("Commit changes"),
+      expect.stringContaining("End turn"),
+    ]);
+
+    // 2. Selected-todo turn: selected todo stays visible; only 1 non-todo unselected option remains in the disclosure.
+    const t1 = wrapper.find("[data-sh-turn='h-todo-selected']");
+    expect(t1.findAll(".sh-opt-row.selected").map((n) => n.text())).toEqual([
+      expect.stringContaining("Run todo: Fix debugger"),
+    ]);
+    expect(t1.find(".sh-opt-more").text()).toContain("1");
+    await t1.find(".sh-opt-more").trigger("click");
+    await nextTick();
+    expect(t1.findAll(".sh-opt-row").map((n) => n.text())).toEqual([
+      expect.stringContaining("Commit changes"),
+      expect.stringContaining("Run todo: Fix debugger"),
+    ]);
   });
 });

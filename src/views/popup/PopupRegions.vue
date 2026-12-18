@@ -32,7 +32,9 @@ import AnnotationLayer from "./AnnotationLayer.vue";
 import NoteBody from "./NoteBody.vue";
 import NoteDropFrame from "./NoteDropFrame.vue";
 import PageCardHead from "./PageCardHead.vue";
+import SessionHistoryPullHeader from "./SessionHistoryPullHeader.vue";
 import SessionHistoryThread from "./SessionHistoryThread.vue";
+import { useSessionHistoryPull } from "./useSessionHistoryPull";
 import "./popup.css";
 
 const props = defineProps<{
@@ -64,6 +66,30 @@ const hasDisplayedCard = computed(() => readyMembers.value.length > 0);
 const contentEl = ref<HTMLElement | null>(null);
 const sessionHistoryRef = ref<InstanceType<typeof SessionHistoryThread> | null>(null);
 const historyFarAbove = ref(false);
+const canPullSessionHistory = computed(() =>
+  Boolean(face.value && !facePage.value.isConfirm.value && !facePage.value.request.value?.setupProbe),
+);
+const historyPull = useSessionHistoryPull({
+  contentEl,
+  requestId: computed(() => face.value?.id ?? ""),
+  canOpen: canPullSessionHistory,
+  isOpen: computed(() => !!facePage.value.sessionHistory.open.value),
+  canLoadOlder: computed(
+    () =>
+      canPullSessionHistory.value &&
+      !!facePage.value.sessionHistory.more.value &&
+      !facePage.value.sessionHistory.loading.value &&
+      !facePage.value.sessionHistory.loadingOlder.value,
+  ),
+  onOpen: () => {
+    if (!facePage.value.sessionHistory.open.value) {
+      void facePage.value.sessionHistory.toggle();
+    }
+  },
+  onLoadOlder: () => {
+    void sessionHistoryRef.value?.loadOlder();
+  },
+});
 function setContentRef(el: HTMLElement | null) {
   const previous = contentEl.value;
   contentEl.value = el;
@@ -333,6 +359,10 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
         :history="facePage.sessionHistory"
         :request-id="face.id"
         :content-el="contentEl"
+        :current-created-at-ms="facePage.createdAtMs.value"
+        :agent-kind="facePage.agentKind.value"
+        :agent-label="facePage.agentLabel.value"
+        :source-name="facePage.sourceName.value"
         :open-history-window="facePage.openHistoryWindow"
         @far-above-change="historyFarAbove = $event"
       />
@@ -362,6 +392,17 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       <p v-else-if="waitingForQuestion" class="status-loading question-status" role="status">{{ t("popup.loading") }}</p>
     </template>
     <template #floating>
+      <SessionHistoryPullHeader
+        v-if="canPullSessionHistory"
+        :visible="historyPull.visible.value"
+        :armed="historyPull.armed.value"
+        :progress="historyPull.progress.value"
+        :opacity="historyPull.opacity.value"
+        :visual-y="historyPull.visualY.value"
+        :device="historyPull.device.value"
+        :older="historyPull.older.value"
+        :stage-top-px="historyPull.stageTopPx.value"
+      />
       <Transition name="sh-return-fade">
         <button
           v-if="historyFarAbove && facePage.sessionHistory.open.value"

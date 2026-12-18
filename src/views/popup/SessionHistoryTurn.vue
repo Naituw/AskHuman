@@ -7,6 +7,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "../setup/brandBadges";
 import * as annotationsEngine from "../../lib/annotations";
 import { formatAttachmentGroupsPlainText } from "../../lib/attachmentAnnotations";
 import {
@@ -40,6 +42,9 @@ const props = defineProps<{
   requestId: string;
   history: PopupSessionHistory;
   expanded: boolean;
+  agentKind?: string | null;
+  agentLabel?: string;
+  sourceName?: string;
 }>();
 
 const emit = defineEmits<{
@@ -76,18 +81,29 @@ const messageText = computed(() =>
 );
 const baseDirectory = computed(() => localEntry.value?.project || undefined);
 
-const tagKind = computed<"ask" | "note" | "away">(() => {
-  if (isAutoReply.value || isAwayReport.value) return "away";
-  if (isNote.value) return "note";
-  return "ask";
+const effectiveAgentKind = computed(() =>
+  localEntry.value?.agentKind ?? props.agentKind ?? null,
+);
+const agentBadgeId = computed(() => resolveAgentBadgeId(effectiveAgentKind.value));
+const agentDisplayName = computed(() => {
+  const kind = effectiveAgentKind.value;
+  if (kind) {
+    const localized = t(`agents.kind.${kind}`);
+    if (localized !== `agents.kind.${kind}`) return localized;
+  }
+  const source = localEntry.value?.source?.trim();
+  if (source) return source;
+  if (props.agentLabel?.trim()) return props.agentLabel.trim();
+  if (props.sourceName?.trim()) return props.sourceName.trim();
+  return kind || "Agent";
 });
 
-const tagLabel = computed(() => {
+const kindPillLabel = computed(() => {
   if (channel.value === "away") return t("popup.sessionHistory.tagAway");
   if (channel.value === "mute") return t("popup.sessionHistory.tagMute");
   if (isAwayReport.value) return t("popup.note.awayCardTag");
   if (isNote.value) return t("history.note");
-  return t("popup.question.cardTag");
+  return "";
 });
 
 const channelLabel = computed(() => {
@@ -106,9 +122,8 @@ const channelLabel = computed(() => {
   }
 });
 
-const formattedTime = computed(() => {
-  const ms = props.turn.at;
-  if (!Number.isFinite(ms) || ms <= 0) return "";
+function formatTimestamp(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
   const d = new Date(ms);
   const now = new Date();
   const sameDay =
@@ -120,7 +135,14 @@ const formattedTime = computed(() => {
   if (sameDay) return hm;
   if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+const askTimeMs = computed<number | null>(() => {
+  const raw = localEntry.value ? localEntry.value.askedAtMs : remoteExchange.value?.askedAt;
+  return raw != null && Number.isFinite(raw) && raw > 0 ? raw : null;
 });
+const formattedAskTime = computed(() => formatTimestamp(askTimeMs.value));
+const formattedReplyTime = computed(() => formatTimestamp(props.turn.at));
 
 // ===== Local & Remote Attachments + Images =====
 const localAttachments = computed(() => localEntry.value?.message.files ?? []);
@@ -151,6 +173,16 @@ const remoteNonImageAttachmentCount = computed(() => {
   if (!ex) return 0;
   return Math.max(0, (ex.attachments ?? 0) - (ex.pictures?.length ?? 0));
 });
+
+function remoteThumbDataUrl(thumb: string | null | undefined): string {
+  const raw = thumb?.trim();
+  if (!raw) return "";
+  if (raw.startsWith("data:")) return raw;
+  // Wire thumbnails arrive as unpadded base64url (`crypto::b64u`); WebKit rejects `-`/`_` in data URLs.
+  const std = raw.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = (4 - (std.length % 4)) % 4;
+  return `data:image/jpeg;base64,${std}${"=".repeat(pad)}`;
+}
 
 // ===== Annotations count & per-attachment badges =====
 const localMessageAnnotations = computed(() => localEntry.value?.annotations ?? []);
@@ -398,10 +430,16 @@ function toggleQuestionOptions(qi: number) {
   expandedOptionQs.value = next;
 }
 
+function localVisibleOptions(q: HistoryEntry["questions"][number], qi: number) {
+  const selected = localAnswerOf(qi)?.selectedOptions ?? [];
+  // Omit unselected project todo rows from historical option disclosures; keep them only when selected.
+  return q.predefinedOptions.filter((opt) => !opt.todoId || selected.includes(opt.text));
+}
+
 function localSelectedPredefinedCount(q: HistoryEntry["questions"][number], qi: number): number {
   const selected = localAnswerOf(qi)?.selectedOptions ?? [];
   if (selected.length === 0) return 0;
-  return q.predefinedOptions.filter((opt) => selected.includes(opt.text)).length;
+  return localVisibleOptions(q, qi).filter((opt) => selected.includes(opt.text)).length;
 }
 
 function isLocalAnswerEmpty(a: HistoryAnswer | null): boolean {
@@ -428,6 +466,30 @@ const remoteQuestions = computed(() => {
   if (!remoteExchange.value || isNote.value) return [];
   return remoteExchange.value.qs;
 });
+
+// Pure "Received" note acknowledgements carry no human reply/attachments/annotations and are
+// rendered as Agent-only cards so consecutive notes stay quiet and tightly grouped.
+const hasHumanCard = computed(() => {
+  if (isNote.value) {
+    if (localEntry.value) {
+      const hasText = Boolean(localNoteReply.value?.text.trim());
+      const hasAtt = localNoteAttachments.value.length > 0;
+      return hasText || hasAtt || totalAnnotationCount.value > 0;
+    }
+    if (remoteExchange.value) {
+      const r = remoteExchange.value.noteReply;
+      const hasText = Boolean(r?.text.trim());
+      const hasAtt = (r?.attachments ?? 0) > 0;
+      return hasText || hasAtt || totalAnnotationCount.value > 0;
+    }
+    return false;
+  }
+  return localQuestions.value.length > 0 || remoteQuestions.value.length > 0 || totalAnnotationCount.value > 0;
+});
+
+const agentHeaderTime = computed(() =>
+  formattedAskTime.value || (!hasHumanCard.value ? formattedReplyTime.value : ""),
+);
 
 function isAttachmentActive(index: number): boolean {
   return (
@@ -547,63 +609,48 @@ function onOpenAnnotationsClick(event: MouseEvent) {
   <section
     ref="turnRootEl"
     class="sh-turn"
-    :class="{ 'is-away': isAutoReply || isAwayReport }"
+    :class="{ 'is-away': isAutoReply || isAwayReport, 'is-agent-only': !hasHumanCard }"
     :data-sh-turn="turn.id"
   >
-    <!-- Native .ng-head turn header -->
-    <header class="ng-head sh-head" data-find-skip>
-      <span
-        class="note-tag"
-        :class="{
-          'question-card-tag': tagKind === 'ask',
-          'sh-away-tag': tagKind === 'away',
-        }"
-      >
-        <svg v-if="tagKind === 'ask'" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" />
-          <path d="M9.2 9.3a2.8 2.8 0 0 1 5.4 1c0 1.9-2.8 2.5-2.8 2.5M12 17.2h.01" />
-        </svg>
-        <svg v-else-if="tagKind === 'away'" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="3" y="5" width="18" height="14" rx="3" />
-          <path d="m4 8 8 5.5L20 8" />
-        </svg>
-        {{ tagLabel }}
-      </span>
-      <time v-if="formattedTime" class="ng-time">{{ formattedTime }}</time>
-      <span v-if="channelLabel" class="sh-channel">· {{ channelLabel }}</span>
-      <span class="sh-tools">
-        <button
-          v-if="totalAnnotationCount > 0"
-          type="button"
-          class="sh-an-chip"
-          :title="t('popup.sessionHistory.annotationsTitle', { n: totalAnnotationCount })"
-          @click.stop="onOpenAnnotationsClick"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          </svg>
-          <span>{{ t("popup.sessionHistory.annotationsCount", { n: totalAnnotationCount }) }}</span>
-        </button>
-        <button type="button" class="sh-tool-btn" @click.stop="copyTurn">
-          {{ copied ? t("history.copied") : t("history.copy") }}
-        </button>
-        <button
-          v-if="isLong"
-          type="button"
-          class="sh-tool-btn"
-          :aria-expanded="expanded"
-          @click.stop="emit('toggle-expand', turn.id)"
-        >
-          {{ expanded ? t("popup.sessionHistory.collapseMessage") : t("popup.sessionHistory.expandMessage") }}
-        </button>
-      </span>
-    </header>
+    <!-- Left-aligned soft Agent Card (header + message body + attachments) -->
+    <div
+      class="sh-agent-card"
+      :class="{
+        'is-note-card': isNote && !isAwayReport,
+        'is-header-only': !messageText.trim() && !localAttachments.length && !remotePictures.length && remoteNonImageAttachmentCount === 0,
+      }"
+    >
+      <header class="ng-head sh-head sh-agent-head" data-find-skip>
+        <span class="sh-agent-identity">
+          <BrandBadge :id="agentBadgeId" :label="agentDisplayName" size="row" />
+          <span class="sh-speaker-name">{{ agentDisplayName }}</span>
+          <span
+            v-if="kindPillLabel"
+            class="sh-turn-kind"
+            :class="{ 'is-away': isAutoReply || isAwayReport }"
+          >
+            {{ kindPillLabel }}
+          </span>
+        </span>
+        <time v-if="agentHeaderTime" class="ng-time">{{ agentHeaderTime }}</time>
+        <span class="sh-tools">
+          <button type="button" class="sh-tool-btn" @click.stop="copyTurn">
+            {{ copied ? t("history.copied") : t("history.copy") }}
+          </button>
+          <button
+            v-if="isLong"
+            type="button"
+            class="sh-tool-btn"
+            :aria-expanded="expanded"
+            @click.stop="emit('toggle-expand', turn.id)"
+          >
+            {{ expanded ? t("popup.sessionHistory.collapseMessage") : t("popup.sessionHistory.expandMessage") }}
+          </button>
+        </span>
+      </header>
 
-    <!-- Message body (native Markdown / plain text with generous ~5-6 line fold for long messages) -->
-    <div v-if="messageText.trim() || localAttachments.length || remotePictures.length || remoteNonImageAttachmentCount > 0" class="sh-msg-area">
+      <!-- Message body (native Markdown / plain text with generous ~5-6 line fold for long messages) -->
+      <div v-if="messageText.trim() || localAttachments.length || remotePictures.length || remoteNonImageAttachmentCount > 0" class="sh-msg-area">
       <div
         v-if="messageText.trim()"
         class="sh-msg-wrap"
@@ -685,10 +732,10 @@ function onOpenAnnotationsClick(event: MouseEvent) {
             :title="pic.name"
             @click="remoteExchange && history.openRemoteAsset(remoteExchange, pic)"
           >
-            <span class="att-icon" :class="{ 'is-image': !!pic.thumb }">
+            <span class="att-icon" :class="{ 'is-image': !!remoteThumbDataUrl(pic.thumb) }">
               <img
-                v-if="pic.thumb"
-                :src="`data:image/jpeg;base64,${pic.thumb}`"
+                v-if="remoteThumbDataUrl(pic.thumb)"
+                :src="remoteThumbDataUrl(pic.thumb)"
                 :alt="pic.name"
                 loading="lazy"
                 decoding="async"
@@ -712,12 +759,44 @@ function onOpenAnnotationsClick(event: MouseEvent) {
         </div>
       </div>
     </div>
+    </div>
 
-    <!-- Note outcome (always visible, read-only) -->
-    <div v-if="isNote" class="sh-qa-stack">
-      <template v-if="localEntry">
-        <template v-if="localNoteReply">
-          <pre v-if="localNoteReply.text.trim()" class="sh-reply-text is-note">{{ localNoteReply.text }}</pre>
+    <!-- Right-aligned soft accent Human Card (unified blue style for asks & note replies; omitted for ack-only notes) -->
+    <div v-if="hasHumanCard" class="sh-qa-stack sh-human-card">
+      <header class="sh-human-head" data-find-skip>
+        <span class="sh-human-identity">
+          <span class="sh-human-avatar" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="8.2" r="3.8" />
+              <path d="M4.6 20c.7-3.7 3.5-5.8 7.4-5.8s6.7 2.1 7.4 5.8c.1.5-.3 1-.8 1H5.4c-.5 0-.9-.5-.8-1z" />
+            </svg>
+          </span>
+          <span class="sh-human-name">{{ t("popup.sessionHistory.humanSpeaker") }}</span>
+        </span>
+        <span v-if="formattedReplyTime || channelLabel" class="sh-human-meta">
+          <time v-if="formattedReplyTime">{{ formattedReplyTime }}</time>
+          <span v-if="channelLabel">· {{ channelLabel }}</span>
+        </span>
+        <span class="sh-human-tools">
+          <button
+            v-if="totalAnnotationCount > 0"
+            type="button"
+            class="sh-an-chip"
+            :title="t('popup.sessionHistory.annotationsTitle', { n: totalAnnotationCount })"
+            @click.stop="onOpenAnnotationsClick"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span>{{ t("popup.sessionHistory.annotationsCount", { n: totalAnnotationCount }) }}</span>
+          </button>
+        </span>
+      </header>
+
+      <!-- Note reply content -->
+      <template v-if="isNote">
+        <template v-if="localEntry && localNoteReply">
+          <pre v-if="localNoteReply.text.trim()" class="sh-reply-text">{{ localNoteReply.text }}</pre>
           <div v-if="localNoteAttachments.length" class="attachments sh-attachments" data-find-skip>
             <div class="att-list">
               <button
@@ -743,207 +822,236 @@ function onOpenAnnotationsClick(event: MouseEvent) {
             </div>
           </div>
         </template>
-        <p v-else class="sh-note-received">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
-          {{ t("history.noteReceived") }}
-        </p>
-      </template>
-      <template v-else-if="remoteExchange">
-        <template v-if="remoteExchange.noteReply">
-          <pre v-if="remoteExchange.noteReply.text.trim()" class="sh-reply-text is-note">{{ remoteExchange.noteReply.text }}</pre>
+        <template v-else-if="remoteExchange?.noteReply">
+          <pre v-if="remoteExchange.noteReply.text.trim()" class="sh-reply-text">{{ remoteExchange.noteReply.text }}</pre>
           <span v-if="(remoteExchange.noteReply.attachments ?? 0) > 0" class="sh-meta-pill">
             {{ t("popup.sessionHistory.remoteFilesCount", { n: remoteExchange.noteReply.attachments }) }}
           </span>
         </template>
-        <p v-else class="sh-note-received">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
-          {{ t("history.noteReceived") }}
-        </p>
       </template>
-    </div>
 
-    <!-- Local questions + read-only answers (exact live popup classes + folded unselected options) -->
-    <div v-else-if="localEntry && localQuestions.length" class="sh-qa-stack">
-      <div v-for="(q, qi) in localQuestions" :key="qi" class="sh-q-block">
-        <div v-if="q.message.trim()" class="sh-q-head" :class="{ 'has-index': localQuestions.length > 1 }">
-          <span v-if="localQuestions.length > 1" class="workspace-index">{{ qi + 1 }}</span>
-          <div class="sh-q-prompt">
-            <MarkdownContent v-if="isMarkdown" :source="q.message" :base-directory="baseDirectory" />
-            <pre v-else class="plain-body">{{ q.message }}</pre>
+      <!-- Local questions + read-only answers -->
+      <template v-else-if="localEntry && localQuestions.length">
+        <div v-for="(q, qi) in localQuestions" :key="qi" class="sh-q-block">
+          <div v-if="q.message.trim()" class="sh-q-head has-index">
+            <span
+              class="workspace-index"
+              :class="{ 'is-single': localQuestions.length === 1 }"
+              aria-hidden="true"
+            >{{ localQuestions.length > 1 ? qi + 1 : "?" }}</span>
+            <div class="sh-q-prompt">
+              <MarkdownContent v-if="isMarkdown" :source="q.message" :base-directory="baseDirectory" />
+              <pre v-else class="plain-body">{{ q.message }}</pre>
+            </div>
           </div>
-        </div>
 
-        <div class="sh-ans-stack">
-          <!-- Native live popup .options / .option rows (all unselected options folded by default, including 0-selected replies) -->
-          <button
-            v-if="q.predefinedOptions.length && localSelectedPredefinedCount(q, qi) === 0 && !expandedOptionQs.has(qi)"
-            type="button"
-            class="sh-opt-fold-link"
-            @click.stop="toggleQuestionOptions(qi)"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-            <span>{{ t("popup.sessionHistory.showAllUnselectedOptions", { n: q.predefinedOptions.length }) }}</span>
-          </button>
-          <div v-else-if="q.predefinedOptions.length" class="options sh-options-group">
-            <template v-for="(opt, oi) in q.predefinedOptions" :key="oi">
-              <div
-                v-if="
-                  expandedOptionQs.has(qi) ||
-                  (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text)
-                "
-                class="option sh-opt-row"
-                :class="{ selected: (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) }"
-              >
-                <span class="check" aria-hidden="true">
-                  {{ (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) ? "✓" : "" }}
-                </span>
-                <span class="label">
-                  <span v-if="opt.recommended" class="rec-badge" data-find-skip>
-                    <span class="rec-badge-pill">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z" />
-                        <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
-                      </svg>
-                      {{ t("popup.recommended") }}
-                    </span>
+          <div class="sh-ans-stack">
+            <!-- Selected predefined options stay above the written reply; 0-selected fold link sits below the reply. -->
+            <div
+              v-if="localVisibleOptions(q, qi).length && localSelectedPredefinedCount(q, qi) > 0"
+              class="options sh-options-group"
+            >
+              <template v-for="(opt, oi) in localVisibleOptions(q, qi)" :key="oi">
+                <div
+                  v-if="
+                    expandedOptionQs.has(qi) ||
+                    (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text)
+                  "
+                  class="option sh-opt-row"
+                  :class="{ selected: (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) }"
+                >
+                  <span class="check" aria-hidden="true">
+                    {{ (localAnswerOf(qi)?.selectedOptions ?? []).includes(opt.text) ? "✓" : "" }}
                   </span>
-                  <span class="option-copy">{{ opt.text }}</span>
-                </span>
+                  <span class="label">
+                    <span v-if="opt.recommended" class="rec-badge" data-find-skip>
+                      <span class="rec-badge-pill">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z" />
+                          <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+                        </svg>
+                        {{ t("popup.recommended") }}
+                      </span>
+                    </span>
+                    <span class="option-copy">{{ opt.text }}</span>
+                  </span>
+                </div>
+              </template>
+              <button
+                v-if="localVisibleOptions(q, qi).length > localSelectedPredefinedCount(q, qi)"
+                type="button"
+                class="sh-opt-more"
+                @click.stop="toggleQuestionOptions(qi)"
+              >
+                {{
+                  expandedOptionQs.has(qi)
+                    ? t("popup.sessionHistory.hideUnselectedOptions")
+                    : t("popup.sessionHistory.showUnselectedOptions", {
+                        n: localVisibleOptions(q, qi).length - localSelectedPredefinedCount(q, qi),
+                      })
+                }}
+              </button>
+            </div>
+
+            <!-- Read-only written reply -->
+            <p v-if="isLocalAnswerEmpty(localAnswerOf(qi))" class="sh-unanswered">
+              {{ localElsewhere ? t("history.remote.unansweredElsewhere") : t("history.unanswered") }}
+            </p>
+            <template v-else>
+              <pre
+                v-if="(localAnswerOf(qi)?.userInput ?? '').trim()"
+                class="sh-reply-text"
+                :class="{ 'is-away': isAutoReply }"
+              >{{ localAnswerOf(qi)?.userInput }}</pre>
+
+              <div v-if="(localAnswerOf(qi)?.images ?? []).length" class="thumbs sh-reply-thumbs" data-find-skip>
+                <div
+                  v-for="(img, ii) in localAnswerOf(qi)?.images ?? []"
+                  :key="`${img}-${ii}`"
+                  :ref="(el) => localImages.observe(el, img)"
+                  class="thumb previewable sh-att-thumb"
+                  :class="{ selected: isReplyImageActive(qi, ii), active: isReplyImageActive(qi, ii) }"
+                  :title="fileNameOf(img)"
+                >
+                  <button
+                    type="button"
+                    class="thumb-preview"
+                    :aria-label="`${t('popup.preview.title')}: ${fileNameOf(img)}`"
+                    :aria-pressed="isReplyImageActive(qi, ii)"
+                    @click="history.openLocalReplyImage(localEntry, qi, ii, $event)"
+                  >
+                    <img v-if="thumbs[img]" :src="thumbs[img]" :alt="fileNameOf(img)" loading="lazy" decoding="async" draggable="false" @error="localImages.fail(img, $event)" />
+                    <span v-else class="sh-att-thumb-fallback">{{ t("history.imageUnavailable") }}</span>
+                  </button>
+                  <span v-if="replyImageAnnotCount(qi, ii) > 0" class="thumb-an-badge att-an-badge">{{ replyImageAnnotCount(qi, ii) }}</span>
+                </div>
+              </div>
+
+              <div v-if="(localAnswerOf(qi)?.files ?? []).length" class="reply-files sh-reply-files" data-find-skip>
+                <button
+                  v-for="(file, fi) in localAnswerOf(qi)?.files ?? []"
+                  :key="`${file}-${fi}`"
+                  type="button"
+                  class="reply-file sh-att-chip"
+                  :title="file"
+                  @click="openExternalFile(file)"
+                >
+                  <span class="rf-icon" aria-hidden="true">📄</span>
+                  <span class="rf-name">{{ fileNameOf(file) }}</span>
+                </button>
               </div>
             </template>
-            <button
-              v-if="q.predefinedOptions.length > localSelectedPredefinedCount(q, qi)"
-              type="button"
-              class="sh-opt-more"
-              @click.stop="toggleQuestionOptions(qi)"
-            >
-              {{
-                expandedOptionQs.has(qi)
-                  ? t("popup.sessionHistory.hideUnselectedOptions")
-                  : t("popup.sessionHistory.showUnselectedOptions", {
-                      n: q.predefinedOptions.length - localSelectedPredefinedCount(q, qi),
-                    })
-              }}
-            </button>
+
+            <!-- 0-selected predefined options disclosure placed BELOW the written reply -->
+            <template v-if="localVisibleOptions(q, qi).length && localSelectedPredefinedCount(q, qi) === 0">
+              <button
+                v-if="!expandedOptionQs.has(qi)"
+                type="button"
+                class="sh-opt-fold-link"
+                @click.stop="toggleQuestionOptions(qi)"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                <span>{{ t("popup.sessionHistory.showAllUnselectedOptions", { n: localVisibleOptions(q, qi).length }) }}</span>
+              </button>
+              <div v-else class="options sh-options-group">
+                <div v-for="(opt, oi) in localVisibleOptions(q, qi)" :key="oi" class="option sh-opt-row">
+                  <span class="check" aria-hidden="true"></span>
+                  <span class="label">
+                    <span v-if="opt.recommended" class="rec-badge" data-find-skip>
+                      <span class="rec-badge-pill">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z" />
+                          <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+                        </svg>
+                        {{ t("popup.recommended") }}
+                      </span>
+                    </span>
+                    <span class="option-copy">{{ opt.text }}</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="sh-opt-more"
+                  @click.stop="toggleQuestionOptions(qi)"
+                >
+                  {{ t("popup.sessionHistory.hideUnselectedOptions") }}
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <!-- Remote questions + read-only answers -->
+      <template v-else-if="remoteExchange && remoteQuestions.length">
+        <div v-for="(q, qi) in remoteQuestions" :key="qi" class="sh-q-block">
+          <div v-if="q.text.trim()" class="sh-q-head has-index">
+            <span
+              class="workspace-index"
+              :class="{ 'is-single': remoteQuestions.length === 1 }"
+              aria-hidden="true"
+            >{{ remoteQuestions.length > 1 ? qi + 1 : "?" }}</span>
+            <div class="sh-q-prompt">
+              <MarkdownContent v-if="isMarkdown" :source="q.text" remote />
+              <pre v-else class="plain-body">{{ q.text }}</pre>
+            </div>
           </div>
 
-          <!-- Read-only written reply (exact live popup composer surface, no extra caption) -->
-          <p v-if="isLocalAnswerEmpty(localAnswerOf(qi))" class="sh-unanswered">
-            {{ localElsewhere ? t("history.remote.unansweredElsewhere") : t("history.unanswered") }}
-          </p>
-          <template v-else>
+          <div class="sh-ans-stack">
+            <div v-if="(q.selected ?? []).length" class="options sh-options-group">
+              <div v-for="(opt, oi) in q.selected ?? []" :key="oi" class="option sh-opt-row selected">
+                <span class="check" aria-hidden="true">✓</span>
+                <span class="label"><span class="option-copy">{{ opt }}</span></span>
+              </div>
+            </div>
+
             <pre
-              v-if="(localAnswerOf(qi)?.userInput ?? '').trim()"
+              v-if="(q.input ?? '').trim()"
               class="sh-reply-text"
               :class="{ 'is-away': isAutoReply }"
-            >{{ localAnswerOf(qi)?.userInput }}</pre>
+            >{{ q.input }}</pre>
 
-            <div v-if="(localAnswerOf(qi)?.images ?? []).length" class="thumbs sh-reply-thumbs" data-find-skip>
+            <div v-if="(q.pictures ?? []).length || (q.files ?? 0) > 0" class="thumbs sh-reply-thumbs" data-find-skip>
               <div
-                v-for="(img, ii) in localAnswerOf(qi)?.images ?? []"
-                :key="`${img}-${ii}`"
-                :ref="(el) => localImages.observe(el, img)"
+                v-for="pic in q.pictures ?? []"
+                :key="pic.assetId"
                 class="thumb previewable sh-att-thumb"
-                :class="{ selected: isReplyImageActive(qi, ii), active: isReplyImageActive(qi, ii) }"
-                :title="fileNameOf(img)"
+                :class="{ selected: isRemoteAssetActive(pic.assetId), active: isRemoteAssetActive(pic.assetId) }"
+                :title="pic.name"
               >
                 <button
                   type="button"
                   class="thumb-preview"
-                  :aria-label="`${t('popup.preview.title')}: ${fileNameOf(img)}`"
-                  :aria-pressed="isReplyImageActive(qi, ii)"
-                  @click="history.openLocalReplyImage(localEntry, qi, ii, $event)"
+                  :aria-label="`${t('popup.preview.title')}: ${pic.name}`"
+                  :aria-pressed="isRemoteAssetActive(pic.assetId)"
+                  @click="history.openRemoteAsset(remoteExchange, pic)"
                 >
-                  <img v-if="thumbs[img]" :src="thumbs[img]" :alt="fileNameOf(img)" loading="lazy" decoding="async" draggable="false" @error="localImages.fail(img, $event)" />
-                  <span v-else class="sh-att-thumb-fallback">{{ t("history.imageUnavailable") }}</span>
+                  <img
+                    v-if="remoteThumbDataUrl(pic.thumb)"
+                    :src="remoteThumbDataUrl(pic.thumb)"
+                    :alt="pic.name"
+                    loading="lazy"
+                    decoding="async"
+                    draggable="false"
+                  />
+                  <span v-else class="sh-att-thumb-fallback">{{ pic.name }}</span>
                 </button>
-                <span v-if="replyImageAnnotCount(qi, ii) > 0" class="thumb-an-badge att-an-badge">{{ replyImageAnnotCount(qi, ii) }}</span>
+                <span v-if="remotePictureAnnotCount(pic.assetId) > 0" class="thumb-an-badge att-an-badge">{{ remotePictureAnnotCount(pic.assetId) }}</span>
               </div>
+              <span v-if="(q.files ?? 0) > 0" class="sh-meta-pill">
+                {{ t("popup.sessionHistory.remoteFilesCount", { n: q.files }) }}
+              </span>
             </div>
 
-            <div v-if="(localAnswerOf(qi)?.files ?? []).length" class="reply-files sh-reply-files" data-find-skip>
-              <button
-                v-for="(file, fi) in localAnswerOf(qi)?.files ?? []"
-                :key="`${file}-${fi}`"
-                type="button"
-                class="reply-file sh-att-chip"
-                :title="file"
-                @click="openExternalFile(file)"
-              >
-                <span class="rf-icon" aria-hidden="true">📄</span>
-                <span class="rf-name">{{ fileNameOf(file) }}</span>
-              </button>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-    <!-- Remote questions + read-only answers -->
-    <div v-else-if="remoteExchange && remoteQuestions.length" class="sh-qa-stack">
-      <div v-for="(q, qi) in remoteQuestions" :key="qi" class="sh-q-block">
-        <div v-if="q.text.trim()" class="sh-q-head" :class="{ 'has-index': remoteQuestions.length > 1 }">
-          <span v-if="remoteQuestions.length > 1" class="workspace-index">{{ qi + 1 }}</span>
-          <div class="sh-q-prompt">
-            <MarkdownContent v-if="isMarkdown" :source="q.text" remote />
-            <pre v-else class="plain-body">{{ q.text }}</pre>
-          </div>
-        </div>
-
-        <div class="sh-ans-stack">
-          <div v-if="(q.selected ?? []).length" class="options sh-options-group">
-            <div v-for="(opt, oi) in q.selected ?? []" :key="oi" class="option sh-opt-row selected">
-              <span class="check" aria-hidden="true">✓</span>
-              <span class="label"><span class="option-copy">{{ opt }}</span></span>
-            </div>
-          </div>
-
-          <pre
-            v-if="(q.input ?? '').trim()"
-            class="sh-reply-text"
-            :class="{ 'is-away': isAutoReply }"
-          >{{ q.input }}</pre>
-
-          <div v-if="(q.pictures ?? []).length || (q.files ?? 0) > 0" class="thumbs sh-reply-thumbs" data-find-skip>
-            <div
-              v-for="pic in q.pictures ?? []"
-              :key="pic.assetId"
-              class="thumb previewable sh-att-thumb"
-              :class="{ selected: isRemoteAssetActive(pic.assetId), active: isRemoteAssetActive(pic.assetId) }"
-              :title="pic.name"
+            <p
+              v-if="!(q.selected ?? []).length && !(q.input ?? '').trim() && !(q.pictures ?? []).length && !(q.files ?? 0)"
+              class="sh-unanswered"
             >
-              <button
-                type="button"
-                class="thumb-preview"
-                :aria-label="`${t('popup.preview.title')}: ${pic.name}`"
-                :aria-pressed="isRemoteAssetActive(pic.assetId)"
-                @click="history.openRemoteAsset(remoteExchange, pic)"
-              >
-                <img
-                  v-if="pic.thumb"
-                  :src="`data:image/jpeg;base64,${pic.thumb}`"
-                  :alt="pic.name"
-                  loading="lazy"
-                  decoding="async"
-                  draggable="false"
-                />
-                <span v-else class="sh-att-thumb-fallback">{{ pic.name }}</span>
-              </button>
-              <span v-if="remotePictureAnnotCount(pic.assetId) > 0" class="thumb-an-badge att-an-badge">{{ remotePictureAnnotCount(pic.assetId) }}</span>
-            </div>
-            <span v-if="(q.files ?? 0) > 0" class="sh-meta-pill">
-              {{ t("popup.sessionHistory.remoteFilesCount", { n: q.files }) }}
-            </span>
+              {{ t("history.unanswered") }}
+            </p>
           </div>
-
-          <p
-            v-if="!(q.selected ?? []).length && !(q.input ?? '').trim() && !(q.pictures ?? []).length && !(q.files ?? 0)"
-            class="sh-unanswered"
-          >
-            {{ t("history.unanswered") }}
-          </p>
         </div>
-      </div>
+      </template>
     </div>
   </section>
 </template>

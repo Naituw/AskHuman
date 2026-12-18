@@ -5,6 +5,8 @@
 // annotation popovers / jump lists, and tracking whether the user is scrolled far above current.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { widenLocaleToFull } from "../../i18n";
+import { noteReplyOf } from "../../lib/history";
 import { formatTextLocation, targetLabel } from "../../lib/attachmentAnnotations";
 import { summarizeHtmlEntry } from "../../lib/htmlAnnotations";
 import type { AttachmentAnnotationGroup, RemoteAttachmentRef } from "../../lib/types";
@@ -15,6 +17,10 @@ const props = defineProps<{
   history: PopupSessionHistory;
   requestId: string;
   contentEl: HTMLElement | null;
+  currentCreatedAtMs?: number;
+  agentKind?: string | null;
+  agentLabel?: string;
+  sourceName?: string;
   openHistoryWindow?: () => void;
 }>();
 
@@ -22,7 +28,7 @@ const emit = defineEmits<{
   "far-above-change": [farAbove: boolean];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const threadEl = ref<HTMLElement | null>(null);
 const dividerEl = ref<HTMLElement | null>(null);
 const turnRefs = new Map<string, InstanceType<typeof SessionHistoryTurn>>();
@@ -63,6 +69,84 @@ const popoverEl = ref<HTMLElement | null>(null);
 function closePopover() {
   popover.value = null;
 }
+
+function turnIsAgentOnly(turn: TurnData): boolean {
+  if (turn.kind === "local") {
+    const e = turn.entry;
+    const noteCount =
+      (e.annotations?.length ?? 0) +
+      (e.attachmentAnnotations?.length ?? e.draft?.attachmentAnnotations?.length ?? 0);
+    if (e.async) {
+      const reply = noteReplyOf(e);
+      const hasReply = Boolean(reply?.text.trim() || (reply?.attachments?.length ?? 0) > 0);
+      return !hasReply && noteCount === 0;
+    }
+    return e.questions.length === 0 && noteCount === 0;
+  }
+  const ex = turn.exchange;
+  const noteCount =
+    (ex.notes ?? 0) + (ex.noteReply?.notes ?? 0) + (ex.attachmentAnnotations?.length ?? 0);
+  if (ex.async) {
+    const r = ex.noteReply;
+    const hasReply = Boolean(r?.text.trim() || (r?.attachments ?? 0) > 0);
+    return !hasReply && noteCount === 0;
+  }
+  return ex.qs.length === 0 && noteCount === 0;
+}
+
+function askTimeOf(turn: TurnData): number | null {
+  const raw = turn.kind === "local" ? turn.entry.askedAtMs : turn.exchange.askedAt;
+  return raw != null && Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
+function formatElapsedLabel(deltaMs: number): string | null {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null;
+  const sec = Math.max(1, Math.round(deltaMs / 1000));
+  if (sec < 60) return t("popup.sessionHistory.elapsedSeconds", { n: sec });
+  const min = Math.round(sec / 60);
+  if (min < 60) return t("popup.sessionHistory.elapsedMinutes", { n: min });
+  const hours = Math.floor(min / 60);
+  const remMin = min % 60;
+  if (hours < 24) {
+    return remMin > 0
+      ? t("popup.sessionHistory.elapsedHoursMinutes", { h: hours, m: remMin })
+      : t("popup.sessionHistory.elapsedHours", { h: hours });
+  }
+  const days = Math.floor(hours / 24);
+  return t("popup.sessionHistory.elapsedDays", { n: days });
+}
+
+function elapsedAfterTurn(index: number): string | null {
+  const list = props.history.turns.value;
+  if (index < 0 || index >= list.length - 1) return null;
+  const prev = list[index];
+  const next = list[index + 1];
+  // Consecutive Agent-only notes stay tightly grouped with no elapsed label between them.
+  if (turnIsAgentOnly(prev)) return null;
+  const nextStart = askTimeOf(next) ?? next.at;
+  return formatElapsedLabel(nextStart - prev.at);
+}
+
+const elapsedBeforeCurrent = computed<string | null>(() => {
+  const list = props.history.turns.value;
+  const curMs = props.currentCreatedAtMs;
+  if (!list.length || !curMs || !Number.isFinite(curMs) || curMs <= 0) return null;
+  const newest = list[list.length - 1];
+  const refMs = turnIsAgentOnly(newest) ? (askTimeOf(newest) ?? newest.at) : newest.at;
+  return formatElapsedLabel(curMs - refMs);
+});
+
+watch(
+  () => [props.history.open.value, locale.value] as const,
+  ([isOpen, lang]) => {
+    if (isOpen) {
+      // Popup routes boot with the slim "popup" locale chunk; widen when inline history opens so
+      // history.copy / history.channel.* / history.note always resolve to localized copy.
+      void widenLocaleToFull(lang === "zh" ? "zh" : "en");
+    }
+  },
+  { immediate: true },
+);
 
 function formatTime(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "";
@@ -298,6 +382,10 @@ interface OpenPin {
 let activePin: OpenPin | null = null;
 let pinResizeObserver: ResizeObserver | null = null;
 let turnResizeObserver: ResizeObserver | null = null;
+let runwayResizeObserver: ResizeObserver | null = null;
+let runwayMutationObserver: MutationObserver | null = null;
+let appliedRunwayScroller: HTMLElement | null = null;
+let appliedRunwayPx = 0;
 const lastTurnHeights = new WeakMap<Element, number>();
 let lastDividerViewportY: number | null = null;
 let recentTurnClickUntil = 0;
@@ -313,6 +401,25 @@ function stopTurnResizeObserver() {
   turnResizeObserver?.disconnect();
   turnResizeObserver = null;
   lastDividerViewportY = null;
+}
+
+function clearBottomRunway(target?: HTMLElement | null) {
+  const el = target ?? appliedRunwayScroller ?? props.contentEl;
+  if (el) {
+    el.removeAttribute("data-sh-runway");
+    el.style.removeProperty("--sh-bottom-runway");
+  }
+  if (!target || target === appliedRunwayScroller) {
+    appliedRunwayScroller = null;
+    appliedRunwayPx = 0;
+  }
+}
+
+function stopRunwayObservers() {
+  runwayResizeObserver?.disconnect();
+  runwayResizeObserver = null;
+  runwayMutationObserver?.disconnect();
+  runwayMutationObserver = null;
 }
 
 function snapshotDividerViewportY() {
@@ -354,11 +461,127 @@ function isFlowContentChild(el: Element): el is HTMLElement {
   return el.getBoundingClientRect().height > 0 || el.offsetHeight > 0;
 }
 
+function currentFlowChildren(scroller: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (const child of Array.from(scroller.children)) {
+    if (isFlowContentChild(child)) out.push(child);
+  }
+  return out;
+}
+
 function findCurrentContentAnchor(scroller: HTMLElement): HTMLElement | null {
   for (const child of Array.from(scroller.children)) {
     if (isFlowContentChild(child)) return child;
   }
   return null;
+}
+
+/**
+ * Measure the extra bottom runway needed while inline session history is open on a short active
+ * request so `repinCurrentRequest()` is never clamped by `scrollHeight - clientHeight` and the
+ * smooth reveal glide matches long requests across all content and history heights.
+ */
+function computeBottomRunwayPx(scroller: HTMLElement): number {
+  const thread = threadEl.value;
+  if (!thread || !props.history.open.value || props.history.turns.value.length === 0) return 0;
+  const scrollerRect = scroller.getBoundingClientRect();
+  if (scrollerRect.height <= 0 || scroller.clientHeight <= 0) return 0;
+  const flowChildren = currentFlowChildren(scroller);
+  if (!flowChildren.length) return 0;
+
+  const firstEl = flowChildren[0];
+  const firstRect = firstEl.getBoundingClientRect();
+  const firstStyle = getComputedStyle(firstEl);
+  const firstTop = firstRect.top - scrollerRect.top + scroller.scrollTop;
+  const firstMarginTop = parseFloat(firstStyle.marginTop) || 0;
+
+  let contentBottom = firstTop;
+  for (const child of flowChildren) {
+    const rect = child.getBoundingClientRect();
+    const mb = parseFloat(getComputedStyle(child).marginBottom) || 0;
+    const bottom = rect.bottom - scrollerRect.top + scroller.scrollTop + mb;
+    if (bottom > contentBottom) contentBottom = bottom;
+  }
+
+  const basePaddingBottom = parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
+  const naturalCurrentSpan = Math.max(0, contentBottom - firstTop) + basePaddingBottom;
+
+  const threadRect = thread.getBoundingClientRect();
+  const hasThreadBox = threadRect.height > 0 || thread.offsetHeight > 0;
+  const preOpen = preOpenAnchorByRequest.get(props.requestId);
+  const restingViewportY = hasThreadBox
+    ? Math.max(0, offsetInScroller(scroller, thread) + firstMarginTop)
+    : preOpen && preOpen.scrollTop <= 0.5
+      ? Math.max(0, preOpen.viewportY)
+      : Math.max(0, readingInsetsOf(scroller).start + firstMarginTop);
+
+  const requiredSpan = Math.max(0, scroller.clientHeight - restingViewportY);
+  return Math.max(0, Math.ceil(requiredSpan - naturalCurrentSpan));
+}
+
+function applyBottomRunway(scroller: HTMLElement, nextPx: number) {
+  if (appliedRunwayScroller && appliedRunwayScroller !== scroller) {
+    clearBottomRunway(appliedRunwayScroller);
+  }
+  const rounded = Math.max(0, Math.round(nextPx));
+  if (rounded <= 0) {
+    clearBottomRunway(scroller);
+    return;
+  }
+  if (appliedRunwayScroller === scroller && Math.abs(appliedRunwayPx - rounded) < 1) {
+    return;
+  }
+  scroller.setAttribute("data-sh-runway", "");
+  scroller.style.setProperty("--sh-bottom-runway", `${rounded}px`);
+  appliedRunwayScroller = scroller;
+  appliedRunwayPx = rounded;
+}
+
+function syncBottomRunway() {
+  const scroller = props.contentEl;
+  if (!scroller || !props.history.open.value || props.history.turns.value.length === 0) {
+    clearBottomRunway();
+    return;
+  }
+  applyBottomRunway(scroller, computeBottomRunwayPx(scroller));
+}
+
+function startRunwayObservers() {
+  stopRunwayObservers();
+  const scroller = props.contentEl;
+  if (!scroller || !props.history.open.value || props.history.turns.value.length === 0) return;
+
+  const observeTargets = () => {
+    if (!runwayResizeObserver) return;
+    runwayResizeObserver.disconnect();
+    try {
+      runwayResizeObserver.observe(scroller, { box: "border-box" });
+    } catch {
+      runwayResizeObserver.observe(scroller);
+    }
+    for (const child of currentFlowChildren(scroller)) {
+      runwayResizeObserver.observe(child);
+    }
+  };
+
+  if (typeof ResizeObserver !== "undefined") {
+    runwayResizeObserver = new ResizeObserver(() => {
+      syncBottomRunway();
+      if (activePin) repinCurrentRequest();
+      updateFarAbove();
+    });
+    observeTargets();
+  }
+
+  if (typeof MutationObserver !== "undefined") {
+    runwayMutationObserver = new MutationObserver(() => {
+      observeTargets();
+      syncBottomRunway();
+      if (activePin) repinCurrentRequest();
+      updateFarAbove();
+    });
+    runwayMutationObserver.observe(scroller, { childList: true });
+  }
 }
 
 function nextVisibleSibling(el: HTMLElement): HTMLElement | null {
@@ -414,7 +637,7 @@ function threadSpanInScroller(scroller: HTMLElement): number {
 function computePeekTarget(scroller: HTMLElement, divider: HTMLElement): number {
   const { start: topInset, end: bottomInset } = readingInsetsOf(scroller);
   const visibleHeight = Math.max(120, scroller.clientHeight - topInset - bottomInset);
-  // Show a modest sliver (~32-56px of the newest turn above the divider's 76px breathing gap)
+  // Show a modest sliver (~44-68px of the newest turn above the 64px breathing gap + divider)
   // so the user immediately sees history is ready above while keeping most of the active request visible.
   const idealPeek = Math.min(132, Math.max(108, Math.round(visibleHeight * 0.22)));
   const peekAboveDivider = Math.min(idealPeek, Math.round(visibleHeight * 0.38));
@@ -575,16 +798,21 @@ function scrollToCurrent(smooth = true) {
 }
 
 async function scheduleInitialReveal(reqId: string, token: number) {
-  // 1. Hold the current request completely still through mount + child onMounted() folding ticks.
+  // 1. Reserve any needed bottom scroll runway first so pinning is never clamped on short bodies,
+  //    then hold the current request completely still through mount + child onMounted() folding ticks.
+  syncBottomRunway();
+  startRunwayObservers();
   startPinObserver();
   syncTurnResizeObserver();
   repinCurrentRequest();
   await nextTick();
   if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
+  syncBottomRunway();
   syncTurnResizeObserver();
   repinCurrentRequest();
   await nextTick();
   if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
+  syncBottomRunway();
   repinCurrentRequest();
   framedRequests.add(reqId);
   updateFarAbove();
@@ -593,6 +821,7 @@ async function scheduleInitialReveal(reqId: string, token: number) {
   //    scrollTop with 0px jump or flash.
   requestAnimationFrame(() => {
     if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
+    syncBottomRunway();
     repinCurrentRequest();
     // 3. Frame 2: compositor now owns the anchored scrollTop; hand off to the off-screen turn
     //    ResizeObserver and gently glide upward to reveal the divider + bottom edge of the newest
@@ -600,6 +829,7 @@ async function scheduleInitialReveal(reqId: string, token: number) {
     requestAnimationFrame(() => {
       if (token !== openFrameToken || !props.history.open.value || props.requestId !== reqId) return;
       stopPinObserver();
+      syncBottomRunway();
       syncTurnResizeObserver();
       const scroller = props.contentEl;
       const divider = dividerEl.value;
@@ -646,6 +876,8 @@ watch(
       openFrameToken++;
       stopPinObserver();
       stopTurnResizeObserver();
+      stopRunwayObservers();
+      clearBottomRunway();
       pendingInitialFrame = false;
       pendingCloseRestore = null;
       return;
@@ -656,6 +888,7 @@ watch(
       stopPinObserver();
       if (!isOpen) {
         stopTurnResizeObserver();
+        stopRunwayObservers();
         pendingInitialFrame = false;
         const hadFramed = framedRequests.has(reqId);
         const saved = savedScrollByRequest.get(reqId);
@@ -717,6 +950,7 @@ watch(
     }
     if (isOpen === prevOpen) return;
     if (!isOpen) {
+      clearBottomRunway();
       updateFarAbove();
       const restore = pendingCloseRestore;
       pendingCloseRestore = null;
@@ -728,16 +962,22 @@ watch(
     if (props.history.turns.value.length > 0 && !props.history.loading.value) {
       void scheduleInitialReveal(reqId, openFrameToken);
     } else if (!props.history.loading.value) {
-      // Empty / disabled / error state opened directly: release pin and scroll to top so banner is visible.
+      // Empty / disabled / error state opened directly: keep short bodies free of extra runway
+      // and scroll to top so the banner is visible.
       stopPinObserver();
+      stopRunwayObservers();
+      clearBottomRunway();
       if (props.contentEl && props.contentEl.scrollTop > 0) {
         props.contentEl.scrollTo({ top: 0, behavior: "smooth" });
       }
       updateFarAbove();
     } else {
-      // Still loading (slow remote Mac): if user opened from near top, let the loading bar sit visibly
-      // at the top so they get immediate feedback; if scrolled deeper, hold steady until turns arrive
-      // and then perform a single smooth upward glide to reveal the history.
+      // Still loading (slow remote Mac): keep runway off while only the loading bar is shown;
+      // if user opened from near top, let the loading bar sit visibly at the top so they get
+      // immediate feedback; if scrolled deeper, hold steady until turns arrive and then perform a
+      // single smooth upward glide to reveal the history.
+      stopRunwayObservers();
+      clearBottomRunway();
       pendingInitialFrame = true;
       if (activePin && activePin.savedScrollTop > 48) {
         startPinObserver();
@@ -759,6 +999,8 @@ watch(
         void scheduleInitialReveal(props.requestId, openFrameToken);
       } else {
         stopPinObserver();
+        stopRunwayObservers();
+        clearBottomRunway();
         const scroller = props.contentEl;
         if (scroller && scroller.scrollTop > 0) {
           scroller.scrollTo({ top: 0, behavior: "smooth" });
@@ -767,7 +1009,12 @@ watch(
       }
     } else {
       if (props.history.open.value && count > 0) {
+        syncBottomRunway();
+        startRunwayObservers();
         syncTurnResizeObserver();
+      } else {
+        stopRunwayObservers();
+        clearBottomRunway();
       }
       updateFarAbove();
     }
@@ -789,12 +1036,20 @@ function onUserScrollIntent() {
 watch(
   () => props.contentEl,
   (next, prev) => {
+    if (prev && prev !== next) {
+      stopRunwayObservers();
+      clearBottomRunway(prev);
+    }
     prev?.removeEventListener("scroll", onScroll);
     prev?.removeEventListener("wheel", onUserScrollIntent);
     prev?.removeEventListener("touchstart", onUserScrollIntent);
     next?.addEventListener("scroll", onScroll, { passive: true });
     next?.addEventListener("wheel", onUserScrollIntent, { passive: true });
     next?.addEventListener("touchstart", onUserScrollIntent, { passive: true });
+    if (next && props.history.open.value && props.history.turns.value.length > 0) {
+      syncBottomRunway();
+      startRunwayObservers();
+    }
     updateFarAbove();
   },
   { immediate: true },
@@ -823,6 +1078,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopPinObserver();
   stopTurnResizeObserver();
+  stopRunwayObservers();
+  clearBottomRunway();
   props.contentEl?.removeEventListener("scroll", onScroll);
   props.contentEl?.removeEventListener("wheel", onUserScrollIntent);
   props.contentEl?.removeEventListener("touchstart", onUserScrollIntent);
@@ -836,7 +1093,7 @@ const emptyText = computed(() =>
     : t("popup.sessionHistory.disabled"),
 );
 
-defineExpose({ scrollToCurrent, updateFarAbove });
+defineExpose({ scrollToCurrent, updateFarAbove, loadOlder: handleLoadOlder });
 </script>
 
 <template>
@@ -903,24 +1160,44 @@ defineExpose({ scrollToCurrent, updateFarAbove });
     </div>
 
     <div v-if="history.turns.value.length > 0" class="sh-list">
-      <SessionHistoryTurn
-        v-for="turn in history.turns.value"
-        :key="turn.id"
-        :ref="(el) => setTurnRef(turn.id, el)"
-        :turn="turn"
-        :request-id="requestId"
-        :history="history"
-        :expanded="history.isTurnExpanded(turn.id)"
-        @toggle-expand="history.toggleTurnExpanded($event)"
-        @click-mark="onClickMark"
-        @open-annotations="onOpenAnnotations"
-      />
+      <template v-for="(turn, index) in history.turns.value" :key="turn.id">
+        <SessionHistoryTurn
+          :ref="(el) => setTurnRef(turn.id, el)"
+          :class="{ 'has-elapsed-after': Boolean(elapsedAfterTurn(index)) }"
+          :turn="turn"
+          :request-id="requestId"
+          :history="history"
+          :expanded="history.isTurnExpanded(turn.id)"
+          :agent-kind="agentKind"
+          :agent-label="agentLabel"
+          :source-name="sourceName"
+          @toggle-expand="history.toggleTurnExpanded($event)"
+          @click-mark="onClickMark"
+          @open-annotations="onOpenAnnotations"
+        />
+        <div
+          v-if="elapsedAfterTurn(index)"
+          class="sh-elapsed-gap"
+          data-find-skip
+        >
+          <span>{{ elapsedAfterTurn(index) }}</span>
+        </div>
+      </template>
+    </div>
+
+    <div
+      v-if="history.turns.value.length > 0 && elapsedBeforeCurrent"
+      class="sh-elapsed-gap is-before-current"
+      data-find-skip
+    >
+      <span>{{ elapsedBeforeCurrent }}</span>
     </div>
 
     <div
       v-if="history.turns.value.length > 0"
       ref="dividerEl"
       class="sh-current-divider"
+      :class="{ 'has-elapsed-before': Boolean(elapsedBeforeCurrent) }"
       data-find-skip
     >
       <span>

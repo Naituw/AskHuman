@@ -30,6 +30,7 @@ pub(crate) mod popup_preview_geometry;
 mod popup_recovery;
 pub mod popup_reload;
 mod popup_remote;
+mod popup_scroll_phase;
 pub(crate) mod popup_size;
 pub(crate) mod popup_title;
 pub mod popup_transition;
@@ -1258,6 +1259,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                             unsafe { crate::macos_window_order::manage_in_spaces(ns_window) };
                         }
                         popup_drag_front::install(&win);
+                        popup_scroll_phase::install(&win);
                         #[cfg(target_os = "macos")]
                         init_overlay_surface(&win, window_effect, window_bg);
                         // Todos may be added from the separate manager window, CLI, MCP, or IM
