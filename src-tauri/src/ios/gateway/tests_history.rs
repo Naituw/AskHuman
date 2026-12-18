@@ -52,6 +52,7 @@ fn exchange(
     wire::SessionExchange {
         id: format!("e{index}"),
         at: 8_000 - index as i64,
+        asked_at: None,
         channel: "popup".into(),
         markdown: true,
         message: "m".repeat(message_chars),

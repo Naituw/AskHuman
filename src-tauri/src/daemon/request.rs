@@ -891,6 +891,9 @@ impl RequestRegistry {
             // A request saved by a build before the key existed still gets one.
             show.draft_key = draft_key;
         }
+        if show.created_at_ms > 0 {
+            coordinator.set_asked_at_ms(show.created_at_ms as i64);
+        }
 
         let entry = Arc::new(RequestEntry {
             request_id: request_id.clone(),

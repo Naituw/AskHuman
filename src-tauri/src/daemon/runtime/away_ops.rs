@@ -199,6 +199,7 @@ fn auto_reply_history_entry(
         winner_device: None,
         id: request_id.to_string(),
         timestamp_ms,
+        asked_at_ms: Some(timestamp_ms),
         project: task.project.clone(),
         source: task.source.clone(),
         agent_kind: task.agent_kind.clone(),

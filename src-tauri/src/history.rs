@@ -137,6 +137,9 @@ pub struct HistoryEntry {
     pub winner_device: Option<WinnerDevice>,
     pub id: String,
     pub timestamp_ms: i64,
+    /// Unix milliseconds the Agent originally asked the request; absent on legacy entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at_ms: Option<i64>,
     #[serde(default)]
     pub project: String,
     /// Caller source name (`ASKHUMAN_ENV_SOURCE_NAME`).
@@ -914,6 +917,7 @@ mod tests {
             winner_device: None,
             id: id.to_string(),
             timestamp_ms: ts,
+            asked_at_ms: None,
             project: project.to_string(),
             source: "the Loop".to_string(),
             agent_kind: None,
@@ -934,6 +938,22 @@ mod tests {
             note_reply: None,
             remote: None,
         }
+    }
+
+    #[test]
+    fn asked_at_ms_field_is_additive() {
+        let legacy = serde_json::json!({"id": "old", "timestampMs": 200, "action": "send"});
+        let parsed: HistoryEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.asked_at_ms, None);
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert!(serialized.get("askedAtMs").is_none());
+
+        let mut dated = parsed;
+        dated.asked_at_ms = Some(150);
+        let serialized = serde_json::to_value(&dated).unwrap();
+        assert_eq!(serialized["askedAtMs"], 150);
+        let roundtrip: HistoryEntry = serde_json::from_value(serialized).unwrap();
+        assert_eq!(roundtrip.asked_at_ms, Some(150));
     }
 
     #[test]

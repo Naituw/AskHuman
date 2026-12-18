@@ -65,16 +65,18 @@ final class SessionHistoryWireTests: XCTestCase {
             ])
         )
         let full = SessionExchange(
-            id: "r2", at: 2, channel: "popup", markdown: true, message: "m", attachments: 1,
+            id: "r2", at: 2, askedAt: 1, channel: "popup", markdown: true, message: "m", attachments: 1,
             qs: [SessionQuestion(text: "q", selected: ["a"], input: "words", images: 1, files: 2)], notes: 3
         )
         let tree = try AHJSON.tree(full)
+        XCTAssertEqual(tree["askedAt"], .int(1))
         XCTAssertEqual(tree["markdown"], .bool(true))
         XCTAssertEqual(tree["attachments"], .int(1))
         XCTAssertEqual(tree["notes"], .int(3))
         XCTAssertEqual(try AHJSON.value(SessionExchange.self, from: tree), full)
         // A reader sees the defaults when the Mac left them out.
         let decoded = try AHJSON.value(SessionExchange.self, from: try AHJSON.tree(bare))
+        XCTAssertNil(decoded.askedAt)
         XCTAssertFalse(decoded.markdown)
         XCTAssertEqual(decoded.attachments, 0)
         XCTAssertEqual(decoded.notes, 0)

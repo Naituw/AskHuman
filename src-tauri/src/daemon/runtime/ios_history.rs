@@ -282,6 +282,7 @@ mod tests {
             winner_device: None,
             id: id.into(),
             timestamp_ms: at,
+            asked_at_ms: None,
             project: "/work".into(),
             source: "Codex".into(),
             agent_kind: Some("codex".into()),

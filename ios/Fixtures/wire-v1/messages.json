@@ -361,7 +361,7 @@
     {"type": "history.session.get", "name": "first", "body": {"reqId": "h1", "agentKey": "claude:s1", "beforeMs": 1792900006000, "limit": 8}},
     {"type": "history.session.get", "name": "cursor", "body": {"reqId": "h2", "agentKey": "claude:s1", "beforeMs": 1792798000000, "beforeId": "req-8", "limit": 20}},
     {"type": "history.session", "name": "page", "body": {"reqId": "h2", "agentKey": "claude:s1", "items": [
-      {"id": "req-9", "at": 1792799000000, "channel": "popup", "markdown": true, "message": "Which **migration** path?", "attachments": 1, "notes": 2, "qs": [
+      {"id": "req-9", "at": 1792799000000, "askedAt": 1792798820000, "channel": "popup", "markdown": true, "message": "Which **migration** path?", "attachments": 1, "notes": 2, "qs": [
         {"text": "Pick one", "selected": ["Online dual-write"], "input": "go slowly", "images": 1, "files": 2},
         {"text": "Anything else?"}
       ]},

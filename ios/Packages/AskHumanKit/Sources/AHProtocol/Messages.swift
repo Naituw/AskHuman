@@ -2790,6 +2790,8 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     public var id: String
     /// Unix milliseconds the answer was recorded.
     public var at: Int64
+    /// Unix milliseconds the Agent originally asked the request; nil on legacy entries.
+    public var askedAt: Int64?
     /// Where it was answered: `popup`, `dingding`, `feishu`, `telegram`, `slack`, `ios`, or `away` / `mute` for the
     /// automatic replies. Passed on as the Mac knows it, so an unknown one is shown as a plain name.
     public var channel: String
@@ -2816,12 +2818,12 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     @OmitEmpty public var refs: [RefView]
 
     private enum CodingKeys: String, CodingKey {
-        case id, at, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply, inlineAssets, refs
+        case id, at, askedAt, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply, inlineAssets, refs
         case isNote = "async"
     }
 
     public init(
-        id: String, at: Int64, channel: String, markdown: Bool = false, message: String, attachments: UInt64 = 0,
+        id: String, at: Int64, askedAt: Int64? = nil, channel: String, markdown: Bool = false, message: String, attachments: UInt64 = 0,
         pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0,
         attachmentAnnotations: [SessionAttachmentAnnotation] = [],
         isNote: Bool = false, awayReport: Bool = false, noteReply: SessionNoteReply? = nil,
@@ -2829,6 +2831,7 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     ) {
         self.id = id
         self.at = at
+        self.askedAt = askedAt
         self.channel = channel
         self.markdown = markdown
         self.message = message

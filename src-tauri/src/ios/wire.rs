@@ -2242,6 +2242,9 @@ pub struct SessionExchange {
     pub id: String,
     /// Unix milliseconds the answer was recorded.
     pub at: i64,
+    /// Unix milliseconds the Agent originally asked the request; absent on legacy entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<i64>,
     /// Where it was answered: `popup`, `dingding`, `feishu`, `telegram`, `slack`, `ios`, or `away` / `mute`
     /// for the automatic replies. Passed on as the Mac knows it.
     pub channel: String,
@@ -3441,6 +3444,7 @@ mod tests {
         SessionExchange {
             id: format!("x{index}"),
             at: 1_000 - index as i64,
+            asked_at: None,
             channel: "popup".into(),
             markdown: true,
             message: "m".repeat(chars),
@@ -3544,6 +3548,7 @@ mod tests {
         let bare = SessionExchange {
             id: "r".into(),
             at: 1,
+            asked_at: None,
             channel: "away".into(),
             markdown: false,
             message: String::new(),

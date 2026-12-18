@@ -8,7 +8,7 @@ use super::RenderOutcome;
 use crate::channels::{Channel, Interruption};
 use crate::i18n::{self, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, Interjection};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -76,6 +76,8 @@ pub struct Coordinator {
     emitted: AtomicBool,
     /// Whether this request should be recorded in ordinary reply history.
     record_history_enabled: bool,
+    /// Unix milliseconds when the request was originally created/asked.
+    asked_at_ms: AtomicI64,
     /// Set once the request handler has finished attaching every surface it intends to use.
     /// Before that, an empty channel list only means "not attached yet", not "nobody left".
     surfaces_settled: AtomicBool,
@@ -142,6 +144,7 @@ impl Coordinator {
             finalizing: AtomicBool::new(false),
             emitted: AtomicBool::new(false),
             record_history_enabled,
+            asked_at_ms: AtomicI64::new(crate::history::now_ms()),
             surfaces_settled: AtomicBool::new(false),
             last_surface_loss: Mutex::new(None),
             directive: Mutex::new(None),
@@ -152,6 +155,13 @@ impl Coordinator {
 
     pub(crate) fn set_interjection_source(&self, source: Arc<dyn PendingInterjectionSource>) {
         assert!(self.interjection_source.set(source).is_ok());
+    }
+
+    /// Override the original ask timestamp (e.g. when restoring a persisted request).
+    pub(crate) fn set_asked_at_ms(&self, ms: i64) {
+        if ms > 0 {
+            self.asked_at_ms.store(ms, Ordering::Relaxed);
+        }
     }
 
     /// The language supplied by the caller when the request was created.
@@ -774,10 +784,13 @@ impl Coordinator {
                 })
                 .collect(),
         };
+        let asked_raw = self.asked_at_ms.load(Ordering::Relaxed);
+        let asked_at_ms = (asked_raw > 0).then(|| asked_raw.min(timestamp_ms));
         crate::history::HistoryEntry {
             winner_device: self.winner_device.lock().unwrap().clone(),
             id: request.id.clone(),
             timestamp_ms,
+            asked_at_ms,
             project: self.project.clone(),
             source: self.source.clone(),
             agent_kind: self.agent_kind.lock().unwrap().clone(),
@@ -935,6 +948,7 @@ mod tests {
             attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
+        coordinator.set_asked_at_ms(100);
         let entry = coordinator.history_entry(
             &request,
             &result,
@@ -944,6 +958,7 @@ mod tests {
             None,
         );
         assert_eq!(entry.timestamp_ms, 123);
+        assert_eq!(entry.asked_at_ms, Some(100));
         assert_eq!(entry.agent_kind.as_deref(), Some("codex"));
         assert_eq!(entry.agent_session_id.as_deref(), Some("session-1"));
         assert_eq!(entry.mcp_instance_id.as_deref(), Some("instance-1"));

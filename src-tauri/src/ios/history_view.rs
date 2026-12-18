@@ -97,6 +97,7 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
     SessionExchange {
         id: entry.id.clone(),
         at: entry.timestamp_ms,
+        asked_at: entry.asked_at_ms,
         channel: entry.channel.clone(),
         markdown: entry.is_markdown,
         // Links to todos are written out as plain words here; `keep_refs` puts them back for a phone that opens them.
@@ -686,6 +687,7 @@ mod tests {
             winner_device: None,
             id: "req-1".into(),
             timestamp_ms: 1_700_000_000_123,
+            asked_at_ms: None,
             project: "/work/app".into(),
             source: "Codex".into(),
             agent_kind: Some("codex".into()),
@@ -728,9 +730,12 @@ mod tests {
 
     #[test]
     fn an_exchange_keeps_the_questions_and_only_what_was_chosen_or_written() {
-        let exchange = exchange_of(&entry());
+        let mut recorded = entry();
+        recorded.asked_at_ms = Some(1_700_000_000_000);
+        let exchange = exchange_of(&recorded);
         assert_eq!(exchange.id, "req-1");
         assert_eq!(exchange.at, 1_700_000_000_123);
+        assert_eq!(exchange.asked_at, Some(1_700_000_000_000));
         assert_eq!(exchange.channel, "popup");
         assert!(exchange.markdown);
         assert_eq!(exchange.message, "Plan ready");

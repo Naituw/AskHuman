@@ -774,6 +774,8 @@ export interface RemoteSessionNoteReply {
 export interface RemoteSessionExchange {
   id: string;
   at: number;
+  /** Unix milliseconds the Agent originally asked the request; absent on legacy entries. */
+  askedAt?: number | null;
   channel: string;
   markdown?: boolean;
   message: string;
@@ -1119,6 +1121,8 @@ export interface HistoryAnswer {
 export interface HistoryEntry {
   id: string;
   timestampMs: number;
+  /** Unix milliseconds the Agent originally asked the request; absent on legacy entries. */
+  askedAtMs?: number | null;
   project: string;
   source: string;
   /** Caller agent family (claude/codex/cursor/grok); absent on legacy entries. */

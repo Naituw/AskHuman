@@ -41,6 +41,7 @@ pub(crate) fn entry(
         agent_kind,
         agent_session_id,
         agent_session_title,
+        created_at_ms,
         ..
     } = remote.show();
     let Some(PopupOrigin::Remote(origin)) = origin else {
@@ -82,10 +83,12 @@ pub(crate) fn entry(
         at if at > 0 => at.min(now_ms),
         _ => now_ms,
     };
+    let asked_at_ms = (created_at_ms > 0).then(|| (created_at_ms as i64).min(timestamp_ms));
     Some(HistoryEntry {
         winner_device: None,
         id: format!("mac:{}:{}", origin.host_id, origin.origin_request_id),
         timestamp_ms,
+        asked_at_ms,
         project,
         source,
         agent_kind,

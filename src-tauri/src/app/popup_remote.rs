@@ -1648,6 +1648,7 @@ mod tests {
                     items: vec![wire::SessionExchange {
                         id: "ex-1".into(),
                         at: 1000,
+                        asked_at: None,
                         channel: "popup".into(),
                         markdown: true,
                         message: "See [spec](docs/spec.md)".into(),

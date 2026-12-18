@@ -675,6 +675,7 @@ mod tests {
             winner_device: None,
             id: format!("id-{ts}"),
             timestamp_ms: ts,
+            asked_at_ms: None,
             project: "/p".into(),
             source: "Codex".into(),
             agent_kind: Some("codex".into()),

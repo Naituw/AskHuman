@@ -1371,6 +1371,7 @@ async fn mac_peer_fetches_remote_session_history_and_history_picture() {
             items: vec![wire::SessionExchange {
                 id: "ex-1".into(),
                 at: 1_700_000_000_000,
+                asked_at: None,
                 channel: "popup".into(),
                 markdown: true,
                 message: "Earlier turn from origin Mac.".into(),
