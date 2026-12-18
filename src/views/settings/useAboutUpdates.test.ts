@@ -7,7 +7,7 @@ import { i18n } from "../../i18n";
 import type { UpdateInfo } from "../../lib/types";
 import { useAboutUpdates } from "./useAboutUpdates";
 
-const ipc = vi.hoisted(() => ({ updateCheck: vi.fn(), getAppVersion: vi.fn() }));
+const ipc = vi.hoisted(() => ({ updateCheck: vi.fn(), getAppVersion: vi.fn(), updatePrepare: vi.fn() }));
 
 vi.mock("../../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/ipc")>()),
@@ -54,6 +54,7 @@ function about() {
 beforeEach(() => {
   ipc.updateCheck.mockReset();
   ipc.getAppVersion.mockReset();
+  ipc.updatePrepare.mockReset();
   ipc.getAppVersion.mockResolvedValue("1.0.0");
 });
 
@@ -145,5 +146,19 @@ describe("checkUpdate", () => {
     await page.checkUpdate(true);
     expect(page.updateError.value).toBe("");
     expect(page.updateInfo.value?.latestVersion).toBe("1.0.1");
+  });
+
+  it("ignores prepareManualUpdate for externally-managed installations", async () => {
+    ipc.updateCheck.mockResolvedValueOnce({
+      ...info("1.0.1"),
+      available: true,
+      applyMode: "externallyManaged",
+    });
+    const page = about();
+
+    await page.checkUpdate(true);
+    await page.prepareManualUpdate();
+
+    expect(ipc.updatePrepare).not.toHaveBeenCalled();
   });
 });

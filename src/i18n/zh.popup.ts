@@ -493,6 +493,8 @@ export default {
       failed: "更新失败",
       manualHint: "Windows 自动更新当前不可用。查看手动更新步骤不会打断当前作答。",
       manualButton: "查看手动更新步骤",
+      externallyManagedHint: "当前安装由外部包管理器（如 Nix）托管。查看更新说明不会打断当前作答。",
+      externallyManagedButton: "查看更新说明",
       npmHint: "请在终端执行：{cmd}",
       noNotes: "暂无更新日志。",
     },

@@ -1045,6 +1045,8 @@ export default {
       updateFailed: "Update failed",
       manualUnavailable:
         "Windows automatic update is currently unavailable. Please update manually.",
+      externallyManagedHint:
+        "This installation is managed by an external package manager (such as Nix). Upgrade AskHuman through your package manager (for example, nix flake update or nix profile upgrade).",
       prepareManual: "Prepare manual update…",
       preparingManual: "Preparing…",
       prepareManualHint:

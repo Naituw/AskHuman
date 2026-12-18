@@ -1757,6 +1757,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Prepare manual update to v{v}…",
             "准备手动更新至 v{v}…",
         ),
+        "tray.viewUpdate" => pick(lang, "View update v{v}…", "查看更新 v{v}…"),
         "tray.applyingUpdate" => pick(lang, "Updating AskHuman…", "正在更新 AskHuman…"),
         "tray.applyUpdateFailed" => pick(
             lang,

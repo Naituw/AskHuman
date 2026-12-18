@@ -3,6 +3,7 @@
 import { mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { UpdateInfo } from "../../../lib/types";
 import { i18n } from "../../../i18n";
 import { actOnSettingsTarget } from "../targetAction";
 import AboutPage from "./AboutPage.vue";
@@ -12,10 +13,10 @@ vi.mock("../context", () => ({ useSettingsContext }));
 
 const checkUpdate = vi.fn(async (_manual: boolean) => {});
 
-function page() {
+function page(updateInfo: UpdateInfo | null = null) {
   useSettingsContext.mockReturnValue({
     appVersion: ref("1.0.0"),
-    updateInfo: ref(null),
+    updateInfo: ref(updateInfo),
     updateChecking: ref(false),
     updateApplying: ref(false),
     updatePreparing: ref(false),
@@ -69,6 +70,27 @@ describe("AboutPage settings actions", () => {
     const w = page();
     await w.find("button.btn").trigger("click");
     expect(checkUpdate).toHaveBeenCalledWith(true);
+    w.unmount();
+  });
+
+  it("shows externally-managed guidance without Windows manual-prepare controls", () => {
+    const w = page({
+      available: true,
+      currentVersion: "0.21.2",
+      latestVersion: "0.21.3",
+      releaseNotes: "",
+      sourceUrl: "https://github.com/Naituw/AskHuman/releases/tag/v0.21.3",
+      isNpm: false,
+      applyMode: "externallyManaged",
+      manualCommand: "",
+    });
+    const text = w.text();
+    expect(text).toContain(i18n.global.t("settings.about.externallyManagedHint"));
+    expect(text).not.toContain(i18n.global.t("settings.about.manualUnavailable"));
+    expect(text).not.toContain(i18n.global.t("settings.about.prepareManual"));
+    expect(text).not.toContain(i18n.global.t("settings.about.prepareManualHint"));
+    expect(w.find(".sx-callout-act").exists()).toBe(false);
+    expect(text).toContain(i18n.global.t("settings.about.openReleasePage"));
     w.unmount();
   });
 });

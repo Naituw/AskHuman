@@ -99,6 +99,7 @@ pub enum UpdateApplyMode {
     #[default]
     ManualDirect,
     ManualNpm,
+    ExternallyManaged,
 }
 
 /// 一次检查的对外结果（供 daemon 落盘、前端展示）。
@@ -222,7 +223,7 @@ pub fn apply_mode_for(platform: &str, kind: InstallKind) -> UpdateApplyMode {
 
 fn apply_mode_for_install(platform: &str, kind: InstallKind, nix_managed: bool) -> UpdateApplyMode {
     if nix_managed {
-        UpdateApplyMode::ManualDirect
+        UpdateApplyMode::ExternallyManaged
     } else {
         apply_mode_for(platform, kind)
     }
@@ -242,12 +243,14 @@ fn ensure_apply_allowed_for(mode: UpdateApplyMode, nix_managed: bool) -> Result<
             "This installation is managed by Nix; update AskHuman through your flake or Nix profile instead of in-place self-update."
         );
     }
-    if mode == UpdateApplyMode::Automatic {
-        Ok(())
-    } else {
-        anyhow::bail!(
+    match mode {
+        UpdateApplyMode::Automatic => Ok(()),
+        UpdateApplyMode::ExternallyManaged => anyhow::bail!(
+            "This installation is managed by an external package manager; update AskHuman through your package manager instead of in-place self-update."
+        ),
+        UpdateApplyMode::ManualDirect | UpdateApplyMode::ManualNpm => anyhow::bail!(
             "Windows automatic update is currently unavailable; prepare and install the update manually"
-        )
+        ),
     }
 }
 
@@ -265,7 +268,10 @@ pub fn spawn_manual_prepare() -> Result<()> {
     use std::process::{Command, Stdio};
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
-    if apply_mode() == UpdateApplyMode::Automatic {
+    if matches!(
+        apply_mode(),
+        UpdateApplyMode::Automatic | UpdateApplyMode::ExternallyManaged
+    ) {
         anyhow::bail!("manual update preparation is unavailable for this build");
     }
     let executable = std::env::current_exe()?;
@@ -319,7 +325,9 @@ async fn check_with_freshness(fresh: bool) -> Result<UpdateInfo> {
     let latest = registry::fetch_latest_main(fresh).await?;
     let current = current_version();
     let available = compare_versions(&latest.version, &current) > 0;
-    let apply_mode = apply_mode_for_install(std::env::consts::OS, kind, is_nix_managed_install());
+    let nix_managed = is_nix_managed_install();
+    let apply_mode = apply_mode_for_install(std::env::consts::OS, kind, nix_managed);
+    let is_npm = !nix_managed && matches!(kind, InstallKind::Npm);
     let source_url = release_url(&latest.version);
     Ok(UpdateInfo {
         available,
@@ -328,9 +336,9 @@ async fn check_with_freshness(fresh: bool) -> Result<UpdateInfo> {
         // Release notes are loaded lazily by the UI from the npm notes index.
         release_notes: String::new(),
         source_url,
-        is_npm: matches!(kind, InstallKind::Npm),
+        is_npm,
         apply_mode,
-        manual_command: matches!(kind, InstallKind::Npm)
+        manual_command: is_npm
             .then(npm::NpmUpdater::manual_command)
             .unwrap_or_default(),
     })
@@ -652,15 +660,23 @@ mod tests {
     }
 
     #[test]
-    fn nix_managed_install_uses_manual_direct_apply_mode() {
+    fn externally_managed_mode_serde_round_trip() {
+        let json = serde_json::to_value(UpdateApplyMode::ExternallyManaged).unwrap();
+        assert_eq!(json, "externallyManaged");
+        let parsed: UpdateApplyMode = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, UpdateApplyMode::ExternallyManaged);
+    }
+
+    #[test]
+    fn nix_managed_install_uses_externally_managed_apply_mode() {
         for platform in ["linux", "macos"] {
             assert_eq!(
                 apply_mode_for_install(platform, InstallKind::Direct, true),
-                UpdateApplyMode::ManualDirect
+                UpdateApplyMode::ExternallyManaged
             );
             assert_eq!(
                 apply_mode_for_install(platform, InstallKind::Npm, true),
-                UpdateApplyMode::ManualDirect
+                UpdateApplyMode::ExternallyManaged
             );
             assert_eq!(
                 apply_mode_for_install(platform, InstallKind::Direct, false),
@@ -669,7 +685,7 @@ mod tests {
         }
         assert_eq!(
             apply_mode_for_install("windows", InstallKind::Npm, true),
-            UpdateApplyMode::ManualDirect
+            UpdateApplyMode::ExternallyManaged
         );
         assert_eq!(
             apply_mode_for_install("windows", InstallKind::Npm, false),
@@ -686,6 +702,17 @@ mod tests {
 
         let err_manual = ensure_apply_allowed_for(UpdateApplyMode::ManualDirect, true).unwrap_err();
         assert_eq!(err_manual.to_string(), expected_err);
+
+        let err_external =
+            ensure_apply_allowed_for(UpdateApplyMode::ExternallyManaged, true).unwrap_err();
+        assert_eq!(err_external.to_string(), expected_err);
+
+        let err_non_nix_external =
+            ensure_apply_allowed_for(UpdateApplyMode::ExternallyManaged, false).unwrap_err();
+        assert_eq!(
+            err_non_nix_external.to_string(),
+            "This installation is managed by an external package manager; update AskHuman through your package manager instead of in-place self-update."
+        );
 
         assert!(ensure_apply_allowed_for(UpdateApplyMode::Automatic, false).is_ok());
         assert!(ensure_apply_allowed_for(UpdateApplyMode::ManualDirect, false).is_err());

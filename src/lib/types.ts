@@ -2181,7 +2181,7 @@ export interface UpdateInfo {
   manualCommand: string;
 }
 
-export type UpdateApplyMode = "automatic" | "manualDirect" | "manualNpm";
+export type UpdateApplyMode = "automatic" | "manualDirect" | "manualNpm" | "externallyManaged";
 
 export interface PushedUpdateState {
   available: boolean;

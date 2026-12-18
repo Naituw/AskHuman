@@ -1034,6 +1034,8 @@ export default {
       checkFailed: "检查更新失败",
       updateFailed: "更新失败",
       manualUnavailable: "Windows 自动更新当前不可用，请手动更新。",
+      externallyManagedHint:
+        "当前安装由外部包管理器（如 Nix）托管，请通过对应的包管理器升级 AskHuman（例如 nix flake update 或 nix profile upgrade）。",
       prepareManual: "准备手动更新…",
       preparingManual: "正在准备…",
       prepareManualHint:
