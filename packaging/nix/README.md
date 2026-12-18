@@ -1,6 +1,6 @@
 # AskHuman on Nix
 
-AskHuman provides a Nix flake for running, installing, developing, and declaratively configuring AskHuman via NixOS, nix-darwin, and Home Manager.
+AskHuman provides a Nix flake for running, installing, developing, and wrapping AskHuman via NixOS, nix-darwin, and Home Manager.
 
 **Verified platforms:**
 
@@ -9,10 +9,10 @@ AskHuman provides a Nix flake for running, installing, developing, and declarati
 
 ## Quick Start
 
-Run AskHuman directly without installing it permanently:
+Run AskHuman setup (or pass `-- --help` for full CLI usage; bare `AskHuman` with no arguments prints usage and exits with code `1`):
 
 ```bash
-nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1'
+nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1' -- setup
 ```
 
 Install AskHuman into your user profile:
@@ -21,7 +21,7 @@ Install AskHuman into your user profile:
 nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'
 ```
 
-Once installed, run `AskHuman setup` to connect your Agents or channels. On Linux, the package also installs the `askhuman.desktop` entry and hicolor icons under `$out/share/applications` and `$out/share/icons/hicolor`.
+Once installed, run `AskHuman setup` to connect your Agents or channels. Because `AskHuman setup` records the resolved store binary path in generated agent MCP configs and hooks, re-run `AskHuman setup` after Nix profile upgrades or garbage collection. On Linux, the package also installs the `askhuman.desktop` entry (`Exec=AskHuman --settings`) and hicolor icons under `$out/share/applications` and `$out/share/icons/hicolor`.
 
 ### Why `?lfs=1` and `inputs.self.lfs = true`
 
@@ -40,6 +40,10 @@ Add AskHuman as a flake input and apply the overlay in your NixOS or nix-darwin 
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     askhuman = {
       url = "git+https://github.com/Naituw/AskHuman.git?lfs=1";
       # Optional: reuse your system nixpkgs (ensure it matches nixos-unstable packages
@@ -48,7 +52,7 @@ Add AskHuman as a flake input and apply the overlay in your NixOS or nix-darwin 
     };
   };
 
-  outputs = { nixpkgs, askhuman, ... }: {
+  outputs = { nixpkgs, nix-darwin, askhuman, ... }: {
     # NixOS (x86_64-linux)
     nixosConfigurations.my-linux-host = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
@@ -90,7 +94,7 @@ The shell inherits build inputs from `packaging/nix/package.nix` (`rustc`, `carg
 - `cargo-audit`
 - `git`
 
-On Linux, the shell hook also populates `GSETTINGS_SCHEMAS_PATH`, `LD_LIBRARY_PATH`, `GIO_EXTRA_MODULES`, and `XDG_DATA_DIRS` so `cargo run` and `pnpm tauri dev` work immediately inside `nix develop`.
+On Linux, the shell hook also populates `GSETTINGS_SCHEMAS_PATH`, `LD_LIBRARY_PATH`, `GIO_EXTRA_MODULES`, and `XDG_DATA_DIRS` so `cargo run --manifest-path src-tauri/Cargo.toml` and `pnpm install && pnpm tauri dev` work immediately inside `nix develop` (the Cargo workspace lives under `src-tauri/`, so pass `--manifest-path src-tauri/Cargo.toml` and install JS dependencies with `pnpm install` before `pnpm tauri dev`).
 
 To format Nix files or run the flake verification suite locally:
 
@@ -103,7 +107,7 @@ nix flake check '.?lfs=1' --print-build-logs
 
 The flake exports `homeManagerModules.default` (aliased to `homeManagerModules.askhuman`), which defines `programs.askhuman`.
 
-### Full Example
+### Example
 
 ```nix
 {
@@ -126,37 +130,18 @@ The flake exports `homeManagerModules.default` (aliased to `homeManagerModules.a
             enable = true;
 
             # Optional environment variables baked into the AskHuman wrapper.
+            # Values enter /nix/store (world-readable), so do not place secrets here.
             extraEnv = {
               ASKHUMAN_ENV_SOURCE_NAME = "Workstation";
             };
 
-            # Runtime secret loading (e.g., sops-nix or agenix).
-            # Pass a string path so secrets are sourced at launch and never enter /nix/store.
-            environmentFile = config.sops.secrets.askhuman.path;
-
             # Linux only: work around WebKitGTK DMABUF rendering issues on Wayland.
             # Ignored on macOS.
             waylandWorkaround = true;
-
-            # Declarative defaults written/merged into ~/.askhuman/config.json
-            # on both Linux and macOS.
-            settingsMode = "mutable-merge"; # default; or "immutable"
-            settings = {
-              general = {
-                theme = "dark";
-                daemonLifecycle = "keepalive";
-              };
-            };
-
-            # Optional background daemon managed by systemd (Linux) or launchd (macOS).
-            daemon = {
-              enable = true;
-              extraArgs = [ ];
-            };
           };
 
-          # Reference `finalPackage` in agent wrappers or IDE MCP configs so the
-          # wrapped environment (extraEnv, environmentFile, waylandWorkaround) applies:
+          # Reference `finalPackage` in custom agent wrappers or IDE MCP configs so
+          # `extraEnv` and `waylandWorkaround` apply:
           # command = "${config.programs.askhuman.finalPackage}/bin/AskHuman";
           # args = [ "mcp" ];
         })
@@ -172,20 +157,15 @@ The flake exports `homeManagerModules.default` (aliased to `homeManagerModules.a
 | --- | --- | --- | --- |
 | `programs.askhuman.enable` | `bool` | `false` | Enables AskHuman and adds `finalPackage` to `home.packages`. |
 | `programs.askhuman.package` | `package` | `self.packages.${system}.askhuman` | Base AskHuman package to install (can be set to `pkgs.askhuman` if using the overlay). |
-| `programs.askhuman.finalPackage` | `package` (read-only) | Derived from `package` | Effective package wrapped with `extraEnv`, `environmentFile`, and `waylandWorkaround` when any are configured. Use `"${config.programs.askhuman.finalPackage}/bin/AskHuman"` in agent wrappers and IDE MCP configurations so every invocation shares the same environment. |
-| `programs.askhuman.extraEnv` | `attrsOf str` | `{ }` | Environment variables injected into the AskHuman wrapper (for example, `ASKHUMAN_ENV_SOURCE_NAME`; see [Environment Variables](../../docs/wiki/environment-variables.en.md)). |
-| `programs.askhuman.environmentFile` | `nullOr (oneOf [ str path ])` | `null` | Runtime environment file sourced (`set -a; . <file>; set +a`) by the wrapper before launching `AskHuman`. Pass a runtime string path such as `config.sops.secrets.askhuman.path` (sops-nix) or `config.age.secrets.askhuman.path` (agenix) so secret material never enters `/nix/store`. |
+| `programs.askhuman.finalPackage` | `package` (read-only) | Derived from `package` | Effective package wrapped with `extraEnv` and `waylandWorkaround` when configured. Use `"${config.programs.askhuman.finalPackage}/bin/AskHuman"` in custom agent wrappers and IDE MCP configurations so every invocation shares the same wrapper environment. |
+| `programs.askhuman.extraEnv` | `attrsOf str` | `{ }` | Environment variables injected into the AskHuman wrapper (for example, `ASKHUMAN_ENV_SOURCE_NAME`; see [Environment Variables](../../docs/wiki/environment-variables.en.md)). Values are written into the wrapper in `/nix/store`, so do not store secrets here. |
 | `programs.askhuman.waylandWorkaround` | `bool` | `false` | Linux only: sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` in the wrapper to mitigate WebKitGTK DMABUF rendering glitches on Wayland. Ignored on macOS. |
-| `programs.askhuman.settings` | `nullOr (attrsOf anything)` | `null` | Optional JSON configuration written or merged into `~/.askhuman/config.json` on **both** Linux and macOS. |
-| `programs.askhuman.settingsMode` | `"mutable-merge"` or `"immutable"` | `"mutable-merge"` | `"mutable-merge"` runs a Home Manager activation script (`jq -s '.[0] * .[1]'`) to deep-merge `settings` into a writable `~/.askhuman/config.json` (`0600`) so GUI changes to other keys persist. `"immutable"` manages `~/.askhuman/config.json` as a read-only Home Manager symlink. |
-| `programs.askhuman.daemon.enable` | `bool` | `false` | Registers a user service running `${finalPackage}/bin/AskHuman daemon run`: `systemd.user.services.askhuman` on Linux (`graphical-session.target`) or `launchd.agents.askhuman` on macOS (`RunAtLoad = true`). |
-| `programs.askhuman.daemon.extraArgs` | `listOf str` | `[ ]` | Extra CLI arguments appended to `AskHuman daemon run`. Leave empty unless passing a flag supported by `AskHuman daemon run`, as unknown arguments are rejected. |
 
-> **Note on config path:** AskHuman always reads `~/.askhuman/config.json` on both Linux and macOS. When `settingsMode = "immutable"`, Home Manager symlinks `~/.askhuman/config.json` into `/nix/store`, so edits made inside the AskHuman Settings UI will fail unless you switch back to `"mutable-merge"`.
+> **Note on wrapper propagation:** When you run `AskHuman setup` or enable AskHuman's own login item, AskHuman records the resolved binary path (`.AskHuman-wrapped` on Linux). Those direct invocations bypass the outer Home Manager wrapper, so reference `"${config.programs.askhuman.finalPackage}/bin/AskHuman"` explicitly in custom MCP/agent configs when you rely on `extraEnv` or `waylandWorkaround`.
 
 ## Self-Update Behavior on Nix
 
-Because binaries inside `/nix/store` are read-only and immutable, AskHuman detects Nix-managed installations and disables in-place self-updates (`DirectUpdater` and automatic apply refuse with a notice directing you to your flake or Nix profile).
+Because binaries inside `/nix/store` are read-only and immutable, AskHuman detects Nix-managed installations and reports updates in externally-managed mode (`UpdateApplyMode::ExternallyManaged`): version checks and release notes still work, while in-place self-updates and Windows manual-prepare actions are hidden/refused with Nix upgrade guidance.
 
 To upgrade AskHuman:
 
