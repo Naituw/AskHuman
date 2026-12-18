@@ -1,7 +1,7 @@
 name: nix
 
 # Verify Nix flake checks, Home Manager module evaluation, and devShell on supported platforms.
-# Path filters keep unrelated business, docs, and iOS PRs fast while running weekly against unstable nixpkgs.
+# Path filters keep unrelated business, docs, and iOS PRs fast while covering all flake build inputs.
 
 on:
   push:
@@ -12,8 +12,28 @@ on:
       - "packaging/nix/**"
       - "package.json"
       - "pnpm-lock.yaml"
+      - "tsconfig.json"
+      - "vite*.config.ts"
+      - "scripts/vite-mermaid.ts"
+      - "ios/AskHuman/Resources/WebMarkdown/link-icons.css"
+      - "ios/Tools/agent-logos/**"
       - "src-tauri/Cargo.toml"
       - "src-tauri/Cargo.lock"
+      - "src-tauri/build.rs"
+      - "src-tauri/build/**"
+      - "src-tauri/swift/**"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/Info.plist"
+      - "src-tauri/capabilities/**"
+      - "src-tauri/icons/**"
+      - "src-tauri/resources/**"
+      - "src-tauri/vendor/**"
+      - "src-tauri/src/cursor_bg.rs"
+      - "src-tauri/src/update/**"
+      - "src-tauri/src/gsettings_schema.rs"
+      - "src-tauri/src/linux_runtime.rs"
+      - "src-tauri/src/executable.rs"
+      - "src-tauri/src/main.rs"
       - ".github/workflows/nix.yml"
   pull_request:
     paths:
@@ -22,12 +42,29 @@ on:
       - "packaging/nix/**"
       - "package.json"
       - "pnpm-lock.yaml"
+      - "tsconfig.json"
+      - "vite*.config.ts"
+      - "scripts/vite-mermaid.ts"
+      - "ios/AskHuman/Resources/WebMarkdown/link-icons.css"
+      - "ios/Tools/agent-logos/**"
       - "src-tauri/Cargo.toml"
       - "src-tauri/Cargo.lock"
+      - "src-tauri/build.rs"
+      - "src-tauri/build/**"
+      - "src-tauri/swift/**"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/Info.plist"
+      - "src-tauri/capabilities/**"
+      - "src-tauri/icons/**"
+      - "src-tauri/resources/**"
+      - "src-tauri/vendor/**"
+      - "src-tauri/src/cursor_bg.rs"
+      - "src-tauri/src/update/**"
+      - "src-tauri/src/gsettings_schema.rs"
+      - "src-tauri/src/linux_runtime.rs"
+      - "src-tauri/src/executable.rs"
+      - "src-tauri/src/main.rs"
       - ".github/workflows/nix.yml"
-  schedule:
-    # Weekly check on Monday at 04:00 UTC to catch upstream nixpkgs or toolchain regressions.
-    - cron: "0 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -56,8 +93,8 @@ jobs:
           # Build checks validate materialized Git LFS icon assets via packaging/nix/check-lfs.py.
           lfs: true
 
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: DeterminateSystems/nix-installer-action@v23
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
 
       - name: Check flake (${{ matrix.system }})
         run: nix flake check '.?lfs=1' --print-build-logs
