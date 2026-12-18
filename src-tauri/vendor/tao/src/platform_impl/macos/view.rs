@@ -81,6 +81,7 @@ pub(super) struct ViewState {
   phys_modifiers: HashSet<KeyCode>,
   tracking_rect: Option<NSInteger>,
   pub(super) traffic_light_inset: Option<LogicalPosition<f64>>,
+  natural_button_margin: Option<f64>,
 }
 
 impl ViewState {
@@ -103,6 +104,7 @@ pub fn new_view(ns_window: &NSWindow) -> (Option<Retained<NSView>>, Weak<Mutex<C
     phys_modifiers: Default::default(),
     tracking_rect: None,
     traffic_light_inset: None,
+    natural_button_margin: None,
   };
   unsafe {
     // This is free'd in `dealloc`
@@ -345,7 +347,7 @@ extern "C" fn draw_rect(this: &Object, _sel: Sel, rect: NSRect) {
 
     if let Some(position) = state.traffic_light_inset {
       let window = state.ns_window.load().unwrap();
-      inset_traffic_lights(&window, position);
+      inset_traffic_lights(&window, position, &mut state.natural_button_margin);
     }
 
     AppState::handle_redraw(WindowId(get_window_id(&state.ns_window.load().unwrap())));
@@ -1149,7 +1151,11 @@ extern "C" fn accepts_first_mouse(_this: &Object, _sel: Sel, _event: id) -> BOOL
   YES
 }
 
-pub unsafe fn inset_traffic_lights(window: &NSWindow, position: LogicalPosition<f64>) {
+pub unsafe fn inset_traffic_lights(
+  window: &NSWindow,
+  position: LogicalPosition<f64>,
+  natural_margin: &mut Option<f64>,
+) {
   let (x, y) = (position.x, position.y);
 
   let close = window
@@ -1162,17 +1168,44 @@ pub unsafe fn inset_traffic_lights(window: &NSWindow, position: LogicalPosition<
     .standardWindowButton(NSWindowButton::ZoomButton)
     .unwrap();
 
-  let title_bar_container_view = close.superview().unwrap().superview().unwrap();
+  let title_bar_view = close.superview().unwrap();
+  let title_bar_container_view = title_bar_view.superview().unwrap();
 
   let close_rect = NSView::frame(&close);
   let title_bar_frame_height = close_rect.size.height + y;
   let mut title_bar_rect = NSView::frame(&title_bar_container_view);
-  title_bar_rect.size.height = title_bar_frame_height;
-  title_bar_rect.origin.y = window.frame().size.height - title_bar_frame_height;
-  let _: () = msg_send![&title_bar_container_view, setFrame: title_bar_rect];
+  let expanded_by_accessory = title_bar_rect.size.height > title_bar_frame_height + 0.5;
 
   let window_buttons = vec![close, miniaturize.clone(), zoom];
   let space_between = NSView::frame(&miniaturize).origin.x - close_rect.origin.x;
+
+  if expanded_by_accessory {
+    // Preserve an accessory-expanded titlebar container so AppKit's server-side drag region
+    // keeps covering the full header height, and position the buttons at the exact vertical
+    // coordinate they occupy without the accessory.
+    let margin = natural_margin.unwrap_or_else(|| {
+      let win_h = window.frame().size.height;
+      let close_in_win = title_bar_view.convertRect_toView(close_rect, None);
+      (win_h - (close_in_win.origin.y + close_in_win.size.height)).max(0.0)
+    });
+    let target_win_y = window.frame().size.height - title_bar_frame_height + margin;
+    let target_in_titlebar =
+      title_bar_view.convertPoint_fromView(NSPoint::new(x, target_win_y), None);
+    for (i, button) in window_buttons.into_iter().enumerate() {
+      let mut rect = NSView::frame(&button);
+      rect.origin.x = x + (i as f64 * space_between);
+      rect.origin.y = target_in_titlebar.y;
+      button.setFrameOrigin(rect.origin);
+    }
+    return;
+  }
+
+  if natural_margin.is_none() {
+    *natural_margin = Some(close_rect.origin.y);
+  }
+  title_bar_rect.size.height = title_bar_frame_height;
+  title_bar_rect.origin.y = window.frame().size.height - title_bar_frame_height;
+  let _: () = msg_send![&title_bar_container_view, setFrame: title_bar_rect];
 
   for (i, button) in window_buttons.into_iter().enumerate() {
     let mut rect = NSView::frame(&button);

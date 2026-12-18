@@ -1,0 +1,186 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  collectTitlebarDragRects,
+  isMacOverlayView,
+  mountMacTitlebarDrag,
+  subtractRects,
+  type DragRect,
+} from "./macTitlebarDrag";
+
+function mockRect(el: Element, x: number, y: number, width: number, height: number) {
+  Object.defineProperty(el, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({
+      x,
+      y,
+      left: x,
+      top: y,
+      right: x + width,
+      bottom: y + height,
+      width,
+      height,
+      toJSON: () => ({}),
+    }),
+  });
+}
+
+describe("macTitlebarDrag", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    delete window.__ahTitlebarDragMoved;
+  });
+
+  it("identifies macOS Overlay views vs borderless auxiliary windows", () => {
+    expect(isMacOverlayView("popup")).toBe(true);
+    expect(isMacOverlayView("popup-inbox")).toBe(true);
+    expect(isMacOverlayView("agents")).toBe(true);
+    expect(isMacOverlayView("history")).toBe(true);
+    expect(isMacOverlayView("settings")).toBe(true);
+    expect(isMacOverlayView("todos")).toBe(true);
+    expect(isMacOverlayView("popup-flight")).toBe(false);
+    expect(isMacOverlayView("popup-mini")).toBe(false);
+    expect(isMacOverlayView("away-capsule")).toBe(false);
+  });
+
+  it("subtracts blocking rectangles accurately into disjoint residual pieces", () => {
+    const base: DragRect[] = [{ x: 0, y: 0, width: 800, height: 50 }];
+    const blockers: DragRect[] = [{ x: 240, y: 0, width: 6, height: 50 }];
+    expect(subtractRects(base, blockers)).toEqual([
+      { x: 0, y: 0, width: 240, height: 50 },
+      { x: 246, y: 0, width: 554, height: 50 },
+    ]);
+  });
+
+  it("keeps persistent workspace headers and buttons draggable while excluding divider, content, and popovers", () => {
+    document.body.innerHTML = `
+      <div class="inbox-root">
+        <aside class="inbox-sidebar">
+          <header class="workspace-list-head" data-tauri-drag-region="deep">
+            <button type="button" class="toggle">Toggle</button>
+          </header>
+        </aside>
+        <div class="inbox-divider" role="separator"></div>
+        <main class="inbox-body" data-tauri-drag-region="">
+          <div class="popup">
+            <header class="navbar" data-tauri-drag-region="deep">
+              <button type="button" class="workspace-session">Session</button>
+              <button type="button" class="workspace-folder">Folder</button>
+              <div class="update-popover" data-tauri-drag-region="false">Update</div>
+            </header>
+            <div class="content">Body text</div>
+          </div>
+        </main>
+      </div>
+    `;
+
+    mockRect(document.querySelector(".workspace-list-head")!, 0, 0, 240, 68);
+    mockRect(document.querySelector(".inbox-divider")!, 240, 0, 6, 600);
+    mockRect(document.querySelector(".inbox-body")!, 246, 0, 554, 600);
+    mockRect(document.querySelector(".popup")!, 246, 0, 554, 600);
+    mockRect(document.querySelector(".navbar")!, 246, 0, 554, 50);
+    mockRect(document.querySelector(".workspace-session")!, 264, 9, 180, 32);
+    mockRect(document.querySelector(".workspace-folder")!, 454, 9, 120, 32);
+    mockRect(document.querySelector(".update-popover")!, 650, 40, 140, 80);
+    mockRect(document.querySelector(".content")!, 246, 50, 554, 550);
+
+    const rects = collectTitlebarDragRects(document, 68);
+    // Sidebar head stays whole; navbar keeps buttons draggable, cuts out update-popover (650..790, 40..50);
+    // `.inbox-body` below y=50 is occluded by `.popup`, so y=50..68 on the right is excluded.
+    expect(rects).toEqual([
+      { x: 0, y: 0, width: 240, height: 68 },
+      { x: 246, y: 0, width: 554, height: 40 },
+      { x: 246, y: 40, width: 404, height: 10 },
+      { x: 790, y: 40, width: 10, height: 10 },
+    ]);
+  });
+
+  it("scopes allowlist strictly to the topmost open top-layer dialog", () => {
+    document.body.innerHTML = `
+      <header class="navbar" data-tauri-drag-region="deep"></header>
+      <dialog class="inbox-settings" open>
+        <div class="settings-drag" data-tauri-drag-region></div>
+        <div class="settings-panel">
+          <input type="search" class="sx-search" />
+        </div>
+      </dialog>
+    `;
+    mockRect(document.querySelector(".navbar")!, 0, 0, 800, 68);
+    mockRect(document.querySelector("dialog")!, 0, 0, 800, 600);
+    mockRect(document.querySelector(".settings-drag")!, 0, 0, 800, 50);
+    mockRect(document.querySelector(".sx-search")!, 20, 54, 200, 28);
+
+    expect(collectTitlebarDragRects(document, 68)).toEqual([
+      { x: 0, y: 0, width: 800, height: 50 },
+    ]);
+  });
+
+  it("subtracts header search inputs and open menus from non-deep headers", () => {
+    document.body.innerHTML = `
+      <header class="hist-header" data-tauri-drag-region>
+        <span class="hist-title" data-tauri-drag-region>History</span>
+        <button type="button" class="scope-btn">Scope</button>
+        <input type="search" class="hdr-input" />
+        <div class="scope-menu" role="menu">Menu</div>
+      </header>
+    `;
+    mockRect(document.querySelector(".hist-header")!, 0, 0, 800, 64);
+    mockRect(document.querySelector(".hist-title")!, 80, 30, 120, 24);
+    mockRect(document.querySelector(".scope-btn")!, 500, 30, 90, 24);
+    mockRect(document.querySelector(".hdr-input")!, 600, 30, 180, 24);
+    mockRect(document.querySelector(".scope-menu")!, 500, 56, 200, 140);
+
+    const rects = collectTitlebarDragRects(document, 68);
+    // Input (600..780, 30..54) and open menu (500..700, 56..64) are subtracted, while scope-btn stays draggable.
+    expect(rects.some((r) => r.x <= 510 && r.x + r.width >= 580 && r.y <= 35 && r.y + r.height >= 50)).toBe(true);
+    for (const r of rects) {
+      // No allowed rect may overlap the search input center (690, 42) or menu overlap (600, 60).
+      expect(r.x <= 690 && r.x + r.width >= 690 && r.y <= 42 && r.y + r.height >= 42).toBe(false);
+      expect(r.x <= 600 && r.x + r.width >= 600 && r.y <= 60 && r.y + r.height >= 60).toBe(false);
+    }
+  });
+
+  it("suppresses button click after a native or screen-delta drag while allowing pure clicks and keyboard activation", () => {
+    document.body.innerHTML = `
+      <header class="navbar" data-tauri-drag-region="deep">
+        <button id="session" type="button">Session</button>
+      </header>
+    `;
+    const header = document.querySelector(".navbar")!;
+    const button = document.getElementById("session")!;
+    mockRect(header, 0, 0, 800, 50);
+    mockRect(button, 100, 10, 180, 30);
+
+    const clicks = vi.fn();
+    button.addEventListener("click", clicks);
+
+    const send = vi.fn();
+    const handle = mountMacTitlebarDrag({ send });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // 1. Pure click (0px movement) passes through cleanly.
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 500, screenY: 200 }));
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 500, screenY: 200 }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, screenX: 500, screenY: 200 }));
+    expect(clicks).toHaveBeenCalledTimes(1);
+
+    // 2. Native window move callback suppresses the release click even if screenX returned to start.
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 500, screenY: 200 }));
+    window.__ahTitlebarDragMoved?.();
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 500, screenY: 200 }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, screenX: 500, screenY: 200 }));
+    expect(clicks).toHaveBeenCalledTimes(1);
+
+    // 3. Synchronous screen movement >= 4px suppresses click even without native callback.
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 500, screenY: 200 }));
+    window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 512, screenY: 200 }));
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 150, clientY: 25, screenX: 512, screenY: 200 }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, screenX: 512, screenY: 200 }));
+    expect(clicks).toHaveBeenCalledTimes(1);
+
+    // 4. Keyboard activation (detail === 0) is never suppressed.
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+    expect(clicks).toHaveBeenCalledTimes(2);
+
+    handle.dispose();
+  });
+});

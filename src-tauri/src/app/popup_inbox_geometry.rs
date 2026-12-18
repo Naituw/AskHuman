@@ -695,25 +695,26 @@ impl Geometry {
             .canvas_right
             .max(work_css.map_or(0.0, |w| w.width))
             .max(self.preferred_preview.unwrap() + GAP);
-        let previous_left = self
-            .published
-            .as_ref()
-            .and_then(|previous| previous.canvas.as_ref())
-            .map_or(606.0, |canvas| canvas.left);
-        // A window-anchored change keeps the viewport origin on screen (the window edge sweeps over
-        // painted content) and moves the body origin by the change of the column left of it.
-        let canvas_left = if mode == Anchor::Window {
-            previous_left - left_span_old + left_span_new
-        } else {
-            previous_left
-        };
-        // WebKit rounds the responsive viewport to CSS pixels. Align its inset so that
-        // the flexible answer column and the fixed one beside a preview have the same
-        // width, even after a fractional sidebar drag. Keep the user's split intact.
+        // The persistent workspace never expands its window leftward to reveal a sidebar: the
+        // sidebar lives inside the window and previews expand rightward via `canvas_right`.
+        // Keeping `canvas.left == left_span_new` holds `PopupCanvas` at `origin.x == 0`, which
+        // avoids macOS WebKit's `windowDidMove` hover-coordinate shift when a WKWebView has a
+        // non-zero x origin.
         let canvas_left = if self.workspace {
-            (canvas_left - left_span_new).round() + left_span_new
+            left_span_new
         } else {
-            canvas_left
+            let previous_left = self
+                .published
+                .as_ref()
+                .and_then(|previous| previous.canvas.as_ref())
+                .map_or(606.0, |canvas| canvas.left);
+            // A window-anchored change keeps the viewport origin on screen (the window edge sweeps over
+            // painted content) and moves the body origin by the change of the column left of it.
+            if mode == Anchor::Window {
+                previous_left - left_span_old + left_span_new
+            } else {
+                previous_left
+            }
         };
         let canvas = cfg!(target_os = "macos").then(|| Canvas {
             left: canvas_left,
@@ -748,7 +749,7 @@ impl Geometry {
         });
         self.transition_frame = Some(frame);
         // Where the body origin sits in the window when the viewport is pinned for the change.
-        self.transition_left = if mode == Anchor::Window {
+        self.transition_left = if mode == Anchor::Window || self.workspace {
             left_span_new
         } else {
             left_span_old
@@ -903,7 +904,11 @@ impl Geometry {
         self.page_scale = Some(page_scale);
         self.work = work;
         self.revision += 1;
-        let canvas_left = previous.canvas.as_ref().map_or(606.0, |canvas| canvas.left);
+        let canvas_left = if self.workspace {
+            previous.left_span()
+        } else {
+            previous.canvas.as_ref().map_or(606.0, |canvas| canvas.left)
+        };
         let canvas = cfg!(target_os = "macos").then(|| Canvas {
             left: canvas_left,
             width: canvas_left + frame.width - previous.left_span(),
@@ -4046,5 +4051,72 @@ mod tests {
         assert_eq!(restored.frame.y, expanded.frame.y);
         assert_eq!(restored.frame.width, expanded.frame.width);
         assert_eq!(restored.frame.height, expanded.frame.height);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_canvas_stays_at_zero_origin_across_lifecycle() {
+        let mut sim = Sim::new();
+        sim.geometry.workspace = true;
+        sim.frame.width = 960.;
+        sim.work.width = 2560.;
+
+        let check_zero = |label: &str, layout: &Allocation| {
+            let canvas = layout.canvas.as_ref().expect("macos canvas");
+            assert_eq!(
+                canvas.left,
+                layout.left_span(),
+                "{label}: canvas origin must stay at 0 (visibleLeft - canvas.left == 0)"
+            );
+            if !layout.collapsed {
+                assert_eq!(
+                    canvas.width, layout.frame.width,
+                    "{label}: settled responsive canvas width must match window width"
+                );
+            }
+        };
+
+        let initial = sim.run(workspace_preview(false));
+        check_zero("initial", &initial);
+
+        let opened = sim.run(workspace_preview(true));
+        check_zero("preview open", &opened);
+
+        let closed = sim.run(workspace_preview(false));
+        check_zero("preview close", &closed);
+
+        let widened = sim.user_resize(120.);
+        check_zero("outer resize", &widened);
+
+        let split = sidebar_resize(&widened, widened.frame, 300.).unwrap();
+        check_zero("sidebar divider drag", &split);
+
+        // Narrow below the sidebar threshold so the sidebar collapses into a drawer.
+        sim.frame.width = 500.;
+        let narrow = sim.run(workspace_preview(false));
+        assert_eq!(narrow.sidebar_width, 0.0);
+        check_zero("narrow drawer", &narrow);
+
+        // Widen back so the sidebar reappears inside the window.
+        sim.frame.width = 960.;
+        let restored = sim.run(workspace_preview(false));
+        assert!(restored.sidebar_width > 0.0);
+        check_zero("restored sidebar", &restored);
+
+        // Collapse to mini and expand back.
+        let collapsed = sim.run(Request {
+            sidebar: Some(true),
+            preview: Some(false),
+            form: Form::Collapsed(MINI),
+            ..Request::default()
+        });
+        check_zero("collapsed", &collapsed);
+        let expanded = sim.run(Request {
+            sidebar: Some(true),
+            preview: Some(false),
+            form: Form::Expanded,
+            ..Request::default()
+        });
+        check_zero("expanded", &expanded);
     }
 }

@@ -6,6 +6,7 @@ import "./styles/base.css";
 import "./styles/controls.css";
 import { i18n, applyLanguage, ensureLocaleReady, isPopupRoute, resolveLocale } from "./i18n";
 import { mark as perfMarkFe } from "./lib/perf";
+import { isMacOverlayView, mountMacTitlebarDrag } from "./lib/macTitlebarDrag";
 import { applyTheme, applyWindowMaterial } from "./lib/theme";
 import type { ThemeMode, WindowEffect } from "./lib/types";
 
@@ -45,6 +46,9 @@ async function bootstrap() {
     await ensureLocaleReady(view, initialLang);
   }
   createApp(App).use(i18n).mount("#app");
+  if (document.documentElement.classList.contains("macos") && isMacOverlayView(view)) {
+    mountMacTitlebarDrag();
+  }
   perfMarkFe("fe.mounted");
 }
 

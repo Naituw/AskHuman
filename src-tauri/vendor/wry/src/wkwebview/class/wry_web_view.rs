@@ -29,6 +29,8 @@ pub struct WryWebViewIvars {
   pub(crate) drag_drop_handler: Box<dyn Fn(DragDropEvent) -> bool>,
   #[cfg(target_os = "macos")]
   pub(crate) accept_first_mouse: objc2::runtime::Bool,
+  #[cfg(target_os = "macos")]
+  pub(crate) titlebar_drag_enabled: std::cell::Cell<bool>,
   #[cfg(target_os = "ios")]
   pub(crate) input_accessory_view_builder: Option<Box<crate::InputAccessoryViewBuilder>>,
   pub(crate) custom_protocol_task_ids: Mutex<HashMap<usize, Retained<NSUUID>>>,
@@ -59,6 +61,18 @@ define_class!(
     #[unsafe(method(acceptsFirstMouse:))]
     fn accept_first_mouse(&self, _event: &NSEvent) -> Bool {
       self.ivars().accept_first_mouse
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(mouseDownCanMoveWindow))]
+    fn mouse_down_can_move_window(&self) -> Bool {
+      Bool::new(self.ivars().titlebar_drag_enabled.get())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(ahSetTitlebarDragEnabled:))]
+    fn ah_set_titlebar_drag_enabled(&self, enabled: Bool) {
+      self.ivars().titlebar_drag_enabled.set(enabled.as_bool());
     }
 
     #[cfg(target_os = "ios")]

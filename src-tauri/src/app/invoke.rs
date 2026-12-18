@@ -161,6 +161,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::app::macos_notify::inbox_notification_status,
         crate::app::macos_notify::inbox_notification_request_permission,
         crate::app::macos_notify::inbox_notification_open_settings,
+        crate::app::macos_titlebar_drag::macos_titlebar_drag_rects,
         crate::app::inbox_flight::popup_flight_covered,
         crate::commands::popup_inbox_init,
         crate::commands::popup_inbox_rows,

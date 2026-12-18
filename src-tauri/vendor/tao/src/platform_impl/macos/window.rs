@@ -440,6 +440,24 @@ thread_local! {
   static WINDOW_DRAG_EVENT: RefCell<Option<(Id, Retained<NSEvent>)>> = const { RefCell::new(None) };
 }
 
+/// Callback reporting whether AppKit's native server-side titlebar drag region already owns a
+/// press at window-local coordinates `(x, y)` on `ns_window`.
+pub type NativeTitlebarDragFilter = fn(*mut c_void, f64, f64) -> bool;
+
+static NATIVE_TITLEBAR_DRAG_FILTER: std::sync::Mutex<Option<NativeTitlebarDragFilter>> =
+  std::sync::Mutex::new(None);
+
+/// Register (or clear) the macOS native titlebar drag ownership predicate consulted by
+/// `drag_window()` before falling back to `performWindowDragWithEvent:`.
+pub fn set_native_titlebar_drag_filter(filter: Option<NativeTitlebarDragFilter>) {
+  *NATIVE_TITLEBAR_DRAG_FILTER.lock().unwrap() = filter;
+}
+
+fn is_owned_by_native_titlebar_drag(ns_window: *mut c_void, x: f64, y: f64) -> bool {
+  let filter = *NATIVE_TITLEBAR_DRAG_FILTER.lock().unwrap();
+  filter.is_some_and(|check| check(ns_window, x, y))
+}
+
 pub(super) fn clear_window_drag_event(window: &NSWindow) {
   WINDOW_DRAG_EVENT.with(|slot| {
     let mut slot = slot.borrow_mut();
@@ -988,6 +1006,11 @@ impl UnownedWindow {
       }
     });
     if let Some(event) = event {
+      let loc = unsafe { event.locationInWindow() };
+      let ns_window_ptr = (&*self.ns_window as *const NSWindow).cast_mut().cast();
+      if is_owned_by_native_titlebar_drag(ns_window_ptr, loc.x, loc.y) {
+        return Ok(());
+      }
       // Consume before entering AppKit, which can dispatch more events while tracking a drag.
       unsafe {
         let _: () = msg_send![&self.ns_window, performWindowDragWithEvent: &*event];

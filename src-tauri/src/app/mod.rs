@@ -15,6 +15,7 @@ pub mod linked_files;
 #[cfg(target_os = "linux")]
 mod linux_dpi;
 pub mod macos_notify;
+pub mod macos_titlebar_drag;
 pub mod popup_activation;
 pub(crate) mod popup_canvas;
 pub mod popup_draft;
@@ -1258,7 +1259,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                         popup_drag_front::install(&win);
                         #[cfg(target_os = "macos")]
-                        set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+                        init_overlay_surface(&win, window_effect, window_bg);
                         // Todos may be added from the separate manager window, CLI, MCP, or IM
                         // while this question is open. Keep the popup's project list live.
                         watch_todos_file(win.clone());
@@ -1973,6 +1974,16 @@ fn workspace_traffic_lights() -> tauri::LogicalPosition<f64> {
 }
 
 #[cfg(target_os = "macos")]
+fn init_overlay_surface<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    effect: WindowEffect,
+    window_bg: tauri::window::Color,
+) {
+    set_runtime_window_effect_with_bg(window, effect, window_bg);
+    macos_titlebar_drag::install(window);
+}
+
+#[cfg(target_os = "macos")]
 fn apply_liquid_glass<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
     use tauri_plugin_liquid_glass::{LiquidGlassConfig, LiquidGlassExt};
     window
@@ -2428,7 +2439,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     Ok(true)
 }
 
@@ -2480,7 +2491,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     Ok(true)
 }
 
@@ -2580,7 +2591,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     // 监听 history.jsonl 变更 → 通知历史窗口实时重载（写入方在别的进程，靠文件监听跨进程感知）。
     watch_history_file(win);
     Ok(true)
@@ -2725,7 +2736,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     Ok(true)
 }
 
@@ -2791,7 +2802,7 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     crate::perf::mark_env("todos.win.built");
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     watch_todos_file(win);
     Ok(true)
 }
@@ -2910,7 +2921,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     watch_todos_file(win);
     Ok(true)
 }
@@ -2959,7 +2970,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let window = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&window, window_effect, window_bg);
+    init_overlay_surface(&window, window_effect, window_bg);
     Ok(true)
 }
 
@@ -3018,7 +3029,7 @@ where
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
-    set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
+    init_overlay_surface(&win, window_effect, window_bg);
     Ok(true)
 }
 

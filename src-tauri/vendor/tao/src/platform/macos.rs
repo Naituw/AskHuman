@@ -464,3 +464,5 @@ impl<T> EventLoopWindowTargetExtMacOS for EventLoopWindowTarget<T> {
     set_badge_label(label);
   }
 }
+
+pub use crate::platform_impl::{set_native_titlebar_drag_filter, NativeTitlebarDragFilter};

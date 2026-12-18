@@ -5,13 +5,10 @@ Source: crates.io `wry` 0.55.1, Apache-2.0 OR MIT. The release archive has SHA-2
 The source, manifest, examples and licenses are from that archive. The manifest has one addition, the lint table
 described below.
 
-The only code change is in `src/wkwebview/mod.rs`. Only call the macOS application
-activation APIs on WebView construction when `attributes.focused` is true. Tauri
-passes this value through from the WebView window builder. A call to activate on
-an unfocused window can bring a different window of the same process to the front
-and take typing away from the user's editor. In particular this affects the first
-creation of both the inbox reminder and its transparent animation window. The Tao
-launch setting covers a different point in the application lifecycle.
+The code changes are in:
+- `src/wkwebview/mod.rs`: Only call the macOS application activation APIs on WebView construction when `attributes.focused` is true. Tauri passes this value through from the WebView window builder. A call to activate on an unfocused window can bring a different window of the same process to the front and take typing away from the user's editor. In particular this affects the first creation of both the inbox reminder and its transparent animation window. The Tao launch setting covers a different point in the application lifecycle.
+- `src/wkwebview/class/wry_web_view.rs`: Add an opt-in `mouseDownCanMoveWindow` override (default `NO`, toggled via `ahSetTitlebarDragEnabled:`) so macOS Overlay windows can populate AppKit's server-side WindowServer titlebar drag region (`CGSRegion`) instead of relying solely on client-initiated `performWindowDragWithEvent:` RPCs.
+- `src/wkwebview/class/wry_web_view_parent.rs`: Keep an accessory-expanded `NSTitlebarContainerView` intact during `inset_traffic_lights` and position the three standard window buttons directly inside `NSTitlebarView` at the exact vertical offset they occupy without the accessory.
 
 The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
 dependencies but prints it for `path` dependencies such as this copy, so every build repeated 19 warnings of

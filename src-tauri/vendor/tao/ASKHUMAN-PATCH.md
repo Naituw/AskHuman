@@ -19,6 +19,14 @@ cleared on mouse-up or window close. A released button or a missing event cannot
 Native background dragging consumes the gesture too. All event ownership stays on the UI thread,
 and no cache borrow is held while AppKit runs. Other platforms are unchanged.
 
+Two additional macOS hooks support native server-side titlebar dragging on Overlay windows:
+- `platform::macos::set_native_titlebar_drag_filter` lets the host tell `drag_window()` when
+  AppKit's server-side titlebar drag region already owns the press, avoiding a redundant
+  `performWindowDragWithEvent:` RPC.
+- `view::inset_traffic_lights` preserves an accessory-expanded `NSTitlebarContainerView` instead of
+  shrinking it and places the three standard window buttons at the exact vertical offset they
+  occupy without the accessory.
+
 Regression: `cargo run --manifest-path src-tauri/Cargo.toml --example popup_window_drag_regression --features custom-protocol`.
 
 The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
