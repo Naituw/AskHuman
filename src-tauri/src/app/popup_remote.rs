@@ -197,18 +197,22 @@ impl Inbox {
         mime: &str,
         bytes: Vec<u8>,
     ) -> Result<String, String> {
+        if bytes.is_empty() {
+            return Err("empty attachment".into());
+        }
         if bytes.len() as u64 > wire::MAX_ASSET_BYTES {
             return Err("attachment too large".into());
         }
         let id = crate::ios::crypto::new_id();
         let mut events = self.upload_events.subscribe();
-        let chunks = bytes.chunks(wire::ASSET_CHUNK_BYTES);
+        let chunks: Vec<&[u8]> = bytes.chunks(wire::ASSET_CHUNK_BYTES).collect();
+        let total_chunks = chunks.len() as u64;
         let upload = wire::UploadBegin {
             upload_id: id.clone(),
             name: name.into(),
             mime: mime.into(),
             size: bytes.len() as u64,
-            chunks: chunks.len() as u64,
+            chunks: total_chunks,
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             scope: wire::UploadScope {
                 request_id: Some(request.origin_request_id.clone()),
@@ -226,9 +230,15 @@ impl Inbox {
             loop {
                 let ack = tokio::time::timeout(Duration::from_secs(15), async {
                     loop {
-                        let (host, ack) = events.recv().await.map_err(|e| e.to_string())?;
-                        if host == request.target_host && ack.upload_id == id {
-                            return Ok::<_, String>(ack);
+                        match events.recv().await {
+                            Ok((host, ack))
+                                if host == request.target_host && ack.upload_id == id =>
+                            {
+                                return Ok::<_, String>(ack);
+                            }
+                            Ok(_) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => return Err("upload channel closed".into()),
                         }
                     }
                 })
@@ -237,18 +247,24 @@ impl Inbox {
                 match ack.status.as_str() {
                     "complete" => return Ok(id.clone()),
                     "ok" => {
-                        let chunk = chunks
-                            .clone()
-                            .nth(ack.next_index as usize)
-                            .ok_or("invalid upload acknowledgement")?;
-                        self.send(ClientMsg::DesktopV7(Box::new(
-                            DesktopOp::PopupUploadChunk {
-                                request: request.clone(),
-                                upload_id: id.clone(),
-                                index: ack.next_index,
-                                data: base64::engine::general_purpose::STANDARD.encode(chunk),
-                            },
-                        )))?;
+                        if ack.next_index >= total_chunks {
+                            return Err("invalid upload acknowledgement".into());
+                        }
+                        let window_end =
+                            (ack.next_index + wire::UPLOAD_ACK_EVERY_CHUNKS).min(total_chunks);
+                        for idx in ack.next_index..window_end {
+                            let chunk = chunks
+                                .get(idx as usize)
+                                .ok_or("invalid upload acknowledgement")?;
+                            self.send(ClientMsg::DesktopV7(Box::new(
+                                DesktopOp::PopupUploadChunk {
+                                    request: request.clone(),
+                                    upload_id: id.clone(),
+                                    index: idx,
+                                    data: base64::engine::general_purpose::STANDARD.encode(chunk),
+                                },
+                            )))?;
+                        }
                     }
                     _ => return Err(ack.reason.unwrap_or_else(|| "upload rejected".into())),
                 }
@@ -465,8 +481,8 @@ impl Inbox {
         };
         let asset = origin_asset_at(&origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
-        if let Some(thumb) = asset.thumb.as_deref().filter(|t| !t.is_empty()) {
-            return Ok(Some(format!("data:image/jpeg;base64,{thumb}")));
+        if let Some(url) = asset.thumb.as_deref().and_then(wire_thumb_data_url) {
+            return Ok(Some(url));
         }
         if let Some(cached) = self
             .remote_assets
@@ -969,6 +985,27 @@ fn sanitized_preview_filename(raw_name: &str, index: usize) -> String {
     }
 }
 
+fn wire_thumb_data_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("data:") {
+        return Some(trimmed.to_owned());
+    }
+    // Wire thumbnails are encoded with unpadded base64url (`crypto::b64u`), whereas WebKit data URLs
+    // require standard padded base64 (`+`, `/`, `=`).
+    let bytes = crate::ios::crypto::b64u_decode(trimmed).or_else(|| {
+        base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .ok()
+    })?;
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
 fn create_private_dir(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -1367,6 +1404,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn popup_reply_upload_sends_full_ack_window_for_multichunk_attachments() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let show = sample_remote_show("remote/r-multi", true, "ask");
+        let request = show.remote_ref().unwrap();
+        inbox.insert_for_test(show);
+
+        // 5 chunks: gateway only ACKs after chunk 3 (next_index = 4) and after the final chunk 4.
+        let payload = vec![0x5Au8; wire::ASSET_CHUNK_BYTES * 4 + 123];
+        let upload_tx = inbox.upload_events.clone();
+        let target_host = request.target_host.clone();
+        let responder = tokio::spawn(async move {
+            let ClientMsg::DesktopV7(begin_op) = rx.recv().await.unwrap() else {
+                panic!("expected upload begin");
+            };
+            let DesktopOp::PopupUploadBegin { upload, .. } = *begin_op else {
+                panic!("expected PopupUploadBegin");
+            };
+            assert_eq!(upload.chunks, 5);
+            let upload_id = upload.upload_id.clone();
+
+            let _ = upload_tx.send((
+                target_host.clone(),
+                wire::UploadAck {
+                    upload_id: upload_id.clone(),
+                    next_index: 0,
+                    status: "ok".into(),
+                    reason: None,
+                },
+            ));
+
+            // Receive the entire 4-chunk window before sending the next ACK.
+            for expected_idx in 0..wire::UPLOAD_ACK_EVERY_CHUNKS {
+                let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .expect("sender must fill the full ACK window without waiting per chunk")
+                    .unwrap();
+                let ClientMsg::DesktopV7(chunk_op) = msg else {
+                    panic!("expected chunk op");
+                };
+                let DesktopOp::PopupUploadChunk { index, .. } = *chunk_op else {
+                    panic!("expected PopupUploadChunk");
+                };
+                assert_eq!(index, expected_idx);
+            }
+
+            let _ = upload_tx.send((
+                target_host.clone(),
+                wire::UploadAck {
+                    upload_id: upload_id.clone(),
+                    next_index: wire::UPLOAD_ACK_EVERY_CHUNKS,
+                    status: "ok".into(),
+                    reason: None,
+                },
+            ));
+
+            // Final chunk (index 4).
+            let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("sender must send final chunk")
+                .unwrap();
+            let ClientMsg::DesktopV7(chunk_op) = msg else {
+                panic!("expected final chunk op");
+            };
+            let DesktopOp::PopupUploadChunk { index, .. } = *chunk_op else {
+                panic!("expected PopupUploadChunk");
+            };
+            assert_eq!(index, 4);
+
+            let _ = upload_tx.send((
+                target_host,
+                wire::UploadAck {
+                    upload_id: upload_id.clone(),
+                    next_index: 5,
+                    status: "complete".into(),
+                    reason: None,
+                },
+            ));
+            upload_id
+        });
+
+        let finished_id = inbox
+            .upload(&request, "retina.png", "image/png", payload)
+            .await
+            .unwrap();
+        let expected_id = responder.await.unwrap();
+        assert_eq!(finished_id, expected_id);
+    }
+
+    #[tokio::test]
     async fn remote_preview_downloads_caches_and_cleans_up_on_clear() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let inbox = Inbox::new(tx, 1, false);
@@ -1744,5 +1871,33 @@ mod tests {
         assert!(inbox
             .cached_remote_history_preview_file("remote/r-hist", "hp:ex-1:m:0")
             .is_err());
+    }
+
+    #[test]
+    fn remote_thumbnail_converts_base64url_wire_thumb_to_standard_data_url() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let mut show = sample_remote_show("remote/r-thumb", true, "ask");
+        // Raw bytes whose base64url encoding contains both `-` and `_` and requires `=` padding.
+        let raw_jpeg = [0xFB, 0xEF, 0xBE, 0xFF, 0xFF];
+        let b64u_thumb = crate::ios::crypto::b64u(&raw_jpeg);
+        assert!(b64u_thumb.contains('-') && b64u_thumb.contains('_') && !b64u_thumb.contains('='));
+        if let Some(PopupOrigin::Remote(ref mut origin)) = show.origin {
+            origin.attachments[0].is_image = true;
+            origin.attachments[0].thumb = Some(b64u_thumb);
+        }
+        inbox.insert_for_test(show);
+
+        let url = inbox
+            .remote_thumbnail("remote/r-thumb", 0)
+            .unwrap()
+            .expect("thumbnail data url");
+        assert_eq!(
+            url,
+            format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(raw_jpeg)
+            )
+        );
     }
 }

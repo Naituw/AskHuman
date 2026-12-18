@@ -41,6 +41,8 @@ pub const SNAPSHOT_INLINE_VIEW_MAX_BYTES: usize = 32 * 1024;
 pub const SNAPSHOT_INLINE_TOTAL_MAX_BYTES: usize = 192 * 1024;
 pub const THUMB_MAX_BYTES: usize = 24 * 1024;
 pub const ASSET_CHUNK_BYTES: usize = 192 * 1024;
+/// Number of consecutive upload chunks the receiving Mac acknowledges together (and always on the final chunk).
+pub const UPLOAD_ACK_EVERY_CHUNKS: u64 = 4;
 pub const MAX_ASSET_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_REPLY_ATTACHMENTS: usize = 5;
 pub const MAX_IMAGE_EDGE: u32 = 2048;

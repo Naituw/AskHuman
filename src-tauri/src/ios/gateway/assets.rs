@@ -139,7 +139,7 @@ const UPLOAD_FILE_MAX_AGE_MS: i64 = 24 * 3_600_000;
 const MAX_STAGED_UPLOADS_PER_PHONE: usize = 12;
 const MAX_STAGED_BYTES_PER_PHONE: u64 = 64 * 1024 * 1024;
 /// The phone gets an acknowledgement after this many chunks (and after the last one).
-const ACK_EVERY_CHUNKS: u64 = 4;
+const ACK_EVERY_CHUNKS: u64 = crate::ios::wire::UPLOAD_ACK_EVERY_CHUNKS;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Upload {

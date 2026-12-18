@@ -329,7 +329,6 @@ async fn upload_one(
         })
         .map_err(|_| "window is disconnected".to_string())?;
     let result = async {
-        const UPLOAD_WINDOW_CHUNKS: u64 = 4;
         loop {
             let ack = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
@@ -351,7 +350,8 @@ async fn upload_one(
                     if ack.next_index >= total_chunks {
                         return Err("invalid upload acknowledgement".into());
                     }
-                    let window_end = (ack.next_index + UPLOAD_WINDOW_CHUNKS).min(total_chunks);
+                    let window_end =
+                        (ack.next_index + wire::UPLOAD_ACK_EVERY_CHUNKS).min(total_chunks);
                     for idx in ack.next_index..window_end {
                         let chunk = chunks
                             .get(idx as usize)
