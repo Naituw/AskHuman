@@ -14,8 +14,8 @@ Agent 在 Mac 上提问，你在 iPhone 上回答。多台 Mac 可以和同一�
 
 ## 1. 连接 Broker
 
-1. 按 [Broker 文档](./ios-broker.md)选一条路径（EMQX Cloud Serverless、flespi 或自建 Mosquitto）配好。配好后你手里要有：
-   - **主机**，TLS 端口（默认 `8883`）和 WSS 端口（默认 `8084`；各服务不同，flespi 是 `443`）；
+1. 按 [Broker 文档](./ios-broker.md)选一条路径（EMQX Cloud Serverless、flespi、Cloudflare Workers 或自建 Mosquitto）配好。配好后你手里要有：
+   - **主机**，TLS 端口（默认 `8883`；仅 WSS 的服务如 Cloudflare Workers 填 `0`）和 WSS 端口（默认 `8084`；各服务不同，flespi 和 Cloudflare Workers 是 `443`）；
    - **用户名和密码**：用户名只用字母和数字，它同时是话题命名空间 `ah/<用户名>/`；
    - **访问控制**：这个账号只能读写 `ah/<用户名>/#`。多人共用一个 broker 时必须配，各服务的写法见 Broker 文档。
 2. 在第 1 步选 Broker 服务商，填上面这些，点 **测试连接**。它会连上 broker 发一条回环消息（显示走的是 TLS 还是 WSS，以及往返耗时），向推送中继要健康信息，并检查这个账号能不能读写自己话题之外的主题。能的话会给出警告（不挡保存与配对），请到 broker 的访问规则里把账号限制在 `ah/<用户名>/#`。

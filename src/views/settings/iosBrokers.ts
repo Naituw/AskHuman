@@ -5,7 +5,7 @@
 // `settings.channels.ios.tile.<id>`, `…guide.<id>` and `…broker.<id>.hint`.
 // Facts here mirror docs/wiki/ios-broker.md, which stays the place that carries their dates.
 
-export type IosBrokerId = "emqx" | "flespi" | "custom";
+export type IosBrokerId = "emqx" | "flespi" | "cloudflare" | "custom";
 
 /** One line of a service's instructions: `…guide.<id>.<key>`, with optional sub-lines under it. */
 export interface IosGuideStep {
@@ -44,9 +44,12 @@ export interface IosBrokerPreset {
   chips: Readonly<Record<string, IosGuideChip>>;
 }
 
-/** Sections of docs/wiki/ios-broker.md the self-hosted instructions point at. */
+/** Sections of docs/wiki/ios-broker.md the instructions point at. */
 const WIKI_MOSQUITTO = { zh: "路径三自建-mosquitto", en: "path-3-self-hosted-mosquitto" };
+const WIKI_CLOUDFLARE = { zh: "路径四cloudflare-workers", en: "path-4-cloudflare-workers" };
 const WIKI_VERIFY = { zh: "怎样自己验证", en: "verify-a-broker-yourself" };
+const CLOUDFLARE_DEPLOY_URL =
+  "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker";
 
 export const IOS_BROKERS: readonly IosBrokerPreset[] = [
   {
@@ -81,6 +84,19 @@ export const IOS_BROKERS: readonly IosBrokerPreset[] = [
     steps: [{ key: "step1" }, { key: "step2" }, { key: "step3" }, { key: "step4" }],
     links: { console: { url: "https://flespi.io/" } },
     chips: { wild: { value: "ah/#" }, acl: { acl: "ah/{}/#" } },
+  },
+  {
+    id: "cloudflare",
+    hostSuffixes: [".workers.dev"],
+    tlsPort: 0,
+    wssPort: 443,
+    notice: "info",
+    aclWord: "username",
+    footer: true,
+    numbered: true,
+    steps: [{ key: "step1" }, { key: "step2" }, { key: "step3" }],
+    links: { deploy: { url: CLOUDFLARE_DEPLOY_URL }, guide: { anchor: WIKI_CLOUDFLARE } },
+    chips: { user: { value: "BROKER_USER" }, pass: { value: "BROKER_PASS" } },
   },
   {
     id: "custom",

@@ -24,6 +24,13 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(plan.map(\.kind), [.tls])
     }
 
+    func testWithoutATLSPortOnlyWSSIsUsed() {
+        let plan = EndpointPlan.endpoints(host: "broker.workers.dev", port: 0, wsPort: 443, lastTransport: nil, allowPlainLoopback: false)
+        XCTAssertEqual(plan, [BrokerEndpoint(kind: .wss, host: "broker.workers.dev", port: 443)])
+        let preferred = EndpointPlan.endpoints(host: "broker.workers.dev", port: 0, wsPort: 443, lastTransport: "tls", allowPlainLoopback: false)
+        XCTAssertEqual(preferred, [BrokerEndpoint(kind: .wss, host: "broker.workers.dev", port: 443)])
+    }
+
     func testPlainTCPIsOnlyForLoopbackHostsWhenAllowed() {
         for host in ["localhost", "127.0.0.1", "::1", "LOCALHOST"] {
             let plan = EndpointPlan.endpoints(host: host, port: 1883, wsPort: 8084, lastTransport: nil, allowPlainLoopback: true)

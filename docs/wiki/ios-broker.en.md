@@ -4,7 +4,7 @@
 
 The AskHuman iOS channel relays messages between your Mac and your iPhone through an MQTT broker. You bring the broker; AskHuman does not host or resell one. Messages are end-to-end encrypted, so the broker only sees ciphertext and metadata such as "who is online" (see [iOS app channel setup](./ios-setup.en.md#how-it-works-and-who-can-see-what)).
 
-This page lists the **requirements** first, then three **tested** paths side by side: EMQX Cloud Serverless, flespi and a self-hosted Mosquitto. Any MQTT broker that meets the requirements works; run the repository's [compatibility suite](#verify-a-broker-yourself) against it to find out.
+This page lists the **requirements** first, then four **tested** paths side by side: EMQX Cloud Serverless, flespi, a self-hosted Mosquitto and Cloudflare Workers. Any MQTT broker that meets the requirements works; run the repository's [compatibility suite](#verify-a-broker-yourself) against it to find out.
 
 The broker steps under Settings → Remote control → Multi-Device summarize the paths below.
 
@@ -17,27 +17,27 @@ The broker steps under Settings → Remote control → Multi-Device summarize th
 | Messages of at least about 1 MB | The app's largest encrypted envelope is 900,000 bytes; a broker with a smaller packet limit drops messages or closes the connection |
 | A fixed user name and password; the user name has only letters and digits | The user name is also the topic namespace `ah/<username>/`; the Mac and the phone share one login |
 | Several simultaneous sessions for one user name | A Mac, a phone and more Macs online at once |
-| A TLS certificate from a public CA, default port 8883 | The apps do not accept self-signed certificates |
-| (Optional) WSS, path `/mqtt`, default port 8084 | A fallback for networks that block 8883; only tried when TLS cannot connect |
+| A TLS certificate from a public CA (default port 8883), or WSS-only (set TLS port to `0`) | The apps do not accept self-signed certificates; WSS-only brokers set TLS port to `0` to connect straight over WSS |
+| (Optional, or required for WSS-only) WSS, path `/mqtt`, default port 8084 | A fallback for networks that block 8883, or the sole transport when TLS port is `0` |
 | Account isolation: an account can only read and write `ah/<its own username>/#` | Required when several people share a broker; for one person it works without |
 
-## The three paths compared
+## The four paths compared
 
-Figures come from measurements and official pages checked on 2026-11-21. Prices and terms of third-party services change, so the official pages (linked in each section) win. Cells that were not tested say "not tested".
+Figures for EMQX, flespi and Mosquitto were checked on 2026-11-21; figures for Cloudflare Workers were measured on 2026-12-18. Prices and terms of third-party services change, so the official pages (linked in each section) win. Cells that were not tested say "not tested".
 
-| | EMQX Cloud Serverless | flespi | Self-hosted Mosquitto |
-|---|---|---|---|
-| Server location | The region you pick (the author's instance is in Hangzhou) | Europe | Your own server |
-| Ports | TLS 8883; WSS 8084 | TLS 8883; WSS 443 | Your choice; the certificate must come from a public CA |
-| Credentials | User name and password created in the console | User name = token ID, password = the full token | `mosquitto_passwd` |
-| Account isolation | ACL as described below | Each token's ACL limited to `ah/<ID>/#` | `pattern readwrite ah/%u/#` |
-| Free allowance | 1 million connection minutes and 1 GB of traffic a month | Free plan: the official restrictions table limits rates and storage and has no monthly traffic cap; officially "for testing and development", limits cannot be extended | None (you pay for the server) |
-| Beyond the free allowance | The deployment stops and must be started again by hand in the console; going on means topping up first | A token over its rate is suspended for 1 minute; when retained storage is full, new retained messages are not stored | n/a |
-| Barrier | Going past the free allowance needs a prepaid balance, the minimum top-up may be ¥100 (the official docs do not state it) | Paid plans start at €130/month; a free account is deleted after 60 days of inactivity | A server with a public address, a domain and a certificate |
-| Access from mainland China (author's network, single measurement) | Domestic instance: QoS 1 publish to acknowledgement about 136 ms over TLS, 35 ms over WSS | Cross-border: QoS 1 publish to acknowledgement about 315 ms, connect 0.5–1 s | Depends on your server |
-| Mainland multi-point probe (single sample, Saturday 21:00, 329 probe points, 292 of them home broadband) | Response time median about 33–36 ms | 8883 and 443 about 96% reachable; median about 205–290 ms; about 3.5–4.3% time out; about 10–13% of home-broadband probes slower than 0.9 s | Depends on your server |
-| Compatibility suite | All required checks pass on TLS and WSS; 1 warning (below) | All required checks pass on TLS and WSS, no warnings | All checks pass on TLS and WSS, no warnings |
-| Known differences | Over WSS the broker still publishes the will after `DISCONNECT` (harmless, below); a silently lost connection publishes its will after about 45 s | A silently lost connection publishes its will only after about 90 s (3 times the keepalive) | A silently lost connection publishes its will after about 46 s; you maintain the certificate and any reverse proxy |
+| | EMQX Cloud Serverless | flespi | Self-hosted Mosquitto | Cloudflare Workers Free |
+|---|---|---|---|---|
+| Server location | The region you pick (the author's instance is in Hangzhou) | Europe | Your own server | Cloudflare global edge (SQLite Durable Objects) |
+| Ports | TLS 8883; WSS 8084 | TLS 8883; WSS 443 | Your choice; the certificate must come from a public CA | WSS 443 only (set TLS port to `0`) |
+| Credentials | User name and password created in the console | User name = token ID, password = the full token | `mosquitto_passwd` | Worker secrets: `BROKER_USER` / `BROKER_PASS` (optional `USERS` JSON for multiple users) |
+| Account isolation | ACL as described below | Each token's ACL limited to `ah/<ID>/#` | `pattern readwrite ah/%u/#` | Built-in strict `ah/<username>/#` isolation, no ACL setup needed |
+| Free allowance | 1 million connection minutes and 1 GB of traffic a month | Free plan: the official restrictions table limits rates and storage and has no monthly traffic cap; officially "for testing and development", limits cannot be extended | None (you pay for the server) | No monthly traffic cap; 100k requests/day (20:1 incoming WebSocket billing, outgoing free), 13,000 GB-s/day (0 GB-s while hibernating), 5 GB SQLite storage |
+| Beyond the free allowance | The deployment stops and must be started again by hand in the console; going on means topping up first | A token over its rate is suspended for 1 minute; when retained storage is full, new retained messages are not stored | n/a | Rate-limited until the daily UTC 00:00 reset (no charges without a billing card) |
+| Barrier | Going past the free allowance needs a prepaid balance, the minimum top-up may be ¥100 (the official docs do not state it) | Paid plans start at €130/month; a free account is deleted after 60 days of inactivity | A server with a public address, a domain and a certificate | A free Cloudflare account + GitHub account (one-click deploy, no credit card), or local `wrangler` CLI deploy |
+| Access from mainland China (author's network, single measurement) | Domestic instance: QoS 1 publish to acknowledgement about 136 ms over TLS, 35 ms over WSS | Cross-border: QoS 1 publish to acknowledgement about 315 ms, connect 0.5–1 s | Depends on your server | Direct access to `*.workers.dev` is generally unreachable; over a reliable international route: PUBACK median 174 ms, delivery median 201 ms (real E2EE call-to-phone median 202 ms) |
+| Mainland multi-point probe (single sample, Saturday 21:00, 329 probe points, 292 of them home broadband) | Response time median about 33–36 ms | 8883 and 443 about 96% reachable; median about 205–290 ms; about 3.5–4.3% time out; about 10–13% of home-broadband probes slower than 0.9 s | Depends on your server | Not tested (`*.workers.dev` is generally unreachable directly from mainland China) |
+| Compatibility suite | All required checks pass on TLS and WSS; 1 warning (below) | All required checks pass on TLS and WSS, no warnings | All checks pass on TLS and WSS, no warnings | All 10 checks pass on WSS, no warnings (`--port 0 --ws-port 443 --slow --strict`) |
+| Known differences | Over WSS the broker still publishes the will after `DISCONNECT` (harmless, below); a silently lost connection publishes its will after about 45 s | A silently lost connection publishes its will only after about 90 s (3 times the keepalive) | A silently lost connection publishes its will after about 46 s; you maintain the certificate and any reverse proxy | WSS only (no raw TCP/TLS 8883); silently lost connection publishes will after about 45 s (DO Alarm at 1.5× keepalive), ungraceful WebSocket close in about 182 ms |
 
 The "Access from mainland China" row was measured on the author's network in mainland China without a proxy and only describes that moment and that route; the "Mainland multi-point probe" row comes from the Chinaz multi-location port check and is also a single sample.
 
@@ -124,6 +124,62 @@ Key points:
 
 Compatibility suite (Mosquitto 2.1.2, macOS, installed with Homebrew, a throwaway self-signed CA, 2026-11-21): every check passes on TLS and WSS, account isolation and the two-account cross check pass, no warnings; a silently lost connection publishes its will after about 45.6 s; closing the WebSocket without `DISCONNECT` publishes no will (no effect). **Not tested**: Linux distribution packages, and deployments behind a reverse proxy (nginx, Caddy and so on); behind a proxy, set its read timeout above 90 seconds.
 
+## Path 4: Cloudflare Workers
+
+The repository ships a zero-dependency Cloudflare Worker + SQLite Durable Objects MQTT 3.1.1-over-WSS (`/mqtt`) broker template at [`ios/Tools/cloudflare-broker/`](../../ios/Tools/cloudflare-broker/README.md) that deploys for free to your own Cloudflare Free account. It is best suited for **overseas networks or environments with reliable international routing**, with no monthly traffic cap and no server or certificate maintenance.
+
+Compatibility suite (Cloudflare Workers Free + SQLite Durable Objects, over a reliable international route, 2026-12-18): all 10 checks pass with `--port 0 --ws-port 443 --slow --strict`, account isolation and the two-account cross check pass, 0 warnings (PUBACK median 174 ms, delivery median 201 ms, 900 kB single message in 6.2 s, silently lost connection will in 45.0 s, WebSocket close will in 182 ms). Real AskHuman Mac + iOS end-to-end encrypted round trips averaged 202 ms median over 10 rounds, and a 3.7 MB screenshot preview + original transfer passed intact.
+
+### Setup
+
+#### Option A: One-click deploy (recommended)
+
+1. Open **[Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker)** and sign in with your Cloudflare and GitHub accounts (the Free plan works without a credit card).
+2. Set the two prompted secrets:
+   - `BROKER_USER`: your username (letters and digits only, e.g. `alice`)
+   - `BROKER_PASS`: a strong password (e.g. from `openssl rand -hex 16`)
+3. Once deployment finishes, note the generated `*.workers.dev` hostname (**hostname only, without `https://`**, e.g. `askhuman-mqtt-broker.example.workers.dev`).
+4. In AskHuman, pick **Cloudflare Workers** and enter:
+
+   | Field | Value |
+   |---|---|
+   | Broker host | Generated `*.workers.dev` hostname (without `https://`) |
+   | TLS port | `0` (skips TLS and connects straight over WSS) |
+   | WSS port | `443` |
+   | User name | `BROKER_USER` |
+   | Password | `BROKER_PASS` |
+
+   Account isolation (`ah/<username>/#`) is enforced inside the Worker, so no console ACL setup is needed.
+
+#### Option B: Deploy with `wrangler` CLI
+
+```bash
+git clone https://github.com/Naituw/AskHuman && cd AskHuman/ios/Tools/cloudflare-broker
+npm install
+npx wrangler login
+cat > .dev.vars <<'EOF'
+BROKER_USER=<letters-and-digits-only>
+BROKER_PASS=<strong-password>
+EOF
+npx wrangler deploy --secrets-file .dev.vars
+rm -f .dev.vars
+```
+
+### Free allowance and usage
+
+- Cloudflare Workers Free + SQLite Durable Objects ([Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)):
+  - **No monthly traffic cap** (no 1 GB monthly cutoff).
+  - **100k requests/day** (shared Workers + Durable Objects free allowance; WebSocket Hibernation bills incoming messages at 20:1 and does not bill outgoing pushes or MQTT `PINGREQ`).
+  - **13,000 GB-s/day** duration (0 GB-s while idle/hibernating) and **5 GB SQLite storage** (each retained presence message is only a few hundred bytes).
+- Heavy personal use including large screenshots stays well within the 100k requests/day free allowance.
+
+### Network fit and limitations
+
+- **Best for overseas networks or reliable international routing**: direct access to `*.workers.dev` from mainland China is generally unreachable. Users connecting directly from mainland China without an international route should prefer EMQX Cloud (China region) or a domestic self-hosted Mosquitto.
+- **WSS (443) only**: Workers do not expose raw TCP/TLS port 8883, so keep TLS port at `0` and WSS port at `443`.
+- **Custom domain (optional)**: you can bind a subdomain on a Cloudflare-managed zone under Worker → Settings → Domains & Routes for a public CA certificate without using `*.workers.dev`; note that Cloudflare Free does not include mainland China PoPs, so direct unproxied traffic from mainland China can still experience high latency or packet loss during peak hours.
+- **Built-in account isolation**: sessions are handled inside the Durable Object with SQLite retained messages keyed by `(username, topic)` and strict `ah/<username>/#` publish/subscribe checks, so different usernames cannot see each other's traffic.
+
 ## Verify a broker yourself
 
 **Everyday check:** "Test connection" under Settings → Remote control → Multi-Device (on the command line, `AskHuman channel test ios`) connects to the broker, sends a test message to itself and waits for the echo, then publishes one non-retained message to a random topic outside its own namespace. If that message comes back within about 1.5 seconds, it warns that the account can read and write topics outside its own. Being refused, dropped or disconnected all count as isolated. The warning never blocks saving or pairing. It checks only this; the compatibility suite below checks everything.
@@ -137,7 +193,7 @@ npm ci                       # needs Node 22.12 or newer
 AH_PROBE_PASSWORD='…' node compat.cjs --host <broker host> --user <username> --port 8883 --ws-port 8084
 ```
 
-- Without `--ws-port`, WSS is not tested (for flespi use `443`).
+- Without `--ws-port`, WSS is not tested (for flespi and Cloudflare Workers use `443`); for WSS-only brokers like Cloudflare Workers, pass `--port 0 --ws-port 443` to skip the TLS pass.
 - `--user2 <another user name>` (its password in the environment variable `AH_PROBE_PASSWORD2`) also proves that two accounts cannot read each other's topics.
 - `--slow` adds about two minutes and measures how long a silently lost connection takes to publish its will.
 - `--markdown` prints a table you can paste into a document; `--json` prints machine-readable results.
@@ -155,6 +211,7 @@ Everyone gets their own account, and each account may only use its own `ah/<user
 - **EMQX**: create a user name and password for each person, each with its own `ah/<username>/#` allow rule; leave the catch-all deny on "All users" alone.
 - **flespi**: one token per person, each with its ACL limited to `ah/<that token's number>/#`. A free account allows 50 simultaneous sessions.
 - **Mosquitto**: add users with `mosquitto_passwd`; the single `ah/%u/#` rule already covers everyone.
+- **Cloudflare Workers**: add a `USERS` secret under Worker → Settings → Variables and Secrets with a JSON object `{"alice":"pass1","bob":"pass2"}` (merged with `BROKER_USER` / `BROKER_PASS`; each username is locked to `ah/<username>/#` with isolated retained state and message delivery).
 
 Then run the suite with `--user2` to confirm they cannot see each other.
 

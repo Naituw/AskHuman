@@ -92,8 +92,10 @@ public enum EndpointPlan {
         if allowPlainLoopback && isLoopback {
             return [BrokerEndpoint(kind: .tcp, host: host, port: port)]
         }
-        var list = [BrokerEndpoint(kind: .tls, host: host, port: port)]
+        var list: [BrokerEndpoint] = []
+        if port > 0 { list.append(BrokerEndpoint(kind: .tls, host: host, port: port)) }
         if wsPort > 0 { list.append(BrokerEndpoint(kind: .wss, host: host, port: wsPort)) }
+        if list.isEmpty { list.append(BrokerEndpoint(kind: .tls, host: host, port: port)) }
         if lastTransport == BrokerEndpoint.Kind.wss.rawValue, list.count == 2 { list.reverse() }
         return list
     }

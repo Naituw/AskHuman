@@ -364,4 +364,23 @@ describe('command line', { concurrency: 4 }, () => {
       await leaking.stop()
     }
   })
+
+  it('supports WebSocket-only runs with --port 0 --ws-port N and rejects both ports zero', async () => {
+    const broker = await startBroker({ acl: 'suback' })
+    try {
+      const wsOnly = await cli(
+        'compat.cjs',
+        ['--host', '127.0.0.1', '--port', '0', '--ws-port', String(broker.wsPort), '--insecure-local', '--user', 'alice', '--quick', '--markdown'],
+        { AH_PROBE_PASSWORD: 'pw-alice' },
+      )
+      assert.equal(wsOnly.code, 0, wsOnly.stderr)
+      assert.match(wsOnly.stdout, /\| Check \| Level \| ws \|/)
+      assert.doesNotMatch(wsOnly.stdout, /\| tcp \|/)
+      const bothZero = await cli('compat.cjs', ['--host', '127.0.0.1', '--port', '0', '--ws-port', '0', '--user', 'alice'], { AH_PROBE_PASSWORD: 'pw-alice' })
+      assert.equal(bothZero.code, 2)
+      assert.match(bothZero.stderr, /non-zero/)
+    } finally {
+      await broker.stop()
+    }
+  })
 })

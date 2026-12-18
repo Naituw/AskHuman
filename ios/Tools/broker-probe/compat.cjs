@@ -20,7 +20,7 @@ const USAGE = `usage: AH_PROBE_PASSWORD=... node compat.cjs --host <broker host>
 
   --host H                broker host name (required)
   --user NAME             broker user name (required; for flespi, the token id)
-  --port N                MQTT over TLS port (default 8883; 1883 with --insecure-local)
+  --port N                MQTT over TLS port; 0 skips TLS (default 8883; 1883 with --insecure-local)
   --ws-port N             MQTT over WSS port; 0 skips the WebSocket checks (default 0)
   --ws-path PATH          WebSocket path (default /mqtt)
   --password-env NAME     environment variable holding the password (default AH_PROBE_PASSWORD)
@@ -76,6 +76,7 @@ function parseArgs(argv, env) {
   for (const [name, n] of [['--port', o.tlsPort], ['--ws-port', o.wsPort], ['--keepalive-secs', o.keepaliveSecs]]) {
     if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`${name} must be a whole number`)
   }
+  if (o.tlsPort === 0 && o.wsPort === 0) throw new Error('at least one of --port or --ws-port must be non-zero')
   if (o.keepaliveSecs < 1) throw new Error('--keepalive-secs must be at least 1')
   if (o.only !== null && o.only !== 'isolation') throw new Error('--only accepts: isolation')
   o.pass = env[o.passwordEnv]
@@ -102,7 +103,8 @@ async function main() {
   }
 
   const plain = options.insecureLocal
-  const kinds = [plain ? 'tcp' : 'tls']
+  const kinds = []
+  if (options.tlsPort > 0) kinds.push(plain ? 'tcp' : 'tls')
   if (options.wsPort > 0) kinds.push(plain ? 'ws' : 'wss')
 
   const log = (text) => process.stderr.write(`${text}\n`)

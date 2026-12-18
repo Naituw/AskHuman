@@ -234,18 +234,13 @@ fn needs_value(lang: Lang, flag: &str) -> String {
 }
 
 fn parse_port(value: &str, lang: Lang) -> Result<u16, String> {
-    value
-        .trim()
-        .parse::<u16>()
-        .ok()
-        .filter(|p| *p > 0)
-        .ok_or_else(|| {
-            cfgio::t(
-                lang,
-                &format!("not a valid port: {value}"),
-                &format!("端口无效: {value}"),
-            )
-        })
+    value.trim().parse::<u16>().map_err(|_| {
+        cfgio::t(
+            lang,
+            &format!("not a valid port: {value}"),
+            &format!("端口无效: {value}"),
+        )
+    })
 }
 
 fn apply_flags(name: &str, mut pf: ParsedFlags, lang: Lang) -> Result<(), String> {
@@ -341,6 +336,13 @@ fn apply_flags(name: &str, mut pf: ParsedFlags, lang: Lang) -> Result<(), String
             }
             if let Some(v) = pf.values.remove("ws-port") {
                 c.ws_port = parse_port(&v, lang)?;
+            }
+            if c.port == 0 && c.ws_port == 0 {
+                return Err(cfgio::t(
+                    lang,
+                    "at least one of --port or --ws-port must be non-zero",
+                    "--port 和 --ws-port 至少要有一个不为 0",
+                ));
             }
             if let Some(v) = pf.values.remove("username") {
                 c.username = v;
@@ -682,6 +684,13 @@ fn wizard_inner(name: &str, lang: Lang, enable_by_default: bool) -> Result<(), S
             c.host = cfgio::prompt_line("host", &c.host)?;
             c.port = parse_port(&cfgio::prompt_line("port", &c.port.to_string())?, lang)?;
             c.ws_port = parse_port(&cfgio::prompt_line("wsPort", &c.ws_port.to_string())?, lang)?;
+            if c.port == 0 && c.ws_port == 0 {
+                return Err(cfgio::t(
+                    lang,
+                    "at least one of port or wsPort must be non-zero",
+                    "port 和 wsPort 至少要有一个不为 0",
+                ));
+            }
             c.username = cfgio::prompt_line("username", &c.username)?;
             prompt_secret_into(&mut c.password, "password", lang)?;
             if !crate::config::effective_relay_url("").is_empty() {

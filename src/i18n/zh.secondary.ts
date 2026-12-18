@@ -673,8 +673,9 @@ export default {
         connectionTitle: "连接设置",
         brokerLabel: "Broker 服务商",
         tile: {
-          emqx: { name: "EMQX Cloud", sub: "国内节点 · 免费额度" },
-          flespi: { name: "flespi", sub: "欧洲节点 · 免费套餐" },
+          emqx: { name: "EMQX Cloud", sub: "国内节点 · 限量免费额度" },
+          flespi: { name: "flespi", sub: "欧洲节点 · 免费测试套餐" },
+          cloudflare: { name: "Cloudflare Workers", sub: "海外 · 无月流量上限" },
           custom: { name: "自建或其它", sub: "如 Mosquitto" },
         },
         guide: {
@@ -698,6 +699,13 @@ export default {
             step3: "记下 token 左上角 `#` 后面的**编号**，打开该 token，将 ACL 主题改为 [[acl]]。",
             step4: "「用户名」填写**编号**，「密码」填写**完整的 token**（仅在新建时可复制）。",
           },
+          cloudflare: {
+            notice: "需要注意：部署到你自己的 Cloudflare Free 账号，无月流量上限（每日 10 万次请求），仅支持 WSS（443）。适合海外网络或已配置稳定国际网络路由的环境；中国大陆直连 *.workers.dev 通常不可达。",
+            step1: "[一键部署到 Cloudflare ↗](deploy)，登录 Cloudflare 与 GitHub 账号，按提示填写 [[user]]（仅字母和数字）与 [[pass]] 后完成部署。",
+            step2: "将部署后生成的 `*.workers.dev` 地址（不含 `https://`）填入下方的「主机」；TLS 端口保持 `0`，WSS 端口保持 `443`。",
+            step3: "「用户名」和「密码」填写刚才设置的凭据；账号隔离 `{acl}` 已内置，无需额外配置 ACL。",
+            links: "[部署说明与多人配置 ↗](guide)",
+          },
           custom: {
             step1: "MQTT 3.1.1，QoS 1，保留消息和遗嘱，单条消息至少约 1 MB；用户名只含字母和数字。",
             step2: "TLS 证书由公共 CA 签发（App 不接受自签名证书），默认端口 8883；WSS 可选，路径 `/mqtt`，默认 8084。",
@@ -719,6 +727,13 @@ export default {
               rejected: "用户名应填写 token 的编号（仅数字），密码应填写完整的 token，填写其他内容会被拒绝。token 过期或被删除也会被拒绝；完整的 token 仅在新建时可复制。",
               noEcho: "已登录，但未收到测试消息的回传：token 的 ACL 需放行 mqtt 模块的 publish 和 subscribe，主题为 ah/编号/#（编号即用户名）。",
               timeout: "flespi 的服务器位于欧洲，中国大陆网络下偶尔会超时（多地拨测中约 4% 的探测点超时），请先重试一次。持续失败时，请检查主机是否为 mqtt.flespi.io、TLS 端口是否为 8883、WSS 端口是否为 443。",
+            },
+          },
+          cloudflare: {
+            hint: {
+              rejected: "用户名和密码需与 Worker 环境变量中设置的 BROKER_USER / BROKER_PASS（或 USERS JSON）一致，而非 Cloudflare 账号登录信息；用户名只能包含字母和数字。",
+              noEcho: "已登录，但未收到测试消息的回传：内置规则仅放行 ah/用户名/#，请确认部署的 Worker 为仓库最新版本且未修改主题前缀。",
+              timeout: "请检查主机是否为完整的 *.workers.dev 域名（不含 https://）、TLS 端口是否为 0、WSS 端口是否为 443。中国大陆直连 *.workers.dev 通常不可达，需在海外网络或配置稳定的国际网络路由后重试。",
             },
           },
           custom: {

@@ -676,8 +676,9 @@ export default {
         connectionTitle: "Connection",
         brokerLabel: "Broker service",
         tile: {
-          emqx: { name: "EMQX Cloud", sub: "China region · free allowance" },
-          flespi: { name: "flespi", sub: "EU region · free plan" },
+          emqx: { name: "EMQX Cloud", sub: "China region · limited free tier" },
+          flespi: { name: "flespi", sub: "EU region · free dev plan" },
+          cloudflare: { name: "Cloudflare Workers", sub: "Global edge · no monthly cap" },
           custom: { name: "Self-hosted or other", sub: "e.g. Mosquitto" },
         },
         guide: {
@@ -701,6 +702,13 @@ export default {
             step3: "Note the **number** after `#` at the top left of the token, open the token and change the ACL topic to [[acl]].",
             step4: "Username: the **number**. Password: the **full token** (it can only be copied when it is created).",
           },
+          cloudflare: {
+            notice: "Note: deploys to your own Cloudflare Free account with no monthly traffic cap (100k requests/day), WSS (443) only. Best for overseas networks or environments with reliable international routing; direct access to *.workers.dev from mainland China is generally unreachable.",
+            step1: "[Deploy to Cloudflare ↗](deploy), sign in with Cloudflare and GitHub, and set [[user]] (letters and digits only) and [[pass]] when prompted.",
+            step2: "Enter the generated `*.workers.dev` hostname (without `https://`) as Broker host below; keep TLS port at `0` and WSS port at `443`.",
+            step3: "Enter the same username and password below; account isolation (`{acl}`) is built in, so no ACL setup is needed.",
+            links: "[Deployment guide & multi-user setup ↗](guide)",
+          },
           custom: {
             step1: "MQTT 3.1.1, QoS 1, retained messages and last will, messages of at least about 1 MB; the username contains letters and digits only.",
             step2: "The TLS certificate must come from a public CA (the app does not accept self-signed ones), default port 8883; WSS is optional, path `/mqtt`, default 8084.",
@@ -722,6 +730,13 @@ export default {
               rejected: "The username must be the token's ID (digits only) and the password the full token; anything else is rejected, and so is an expired or deleted token. The full token can only be copied when it is created.",
               noEcho: "Logged in, but the test message did not come back: the token's ACL must allow the mqtt module's publish and subscribe actions on the topic ah/TOKEN_ID/# (the ID is the username).",
               timeout: "flespi's servers are in Europe, and connections from mainland China sometimes time out (about 4% of probe points in a multi-location check), so retry once first. If it keeps failing, check the host mqtt.flespi.io, TLS port 8883 and WSS port 443.",
+            },
+          },
+          cloudflare: {
+            hint: {
+              rejected: "Use the BROKER_USER and BROKER_PASS (or USERS JSON) secrets configured on the Worker, not your Cloudflare account login. The username may only contain letters and digits.",
+              noEcho: "Logged in, but the test message did not come back: the built-in isolation only allows ah/USERNAME/#. Check that the deployed Worker matches the repository template.",
+              timeout: "Check that the host is your full *.workers.dev hostname (without https://), TLS port is 0 and WSS port is 443. Direct access to *.workers.dev from mainland China is generally unreachable; retry on an overseas network or reliable international route.",
             },
           },
           custom: {

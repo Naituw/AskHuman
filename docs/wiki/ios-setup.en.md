@@ -14,8 +14,8 @@ In AskHuman Settings → **Remote control** → **Multi-Device**, click "Start s
 
 ## 1. Connect a broker
 
-1. Pick one path in the [broker guide](./ios-broker.en.md) (EMQX Cloud Serverless, flespi or self-hosted Mosquitto) and set it up. When you are done you have:
-   - the **host**, a TLS port (default `8883`) and a WSS port (default `8084`; it differs per service, flespi uses `443`);
+1. Pick one path in the [broker guide](./ios-broker.en.md) (EMQX Cloud Serverless, flespi, Cloudflare Workers or self-hosted Mosquitto) and set it up. When you are done you have:
+   - the **host**, a TLS port (default `8883`; `0` for WSS-only brokers such as Cloudflare Workers) and a WSS port (default `8084`; it differs per service, flespi and Cloudflare Workers use `443`);
    - a **username and password**: use letters and digits only for the username; it is also the topic namespace `ah/<username>/`;
    - **access control**: the account may only read and write `ah/<username>/#`. It is required when several people share one broker; the broker guide has the exact steps for each service.
 2. In step 1 pick your broker service, fill in the above and click **Test connection**. It connects to the broker and sends itself a message (reporting whether TLS or WSS was used and the round-trip time), asks the push relay for its health, and checks whether this account can read or write topics outside its own. If it can, you get a warning (it never blocks saving or pairing); limit the account to `ah/<username>/#` in the broker's access rules.

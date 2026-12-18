@@ -25,6 +25,7 @@ describe("detectBroker", () => {
     expect(detectBroker("abc123.ala.cn-hangzhou.emqxsl.cn")).toBe("emqx");
     expect(detectBroker("abc123.ala.eu-central-1.emqxsl.com")).toBe("emqx");
     expect(detectBroker("mqtt.flespi.io")).toBe("flespi");
+    expect(detectBroker("askhuman-mqtt-broker.example.workers.dev")).toBe("cloudflare");
   });
 
   it("ignores case, spaces and a trailing dot", () => {
@@ -50,6 +51,7 @@ describe("brokerFill", () => {
   it("fills the ports of a service, and the host only when the service has one for everybody", () => {
     expect(brokerFill("emqx")).toEqual({ port: 8883, wsPort: 8084 });
     expect(brokerFill("flespi")).toEqual({ host: "mqtt.flespi.io", port: 8883, wsPort: 443 });
+    expect(brokerFill("cloudflare")).toEqual({ port: 0, wsPort: 443 });
   });
 
   it("fills nothing for a broker the form knows nothing about", () => {
@@ -61,6 +63,13 @@ describe("brokerLinks", () => {
   it("points the hosted services' steps at their consoles", () => {
     expect(brokerLinks("emqx", true)).toEqual({ console: "https://cloud.emqx.com/" });
     expect(brokerLinks("flespi", false)).toEqual({ console: "https://flespi.io/" });
+    expect(brokerLinks("cloudflare", false)).toEqual({
+      deploy: "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker",
+      guide: "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md#path-4-cloudflare-workers",
+    });
+    expect(brokerLinks("cloudflare", true).guide).toBe(
+      "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.md#路径四cloudflare-workers",
+    );
   });
 
   it("points the self-hosted steps at sections of the wiki page in the reader's language", () => {
@@ -79,6 +88,7 @@ describe("brokerChips", () => {
   it("copies fixed strings as they are", () => {
     expect(brokerChips("emqx", "")).toMatchObject({ all: "#" });
     expect(brokerChips("flespi", "")).toMatchObject({ wild: "ah/#" });
+    expect(brokerChips("cloudflare", "")).toEqual({ user: "BROKER_USER", pass: "BROKER_PASS" });
     expect(brokerChips("custom", "")).toEqual({ mosquitto: "pattern readwrite ah/%u/#" });
   });
 
@@ -92,7 +102,7 @@ describe("brokerChips", () => {
 
 describe("the catalog", () => {
   it("has one entry per service, with 'custom' last as the fallback", () => {
-    expect(IOS_BROKERS.map((b) => b.id)).toEqual(["emqx", "flespi", "custom"]);
+    expect(IOS_BROKERS.map((b) => b.id)).toEqual(["emqx", "flespi", "cloudflare", "custom"]);
     expect(brokerPreset("custom")).toBe(IOS_BROKERS[IOS_BROKERS.length - 1]);
   });
 

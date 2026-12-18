@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "askhuman-mqtt-broker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BROKER",
+        "class_name": "MqttBroker"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      // SQLite-backed Durable Objects are required on the Workers Free plan.
+      "new_sqlite_classes": ["MqttBroker"]
+    }
+  ],
+  // Prompted automatically when deploying via the "Deploy to Cloudflare" button.
+  "secrets": {
+    "required": ["BROKER_USER", "BROKER_PASS"]
+  }
+}

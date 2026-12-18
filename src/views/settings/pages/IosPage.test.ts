@@ -1243,7 +1243,7 @@ describe("IosPage", () => {
     });
   });
 
-  describe("the broker service: three neutral choices, then the steps of the one picked", () => {
+  describe("the broker service: four neutral choices, then the steps of the one picked", () => {
     const tile = (wrapper: Page, id: string) => byId(wrapper, `ios-broker-${id}`);
     const active = (wrapper: Page) => wrapper.findAll(".ios-tile.active").map((t) => t.attributes("data-testid"));
 
@@ -1252,12 +1252,13 @@ describe("IosPage", () => {
       iosOp.mockResolvedValue({ kind: "state", state: null });
     });
 
-    it("lists the three services without recommending one", async () => {
+    it("lists the four services without recommending one", async () => {
       const wrapper = mountPage();
       await flushPromises();
       expect(wrapper.findAll(".ios-tile").map((t) => t.text())).toEqual([
-        "EMQX CloudChina region · free allowance",
-        "flespiEU region · free plan",
+        "EMQX CloudChina region · limited free tier",
+        "flespiEU region · free dev plan",
+        "Cloudflare WorkersGlobal edge · no monthly cap",
         "Self-hosted or othere.g. Mosquitto",
       ]);
       expect(wrapper.get(".ios-lead").text()).toBe(
@@ -1320,12 +1321,19 @@ describe("IosPage", () => {
       await flushPromises();
       expect([ios.host, ios.port, ios.wsPort]).toEqual(["mqtt.flespi.io", 8883, 8084]);
 
+      // Cloudflare Workers is WSS-only on 443: TLS port is set to 0 so clients skip TLS.
+      await tile(wrapper, "cloudflare").trigger("click");
+      await flushPromises();
+      expect([ios.host, ios.port, ios.wsPort]).toEqual(["mqtt.flespi.io", 0, 443]);
+      expect(active(wrapper)).toEqual(["ios-broker-cloudflare"]);
+      expect(byId(wrapper, "ios-guide-steps").text()).toContain("Deploy to Cloudflare");
+
       // "Self-hosted" fills nothing and does not save anything.
       persist.mockClear();
       ios.port = 1884;
       await tile(wrapper, "custom").trigger("click");
       await flushPromises();
-      expect([ios.host, ios.port, ios.wsPort]).toEqual(["mqtt.flespi.io", 1884, 8084]);
+      expect([ios.host, ios.port, ios.wsPort]).toEqual(["mqtt.flespi.io", 1884, 443]);
       expect(persist).not.toHaveBeenCalled();
       expect(active(wrapper)).toEqual(["ios-broker-custom"]);
       wrapper.unmount();

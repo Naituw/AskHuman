@@ -16,8 +16,11 @@ pub(crate) const JOIN_URL: &str = "https://naituw.github.io/AskHuman/";
 /// The wiki page that carries the facts about the brokers, and the sections the self-hosted
 /// notes point at (`src/views/settings/iosBrokers.ts` links the same ones).
 const WIKI: &str = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki";
+const WIKI_CLOUDFLARE: (&str, &str) = ("路径四cloudflare-workers", "path-4-cloudflare-workers");
 const WIKI_MOSQUITTO: (&str, &str) = ("路径三自建-mosquitto", "path-3-self-hosted-mosquitto");
 const WIKI_VERIFY: (&str, &str) = ("怎样自己验证", "verify-a-broker-yourself");
+const CLOUDFLARE_DEPLOY_URL: &str =
+    "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker";
 
 /// The setup guide of the iOS App channel in the reader's language (`docs/wiki/ios-setup*.md`);
 /// the same address as `iosSetupGuideUrl` in `src/views/settings/iosLinks.ts`.
@@ -49,6 +52,7 @@ pub(crate) fn agent_prompt(lang: Lang) -> &'static str {
 pub enum Provider {
     Emqx,
     Flespi,
+    Cloudflare,
     /// Self-hosted, or a service the settings form has no steps for.
     Other,
 }
@@ -66,6 +70,8 @@ pub fn provider_of(host: &str) -> Option<Provider> {
             Provider::Emqx
         } else if name.ends_with(".flespi.io") {
             Provider::Flespi
+        } else if name.ends_with(".workers.dev") {
+            Provider::Cloudflare
         } else {
             Provider::Other
         },
@@ -243,11 +249,11 @@ const ZH: Words = Words {
         "\
 Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 
-1. 用 AskHuman 问用户用哪个服务商：EMQX Cloud（国内节点，免费额度）、flespi（欧洲节点，免费套餐），或自建 / 其它（如 Mosquitto）；再加一项「这部手机已经配对过另一台 Mac」（沿用那台 Mac 的设置，见下）。同一次提问里把用户要做的几件事说清（规则 2）；选 EMQX 时先转告它的提示（规则 5）。
+1. 用 AskHuman 问用户用哪个服务商：EMQX Cloud（国内节点，限量免费额度）、flespi（欧洲节点，免费测试套餐）、Cloudflare Workers（海外 / 稳定国际路由，一键免费部署、无月流量上限），或自建 / 其它（如 Mosquitto）；再加一项「这部手机已经配对过另一台 Mac」（沿用那台 Mac 的设置，见下）。同一次提问里把用户要做的几件事说清（规则 2）；选 EMQX 时先转告它的提示（规则 5）。
 2. 打开服务商控制台。需要登录时，请用户在你打开的浏览器窗口里登录，等他答复。然后按「服务商」一节的步骤建好用户和访问规则：用户名（只含字母和数字）和密码由你生成，如 `openssl rand -hex 12`。
 3. 保存并启用：
    `printf '%s' '<密码>' | AskHuman channel set ios --host <主机> --username <用户名> --password-stdin --enable`
-   默认端口：TLS 8883，WSS 8084；flespi 的 WSS 是 443，加 `--ws-port 443`。
+   默认端口：TLS 8883，WSS 8084；flespi 的 WSS 是 443，加 `--ws-port 443`；Cloudflare Workers 仅支持 WSS 443，加 `--port 0 --ws-port 443`。
 4. 验证：运行 `AskHuman channel test ios`（macOS 可能弹出钥匙串授权，提醒用户点「允许」），再运行 `AskHuman channel ios status`。Broker 显示已连接，这一步才算完成；失败时见「故障对照」。
 
 装 App（第 2 步）不依赖 Broker：如果你能在后台等 AskHuman 的答复，就先发出第 2 步的请求，用户装 App 的时候你来配 Broker。
@@ -329,6 +335,16 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 
 主机 `mqtt.flespi.io`，TLS 8883，WSS 443。
 
+### Cloudflare Workers（{cf_deploy}）
+
+需要注意：部署到你自己的 Cloudflare Free 账号，无月流量上限（每日 10 万次请求），仅支持 WSS（443）。适合海外网络或已配置稳定国际网络路由的环境；中国大陆直连 *.workers.dev 通常不可达。
+
+1. 打开上方一键部署链接，请用户登录 Cloudflare 与 GitHub 账号；按提示填写 `BROKER_USER`（仅字母和数字）与 `BROKER_PASS` 后完成部署。
+2. 部署完成后记下生成的 `*.workers.dev` 主机名（不含 `https://`）。
+3. 用户名填 `BROKER_USER`，密码填 `BROKER_PASS`；账号隔离 `ah/<用户名>/#` 已内置，无需额外配置 ACL。
+
+端口：TLS 0（仅 WSS），WSS 443。部署说明与多人配置（`USERS` JSON）：{cloudflare}
+
 ### 自建或其它（如 Mosquitto）
 
 - MQTT 3.1.1，QoS 1，保留消息和遗嘱，单条消息至少约 1 MB；用户名只含字母和数字。
@@ -340,9 +356,9 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 
 `AskHuman channel test ios` 的结果或手机上的现象 → 可能的原因 → 做法：
 
-- 「Broker 拒绝了凭据」：用户名或密码不对。EMQX：要用部署里「客户端认证」添加的那一对，不是 EMQX 账号的登录信息；flespi：用户名是 token 的编号（只有数字），密码是完整的 token，token 过期或被删除也会被拒；用户名只能含字母和数字。用户名可以对照控制台核对；密码对不上（或无法确认）时，在控制台里重设一个新密码，再用 `--password-stdin` 保存同一个。
-- 「未收到测试消息的回传」：已登录，但访问规则拦下了测试消息。检查这个账号是否被允许发布和订阅 `ah/<用户名>/#`：EMQX 在「用户名」标签下，flespi 看 token 的 ACL 主题，Mosquitto 看 ACL 文件。
-- 「超时」：主机或端口不对（EMQX 用部署概览里的「连接地址」和 8883；flespi 是 `mqtt.flespi.io`、8883、WSS 443）；证书不是公共 CA 签发的（自签不被接受）；EMQX 部署可能已经停止（免费额度用完，或连续 30 天没有活跃客户端，要到控制台手动启动）；flespi 在大陆偶尔超时，先再试一次。
+- 「Broker 拒绝了凭据」：用户名或密码不对。EMQX：要用部署里「客户端认证」添加的那一对，不是 EMQX 账号的登录信息；flespi：用户名是 token 的编号（只有数字），密码是完整的 token，token 过期或被删除也会被拒；Cloudflare Workers：要用部署时设置的 `BROKER_USER` 和 `BROKER_PASS`（或 `USERS` JSON），不是 Cloudflare 账号的登录信息；用户名只能含字母和数字。用户名可以对照控制台核对；密码对不上（或无法确认）时，在控制台里重设一个新密码，再用 `--password-stdin` 保存同一个。
+- 「未收到测试消息的回传」：已登录，但访问规则拦下了测试消息。检查这个账号是否被允许发布和订阅 `ah/<用户名>/#`：EMQX 在「用户名」标签下，flespi 看 token 的 ACL 主题，Cloudflare Workers 已内置 `ah/<用户名>/#` 隔离（检查部署的 Worker 是否与仓库模板一致），Mosquitto 看 ACL 文件。
+- 「超时」：主机或端口不对（EMQX 用部署概览里的「连接地址」和 8883；flespi 是 `mqtt.flespi.io`、8883、WSS 443；Cloudflare Workers 填完整 `*.workers.dev` 主机名且不含 `https://`，TLS 端口 `0`，WSS 端口 `443`）；证书不是公共 CA 签发的（自签不被接受）；EMQX 部署可能已经停止（免费额度用完，或连续 30 天没有活跃客户端，要到控制台手动启动）；flespi 在大陆偶尔超时，先再试一次；Cloudflare Workers 在中国大陆直连 `*.workers.dev` 通常不可达，需在海外或稳定国际路由环境下重试。
 - 警告「Broker 允许该账号在其自有话题…之外发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
 - 配对码过期（5 分钟有效）：重新运行第 3 步的第 1 行。
 - 手机上提示「这个配对码所属的 Broker 账号与你已配对的 Mac 不同」：这部手机已经配对过另一台 Mac，用的是另一个 Broker 账号，一部手机一次只能用一个。按第 1 步里「这部手机已经配对过另一台 Mac」的做法，导入那台 Mac 的连接串（会替换这台 Mac 上的 Broker 设置），再重新配对。不要让用户在手机上「忘记所有配对」：那会断开所有已配对的 Mac，要不要这样只由用户决定。
@@ -380,11 +396,11 @@ You are helping the user set up AskHuman's Multi-Device Interconnect: iPhone onl
         "\
 The broker relays messages between the Mac and the phone; the user brings their own account.
 
-1. Ask the user with AskHuman which provider to use: EMQX Cloud (China region, free allowance), flespi (EU region, free plan), or self-hosted / other (e.g. Mosquitto); and add the choice \"This phone is already paired with another Mac\" (reuse that Mac's settings, see below). In the same question, tell them what they will have to do (rule 2); if they pick EMQX, relay its note first (rule 5).
+1. Ask the user with AskHuman which provider to use: EMQX Cloud (China region, limited free tier), flespi (EU region, free dev plan), Cloudflare Workers (global edge, one-click free deploy, no monthly traffic cap), or self-hosted / other (e.g. Mosquitto); and add the choice \"This phone is already paired with another Mac\" (reuse that Mac's settings, see below). In the same question, tell them what they will have to do (rule 2); if they pick EMQX, relay its note first (rule 5).
 2. Open the provider's console. If a login is needed, ask the user to sign in in the browser window you opened and wait for their answer. Then create the user and the access rules as \"Providers\" describes: you generate the username (letters and digits only) and the password, e.g. with `openssl rand -hex 12`.
 3. Save and enable:
    `printf '%s' '<password>' | AskHuman channel set ios --host <host> --username <username> --password-stdin --enable`
-   Default ports: TLS 8883, WSS 8084; flespi's WSS port is 443, so add `--ws-port 443`.
+   Default ports: TLS 8883, WSS 8084; flespi's WSS port is 443, so add `--ws-port 443`; Cloudflare Workers is WSS-only, so add `--port 0 --ws-port 443`.
 4. Verify: run `AskHuman channel test ios` (macOS may show a keychain prompt, so ask the user to click Allow), then `AskHuman channel ios status`. The step is done when the broker shows as connected; if it fails, see \"Troubleshooting\".
 
 Installing the app (step 2) does not depend on the broker: if you can wait for an AskHuman answer in the background, send the step 2 request first, so the user installs the app while you set up the broker.
@@ -466,6 +482,16 @@ Note: the free plan is meant for testing and development; the servers are in Eur
 
 Host `mqtt.flespi.io`, TLS 8883, WSS 443.
 
+### Cloudflare Workers ({cf_deploy})
+
+Note: deploys to your own Cloudflare Free account with no monthly traffic cap (100k requests/day), WSS (443) only. Best for overseas networks or environments with reliable international routing; direct access to *.workers.dev from mainland China is generally unreachable.
+
+1. Open the Deploy to Cloudflare link above, have the user sign in with Cloudflare and GitHub, and set `BROKER_USER` (letters and digits only) and `BROKER_PASS` when prompted.
+2. Note the generated `*.workers.dev` hostname (without `https://`).
+3. Username: `BROKER_USER`. Password: `BROKER_PASS`; account isolation (`ah/<username>/#`) is built in, so no ACL setup is needed.
+
+Ports: TLS 0 (WSS only), WSS 443. Deployment guide & multi-user setup (`USERS` JSON): {cloudflare}
+
 ### Self-hosted or other (e.g. Mosquitto)
 
 - MQTT 3.1.1, QoS 1, retained messages and last will, messages of at least about 1 MB; the username contains letters and digits only.
@@ -477,9 +503,9 @@ Host `mqtt.flespi.io`, TLS 8883, WSS 443.
 
 The result of `AskHuman channel test ios`, or what happens on the phone → likely cause → what to do:
 
-- \"The broker rejected the credentials\": wrong username or password. EMQX: use the pair added under \"Authentication\" in the deployment, not the EMQX account login; flespi: the username is the token's number (digits only) and the password the full token, and an expired or deleted token is rejected too; the username may only contain letters and digits. Compare the username with the console; if the password does not match (or cannot be confirmed), set a new one in the console and save the same one with `--password-stdin`.
-- \"a test message did not come back\": logged in, but the access rules swallowed the test message. Check that the account may publish and subscribe to `ah/<username>/#`: for EMQX under the \"Username\" tab, for flespi in the token's ACL topic, for Mosquitto in the ACL file.
-- \"Timed out\": wrong host or port (EMQX: the \"connection address\" from the deployment overview and 8883; flespi: `mqtt.flespi.io`, 8883, WSS 443); a certificate that is not from a public CA (self-signed is not accepted); an EMQX deployment that may have stopped (the free allowance ran out, or 30 days without an active client; it has to be started by hand in the console); flespi sometimes times out from mainland China, so try once more.
+- \"The broker rejected the credentials\": wrong username or password. EMQX: use the pair added under \"Authentication\" in the deployment, not the EMQX account login; flespi: the username is the token's number (digits only) and the password the full token, and an expired or deleted token is rejected too; Cloudflare Workers: use the `BROKER_USER` and `BROKER_PASS` (or `USERS` JSON) secrets configured on the Worker, not your Cloudflare account login; the username may only contain letters and digits. Compare the username with the console; if the password does not match (or cannot be confirmed), set a new one in the console and save the same one with `--password-stdin`.
+- \"a test message did not come back\": logged in, but the access rules swallowed the test message. Check that the account may publish and subscribe to `ah/<username>/#`: for EMQX under the \"Username\" tab, for flespi in the token's ACL topic, for Cloudflare Workers isolation is built in (check that the deployed Worker matches the repository template), for Mosquitto in the ACL file.
+- \"Timed out\": wrong host or port (EMQX: the \"connection address\" from the deployment overview and 8883; flespi: `mqtt.flespi.io`, 8883, WSS 443; Cloudflare Workers: full `*.workers.dev` hostname without `https://`, TLS port `0`, WSS port `443`); a certificate that is not from a public CA (self-signed is not accepted); an EMQX deployment that may have stopped (the free allowance ran out, or 30 days without an active client; it has to be started by hand in the console); flespi sometimes times out from mainland China, so try once more; direct access to `*.workers.dev` from mainland China is generally unreachable, so retry on an overseas network or reliable international route.
 - Warning \"The broker let this account publish to and read from a topic outside its own\": it does not block saving or pairing and works for one person; on a broker shared by several people it must be fixed: limit each account to `ah/<username>/#` as in \"Providers\".
 - The pairing code expired (valid for 5 minutes): run line 1 of step 3 again.
 - The phone says \"This code belongs to a different broker account than the Macs you already paired\": the phone has already paired another Mac, on another broker account, and it can only use one at a time. Do what step 1 says for \"This phone is already paired with another Mac\": import that Mac's connection string (it replaces the broker settings on this Mac), then pair again. Do not have the user \"Forget all pairings\" on the phone: that disconnects every Mac already paired, and only the user decides whether to do that.
@@ -607,6 +633,7 @@ fn provider_name(provider: Provider, lang: Lang) -> &'static str {
     match (provider, lang) {
         (Provider::Emqx, _) => "EMQX Cloud",
         (Provider::Flespi, _) => "flespi",
+        (Provider::Cloudflare, _) => "Cloudflare Workers",
         (Provider::Other, Lang::Zh) => "自建或其它",
         (Provider::Other, Lang::En) => "self-hosted or other",
     }
@@ -855,6 +882,8 @@ pub fn render(state: &GuideState, lang: Lang) -> String {
     // is not filled.
     let fill = |text: &str| {
         text.replace("{join}", JOIN_URL)
+            .replace("{cf_deploy}", CLOUDFLARE_DEPLOY_URL)
+            .replace("{cloudflare}", &wiki_link(lang, WIKI_CLOUDFLARE))
             .replace("{mosquitto}", &wiki_link(lang, WIKI_MOSQUITTO))
             .replace("{verify}", &wiki_link(lang, WIKI_VERIFY))
     };
@@ -975,12 +1004,17 @@ mod tests {
         );
         assert_eq!(provider_of(" X.emqxsl.com. "), Some(Provider::Emqx));
         assert_eq!(provider_of("mqtt.flespi.io"), Some(Provider::Flespi));
+        assert_eq!(
+            provider_of("askhuman-mqtt-broker.example.workers.dev"),
+            Some(Provider::Cloudflare)
+        );
+        assert_eq!(provider_of("notworkers.dev"), Some(Provider::Other));
         assert_eq!(provider_of("broker.example.com"), Some(Provider::Other));
         assert_eq!(provider_of("notemqxsl.cn"), Some(Provider::Other));
         assert_eq!(provider_of("  "), None);
         // The suffixes are the ones the settings form uses.
         let form = include_str!("../../../src/views/settings/iosBrokers.ts");
-        for suffix in [".emqxsl.cn", ".emqxsl.com", ".flespi.io"] {
+        for suffix in [".emqxsl.cn", ".emqxsl.com", ".flespi.io", ".workers.dev"] {
             assert!(form.contains(&format!("\"{suffix}\"")), "{suffix}");
         }
     }
@@ -1145,6 +1179,18 @@ mod tests {
             assert!(
                 card.contains(note),
                 "{lang:?}: the card words the EMQX note differently"
+            );
+            let cf_note = words
+                .providers
+                .lines()
+                .find(|line| {
+                    line.starts_with("需要注意：部署到你自己的 Cloudflare Free")
+                        || line.starts_with("Note: deploys to your own Cloudflare Free")
+                })
+                .expect("the Cloudflare note");
+            assert!(
+                card.contains(cf_note),
+                "{lang:?}: the card words the Cloudflare note differently"
             );
 
             for (name, text) in all(lang) {
@@ -1561,6 +1607,7 @@ mod tests {
                     "¥100",
                     "8760 小时",
                     "60 天",
+                    "10 万次请求",
                     "8883",
                     "8084",
                     "443",
@@ -1577,6 +1624,7 @@ mod tests {
                     "¥100",
                     "8760 hours",
                     "60 days",
+                    "100k requests/day",
                     "8883",
                     "8084",
                     "443",
@@ -1597,7 +1645,8 @@ mod tests {
         let links = include_str!("../../../src/views/settings/iosLinks.ts");
         assert!(links.contains(JOIN_URL));
         let brokers = include_str!("../../../src/views/settings/iosBrokers.ts");
-        for anchor in [WIKI_MOSQUITTO, WIKI_VERIFY] {
+        assert!(brokers.contains(CLOUDFLARE_DEPLOY_URL));
+        for anchor in [WIKI_CLOUDFLARE, WIKI_MOSQUITTO, WIKI_VERIFY] {
             assert!(
                 brokers.contains(anchor.0) && brokers.contains(anchor.1),
                 "{anchor:?}"
@@ -1613,6 +1662,11 @@ mod tests {
         }
         // The links to the wiki resolve to sections that exist.
         for (lang, text) in wiki {
+            let cloudflare = if lang == Lang::Zh {
+                WIKI_CLOUDFLARE.0
+            } else {
+                WIKI_CLOUDFLARE.1
+            };
             let anchor = if lang == Lang::Zh {
                 WIKI_MOSQUITTO.0
             } else {
@@ -1628,6 +1682,10 @@ mod tests {
                 .filter(|l| l.starts_with("## "))
                 .map(|l| github_anchor(&l[3..]))
                 .collect();
+            assert!(
+                headings.contains(&cloudflare.to_string()),
+                "{lang:?}: {cloudflare}"
+            );
             assert!(headings.contains(&anchor.to_string()), "{lang:?}: {anchor}");
             assert!(headings.contains(&verify.to_string()), "{lang:?}: {verify}");
         }
@@ -1683,7 +1741,13 @@ mod tests {
     fn every_link_placeholder_is_filled() {
         for lang in [Lang::Zh, Lang::En] {
             for (name, text) in all(lang) {
-                for placeholder in ["{join}", "{mosquitto}", "{verify}"] {
+                for placeholder in [
+                    "{join}",
+                    "{cf_deploy}",
+                    "{cloudflare}",
+                    "{mosquitto}",
+                    "{verify}",
+                ] {
                     assert!(
                         !text.contains(placeholder),
                         "{lang:?} {name}: {placeholder}"

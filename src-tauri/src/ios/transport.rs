@@ -116,14 +116,6 @@ impl Via {
             Via::Plain => "tcp",
         }
     }
-
-    fn other(self) -> Self {
-        match self {
-            Via::Tls => Via::Wss,
-            Via::Wss => Via::Tls,
-            Via::Plain => Via::Plain,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -391,14 +383,28 @@ fn classify(error: &rumqttc::ConnectionError) -> (String, bool) {
 }
 
 /// The transport to start with. Plain TCP is for loopback test brokers only: a remote host always
-/// gets TLS, whatever the config says.
+/// gets TLS or WSS, whatever the config says. A port of `0` disables that transport so WSS-only
+/// brokers (such as Cloudflare Workers on port 443) connect directly without a TLS timeout.
 fn first_via(params: &ConnectParams) -> Via {
     if params.insecure_local && is_loopback_host(&params.host) {
         Via::Plain
+    } else if params.tls_port == 0 && params.wss_port > 0 {
+        Via::Wss
+    } else if params.wss_port == 0 && params.tls_port > 0 {
+        Via::Tls
     } else if params.prefer.as_deref() == Some("wss") {
         Via::Wss
     } else {
         Via::Tls
+    }
+}
+
+/// Switches to the alternate transport only when that transport is enabled (port > 0).
+fn next_via(params: &ConnectParams, current: Via) -> Via {
+    match current {
+        Via::Tls if params.wss_port > 0 => Via::Wss,
+        Via::Wss if params.tls_port > 0 => Via::Tls,
+        other => other,
     }
 }
 
@@ -494,8 +500,8 @@ async fn supervise(
             attempt = 0;
         } else {
             attempt = attempt.saturating_add(1);
-            // Never connected over this path: try the other one next.
-            via = via.other();
+            // Never connected over this path: try the other one next if enabled.
+            via = next_via(&params, via);
         }
         let delay = backoff_delay(attempt.saturating_sub(1), auth_failed);
         tokio::select! {
@@ -741,6 +747,21 @@ mod tests {
             first_via(&params("127.0.0.1", false, Some("wss"))),
             Via::Wss
         );
+    }
+
+    #[test]
+    fn disabled_port_pins_the_only_enabled_transport() {
+        let mut wss_only = params("broker.workers.dev", false, None);
+        wss_only.tls_port = 0;
+        wss_only.wss_port = 443;
+        assert_eq!(first_via(&wss_only), Via::Wss);
+        assert_eq!(next_via(&wss_only, Via::Wss), Via::Wss);
+
+        let mut tls_only = params("broker.example.com", false, Some("wss"));
+        tls_only.tls_port = 8883;
+        tls_only.wss_port = 0;
+        assert_eq!(first_via(&tls_only), Via::Tls);
+        assert_eq!(next_via(&tls_only, Via::Tls), Via::Tls);
     }
 
     #[test]

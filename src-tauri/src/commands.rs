@@ -6703,7 +6703,10 @@ fn describe_probe_error(
 #[tauri::command]
 pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> {
     let lang = crate::i18n::Lang::current();
-    if args.host.trim().is_empty() || args.username.trim().is_empty() {
+    if args.host.trim().is_empty()
+        || args.username.trim().is_empty()
+        || (args.port == 0 && args.ws_port == 0)
+    {
         return Err(IosTestError::new(
             "input",
             crate::i18n::tr(lang, "cmd.iosFillBroker"),

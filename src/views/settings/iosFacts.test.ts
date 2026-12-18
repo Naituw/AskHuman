@@ -55,6 +55,12 @@ describe("the figures of the hosted services", () => {
       zh: ["60 天"],
       en: ["60 days"],
     },
+    {
+      what: "the Cloudflare Workers Free daily request allowance",
+      path: "guide.cloudflare.notice",
+      zh: ["10 万次请求"],
+      en: ["100k requests/day"],
+    },
   ] as const;
 
   for (const figure of FIGURES) {
@@ -71,12 +77,14 @@ describe("the figures of the hosted services", () => {
   it("names the same ports as the wiki, and the same as the form fills in", () => {
     expect([brokerPreset("emqx").tlsPort, brokerPreset("emqx").wssPort]).toEqual([8883, 8084]);
     expect([brokerPreset("flespi").tlsPort, brokerPreset("flespi").wssPort]).toEqual([8883, 443]);
+    expect([brokerPreset("cloudflare").tlsPort, brokerPreset("cloudflare").wssPort]).toEqual([0, 443]);
     expect([brokerPreset("custom").tlsPort, brokerPreset("custom").wssPort]).toEqual([8883, 8084]);
     for (const locale of LOCALES) {
       expect(text("guide.custom.step2", locale)).toContain("8883");
       expect(text("guide.custom.step2", locale)).toContain("8084");
       expect(text("broker.emqx.hint.timeout", locale)).toContain("8883");
       expect(text("broker.flespi.hint.timeout", locale)).toContain("443");
+      expect(text("broker.cloudflare.hint.timeout", locale)).toContain("443");
       for (const port of ["8883", "8084", "443"]) expect(WIKI[locale], `${locale} wiki: ${port}`).toContain(port);
     }
   });
@@ -98,11 +106,15 @@ describe("the figures of the hosted services", () => {
     expect(brokerPreset("custom").chips.mosquitto).toEqual({ value: "pattern readwrite ah/%u/#" });
   });
 
-  it("points the self-hosted steps at sections that exist in the wiki", () => {
+  it("points the wiki-linked steps at sections that exist in the wiki", () => {
     for (const locale of LOCALES) {
-      for (const link of Object.values(brokerPreset("custom").links)) {
-        if (!("anchor" in link)) continue;
-        expect(anchors(WIKI[locale]), `${locale}: ${link.anchor[locale]}`).toContain(link.anchor[locale]);
+      for (const preset of IOS_BROKERS) {
+        for (const link of Object.values(preset.links)) {
+          if (!("anchor" in link)) continue;
+          expect(anchors(WIKI[locale]), `${locale} (${preset.id}): ${link.anchor[locale]}`).toContain(
+            link.anchor[locale],
+          );
+        }
       }
     }
   });
