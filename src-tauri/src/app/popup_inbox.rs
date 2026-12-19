@@ -1,4 +1,5 @@
 //! Request-scoped state and IPC bridge for the instance's single popup window.
+
 use crate::history::DraftKey;
 use crate::ipc::{ClientMsg, ServerMsg, ShowPayload};
 use serde::Serialize;
@@ -8,6 +9,32 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc::UnboundedSender, oneshot, Notify};
 use tokio::time::Instant;
+
+/// Size applied when the merged window switches into persistent mode.
+///
+/// The workspace size includes the sidebar. Visibility and the current classic size are
+/// ignored: a visible classic window must still grow, or the sidebar collapses.
+fn size_when_entering_persistent(
+    _visible: bool,
+    _current: (f64, f64),
+    workspace: (f64, f64),
+) -> (f64, f64) {
+    workspace
+}
+
+/// Native window size for a CSS workspace extent. Linux page scale is applied the same way
+/// as cold-start window creation so a mode switch lands on the same pixels.
+fn workspace_window_size(app: &AppHandle, workspace: (f64, f64)) -> (f64, f64) {
+    #[cfg(target_os = "linux")]
+    let page_scale = super::linux_dpi::page_scale(app).get();
+    #[cfg(not(target_os = "linux"))]
+    let page_scale = {
+        let _ = app;
+        1.0
+    };
+    super::popup_size::platform_window_size(workspace, page_scale, cfg!(target_os = "linux"))
+        .unwrap_or(workspace)
+}
 
 /// How long the host holds still for the draft of a card whose caller went away (spec
 /// `popup-draft-on-cancel` D5/D6): from the moment the card closed. The page reads the card the
@@ -77,6 +104,9 @@ struct Inner {
     page: HashSet<String>,
     submissions: HashMap<String, PendingSubmission>,
     presented: bool,
+    /// The next expanded layout after entering persistent mode must adopt the workspace size.
+    /// The live frame is still the classic answer column until that transaction runs.
+    adopt_workspace_frame: bool,
     launch_ids: HashMap<String, String>,
     focus: Option<String>,
     cycle: u64,
@@ -463,6 +493,12 @@ impl Inbox {
     pub fn persistent(&self) -> bool {
         self.inner.lock().unwrap().persistent
     }
+    pub fn adopts_workspace_frame(&self) -> bool {
+        self.inner.lock().unwrap().adopt_workspace_frame
+    }
+    pub fn finish_workspace_frame(&self) {
+        self.inner.lock().unwrap().adopt_workspace_frame = false;
+    }
     pub fn settings_closed(&self, app: &AppHandle) {
         self.inner.lock().unwrap().settings_open = false;
         if self.settle_mode(app) && !self.persistent() {
@@ -526,12 +562,23 @@ impl Inbox {
                     tauri::ActivationPolicy::Regular,
                 );
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(320., 260.)));
-                if !window.is_visible().unwrap_or(false) {
-                    let (width, height) = super::popup_size::workspace_size(&config.channels.popup);
-                    let _ = window.set_size(tauri::LogicalSize::new(width, height));
-                }
+                // Always adopt the workspace size. Skipping the resize while the classic
+                // window was visible left it at the answer-column width, which collapses
+                // the sidebar. Geometry keeps the live frame, so the next layout must also
+                // adopt this size: a later reset would otherwise restore the classic width.
+                self.inner.lock().unwrap().adopt_workspace_frame = true;
+                let (width, height) = workspace_window_size(
+                    app,
+                    size_when_entering_persistent(
+                        window.is_visible().unwrap_or(false),
+                        (0.0, 0.0),
+                        super::popup_size::workspace_size(&config.channels.popup),
+                    ),
+                );
+                let _ = window.set_size(tauri::LogicalSize::new(width, height));
                 super::macos_notify::warmup(app, true);
             } else {
+                self.inner.lock().unwrap().adopt_workspace_frame = false;
                 super::inbox_window::clear(app);
             }
         }
@@ -1388,6 +1435,29 @@ mod tests {
             let snapshot = serde_json::to_value(inbox.snapshot()).unwrap();
             assert_eq!(snapshot["systemNotifications"], enabled);
         }
+    }
+
+    #[test]
+    fn entering_persistent_mode_uses_the_workspace_size() {
+        // A classic host measured on Linux was 554×614. The persistent workspace is wider
+        // because it adds the sidebar; keeping the classic size collapses that sidebar.
+        let classic = (554.0, 614.0);
+        let workspace = (806.0, 620.0);
+        assert_eq!(
+            size_when_entering_persistent(true, classic, workspace),
+            workspace
+        );
+        assert_eq!(
+            size_when_entering_persistent(false, classic, workspace),
+            workspace
+        );
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        assert!(!inbox.adopts_workspace_frame());
+        inbox.inner.lock().unwrap().adopt_workspace_frame = true;
+        assert!(inbox.adopts_workspace_frame());
+        inbox.finish_workspace_frame();
+        assert!(!inbox.adopts_workspace_frame());
     }
 
     #[test]

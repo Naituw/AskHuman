@@ -29,6 +29,11 @@ Two additional macOS hooks support native server-side titlebar dragging on Overl
 
 Regression: `cargo run --manifest-path src-tauri/Cargo.toml --example popup_window_drag_regression --features custom-protocol`.
 
+The Linux `CursorIgnoreEvents` handler used to `unwrap` the `GdkWindow`. A hidden, unrealized
+window has no `GdkWindow` (`gtk_widget_get_window` returns `None`), so asking a newly built
+invisible overlay to ignore cursor events aborted the process. The handler now realizes the
+widget first and applies the input shape only when a native window exists.
+
 The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
 dependencies but prints it for `path` dependencies such as this copy, so every build repeated 20 warnings of
 upstream code (constants deprecated by newer objc2 releases, `unsafe` blocks that objc2 made redundant, dead
