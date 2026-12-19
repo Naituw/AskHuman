@@ -142,11 +142,13 @@ let
       ''
         grep -Fq -- 'exec -a "$0"' "${extraEnvDarwin.programs.askhuman.finalPackage}/bin/AskHuman"
         grep -Fq -- 'ASKHUMAN_ENV_SOURCE_NAME' "${extraEnvDarwin.programs.askhuman.finalPackage}/bin/AskHuman"
-        ! grep -Fq -- 'WEBKIT_DISABLE_DMABUF_RENDERER' "${extraEnvDarwin.programs.askhuman.finalPackage}/bin/AskHuman"
-        grep -Fq -- 'SOURCE=HostWrapped' "$out_wrapped"
-        grep -Fq -- 'DMABUF=' "$out_wrapped"
-        ! grep -Fq -- 'DMABUF=1' "$out_wrapped"
-        grep -Fq -- 'ARG1=--version' "$out_wrapped"
+        if grep -Fq -- 'WEBKIT_DISABLE_DMABUF_RENDERER' "${extraEnvDarwin.programs.askhuman.finalPackage}/bin/AskHuman"; then
+          echo "WEBKIT_DISABLE_DMABUF_RENDERER must not be set on Darwin" >&2
+          exit 1
+        fi
+        grep -Fxq -- 'SOURCE=HostWrapped' "$out_wrapped"
+        grep -Fxq -- 'DMABUF=' "$out_wrapped"
+        grep -Fxq -- 'ARG1=--version' "$out_wrapped"
       '';
 
   evalAssertions = [
