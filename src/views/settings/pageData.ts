@@ -30,6 +30,7 @@ export function pageLoads(route: SettingsRoute, limits: NavLimits = DEFAULT_LIMI
         { type: "pi-version", background: true },
         { type: "codex-version", background: true },
       ];
+      if (shown.child === "behavior") return [{ type: "integration-status" }];
       const loads: SettingsLoad[] = [{ type: "integration-status", agent: shown.child as AgentId }];
       if (shown.child === "pi") loads.push({ type: "pi-version" });
       if (shown.child === "codex") loads.push({ type: "codex-version" });

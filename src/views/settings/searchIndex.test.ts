@@ -83,6 +83,7 @@ describe("the places", () => {
       .map((entry) => routeAddress(entry.route));
     for (const page of PAGES) expect(places, page).toContain(page);
     for (const id of AGENT_IDS) expect(places, id).toContain(`agents/${id}`);
+    expect(places).toContain("agents/behavior");
     expect(places).toContain("remote/tasks");
   });
 
@@ -115,6 +116,29 @@ describe("the places", () => {
 });
 
 describe("what an Agent's page offers", () => {
+  it.each([
+    ["en", "Behavior", "Alert me to notes like questions"],
+    ["zh", "行为", "像提问一样提醒留言"],
+  ] as const)("finds the shared settings only under Agents › Behavior in %s", (locale, title, alert) => {
+    const entries = build(locale);
+    const route = { page: "agents", child: "behavior" };
+    expect(entries).toContainEqual(expect.objectContaining({ route, element: "", title, extra: ["Agent"] }));
+    for (const element of [
+      "collaboration-default",
+      "agent-notes",
+      "session-title",
+      "session-title-enabled",
+      "session-title-terminal",
+      "session-title-native",
+      "session-title-history",
+    ]) {
+      expect(entries.filter((entry) => entry.element === element)).toEqual([
+        expect.objectContaining({ route, crumb: `Agents › ${title}` }),
+      ]);
+    }
+    expect(find(entries, alert)).toContainEqual(expect.objectContaining({ route, element: "agent-notes" }));
+  });
+
   it("finds the Pi and Antigravity pages by name", () => {
     const entries = build();
     expect(entries).toContainEqual(

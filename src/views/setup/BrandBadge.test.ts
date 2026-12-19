@@ -52,6 +52,11 @@ describe("badge registry", () => {
     }
   });
 
+  it("gives Behavior a white mark without registering it as an Agent", () => {
+    expect(BADGES.behavior.mark.paint).toBe("#fff");
+    expect(hasAgentBadge("behavior")).toBe(false);
+  });
+
   it("draws the Agents from the iOS app's logo files, so a logo exists once", () => {
     expect(BADGES.cursor.mark.svg).toBe(cursorSvg);
     expect(BADGES.claude.mark.svg).toBe(claudeSvg);

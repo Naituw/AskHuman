@@ -7,7 +7,7 @@ use crate::history::{HistoryAnswer, HistoryEntry, RecentSends};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-pub const MESSAGE_STDOUT_PREVIEW_BYTES: usize = 512;
+pub const MESSAGE_STDOUT_PREVIEW_CHARS: usize = 3_000;
 pub const MAX_COUNT: usize = 10;
 
 const MESSAGE_PREVIEW_OMISSION: &str = "… [middle omitted] …";
@@ -63,7 +63,6 @@ pub struct TranscriptHint {
 #[derive(Debug)]
 pub enum Error {
     HistoryDisabled,
-    NotFound,
     InvalidCount,
     Io(std::io::Error),
 }
@@ -72,9 +71,6 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::HistoryDisabled => write!(f, "AskHuman history is disabled"),
-            Error::NotFound => {
-                write!(f, "No completed AskHuman exchange was found for this scope")
-            }
             Error::InvalidCount => {
                 write!(f, "count must be an integer between 1 and {MAX_COUNT}")
             }
@@ -117,6 +113,7 @@ pub fn recover(
     count: usize,
     surface: Surface,
     transcript: Option<&TranscriptHint>,
+    full: bool,
 ) -> Result<String, Error> {
     let history_limit = crate::config::AppConfig::load_without_secrets()
         .general
@@ -127,6 +124,7 @@ pub fn recover(
             count,
             surface,
             transcript,
+            full,
             history_limit,
             storage_dir: &crate::paths::show_last_dir(),
             now_ms: crate::history::now_ms(),
@@ -154,6 +152,7 @@ struct RecoverInput<'a> {
     count: usize,
     surface: Surface,
     transcript: Option<&'a TranscriptHint>,
+    full: bool,
     history_limit: u32,
     storage_dir: &'a Path,
     now_ms: i64,
@@ -169,12 +168,13 @@ fn recover_with(
     }
     let count = validate_count(input.count)?;
     let recent = lookup(input.scope, count);
-    if recent.entries.is_empty() {
-        return Err(Error::NotFound);
-    }
     let prompt = input.transcript.and_then(load_prompt);
+    if recent.entries.is_empty() && prompt.is_none() {
+        return Ok("No completed AskHuman exchange was found for this session.\n".to_string());
+    }
     let after_prompt_total = prompt
         .as_ref()
+        .filter(|_| recent.total > recent.entries.len())
         .map(|p| count_after_prompt(input.scope, p.at_ms));
     render_timeline(TimelineInput {
         entries_newest_first: &recent.entries,
@@ -182,6 +182,7 @@ fn recover_with(
         prompt: prompt.as_ref(),
         after_prompt_total,
         surface: input.surface,
+        full: input.full,
         storage_key: &input.scope.storage_key(),
         storage_dir: input.storage_dir,
         now_ms: input.now_ms,
@@ -195,6 +196,7 @@ struct TimelineInput<'a> {
     prompt: Option<&'a LastUserPrompt>,
     after_prompt_total: Option<usize>,
     surface: Surface,
+    full: bool,
     storage_key: &'a str,
     storage_dir: &'a Path,
     now_ms: i64,
@@ -238,6 +240,7 @@ fn render_timeline(input: TimelineInput<'_>) -> std::io::Result<String> {
         prompt,
         after_prompt_total,
         surface,
+        full,
         storage_key,
         storage_dir,
         now_ms,
@@ -297,7 +300,7 @@ fn render_timeline(input: TimelineInput<'_>) -> std::io::Result<String> {
     for item in &items {
         match item {
             TimelineItem::Exchange { entry, absolute_n } => {
-                let body = render_exchange_body(entry, storage_key, storage_dir, now_ms)?;
+                let body = render_exchange_body(entry, storage_key, storage_dir, now_ms, full)?;
                 if use_shell {
                     sections.push(format!(
                         "━━━━━━━━ Exchange #{absolute_n} ━━━━━━━━\n{}",
@@ -318,6 +321,7 @@ fn render_timeline(input: TimelineInput<'_>) -> std::io::Result<String> {
                         storage_key,
                         "user-prompt",
                         storage_dir,
+                        full,
                     )?
                 );
                 if has_later_exchange {
@@ -339,10 +343,10 @@ fn render_timeline(input: TimelineInput<'_>) -> std::io::Result<String> {
 }
 
 fn format_header(shown: usize) -> String {
-    if shown == 1 {
-        "show_last: 1 exchange".into()
-    } else {
-        format!("show_last: {shown} exchanges")
+    match shown {
+        0 => "show_last: 0 exchanges\nNo completed AskHuman exchange yet for this session.".into(),
+        1 => "show_last: 1 exchange".into(),
+        _ => format!("show_last: {shown} exchanges"),
     }
 }
 
@@ -359,6 +363,7 @@ fn render_exchange_body(
     storage_key: &str,
     storage_dir: &Path,
     now_ms: i64,
+    full: bool,
 ) -> std::io::Result<String> {
     let mut parts = Vec::new();
     parts.push(format!(
@@ -380,6 +385,7 @@ fn render_exchange_body(
             storage_key,
             &entry.id,
             storage_dir,
+            full,
         )?);
     }
 
@@ -472,26 +478,22 @@ fn render_says_block(
     storage_key: &str,
     file_id: &str,
     storage_dir: &Path,
+    full: bool,
 ) -> std::io::Result<String> {
     let mut out = format!("{label}:\n");
-    if text.len() > MESSAGE_STDOUT_PREVIEW_BYTES {
+    let preview = if full {
+        None
+    } else {
+        message_preview(text, MESSAGE_STDOUT_PREVIEW_CHARS)
+    };
+    for line in preview.as_deref().unwrap_or(text).lines() {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    if preview.is_some() {
         let path = write_full_message_at(storage_dir, storage_key, file_id, text)?;
-        let preview = message_preview(text, MESSAGE_STDOUT_PREVIEW_BYTES);
-        for line in preview.lines() {
-            out.push_str("  ");
-            out.push_str(line);
-            out.push('\n');
-        }
         out.push_str(&format!("  full message: {}\n", path.display()));
-    } else if !text.is_empty() {
-        for line in text.lines() {
-            out.push_str("  ");
-            out.push_str(line);
-            out.push('\n');
-        }
-        if text.ends_with('\n') {
-            // empty trailing line already represented
-        }
     }
     if !files.is_empty() {
         out.push_str("  files:\n");
@@ -522,19 +524,18 @@ fn write_full_message_at(
     Ok(path)
 }
 
-fn utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    let mut end = text.len().min(max_bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+fn char_offset(text: &str, count: usize) -> usize {
+    text.char_indices()
+        .nth(count)
+        .map_or(text.len(), |(i, _)| i)
 }
 
-fn utf8_suffix(text: &str, max_bytes: usize) -> &str {
-    let mut start = text.len().saturating_sub(max_bytes);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+fn char_suffix(text: &str, count: usize) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .nth(count)
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
     &text[start..]
 }
 
@@ -542,19 +543,18 @@ fn utf8_suffix(text: &str, max_bytes: usize) -> &str {
 /// state their subject near the beginning and the actionable request or conclusion near the end.
 /// Prefer nearby paragraph, line, or sentence boundaries so Markdown is less likely to be cut
 /// mid-item.
-fn message_preview(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
+fn message_preview(text: &str, max_chars: usize) -> Option<String> {
+    if text.chars().count() <= max_chars {
+        return None;
     }
 
-    let raw_head = utf8_prefix(text, max_bytes / 2);
+    let raw_head = &text[..char_offset(text, max_chars / 2)];
     let head = prefer_head_boundary(raw_head).trim_end();
-    // Give bytes released by a shorter, paragraph-aligned head to the tail. This avoids ugly
-    // fragments when a message is only slightly over the limit while staying within 512 bytes.
-    let raw_tail = utf8_suffix(text, max_bytes.saturating_sub(head.len()));
+    // Give the tail any characters freed by aligning the head to a boundary.
+    let raw_tail = char_suffix(text, max_chars - head.chars().count());
     let tail = prefer_tail_boundary(raw_tail).trim();
 
-    format!("{head}\n\n{MESSAGE_PREVIEW_OMISSION}\n\n{tail}")
+    Some(format!("{head}\n\n{MESSAGE_PREVIEW_OMISSION}\n\n{tail}"))
 }
 
 fn prefer_head_boundary(text: &str) -> &str {
@@ -563,8 +563,9 @@ fn prefer_head_boundary(text: &str) -> &str {
             return &text[..boundary];
         }
     }
+    let midpoint = char_offset(text, text.chars().count() / 2);
     if let Some((boundary, punctuation)) = text.char_indices().rfind(|(boundary, punctuation)| {
-        *boundary >= text.len() / 2 && is_sentence_boundary(*punctuation)
+        *boundary >= midpoint && is_sentence_boundary(*punctuation)
     }) {
         return &text[..boundary + punctuation.len_utf8()];
     }
@@ -580,9 +581,11 @@ fn prefer_tail_boundary(text: &str) -> &str {
             }
         }
     }
-    if let Some((boundary, punctuation)) = text.char_indices().find(|(boundary, punctuation)| {
-        *boundary <= text.len() / 2 && is_sentence_boundary(*punctuation)
-    }) {
+    let midpoint = char_offset(text, text.chars().count() / 2);
+    if let Some((boundary, punctuation)) = text
+        .char_indices()
+        .find(|(boundary, punctuation)| *boundary <= midpoint && is_sentence_boundary(*punctuation))
+    {
         let start = boundary + punctuation.len_utf8();
         if start < text.len() {
             return &text[start..];
@@ -723,6 +726,7 @@ mod tests {
             prompt,
             after_prompt_total,
             surface,
+            full: false,
             storage_key,
             storage_dir,
             now_ms,
@@ -932,86 +936,134 @@ mod tests {
         assert!(!plain.contains("user_annotations"));
     }
 
-    #[test]
-    fn long_message_single_says_block_with_full_message_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let message = format!(
-            "{}\n{}\n{}",
-            "你".repeat(50),
-            "中".repeat(300),
-            "尾".repeat(50)
-        );
-        let entry = sample(&message, 1);
-        let out = render(
-            &[entry],
-            1,
-            None,
-            None,
-            Surface::Cli,
-            "scope",
-            dir.path(),
-            1,
-        );
-        assert!(out.contains("assistant (you) says:"));
-        assert!(out.contains(MESSAGE_PREVIEW_OMISSION));
-        assert!(out.contains(&"你".repeat(50)));
-        assert!(out.contains(&"尾".repeat(50)));
-        assert!(!out.contains(&"中".repeat(100)));
-        assert!(out.contains("full message:"));
-        assert!(!out.contains("[message_truncated]"));
-        let path_line = out
-            .lines()
-            .find(|l| l.trim_start().starts_with("full message:"))
-            .unwrap();
-        let path = path_line.split_once(':').unwrap().1.trim();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), message);
+    fn recover_session(
+        storage_dir: &Path,
+        entries: Vec<HistoryEntry>,
+        prompt: Option<LastUserPrompt>,
+        full: bool,
+    ) -> String {
+        recover_with(
+            RecoverInput {
+                scope: &Scope::AgentSession {
+                    agent_kind: "codex".into(),
+                    session_id: "s".into(),
+                },
+                count: 1,
+                surface: Surface::Mcp,
+                transcript: Some(&TranscriptHint {
+                    agent_kind: "codex".into(),
+                    session_id: "s".into(),
+                }),
+                full,
+                history_limit: 200,
+                storage_dir,
+                now_ms: 1,
+            },
+            |_, _| RecentSends {
+                total: entries.len(),
+                entries,
+            },
+            |_| prompt,
+        )
+        .unwrap()
     }
 
     #[test]
-    fn recovery_errors_and_history_disabled() {
+    fn ascii_and_cjk_messages_at_the_character_limit_stay_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        for message in ["a".repeat(3_000), "字".repeat(3_000)] {
+            let out = recover_session(dir.path(), vec![sample(&message, 1)], None, false);
+            assert!(out.contains(&format!("assistant (you) says:\n  {message}\n")));
+            assert!(!out.contains("full message:"));
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn ascii_and_cjk_messages_over_the_limit_keep_both_ends_and_spill_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        for (first, last) in [("a", "z"), ("首", "尾"), ("字", "z")] {
+            let head = first.repeat(1_500);
+            let tail = last.repeat(1_500);
+            let message = format!("{head}X{tail}");
+            let out = recover_session(dir.path(), vec![sample(&message, 1)], None, false);
+            assert!(out.contains(&format!(
+                "assistant (you) says:\n  {head}\n  \n  {MESSAGE_PREVIEW_OMISSION}\n  \n  {tail}\n  full message: "
+            )));
+            let path = out
+                .lines()
+                .find_map(|line| line.strip_prefix("  full message: "))
+                .unwrap();
+            assert!(Path::new(path).starts_with(dir.path()));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn full_keeps_long_messages_inline_without_spilling() {
+        let dir = tempfile::tempdir().unwrap();
+        let message = "字".repeat(3_001);
+        let out = recover_session(dir.path(), vec![sample(&message, 1)], None, true);
+        assert!(out.contains(&format!("assistant (you) says:\n  {message}\n")));
+        assert!(!out.contains(MESSAGE_PREVIEW_OMISSION));
+        assert!(!out.contains("full message:"));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn empty_history_shows_the_prompt_with_the_same_preview_and_full_modes() {
+        let message = "问".repeat(3_001);
+        for full in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let prompt = LastUserPrompt {
+                text: message.clone(),
+                at_ms: 1,
+            };
+            let out = recover_session(dir.path(), vec![], Some(prompt), full);
+            assert!(out.starts_with(
+                "show_last: 0 exchanges\nNo completed AskHuman exchange yet for this session.\n\n━━━━━━━━ User Prompt ━━━━━━━━\n"
+            ));
+            assert!(out.contains("user says:\n  问"));
+            assert!(!out.contains("priority note"));
+            assert!(!out.contains("omitted after this prompt"));
+            assert_eq!(out.contains(&message), full);
+            assert_eq!(out.contains(MESSAGE_PREVIEW_OMISSION), !full);
+            assert_eq!(out.contains("full message:"), !full);
+            assert_eq!(dir.path().read_dir().unwrap().count(), usize::from(!full));
+        }
+    }
+
+    #[test]
+    fn empty_history_without_a_prompt_returns_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            recover_session(dir.path(), vec![], None, false),
+            "No completed AskHuman exchange was found for this session.\n"
+        );
+    }
+
+    #[test]
+    fn disabled_history_and_invalid_count_fail_before_lookup() {
         let scope = Scope::Project("/p".into());
         let dir = tempfile::tempdir().unwrap();
-        let looked = std::cell::Cell::new(false);
-        let disabled = recover_with(
-            RecoverInput {
-                scope: &scope,
-                count: 1,
-                surface: Surface::Cli,
-                transcript: None,
-                history_limit: 0,
-                storage_dir: dir.path(),
-                now_ms: 1,
-            },
-            |_, _| {
-                looked.set(true);
-                RecentSends {
-                    entries: vec![sample("x", 1)],
-                    total: 1,
-                }
-            },
-            |_| None,
-        );
-        assert!(matches!(disabled, Err(Error::HistoryDisabled)));
-        assert!(!looked.get());
-        assert!(matches!(
+        let recover = |history_limit, count| {
             recover_with(
                 RecoverInput {
                     scope: &scope,
-                    count: 1,
+                    count,
                     surface: Surface::Cli,
                     transcript: None,
-                    history_limit: 200,
+                    full: false,
+                    history_limit,
                     storage_dir: dir.path(),
                     now_ms: 1,
                 },
-                |_, _| RecentSends {
-                    entries: vec![],
-                    total: 0
-                },
-                |_| None,
-            ),
-            Err(Error::NotFound)
-        ));
+                |_, _| unreachable!(),
+                |_| unreachable!(),
+            )
+        };
+        assert!(matches!(recover(0, 1), Err(Error::HistoryDisabled)));
+        assert!(matches!(recover(200, 0), Err(Error::InvalidCount)));
     }
 
     #[test]
@@ -1031,39 +1083,36 @@ mod tests {
     }
 
     #[test]
-    fn utf8_prefix_never_splits_a_character() {
-        assert_eq!(utf8_prefix("a你b", 2), "a");
-        assert_eq!(utf8_prefix("a你b", 4), "a你");
-        assert_eq!(utf8_suffix("a你b", 2), "b");
-        assert_eq!(utf8_suffix("a你b", 4), "你b");
+    fn message_preview_gives_unused_head_characters_to_the_tail() {
+        let preview = message_preview("你\n中间省略abcdefgh", 8).unwrap();
+        assert_eq!(
+            preview,
+            format!("你\n\n{MESSAGE_PREVIEW_OMISSION}\n\nbcdefgh")
+        );
     }
 
     #[test]
     fn message_preview_prefers_line_boundaries_within_budget() {
         let head = "你".repeat(50);
         let tail = "尾".repeat(50);
-        let text = format!("{head}\n{}\n{tail}", "中".repeat(300));
-        let preview = message_preview(&text, MESSAGE_STDOUT_PREVIEW_BYTES);
+        let text = format!("{head}\n{}\n{tail}", "中".repeat(3_000));
+        let preview = message_preview(&text, MESSAGE_STDOUT_PREVIEW_CHARS).unwrap();
         assert_eq!(
             preview,
             format!("{head}\n\n{MESSAGE_PREVIEW_OMISSION}\n\n{tail}")
         );
-        assert!(preview.len() - MESSAGE_PREVIEW_OMISSION.len() <= MESSAGE_STDOUT_PREVIEW_BYTES);
     }
 
     #[test]
     fn message_preview_avoids_fragments_just_over_the_limit() {
         let head = "opening summary";
-        let middle = "middle details ".repeat(25);
+        let middle = "middle details ".repeat(190);
         let tail = "final conclusion ".repeat(8);
         let text = format!("{head}\n\n{middle}\n\n{tail}");
-        assert!(text.len() > MESSAGE_STDOUT_PREVIEW_BYTES);
-
-        let preview = message_preview(&text, MESSAGE_STDOUT_PREVIEW_BYTES);
+        let preview = message_preview(&text, MESSAGE_STDOUT_PREVIEW_CHARS).unwrap();
         assert!(preview.starts_with(head));
         assert!(preview.ends_with(tail.trim_end()));
         assert!(!preview.contains("middle details"));
-        assert!(preview.len() - MESSAGE_PREVIEW_OMISSION.len() <= MESSAGE_STDOUT_PREVIEW_BYTES);
     }
 
     #[test]

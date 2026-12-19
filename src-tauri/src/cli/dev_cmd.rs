@@ -11,8 +11,12 @@ use std::process::exit;
 
 pub fn dispatch(args: &[String], _lang: Lang) {
     if args.is_empty() {
-        print_usage();
+        eprintln!("{}", usage());
         exit(1);
+    }
+    if args[0] != "ask" && super::help::subcommand_help_requested(args) {
+        super::print_line(&usage());
+        exit(0);
     }
     if matches!(args[0].as_str(), "enable" | "disable" | "status" | "preset") {
         if let Err(error) = crate::paths::system_account_home() {
@@ -113,28 +117,26 @@ pub fn dispatch(args: &[String], _lang: Lang) {
         "disable" => cmd_disable(&args[1..]),
         "status" => cmd_status(),
         "preset" => cmd_preset(&args[1..]),
-        "help" | "--help" | "-h" => {
-            print_usage();
-            exit(0);
-        }
         other => {
             eprintln!("error: unknown dev subcommand '{other}'");
-            print_usage();
+            eprintln!("{}", usage());
             exit(1);
         }
     }
 }
 
-fn print_usage() {
-    eprintln!(
+fn usage() -> String {
+    let ask = crate::development::verification::ASK_USAGE;
+    format!(
         "Usage:
   AskHuman dev enable [--agent <name>] [--system-binary <path>] [--preset <name>]... [--force]
   AskHuman dev disable [--purge]
   AskHuman dev status
   AskHuman dev ui [--worktree <path>]
-  AskHuman dev ask [--worktree <path>] [--delivery local|local-only|remote|channels] -- <question>
-  AskHuman dev ask --worktree <path> --resume <verification-id>
+  {ask}
   AskHuman dev session <agent> [--worktree <path>] [--task <text>] [--prepare-only|--stdio]
+  AskHuman dev build-verify [<worktree>]
+  AskHuman dev target
   AskHuman --instance system dev target
   AskHuman --instance isolated --home <directory> dev target
   AskHuman dev preset save <name> [--from-instance]
@@ -145,7 +147,7 @@ fn print_usage() {
 
 Dev Instance isolates daemon/bin/config per git worktree.
 See docs/specs/dev-instance-parallel.md and docs/agent-worktree-setup.md."
-    );
+    )
 }
 
 fn find_git_root(start: &Path) -> Option<PathBuf> {
@@ -268,7 +270,7 @@ fn parse_enable_args(
             }
             other => {
                 eprintln!("error: unknown enable flag '{other}'");
-                print_usage();
+                eprintln!("{}", usage());
                 exit(1);
             }
         }
@@ -698,7 +700,7 @@ fn cmd_status() {
 fn cmd_preset(args: &[String]) {
     if args.is_empty() {
         eprintln!("error: missing preset subcommand");
-        print_usage();
+        eprintln!("{}", usage());
         exit(1);
     }
     match args[0].as_str() {
@@ -757,7 +759,7 @@ fn cmd_preset(args: &[String]) {
         }
         other => {
             eprintln!("error: unknown preset subcommand '{other}'");
-            print_usage();
+            eprintln!("{}", usage());
             exit(1);
         }
     }

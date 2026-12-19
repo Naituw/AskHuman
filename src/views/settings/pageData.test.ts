@@ -17,6 +17,7 @@ describe("pageLoads", () => {
       { type: "pi-version", background: true },
       { type: "codex-version", background: true },
     ]);
+    expect(pageLoads(place("agents", "behavior"))).toEqual([{ type: "integration-status" }]);
     expect(pageLoads(place("agents", "claude"))).toEqual([{ type: "integration-status", agent: "claude" }]);
     for (const agent of ["pi", "codex"]) {
       expect(pageLoads(place("agents", agent))).toEqual([

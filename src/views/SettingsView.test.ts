@@ -49,6 +49,7 @@ vi.mock("./settings/context", async (importOriginal) => {
         searchActive: ref(false),
         searchQuery: ref(""),
         runLoads: vi.fn(async () => {}),
+        ensureIntegration: vi.fn(async () => {}),
         goTo: vi.fn(async () => {}),
       };
       return state.ctx;
@@ -73,6 +74,8 @@ vi.mock("./settings/pages/LabsPage.vue", () => ({
     mounted(this: { $el: HTMLElement }) { this.$el.scrollIntoView = lazy.scroll; },
   },
 }));
+vi.mock("./settings/pages/AgentBehaviorPage.vue", () => ({ default: { template: '<div class="behavior-stub" />' } }));
+vi.mock("./settings/pages/AgentsHubPage.vue", () => ({ default: { template: '<div class="agents-stub" />' } }));
 vi.mock("./settings/SettingsSidebar.vue", () => ({ default: { template: "<nav />" } }));
 vi.mock("./settings/SettingsOverlays.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("./settings/SettingsSearchResults.vue", () => ({ default: { template: '<div class="results-stub" />' } }));
@@ -220,6 +223,21 @@ describe("the bar over the page", () => {
   it("names the page where the window is", async () => {
     await mountWindow();
     expect(wrapper!.get('[data-testid="bar-title"]').text()).toBe("Overview");
+  });
+
+  it("opens Behavior as a sub-page with a way back to the Agents hub", async () => {
+    const view = await mountWindow();
+    (view.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn() as never;
+    state.ctx.navigate({ page: "agents", child: "behavior" });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(view.find(".behavior-stub").exists()).toBe(true);
+    expect(bar().get(".sx-crumb-current").text()).toBe("Behavior");
+    expect(state.ctx.ensureIntegration).not.toHaveBeenCalledWith("behavior");
+    await bar().get('[data-testid="crumb-parent"]').trigger("click");
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(view.find(".agents-stub").exists()).toBe(true);
   });
 
   it("returns the page to its top, and the bar to rest, when the window goes to another place", async () => {

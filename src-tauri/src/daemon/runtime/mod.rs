@@ -199,6 +199,11 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 }
 
 pub fn dispatch(args: &[String]) -> i32 {
+    const USAGE: &str = "Usage: AskHuman daemon <run|start|status|logs>\n       AskHuman daemon <stop|restart> [--force]";
+    if crate::cli::help::subcommand_help_requested(args) {
+        crate::cli::print_line(USAGE);
+        return 0;
+    }
     let force = args.iter().skip(1).any(|a| a == "--force");
     let background = cfg!(windows)
         && args.first().is_some_and(|arg| arg == "run")
@@ -225,14 +230,12 @@ pub fn dispatch(args: &[String]) -> i32 {
         "status" => status_cmd(),
         "logs" => logs_cmd(),
         "" => {
-            eprintln!(
-                "usage: AskHuman daemon <run|start|stop [--force]|restart [--force]|status|logs>"
-            );
+            eprintln!("{USAGE}");
             1
         }
         other => {
             eprintln!("unknown daemon subcommand: {}", other);
-            eprintln!("usage: AskHuman daemon <run|start|stop|restart|status|logs>");
+            eprintln!("{USAGE}");
             1
         }
     }
@@ -524,9 +527,6 @@ fn test_state_with_native(
 ) -> Arc<ServerState> {
     let mut config = AppConfig::default();
     config.general.popup_prewarm = false;
-    // Agent notes are off by default for users; the tests of what notes add run with them on, and
-    // the ones about the switch turn it off themselves.
-    config.experimental.agent_notes = true;
     config.session_title.enabled = Some(true);
     Arc::new(ServerState {
         failure_confirmations: failure_confirmation::Cards::default(),
@@ -6763,6 +6763,17 @@ mod tests {
     use crate::i18n::Lang;
     use std::sync::Arc;
     use std::sync::Mutex;
+
+    #[test]
+    fn daemon_help_precedes_argument_validation_and_execution() {
+        for word in ["help", "-h", "--help"] {
+            assert_eq!(super::dispatch(&[word.into()]), 0);
+        }
+        for flag in ["--help", "-h"] {
+            assert_eq!(super::dispatch(&["restart".into(), flag.into()]), 0);
+        }
+        assert_eq!(super::dispatch(&["status".into(), "--unknown".into()]), 1);
+    }
 
     fn interject_task(whats_next: bool) -> crate::ipc::TaskRequest {
         serde_json::from_value(serde_json::json!({

@@ -33,6 +33,7 @@ export default {
         popup: "提问窗口",
         away: "离开模式",
         agents: "Agents",
+        behavior: "行为",
         remote: "远程控制",
         labs: "实验室",
         about: "关于与更新",
@@ -107,6 +108,9 @@ export default {
         phone: "手机推送",
         pushTimingLink: "未离开时的推送等待",
         pushTimingLinkTip: "未离开时，使用手机 App 页面中设置的等待时间；离开期间，取两处设置中较短的一个。",
+      },
+      agents: {
+        behaviorDesc: "默认协作风格、Agent 留言与会话标题",
       },
       agent: {
         integration: "集成",
@@ -204,7 +208,7 @@ export default {
       noteAlertTip: "适用于本机发出的留言和离开汇报。关闭时，桌面保留弹跳和未读提示，不响铃、不前置已有窗口。iOS 不弹跳、不震动，后台静默投递。开启后各端跟随提问提醒设置。",
       agentNotesTitle: "Agent 留言",
       agentNotesDesc:
-        "允许 Agent 发送无需回答的留言（AskHuman --no-reply，MCP 为 no_reply: true）并继续执行任务。留言在作答窗口、iPhone App 和 IM 渠道中显示为「无需回复」卡片，也可以回复。Agent 在会话开始时读取此选项，因此仅对开启之后新启动的会话生效。默认关闭；关闭时 Cursor 离开汇报沿用之前的卡片，排队的消息仍在 Agent 下一次调用工具时送达。",
+        "允许 Agent 发送无需回答的留言（AskHuman --no-reply，MCP 为 no_reply: true）并继续执行任务。留言在作答窗口、iPhone App 和 IM 渠道中显示为「无需回复」卡片，也可以回复。Agent 在会话开始时读取此选项，因此仅对开启之后新启动的会话生效。默认开启；关闭时 Cursor 离开汇报沿用之前的卡片，排队的消息仍在 Agent 下一次调用工具时送达。",
       verticalQuestionsTitle: "多问题纵向同时显示",
       verticalQuestionsDesc:
         "提出多个问题时，纵向平铺同时显示所有问题（当前题高亮、滚动/悬停切换、快捷键导航）。关闭时为旧版「一次显示一个问题、上一步/下一步切换」。",

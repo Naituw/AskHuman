@@ -4,10 +4,29 @@ import { fileURLToPath } from "node:url";
 import { runAsk, runWorker, worktreeRoot } from "./development/runtime.mjs";
 import { configureFixture, fixtureFlag, targetEnvironment } from "./development/context.mjs";
 
+const usage = `Usage: node scripts/dev.mjs <operation> [--worktree <absolute-path>] [options]
+
+  mcp                               Start the project MCP server over stdio
+  ask [--delivery <mode>] -- <text> Send a verification question
+  ask --resume <verification-id>    Read a previous result without asking again
+  ui                                Open the Dev workbench
+  session <agent> [--task <text>] [--prepare-only | --stdio]
+                                    Start a test session (--stdio runs in this terminal)
+  status                            Show Dev instance status
+
+Delivery modes are local, local-only, remote, and channels.
+The worktree defaults to the checkout containing this script.`;
+
 export async function main(args) {
   if (args[0] === "--development-capabilities") {
     if (args.length !== 1) throw new Error("unexpected controller capability arguments");
     process.stdout.write(JSON.stringify({ systemFixture: 2 }) + "\n");
+    return;
+  }
+  const separator = args.indexOf("--");
+  const options = separator < 0 ? args : args.slice(0, separator);
+  if (options[0] === "help" || options.includes("--help") || options.includes("-h")) {
+    process.stdout.write(usage + "\n");
     return;
   }
   if (args[0] === fixtureFlag) {
@@ -63,7 +82,7 @@ export async function main(args) {
     process.exitCode = result.code ?? 1;
     return;
   }
-  throw new Error("Use dev.mjs mcp|ask|ui|session|status [--worktree ABSOLUTE_PATH]");
+  throw new Error(usage);
 }
 
 // Node resolves symlinks for the entry module, so compare real paths (a worktree under /tmp is behind a symlink).

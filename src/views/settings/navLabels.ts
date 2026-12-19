@@ -37,10 +37,11 @@ export function pageLabelKey(page: Page): string {
   return `settings.ui.nav.${page}`;
 }
 
-// A sub-page's brand badge has the id of the sub-page itself: an Agent, a channel, `ios` or `tasks`.
+// A sub-page's brand badge has the id of the sub-page itself.
 
 const CHILD_LABEL_KEYS: Readonly<Record<string, string>> = {
   "preference-sync": "settings.preferenceSync",
+  behavior: "settings.ui.nav.behavior",
   ios: "settings.ui.nav.ios",
   feishu: "settings.channels.feishuTitle",
   telegram: "settings.channels.telegramTitle",
@@ -53,9 +54,10 @@ const CHILD_LABEL_KEYS: Readonly<Record<string, string>> = {
 export function routeLabel(route: SettingsRoute, t: Translate): string {
   if (!isPage(route.page)) return "";
   if (route.child === "") return t(pageLabelKey(route.page));
-  if (route.page === "agents") return AGENT_TITLES[route.child as AgentId] ?? route.child;
   const key = CHILD_LABEL_KEYS[route.child];
-  return key ? t(key) : route.child;
+  if (key) return t(key);
+  if (route.page === "agents") return AGENT_TITLES[route.child as AgentId] ?? route.child;
+  return route.child;
 }
 
 /** `Agents › Claude Code`: where a place is, for search results and the like. */

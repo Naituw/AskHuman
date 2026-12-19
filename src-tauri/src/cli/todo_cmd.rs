@@ -138,18 +138,9 @@ fn agent_actor(
     context: super::CallerContext,
     snapshot: impl FnOnce() -> Option<serde_json::Value>,
 ) -> Actor {
-    let session_id = context.agent_session_id.or_else(|| {
-        let candidate = context.agent_session_candidate?;
-        let active = snapshot()?.as_array()?.iter().any(|record| {
-            record["kind"] == kind.as_str()
-                && record["sessionId"] == candidate
-                && matches!(record["state"].as_str(), Some("working" | "idle"))
-        });
-        active.then_some(candidate)
-    });
     Actor::Agent {
         agent_kind: kind.as_str().to_string(),
-        session_id,
+        session_id: super::resolve_active_session_id(kind, &context, snapshot),
     }
 }
 
@@ -213,17 +204,25 @@ fn add(project: &str, args: &[String], lang: Lang) -> ! {
         eprintln!("{}", i18n::tr(lang, "todo.autoRetired"));
     }
     let mut request = TodoRequest::new(TodoAction::Add);
-    request.text = Some(text.clone());
+    request.text = Some(text);
     request.files = files;
-    let TodoOutcome::Added { index, .. } = run(project, &request, lang) else {
+    let TodoOutcome::Added { index, entry } = run(project, &request, lang) else {
         cli_error(lang, "unexpected result of todo add");
     };
-    print_line(
-        &i18n::tr(lang, "todo.added")
-            .replace("{n}", &index.to_string())
-            .replace("{text}", text.trim()),
-    );
+    print_line(&added_text(index, &entry, lang));
     exit(0);
+}
+
+fn added_text(index: usize, entry: &crate::todos::TodoEntry, lang: Lang) -> String {
+    let added = i18n::tr(lang, "todo.added")
+        .replace("{n}", &index.to_string())
+        .replace("{id}", &entry.id)
+        .replace("{text}", &entry.text);
+    format!("{added}\n{}", ref_line(entry, lang))
+}
+
+fn ref_line(entry: &crate::todos::TodoEntry, lang: Lang) -> String {
+    i18n::tr(lang, "todo.showRef").replace("{ref}", &crate::todo_refs::link(&entry.text, &entry.id))
 }
 
 /// Returns `(saw_retired_auto_flag, files, text)`.
@@ -293,11 +292,7 @@ fn list(project: &str, args: &[String], lang: Lang) -> ! {
                 entry.text
             ));
             // The ids are for naming a todo stably; the ref is for mentioning it to the person.
-            print_line(&format!(
-                "       {}",
-                i18n::tr(lang, "todo.showRef")
-                    .replace("{ref}", &crate::todo_refs::link(&entry.text, &entry.id))
-            ));
+            print_line(&format!("       {}", ref_line(entry, lang)));
         } else {
             print_line(&format!("{:>3}. {}{status}", i + 1, entry.text));
         }
@@ -373,8 +368,7 @@ fn todo_lines(
             .replace("{id}", &entry.id),
         entry.text.clone(),
         status_line(entry, viewer, now_ms, lang),
-        i18n::tr(lang, "todo.showRef")
-            .replace("{ref}", &crate::todo_refs::link(&entry.text, &entry.id)),
+        ref_line(entry, lang),
     ];
     if let Some(agent) = entry.agent_kind.as_deref() {
         lines.push(i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
@@ -918,6 +912,24 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn add_reports_the_stored_id_and_a_copyable_reference() {
+        let entry = crate::todos::TodoEntry {
+            id: "todo-42".into(),
+            text: "Review [draft]".into(),
+            ..Default::default()
+        };
+        for (lang, header, label) in [
+            (Lang::En, "Added todo", "Ref: "),
+            (Lang::Zh, "已添加待办", "引用："),
+        ] {
+            assert_eq!(
+                added_text(3, &entry, lang),
+                format!("{header} #3 (id: todo-42): Review [draft]\n{label}[Review (draft)](askhuman://todo/todo-42)")
+            );
+        }
     }
 
     #[test]

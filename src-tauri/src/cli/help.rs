@@ -28,6 +28,33 @@ fn program_name_from(arg0: Option<&str>) -> String {
         .unwrap_or_else(|| "AskHuman".to_string())
 }
 
+pub(crate) fn has_help_flag(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+}
+
+pub(crate) fn subcommand_help_requested(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg == "help") || has_help_flag(args)
+}
+
+const SHOW_LAST: &str = "--show-last [N] [--full]";
+
+fn show_last_description(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Print recent exchanges for this Agent session (N=1–10, default 1). Use --full for complete messages inline.",
+        Lang::Zh => "输出当前 Agent 会话最近 N 条问答（N=1–10，默认 1）。加 --full 直接显示消息全文。",
+    }
+}
+
+pub(super) fn show_last_usage(lang: Lang) -> String {
+    format!(
+        "{} {SHOW_LAST}\n{}",
+        program_name(),
+        show_last_description(lang)
+    )
+}
+
 /// How the `--no-reply` line of `--help` starts, in both languages: with notes off the line is left out.
 const NO_REPLY_OPTION_LINE: &str = "  --no-reply ";
 
@@ -45,6 +72,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             format!("  {prog} <message> [options]      Ask a human and collect their response"),
             String::new(),
             "Asking (agents: see --agent-help · scripts/automation: see --scripting-help):".to_string(),
+            "  -m, --message <text>    Supply the shared message in place of <message> or --stdin".to_string(),
             "  -q, --question <text>   Ask a question; repeatable".to_string(),
             "  -o, --option <text>     Add a predefined answer option after a question".to_string(),
             "  -o!, --option! <text>   Same as -o, marks it as your recommended answer".to_string(),
@@ -65,7 +93,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "                  experimental.inboxRaiseOnAsk, experimental.inboxSystemNotifications".to_string(),
             "  --history [--all]       Open the reply history window (current project; --all for every project)".to_string(),
             "  --caller-agent antigravity  Declare the caller family (prefix before command; no session authority)".to_string(),
-            "  --show-last [N]         Print recent completed AskHuman exchange(s) for this Agent session (N=1–10, default 1)".to_string(),
+            format!("  {SHOW_LAST}  {}", show_last_description(lang)),
             "  --todos                 Open the project todos window (preselects current project)".to_string(),
             "  daemon <sub>            Manage the background daemon: status/stop/restart/start/logs (stop/restart drain active requests; add --force to terminate now)".to_string(),
             "  popup reload [--force]  Reload the active Popup Host with a newer binary while preserving unsent drafts".to_string(),
@@ -98,6 +126,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             format!("  {prog} <message> [选项]         向人类提问并收集回应"),
             String::new(),
             "提问（AI 见 --agent-help · 脚本/自动化见 --scripting-help）:".to_string(),
+            "  -m, --message <text>    指定共享消息，与位置参数 <message>、--stdin 三选一".to_string(),
             "  -q, --question <text>   提出问题，可多次出现".to_string(),
             "  -o, --option <text>     跟随问题之后，添加预定义回答选项".to_string(),
             "  -o!, --option! <text>   同 -o，并标记为你的推荐答案".to_string(),
@@ -118,7 +147,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "              experimental.inboxRaiseOnAsk、experimental.inboxSystemNotifications".to_string(),
             "  --history [--all]       启动回复历史窗口（默认当前项目；--all 查看全部项目）".to_string(),
             "  --caller-agent antigravity  声明调用家族（放在命令前，不提供会话身份）".to_string(),
-            "  --show-last [N]         输出当前 Agent 会话最近 N 条已完成 AskHuman 问答（N=1–10，默认 1）".to_string(),
+            format!("  {SHOW_LAST}  {}", show_last_description(lang)),
             "  --todos                 启动项目待办窗口（预选当前项目）".to_string(),
             "  daemon <子命令>          管理后台 daemon：status/stop/restart/start/logs（stop/restart 默认等在途请求完结；--force 立即终止）".to_string(),
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
@@ -152,6 +181,7 @@ fn ask_arg_lines(lang: Lang) -> Vec<String> {
     match lang {
         Lang::En => vec![
             format!("  <Message>             Shared description for all questions (optional; Markdown. ```html preview draws inline HTML: run `{prog} help html` before writing one)"),
+            "  -m, --message <text>  Supply <Message> anywhere. Use only one of <Message>, -m, or --stdin.".to_string(),
             "  -f, --file <path>     Attach a file or image to the Message (absolute/relative/~; self-contained .html/.htm files render live in an offline sandbox); repeatable".to_string(),
             "  -q, --question <text> Ask a question; repeatable".to_string(),
             "  -o, --option <text>   Add a predefined answer option after a question".to_string(),
@@ -160,6 +190,7 @@ fn ask_arg_lines(lang: Lang) -> Vec<String> {
         ],
         Lang::Zh => vec![
             format!("  <Message>             所有问题的共享描述（可选；Markdown。```html preview 会内联绘制 HTML，写之前先运行 `{prog} help html`）"),
+            "  -m, --message <text>  可在任意位置指定共享消息，与位置参数 <Message>、--stdin 三选一".to_string(),
             "  -f, --file <path>     为 Message 附带文件或图片（绝对/相对/~；自包含 .html/.htm 文件支持离线沙箱实时渲染预览），可多次出现".to_string(),
             "  -q, --question <text> 提出问题，可多次出现".to_string(),
             "  -o, --option <text>   跟随在问题后，添加预定义回答选项".to_string(),
@@ -543,32 +574,38 @@ pub fn version_text() -> String {
 }
 
 /// The subcommands that answer `<subcommand> help` with a usage text of their own, which is what
-/// `AskHuman help <subcommand>` shows (docs/specs/ask-call-shapes.md D19). The others (`away`,
-/// `daemon`, `update`, `mcp`, `cursor`) have no help of their own, so `AskHuman help <them>` is
-/// answered like `AskHuman help <any other word>`.
+/// `AskHuman help <subcommand>` shows (docs/specs/ask-call-shapes.md D19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpTopic {
     Agents,
+    Away,
     Channel,
     Config,
+    Daemon,
     Dev,
     Doctor,
     Popup,
     Setup,
     Todo,
+    TodoSync,
+    Update,
 }
 
 impl HelpTopic {
     fn parse(word: &str) -> Option<Self> {
         Some(match word.to_ascii_lowercase().as_str() {
             "agents" => Self::Agents,
+            "away" => Self::Away,
             "channel" => Self::Channel,
             "config" => Self::Config,
+            "daemon" => Self::Daemon,
             "dev" => Self::Dev,
             "doctor" => Self::Doctor,
             "popup" => Self::Popup,
             "setup" => Self::Setup,
             "todo" => Self::Todo,
+            "todo-sync" => Self::TodoSync,
+            "update" => Self::Update,
             _ => return None,
         })
     }
@@ -745,7 +782,10 @@ mod tests {
         for lang in [Lang::En, Lang::Zh] {
             let help = help_text(lang, true);
             let agent = agent_help_text(lang, true);
-            assert!(help.contains("--show-last"));
+            assert!(help.contains("--show-last [N] [--full]"));
+            assert!(show_last_usage(lang).contains("--show-last [N] [--full]"));
+            assert!(help.contains("-m, --message <text>"));
+            assert!(agent.contains("-m, --message <text>"));
             assert!(help.contains("show_last"));
             assert!(agent.contains("--show-last"));
         }
@@ -950,6 +990,17 @@ mod tests {
     }
 
     #[test]
+    fn subcommand_help_keeps_literal_arguments_and_notes_intact() {
+        assert!(subcommand_help_requested(&["help".into()]));
+        assert!(!subcommand_help_requested(&["on".into(), "help".into()]));
+        for flag in ["-h", "--help"] {
+            assert!(subcommand_help_requested(&[flag.into()]));
+            assert!(subcommand_help_requested(&["enable".into(), flag.into()]));
+            assert!(!has_help_flag(&["--".into(), flag.into()]));
+        }
+    }
+
+    #[test]
     fn the_bare_word_help_asks_for_how_to_ask() {
         assert_eq!(request(&["help"]), Some(HelpRequest::Asking));
         // Agents capitalize it as readily as they type it small.
@@ -961,13 +1012,17 @@ mod tests {
     fn help_with_a_subcommand_asks_for_that_subcommands_help() {
         for (word, topic) in [
             ("agents", HelpTopic::Agents),
+            ("away", HelpTopic::Away),
             ("channel", HelpTopic::Channel),
             ("config", HelpTopic::Config),
+            ("daemon", HelpTopic::Daemon),
             ("dev", HelpTopic::Dev),
             ("doctor", HelpTopic::Doctor),
             ("popup", HelpTopic::Popup),
             ("setup", HelpTopic::Setup),
             ("todo", HelpTopic::Todo),
+            ("todo-sync", HelpTopic::TodoSync),
+            ("update", HelpTopic::Update),
         ] {
             let expected = Some(HelpRequest::Topic {
                 topic,
@@ -989,16 +1044,7 @@ mod tests {
     #[test]
     fn help_with_any_other_word_asks_for_how_to_ask() {
         // Subcommands that have no help of their own, and words that are no subcommand at all.
-        for word in [
-            "away",
-            "daemon",
-            "update",
-            "mcp",
-            "cursor",
-            "nonsense",
-            "How do I ask?",
-            "",
-        ] {
+        for word in ["mcp", "cursor", "nonsense", "How do I ask?", ""] {
             assert_eq!(
                 request(&["help", word]),
                 Some(HelpRequest::Asking),

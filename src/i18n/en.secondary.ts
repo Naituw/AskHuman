@@ -33,6 +33,7 @@ export default {
         popup: "Question window",
         away: "Away mode",
         agents: "Agents",
+        behavior: "Behavior",
         remote: "Remote control",
         labs: "Labs",
         about: "About & updates",
@@ -107,6 +108,9 @@ export default {
         phone: "Phone push",
         pushTimingLink: "Push wait when not away",
         pushTimingLinkTip: "When not away, the wait set on the phone app page applies; while away, the shorter of the two applies.",
+      },
+      agents: {
+        behaviorDesc: "Collaboration style, agent notes, and session titles",
       },
       agent: {
         integration: "Integration",
@@ -204,7 +208,7 @@ export default {
       noteAlertTip: "Applies to notes and away reports from this Mac. When off, desktop keeps the bounce and unread indicator without sound or raising existing windows. iOS skips the bounce and haptics and delivers notifications quietly. When on, notes follow question settings.",
       agentNotesTitle: "Agent notes",
       agentNotesDesc:
-        "Let Agents send you notes that need no answer (AskHuman --no-reply, or no_reply: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the iPhone app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. Off by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",
+        "Let Agents send you notes that need no answer (AskHuman --no-reply, or no_reply: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the iPhone app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. On by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",
       verticalQuestionsTitle: "Show multiple questions vertically",
       verticalQuestionsDesc:
         "When several questions are asked, list them all vertically at once (active question highlighted, switch by scroll/hover, keyboard navigation). When off, falls back to the classic one-question-at-a-time view with previous/next.",

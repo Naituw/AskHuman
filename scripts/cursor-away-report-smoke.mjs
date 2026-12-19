@@ -128,12 +128,12 @@ try {
   assert.equal(cards.length, 1); assert.equal(records().length, 0);
   console.log("PASS default off retains ordinary escalation");
 
+  config.experimental = { agentNotes: false };
   config.cursorDesktop = { endEscalationsWhileAway: true }; saveConfig(); await sleep(2500);
   autoAnswer = false;
   const attachment = path.join(root, "report.txt"); fs.writeFileSync(attachment, "private evidence");
 
-  // Agent notes are off unless switched on (docs/specs/agent-notes.md D24): the report is the
-  // "Unread report" card it was before notes existed, with one Read choice.
+  // Explicitly disabling notes keeps the old "Unread report" card with one Read choice.
   receipt(ok(await run(["SAVED REPORT", "-q", "Deploy?", "-o", "Deploy", "-f", attachment, "--escalate", "complete"])));
   await until(() => cards.length === 2, "unread card with notes off");
   assert.equal(unread().length, 1);
@@ -148,18 +148,17 @@ try {
   await markRead(cards.at(-1));
   console.log("PASS notes off keeps the Unread report card with its Read choice");
 
-  // An Agent cannot send a note while the switch is off: `--no-reply` (and its old name `--async`) is an
-  // unknown option like any other, and nothing is stored.
+  // Both spellings explain that notes are disabled and store nothing.
   for (const flag of ["--no-reply", "--async"]) {
     const refused = await run(["PRIVATE NOTE", flag]);
     assert.equal(refused.code, 1);
-    assert.match(refused.stderr, new RegExp(`unknown option: ${flag}`));
+    assert.match(refused.stderr, /--no-reply is disabled in settings/);
     assert.doesNotMatch(refused.stdout + refused.stderr, /message_delivered/);
     assert.equal(records("note").length, 0);
   }
-  console.log("PASS notes off refuse --no-reply and --async as unknown options");
+  console.log("PASS notes off refuse --no-reply and --async with a disabled message");
 
-  config.experimental = { agentNotes: true }; saveConfig(); await sleep(2500);
+  delete config.experimental.agentNotes; saveConfig(); await sleep(2500);
   const beforeReport = messages.length;
   receipt(ok(await run(["SAVED REPORT", "-q", "Deploy?", "-o", "Deploy", "-f", attachment, "--escalate", "complete"])));
   await until(() => cards.length === 3, "unread card");

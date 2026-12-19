@@ -2,10 +2,15 @@
 use std::time::{Duration, Instant};
 
 pub fn dispatch(args: &[String]) -> i32 {
+    const USAGE: &str = "Usage: AskHuman update prepare\nClose background processes before a manual Windows update.";
+    if super::help::subcommand_help_requested(args) {
+        super::print_line(USAGE);
+        return 0;
+    }
     match args.first().map(String::as_str) {
         Some("prepare") if args.len() == 1 => prepare(),
         _ => {
-            eprintln!("Usage: AskHuman update prepare");
+            eprintln!("{USAGE}");
             1
         }
     }
@@ -169,6 +174,16 @@ fn prepare() -> i32 {
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn update_help_does_not_prepare_an_update() {
+        for word in ["help", "-h", "--help"] {
+            assert_eq!(dispatch(&[word.into()]), 0);
+        }
+        for flag in ["--help", "-h"] {
+            assert_eq!(dispatch(&["prepare".into(), flag.into()]), 0);
+        }
+    }
 
     #[test]
     fn unknown_subcommand_is_rejected() {

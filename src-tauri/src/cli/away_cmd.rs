@@ -391,6 +391,14 @@ fn parse_error(error: &ParseError, lang: Lang) -> String {
 
 /// `AskHuman away …` entry point (`args` excludes "away" itself).
 pub fn dispatch(args: &[String], lang: Lang) -> ! {
+    if super::help::subcommand_help_requested(args) {
+        print_line(&cfgio::t(
+            lang,
+            "Usage: AskHuman away on [note] [--session]\n       AskHuman away off [--session | --here]\n       AskHuman away status\nOnly the user can turn away mode off. Use --here to end it on this Mac alone.",
+            "用法：AskHuman away on [备注] [--session]\n      AskHuman away off [--session | --here]\n      AskHuman away status\n只有用户可以关闭离开模式。使用 --here 仅在本机关闭。",
+        ));
+        exit(0);
+    }
     let fail = |message: String| -> ! {
         eprintln!("{}{}", i18n::err_prefix(lang), message);
         exit(1);

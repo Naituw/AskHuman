@@ -174,30 +174,37 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   // ——— Agents ———
   const agents = at("agents");
   addPlace(agents, ["Agent"]);
-  add(agents, "collaboration-default", t("settings.integration.collabDefaultTitle"), [
+  const behavior = at("agents", "behavior");
+  addPlace(behavior, ["Agent"]);
+  add(behavior, "collaboration-default", t("settings.integration.collabDefaultTitle"), [
     t("settings.integration.collabDefaultHint"),
   ]);
-  add(agents, "session-title", t("settings.sessionTitle.title"), [
+  add(behavior, "agent-notes", t("settings.experimental.agentNotesTitle"), [
+    t("settings.experimental.agentNotesDesc"),
+    t("settings.experimental.noteAlert"),
+    t("settings.experimental.noteAlertTip"),
+  ]);
+  add(behavior, "session-title", t("settings.sessionTitle.title"), [
     t("settings.sessionTitle.enabledTitle"),
     t("settings.sessionTitle.enabledTip"),
     "session title",
     "rename conversation",
     "标题",
   ]);
-  add(agents, "session-title-enabled", t("settings.sessionTitle.enabledTitle"), [
+  add(behavior, "session-title-enabled", t("settings.sessionTitle.enabledTitle"), [
     t("settings.sessionTitle.enabledTip"),
     "session title",
   ]);
-  add(agents, "session-title-terminal", t("settings.sessionTitle.terminalTitle"), [
+  add(behavior, "session-title-terminal", t("settings.sessionTitle.terminalTitle"), [
     t("settings.sessionTitle.terminalTip"),
     "Rex",
     "tmux",
     "Zellij",
   ]);
-  add(agents, "session-title-native", t("settings.sessionTitle.nativeTitle"), [
+  add(behavior, "session-title-native", t("settings.sessionTitle.nativeTitle"), [
     t("settings.sessionTitle.nativeTip"),
   ]);
-  add(agents, "session-title-history", t("settings.sessionTitle.historyTitle"), [
+  add(behavior, "session-title-history", t("settings.sessionTitle.historyTitle"), [
     t("settings.sessionTitle.historyTip"),
     t("settings.sessionTitle.clearTitle"),
   ]);
@@ -343,7 +350,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   const labs = at("labs");
   addPlace(labs);
   add(labs, "labs-master", t("settings.experimental.enableLabel"));
-  add(labs, "agent-notes", t("settings.experimental.agentNotesTitle"), [t("settings.experimental.agentNotesDesc"), t("settings.experimental.noteAlert"), t("settings.experimental.noteAlertTip")]);
   add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
 
   // ——— About ———

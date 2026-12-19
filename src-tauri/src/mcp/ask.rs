@@ -481,13 +481,16 @@ pub struct WhatsNextParams {
     session_token: Option<String>,
 }
 
-// Optional public `count` (1..=10, default 1). Managed hooks may add the private session token
-// after model generation; the token is deliberately absent from tools/list.
+// Managed hooks may add the private session token after model generation.
+// The token is deliberately absent from tools/list.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ShowLastParams {
     /// How many recent completed AskHuman exchanges to recover (1–10). Defaults to 1.
     #[serde(default)]
     pub count: Option<u32>,
+    /// Return full message text inline without truncation. Defaults to false.
+    #[serde(default)]
+    pub full: Option<bool>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
     #[schemars(skip)]
     session_token: Option<String>,
@@ -910,10 +913,9 @@ instead of `questions` for the end-of-task handoff (see that field). Set `no_rep
     /// Recover recent completed AskHuman exchange(s) for the current Agent session.
     #[tool(
         name = "show_last",
-        description = "Retrieve recent completed AskHuman exchange(s) for the current Agent session \
-(dialogue script with assistant/user roles and answer times). Call after context \
-summarization/compaction, or whenever prior AskHuman details are uncertain. Optional `count` \
-(1–10, default 1) returns more recent exchanges; omit it for the default single exchange.",
+        description = "Recover recent AskHuman exchanges and the latest User Prompt for this session. \
+Call after context summarization/compaction or when prior details are uncertain. Optional `count` \
+(1–10, default 1) sets the number of exchanges. Set `full` to true for untruncated inline text.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -961,6 +963,7 @@ summarization/compaction, or whenever prior AskHuman details are uncertain. Opti
             count,
             crate::show_last::Surface::Mcp,
             transcript.as_ref(),
+            params.full.unwrap_or(false),
         ) {
             Ok(output) => Ok(CallToolResult::success(vec![ContentBlock::text(output)])),
             Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(
@@ -1412,11 +1415,14 @@ pub(crate) fn ask_arguments_value(params: &AskParams) -> Value {
     Value::Object(object)
 }
 
-/// Public (fingerprint) view of `show_last` params: omit default count so empty `{}` stays stable.
+/// Keep the default fingerprint stable for both omitted and false `full`.
 pub(crate) fn show_last_arguments_value(params: &ShowLastParams) -> Value {
     let mut map = serde_json::Map::new();
     if let Some(count) = params.count {
         map.insert("count".into(), Value::from(count));
+    }
+    if params.full == Some(true) {
+        map.insert("full".into(), Value::Bool(true));
     }
     Value::Object(map)
 }
@@ -2804,7 +2810,7 @@ mod tests {
     }
 
     #[test]
-    fn show_last_is_registered_with_optional_count_only() {
+    fn show_last_is_registered_with_optional_count_and_full() {
         let server = AskServer::new();
         let tool = server.tool_router.get("show_last").unwrap();
         let schema = Value::Object((*tool.input_schema).clone());
@@ -2812,17 +2818,33 @@ mod tests {
             .pointer("/properties/__askhuman_session_token_v1")
             .is_none());
         assert!(schema.pointer("/properties/count").is_some());
-        assert!(tool
-            .description
-            .as_deref()
-            .unwrap_or("")
-            .contains("context summarization/compaction"));
-        let params: ShowLastParams = serde_json::from_value(json!({"count": 3})).unwrap();
-        assert_eq!(show_last_arguments_value(&params), json!({"count": 3}));
-        assert_eq!(
-            show_last_arguments_value(&ShowLastParams::default()),
-            json!({})
-        );
+        assert!(schema
+            .pointer("/properties/full/type")
+            .unwrap()
+            .to_string()
+            .contains("boolean"));
+        assert!(schema.get("required").is_none_or(|v| v == &json!([])));
+        let description = tool.description.as_deref().unwrap();
+        assert!(description.contains("context summarization/compaction"));
+        assert!(description.contains("`full`"));
+    }
+
+    #[test]
+    fn show_last_arguments_include_full_only_when_true() {
+        for (input, expected) in [
+            (json!({}), json!({})),
+            (json!({"full": false}), json!({})),
+            (json!({"full": true}), json!({"full": true})),
+            (json!({"count": 3}), json!({"count": 3})),
+            (json!({"count": 3, "full": false}), json!({"count": 3})),
+            (
+                json!({"count": 3, "full": true}),
+                json!({"count": 3, "full": true}),
+            ),
+        ] {
+            let params: ShowLastParams = serde_json::from_value(input).unwrap();
+            assert_eq!(show_last_arguments_value(&params), expected);
+        }
     }
 
     #[test]

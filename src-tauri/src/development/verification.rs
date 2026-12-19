@@ -543,7 +543,24 @@ pub fn validate_task(
     Ok(())
 }
 
+pub(crate) const ASK_USAGE: &str = "AskHuman dev ask [--worktree <path>] [--delivery local|local-only|remote|channels] -- <question>
+  AskHuman dev ask [--worktree <path>] --resume <verification-id>";
+
+fn append_ask_args(command: &mut Command, ask: &[String]) {
+    // A leading ask flag prevents a question named `config` from becoming a management command.
+    command.args(["--output", "text"]);
+    // Help flags that made it past the Dev separator are literal message text.
+    if matches!(ask.first().map(String::as_str), Some("-h" | "--help")) {
+        command.arg("--message");
+    }
+    command.args(ask);
+}
+
 pub fn run_cli(args: &[String]) -> Result<(), String> {
+    if crate::cli::help::has_help_flag(args) {
+        crate::cli::print_line(&format!("Usage:\n  {ASK_USAGE}"));
+        return Ok(());
+    }
     let mut root = None;
     let mut delivery = None;
     let mut id = None;
@@ -678,12 +695,8 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     crate::executable::clear_launch_context(&mut command);
     routing::configure(&mut command, &target)?;
     clear_native_context(&mut command);
-    // A leading ask flag prevents a question named `config` from becoming a management command.
-    command
-        .args(["--output", "text"])
-        .args(ask)
-        .current_dir(root)
-        .env(VERIFICATION_ENV, &id);
+    append_ask_args(&mut command, ask);
+    command.current_dir(root).env(VERIFICATION_ENV, &id);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -863,6 +876,29 @@ pub async fn wait_for_executor_exit(info: &VerificationInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_ask_help_needs_no_worktree_and_stops_at_the_separator() {
+        for flag in ["--help", "-h"] {
+            run_cli(&["--delivery".into(), "local".into(), flag.into()]).unwrap();
+            let args = [
+                "--delivery".into(),
+                "invalid".into(),
+                "--".into(),
+                flag.into(),
+            ];
+            assert!(run_cli(&args).unwrap_err().contains("delivery"));
+            let mut command = Command::new("test-worker");
+            append_ask_args(&mut command, &[flag.into()]);
+            let forwarded: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect();
+            let ask =
+                crate::cli::args::parse_ask(&forwarded, crate::i18n::Lang::En, None, true).unwrap();
+            assert_eq!(ask.questions[0].message, flag);
+        }
+    }
 
     #[test]
     fn verification_ids_cannot_escape_the_instance() {

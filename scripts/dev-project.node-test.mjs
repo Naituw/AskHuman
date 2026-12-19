@@ -11,6 +11,29 @@ import { guard, isTurnAbort, monitor, turnMetadata } from "./development/caller.
 
 const bridge = fileURLToPath(new URL("./dev.mjs", import.meta.url));
 
+test("dev help runs before worktree validation and respects the argument separator", () => {
+  const run = (...args) => spawnSync(process.execPath, [bridge, ...args], {
+    env: workerEnvironment(), encoding: "utf8",
+  });
+  for (const args of [
+    ["help"], ["--help"], ["-h"], ["mcp", "-h"], ["ask", "--help", "--", "question"],
+    ["ui", "--help"], ["session", "codex", "--stdio", "-h"], ["status", "--help"],
+  ]) {
+    const result = run(...args, "--worktree", "relative");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    for (const word of ["mcp", "ask", "ui", "session", "status", "--worktree", "--delivery", "--resume", "--stdio"]) {
+      assert.ok(result.stdout.includes(word), word);
+    }
+  }
+  for (const flag of ["-h", "--help"]) {
+    const result = run("ask", "--worktree", "relative", "--", flag);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /absolute path/);
+    assert.equal(result.stdout, "");
+  }
+});
+
 function fixture(t) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ah-project-test-")));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

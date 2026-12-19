@@ -1,17 +1,12 @@
 <script setup lang="ts">
-// Agents: the one place that sees all of them. What is out of date across every Agent (with an
-// "Update all"), the collaboration style that Agents without their own use, whether Agents name their
-// conversations, the list of Agents (each opens its own page), and the prompt to paste into an Agent
-// that is set up by hand.
+// The Agents hub offers updates, links to shared behavior and each Agent, and the manual setup prompt.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentId } from "../../../lib/types";
 import BrandBadge from "../../setup/BrandBadge.vue";
 import { agentTags } from "../agentCard";
-import CollaborationStyleEditor from "../CollaborationStyleEditor.vue";
 import { useSettingsContext } from "../context";
 import ManualPromptGroup from "../ManualPromptGroup.vue";
-import SessionTitleCard from "../SessionTitleCard.vue";
 import SCallout from "../shell/SCallout.vue";
 import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
@@ -30,14 +25,7 @@ const {
   updateAllBusy,
   updateAll,
   navigate,
-  collabBusy,
-  collabError,
-  collabDefaults,
-  collabMessage,
-  collabResults,
   collaborationSummary,
-  saveAgentCollaborationStyle,
-  retryCollaborationStyle,
 } = ctx;
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
@@ -84,19 +72,16 @@ const updateParts = computed(() => {
   </SCallout>
 
   <SGroup>
-    <CollaborationStyleEditor
-      :general="config.general"
-      :defaults="collabDefaults"
-      :busy="collabBusy.default"
-      :error="collabError.default"
-      :message="collabMessage.default"
-      :results="collabResults.default"
-      @save="(style, text) => saveAgentCollaborationStyle(null, style, text)"
-      @retry="retryCollaborationStyle"
-    />
+    <SRow
+      link
+      :title="t('settings.ui.nav.behavior')"
+      :desc="t('settings.ui.agents.behaviorDesc')"
+      data-testid="agents-behavior-row"
+      @click="navigate({ page: 'agents', child: 'behavior' })"
+    >
+      <template #lead><BrandBadge id="behavior" :label="t('settings.ui.nav.behavior')" size="row" /></template>
+    </SRow>
   </SGroup>
-
-  <SessionTitleCard />
 
   <SGroup id="agents-list" title="Agents">
     <SRow

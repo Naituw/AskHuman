@@ -34,7 +34,7 @@ export const PAGES: readonly Page[] = [
 
 export const OVERVIEW_ROUTE: SettingsRoute = { page: "overview", child: "" };
 
-/** The Agents sub-pages, in the order the sidebar lists them. */
+/** The individual Agents, in the order the sidebar lists them. */
 export const AGENT_IDS: readonly AgentId[] = ["cursor", "claude", "codex", "grok", "antigravity", "pi", "dsh"];
 
 /** The IM channels that share one page layout, in the order the sidebar lists them. */
@@ -59,7 +59,7 @@ export const NAV_SECTIONS: readonly { id: string; heading: string | null; pages:
 
 /** Sub-pages listed in the sidebar. General opens preference sync from a single row only. */
 export function childrenOf(page: Page, limits: NavLimits = DEFAULT_LIMITS): readonly string[] {
-  if (page === "agents") return limits.everydayIntegrationsReadOnly ? [] : AGENT_IDS;
+  if (page === "agents") return limits.everydayIntegrationsReadOnly ? [] : ["behavior", ...AGENT_IDS];
   if (page === "remote") {
     return ["ios", ...IM_CHANNEL_IDS, ...(limits.supportsAgentTasks ? ["tasks"] : [])];
   }
@@ -115,8 +115,15 @@ export interface ResolvedTarget {
   action: string;
 }
 
-/** The legacy tab an old address named, mapped to where its content lives now. */
+/** Old tabs and settings that moved to a different page. */
 function legacyRoute(tab: string, element: string): SettingsRoute | null {
+  const shared = element === "collaboration-default" || element.startsWith("session-title");
+  if (
+    (shared && (tab === "agents" || tab === "integration")) ||
+    (element === "agent-notes" && (tab === "agents" || tab === "labs" || tab === "experimental"))
+  ) {
+    return { page: "agents", child: "behavior" };
+  }
   switch (tab) {
     case "general":
       if (element === "quick-replies") return { page: "popup", child: "" };
@@ -155,18 +162,11 @@ export function resolveSettingsTarget(raw: string): ResolvedTarget | null {
     return { route: { page: "popup", child: "" }, element, action };
   }
   const [pageName = "", child = ""] = place.split("/");
-  if (isPage(pageName)) {
-    // A sub-page the page does not have is a typo, not a place: keep the page only when no child was named.
-    if (!isValidRoute({ page: pageName, child })) return null;
-    // "general" is both the earlier General tab and today's page: an element that moved out of the tab
-    // goes where it lives now, and any other stays on the page.
-    if (child === "" && pageName === "general") {
-      const moved = legacyRoute(pageName, element);
-      if (moved && moved.page !== "general") return { route: moved, element, action };
-    }
-    return { route: { page: pageName, child }, element, action };
+  if (child === "") {
+    const moved = legacyRoute(pageName, element);
+    if (moved) return { route: moved, element, action };
   }
-  if (child !== "") return null;
-  const route = legacyRoute(pageName, element);
-  return route ? { route, element, action } : null;
+  if (!isPage(pageName)) return null;
+  const route = { page: pageName, child };
+  return isValidRoute(route) ? { route, element, action } : null;
 }

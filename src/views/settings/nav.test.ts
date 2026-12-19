@@ -32,9 +32,9 @@ describe("the sidebar map", () => {
 });
 
 describe("childrenOf", () => {
-  it("gives the Agents page one sub-page per Agent, in the sidebar's order", () => {
-    expect(childrenOf("agents")).toEqual(["cursor", "claude", "codex", "grok", "antigravity", "pi", "dsh"]);
-    expect(childrenOf("agents")).toEqual(AGENT_IDS);
+  it("lists Behavior before the seven individual Agents", () => {
+    expect(AGENT_IDS).toEqual(["cursor", "claude", "codex", "grok", "antigravity", "pi", "dsh"]);
+    expect(childrenOf("agents")).toEqual(["behavior", ...AGENT_IDS]);
   });
 
   it("gives the remote page the phone app, the IM channels and the Agent tasks", () => {
@@ -57,6 +57,16 @@ describe("childrenOf", () => {
 });
 
 describe("isValidRoute and limitRoute", () => {
+  it("places Behavior under Agents with the same restrictions as the hub", () => {
+    const route = { page: "agents", child: "behavior" } as const;
+    expect(resolveSettingsTarget("agents/behavior")?.route).toEqual(route);
+    expect(isValidRoute(route)).toBe(true);
+    expect(limitRoute(route)).toEqual(route);
+    expect(parentOf(route)).toEqual({ page: "agents", child: "" });
+    expect(isValidRoute(route, readOnly)).toBe(false);
+    expect(limitRoute(route, readOnly)).toEqual({ page: "overview", child: "" });
+  });
+
   it("opens preference sync under General without adding a sidebar group", () => {
     const route = {page:"general",child:"preference-sync"} as const;
     expect(resolveSettingsTarget("general/preference-sync")?.route).toEqual(route);
@@ -113,6 +123,24 @@ describe("addresses", () => {
 });
 
 describe("resolveSettingsTarget", () => {
+  it.each([
+    "agents#collaboration-default",
+    "agents#session-title",
+    "agents#session-title-history",
+    "agents#agent-notes",
+    "integration#collaboration-default",
+    "integration#session-title",
+    "integration#session-title-terminal",
+    "labs#agent-notes",
+    "experimental#agent-notes",
+  ])("keeps the element and action when forwarding %s to Behavior", (address) => {
+    expect(resolveSettingsTarget(`${address}#open`)).toEqual({
+      route: { page: "agents", child: "behavior" },
+      element: address.split("#")[1],
+      action: "open",
+    });
+  });
+
   it("reads a page and a sub-page with their element and action", () => {
     expect(resolveSettingsTarget("remote/ios#channel-ios#start")).toEqual({
       route: { page: "remote", child: "ios" },
@@ -141,7 +169,6 @@ describe("resolveSettingsTarget", () => {
       ["general#quick-replies", "popup", ""],
       ["general#manual-update", "about", ""],
       ["integration", "agents", ""],
-      ["integration#collaboration-default", "agents", ""],
       ["integration#integration-claude", "agents", "claude"],
       ["integration#lifecycle-cursor", "agents", "cursor"],
       ["integration#collaboration-choice-pi", "agents", "pi"],
@@ -201,8 +228,8 @@ describe("the places the command line accepts", () => {
     expect(sorted(rustList("SETTINGS_PAGES"))).toEqual(sorted(PAGES));
   });
 
-  it("names every Agent's page", () => {
-    expect(sorted(rustList("SETTINGS_AGENT_PAGES"))).toEqual(sorted(AGENT_IDS));
+  it("names every sub-page of Agents", () => {
+    expect(sorted(rustList("SETTINGS_AGENT_PAGES"))).toEqual(sorted(childrenOf("agents")));
   });
 
   it("names every sub-page of Remote control", () => {

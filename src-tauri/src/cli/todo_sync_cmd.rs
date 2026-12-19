@@ -8,6 +8,17 @@ use crate::todo_sync::tick::TickReport;
 use std::process::exit;
 
 pub fn dispatch(args: &[String], lang: Lang) -> ! {
+    if super::help::subcommand_help_requested(args) {
+        print_line(
+            "Usage: AskHuman todo-sync status [--json]
+       AskHuman todo-sync tick [--reason <name>]
+       AskHuman todo-sync <enable|disable|resume|restart-from-local|repair>
+       AskHuman todo-sync clear-cloud --yes
+       AskHuman todo-sync resource-info [--require-bundled]
+       AskHuman todo-sync resource-verify",
+        );
+        exit(0);
+    }
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
         Some("status") | None => status(rest),

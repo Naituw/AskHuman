@@ -38,6 +38,10 @@ pub fn dispatch(args: &[String], lang: Lang) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
     let rest = &args[args.len().min(1)..];
     let r = match sub {
+        _ if super::help::has_help_flag(rest) => {
+            print_line(&subcommand_help(sub, lang));
+            Ok(())
+        }
         "monitor" => monitor(rest, lang),
         "title" => title_cmd(rest, lang),
         "find" => super::title_history_cmd::find_cmd(rest, lang),
@@ -66,6 +70,29 @@ pub fn dispatch(args: &[String], lang: Lang) {
         eprintln!("{}{}", err_prefix(lang), e);
         exit(1);
     }
+}
+
+fn subcommand_help(sub: &str, lang: Lang) -> String {
+    let syntax = match sub {
+        "title" => return title_usage(lang),
+        "find" => return super::title_history_cmd::find_usage(lang),
+        "profile" | "profiles" => return profile_help(lang),
+        "monitor" => "monitor [--json|--text]",
+        "mode" => "mode <agent> [none|cli|mcp]\n       AskHuman agents mode codex mcp [--env NAME=VALUE]...",
+        "update" => "update [<agent>]",
+        "show" => "show [<agent>]",
+        "permission" => "permission <claude|codex|dsh> [on|off]",
+        "stop" => "stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
+        "delegated" => "delegated codex [on|off]",
+        "lifecycle" => "lifecycle <agent> [on|off]",
+        "cleanup" => "cleanup",
+        "sidecars" => "sidecars [list [--json] | remove <id> | remove --all]",
+        _ => return help(lang),
+    };
+    format!(
+        "{} AskHuman agents {syntax}",
+        cfgio::t(lang, "Usage:", "用法：")
+    )
 }
 
 // ——— monitor（状态）———
@@ -625,13 +652,9 @@ fn update_cmd(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn permission_cmd(args: &[String], lang: Lang) -> Result<(), String> {
-    let agent = args.first().ok_or_else(|| {
-        cfgio::t(
-            lang,
-            "usage: agents permission <claude|codex|dsh> [on|off]",
-            "用法: agents permission <claude|codex|dsh> [on|off]",
-        )
-    })?;
+    let agent = args
+        .first()
+        .ok_or_else(|| subcommand_help("permission", lang))?;
     if args.len() > 2 || !matches!(agent.as_str(), "claude" | "codex" | "dsh") {
         return Err(cfgio::t(
             lang,
@@ -667,13 +690,7 @@ fn permission_cmd(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn stop_cmd(args: &[String], lang: Lang) -> Result<(), String> {
-    let agent = args.first().ok_or_else(|| {
-        cfgio::t(
-            lang,
-            "usage: agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
-            "用法: agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
-        )
-    })?;
+    let agent = args.first().ok_or_else(|| subcommand_help("stop", lang))?;
     if args.len() > 2 {
         return Err(cfgio::t(lang, "too many arguments", "参数过多"));
     }
@@ -710,13 +727,9 @@ fn stop_cmd(args: &[String], lang: Lang) -> Result<(), String> {
 /// `agents delegated codex [on|off]`: whether delegated (non-interactive) runs may use AskHuman.
 /// `on` = allow; the default (`off`) keeps them silent, as if AskHuman were not integrated.
 fn delegated_cmd(args: &[String], lang: Lang) -> Result<(), String> {
-    let agent = args.first().ok_or_else(|| {
-        cfgio::t(
-            lang,
-            "usage: agents delegated codex [on|off]",
-            "用法: agents delegated codex [on|off]",
-        )
-    })?;
+    let agent = args
+        .first()
+        .ok_or_else(|| subcommand_help("delegated", lang))?;
     if args.len() > 2 {
         return Err(cfgio::t(lang, "too many arguments", "参数过多"));
     }
@@ -794,13 +807,9 @@ pub(super) fn protocol_delivery_label(delivery: Delivery, lang: Lang) -> String 
 }
 
 fn lifecycle_cmd(args: &[String], lang: Lang) -> Result<(), String> {
-    let agent = args.first().ok_or_else(|| {
-        cfgio::t(
-            lang,
-            "usage: agents lifecycle <agent> [on|off]",
-            "用法: agents lifecycle <agent> [on|off]",
-        )
-    })?;
+    let agent = args
+        .first()
+        .ok_or_else(|| subcommand_help("lifecycle", lang))?;
     if args.len() > 2 {
         return Err(cfgio::t(lang, "too many arguments", "参数过多"));
     }
@@ -845,11 +854,7 @@ fn cleanup_targets() -> Vec<(AgentTarget, AgentKind)> {
 
 fn cleanup_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     if !args.is_empty() {
-        return Err(cfgio::t(
-            lang,
-            "usage: agents cleanup",
-            "用法: agents cleanup",
-        ));
+        return Err(subcommand_help("cleanup", lang));
     }
 
     let mut errors = Vec::new();
@@ -1537,6 +1542,31 @@ fn print_line(s: &str) {
     super::print_line(s);
 }
 
+#[test]
+fn nested_help_names_the_selected_agent_command() {
+    for sub in [
+        "monitor",
+        "title",
+        "find",
+        "mode",
+        "update",
+        "show",
+        "permission",
+        "stop",
+        "delegated",
+        "lifecycle",
+        "profile",
+        "cleanup",
+        "sidecars",
+    ] {
+        for lang in [Lang::En, Lang::Zh] {
+            let text = subcommand_help(sub, lang);
+            assert!(text.contains(&format!("agents {sub}")), "{text}");
+            assert!(!text.contains("agents monitor") || sub == "monitor");
+        }
+    }
+}
+
 #[cfg(test)]
 mod mode_env_tests {
     use super::*;
@@ -1700,6 +1730,12 @@ mod title_cmd_tests {
             parse_title_args(&args(&["--help"]), Lang::En),
             Ok(TitleCommand::Help)
         );
+        let literal = args(&["--", "--help"]);
+        assert!(!super::super::help::has_help_flag(&literal));
+        assert!(matches!(
+            parse_title_args(&literal, Lang::En),
+            Ok(TitleCommand::Set { title, .. }) if title == clean("--help")
+        ));
     }
 
     #[test]

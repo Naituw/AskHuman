@@ -48,6 +48,16 @@ pub struct AskArgs {
     pub escalation_reason: Option<String>,
 }
 
+#[cfg(test)]
+pub fn parse_ask(
+    args: &[String],
+    lang: crate::i18n::Lang,
+    stdin_message: Option<String>,
+    notes: bool,
+) -> Result<AskArgs, String> {
+    parse_ask_with_input(args, lang, || stdin_message.unwrap_or_default(), notes)
+}
+
 /// 解析 `AskHuman <Message> [-f <path>] [-q <text> [-o <opt>] ...]`。
 ///
 /// 规则：
@@ -55,26 +65,23 @@ pub struct AskArgs {
 /// - `-o` 归「最近声明的问题」；存在 `-q` 时不能出现在第一个 `-q` 之前。
 ///   `-o!` / `--option!` 同 `-o`，且把该选项标记为推荐（一题可多个）。
 /// - `-f` 始终归 Message（位置不限）。
-/// - `--stdin`：Message 文本取自 `stdin_message`（由调用方从 stdin 读好后注入，
-///   保持本函数无 IO 副作用），等价于位置参数 Message，但可出现在任意位置；
-///   与位置参数 `<Message>` 互斥。
-///
-/// `stdin_message`：`Some` 表示命令行含 `--stdin`（值为已读好的 stdin 内容）；
-/// `None` 表示未给 `--stdin`。
-///
-/// `notes`: the notes switch (`experimental.agentNotes`, docs/specs/agent-notes.md D24). When it
-/// is off, `--no-reply` (and its old name `--async`, D13) does not exist: it is rejected like any
-/// unknown option, exactly as before notes were introduced.
+/// - `-m` / `--message` and `--stdin` can supply the same message anywhere. Read stdin only
+///   after checking for conflicting sources, so a bad command never waits for piped input.
 ///
 /// 失败时返回按 `lang` 本地化的错误描述。
-pub fn parse_ask(
+pub(super) fn parse_ask_with_input(
     args: &[String],
     lang: crate::i18n::Lang,
-    stdin_message: Option<String>,
+    read_stdin: impl FnOnce() -> String,
     notes: bool,
 ) -> Result<AskArgs, String> {
     use crate::i18n::tr;
-    let mut message_text = String::new();
+    enum Message<'a> {
+        Positional(&'a str),
+        Flag(&'a str),
+        Stdin,
+    }
+    let mut message = None;
     let mut message_files: Vec<String> = Vec::new();
     let mut questions: Vec<QuestionArgs> = Vec::new();
     // 无 `-q` 时，位于第一个参数之后的 `-o` 暂存于此，归一化时挂到被提升的问题。
@@ -88,7 +95,6 @@ pub fn parse_ask(
     let mut escalate = false;
     let mut escalation_reason = None;
 
-    let mut seen_positional = false;
     let mut seen_question_flag = false;
     // 预扫描：是否存在任一 `-q`。决定 `-o` 在题前是报错还是归 Message（被提升的问题）。
     let has_q = args.iter().any(|a| a == "-q" || a == "--question");
@@ -160,14 +166,19 @@ pub fn parse_ask(
                 };
                 i += 2;
             }
-            "--stdin" => {
-                // 等价于位置参数 Message，但可出现在任意位置；与位置参数互斥。
-                if seen_positional {
-                    return Err(tr(lang, "cli.stdinWithPositional").to_string());
+            "-m" | "--message" | "--stdin" => {
+                if message.is_some() {
+                    return Err(tr(lang, "cli.messageConflict").to_string());
                 }
-                // 内容由调用方（IO 层）读好注入；缺省兜底为空串。
-                message_text = stdin_message.clone().unwrap_or_default();
-                seen_positional = true;
+                message = Some(if arg == "--stdin" {
+                    Message::Stdin
+                } else {
+                    i += 1;
+                    let value = args
+                        .get(i)
+                        .ok_or_else(|| tr(lang, "cli.optionMissingValue").replace("{opt}", arg))?;
+                    Message::Flag(value)
+                });
                 i += 1;
             }
             "--whats-next" => {
@@ -175,7 +186,10 @@ pub fn parse_ask(
                 i += 1;
             }
             // `--async` is the old name of `--no-reply`: still understood, no longer shown anywhere.
-            "--no-reply" | "--async" if notes => {
+            "--no-reply" | "--async" => {
+                if !notes {
+                    return Err(tr(lang, "cli.noReplyDisabled").to_string());
+                }
                 is_async = true;
                 i += 1;
             }
@@ -197,11 +211,13 @@ pub fn parse_ask(
             }
             _ => {
                 // 位置参数：仅允许作为第一个 token（Message），且需在任何 -q 之前。
-                if seen_positional || seen_question_flag {
+                if seen_question_flag || matches!(message, Some(Message::Positional(_))) {
                     return Err(tr(lang, "cli.positionalOnlyMessage").replace("{arg}", arg));
                 }
-                message_text = arg.clone();
-                seen_positional = true;
+                if message.is_some() {
+                    return Err(tr(lang, "cli.messageConflict").to_string());
+                }
+                message = Some(Message::Positional(arg));
                 i += 1;
             }
         }
@@ -224,6 +240,12 @@ pub fn parse_ask(
     crate::daemon::away::validate_escalation_reason(escalation_reason.as_deref(), lang)?;
     // A reason is the new request representation; only an unvalued legacy flag uses the bool.
     escalate &= escalation_reason.is_none();
+
+    let mut message_text = match message {
+        Some(Message::Positional(text) | Message::Flag(text)) => text.to_string(),
+        Some(Message::Stdin) => read_stdin(),
+        None => String::new(),
+    };
 
     // whats-next fixes the question but accepts `-o`/`-o!` suggestions. Other question-shaping
     // flags remain incompatible (spec D2). Message may be empty, so skip ordinary normalization.
@@ -358,9 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn no_reply_does_not_exist_while_notes_are_off() {
-        // Docs/specs/agent-notes.md D24: with the switch off the parser answers exactly as it does
-        // for any option it does not know, so an Agent that still remembers the flag learns nothing new.
+    fn disabled_notes_explain_how_to_send_a_question_instead() {
         for lang in [Lang::En, Lang::Zh] {
             for flag in ["--no-reply", "--async"] {
                 for args in [
@@ -370,7 +390,7 @@ mod tests {
                 ] {
                     assert_eq!(
                         parse_ask(&args, lang, None, false).unwrap_err(),
-                        crate::i18n::tr(lang, "cli.unknownOptionColon").replace("{opt}", flag),
+                        crate::i18n::tr(lang, "cli.noReplyDisabled"),
                     );
                 }
             }
@@ -603,8 +623,14 @@ mod tests {
 
     #[test]
     fn second_positional_errors() {
-        assert!(pa(&v(&["M", "extra"])).is_err());
-        assert!(pa(&v(&["-q", "Q1", "extra"])).is_err());
+        assert_eq!(
+            pa(&v(&["M", "extra"])).unwrap_err(),
+            crate::i18n::tr(Lang::En, "cli.positionalOnlyMessage").replace("{arg}", "extra")
+        );
+        assert_eq!(
+            pa(&v(&["-q", "Q1", "extra"])).unwrap_err(),
+            crate::i18n::tr(Lang::En, "cli.positionalOnlyMessage").replace("{arg}", "extra")
+        );
     }
 
     #[test]
@@ -631,6 +657,59 @@ mod tests {
     #[test]
     fn rejects_unknown_flag() {
         assert!(pa(&v(&["msg", "--foo"])).is_err());
+    }
+
+    #[test]
+    fn message_flags_share_text_across_questions_and_follow_normal_promotion() {
+        for flag in ["-m", "--message"] {
+            for args in [
+                v(&[flag, "M", "-q", "Q", "-o", "A"]),
+                v(&["-q", "Q", flag, "M", "-o", "A"]),
+                v(&["-q", "Q", "-o", "A", flag, "M"]),
+            ] {
+                assert_eq!(
+                    pa(&args).unwrap(),
+                    pa(&v(&["M", "-q", "Q", "-o", "A"])).unwrap()
+                );
+            }
+            assert_eq!(
+                pa(&v(&["-o", "A", flag, "M"])).unwrap(),
+                pa(&v(&["M", "-o", "A"])).unwrap()
+            );
+            for mode in ["--whats-next", "--no-reply"] {
+                let parsed = pa(&v(&[mode, flag, "M"])).unwrap();
+                assert_eq!(parsed.message_text, "M");
+                assert!(parsed.questions.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn message_flags_require_a_value_and_an_exclusive_source_before_reading_stdin() {
+        for lang in [Lang::En, Lang::Zh] {
+            for flag in ["-m", "--message"] {
+                assert_eq!(
+                    parse_ask(&v(&[flag]), lang, None, true).unwrap_err(),
+                    crate::i18n::tr(lang, "cli.optionMissingValue").replace("{opt}", flag)
+                );
+                let flag_like = parse_ask(&v(&[flag, "-q"]), lang, None, true).unwrap();
+                assert_eq!(flag_like.questions[0].message, "-q");
+                for args in [
+                    v(&[flag, "M", "extra"]),
+                    v(&["extra", flag, "M"]),
+                    v(&[flag, "M", "--stdin"]),
+                    v(&["--stdin", flag, "M"]),
+                    v(&[flag, "M", "-m", "extra"]),
+                    v(&[flag, "M", "--message", "extra"]),
+                ] {
+                    assert_eq!(
+                        parse_ask_with_input(&args, lang, || panic!("unexpected stdin read"), true)
+                            .unwrap_err(),
+                        crate::i18n::tr(lang, "cli.messageConflict")
+                    );
+                }
+            }
+        }
     }
 
     #[test]

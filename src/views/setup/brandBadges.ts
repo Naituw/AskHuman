@@ -15,6 +15,7 @@ import dshSvg from "../../../ios/Tools/agent-logos/dsh.svg?raw";
 import grokSvg from "../../../ios/Tools/agent-logos/grok.svg?raw";
 import piSvg from "../../../ios/Tools/agent-logos/pi.svg?raw";
 import askhumanSvg from "./logos/askhuman.svg?raw";
+import behaviorSvg from "./logos/behavior.svg?raw";
 import dingtalkSvg from "./logos/dingtalk.svg?raw";
 import feishuSvg from "./logos/feishu.svg?raw";
 import phoneSvg from "./logos/phone.svg?raw";
@@ -108,6 +109,12 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
     hairline: "rgba(84, 114, 150, 0.24)",
     shade: "light",
     mark: { svg: askhumanSvg, scale: 0.64 },
+  },
+  // Shared Agent behavior uses the purple of the Agents sidebar tile.
+  behavior: {
+    tile: "linear-gradient(180deg, #cf7bf5, #af52de)",
+    hairline: LIGHT_HAIRLINE,
+    mark: { svg: behaviorSvg, scale: 0.66, paint: WHITE },
   },
   // Remote channels
   telegram: {

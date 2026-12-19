@@ -236,6 +236,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
 
         // —— CLI 解析/分发错误 ——
         "cli.missingContent" => pick(lang, "missing question content", "缺少提问内容"),
+        "cli.bareStatus" => pick(
+            lang,
+            "Use AskHuman daemon status, AskHuman doctor, AskHuman away status, or AskHuman dev status. To ask \"status\" literally, use AskHuman -q status.",
+            "请使用 AskHuman daemon status、AskHuman doctor、AskHuman away status 或 AskHuman dev status。如要提问“status”，请用 AskHuman -q status。",
+        ),
         "cli.seeAgentHelp" => pick(
             lang,
             "Run `{prog} --agent-help` to see the full asking usage.",
@@ -259,10 +264,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "unexpected argument '{arg}': only the Message may be positional, and it must precede all options. If a value contains spaces or special characters, pass it as a single shell argument, quoting or escaping it as required.",
             "意外的参数 '{arg}'：仅 Message 可作为位置参数，且须位于所有选项之前。若某个值含空格或特殊字符，请将其作为单个 shell 参数传入，并按需正确引用或转义。",
         ),
-        "cli.stdinWithPositional" => pick(
+        "cli.messageConflict" => pick(
             lang,
-            "--stdin cannot be combined with a positional <Message>",
-            "--stdin 不能与位置参数 <Message> 同时使用",
+            "Supply the message only once using a positional <Message>, -m/--message, or --stdin",
+            "位置参数 <Message>、-m/--message 和 --stdin 只能选一种，且只能指定一次",
         ),
         "cli.stdinIsTty" => pick(
             lang,
@@ -283,6 +288,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             lang,
             "--whats-next cannot be combined with {opt}",
             "--whats-next 不能与 {opt} 同时使用",
+        ),
+        "cli.noReplyDisabled" => pick(
+            lang,
+            "--no-reply is disabled in settings; omit --no-reply or send a normal question",
+            "--no-reply 未在设置中启用；请去掉 --no-reply 或改发普通提问",
         ),
         "note.saveReplyFailed" => pick(
             lang,
@@ -313,7 +323,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
 
         // —— CLI todo 子命令（spec todo-whats-next D6）——
-        "todo.added" => pick(lang, "Added todo #{n}: {text}", "已添加待办 #{n}: {text}"),
+        "todo.added" => pick(lang, "Added todo #{n} (id: {id}): {text}", "已添加待办 #{n} (id: {id}): {text}"),
         // Auto-run todos were retired; `todo add --auto` is still accepted so old prompts keep working.
         "todo.autoRetired" => pick(
             lang,

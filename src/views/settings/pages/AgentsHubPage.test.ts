@@ -1,12 +1,13 @@
-// The Agents page: what is out of date across every Agent, the style Agents without their own follow,
-// the list of Agents (each opens its page), and the prompt for one that is set up by hand.
+// The Agents hub links to shared behavior and individual Agents alongside updates and manual setup.
 import { mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import type { AgentId, AgentModeStatus, AppConfig } from "../../../lib/types";
 import { settings } from "../../setup/setup.testkit";
-import { AGENT_DEFINITIONS, modeStatus, sessionTitleContext } from "../integration.testkit";
+import { modeStatus } from "../integration.testkit";
+import { AGENT_IDS } from "../nav";
+import { AGENT_TITLES } from "../navLabels";
 import AgentsHubPage from "./AgentsHubPage.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
@@ -27,7 +28,7 @@ interface Options {
 
 function mountHub(options: Options = {}) {
   const modes = Object.fromEntries(
-    AGENT_DEFINITIONS.map((agent) => [agent.id, options.modes?.[agent.id] ?? modeStatus({ mode: "none" })]),
+    AGENT_IDS.map((id) => [id, options.modes?.[id] ?? modeStatus({ mode: "none" })]),
   ) as Record<AgentId, AgentModeStatus>;
   const base = settings().config;
   for (const [agent, style] of Object.entries(options.ownStyles ?? {})) {
@@ -36,23 +37,15 @@ function mountHub(options: Options = {}) {
   const context = {
     config: ref<AppConfig | null>(base),
     navigate: vi.fn(),
-    AGENTS: AGENT_DEFINITIONS,
+    AGENTS: AGENT_IDS.map((id) => ({ id, title: AGENT_TITLES[id] })),
     modes: ref(modes),
     modeReadError: ref<Partial<Record<AgentId, boolean>>>(options.readErrors ?? {}),
     piVersionLoading: ref(options.piVersionProbing ?? false),
-    modeLoading: ref(new Set(options.loading ? AGENT_DEFINITIONS.map(agent => agent.id) : [])),
+    modeLoading: ref(new Set(options.loading ? AGENT_IDS : [])),
     updateSummary: ref({ total: 0, rule: 0, hook: 0, mcp: 0, profiles: 0, ...options.update }),
     updateAllBusy: ref(options.updateAllBusy ?? false),
     updateAll: vi.fn(),
-    collabBusy: ref({}),
-    collabError: ref({}),
-    collabMessage: ref({}),
-    collabResults: ref({}),
-    collabDefaults: ref({ aligned: "aligned body", autonomous: "autonomous body" }),
     collaborationSummary: vi.fn((id: AgentId) => `style of ${id}`),
-    saveAgentCollaborationStyle: vi.fn(),
-    retryCollaborationStyle: vi.fn(),
-    ...sessionTitleContext(),
     prompt: ref(""),
     promptCopied: ref(false),
     promptVariant: ref<"cli" | "mcp">("cli"),
@@ -93,10 +86,8 @@ describe("AgentsHubPage", () => {
     it("has a row for every Agent, in order, with its mark and name", () => {
       const { wrapper } = mountHub();
       const rows = wrapper.findAll('#agents-list [data-testid^="agent-row-"]');
-      expect(rows.map((row) => row.get(".sx-row-label").text())).toEqual(AGENT_DEFINITIONS.map((agent) => agent.title));
-      expect(rows.map((row) => row.get(".brand-badge").attributes("data-badge"))).toEqual(
-        AGENT_DEFINITIONS.map((agent) => agent.id),
-      );
+      expect(rows.map((row) => row.get(".sx-row-label").text())).toEqual(AGENT_IDS.map((id) => AGENT_TITLES[id]));
+      expect(rows.map((row) => row.get(".brand-badge").attributes("data-badge"))).toEqual(AGENT_IDS);
     });
 
     it("opens an Agent's page from its row", async () => {
@@ -236,15 +227,16 @@ describe("AgentsHubPage", () => {
     });
   });
 
-  describe("the default collaboration style", () => {
-    it("is chosen here for every Agent without its own, and saved at once", async () => {
-      const { wrapper, context } = mountHub();
-      const editor = wrapper.get("#collaboration-default");
-      expect(editor.get(".seg.active").text()).toBe(t("settings.integration.collabAligned"));
-      const autonomous = editor.findAll(".seg").find((seg) => seg.text() === t("settings.integration.collabAutonomous"))!;
-      await autonomous.trigger("click");
-      expect(context.saveAgentCollaborationStyle).toHaveBeenCalledWith(null, "autonomous", null);
-    });
+  it("opens shared behavior from a single row above the individual Agents", async () => {
+    const { wrapper, context } = mountHub();
+    const row = wrapper.get('[data-testid="agents-behavior-row"]');
+    expect(wrapper.findAll(".sx-row.is-link")[0].element).toBe(row.element);
+    expect(row.get(".brand-badge").attributes("data-badge")).toBe("behavior");
+    expect(row.get(".sx-row-label").text()).toBe("Behavior");
+    expect(row.get(".sx-row-sub").text()).toBe("Collaboration style, agent notes, and session titles");
+    expect(wrapper.find("#collaboration-default, #agent-notes, #session-title").exists()).toBe(false);
+    await row.trigger("click");
+    expect(context.navigate).toHaveBeenCalledWith({ page: "agents", child: "behavior" });
   });
 
   it("ends with the prompt for an Agent that is set up by hand, for no Agent in particular", () => {
@@ -257,6 +249,8 @@ describe("AgentsHubPage", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = mountHub({ modes: { cursor: modeStatus({ mode: "cli" }) } });
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.agents"));
+    expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-label').text()).toBe("行为");
+    expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-sub').text()).toBe("默认协作风格、Agent 留言与会话标题");
     expect(pills(rowOf(wrapper, "cursor"))).toContain(t("settings.integration.tag.integrated"));
   });
 });

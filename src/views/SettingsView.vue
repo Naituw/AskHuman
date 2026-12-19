@@ -57,6 +57,7 @@ function lazyPage(load: () => Promise<{ default: Component }>) {
 
 const pages = {
   AboutPage: lazyPage(() => import("./settings/pages/AboutPage.vue")),
+  AgentBehaviorPage: lazyPage(() => import("./settings/pages/AgentBehaviorPage.vue")),
   AgentPage: lazyPage(() => import("./settings/pages/AgentPage.vue")),
   AgentsHubPage: lazyPage(() => import("./settings/pages/AgentsHubPage.vue")),
   AwayPage: lazyPage(() => import("./settings/pages/AwayPage.vue")),
@@ -82,7 +83,9 @@ function pageFor({ page, child }: SettingsRoute) {
     case "away":
       return pages.AwayPage;
     case "agents":
-      return child ? pages.AgentPage : pages.AgentsHubPage;
+      if (!child) return pages.AgentsHubPage;
+      if (child === "behavior") return pages.AgentBehaviorPage;
+      return pages.AgentPage;
     case "remote":
       if (!child) return pages.RemoteHubPage;
       if (child === "ios") return pages.IosPage;
@@ -107,7 +110,7 @@ async function onPageMounted() {
   const { page, child } = route.value;
   const address = routeAddress(route.value);
   // Tasks links can jump directly to a lifecycle row as soon as the page signals its mount.
-  if (page === "agents" && child) await ctx.ensureIntegration(child as AgentId);
+  if (page === "agents" && child && child !== "behavior") await ctx.ensureIntegration(child as AgentId);
   if (disposed || address !== routeAddress(route.value)) return;
   mountedAddress = address;
   ctx.pageMounted(address);

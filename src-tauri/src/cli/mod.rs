@@ -68,16 +68,17 @@ pub(crate) struct CallerContext {
 ///
 /// 背景：Rust 运行时默认把 SIGPIPE 设为忽略，写已关闭管道返回 EPIPE 而非被信号终止；若用
 /// `println!`，写失败会 panic，而 release 为 `panic = "abort"`，最终以退出码 134 退出。改用本函数规避。
-fn print_line(text: &str) {
+pub(crate) fn print_line(text: &str) {
     use std::io::Write;
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{text}").and_then(|_| out.flush());
 }
 
 /// The options that start an ask when they come first. Anything else starting with `-` is an
-/// unknown option; every flag `args::parse_ask` accepts must be listed here, or the entry point
-/// rejects it before `parse_ask` ever sees it (the tests keep the two in step).
+/// unknown option. Keep this list in sync with the ask parser.
 const ASK_LEADING_FLAGS: &[&str] = &[
+    "-m",
+    "--message",
     "-q",
     "--question",
     "-o",
@@ -106,11 +107,40 @@ fn notes_on() -> bool {
 /// The flags that send a note (`--async` is the old name of `--no-reply`).
 const NOTE_FLAGS: &[&str] = &["--no-reply", "--async"];
 
-/// Whether `flag` starts an ask when it comes first. The note flags only exist while notes are on,
-/// so with the switch off they are rejected like any other unknown option (the config is read only
-/// when one of them actually shows up).
 fn is_ask_leading_flag(flag: &str) -> bool {
-    ASK_LEADING_FLAGS.contains(&flag) && (!NOTE_FLAGS.contains(&flag) || notes_on())
+    ASK_LEADING_FLAGS.contains(&flag) || flag.starts_with("--escalate=")
+}
+
+fn is_bare_status(args: &[String], from_mcp: impl FnOnce() -> bool) -> bool {
+    matches!(args, [word] if word.eq_ignore_ascii_case("status")) && !from_mcp()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShowLastArgs {
+    Help,
+    Recover { count: usize, full: bool },
+}
+
+fn parse_show_last(args: &[String]) -> Result<ShowLastArgs, String> {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        return Ok(ShowLastArgs::Help);
+    }
+    let mut count = None;
+    let mut full = false;
+    for arg in args {
+        match arg.as_str() {
+            "--full" if !full => full = true,
+            raw if !raw.starts_with('-') && count.is_none() => count = Some(raw),
+            _ => return Err(format!("unexpected argument: {arg}")),
+        }
+    }
+    Ok(ShowLastArgs::Recover {
+        count: crate::show_last::parse_count(count).map_err(|err| err.to_string())?,
+        full,
+    })
 }
 
 /// The pages of the settings window and the sub-pages that some of them have: `place` or
@@ -120,6 +150,7 @@ const SETTINGS_PAGES: &[&str] = &[
     "overview", "general", "popup", "away", "agents", "remote", "labs", "about",
 ];
 const SETTINGS_AGENT_PAGES: &[&str] = &[
+    "behavior",
     "cursor",
     "claude",
     "codex",
@@ -175,13 +206,17 @@ fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
             let args: Vec<String> = std::iter::once("help".to_string()).chain(rest).collect();
             match topic {
                 HelpTopic::Agents => agents_cmd::dispatch(&args, lang),
+                HelpTopic::Away => away_cmd::dispatch(&args, lang),
                 HelpTopic::Channel => channel_cmd::dispatch(&args, lang),
                 HelpTopic::Config => config_cmd::dispatch(&args, lang),
+                HelpTopic::Daemon => crate::daemon::dispatch(&args),
                 HelpTopic::Dev => dev_cmd::dispatch(&args, lang),
                 HelpTopic::Doctor => doctor::dispatch(&args, lang),
                 HelpTopic::Popup => popup_cmd::dispatch(&args, lang),
                 HelpTopic::Setup => setup_cmd::dispatch(&args, lang),
                 HelpTopic::Todo => todo_cmd::dispatch(&args, lang),
+                HelpTopic::TodoSync => todo_sync_cmd::dispatch(&args, lang),
+                HelpTopic::Update => exit(update_cmd::dispatch(&args)),
             }
         }
     }
@@ -303,6 +338,10 @@ pub fn dispatch() {
     if let Some(request) = help::help_request(&argv[1..], || caller_context().from_mcp) {
         run_help_request(request, lang);
     }
+    if is_bare_status(&argv[1..], || caller_context().from_mcp) {
+        eprintln!("{}", i18n::tr(lang, "cli.bareStatus"));
+        exit(1);
+    }
 
     match argv[1].as_str() {
         "--inbox" => {
@@ -404,20 +443,17 @@ pub fn dispatch() {
             exit(0);
         }
         "--show-last" => {
-            let count = match argv.get(2).map(String::as_str) {
-                None => 1usize,
-                Some(raw) if argv.len() == 3 => match crate::show_last::parse_count(Some(raw)) {
-                    Ok(n) => n,
-                    Err(error) => {
-                        eprintln!("{}{error}", i18n::err_prefix(lang));
-                        exit(1);
-                    }
-                },
-                _ => {
+            let (count, full) = match parse_show_last(&argv[2..]) {
+                Ok(ShowLastArgs::Help) => {
+                    print_line(&help::show_last_usage(lang));
+                    exit(0);
+                }
+                Ok(ShowLastArgs::Recover { count, full }) => (count, full),
+                Err(error) => {
                     eprintln!(
-                        "{}{}",
+                        "{}{error}\n{}",
                         i18n::err_prefix(lang),
-                        crate::show_last::Error::InvalidCount
+                        help::show_last_usage(lang)
                     );
                     exit(1);
                 }
@@ -448,29 +484,22 @@ pub fn dispatch() {
             {
                 context.agent_kind = Some("antigravity".into());
             }
-            let transcript = match (&context.agent_kind, &context.agent_session_id) {
-                (Some(agent_kind), Some(session_id)) => Some(crate::show_last::TranscriptHint {
-                    agent_kind: agent_kind.clone(),
-                    session_id: session_id.clone(),
-                }),
-                _ => None,
-            };
-            let scope = match show_last_cli_scope(
-                context.agent_kind,
-                context.agent_session_id,
-                crate::project::detect(),
-            ) {
-                Ok(scope) => scope,
-                Err(error) => {
-                    eprintln!("{}{error}", i18n::err_prefix(lang));
-                    exit(1);
-                }
-            };
+            let (scope, transcript) =
+                match show_last_target(context, crate::project::detect(), || {
+                    cfgio::block_on(crate::client::agents_snapshot_if_running())
+                }) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        eprintln!("{}{error}", i18n::err_prefix(lang));
+                        exit(1);
+                    }
+                };
             match crate::show_last::recover(
                 &scope,
                 count,
                 crate::show_last::Surface::Cli,
                 transcript.as_ref(),
+                full,
             ) {
                 Ok(output) => {
                     print_line(&output);
@@ -814,11 +843,7 @@ pub fn dispatch() {
         }
         // 第一题既可用位置参数，也可用 `-q`/`--question`；提问相关 flag 一律进入提问分支，
         // 由 `parse_ask` 给出精确错误（如缺少问题内容、选项需在问题之后）。
-        first
-            if first.starts_with('-')
-                && !is_ask_leading_flag(first)
-                && !first.starts_with("--escalate=") =>
-        {
+        first if first.starts_with('-') && !is_ask_leading_flag(first) => {
             eprintln!(
                 "{}{}\n",
                 i18n::err_prefix(lang),
@@ -1212,6 +1237,57 @@ fn caller_context_from_env(env: &HashMap<String, String>) -> CallerContext {
     }
 }
 
+/// A bound session is authoritative. An environment candidate needs a live registry match.
+fn resolve_active_session_id(
+    kind: crate::agents::AgentKind,
+    context: &CallerContext,
+    snapshot: impl FnOnce() -> Option<serde_json::Value>,
+) -> Option<String> {
+    context.agent_session_id.clone().or_else(|| {
+        let candidate = context.agent_session_candidate.as_deref()?;
+        let active = snapshot()?.as_array()?.iter().any(|record| {
+            record["kind"] == kind.as_str()
+                && record["sessionId"] == candidate
+                && matches!(record["state"].as_str(), Some("working" | "idle"))
+        });
+        active.then(|| candidate.to_owned())
+    })
+}
+
+fn show_last_target(
+    context: CallerContext,
+    project: String,
+    snapshot: impl FnOnce() -> Option<serde_json::Value>,
+) -> Result<
+    (
+        crate::show_last::Scope,
+        Option<crate::show_last::TranscriptHint>,
+    ),
+    &'static str,
+> {
+    use crate::show_last::{Scope, TranscriptHint};
+    let session_id = match context
+        .agent_kind
+        .as_deref()
+        .and_then(crate::agents::AgentKind::parse)
+    {
+        Some(kind) => resolve_active_session_id(kind, &context, snapshot),
+        None => context.agent_session_id,
+    };
+    let scope = show_last_cli_scope(context.agent_kind, session_id, project)?;
+    let transcript = match &scope {
+        Scope::AgentSession {
+            agent_kind,
+            session_id,
+        } => Some(TranscriptHint {
+            agent_kind: agent_kind.clone(),
+            session_id: session_id.clone(),
+        }),
+        _ => None,
+    };
+    Ok((scope, transcript))
+}
+
 fn show_last_cli_scope(
     agent_kind: Option<String>,
     agent_session_id: Option<String>,
@@ -1229,17 +1305,10 @@ fn show_last_cli_scope(
     }
 }
 
-/// 提问解析的入口包装：仅当出现 `--stdin` 时读取标准输入作为 Message，
-/// 再交给纯函数 `args::parse_ask`（stdin 内容以参数注入，保持其无 IO 副作用）。
 fn parse_ask_with_stdin(args: &[String], lang: Lang) -> Result<args::AskArgs, String> {
-    let stdin_message = if args.iter().any(|a| a == "--stdin") {
-        Some(read_stdin_message(lang))
-    } else {
-        None
-    };
     // The switch only matters to a command line that carries a note flag; the others never read it.
     let notes = !args.iter().any(|a| NOTE_FLAGS.contains(&a.as_str())) || notes_on();
-    args::parse_ask(args, lang, stdin_message, notes)
+    args::parse_ask_with_input(args, lang, || read_stdin_message(lang), notes)
 }
 
 /// 读取标准输入作为 Message 文本（`--stdin`）。
@@ -1288,6 +1357,7 @@ mod tests {
             "remote",
             "labs",
             "about",
+            "agents/behavior",
             "agents/claude",
             "agents/antigravity",
             "general/preference-sync",
@@ -1378,6 +1448,93 @@ mod tests {
         // Flags that are not asks' own stay rejected.
         assert!(!ASK_LEADING_FLAGS.contains(&"--bogus"));
         assert!(ASK_LEADING_FLAGS.contains(&"--escalate"));
+        for flag in ["-m", "--message", "--no-reply", "--async"] {
+            assert!(is_ask_leading_flag(flag), "{flag}");
+        }
+    }
+
+    #[test]
+    fn only_bare_status_outside_mcp_gets_command_guidance() {
+        for word in ["status", "STATUS", "Status"] {
+            assert!(is_bare_status(&[word.into()], || false));
+            assert!(!is_bare_status(&[word.into()], || true));
+        }
+        for args in [
+            vec!["-q", "status"],
+            vec!["status", "-q", "Continue?"],
+            vec!["statuses"],
+        ] {
+            let args: Vec<_> = args.into_iter().map(String::from).collect();
+            assert!(!is_bare_status(&args, || panic!(
+                "unexpected caller lookup"
+            )));
+        }
+        for lang in [Lang::En, Lang::Zh] {
+            let hint = i18n::tr(lang, "cli.bareStatus");
+            for cmd in [
+                "daemon status",
+                "doctor",
+                "away status",
+                "dev status",
+                "-q status",
+            ] {
+                assert!(hint.contains(&format!("AskHuman {cmd}")));
+            }
+        }
+    }
+
+    #[test]
+    fn show_last_accepts_one_count_and_full_in_either_order_and_help_anywhere() {
+        let parse = |args: &[&str]| {
+            parse_show_last(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        for (args, count, full) in [
+            (vec![], 1, false),
+            (vec!["10"], 10, false),
+            (vec!["--full"], 1, true),
+            (vec!["3", "--full"], 3, true),
+            (vec!["--full", "3"], 3, true),
+        ] {
+            assert_eq!(parse(&args), Ok(ShowLastArgs::Recover { count, full }));
+        }
+        for flag in ["--help", "-h"] {
+            assert_eq!(parse(&["bad", flag, "--full"]), Ok(ShowLastArgs::Help));
+        }
+        for args in [
+            vec!["0"],
+            vec!["11"],
+            vec!["bad"],
+            vec!["--other"],
+            vec!["1", "--full", "2"],
+            vec!["--full", "--full"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn show_last_requires_a_live_session_for_an_antigravity_candidate() {
+        let id = "ab123456-1234-4321-8123-123456789012";
+        let context = caller_context_from_env(&HashMap::from([(
+            "ANTIGRAVITY_CONVERSATION_ID".into(),
+            id.into(),
+        )]));
+        let target = |state: Option<&str>| {
+            show_last_target(context.clone(), "/project".into(), || {
+                state.map(|state| serde_json::json!([{"kind":"antigravity","sessionId":id,"state":state}]))
+            })
+        };
+        for state in ["working", "idle"] {
+            let (scope, transcript) = target(Some(state)).unwrap();
+            assert!(
+                matches!(scope, crate::show_last::Scope::AgentSession { session_id, .. } if session_id == id)
+            );
+            let transcript = transcript.unwrap();
+            assert_eq!(transcript.agent_kind, "antigravity");
+            assert_eq!(transcript.session_id, id);
+        }
+        assert!(target(Some("ended")).is_err());
+        assert!(target(None).is_err());
     }
 
     #[test]

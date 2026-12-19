@@ -352,7 +352,7 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
             if let Some(object) = arguments.as_object() {
                 if object
                     .keys()
-                    .any(|key| key != "count" && !key.starts_with("__askhuman_"))
+                    .any(|key| key != "count" && key != "full" && !key.starts_with("__askhuman_"))
                 {
                     return None;
                 }
@@ -694,6 +694,20 @@ mod tests {
         )
         .is_none());
         assert!(canonical_tool_arguments_sha256("unknown", &serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn show_last_fingerprint_includes_full_only_when_true() {
+        use serde_json::json;
+
+        let fingerprint = |input: Value| canonical_tool_arguments_sha256("show_last", &input);
+        assert_eq!(fingerprint(json!({"full": false})), fingerprint(json!({})));
+        for input in [json!({"full": true}), json!({"count": 3, "full": true})] {
+            let expected = canonical_arguments_sha256(&input);
+            assert_eq!(fingerprint(input), Some(expected));
+        }
+        assert!(fingerprint(json!({"full": "yes"})).is_none());
+        assert!(fingerprint(json!({"full": true, "unexpected": 1})).is_none());
     }
 
     #[test]

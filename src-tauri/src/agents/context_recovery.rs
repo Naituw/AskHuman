@@ -453,7 +453,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         ],
         // The tool the handoff used to be, still callable (docs/specs/ask-call-shapes.md D13).
         "whats_next" => &["message", "options", "files", "escalate"],
-        "show_last" => &["count"],
+        "show_last" => &["count", "full"],
         "todo" => crate::mcp::todo::TODO_PARAM_KEYS,
         // `auto` is retired but still sent by sessions that learned the old tool.
         "todo_add" => &["text", "auto", "files"],
@@ -505,11 +505,12 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
                         .and_then(Value::as_array)
                         .is_some_and(|files| !files.is_empty()))
         }
-        "show_last" => match object.get("count") {
-            None => true,
-            Some(Value::Number(n)) => n.as_u64().is_some_and(|v| (1..=10).contains(&v)),
-            _ => false,
-        },
+        "show_last" => {
+            object.get("full").is_none_or(Value::is_boolean)
+                && object
+                    .get("count")
+                    .is_none_or(|count| count.as_u64().is_some_and(|v| (1..=10).contains(&v)))
+        }
         "whats_next" | "todo_list" => true,
         "todo" => serde_json::from_value::<crate::mcp::todo::TodoParams>(input.clone()).is_ok(),
         "todo_add" => {
@@ -674,6 +675,27 @@ mod tests {
         // Codex needs its stdin input to know the source; without it nothing is emitted. (Codex
         // with input is covered through `CodexEnv` below, never against the real environment.)
         assert!(session_start_output(AgentKind::Codex, Mode::Cli, None).is_none());
+    }
+
+    #[test]
+    fn show_last_accepts_an_optional_boolean_full_with_a_valid_count() {
+        for input in [
+            json!({"full": true}),
+            json!({"full": false}),
+            json!({"count": 3, "full": true}),
+            json!({"count": 10, "full": false}),
+        ] {
+            assert!(input_shape_matches("show_last", &input), "{input}");
+        }
+        for input in [
+            json!({"full": "yes"}),
+            json!({"full": 1}),
+            json!({"full": null}),
+            json!({"count": 11, "full": true}),
+            json!({"count": 0, "full": false}),
+        ] {
+            assert!(!input_shape_matches("show_last", &input), "{input}");
+        }
     }
 
     #[test]

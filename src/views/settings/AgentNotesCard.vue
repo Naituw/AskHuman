@@ -1,11 +1,8 @@
 <script setup lang="ts">
-// "Agent notes" row (Labs page): the switch for notes an Agent sends without waiting for an
-// answer (`AskHuman --no-reply`). Off by default; with it off AskHuman behaves as it did before notes
-// existed, so the Agents are not told about the option (docs/specs/agent-notes.md D24).
+// Agents → Behavior. Notes are on by default, with question-level alerts as a separate opt-in.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsContext } from "./context";
-import SInfo from "./shell/SInfo.vue";
 import SRow from "./shell/SRow.vue";
 import SSwitch from "./shell/SSwitch.vue";
 
@@ -17,12 +14,7 @@ const config = computed(() => ctx.config.value!);
 </script>
 
 <template>
-  <SRow id="agent-notes">
-    <template #title>
-      {{ t("settings.experimental.agentNotesTitle") }}
-      <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>
-      <SInfo :text="t('settings.experimental.agentNotesDesc')" />
-    </template>
+  <SRow id="agent-notes" :title="t('settings.experimental.agentNotesTitle')" :tip="t('settings.experimental.agentNotesDesc')">
     <SSwitch
       v-model="config.experimental.agentNotes"
       :label="t('settings.experimental.agentNotesTitle')"

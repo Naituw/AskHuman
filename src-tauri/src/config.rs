@@ -648,10 +648,9 @@ pub struct ExperimentalConfig {
     /// 多问题弹窗是否「纵向同时显示所有问题」（默认开 = 按顺序纵向平铺全部问题；关 = 旧版「一次一题 + 上/下一步」）。
     /// 只有新配置和缺该字段的旧配置走默认；已落盘的显式值（含 `false`）保持不变。
     pub vertical_questions: bool,
-    /// Agent notes (`--no-reply`, docs/specs/agent-notes.md D24): default off. Off means AskHuman
-    /// behaves as before notes existed: Agents are not told about `--no-reply`, the parser refuses it,
-    /// Cursor away reports keep their old card and queued messages wait for the next tool call.
-    /// Independent of `enabled`, which only shows the Experimental tab.
+    /// Agent notes default to on for new configs and when the field is missing, independently
+    /// of Labs visibility (`enabled`). A saved `false` disables note creation and `--no-reply`.
+    /// Cursor away reports then keep their old card and queued messages wait for the next tool call.
     pub agent_notes: bool,
     /// Give new notes the same attention as questions on every receiving device.
     pub note_alert: bool,
@@ -667,7 +666,7 @@ impl Default for ExperimentalConfig {
             enabled: false,
             // 老配置缺该字段时（容器级 `#[serde(default)]` 回退到此）按开处理。
             vertical_questions: true,
-            agent_notes: false,
+            agent_notes: true,
             note_alert: false,
             inbox_mini_style: InboxMiniStyle::default(),
             inbox_raise_on_ask: false,
@@ -1602,31 +1601,33 @@ mod tests {
     }
 
     #[test]
-    fn agent_notes_are_off_unless_switched_on_and_independent_of_the_experimental_tab() {
-        // Factory default and every older config: off.
-        assert!(!AppConfig::default().experimental.agent_notes);
+    fn agent_notes_default_on_independently_of_labs_and_preserve_saved_choices() {
+        let defaults = AppConfig::default().experimental;
+        assert!(defaults.agent_notes);
+        assert!(!defaults.enabled);
+        assert!(!defaults.note_alert);
+
         let no_section: AppConfig = serde_json::from_str("{}").unwrap();
-        assert!(!no_section.experimental.agent_notes);
+        assert!(no_section.experimental.agent_notes);
         let no_field: AppConfig =
             serde_json::from_str(r#"{"experimental":{"enabled":true}}"#).unwrap();
-        assert!(no_field.experimental.enabled && !no_field.experimental.agent_notes);
+        assert!(no_field.experimental.enabled && no_field.experimental.agent_notes);
 
-        // The switch is its own key: it neither needs nor implies the tab switch.
-        let on: AppConfig =
-            serde_json::from_str(r#"{"experimental":{"agentNotes":true}}"#).unwrap();
-        assert!(on.experimental.agent_notes && !on.experimental.enabled);
-        assert!(!on.experimental.note_alert);
-        let loud: ExperimentalConfig =
-            serde_json::from_str(r#"{"agentNotes":true,"noteAlert":true}"#).unwrap();
-        assert!(loud.note_alert);
-        let roundtrip: AppConfig =
-            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
-        assert!(roundtrip.experimental.agent_notes);
-        let written = serde_json::to_value(&on).unwrap();
-        assert_eq!(written["experimental"]["agentNotes"], true);
+        let off: AppConfig =
+            serde_json::from_str(r#"{"experimental":{"agentNotes":false}}"#).unwrap();
+        assert!(!off.experimental.agent_notes);
+        assert!(!off.experimental.note_alert);
 
-        // The sibling defaults are untouched.
-        assert!(on.experimental.vertical_questions);
+        let saved: AppConfig = serde_json::from_str(
+            r#"{"experimental":{"enabled":true,"agentNotes":false,"noteAlert":true}}"#,
+        )
+        .unwrap();
+        let written = serde_json::to_value(&saved).unwrap();
+        assert_eq!(written["experimental"]["agentNotes"], false);
+        assert_eq!(written["experimental"]["noteAlert"], true);
+        let roundtrip: AppConfig = serde_json::from_value(written).unwrap();
+        assert!(!roundtrip.experimental.agent_notes);
+        assert!(roundtrip.experimental.note_alert);
     }
 
     #[test]
