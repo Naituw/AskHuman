@@ -31,7 +31,10 @@ On Linux, `CursorIgnoreEvents` in `src/platform_impl/linux/event_loop.rs` used t
 `GdkWindow` before a hidden overlay had one. The handler now calls GTK's widget-level
 `window.input_shape_combine_region` with an empty Cairo region for click-through or `None` to
 restore input. GTK applies the shape when the widget is realized, so the overlay can request
-click-through once before its first show.
+click-through once before its first show. On X11 the window manager then reparents the mapped
+client into a frame whose input region is still the full window, so the same request also
+shapes every ancestor below the root. Showing the overlay has to repeat the request, because
+the first call ran before that frame existed.
 
 The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
 dependencies but prints it for `path` dependencies such as this copy, so every build repeated 20 warnings of
@@ -46,5 +49,7 @@ Keep the version pinned to the vendored release until the Tao version used by Ta
   Retire the drag patch when upstream preserves the original mouse-down event across IPC and passes this regression.
 - On Linux, create a hidden overlay, call `set_ignore_cursor_events(true)` once, then show it.
   Verify the first show succeeds and clicks reach the window beneath it, including at the top-left
-  corner. Call `set_ignore_cursor_events(false)` and verify the overlay receives clicks again.
+  corner. After the window manager reparents the overlay, repeat `set_ignore_cursor_events(true)`
+  and verify clicks still reach the window beneath it. Call `set_ignore_cursor_events(false)` and
+  verify the overlay receives clicks again.
   Retire the Linux patch when upstream passes this check without forcing realization or repeating the request.

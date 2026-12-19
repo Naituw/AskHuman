@@ -281,6 +281,11 @@ impl Flight {
         *self.0.lock().unwrap() = plans;
         if previous.is_empty() {
             window.show()?;
+            // The first ignore request ran while the overlay was hidden, before
+            // the X11 window manager reparented it. Re-apply after show so the
+            // frame is click-through as well.
+            #[cfg(target_os = "linux")]
+            window.set_ignore_cursor_events(true)?;
         }
         self.sync(app)
     }
