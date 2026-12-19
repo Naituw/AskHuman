@@ -25,7 +25,7 @@ const {
   modes,
   modeReadError,
   piVersionLoading,
-  integrationLoading,
+  modeLoading,
   updateSummary,
   updateAllBusy,
   updateAll,
@@ -73,7 +73,7 @@ const updateParts = computed(() => {
 <template>
   <SPageHead :title="t('settings.ui.nav.agents')" />
 
-  <SCallout v-if="!integrationLoading && updateSummary.total > 0" tone="warn" data-testid="update-overview">
+  <SCallout v-if="modeLoading.size === 0 && updateSummary.total > 0" tone="warn" data-testid="update-overview">
     <strong>{{ t("settings.integration.updatesAvailable") }}</strong>
     {{ updateParts }}
     <template #action>
@@ -99,21 +99,18 @@ const updateParts = computed(() => {
   <SessionTitleCard />
 
   <SGroup id="agents-list" title="Agents">
-    <div v-if="integrationLoading" class="settings-section-loading">
-      <span class="permission-state-spinner" aria-hidden="true"></span>
-      <p>{{ t("common.loading") }}</p>
-    </div>
-    <template v-else>
-      <SRow
-        v-for="agent in AGENTS"
-        :key="agent.id"
-        link
-        :title="agent.title"
-        :desc="ownStyleLine(agent.id)"
-        :data-testid="`agent-row-${agent.id}`"
-        @click="navigate({ page: 'agents', child: agent.id })"
-      >
-        <template #lead><BrandBadge :id="agent.id" :label="agent.title" size="row" /></template>
+    <SRow
+      v-for="agent in AGENTS"
+      :key="agent.id"
+      link
+      :title="agent.title"
+      :desc="ownStyleLine(agent.id)"
+      :data-testid="`agent-row-${agent.id}`"
+      @click="navigate({ page: 'agents', child: agent.id })"
+    >
+      <template #lead><BrandBadge :id="agent.id" :label="agent.title" size="row" /></template>
+      <span v-if="modeLoading.has(agent.id)" aria-busy="true">{{ t("common.loading") }}</span>
+      <template v-else>
         <SPill v-if="modes[agent.id].mode !== 'none' && !modeReadError[agent.id]" tone="muted" flat>{{
           modes[agent.id].mode === "mcp" ? t("settings.integration.modeMcp") : t("settings.integration.modeCli")
         }}</SPill>
@@ -130,8 +127,8 @@ const updateParts = computed(() => {
         >
           {{ t(`settings.integration.tag.${tag.key}`) }}
         </SPill>
-      </SRow>
-    </template>
+      </template>
+    </SRow>
   </SGroup>
 
   <ManualPromptGroup />

@@ -3418,7 +3418,8 @@ export function usePopupCore(scope?: PopupScope) {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           perfMarkFe("fe.painted");
-          if (isConfirm.value) confirmPopupReady(scope?.requestId).catch(() => {});
+          // The inbox sends scoped receipts after committing the layout and receiving core readiness.
+          if (isConfirm.value && !scope) confirmPopupReady().catch(() => {});
           startPermissionDiffEnrichment();
           // harness 模式：内容已上屏即自动取消，免人工点按。
           if (init.perfAutodismiss && !isConfirm.value) {

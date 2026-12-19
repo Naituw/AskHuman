@@ -114,6 +114,42 @@ describe("the default request-page module", () => {
     expect(activations()).toEqual([activate("n1", ["n1", "n2", "n3"])]);
   });
 
+  it.each(["arrival", "reconcile"])("claims the older representative and commits its replacement layout after a superseded %s", async transaction => {
+    await mountInbox(note("n2", 2), note("n3", 3));
+    let ready!: () => void, release!: () => void;
+    rig.initGate.set("n1", new Promise<void>(resolve => { ready = resolve; }));
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const original = invoke.getMockImplementation()!;
+    let hold = transaction === "arrival";
+    invoke.mockImplementation(async (command, ...args) => {
+      if (hold && command === "popup_inbox_layout") await gate;
+      return original(command, ...args);
+    });
+    invoke.mockClear();
+    await arrive(note("n1", 1));
+    expect(activations()).toEqual([activate("n1"), activate("n3"), activate("n2", ["n1", "n2", "n3"])]);
+    if (transaction === "reconcile") {
+      hold = true;
+      invoke.mockClear();
+      rig.events.get("popup-inbox-reconcile")!({ payload: undefined });
+      await flushPromises();
+    }
+    expect(invoke.mock.calls).toContainEqual(layout(true, false)[0]);
+    ready();
+    await flushPromises();
+    expect(rig.inbox.get('.inbox-request:not([inert="true"])').attributes("data-inbox-request")).toBe("n1");
+    expect(invoke.mock.calls).not.toContainEqual(showWindow("n1"));
+    invoke.mockClear();
+    release();
+    await flushPromises();
+    const relevant = ["popup_inbox_activate", "popup_inbox_layout", "popup_inbox_commit", "popup_inbox_finish", "popup_show_window"];
+    expect(invoke.mock.calls.filter(([command]) => relevant.includes(command))).toEqual([
+      ["popup_inbox_finish", { revision: 1, arrival: false }],
+      activate("n1", ["n1", "n2", "n3"]), ...layout(true, false), showWindow("n1"),
+    ]);
+    expect(rig.inbox.find(".inbox-error").exists()).toBe(false);
+  });
+
   it("accepts a drop through the newer note when the older representative's last reply mode is off", async () => {
     const idle = note("n1", 1);
     if (idle.interaction.type !== "ask") throw new Error("Expected a note");

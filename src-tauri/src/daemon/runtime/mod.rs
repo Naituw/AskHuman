@@ -1624,9 +1624,8 @@ async fn serve(
                 antigravity_tree::sweep(&state);
                 if changed || ij_changed || has_agent_subs(&state) {
                     broadcast_agents_state(&state);
-                }
-                // 菜单栏宿主在线时周期刷新（uptime / IM 连接等随时间变化的字段）。
-                if has_tray_subs(&state) {
+                } else {
+                    // Refresh uptime and IM connections even on ticks without an agent broadcast.
                     broadcast_tray_state(&state);
                 }
             }
@@ -5431,7 +5430,6 @@ fn spawn_agent_resolve(
         };
         if changed {
             state.agents.persist();
-            broadcast_agents_state(&state);
         }
 
         // 回填协调器的 agent 家族（MCP 场景 env 判不出，历史记录只有这条路能拿到）。
@@ -5454,7 +5452,11 @@ fn spawn_agent_resolve(
         }
         // The pending list now names this request's Agent (an MCP caller's family is only known
         // from here); tell the menu-bar subscribers, the setup wizard's Agent check among them.
-        broadcast_tray_state(&state);
+        if changed {
+            broadcast_agents_state(&state);
+        } else {
+            broadcast_tray_state(&state);
+        }
         if let Ok(slot) = entry.gui.lock() {
             if let Some(tx) = slot.as_ref() {
                 let _ = tx.send(ServerMsg::AgentResolved {

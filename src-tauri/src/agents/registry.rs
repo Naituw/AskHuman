@@ -142,7 +142,7 @@ pub struct AppliedObservation {
 }
 
 /// 实时「当前工具」快照：跨进程只存原始工具名 + 已归一化的短对象 + 上报时间（秒）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CurrentTool {
     pub name: String,
     pub object: Option<String>,
@@ -1687,13 +1687,14 @@ impl AgentRegistry {
         &self,
         codex_config: &crate::codex_desktop::Config,
     ) -> Vec<(AgentKind, String, String)> {
-        self.reconcile_explicit_titles_with(None, |kind, session_id| {
+        self.reconcile_explicit_titles_with(None, None, |kind, session_id| {
             super::title::manual_native_title(kind, session_id, codex_config)
         })
     }
 
     fn reconcile_explicit_titles_with(
         &self,
+        only_session: Option<&str>,
         throttle_now: Option<Instant>,
         read_manual: impl Fn(AgentKind, &str) -> Option<String>,
     ) -> Vec<(AgentKind, String, String)> {
@@ -1707,6 +1708,9 @@ impl AgentRegistry {
             } = &mut *guard;
             let mut list = Vec::new();
             for record in active.iter().chain(ended.iter()) {
+                if only_session.is_some_and(|id| record.session_id != id) {
+                    continue;
+                }
                 let Some(explicit) = record.explicit_title.as_ref() else {
                     continue;
                 };
@@ -1815,15 +1819,15 @@ impl AgentRegistry {
             .filter(|title| !title.trim().is_empty())
     }
 
-    /// Re-reads the native name of every session whose last read is older than
+    /// Re-reads the native name of each requested session whose last read is older than
     /// [`TITLE_REFRESH_TTL`] ([`TITLE_MISSING_TTL`] while it has no title), so a rename — or a name
     /// the agent only generated after the first read — reaches the status window, tray, IM and
     /// phone lists built from this registry. Nothing runs on a timer: this is called when such a
     /// list is built, and the throttle keeps frequent callers (watch ticks) from re-reading files.
-    fn refresh_titles(&self) {
+    fn refresh_titles(&self, only_session: Option<&str>) {
         let codex_config = std::cell::OnceCell::new();
         let now = Instant::now();
-        let _ = self.reconcile_explicit_titles_with(Some(now), |kind, session_id| {
+        let _ = self.reconcile_explicit_titles_with(only_session, Some(now), |kind, session_id| {
             let config = codex_config.get_or_init(|| {
                 crate::codex_desktop::shared()
                     .config
@@ -1833,7 +1837,7 @@ impl AgentRegistry {
             });
             super::title::manual_native_title(kind, session_id, config)
         });
-        self.refresh_titles_with(now, |kind, session_id, cached| {
+        self.refresh_titles_with(only_session, now, |kind, session_id, cached| {
             let config = codex_config.get_or_init(|| {
                 crate::codex_desktop::shared()
                     .config
@@ -1895,6 +1899,7 @@ impl AgentRegistry {
     /// record holds now and returns the one it should hold; the files are read outside the lock.
     fn refresh_titles_with(
         &self,
+        only_session: Option<&str>,
         now: Instant,
         read: impl Fn(AgentKind, &str, Option<String>) -> Option<String>,
     ) {
@@ -1908,6 +1913,9 @@ impl AgentRegistry {
             } = &mut *guard;
             let mut stale = Vec::new();
             for record in active.iter().chain(ended.iter()) {
+                if only_session.is_some_and(|id| record.session_id != id) {
+                    continue;
+                }
                 // Explicit external titles take highest priority and are never overwritten by native reads.
                 if record.explicit_title.is_some() {
                     continue;
@@ -1994,7 +2002,7 @@ impl AgentRegistry {
     /// 活动与已结束记录中查标题 / 项目名（标题按 TTL 重读原生名，见 `refresh_titles`）。
     /// 不在册返回 None，面板回退显示缩短的 session id。
     pub fn session_display(&self, session_id: &str) -> Option<(String, String)> {
-        self.refresh_titles();
+        self.refresh_titles(None);
         let inner = self.inner.lock().unwrap();
         let record = inner
             .active
@@ -2013,7 +2021,7 @@ impl AgentRegistry {
     /// 组内按最近活动倒序；ended 不含。`pending_interject` 恒 false，由 daemon 按插话队列注入。
     pub fn tray_agent_infos(&self) -> Vec<crate::ipc::TrayAgentInfo> {
         // 标题按 TTL 重读原生名（与 snapshot 同口径）：标题用于条目文案。
-        self.refresh_titles();
+        self.refresh_titles(None);
         let mut inner = self.inner.lock().unwrap();
         // 终端类型惰性补齐（与 snapshot 同口径）：终端决定「聚焦终端」显隐。
         for r in inner.active.iter_mut() {
@@ -2181,10 +2189,39 @@ impl AgentRegistry {
         superseded
     }
 
+    /// Only the fields a watch frame consumes, without terminal detection or fork probes.
+    pub(crate) fn watch_record(&self, session_id: &str) -> Option<Value> {
+        self.refresh_titles(Some(session_id));
+        let inner = self.inner.lock().unwrap();
+        let candidates: Vec<_> = inner
+            .active
+            .iter()
+            .chain(&inner.ended)
+            .filter(|r| r.session_id == session_id)
+            .cloned()
+            .collect();
+        drop(inner);
+        let r = candidates
+            .iter()
+            .find(|r| crate::development::session::native_binding_allowed(r.kind, session_id))?;
+        Some(serde_json::json!({
+            "seq": r.seq,
+            "kind": r.kind,
+            "sessionId": r.session_id,
+            "state": r.state,
+            "title": r.title,
+            "cwd": r.cwd,
+            "forkedFromSessionId": r.forked_from_session_id,
+            "currentTool": r.current_tool,
+            "activeElapsedSecs": active_elapsed_at(r, now_secs()),
+            "lastActivity": r.last_activity,
+        }))
+    }
+
     pub fn snapshot(&self) -> Value {
         // 标题按 TTL 重读原生名：改名、或 agent 稍后才生成的名字都会在下一次快照里出现；
         // ended 记录的会话文件依然在盘上，同样处理。
-        self.refresh_titles();
+        self.refresh_titles(None);
         let mut inner = self.inner.lock().unwrap();
         for r in inner.active.iter_mut() {
             // 惰性识别终端类型（活动记录、有 pid 时）；找不到记 "other"，避免每次快照重算。
@@ -2208,28 +2245,30 @@ impl AgentRegistry {
         let now = now_secs();
         let arr: Vec<Value> = list
             .iter()
-            .filter(|record|crate::development::session::native_binding_allowed(record.kind,&record.session_id))
+            .filter(|record| {
+                crate::development::session::native_binding_allowed(record.kind, &record.session_id)
+            })
             .map(|r| {
                 let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
                 if let Some(obj) = v.as_object_mut() {
                     if r.terminal.as_deref() == Some("codex-app") {
                         let native = crate::codex_desktop::shared().session(&r.session_id);
                         let connected = native.as_ref().is_some_and(|s| s.connected);
-                        obj.insert("desktop".into(), serde_json::json!({
-                            "connected": connected,
-                            "canInterrupt": connected,
-                            "error": native.and_then(|s| s.error),
-                        }));
+                        obj.insert(
+                            "desktop".into(),
+                            serde_json::json!({
+                                "connected": connected,
+                                "canInterrupt": connected,
+                                "error": native.and_then(|s| s.error),
+                            }),
+                        );
                     }
                     obj.insert(
                         "activeElapsedSecs".to_string(),
                         serde_json::json!(active_elapsed_at(r, now)),
                     );
                     if let Some(ct) = &r.current_tool {
-                        obj.insert(
-                            "currentTool".to_string(),
-                            serde_json::json!({ "name": ct.name, "object": ct.object, "at": ct.at }),
-                        );
+                        obj.insert("currentTool".to_string(), serde_json::json!(ct));
                     }
                     if r.turn_steps > 0 {
                         obj.insert("turnSteps".to_string(), serde_json::json!(r.turn_steps));
@@ -2237,16 +2276,14 @@ impl AgentRegistry {
                     if let Some(ts) = r.turn_started_at {
                         obj.insert("turnStartedAt".to_string(), serde_json::json!(ts));
                     }
-                    let fork_ready = r.terminal.as_deref() != Some("codex-app") && r.state != AgentState::Ended
+                    let fork_ready = r.terminal.as_deref() != Some("codex-app")
+                        && r.state != AgentState::Ended
                         && r.cwd
                             .as_deref()
                             .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
                         && crate::integrations::agent_launch::fork_readiness(r.kind).ready
-                        && crate::agents::transcript_full::transcript_mtime(
-                            r.kind,
-                            &r.session_id,
-                        )
-                        .is_some();
+                        && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
+                            .is_some();
                     obj.insert("forkReady".to_string(), serde_json::json!(fork_ready));
                 }
                 v
@@ -3027,6 +3064,7 @@ mod tests {
 
     #[test]
     fn session_end_freezes_active_time_for_ended_snapshots() {
+        let _env = crate::development::testkit::process_env_lock();
         let r = reg();
         r.apply_event(
             AgentKind::Cursor,
@@ -3054,6 +3092,9 @@ mod tests {
         assert_eq!(ended["state"], "ended");
         assert_eq!(ended["activeElapsedSecs"].as_u64(), Some(60));
         assert!(ended["activeSince"].is_null());
+        let watched = r.watch_record("s1").unwrap();
+        assert_eq!(watched["state"], "ended");
+        assert_eq!(watched["activeElapsedSecs"], 60);
     }
 
     #[test]
@@ -4129,7 +4170,7 @@ mod tests {
         let names = FakeNames::new(Some("first prompt"));
         let read = |kind, id: &str, held| names.read(kind, id, held);
         let t0 = Instant::now();
-        r.refresh_titles_with(t0, read);
+        r.refresh_titles_with(None, t0, read);
         assert_eq!(
             title_of(&r, AgentKind::Grok, "g1").as_deref(),
             Some("first prompt")
@@ -4139,13 +4180,13 @@ mod tests {
         // A name the agent generated (or the user typed) later is picked up once the throttle
         // has expired, and not before.
         names.set(Some("Generated name"));
-        r.refresh_titles_with(secs(t0, 9), read);
+        r.refresh_titles_with(None, secs(t0, 9), read);
         assert_eq!(names.reads.get(), 1);
         assert_eq!(
             title_of(&r, AgentKind::Grok, "g1").as_deref(),
             Some("first prompt")
         );
-        r.refresh_titles_with(secs(t0, 10), read);
+        r.refresh_titles_with(None, secs(t0, 10), read);
         assert_eq!(names.reads.get(), 2);
         assert_eq!(
             title_of(&r, AgentKind::Grok, "g1").as_deref(),
@@ -4165,9 +4206,9 @@ mod tests {
         let names = FakeNames::new(Some("Held name"));
         let read = |kind, id: &str, held| names.read(kind, id, held);
         let t0 = Instant::now();
-        r.refresh_titles_with(t0, read);
+        r.refresh_titles_with(None, t0, read);
         names.set(None);
-        r.refresh_titles_with(secs(t0, 10), read);
+        r.refresh_titles_with(None, secs(t0, 10), read);
         assert_eq!(names.reads.get(), 2);
         assert_eq!(
             title_of(&r, AgentKind::Claude, "c1").as_deref(),
@@ -4182,15 +4223,15 @@ mod tests {
         let names = FakeNames::new(None);
         let read = |kind, id: &str, held| names.read(kind, id, held);
         let t0 = Instant::now();
-        r.refresh_titles_with(t0, read);
+        r.refresh_titles_with(None, t0, read);
         assert_eq!(names.reads.get(), 1);
         assert!(title_of(&r, AgentKind::Cursor, "u1").is_none());
 
         // An untitled session is not re-read on every snapshot either.
-        r.refresh_titles_with(secs(t0, 2), read);
+        r.refresh_titles_with(None, secs(t0, 2), read);
         assert_eq!(names.reads.get(), 1);
         names.set(Some("Late name"));
-        r.refresh_titles_with(secs(t0, 3), read);
+        r.refresh_titles_with(None, secs(t0, 3), read);
         assert_eq!(names.reads.get(), 2);
         assert_eq!(
             title_of(&r, AgentKind::Cursor, "u1").as_deref(),
@@ -4198,9 +4239,9 @@ mod tests {
         );
 
         // Once it has a title the longer throttle applies.
-        r.refresh_titles_with(secs(t0, 12), read);
+        r.refresh_titles_with(None, secs(t0, 12), read);
         assert_eq!(names.reads.get(), 2);
-        r.refresh_titles_with(secs(t0, 13), read);
+        r.refresh_titles_with(None, secs(t0, 13), read);
         assert_eq!(names.reads.get(), 3);
     }
 
@@ -4218,7 +4259,9 @@ mod tests {
         );
         r.update_desktop("desktop", "Name from Codex App", "/repo", true);
         let names = FakeNames::new(Some("Name on disk"));
-        r.refresh_titles_with(Instant::now(), |kind, id, held| names.read(kind, id, held));
+        r.refresh_titles_with(None, Instant::now(), |kind, id, held| {
+            names.read(kind, id, held)
+        });
         // The finished session is still on disk, so it follows renames too; the desktop bridge
         // owns the title of a Codex App session.
         assert_eq!(names.reads.get(), 1);
@@ -4239,10 +4282,10 @@ mod tests {
         let read = |kind, id: &str, held| names.read(kind, id, held);
         let t0 = Instant::now();
         start(&r, AgentKind::Claude, "gone");
-        r.refresh_titles_with(t0, read);
+        r.refresh_titles_with(None, t0, read);
         r.inner.lock().unwrap().active.clear();
         start(&r, AgentKind::Claude, "kept");
-        r.refresh_titles_with(secs(t0, 1), read);
+        r.refresh_titles_with(None, secs(t0, 1), read);
         let checked: Vec<_> = r
             .inner
             .lock()
@@ -4258,7 +4301,7 @@ mod tests {
     fn title_refresh_reads_outside_the_lock_and_yields_to_a_newer_title() {
         let r = reg();
         start(&r, AgentKind::Cursor, "u1");
-        r.refresh_titles_with(Instant::now(), |_, _, _| {
+        r.refresh_titles_with(None, Instant::now(), |_, _, _| {
             // Another thread can take the registry while the files are read; what it stores
             // meanwhile (a desktop push, a new transcript path) is not overwritten.
             let mut inner = r
@@ -4321,14 +4364,14 @@ mod tests {
         let read =
             |kind, id: &str, held| super::resolve_list_title(kind, id, held, &Default::default());
         let t0 = Instant::now();
-        r.refresh_titles_with(t0, read);
+        r.refresh_titles_with(None, t0, read);
         assert_eq!(
             title_of(&r, AgentKind::Pi, sid).as_deref(),
             Some("first prompt")
         );
 
         name_pi_session(&path, "Renamed Pi session");
-        r.refresh_titles_with(secs(t0, 10), read);
+        r.refresh_titles_with(None, secs(t0, 10), read);
         assert_eq!(
             title_of(&r, AgentKind::Pi, sid).as_deref(),
             Some("Renamed Pi session")
@@ -4336,11 +4379,31 @@ mod tests {
 
         // Clearing the name drops it again instead of keeping the stale one.
         name_pi_session(&path, "");
-        r.refresh_titles_with(secs(t0, 20), read);
+        r.refresh_titles_with(None, secs(t0, 20), read);
         assert_eq!(
             title_of(&r, AgentKind::Pi, sid).as_deref(),
             Some("first prompt")
         );
+    }
+
+    #[test]
+    fn watch_record_only_refreshes_the_selected_session() {
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let sid = "registry-watch-pi";
+        name_pi_session(&pi_session(dir.path(), sid), "Watched session");
+        let r = reg();
+        r.upsert_working(AgentKind::Dsh, "other", None, None);
+        start(&r, AgentKind::Pi, sid);
+        let record = r.watch_record(sid).unwrap();
+        assert_eq!(record["title"], "Watched session");
+        assert_eq!(record["lastActivity"], 100);
+        assert!(record.get("forkReady").is_none());
+        let inner = r.inner.lock().unwrap();
+        assert_eq!(inner.title_checks.len(), 1);
+        assert!(inner
+            .title_checks
+            .contains_key(&(AgentKind::Pi, sid.into())));
     }
 
     #[test]
@@ -4405,7 +4468,7 @@ mod tests {
             );
             let names = FakeNames::new(Some("Native Name"));
             let t0 = Instant::now();
-            r.refresh_titles_with(t0, |kind, id, held| names.read(kind, id, held));
+            r.refresh_titles_with(None, t0, |kind, id, held| names.read(kind, id, held));
             assert_eq!(names.reads.get(), 0);
             assert_eq!(
                 title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
@@ -4415,7 +4478,7 @@ mod tests {
             // Clearing restores refresh eligibility immediately.
             assert!(r.set_explicit_title(AgentKind::Codex, "codex-1", None, None));
             assert_eq!(title_of(&r, AgentKind::Codex, "codex-1"), None);
-            r.refresh_titles_with(t0, |kind, id, held| names.read(kind, id, held));
+            r.refresh_titles_with(None, t0, |kind, id, held| names.read(kind, id, held));
             assert_eq!(names.reads.get(), 1);
             assert_eq!(
                 title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
@@ -4476,15 +4539,16 @@ mod tests {
                 Some("User Renamed"),
             ));
             assert!(r
-                .reconcile_explicit_titles_with(None, |_, _| Some("User Renamed".into()))
+                .reconcile_explicit_titles_with(None, None, |_, _| Some("User Renamed".into()))
                 .is_empty());
             assert_eq!(
                 title_of(&r, AgentKind::Codex, "codex-d").as_deref(),
                 Some("Agent Task 2")
             );
 
-            let superseded =
-                r.reconcile_explicit_titles_with(None, |_, _| Some("User Second Rename".into()));
+            let superseded = r.reconcile_explicit_titles_with(None, None, |_, _| {
+                Some("User Second Rename".into())
+            });
             assert_eq!(
                 superseded,
                 vec![(
@@ -4546,8 +4610,10 @@ mod tests {
                     Some("Renamed in the app"),
                 ));
                 assert_eq!(
-                    r.reconcile_explicit_titles_with(None, |_, _| Some("Renamed again".into()))
-                        .len(),
+                    r.reconcile_explicit_titles_with(None, None, |_, _| Some(
+                        "Renamed again".into()
+                    ))
+                    .len(),
                     1
                 );
             });

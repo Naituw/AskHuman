@@ -103,6 +103,7 @@ describe("inbox arrival lifecycle", () => {
     now = time; const batch = [...frames.values()]; frames.clear(); batch.forEach(cb => cb(time)); await nextTick();
   }
   const actions = () => mocks.invoke.mock.calls.filter(([name]) => name === "popup_workspace").map(([, args]) => args.action);
+  const finishes = () => mocks.invoke.mock.calls.filter(([name]) => name === "popup_inbox_finish").map(([, args]) => args.arrival);
   describe("settings in the workspace", () => {
     beforeEach(() => {
       HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -451,6 +452,7 @@ describe("inbox arrival lifecycle", () => {
     expect(actions().filter(a => a.delivery === "raise").map(a => a.arrival)).toEqual(["b"]);
     expect(actions().filter(a => a.arrival).map(a => a.arrival).sort()).toEqual(["a", "b", "n"]);
     expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
+    expect(finishes()).toEqual([false]);
     view.unmount();
     mocks.invoke.mockClear();
     snapshot.recovered = true;
@@ -528,6 +530,30 @@ describe("inbox arrival lifecycle", () => {
     const view = await open(); expect(view.findAll(".inbox-arrival-floater")).toHaveLength(0);
     await emit("popup-inbox-presented");
     expect(view.findAll(".inbox-arrival-floater").map(item => item.attributes("data-arrival-id"))).toEqual(["b"]);
+  });
+  it("opens the focused row directly and keeps an unopened row unread", async () => {
+    snapshot = { recovered: true, requests: [request("a", 1), request("b", 2)], focusedRequestId: "b" };
+    const view = await open();
+    expect(finishes()).toEqual([false]);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "popup_inbox_activate")).toEqual([
+      ["popup_inbox_activate", { requestId: "b" }],
+    ]);
+    expect(mocks.focus).toHaveBeenCalledOnce();
+    expect(view.get('[data-inbox-row="a"]').classes()).toContain("unread");
+    expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
+  });
+  it.each([true, false])("combines a quiet opening with a question (remote snapshot %s)", async fromSnapshot => {
+    const question = request("q", 2);
+    question.origin = { kind: "remote", hostId: "other", hostName: "Other", originRequestId: "question",
+      originProjectKey: "/project", displayProject: "Project", bodyState: "ready", popupKind: "ask", fromSnapshot };
+    snapshot = { recovered: false, pinPreference: true, requests: [noteRequest("n", 1), question, noteRequest("later", 3)] };
+    const view = await open();
+    expect(finishes()).toEqual([!fromSnapshot]);
+    expect(mocks.pin).toHaveBeenCalledTimes(fromSnapshot ? 0 : 1);
+    expect(view.get('[data-inbox-row="n"]').classes()).toContain("selected");
+    await emit("popup-inbox-presented");
+    expect(view.findAll(".inbox-arrival-floater").map(item => item.attributes("data-arrival-id")))
+      .toEqual(fromSnapshot ? ["later"] : ["q", "later"]);
   });
   it("does not replay recovered requests but still animates later arrivals", async () => {
     snapshot.recovered = true; snapshot.presented = false; snapshot.requests.push(request("b", 2));

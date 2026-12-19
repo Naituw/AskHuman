@@ -7,10 +7,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { applyLanguage, widenLocaleToFull } from "../i18n";
-import { getSettings } from "../lib/ipc";
+import { getSettingsFast, getSettingsSecretPresence } from "../lib/ipc";
 import { isMac } from "../lib/platform";
 import { applyTheme } from "../lib/theme";
-import type { ThemeMode, UiLanguage } from "../lib/types";
+import type { AgentId, ThemeMode, UiLanguage } from "../lib/types";
 import { createSettingsContext } from "./settings/context";
 import { resolveSettingsTarget, routeAddress, type SettingsRoute } from "./settings/nav";
 import { mountLoads } from "./settings/pageData";
@@ -33,7 +33,7 @@ const ctx = createSettingsContext(initial && {
   onNavigate: () => { detail.value = true; },
   restart: () => emit("restart"),
 });
-const { config, route: requestedRoute, limits, everydayIntegrationsReadOnly, secretsPresent, searchActive, searchQuery, savedTick } = ctx;
+const { config, route: requestedRoute, limits, everydayIntegrationsReadOnly, secretsPresent, secretsReady, searchActive, searchQuery, savedTick } = ctx;
 
 const showResults = computed(() => searchActive.value && searchQuery.value.trim() !== "");
 
@@ -103,15 +103,20 @@ ctx.route = computed({ get: () => route.value, set: next => { requestedRoute.val
 const page = shallowRef<Component>();
 const pageFailed = ref(false);
 let mountedAddress = "";
-function onPageMounted() {
-  mountedAddress = routeAddress(route.value);
-  ctx.pageMounted(mountedAddress);
+async function onPageMounted() {
+  const { page, child } = route.value;
+  const address = routeAddress(route.value);
+  // Tasks links can jump directly to a lifecycle row as soon as the page signals its mount.
+  if (page === "agents" && child) await ctx.ensureIntegration(child as AgentId);
+  if (disposed || address !== routeAddress(route.value)) return;
+  mountedAddress = address;
+  ctx.pageMounted(address);
 }
 watch(showResults, searching => {
   if (searching) mountedAddress = "";
 });
 
-// Start the initial chunk alongside getSettings. Limits learned from the config can
+// Start the initial chunk alongside getSettingsFast. Limits learned from the config can
 // supersede that first request before the window has ever shown a page.
 const openingNavigation = ctx.navigation.value;
 const initialTarget = resolveSettingsTarget(initial?.address ?? new URLSearchParams(window.location.search).get("tab") ?? "");
@@ -209,8 +214,22 @@ onBeforeUnmount(() => {
   window.clearTimeout(savedTimer);
 });
 
+const presenceFailed = ref(false);
+async function loadSecretPresence() {
+  presenceFailed.value = false;
+  try {
+    const presence = await getSettingsSecretPresence();
+    if (disposed) return;
+    secretsPresent.value = presence;
+    secretsReady.value = true;
+  } catch {
+    presenceFailed.value = true;
+  }
+}
+
 onMounted(async () => {
-  const payload = await getSettings().catch(error => {
+  void loadSecretPresence();
+  const payload = await getSettingsFast().catch(error => {
     if (!initial) throw error;
     if (!disposed) emit("loadFailed", String(error));
     return null;
@@ -222,7 +241,6 @@ onMounted(async () => {
   everydayIntegrationsReadOnly.value = payload.everydayIntegrationsReadOnly === true;
   wasPersistent = payload.config.general.newWindowDesign;
   config.value = payload.config;
-  secretsPresent.value = payload.secretsPresent;
   applyTheme(payload.config.general.theme);
   applyLanguage(payload.config.general.language);
   unlistenPreferences = await listen<Record<string, unknown>>("preferences-updated", e => {
@@ -250,13 +268,12 @@ onMounted(async () => {
   // The page being opened, plus the window's own status (the sidebar's update count and the overview
   // are built from it) which starts in the background whatever page opens.
   const opening = ctx.runLoads(mountLoads(requestedRoute.value, limits.value));
-  // An address with an element (and an action) in the URL: wait for the page's data, then go.
-  if (initialTarget?.element) await opening;
-  if (disposed) return;
   ready = true;
   if (props.embedded && props.embedded !== initial) followTarget(props.embedded.address);
-  else if (initialTarget?.element && openingNavigation === ctx.navigation.value) {
-    // The initial route is already loading. Wait for its mount without starting a second import.
+  else if (initialTarget?.element) {
+    // A newer target can supersede the opening jump while its own Agent is still loading.
+    await opening;
+    if (disposed || openingNavigation !== ctx.navigation.value) return;
     ctx.jumpElement.value = initialTarget.element;
     await ctx.gotoSettingsTarget(initialTarget.element, undefined, initialTarget.action, openingNavigation);
   }
@@ -283,6 +300,10 @@ onMounted(async () => {
       <div ref="scrollEl" class="sx-scroll" @scroll.passive="onScroll">
         <div class="sx-page">
           <SetupBanner />
+          <div v-if="presenceFailed" role="alert" data-testid="secret-presence-error">
+            {{ $t("popup.settingsPanel.loadError") }}
+            <button class="btn" type="button" @click="loadSecretPresence">{{ $t("popup.settingsPanel.retry") }}</button>
+          </div>
           <SettingsSearchResults v-if="showResults" />
           <component :is="page" v-else :key="routeAddress(route)" @vue:mounted="onPageMounted" />
         </div>

@@ -2,8 +2,8 @@
 // 项目未暂存变更状态条（spec gui-agent-console C15/C16）：输入框上方细条，展开为文件列表，
 // 单文件再展开 hunk 视图；单文件暂存直接执行、「全部暂存」行内二次确认。
 // 刷新时机（C16）：项目变化 / 展开面板 / 帧含编辑步（父级防抖后 bump editTick）/ 窗口重获焦点；
-// 上次请求未返回不重发（前端 inflight + 后端互斥双保险），不做常驻轮询。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+// The backend shares a single Git lock. Coalesce refreshes behind the current operation.
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { consoleDiffFile, consoleDiffStat, consoleStage } from "../../lib/ipc";
 import type { DiffFileStat, DiffFileView } from "../../lib/types";
@@ -17,14 +17,18 @@ const props = defineProps<{
   editTick: number;
 }>();
 
-const files = ref<DiffFileStat[]>([]);
-const gitRoot = ref("");
+const result = shallowRef<{ project: string; files: DiffFileStat[] } | null>(null);
+const files = computed(() => result.value?.project === props.project ? result.value.files : []);
+const switching = ref(false);
+const staging = ref(false);
+const canStage = computed(() => result.value?.project === props.project && !staging.value);
 const open = ref(false);
-const openFile = ref<string | null>(null);
-const hunks = ref<DiffFileView | null>(null);
+const openFile = shallowRef<{ path: string; hunks?: DiffFileView } | null>(null);
+const hunks = computed(() => openFile.value?.hunks);
 const confirmAll = ref(false);
-const inflight = ref(false);
-const statError = ref(false);
+let generation = 0;
+let queued: { project: string; generation: number } | null = null;
+let active = 0;
 
 const totals = computed(() => {
   let adds = 0;
@@ -38,118 +42,135 @@ const totals = computed(() => {
   return { files: files.value.length, adds, dels, added };
 });
 
-async function refresh(): Promise<void> {
-  if (inflight.value || !props.project) return;
-  inflight.value = true;
+function refresh(): void {
+  queued = props.project ? { project: props.project, generation } : null;
+  void runQueued();
+}
+
+async function runQueued(): Promise<void> {
+  if (active || !queued) return;
+  const request = queued;
+  queued = null;
+  active++;
+  const current = () => request.generation === generation && request.project === props.project;
   try {
-    const page = await consoleDiffStat(props.project);
-    files.value = page.files;
-    gitRoot.value = page.root;
-    statError.value = false;
-    if (openFile.value && !page.files.some((f) => f.path === openFile.value)) {
+    const page = await consoleDiffStat(request.project);
+    if (!current()) return;
+    result.value = { project: request.project, files: page.files };
+    if (openFile.value && !page.files.some((f) => f.path === openFile.value?.path)) {
       openFile.value = null;
-      hunks.value = null;
     }
   } catch (err) {
-    // busy → 静默跳过本次；其它错误（非 git 仓库/超时）→ 隐藏状态条。
-    if (String(err) !== "busy") {
-      files.value = [];
-      statError.value = true;
-    }
+    if (current() && String(err) !== "busy") result.value = null;
   } finally {
-    inflight.value = false;
+    if (current()) switching.value = false;
+    active--;
+    void runQueued();
   }
 }
 
 async function toggleFile(path: string): Promise<void> {
-  if (openFile.value === path) {
+  if (openFile.value?.path === path) {
     openFile.value = null;
-    hunks.value = null;
     return;
   }
-  openFile.value = path;
-  hunks.value = null;
+  const file = { path };
+  openFile.value = file;
+  active++;
   try {
     const view = await consoleDiffFile(props.project, path);
-    if (openFile.value === path) hunks.value = view;
+    if (openFile.value === file) openFile.value = { path, hunks: view };
   } catch {
-    if (openFile.value === path) openFile.value = null;
+    if (openFile.value === file) openFile.value = null;
+  } finally {
+    active--;
+    void runQueued();
   }
 }
 
 async function stage(paths: string[]): Promise<void> {
+  if (!canStage.value) return;
+  const project = props.project;
   confirmAll.value = false;
+  staging.value = true;
+  active++;
   try {
-    await consoleStage(props.project, paths);
+    await consoleStage(project, paths);
   } catch (err) {
     console.warn("stage failed", err);
+  } finally {
+    staging.value = false;
+    active--;
+    if (project === props.project && result.value) refresh();
+    else void runQueued();
   }
-  await refresh();
 }
 
 function onToggleOpen(): void {
   open.value = !open.value;
-  if (open.value) void refresh();
+  if (open.value) refresh();
 }
 
 watch(
-  () => props.project,
-  () => {
-    files.value = [];
-    open.value = false;
-    openFile.value = null;
-    hunks.value = null;
-    confirmAll.value = false;
-    void refresh();
+  [() => props.project, () => props.editTick],
+  ([project], [previous]) => {
+    if (project !== previous) {
+      generation++;
+      // Keep the row's space while replacing a visible project, without exposing its counts or paths.
+      switching.value = !!project && (active > 0 || !!result.value?.files.length);
+      result.value = null;
+      open.value = false;
+      openFile.value = null;
+      confirmAll.value = false;
+    }
+    refresh();
   }
 );
 
-watch(
-  () => props.editTick,
-  () => void refresh()
-);
-
-function onWindowFocus(): void {
-  void refresh();
-}
-
 onMounted(() => {
-  window.addEventListener("focus", onWindowFocus);
-  void refresh();
+  window.addEventListener("focus", refresh);
+  refresh();
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("focus", onWindowFocus);
+  window.removeEventListener("focus", refresh);
+  generation++;
+  queued = null;
+  result.value = null;
+  openFile.value = null;
 });
 </script>
 
 <template>
-  <div v-if="files.length" class="diffbar">
+  <div v-if="files.length || switching" class="diffbar" :aria-busy="switching">
     <div class="diffbar-row">
-      <button class="diffbar-head" @click="onToggleOpen">
+      <button class="diffbar-head" :disabled="switching" @click="onToggleOpen">
         <svg class="chevron" :class="{ closed: !open }" viewBox="0 0 12 12">
           <path d="M4 2.5 L8 6 L4 9.5" fill="none" stroke="currentColor" stroke-width="1.6"
             stroke-linecap="round" stroke-linejoin="round" />
         </svg>
         <span class="diffbar-title">{{ t("console.diff.title") }}</span>
-        <span class="diffbar-stat">
-          {{ t("console.diff.files", { n: totals.files }) }}<template v-if="totals.added">{{ t("console.diff.added", { n: totals.added }) }}</template>
-        </span>
-        <span class="d-adds">+{{ totals.adds }}</span>
-        <span class="d-dels">−{{ totals.dels }}</span>
+        <span v-if="switching">{{ t("console.tx.loading") }}</span>
+        <template v-else>
+          <span class="diffbar-stat">
+            {{ t("console.diff.files", { n: totals.files }) }}<template v-if="totals.added">{{ t("console.diff.added", { n: totals.added }) }}</template>
+          </span>
+          <span class="d-adds">+{{ totals.adds }}</span>
+          <span class="d-dels">−{{ totals.dels }}</span>
+        </template>
       </button>
       <template v-if="confirmAll">
         <span class="stage-confirm-text">{{ t("console.diff.stageAllConfirm", { n: totals.files }) }}</span>
         <button class="btn sm" @click="confirmAll = false">{{ t("agents.confirmCancel") }}</button>
-        <button class="btn sm primary" @click="stage(files.map((f) => f.path))">
+        <button class="btn sm primary" :disabled="!canStage" @click="stage(files.map((f) => f.path))">
           {{ t("console.diff.confirm") }}
         </button>
       </template>
-      <button v-else class="btn sm" @click="confirmAll = true">
+      <button v-else class="btn sm" :disabled="!canStage" @click="confirmAll = true">
         {{ t("console.diff.stageAll") }}
       </button>
     </div>
-    <div v-show="open" class="diff-panel">
+    <div v-if="open" class="diff-panel">
       <div v-for="f in files" :key="f.path" class="diff-file">
         <div class="diff-file-row">
           <button class="diff-file-main" @click="toggleFile(f.path)">
@@ -158,9 +179,9 @@ onBeforeUnmount(() => {
             <span class="d-adds">+{{ f.adds }}</span>
             <span class="d-dels">−{{ f.dels }}</span>
           </button>
-          <button class="btn sm" @click="stage([f.path])">{{ t("console.diff.stage") }}</button>
+          <button class="btn sm" :disabled="!canStage" @click="stage([f.path])">{{ t("console.diff.stage") }}</button>
         </div>
-        <div v-if="openFile === f.path" class="hunks">
+        <div v-if="openFile?.path === f.path" class="hunks">
           <div v-if="!hunks" class="hunk-loading">{{ t("console.tx.loading") }}</div>
           <template v-else>
             <div v-if="hunks.skipped" class="hunk-skip">{{ hunks.skipReason || t("console.diff.skipped") }}</div>
@@ -246,7 +267,11 @@ onBeforeUnmount(() => {
   border-radius: 7px;
   cursor: pointer;
 }
-.btn:hover {
+.btn:disabled, .diffbar-head:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.btn:hover:not(:disabled) {
   background: var(--ws-hover);
   color: var(--text-primary);
 }

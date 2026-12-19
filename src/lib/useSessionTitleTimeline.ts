@@ -34,7 +34,7 @@ export function useSessionTitleTimeline(source: {
   }
 
   watch(
-    () => [source.agentKind(), source.sessionId(), source.title(), source.enabled?.() ?? true],
+    [source.agentKind, source.sessionId, source.title, () => source.enabled?.() ?? true],
     () => void load(),
     { immediate: true },
   );

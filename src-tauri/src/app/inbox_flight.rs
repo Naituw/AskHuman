@@ -170,24 +170,21 @@ fn surface(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(LABEL) {
         return Ok(window);
     }
-    let window = WebviewWindowBuilder::new(
-        app,
-        LABEL,
-        WebviewUrl::App("index.html?view=popup-flight".into()),
-    )
-    .title("AskHuman")
-    .decorations(false)
-    .visible(false)
-    .focused(false)
-    .focusable(false)
-    .transparent(true)
-    .shadow(false)
-    .skip_taskbar(true)
-    .disable_drag_drop_handler()
-    .resizable(false)
-    .always_on_top(true)
-    .visible_on_all_workspaces(true)
-    .build()?;
+    let route = "secondary.html?view=popup-flight";
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(route.into()))
+        .title("AskHuman")
+        .decorations(false)
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .disable_drag_drop_handler()
+        .resizable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true);
+    let window = super::lock_window_navigation(builder, app.config(), route)?.build()?;
     window.set_ignore_cursor_events(true)?;
     #[cfg(target_os = "macos")]
     {

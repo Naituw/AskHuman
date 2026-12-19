@@ -4,12 +4,14 @@ import { createI18n } from "vue-i18n";
 import en from "../../i18n/en";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileAttachment, ImageAttachment } from "../../lib/types";
+import fallbackDragIcon from "../../../src-tauri/icons/32x32.png?inline";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(async (_command: string, args: { open: boolean; version: number }) => ({
     revision: args.version, side: args.open ? "right" : "closed", mainWidth: 560, mainHeight: 620,
   })),
   openPath: vi.fn(async () => {}),
   startDrag: vi.fn(async () => {}),
+  fileIconDataUrl: vi.fn(async (_path: string) => ""),
   attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   // The backend numbers linked files after the three attachments, in the order they are first asked for.
   popupPreviewLink: vi.fn(async (_owner: string, path: string): Promise<unknown> => ({
@@ -20,12 +22,13 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../../lib/ipc", () => ({
-  fileIconDataUrl: vi.fn(async () => ""), openPath: mocks.openPath, attachmentsExist: mocks.attachmentsExist,
+  fileIconDataUrl: mocks.fileIconDataUrl, openPath: mocks.openPath, attachmentsExist: mocks.attachmentsExist,
   readImageDataUrl: vi.fn(async () => ""), showAttachmentMenu: vi.fn(async () => {}), popupPreviewLink: mocks.popupPreviewLink,
 }));
 vi.mock("../../lib/platform", async importOriginal => {
   const actual = await importOriginal<typeof import("../../lib/platform")>();
-  return { ...actual, primaryModifierPressed: (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey">) => actual.primaryModifierPressed(event, mocks.platform.value) };
+  return { ...actual, get isMac() { return mocks.platform.value === "mac"; },
+    primaryModifierPressed: (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey">) => actual.primaryModifierPressed(event, mocks.platform.value) };
 });
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
   mocks.listeners.set(name, handler); return () => mocks.listeners.delete(name);
@@ -236,6 +239,55 @@ describe("same-window attachment activation", () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
     await state.onAttachmentDragStart(files[0], new Event("dragstart", { cancelable: true }) as DragEvent);
     expect(mocks.startDrag).toHaveBeenCalledWith(expect.objectContaining({ item: [files[0].path], icon: expect.stringContaining("data:image/png;base64,") }), expect.any(Function));
+  });
+  it("prepares only the pressed chip, shares the pending lookup and never waits for Finder to drag", async () => {
+    const file = { ...files[0], path: "/tmp/intent.patch" };
+    const list = [files[0], file];
+    const { state } = setup(list);
+    const wrapper = mount(MessageSection, {
+      global: {
+        plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+        provide: { [PopupCtxKey as symbol]: {
+          ...state, attachments: computed(() => list), request: ref(null), showDescription: ref(true),
+          messageText: ref(""), viewSource: ref(false), copiedMessage: ref(false), copyMessage: vi.fn(),
+        } as unknown as PopupContext },
+      },
+    });
+    try {
+      const chip = wrapper.get('[data-attachment-index="1"]');
+      const svg = chip.get(".att-icon svg").element;
+      await chip.trigger("click");
+      await settle();
+      expect(mocks.fileIconDataUrl).not.toHaveBeenCalled();
+      let resolve!: (icon: string) => void;
+      mocks.fileIconDataUrl.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      await chip.get(".att-name").trigger("pointerdown");
+      expect(mocks.fileIconDataUrl).toHaveBeenCalledExactlyOnceWith(file.path);
+      await chip.trigger("dragstart");
+      await settle();
+      expect(mocks.startDrag).toHaveBeenCalledExactlyOnceWith({ item: [file.path], icon: fallbackDragIcon }, expect.any(Function));
+      const icon = "data:image/png;base64,custom";
+      resolve(icon);
+      await settle();
+      expect(chip.get(".att-icon svg").element).toBe(svg);
+      const other = setup([file]).state;
+      await other.onAttachmentDragStart(file, new Event("dragstart") as DragEvent);
+      expect(mocks.startDrag).toHaveBeenLastCalledWith({ item: [file.path], icon }, expect.any(Function));
+      expect(mocks.fileIconDataUrl).toHaveBeenCalledOnce();
+      other.disposeAttachments();
+    } finally { wrapper.unmount(); state.disposeAttachments(); }
+  });
+  it("uses the bundled PNG for a failed preview drag lookup and skips unsupported platforms", async () => {
+    const file = { ...files[0], path: "/tmp/preview.png" };
+    const { state } = setup([file]);
+    mocks.fileIconDataUrl.mockRejectedValueOnce(new Error("unavailable"));
+    await state.onAttachmentDragStart(file, new Event("dragstart") as DragEvent);
+    mocks.platform.value = "linux";
+    await state.onAttachmentDragStart(file, new Event("dragstart") as DragEvent);
+    expect(mocks.fileIconDataUrl).toHaveBeenCalledExactlyOnceWith(file.path);
+    expect(mocks.startDrag).toHaveBeenCalledTimes(2);
+    expect(mocks.startDrag).toHaveBeenLastCalledWith({ item: [file.path], icon: fallbackDragIcon }, expect.any(Function));
+    state.disposeAttachments();
   });
   it("uses the reading mode for the primary action while Enter keeps the source", async () => {
     const markdown = [{ ...files[0], path: "/tmp/报告 space.MD", name: "报告 space.MD" }];

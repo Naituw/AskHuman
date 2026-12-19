@@ -12,12 +12,15 @@ const data = vi.hoisted(() => ({
   scroll: vi.fn(),
   overview: vi.fn(),
 }));
-vi.mock("../lib/ipc", () => ({ getSettings: data.config }));
+vi.mock("../lib/ipc", () => ({ getSettingsFast: data.config, getSettingsSecretPresence: async () => ({}), settingsChannelHealth: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
-vi.mock("./settings/useIntegration", () => ({ useIntegration: () => ({
-  ensureIntegration: async () => {}, modes: ref({}), modeReadError: ref({}),
-  piVersionLoading: ref(false), integrationLoading: ref(true),
-}) }));
+vi.mock("./settings/useIntegration", async () => {
+  const { AGENT_IDS } = await import("./settings/nav");
+  return { useIntegration: () => ({
+    ensureIntegration: async () => {}, modes: ref({}), modeReadError: ref({}),
+    piVersionLoading: ref(false), modeLoading: ref(new Set(AGENT_IDS)),
+  }) };
+});
 vi.mock("./settings/useAboutUpdates", () => ({ useAboutUpdates: () => ({ ensureAbout: async () => {}, updateInfo: ref(null) }) }));
 vi.mock("./settings/useGeneralSettings", () => ({ useGeneralSettings: () => ({ ensureGeneral: data.general }) }));
 vi.mock("./settings/useChannels", () => ({ useChannels: () => ({ channelCardState: () => "unconfigured" }) }));

@@ -339,6 +339,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
 
   it("dismisses the menu when blocked, filtered or removed and omits mixed and local-only sources", async () => {
     const { w, projects } = workspaceSidebar();
+    expect(w.find(".inbox-row-host").exists()).toBe(false);
     const remote = w.findAll(".device-source")[1];
     await remote.trigger("click");
     await w.setProps({ blocked: true });
@@ -355,6 +356,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(w.find(".device-source").exists()).toBe(false);
     await w.setProps({ projects: [{ ...projects[1], rows: projects.flatMap(group => group.rows) }] });
     expect(w.find(".device-source").exists()).toBe(false);
+    expect(w.findAll(".inbox-row-host").map(badge => badge.text())).toEqual(["Studio Mac"]);
   });
 
   async function openWorkspace() {

@@ -6,19 +6,32 @@ import { watchEffect, type Ref } from "vue";
 import { popupSetSessionTitle } from "../../lib/ipc";
 import { isMac } from "../../lib/platform";
 
+// All mounted pages share one native window, including while the active page changes.
+let pending: { title: string | null } | undefined;
+let reporting = false;
+
 export function usePopupWindowTitle(sessionTitle: Readonly<Ref<string>>, active: Readonly<Ref<boolean>>): void {
   if (isMac) return;
-  watchEffect(() => {
-    // The shared window mounts one page per request: only the visible one speaks for the window.
+  watchEffect(onCleanup => {
     if (!active.value) return;
-    void report(sessionTitle.value.trim() || null);
+    const update = { title: sessionTitle.value.trim() || null };
+    pending = update;
+    onCleanup(() => { if (pending === update) pending = undefined; });
+    void report();
   });
 }
 
-async function report(title: string | null): Promise<void> {
-  try {
-    await popupSetSessionTitle(title);
-  } catch {
-    // Best effort: a window title that cannot be updated must never get in the way of answering.
+async function report(): Promise<void> {
+  if (reporting) return;
+  reporting = true;
+  while (pending) {
+    const { title } = pending;
+    pending = undefined;
+    try {
+      await popupSetSessionTitle(title);
+    } catch {
+      // A failed write must not block the next title.
+    }
   }
+  reporting = false;
 }

@@ -266,12 +266,24 @@ pub(crate) fn resolve_title_with_codex_config(
     if let Some(title) = effective_explicit_or_manual(kind, session_id, codex_config) {
         return Some(clean_title(&title));
     }
+    resolve_title_after_explicit(kind, session_id, || {
+        crate::codex_desktop::session_title(codex_config, session_id)
+    })
+}
+
+/// Resolve a validated session after the explicit-title lookup. A batch supplies its open
+/// thread database here so a missing row goes straight to the first request in the rollout.
+pub(crate) fn resolve_title_after_explicit(
+    kind: AgentKind,
+    session_id: &str,
+    codex_thread_title: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     if let Some(title) = development_title(kind, session_id) {
         return title.map(|s| clean_title(&s));
     }
     let raw = match kind {
         AgentKind::Cursor => cursor_title(session_id),
-        AgentKind::Codex => codex_title_with(session_id, codex_config),
+        AgentKind::Codex => codex_thread_title().or_else(|| codex_first_request(session_id)),
         AgentKind::Claude => claude_title(session_id),
         AgentKind::Grok => grok_title(session_id),
         AgentKind::Pi => pi_title(session_id),
@@ -528,16 +540,6 @@ fn cursor_title(session_id: &str) -> Option<String> {
 }
 
 // ── Codex ──
-
-fn codex_title_with(
-    session_id: &str,
-    codex_config: &crate::codex_desktop::Config,
-) -> Option<String> {
-    if let Some(title) = crate::codex_desktop::session_title(codex_config, session_id) {
-        return Some(title);
-    }
-    codex_first_request(session_id)
-}
 
 /// Codex：扫描取首条真实用户消息。
 ///

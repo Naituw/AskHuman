@@ -8,6 +8,7 @@ import "../styles/base.css";
 import "../styles/controls.css";
 import { i18n, ensureLocaleReady } from "../i18n";
 import { applyTheme } from "../lib/theme";
+import { emptyAgentMode } from "../views/settings/useIntegration";
 import { readParams, syncStatus } from "./todosWindowMock";
 
 // The default config as `AskHuman config show` prints it (flat), nested here.
@@ -110,18 +111,25 @@ function status() {
   return { ...syncStatus(params.sync === "none" ? "none" : enabled ? (params.sync === "off" ? "ok" : params.sync) : "off") };
 }
 
+const secretsPresent = {
+  dingdingSecret: false, feishuSecret: false, telegramToken: false,
+  slackBotToken: false, slackAppToken: false, iosBrokerPassword: false,
+};
+
 void mockWindows("settings");
 mockIPC(
   (cmd) => {
     switch (cmd) {
       case "get_settings":
-        return {
-          config: defaultConfig(),
-          secretsPresent: {
-            dingdingSecret: false, feishuSecret: false, telegramToken: false,
-            slackBotToken: false, slackAppToken: false, iosBrokerPassword: false,
-          },
-        };
+        return { config: defaultConfig(), secretsPresent: { ...secretsPresent } };
+      case "get_settings_fast":
+        return { config: defaultConfig(), secretsReady: false, everydayIntegrationsReadOnly: false };
+      case "get_settings_secret_presence":
+        return { ...secretsPresent };
+      case "agent_mode_status":
+        return emptyAgentMode();
+      case "settings_channel_health":
+        return { issues: [], connected: null };
       case "todo_sync_status":
       case "todo_sync_now":
       case "todo_sync_resume":

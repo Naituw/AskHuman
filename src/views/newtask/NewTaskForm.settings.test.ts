@@ -1,10 +1,14 @@
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NewTaskForm from "./NewTaskForm.vue";
+import NewTaskView from "../NewTaskView.vue";
+import { connectDesktopV7, type DesktopV7Client } from "../../lib/desktopV7";
+import { newTaskProjects, newTaskProjectsRefreshed } from "../../lib/ipc";
 import { i18n } from "../../i18n";
-import type { NewTaskOptions } from "../../lib/types";
+import type { NewTaskOptions, NewTaskProject } from "../../lib/types";
 
 const api = vi.hoisted(() => ({ launch: vi.fn(), options: vi.fn(), init: vi.fn() }));
+vi.mock("../../lib/desktopV7", () => ({ connectDesktopV7: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: vi.fn(async () => ["codex", "claude", "pi"].map(kind => ({ kind, label: kind, ready: true, binaryReady: true, integrationReady: true, lifecycleReady: true, integrationMode: "mcp", launchSupported: true }))),
@@ -39,6 +43,88 @@ async function form() {
   await wrapper.get("textarea").setValue("Task");
 }
 async function start() { await wrapper.get(".nt-btn-launch").trigger("click"); await flushPromises(); }
+
+const project: NewTaskProject = { path: "/project", label: "Sample", source: "workspace", pinned: false };
+
+it("shares window init, shows local projects and options before v7 resolves, and closes a late stream", async () => {
+  let finish!: (client: DesktopV7Client) => void;
+  vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  api.init.mockResolvedValueOnce({ theme: "light", lang: "en", permissionPrompt: "agent-default", popupSubmitKey: "enter" });
+  vi.mocked(newTaskProjects).mockResolvedValueOnce([project]);
+  vi.mocked(newTaskProjectsRefreshed).mockResolvedValueOnce([project]);
+  const win = mount(NewTaskView, { global: { plugins: [i18n] } });
+  try {
+    await flushPromises();
+    expect(api.init).toHaveBeenCalledOnce();
+    expect(api.options).toHaveBeenCalledWith("codex");
+    const select = win.get<HTMLSelectElement>("#nt-project");
+    expect(select.element.value).toBe(project.path);
+    expect(select.element.disabled).toBe(false);
+    expect(win.find(".nt-empty-title").exists()).toBe(false);
+    expect(win.find("#nt-task-model").exists()).toBe(true);
+  } finally {
+    win.unmount();
+  }
+  const close = vi.fn();
+  const onEvent = vi.fn();
+  finish({ close, onEvent, send: vi.fn(), uploadFiles: vi.fn() });
+  await flushPromises();
+  expect(close).toHaveBeenCalledOnce();
+  expect(onEvent).not.toHaveBeenCalled();
+});
+
+it("keeps a newer local project and typed draft when an older remote goto finishes connecting", async () => {
+  let connect!: (value: null) => void;
+  vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise(resolve => { connect = resolve; }));
+  const local = { ...project, path: "/second", label: "Second" };
+  vi.mocked(newTaskProjects).mockResolvedValueOnce([project]).mockResolvedValueOnce([project, local]);
+  vi.mocked(newTaskProjectsRefreshed).mockResolvedValueOnce([project]);
+  const w = mount(NewTaskForm, { global: { plugins: [i18n] } });
+  wrapper = w;
+  await flushPromises();
+  const stale = w.vm.applyPreselect("remote-workspace", null, "studio");
+  await flushPromises();
+  await w.vm.applyPreselect(local.path, null, "local");
+  await w.get("textarea").setValue("Keep this draft");
+  connect(null);
+  await stale;
+  await flushPromises();
+  expect(w.get<HTMLSelectElement>("#nt-project").element.value).toBe(local.path);
+  expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("Keep this draft");
+  expect(w.find('option[value="remote-workspace"]').exists()).toBe(false);
+});
+
+it("finishes startup for the active local goto without waiting for the initial remote connection", async () => {
+  let connect!: (value: null) => void;
+  vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise(resolve => { connect = resolve; }));
+  vi.mocked(newTaskProjects).mockResolvedValueOnce([project]);
+  vi.mocked(newTaskProjectsRefreshed).mockResolvedValueOnce([project]);
+  const w = mount(NewTaskForm, { props: { initialHost: "studio" }, global: { plugins: [i18n] } });
+  wrapper = w;
+  await flushPromises();
+  expect(w.find(".nt-spinner").exists()).toBe(true);
+  await w.vm.applyPreselect(project.path, null, "local");
+  await flushPromises();
+  expect(w.get<HTMLSelectElement>("#nt-project").element.value).toBe(project.path);
+  await w.get("textarea").setValue("Active");
+  connect(null);
+  await flushPromises();
+  expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("Active");
+});
+
+it("stays in loading through an empty workspace cache until the cold scan returns", async () => {
+  let finish!: (list: NewTaskProject[]) => void;
+  vi.mocked(newTaskProjects).mockResolvedValueOnce([]);
+  vi.mocked(newTaskProjectsRefreshed).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  wrapper = mount(NewTaskForm, { global: { plugins: [i18n] } });
+  await flushPromises();
+  expect(wrapper.find(".nt-spinner").exists()).toBe(true);
+  expect(wrapper.find(".nt-empty-title, #nt-project, .nt-footer").exists()).toBe(false);
+  finish([project]);
+  await flushPromises();
+  expect(wrapper.get<HTMLSelectElement>("#nt-project").element.value).toBe("/project");
+  expect(wrapper.find(".nt-empty-title").exists()).toBe(false);
+});
 
 it("submits model, effort and Fast together and remembers only model and effort after a failure", async () => {
   api.launch.mockRejectedValue(new Error("speedUnavailable")); await form();

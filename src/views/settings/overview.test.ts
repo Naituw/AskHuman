@@ -39,7 +39,7 @@ function input(over: Partial<OverviewInput> = {}): OverviewInput {
     modes: allNone(),
     modeReadError: {},
     piVersionLoading: false,
-    integrationLoading: false,
+    modeLoading: new Set(),
     channelState: () => "unconfigured",
     channelIssue: () => null,
     setup: null,
@@ -88,7 +88,7 @@ describe("buildOverview", () => {
     it("does not guess before the Agent status is read, or in a window that must not touch the Agents", () => {
       const modes = allNone();
       modes.claude = stale();
-      const loading = buildOverview(input({ modes, integrationLoading: true }));
+      const loading = buildOverview(input({ modes, modeLoading: new Set(AGENT_IDS) }));
       expect(loading.pending).toEqual([]);
       expect(loading.tiles.map((candidate) => candidate.key)).toEqual(["daemon", "remote", "popup"]);
 

@@ -1,5 +1,5 @@
 import { computed, nextTick, shallowRef, type Ref } from "vue";
-import { popupInboxActivate, popupShowWindow } from "../../lib/ipc";
+import { confirmPopupReady, popupInboxActivate, popupShowWindow } from "../../lib/ipc";
 import type { PopupInboxRequest } from "../../lib/types";
 import type { View } from "./inboxCollapse";
 import { emptyVisitRegistry, reconcileVisitKeys, type VisitRegistry } from "./inboxVisits";
@@ -62,7 +62,8 @@ export function retainHeldPage(held: HeldPage, live: PageProjection, target: str
 type Intent =
   | { kind: "registry" | "idle" | "advance" | "collapsed" }
   | { kind: "snapshot"; requests: readonly PopupInboxRequest[]; focused?: string | null;
-      open: (requests: readonly PopupInboxRequest[], id: string, explicit: boolean) => Promise<void> }
+      insert: (requests: readonly PopupInboxRequest[]) => void;
+      open: (requests: readonly PopupInboxRequest[], id: string, hasQuestionAndNotes: boolean) => Promise<void> }
   | { kind: "snapshotFocus"; id: string; open: (id: string) => Promise<void> }
   | { kind: "beforeAdd"; show: PopupInboxRequest }
   | { kind: "add"; id: string; previousRow: PageRow | undefined; fresh: boolean }
@@ -107,6 +108,8 @@ export function useInboxPresentation(deps: {
   const selected = computed(() => deps.selection(active.value));
   const ledger = createDeclarationLedger();
   const reportedReady = new Set<string>();
+  const awaitingCore = new Map<string, PopupInboxRequest["interaction"]["type"]>();
+  let pendingRepresentative: string | null = null;
   // Live facts include terminal notifications received during a native call,
   // while the paint projection can still retain cards for an outgoing motion.
   const live = (lock = held.value) => deps.project(deps.requests.value.filter(({ requestId }) => !deps.terminal(requestId)), undefined, lock);
@@ -116,6 +119,29 @@ export function useInboxPresentation(deps: {
   const exists = (id: string) => deps.requests.value.some(r => r.requestId === id);
   const pending = (id: string) => !deps.terminal(id) && exists(id);
   const noLongerPending = (e: unknown) => String(e).includes("no longer pending");
+
+  async function reportReady(id: string, confirm: boolean, show: boolean) {
+    if (confirm) {
+      // A confirmation can expire before its terminal event reaches the inbox.
+      try { await confirmPopupReady(id); } catch { /* The receipt is best effort. */ }
+    }
+    if (show && !deps.terminal(id)) {
+      await popupShowWindow(id);
+      reportedReady.add(id);
+    }
+  }
+
+  // The committed list is sufficient for unopened rows. A page already preparing
+  // its core owes a readiness report even if another page takes focus first.
+  function reportListed(show: PopupInboxRequest, preparing: boolean) {
+    const { requestId: id, interaction } = show;
+    if (deps.terminal(id)) return;
+    if (preparing) {
+      awaitingCore.set(id, interaction.type);
+      return;
+    }
+    return reportReady(id, interaction.type === "confirm", !reportedReady.has(id));
+  }
 
   function registry(target?: string, followVisible = false) {
     const mounted = deps.mounted();
@@ -167,6 +193,14 @@ export function useInboxPresentation(deps: {
     return activateHost(id, page);
   }
 
+  // Vue can switch representatives while native is still preparing a layout.
+  // Whichever runs first, the replacement layout or the queued ready event, owns the claim.
+  function claimReadyRepresentative() {
+    const id = pendingRepresentative;
+    pendingRepresentative = null;
+    if (id !== null && active.value === id && pending(id)) return legacyClaim(id, membersOf(id));
+  }
+
   function desired(id: string, lock?: HeldPage | null): HostDeclaration | null {
     const row = rowFor(id, live(lock));
     if (!row) return null;
@@ -189,6 +223,20 @@ export function useInboxPresentation(deps: {
     }
   }
 
+  // During cold start no outgoing page owns a terminal transition. If native
+  // already lost a member, drop it and let the snapshot choose a live successor.
+  async function activateInitial(id: string) {
+    const target = desired(id);
+    if (!target) return false;
+    return ledger.declare(target, () => desired(id), async (member, page) => {
+      try { await activateHost(member, page); }
+      catch (e) {
+        if (!noLongerPending(e)) throw e;
+        deps.removeEnded(member);
+      }
+    }, true);
+  }
+
   async function refresh(visit: string | undefined, declaration: Activation, checkPending: boolean) {
     const result = await declaration;
     await nextTick();
@@ -206,14 +254,17 @@ export function useInboxPresentation(deps: {
     switch (intent.kind) {
       case "registry": registry(); break;
       case "snapshot": {
-        if (current !== null) break;
+        if (current !== null || deps.requests.value.length) break;
         const pending = intent.requests.filter(({ requestId }) => !deps.terminal(requestId));
-        const full = deps.project(pending, pending.map(request => request.project));
+        if (!pending.length) break;
+        intent.insert(pending);
+        const full = deps.projection();
         const rows = [...full.byRowKey.values()];
         const notes = new Set(rows.filter(row => row.noteCount > 0).map(row => row.sessionKey));
-        if (!rows.some(row => row.askId !== null && row.sessionKey !== null && notes.has(row.sessionKey))) break;
+        // A session with both notes and a question opens as a unit, without replaying bystander arrivals.
+        const hasQuestionAndNotes = rows.some(row => row.askId !== null && row.sessionKey !== null && notes.has(row.sessionKey));
         const focused = intent.focused && full.byMember.has(intent.focused) ? intent.focused : null;
-        return intent.open(pending, focused ?? pending[0].requestId, focused !== null);
+        return intent.open(pending, focused ?? pending[0].requestId, hasQuestionAndNotes);
       }
       case "snapshotFocus":
         // Folding a snapshot into the visible visit preserves its current input focus.
@@ -272,6 +323,8 @@ export function useInboxPresentation(deps: {
       case "removed": {
         releaseHold(current);
         reportedReady.delete(intent.id);
+        awaitingCore.delete(intent.id);
+        if (pendingRepresentative === intent.id) pendingRepresentative = null;
         if (lastBrowsed.value === intent.id) {
           const visit = visitKeys.value.get(intent.id)!;
           const survivor = state.value.registry.byKey.get(visit)?.memberIds.find(pending);
@@ -301,21 +354,32 @@ export function useInboxPresentation(deps: {
         const { id } = intent;
         const takesOver = !mixedChange && current !== id && deps.look.value === "expanded"
           && next && next.memberIds.length > 1 && next.representativeId === id && !deps.terminal(id);
-        if (takesOver) publish(id, true);
+        if (takesOver) {
+          pendingRepresentative = id;
+          publish(id, true);
+        }
         void deps.enqueue(async () => {
-          if (!exists(id) || active.value !== id) return;
-          if (takesOver) {
-            await legacyClaim(id, membersOf(id));
-            await deps.syncPreview(id);
+          if (takesOver && pendingRepresentative === id) {
+            const claim = claimReadyRepresentative();
+            if (claim) {
+              await claim;
+              await deps.syncPreview(id);
+            }
           }
+          // A core may mount before a layout that ultimately fails. Only a
+          // committed page can have reported readiness or be waiting for it.
+          if (!awaitingCore.has(id) && (takesOver || active.value !== id || !reportedReady.has(id))) return;
+          if (!pending(id)) return;
           await reconcilePresentation({ kind: "showReady", id });
         });
         break;
       }
       case "showReady": {
-        if (!deps.ready(intent.id) || (mixedChange && (reportedReady.has(intent.id) || !pending(intent.id)))) break;
-        reportedReady.add(intent.id);
-        return popupShowWindow(intent.id);
+        const { id } = intent;
+        if (!deps.ready(id) || deps.terminal(id) || (mixedChange && reportedReady.has(id))) break;
+        const confirm = awaitingCore.get(id) === "confirm";
+        awaitingCore.delete(id);
+        return reportReady(id, confirm, true);
       }
       case "foreground": {
         if (current === null || deps.view.value !== "expanded" || !deps.foreground() || !pending(current) || !next!.noteIds.length) break;
@@ -328,5 +392,5 @@ export function useInboxPresentation(deps: {
     }
   }
 
-  return { active, selected, lastBrowsed, visitKeys, held, reconcilePresentation };
+  return { active, selected, lastBrowsed, visitKeys, held, reconcilePresentation, activateInitial, claimReadyRepresentative, reportListed };
 }

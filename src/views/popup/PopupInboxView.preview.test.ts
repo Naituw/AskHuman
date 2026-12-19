@@ -207,6 +207,49 @@ describe("attachment ownership in the real inbox", () => {
     expect(calls("popup_inbox_commit")).toHaveLength(1);
   });
 
+  it.each(["note", "confirm", "expired confirm"])("preserves readiness for a %s when preview supersedes its layout", async kind => {
+    await start();
+    const arrival = note("c", 4, "other");
+    if (kind !== "note") arrival.interaction = {
+      type: "confirm", request: { id: "c", title: "Review", context: [], detail: { summary: "", bodyMd: "" },
+        choices: [], presentation: { type: "singleSelectSubmit", submitLabel: "Continue" }, dismissActionId: "deny",
+        createdAtMs: 1, expiresAtMs: Date.now() + 60_000 },
+    };
+    const pending = deferred<InboxLayout>();
+    const finish = deferred();
+    const stale = layout(false);
+    intercept = (command, args) => {
+      if (command === "popup_inbox_layout" && !args.preview) return pending.promise;
+      if (command === "popup_inbox_finish" && args.revision !== stale.revision) return finish.promise;
+    };
+    emit("popup-inbox-show", arrival);
+    await flushPromises();
+    expect(calls("popup_inbox_layout").map(call => call.preview)).toEqual([false]);
+    await open("n2");
+    pending.resolve(stale);
+    await flushPromises();
+    expect(calls("popup_inbox_layout").map(call => call.preview)).toEqual([false, true]);
+    expect(calls("popup_inbox_commit")).toEqual([{ revision: stale.revision + 1 }]);
+    expect(calls("popup_show_window")).toEqual([]);
+    expect(calls("confirm_popup_ready")).toEqual([]);
+    if (kind === "expired confirm") emit("popup-inbox-terminal", { requestId: "c", winner: "agent" });
+    finish.resolve();
+    await flushPromises();
+    const shown = kind === "expired confirm" ? [] : [{ requestId: "c" }];
+    const receipts = kind === "confirm" ? [{ requestId: "c" }] : [];
+    expect(calls("popup_show_window")).toEqual(shown);
+    expect(calls("confirm_popup_ready")).toEqual(receipts);
+    expect(calls("popup_inbox_finish")).toEqual([
+      { revision: stale.revision, arrival: false }, { revision: stale.revision + 1, arrival: kind !== "note" },
+    ]);
+    emit("popup-inbox-reconcile");
+    await flushPromises();
+    expect(calls("popup_show_window")).toEqual(shown);
+    expect(calls("confirm_popup_ready")).toEqual(receipts);
+    expect(panelName()).toBe("n2-0.pdf");
+    expect(wrapper.find(".inbox-error").exists()).toBe(false);
+  });
+
   it("opens only n2's panel and waits for its measured native show before commit", async () => {
     await start();
     const representative = vi.fn(() => new Promise<void>(() => {}));

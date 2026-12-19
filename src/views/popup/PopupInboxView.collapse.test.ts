@@ -229,6 +229,72 @@ describe("answer later and the small window", () => {
   });
 
   describe("arrival (R5, C4, C19)", () => {
+    it("releases the queue at the page deadline and reports a stalled arrival after another page opens", async () => {
+      await start("a");
+      await later("a");
+      mock.heldReady.add("c");
+      mock.invoke.mockClear();
+      emit("popup-inbox-show", request("c"));
+      emit("popup-inbox-show", request("d"));
+      await tick(2999);
+      expect(layouts()).toEqual([]);
+      await tick(1);
+      expect(activated()).toEqual(["d"]);
+      expect(calls("popup_show_window").map(call => call.requestId)).toContain("d");
+      expect(calls("popup_show_window").map(call => call.requestId)).not.toContain("c");
+      expect(wrapper.find('[data-inbox-row="d"]').exists()).toBe(true);
+      scope("c").ready("c");
+      await flushPromises();
+      expect(calls("popup_show_window").filter(call => call.requestId === "c")).toEqual([{ requestId: "c" }]);
+      expect(visible("d")).toBe(true);
+      expect(wrapper.find(".inbox-error").exists()).toBe(false);
+    });
+
+    it("keeps the usable mini list and defers a stalled confirmation until the core is ready", async () => {
+      await start("a");
+      await later("a");
+      mock.heldReady.add("c");
+      mock.invoke.mockClear();
+      emit("popup-inbox-show", { ...request("c"), interaction: {
+        type: "confirm", request: { id: "c", title: "Review", context: [], detail: { summary: "", bodyMd: "" },
+          choices: [], presentation: { type: "singleSelectSubmit", submitLabel: "Continue" }, dismissActionId: "deny",
+          createdAtMs: 1, expiresAtMs: Date.now() + 60_000 },
+      } } satisfies PopupInboxRequest);
+      await tick(3000);
+      expect(activated()).toEqual([]);
+      expect(small()).toBe(true);
+      expect(wrapper.attributes("data-view")).toBe("collapsed");
+      expect(wrapper.get('[data-inbox-row="c"]').classes()).toContain("unread");
+      expect(calls("confirm_popup_ready")).toEqual([]);
+      expect(calls("popup_show_window")).toEqual([]);
+      emit("popup-inbox-focus", "a");
+      await flushPromises();
+      expect(visible("a")).toBe(true);
+      mock.invoke.mockClear();
+      scope("c").ready("c");
+      await flushPromises();
+      expect(mock.invoke.mock.calls).toEqual([
+        ["confirm_popup_ready", { requestId: "c" }], ["popup_show_window", { requestId: "c" }],
+      ]);
+      expect(visible("a")).toBe(true);
+      expect(wrapper.get('[data-inbox-row="c"]').classes()).toContain("unread");
+    });
+
+    it("cancels the deadline without announcing a hidden arrival on disposal", async () => {
+      await start("a");
+      await later("a");
+      mock.heldReady.add("c");
+      mock.invoke.mockClear();
+      emit("popup-inbox-show", request("c"));
+      await flushPromises();
+      expect(scope("c")).toBeDefined();
+      wrapper.unmount();
+      await flushPromises();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(calls("popup_show_window")).toEqual([]);
+      expect(layouts()).toEqual([]);
+    });
+
     it("opens the small window onto a new request, which is primary, after it can be answered", async () => {
       await start("a");
       await later("a");

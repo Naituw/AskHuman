@@ -11,11 +11,18 @@ const noTasks: NavLimits = { ...DEFAULT_LIMITS, supportsAgentTasks: false };
 const types = (loads: ReturnType<typeof pageLoads>) => loads.map((load) => load.type);
 
 describe("pageLoads", () => {
-  it("loads the Agent status and probes only the Pi and Codex versions on the Agents pages", () => {
-    const expected = [{ type: "integration-status" }, { type: "pi-version" }, { type: "codex-version" }];
-    expect(pageLoads(place("agents"))).toEqual(expected);
-    // An Agent's own page needs the same: the hub and the pages share one status.
-    expect(pageLoads(place("agents", "claude"))).toEqual(expected);
+  it("probes both versions in the background on the Hub and only the displayed one on detail pages", () => {
+    expect(pageLoads(place("agents"))).toEqual([
+      { type: "integration-status" },
+      { type: "pi-version", background: true },
+      { type: "codex-version", background: true },
+    ]);
+    expect(pageLoads(place("agents", "claude"))).toEqual([{ type: "integration-status", agent: "claude" }]);
+    for (const agent of ["pi", "codex"]) {
+      expect(pageLoads(place("agents", agent))).toEqual([
+        { type: "integration-status", agent }, { type: agent + "-version" },
+      ]);
+    }
   });
 
   it("loads five-Agent readiness only on the Agent tasks page", () => {
@@ -95,11 +102,10 @@ describe("mountLoads", () => {
   });
 
   it("adds the page being opened to the window's own status", () => {
-    expect(mountLoads(place("agents"))).toEqual([
-      { type: "integration-status" },
+    expect(mountLoads(place("agents", "pi"))).toEqual([
       { type: "about" },
+      { type: "integration-status", agent: "pi" },
       { type: "pi-version" },
-      { type: "codex-version" },
     ]);
     expect(mountLoads(place("remote", "tasks"))).toEqual([
       { type: "integration-status" },

@@ -302,11 +302,10 @@ fn mini_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let config = crate::config::AppConfig::load_without_secrets();
     *app.state::<Mini>().style.lock().unwrap() = config.experimental.inbox_mini_style;
     let lang = crate::i18n::Lang::resolve(&config.general.language);
-    let mut url = format!("index.html?view=popup-mini&lang={}", lang.code());
+    let mut url = format!("secondary.html?view=popup-mini&lang={}", lang.code());
     append_theme(&mut url, config.general.theme);
-    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.as_str().into()))
         .title("AskHuman")
-        .initialization_script(include_str!("popup_navigation.js"))
         .decorations(false)
         .visible(false)
         .focused(false)
@@ -323,7 +322,7 @@ fn mini_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(322., 110.);
     #[cfg(target_os = "macos")]
     let builder = builder.transparent(true).shadow(true);
-    let mini = builder.build()?;
+    let mini = super::lock_window_navigation(builder, app.config(), &url)?.build()?;
     #[cfg(target_os = "macos")]
     {
         let w = mini.clone();

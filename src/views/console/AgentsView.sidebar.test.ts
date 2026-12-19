@@ -213,6 +213,7 @@ describe("the sidebar of the Agent window", () => {
     it("starts a task on a Mac from the plus of its head, which leaves the project to choose", async () => {
       const w = await openMacs();
       await w.get('.dev[data-host-id="mac-a"] .dev-head .plus-btn').trigger("click");
+      await vi.dynamicImportSettled();
       // The page of a new task is for that Mac, and is not locked to a project; the plus of a project would lock it.
       expect(w.findComponent(NewTaskPane).props()).toMatchObject({ hostId: "mac-a", project: "", locked: false });
       await w.get('.dev[data-host-id="mac-a"] .group .plus-btn').trigger("click");

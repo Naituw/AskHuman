@@ -23,6 +23,7 @@ const ctx = useSettingsContext();
 const {
   route,
   persist,
+  secretsReady,
   secretsPresent,
   SECRET_PLACEHOLDER,
   clearSecret,
@@ -76,9 +77,10 @@ function setEnabled(enabled: boolean) {
   <SPageHead :title="title">
     <template #lead><BrandBadge :id="id" :label="title" size="detail" /></template>
     <template #status>
-      <SPill :tone="channelTone(state)" dot flat :data-testid="`channel-state-${id}`">{{
+      <SPill v-if="state" :tone="channelTone(state)" dot flat :data-testid="`channel-state-${id}`">{{
         t(`settings.channels.state.${state}`)
       }}</SPill>
+      <span v-else aria-busy="true">…</span>
     </template>
     <template #action>
       <button class="btn" type="button" data-testid="channel-guide" @click="openChannelGuide(id)">
@@ -112,7 +114,7 @@ function setEnabled(enabled: boolean) {
           :placeholder="secretsPresent.telegramToken ? SECRET_PLACEHOLDER : ''"
           @change="persist"
         >
-          <button v-if="secretsPresent.telegramToken" class="btn" type="button" @click="clearSecret('telegram')">
+          <button v-if="secretsReady && secretsPresent.telegramToken" class="btn" type="button" @click="clearSecret('telegram')">
             {{ t("settings.channels.clearSecret") }}
           </button>
         </ImFieldRow>
@@ -121,7 +123,7 @@ function setEnabled(enabled: boolean) {
           <template v-if="telegramMessage" #desc>
             <span :class="telegramError ? 'sx-sub-err' : 'sx-sub-ok'">{{ telegramMessage }}</span>
           </template>
-          <button class="btn" type="button" :disabled="telegramTesting" @click="runTelegramTest">
+          <button class="btn" type="button" :disabled="!secretsReady || telegramTesting" @click="runTelegramTest">
             {{ telegramTesting ? t("settings.channels.testing") : t("settings.channels.testConnection") }}
           </button>
         </SRow>
@@ -150,12 +152,12 @@ function setEnabled(enabled: boolean) {
           :placeholder="secretsPresent.dingdingSecret ? SECRET_PLACEHOLDER : ''"
           @change="persist"
         >
-          <button v-if="secretsPresent.dingdingSecret" class="btn" type="button" @click="clearSecret('dingding')">
+          <button v-if="secretsReady && secretsPresent.dingdingSecret" class="btn" type="button" @click="clearSecret('dingding')">
             {{ t("settings.channels.clearSecret") }}
           </button>
         </ImFieldRow>
         <ImFieldRow v-model="config.channels.dingding.userId" :label="t('settings.channels.userId')" @change="persist">
-          <button class="btn" type="button" :disabled="dingtalkDetecting" @click="runDingtalkDetect">
+          <button class="btn" type="button" :disabled="!secretsReady || dingtalkDetecting" @click="runDingtalkDetect">
             {{ dingtalkDetecting ? t("settings.channels.detecting") : t("settings.channels.autoDetect") }}
           </button>
           <button v-if="dingtalkDetecting" class="btn" type="button" @click="cancelDetect">
@@ -175,7 +177,7 @@ function setEnabled(enabled: boolean) {
           <template v-if="dingtalkMessage" #desc>
             <span :class="dingtalkError ? 'sx-sub-err' : 'sx-sub-ok'">{{ dingtalkMessage }}</span>
           </template>
-          <button class="btn" type="button" :disabled="dingtalkTesting" @click="runDingtalkTest">
+          <button class="btn" type="button" :disabled="!secretsReady || dingtalkTesting" @click="runDingtalkTest">
             {{ dingtalkTesting ? t("settings.channels.testing") : t("settings.channels.testConnection") }}
           </button>
         </SRow>
@@ -221,12 +223,12 @@ function setEnabled(enabled: boolean) {
           :placeholder="secretsPresent.feishuSecret ? SECRET_PLACEHOLDER : ''"
           @change="persist"
         >
-          <button v-if="secretsPresent.feishuSecret" class="btn" type="button" @click="clearSecret('feishu')">
+          <button v-if="secretsReady && secretsPresent.feishuSecret" class="btn" type="button" @click="clearSecret('feishu')">
             {{ t("settings.channels.clearSecret") }}
           </button>
         </ImFieldRow>
         <ImFieldRow v-model="config.channels.feishu.openId" :label="t('settings.channels.openId')" @change="persist">
-          <button class="btn" type="button" :disabled="feishuDetecting" @click="runFeishuDetect">
+          <button class="btn" type="button" :disabled="!secretsReady || feishuDetecting" @click="runFeishuDetect">
             {{ feishuDetecting ? t("settings.channels.detecting") : t("settings.channels.autoDetect") }}
           </button>
           <button v-if="feishuDetecting" class="btn" type="button" @click="cancelDetect">
@@ -246,7 +248,7 @@ function setEnabled(enabled: boolean) {
           <template v-if="feishuMessage" #desc>
             <span :class="feishuError ? 'sx-sub-err' : 'sx-sub-ok'">{{ feishuMessage }}</span>
           </template>
-          <button class="btn" type="button" :disabled="feishuTesting" @click="runFeishuTest">
+          <button class="btn" type="button" :disabled="!secretsReady || feishuTesting" @click="runFeishuTest">
             {{ feishuTesting ? t("settings.channels.testing") : t("settings.channels.testConnection") }}
           </button>
         </SRow>
@@ -272,7 +274,7 @@ function setEnabled(enabled: boolean) {
           :placeholder="secretsPresent.slackBotToken ? SECRET_PLACEHOLDER : 'xoxb-…'"
           @change="persist"
         >
-          <button v-if="secretsPresent.slackBotToken" class="btn" type="button" @click="clearSecret('slackBot')">
+          <button v-if="secretsReady && secretsPresent.slackBotToken" class="btn" type="button" @click="clearSecret('slackBot')">
             {{ t("settings.channels.clearSecret") }}
           </button>
         </ImFieldRow>
@@ -283,12 +285,12 @@ function setEnabled(enabled: boolean) {
           :placeholder="secretsPresent.slackAppToken ? SECRET_PLACEHOLDER : 'xapp-…'"
           @change="persist"
         >
-          <button v-if="secretsPresent.slackAppToken" class="btn" type="button" @click="clearSecret('slackApp')">
+          <button v-if="secretsReady && secretsPresent.slackAppToken" class="btn" type="button" @click="clearSecret('slackApp')">
             {{ t("settings.channels.clearSecret") }}
           </button>
         </ImFieldRow>
         <ImFieldRow v-model="config.channels.slack.userId" :label="t('settings.channels.slackUserId')" @change="persist">
-          <button class="btn" type="button" :disabled="slackDetecting" @click="runSlackDetect">
+          <button class="btn" type="button" :disabled="!secretsReady || slackDetecting" @click="runSlackDetect">
             {{ slackDetecting ? t("settings.channels.detecting") : t("settings.channels.autoDetect") }}
           </button>
           <button v-if="slackDetecting" class="btn" type="button" @click="cancelDetect">
@@ -308,7 +310,7 @@ function setEnabled(enabled: boolean) {
           <template v-if="slackMessage" #desc>
             <span :class="slackError ? 'sx-sub-err' : 'sx-sub-ok'">{{ slackMessage }}</span>
           </template>
-          <button class="btn" type="button" :disabled="slackTesting" @click="runSlackTest">
+          <button class="btn" type="button" :disabled="!secretsReady || slackTesting" @click="runSlackTest">
             {{ slackTesting ? t("settings.channels.testing") : t("settings.channels.testConnection") }}
           </button>
         </SRow>

@@ -80,6 +80,8 @@ const scope = computed(() => props.macFilter && props.macFilter !== "all"
   ? props.macFilters?.find(m => m.id === props.macFilter)
   : undefined);
 const devices = computed(() => !!scope.value || (props.macFilters?.length ?? 0) > 2);
+const mixedHostGroups = computed(() => new Set(props.projects.filter(({ rows }) =>
+  rows.some(row => row.hostName !== rows[0].hostName))));
 const deviceLabel = (group: ProjectRows) => group.hostName || t("popup.inbox.thisMac");
 const showDeviceSource = (group: ProjectRows) => !scope.value && (devices.value || Boolean(group.hostName))
   && group.rows.every(row => row.hostId === group.hostId);
@@ -355,7 +357,7 @@ function onNavigationMouseDown(event: MouseEvent) {
                 <strong v-if="!persistent"><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host"><DeviceIcon :icon="row.hostIcon" fallback="imac" class="inbox-device-icon" />{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span v-if="showRowMeta(row)" class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
                   <template v-if="persistent">
-                    <span v-if="row.hostName && group.rows.some(other => other.hostName !== row.hostName)"
+                    <span v-if="row.hostName && mixedHostGroups.has(group)"
                       class="inbox-row-host" data-testid="inbox-row-host"><DeviceIcon :icon="row.hostIcon" fallback="imac" class="inbox-device-icon" />{{ row.hostName }}</span>
                     <InboxFadeText class="inbox-session-title" :text="row.sessionTitle || agentLabel(row.face)"
                       :title="row.sessionTitle || agentLabel(row.face)" />

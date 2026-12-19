@@ -21,6 +21,7 @@ import { fakePopupMember, fakePopupRegions, trackFakeMember } from "./PopupInbox
 import PopupInboxView from "../PopupInboxView.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import InboxArrivalNotice from "./InboxArrivalNotice.vue";
+import * as workspace from "./inboxWorkspace";
 function request(id: string, project = "/project"): PopupInboxRequest {
   return { requestId: id, sequence: id.charCodeAt(0), project, source: "Codex", lang: "en", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
@@ -51,6 +52,178 @@ describe("shared popup navigation", () => {
     wrapper = mount(PopupInboxView, { attachTo: document.body, global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
     await flushPromises();
   }
+  describe("initial layout", () => {
+    const calls = (name: string) => mock.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
+    const transactions = () => mock.invoke.mock.calls.map(([name]) => name).filter(name =>
+      ["popup_inbox_layout", "popup_inbox_commit", "popup_inbox_finish"].includes(name));
+    const oneTransaction = ["popup_inbox_layout", "popup_inbox_commit", "popup_inbox_finish"];
+    function snapshot(requests: PopupInboxRequest[]) {
+      const original = mock.invoke.getMockImplementation()!;
+      mock.invoke.mockImplementation((command, ...args) =>
+        command === "popup_inbox_init" ? { recovered: false, requests } : original(command, ...args));
+      vi.stubGlobal("requestAnimationFrame", vi.fn());
+    }
+    function confirmation(): PopupInboxRequest {
+      return { ...request("c"), interaction: {
+        type: "confirm", request: { id: "c", title: "Review", context: [], detail: { summary: "", bodyMd: "" },
+          choices: [], presentation: { type: "singleSelectSubmit", submitLabel: "Continue" }, dismissActionId: "deny",
+          createdAtMs: 1, expiresAtMs: Date.now() + 60_000 },
+      } };
+    }
+
+    it("reports a slow initial page after switching away without taking back focus", async () => {
+      snapshot([request("c"), request("a")]);
+      mock.heldReady.add("c");
+      await start();
+      expect(calls("popup_show_window")).toEqual([{ requestId: "a" }]);
+      emit("popup-inbox-focus", "a");
+      await flushPromises();
+      mock.invoke.mockClear();
+      mock.scopes.get("c")!.ready("c");
+      await flushPromises();
+      expect(mock.invoke.mock.calls).toEqual([["popup_show_window", { requestId: "c" }]]);
+      expect(wrapper.get('[data-inbox-row="a"]').classes()).toContain("selected");
+    });
+
+    it("drops a deferred confirmation when it ends before its core finishes", async () => {
+      snapshot([confirmation(), request("a")]);
+      mock.heldReady.add("c");
+      await start();
+      const slow = mock.scopes.get("c")!;
+      expect(calls("confirm_popup_ready")).toEqual([]);
+      emit("popup-inbox-focus", "a");
+      await flushPromises();
+      emit("popup-inbox-terminal", { requestId: "c", winner: "phone" });
+      slow.ready("c");
+      await flushPromises();
+      expect(calls("confirm_popup_ready")).toEqual([]);
+      expect(calls("popup_show_window")).not.toContainEqual({ requestId: "c" });
+      expect(wrapper.find('[data-inbox-row="c"]').exists()).toBe(false);
+    });
+
+    it.each([
+      { focus: "n1", ended: ["n1"], survivor: "n2" },
+      { focus: "n2", ended: ["n1"], survivor: "n2" },
+      { focus: "n1", ended: ["n1", "n2"], survivor: "b" },
+    ])("commits a surviving snapshot page when $ended ends during preparation (focus $focus)", async ({ focus, ended, survivor }) => {
+      const notes = ["n1", "n2"].map(id => ({ ...note(id), agentKind: "codex", agentSessionId: "notes" }));
+      const original = mock.invoke.getMockImplementation()!;
+      mock.invoke.mockImplementation((command, ...args) => {
+        if (command === "popup_inbox_init") return { recovered: false, focusedRequestId: focus, requests: [...notes, request("b")] };
+        if (command === "popup_inbox_activate" && ended.includes(args[0].requestId)) throw "request is no longer pending";
+        return original(command, ...args);
+      });
+      mock.heldReady.add("n1");
+      await start();
+      expect(transactions()).toEqual([]);
+      for (const requestId of ended) emit("popup-inbox-terminal", { requestId, winner: "phone" });
+      await flushPromises();
+      expect(calls("popup_inbox_activate")).toEqual([{ requestId: survivor }]);
+      expect(transactions()).toEqual(oneTransaction);
+      const commands = mock.invoke.mock.calls.map(([name]) => name);
+      expect(commands.indexOf("popup_inbox_finish")).toBeLessThan(commands.indexOf("popup_show_window"));
+      const shown = new Set(calls("popup_show_window").map(call => call.requestId));
+      expect(shown).toEqual(new Set([survivor, "b"]));
+      expect(wrapper.get('[data-inbox-row="' + survivor + '"]').classes()).toContain("selected");
+      expect(wrapper.find(".inbox-error").exists()).toBe(false);
+    });
+
+    it("opens the next page when native activation reports expiry before the terminal event", async () => {
+      snapshot([request("a"), request("b")]);
+      const original = mock.invoke.getMockImplementation()!;
+      mock.invoke.mockImplementation((command, ...args) => {
+        if (command === "popup_inbox_activate" && args[0].requestId === "a") throw "request is no longer pending";
+        return original(command, ...args);
+      });
+      await start();
+      expect(calls("popup_inbox_activate")).toEqual([{ requestId: "a" }, { requestId: "b" }]);
+      expect(transactions()).toEqual(oneTransaction);
+      expect(calls("popup_show_window")).toContainEqual({ requestId: "b" });
+      expect(calls("popup_show_window")).not.toContainEqual({ requestId: "a" });
+      expect(wrapper.find(".inbox-error").exists()).toBe(false);
+    });
+
+    it("does not let queued core readiness bypass a failed initial layout commit", async () => {
+      snapshot([request("a"), confirmation(), request("b")]);
+      const original = mock.invoke.getMockImplementation()!;
+      mock.invoke.mockImplementation((command, ...args) => {
+        if (command === "popup_inbox_commit") throw "window unavailable";
+        return original(command, ...args);
+      });
+      await start();
+      expect(calls("popup_inbox_commit")).toHaveLength(1);
+      expect(calls("popup_show_window")).toEqual([]);
+      expect(calls("confirm_popup_ready")).toEqual([]);
+      expect(wrapper.find(".inbox-avatar.arriving").exists()).toBe(false);
+    });
+
+    it("finishes initialization and releases sibling arrivals after a confirmation expires", async () => {
+      snapshot([request("a"), confirmation(), request("b")]);
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+      const original = mock.invoke.getMockImplementation()!;
+      mock.invoke.mockImplementation((command, ...args) => command === "confirm_popup_ready"
+        ? Promise.reject("request is no longer pending") : original(command, ...args));
+      await start();
+      expect(calls("popup_show_window")).toContainEqual({ requestId: "b" });
+      expect((wrapper.vm as unknown as { loadingInitialSnapshot: boolean }).loadingInitialSnapshot).toBe(false);
+      expect(wrapper.get('[data-inbox-row="b"] .inbox-avatar').classes()).toContain("arriving");
+      emit("popup-inbox-presented", undefined);
+      await flushPromises();
+      expect(wrapper.get('[data-inbox-row="b"] .inbox-dot').classes()).toContain("unread");
+      expect(wrapper.find(".inbox-error").exists()).toBe(false);
+    });
+
+    it.each([true, false])("lays out a live first request once and waits for its hidden page (strong %s)", async strong => {
+      snapshot([]);
+      await start();
+      mock.heldReady.add("a");
+      emit("popup-inbox-show", strong ? request("a") : note("a"));
+      await flushPromises();
+      expect(transactions()).toEqual(oneTransaction);
+      expect(calls("popup_inbox_finish")).toEqual([{ revision: 1, arrival: strong }]);
+      expect(mock.nativeSync).toHaveBeenCalledExactlyOnceWith("a");
+      expect(calls("popup_show_window")).toEqual([]);
+      mock.scopes.get("a")!.ready("a");
+      await flushPromises();
+      expect(calls("popup_show_window")).toEqual([{ requestId: "a" }]);
+      expect(transactions()).toEqual(oneTransaction);
+    });
+
+    it("commits the full sidebar once before reporting readiness for every request", async () => {
+      snapshot([request("a"), request("b"), confirmation(), note("d")]);
+      mock.heldReady.add("a");
+      await start();
+      expect(transactions()).toEqual(oneTransaction);
+      expect(calls("popup_inbox_layout")[0].sidebar).toBe(true);
+      expect(calls("popup_inbox_finish")).toEqual([{ revision: 1, arrival: true }]);
+      expect(mock.nativeSync).toHaveBeenCalledExactlyOnceWith("a");
+      expect([...mock.scopes.keys()]).toEqual(["a"]);
+      expect(wrapper.findAll(".inbox-row.unread")).toHaveLength(3);
+      expect(calls("confirm_popup_ready")).toEqual([{ requestId: "c" }]);
+      expect(calls("popup_show_window").map(args => args.requestId).sort()).toEqual(["b", "c", "d"]);
+      const commands = mock.invoke.mock.calls.map(([name]) => name);
+      expect(commands.indexOf("popup_inbox_finish")).toBeLessThan(commands.indexOf("popup_show_window"));
+      expect(commands.indexOf("confirm_popup_ready")).toBeLessThan(mock.invoke.mock.calls.findIndex(
+        ([name, args]) => name === "popup_show_window" && args.requestId === "c"));
+      mock.scopes.get("a")!.ready("a");
+      await flushPromises();
+      expect(calls("popup_show_window").map(args => args.requestId).sort()).toEqual(["a", "b", "c", "d"]);
+    });
+
+    it("only builds the compact list while the workspace is enabled", async () => {
+      const compact = vi.spyOn(workspace, "compactList");
+      try {
+        await start();
+        emit("popup-inbox-show", request("c"));
+        await flushPromises();
+        expect(compact).not.toHaveBeenCalled();
+        emit("popup-inbox-mode", true);
+        await flushPromises();
+        expect(compact).toHaveBeenCalledOnce();
+        expect(calls("popup_workspace").pop().action.list.rows).toHaveLength(3);
+      } finally { compact.mockRestore(); }
+    });
+  });
   describe("closing a window with Notes", () => {
     const calls = (name: string) => mock.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
     const ack = { answers: [{ selectedOptions: ["Wire label"], userInput: "", images: [], files: [] }] };

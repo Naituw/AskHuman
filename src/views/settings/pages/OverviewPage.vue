@@ -25,7 +25,8 @@ const {
   modeReadError,
   modeBusy,
   piVersionLoading,
-  integrationLoading,
+  modeLoading,
+  secretsReady,
   channelCardState,
   channelIssueText,
   setupState,
@@ -52,7 +53,7 @@ const overview = computed(() =>
     modes: modes.value,
     modeReadError: modeReadError.value,
     piVersionLoading: piVersionLoading.value,
-    integrationLoading: integrationLoading.value,
+    modeLoading: modeLoading.value,
     channelState: channelCardState,
     channelIssue: channelIssueText,
     setup: setupState.value,
@@ -122,7 +123,7 @@ function run(item: PendingItem) {
       </button>
     </SRow>
   </SGroup>
-  <SCallout v-else tone="ok" data-testid="overview-all-good">
+  <SCallout v-else-if="secretsReady && (modeLoading.size === 0 || limits.everydayIntegrationsReadOnly)" tone="ok" data-testid="overview-all-good">
     <strong>{{ t("settings.ui.overview.allGood") }}</strong>
   </SCallout>
 
@@ -143,7 +144,7 @@ function run(item: PendingItem) {
           <span class="sx-stat-label">{{ tile.label }}</span>
         </span>
         <span class="sx-stat-value">
-          <span class="sx-stat-dot" :class="tile.tone"></span>{{ tile.value }}
+          <span v-if="tile.tone" class="sx-stat-dot" :class="tile.tone"></span>{{ tile.value }}
         </span>
         <span class="sx-stat-sub">{{ tile.sub }}</span>
       </button>

@@ -429,7 +429,8 @@ mod window {
                 let _ = window.close();
             }
             (Some(_), None) => {
-                if let Err(error) = open(app) {
+                let lang = *state.lang.lock().unwrap();
+                if let Err(error) = open(app, lang) {
                     eprintln!("away capsule: {error}");
                 }
             }
@@ -462,10 +463,10 @@ mod window {
         }
     }
 
-    fn open(app: &AppHandle) -> tauri::Result<()> {
+    fn open(app: &AppHandle, lang: crate::i18n::Lang) -> tauri::Result<()> {
         let (x, y) = initial_position(app).unwrap_or((0, 0));
-        let route = "index.html?view=away-capsule";
-        let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(route.into()))
+        let route = format!("secondary.html?view=away-capsule&lang={}", lang.code());
+        let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(route.as_str().into()))
             .title("AskHuman")
             .inner_size(INITIAL_SIZE.0, INITIAL_SIZE.1)
             .position(f64::from(x), f64::from(y))
@@ -480,7 +481,7 @@ mod window {
             .focused(false)
             .focusable(false)
             .accept_first_mouse(true);
-        let builder = crate::app::lock_window_navigation(builder, app.config(), route)?;
+        let builder = crate::app::lock_window_navigation(builder, app.config(), &route)?;
         let window = builder.build()?;
         note_own_move();
         harden(&window);

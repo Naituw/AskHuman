@@ -12,13 +12,12 @@ import {
   feishuDetectWait,
   feishuTest,
   openPath,
-  setupChannelStatus,
   slackDetectPrepare,
   slackDetectWait,
   slackTest,
   telegramTest,
 } from "../../lib/ipc";
-import type { ChannelIssue, SetupChannelStatus } from "../../lib/types";
+import type { ChannelIssue } from "../../lib/types";
 import {
   channelDef,
   channelSection,
@@ -37,7 +36,13 @@ export const MIN_POPUP_HEIGHT = 480;
  * overview, the setup wizard's remote step): the health is read when it turns true and polled
  * lightly until it turns false, so a page that has no use for it costs nothing.
  */
-export function useChannels(core: SettingsCore, watching: Ref<boolean> = ref(false)) {
+export function useChannels(
+  core: SettingsCore,
+  watching: Ref<boolean> = ref(false),
+  // Setup owns its own setup_channel_status rows and only needs the faults here.
+  readHealth: () => Promise<{ issues: ChannelIssue[]; connected: string[] | null }> =
+    async () => ({ issues: await channelHealth(), connected: null }),
+) {
   const { t, locale } = useI18n();
   const { config, persist } = core;
 
@@ -46,17 +51,13 @@ export function useChannels(core: SettingsCore, watching: Ref<boolean> = ref(fal
   // record by itself after a config change or the next successful operation, so the banner goes
   // away on its own). The same poll reads each channel's live connection for its status pill.
   const channelIssues = ref<ChannelIssue[]>([]);
-  const channelLive = ref<SetupChannelStatus[]>([]);
+  const channelLive = ref<string[] | null>(null);
   let channelHealthTimer: number | undefined;
 
   async function refreshChannelHealth() {
-    // The two reads are independent: a failing one only loses its own half of the picture.
-    const [issues, live] = await Promise.all([
-      channelHealth().catch(() => [] as ChannelIssue[]),
-      setupChannelStatus().catch(() => [] as SetupChannelStatus[]),
-    ]);
+    const { issues, connected } = await readHealth().catch(() => ({ issues: [], connected: null }));
     channelIssues.value = issues;
-    channelLive.value = live;
+    channelLive.value = connected;
   }
 
   /**
@@ -64,13 +65,14 @@ export function useChannels(core: SettingsCore, watching: Ref<boolean> = ref(fal
    * filled), whether the daemon holds a live connection for it, and its last unrecovered error.
    * `connected` is unknown (not "false") while no daemon runs, which reads as "enabled".
    */
-  function channelCardState(id: ChannelId): ChannelState {
+  function channelCardState(id: ChannelId): ChannelState | null {
+    if (!core.secretsReady.value) return null;
     const def = channelDef(id);
     const current = config.value;
     if (!def || !current) return "unconfigured";
     const enabled = channelSection(current, id).enabled === true;
     const configured = requiredFieldsFilled(def, current, core.secretsPresent.value);
-    const connected = channelLive.value.find((row) => row.id === id)?.connected ?? null;
+    const connected = channelLive.value?.includes(id) ?? null;
     return channelState({ enabled, configured, connected }, channelIssueText(id) !== null);
   }
 

@@ -61,6 +61,58 @@ describe("sessionMarkStore", () => {
     expect(markOf("claude", "s1")).toEqual({ glyph: "F", color: "blue", label: "前端" });
   });
 
+  it("shares a single load pair with subscribers arriving during and after the initial read", async () => {
+    const { watchSessionMarks, markOf } = await load();
+    const ipc = await import("./ipc");
+    let finish!: (value: typeof storedRemote) => void;
+    vi.mocked(ipc.sessionMarksRemoteLoad).mockImplementationOnce(() => {
+      remoteLoads++;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const first = watchSessionMarks();
+    await vi.advanceTimersByTimeAsync(0);
+    const second = watchSessionMarks();
+    await vi.advanceTimersByTimeAsync(0);
+    finish({ studio: { "claude:s1": mark("S", "teal") } });
+    await vi.advanceTimersByTimeAsync(0);
+    const third = watchSessionMarks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([loads, remoteLoads]).toEqual([1, 1]);
+    expect(markOf("claude", "s1", "studio")?.glyph).toBe("S");
+    first();
+    second();
+    third();
+    const stop = watchSessionMarks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([loads, remoteLoads]).toEqual([2, 2]);
+    stop();
+  });
+
+  it.each(["sessionMarksLoad", "sessionMarksRemoteLoad"] as const)(
+    "retries an initial %s failure once when more subscribers arrive",
+    async failed => {
+      const { watchSessionMarks, markOf } = await load();
+      const ipc = await import("./ipc");
+      storedRemote = { studio: { "claude:s1": mark("S", "teal") } };
+      const read = vi.mocked(ipc[failed]);
+      read.mockClear().mockRejectedValueOnce(new Error("not ready"));
+      const first = watchSessionMarks();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(markOf("claude", "s1", "studio")).toBeNull();
+      const second = watchSessionMarks();
+      const third = watchSessionMarks();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(markOf("claude", "s1")?.glyph).toBe("F");
+      expect(markOf("claude", "s1", "studio")?.glyph).toBe("S");
+      const fourth = watchSessionMarks();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(listeners).toHaveLength(1);
+      for (const stop of [first, second, third, fourth]) stop();
+    },
+  );
+
   it("knows no mark for a blank or an unknown session", async () => {
     const { watchSessionMarks, markOf } = await load();
     watchSessionMarks();

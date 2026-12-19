@@ -1,4 +1,4 @@
-//! Keep the popup document in place even when navigation bypasses DOM click handlers.
+//! Keep each window on its initial document even when navigation bypasses DOM click handlers.
 use tauri::{Config, Url};
 
 pub fn document_url(config: &Config, route: &str) -> tauri::Result<Url> {
@@ -32,8 +32,8 @@ pub fn allows(document: &Url, destination: &Url) -> bool {
     {
         return true;
     }
-    // Keep the complete route, including view/effect query parameters. Allowing every
-    // app-origin path would admit Tauri's SPA fallback and recreate the broken popup.
+    // Pin the chosen entry (index.html or secondary.html) and its complete query.
+    // Allowing every app-origin path would admit Tauri's SPA fallback.
     let mut destination = destination.clone();
     destination.set_fragment(None);
     &destination == document
@@ -44,25 +44,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_original_popup_route_can_load() {
+    fn each_window_can_only_load_its_original_document_and_query() {
         for base in [
             "tauri://localhost/",
             "http://tauri.localhost/",
             "http://localhost:5180/",
         ] {
-            for view in ["popup", "popup-inbox"] {
-                let document = Url::parse(base)
-                    .unwrap()
-                    .join(&format!("index.html?view={view}&effect=solid"))
-                    .unwrap();
+            for route in [
+                "index.html?view=popup&lang=en&effect=solid",
+                "index.html?view=popup-inbox&lang=zh&effect=solid",
+                "secondary.html?view=settings&lang=en&tab=agents%23title&effect=glass",
+                "secondary.html?view=interject&lang=zh&session=a%26b",
+                "secondary.html?view=popup-mini&lang=en&theme=dark",
+                "secondary.html?view=popup-flight",
+                "secondary.html?view=away-capsule&lang=en",
+            ] {
+                let document = Url::parse(base).unwrap().join(route).unwrap();
                 assert!(allows(&document, &document));
                 assert!(allows(&document, &document.join("#heading").unwrap()));
+                let mut other_entry = document.clone();
+                other_entry.set_path(if document.path() == "/index.html" {
+                    "/secondary.html"
+                } else {
+                    "/index.html"
+                });
+                assert!(!allows(&document, &other_entry));
                 for target in [
                     "/Users/test/My%20Report.md:82:5",
                     "docs/report.md#L8",
                     "index.html",
+                    "secondary.html",
                     "?view=settings",
                     "?view=popup-inbox",
+                    "?view=interject&lang=zh&session=other",
+                    "?view=popup&lang=en&effect=glass",
                     "https://example.com/",
                     "file:///Users/test/report.md",
                     "data:text/html,<h1>file</h1>",

@@ -64,6 +64,51 @@ describe("the popup's native window title (Windows / Linux)", () => {
     stop();
   });
 
+  it.each([false, true])("serializes writes across pages and keeps only the latest pending title (failure %s)", async fails => {
+    const use = await load(false);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const applied: (string | null)[] = [];
+    setTitle.mockImplementation(async title => {
+      if (title === "First") {
+        await gate;
+        if (fails) throw new Error("window busy");
+      }
+      applied.push(title);
+    });
+    const first = run(use, "First");
+    const second = run(use, "Second", false);
+    first.sessionTitle.value = "Renamed";
+    await nextTick();
+    first.isActive.value = false;
+    second.isActive.value = true;
+    await nextTick();
+    second.sessionTitle.value = "  ";
+    await nextTick();
+    expect(setTitle).toHaveBeenCalledExactlyOnceWith("First");
+    release();
+    await gate;
+    await nextTick();
+    expect(setTitle.mock.calls).toEqual([["First"], [null]]);
+    expect(applied).toEqual(fails ? [null] : ["First", null]);
+    first.stop();
+    second.stop();
+  });
+
+  it("drops a queued report when its page unmounts before the previous call finishes", async () => {
+    const use = await load(false);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    setTitle.mockReturnValueOnce(gate);
+    const page = run(use, "First");
+    page.sessionTitle.value = "Pending";
+    await nextTick();
+    page.stop();
+    release();
+    await gate;
+    expect(setTitle).toHaveBeenCalledExactlyOnceWith("First");
+  });
+
   it("stops reporting when the popup page goes away", async () => {
     const { sessionTitle, stop } = run(await load(false), "First");
     stop();

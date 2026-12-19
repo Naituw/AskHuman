@@ -2,14 +2,11 @@
 // 「新建 Agent 任务」窗口壳（spec gui-agent-task-launch）：表单主体在共享组件
 // `newtask/NewTaskForm.vue`（控制台内嵌版共用）。本层负责窗口 chrome、主题/语言、
 // URL 预选与 goto 事件、启动成功后自动关窗（G10）。
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useWindowListeners } from "./console/useWindowListeners";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { applyTheme } from "../lib/theme";
-import { applyLanguage } from "../i18n";
 import { newTaskInit, openConsoleTarget } from "../lib/ipc";
-import type { ThemeMode } from "../lib/types";
 import "../styles/workspace-shared.css";
 import NewTaskForm from "./newtask/NewTaskForm.vue";
 
@@ -40,40 +37,16 @@ async function onLaunched(targetHost?: string, agentKey?: string | null): Promis
   }
 }
 
-let unlistenSettings: UnlistenFn | null = null;
-let unlistenGoto: UnlistenFn | null = null;
-
-onMounted(async () => {
-  try {
-    const init = await newTaskInit();
-    applyTheme(init.theme);
-    applyLanguage(init.lang);
-  } catch {
-    /* 读取失败：保持兜底外观 */
-  }
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: string }>(
-    "settings-updated",
-    (e) => {
-      if (typeof e.payload.theme === "string") applyTheme(e.payload.theme);
-      if (typeof e.payload.language === "string") applyLanguage(e.payload.language);
-    }
-  );
-  // 窗口已开时带新预选再次打开（待办行入口）→ 整体重置到新预选。
-  unlistenGoto = await listen<{ project?: string | null; todo?: string | null; targetHost?: string | null }>(
-    "newtask-goto",
-    async (e) => {
-      await form.value?.applyPreselect(
-        e.payload.project ?? null,
-        e.payload.todo ?? null,
-        e.payload.targetHost ?? null,
-      );
-    }
-  );
-});
-
-onBeforeUnmount(() => {
-  unlistenSettings?.();
-  unlistenGoto?.();
+const init = newTaskInit();
+const { subscribe, followAppearance } = useWindowListeners();
+onMounted(() => {
+  void Promise.all([
+    followAppearance(init),
+    subscribe<{ project?: string | null; todo?: string | null; targetHost?: string | null }>(
+      "newtask-goto",
+      ({ payload }) => form.value?.applyPreselect(payload.project ?? null, payload.todo ?? null, payload.targetHost ?? null),
+    ),
+  ]).catch(err => console.warn("new-task listener failed", err));
 });
 </script>
 
@@ -84,6 +57,7 @@ onBeforeUnmount(() => {
     </header>
     <NewTaskForm
       ref="form"
+      :init="init"
       :initial-project="initialProject"
       :initial-todo="initialTodo"
       :initial-host="initialHost"

@@ -91,7 +91,10 @@ fn group_for(command: &str) -> Group {
     } else if command.ends_with("_test")
         || command.starts_with("ios_")
         || command.contains("_detect_")
-        || matches!(command, "detect_cancel" | "channel_health")
+        || matches!(
+            command,
+            "detect_cancel" | "channel_health" | "settings_channel_health"
+        )
     {
         Group::Channel
     } else if command.starts_with("agent_")
@@ -236,6 +239,8 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::file_icon_data_url,
         crate::commands::show_attachment_menu,
         crate::commands::get_settings,
+        crate::commands::get_settings_fast,
+        crate::commands::get_settings_secret_presence,
         crate::commands::quick_reply_defaults,
         crate::commands::save_settings,
         crate::preferences_sync::preference_sync,
@@ -329,6 +334,7 @@ fn channel(invoke: Invoke<Wry>) -> bool {
         crate::commands::slack_detect_wait,
         crate::commands::detect_cancel,
         crate::commands::channel_health,
+        crate::commands::settings_channel_health,
     ];
     handler(invoke)
 }

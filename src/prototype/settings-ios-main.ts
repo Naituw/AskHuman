@@ -15,6 +15,7 @@ import "../styles/controls.css";
 import "./settingsIos.css";
 import { i18n, ensureLocaleReady } from "../i18n";
 import { applyTheme } from "../lib/theme";
+import { emptyAgentMode } from "../views/settings/useIntegration";
 
 const DEFAULTS = `
 agentTasks.enabled = false
@@ -114,18 +115,25 @@ if (query.get("focus")) document.documentElement.classList.add("si-focus");
 const width = Number(query.get("w"));
 if (width >= 480) document.body.style.width = `${width}px`;
 
+const secretsPresent = {
+  dingdingSecret: false, feishuSecret: false, telegramToken: false,
+  slackBotToken: false, slackAppToken: false, iosBrokerPassword: false,
+};
+
 void mockWindows("settings");
 mockIPC(
   (cmd) => {
     switch (cmd) {
       case "get_settings":
-        return {
-          config: defaultConfig(),
-          secretsPresent: {
-            dingdingSecret: false, feishuSecret: false, telegramToken: false,
-            slackBotToken: false, slackAppToken: false, iosBrokerPassword: false,
-          },
-        };
+        return { config: defaultConfig(), secretsPresent: { ...secretsPresent } };
+      case "get_settings_fast":
+        return { config: defaultConfig(), secretsReady: false, everydayIntegrationsReadOnly: false };
+      case "get_settings_secret_presence":
+        return { ...secretsPresent };
+      case "agent_mode_status":
+        return emptyAgentMode();
+      case "settings_channel_health":
+        return { issues: [], connected: null };
       case "channel_health":
       case "setup_channel_status":
         return [];

@@ -85,6 +85,104 @@ describe("createCore: saving", () => {
     expect(core.savedTick.value).toBe(0);
   });
 
+  it("preserves an explicit clear queued while a pre-presence save is still in flight", async () => {
+    const core = createCore(false);
+    core.config.value = settings().config;
+    let finish!: () => void;
+    saveSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const write = core.persist();
+    core.secretsPresent.value.telegramToken = true;
+    core.secretsReady.value = true;
+    core.clearSecret("telegram");
+    finish();
+    await write;
+    expect(await core.flushSettings()).toBe(true);
+    expect(saveSettings.mock.calls[0][1].telegramToken).toEqual({ kind: "unchanged" });
+    expect(saveSettings.mock.calls[1][1].telegramToken).toEqual({ kind: "clear" });
+    expect(core.secretsPresent.value.telegramToken).toBe(false);
+  });
+
+  it("never sends or clears a partial password typed after two pre-presence saves", async () => {
+    const core = createCore(false);
+    core.config.value = settings().config;
+    let finish!: () => void;
+    saveSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    core.config.value.general.theme = "dark";
+    const first = core.persist();
+    core.config.value.general.language = "zh";
+    const second = core.persist();
+    core.secretsReady.value = true;
+    core.config.value.channels.ios.password = "partial";
+    finish();
+    await Promise.all([first, second]);
+    expect(saveSettings).toHaveBeenCalledTimes(2);
+    for (const [config, actions] of saveSettings.mock.calls) {
+      expect(actions.iosBrokerPassword).toEqual({ kind: "unchanged" });
+      expect(config.channels.ios.password).toBe("");
+    }
+    expect(core.config.value.channels.ios.password).toBe("partial");
+    core.config.value.channels.ios.password = "complete";
+    await core.persist();
+    expect(saveSettings.mock.calls[2][1].iosBrokerPassword).toEqual({ kind: "set", value: "complete" });
+    expect(core.config.value.channels.ios.password).toBe("");
+  });
+
+  it("finalizes only the saved field revisions, even when a draft returns to the same text", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    const { telegram, slack } = core.config.value.channels;
+    let finish!: () => void;
+    saveSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    telegram.botToken = "original";
+    slack.botToken = "saved";
+    const first = core.persist();
+    telegram.botToken = "next";
+    const second = core.persist();
+    telegram.botToken = "newer";
+    telegram.botToken = "next";
+    finish();
+    await Promise.all([first, second]);
+    expect(saveSettings.mock.calls[0][1].telegramToken).toEqual({ kind: "set", value: "original" });
+    expect(saveSettings.mock.calls[1][1].telegramToken).toEqual({ kind: "set", value: "next" });
+    expect(saveSettings.mock.calls[1][1].slackBotToken).toEqual({ kind: "unchanged" });
+    expect(telegram.botToken).toBe("next");
+    expect(slack.botToken).toBe("");
+    expect(core.secretsPresent.value.telegramToken).toBe(true);
+  });
+
+  it("preserves a replacement typed while a clear is being saved", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    core.secretsPresent.value.telegramToken = true;
+    let finish!: () => void;
+    saveSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    core.clearSecret("telegram");
+    core.config.value.channels.telegram.botToken = "replacement";
+    finish();
+    expect(await core.flushSettings()).toBe(true);
+    expect(core.secretsPresent.value.telegramToken).toBe(false);
+    expect(core.config.value.channels.telegram.botToken).toBe("replacement");
+    await core.persist();
+    expect(saveSettings.mock.calls[1][1].telegramToken).toEqual({ kind: "set", value: "replacement" });
+  });
+
+  it("keeps a failed revision available for a queued retry and consumes it only once", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    core.config.value.channels.slack.appToken = "retry";
+    saveSettings.mockRejectedValueOnce(new Error("save failed"));
+    const failed = core.persist();
+    const retry = core.persist();
+    const after = core.persist();
+    await expect(failed).rejects.toThrow("save failed");
+    await Promise.all([retry, after]);
+    expect(saveSettings.mock.calls.map(([, actions]) => actions.slackAppToken)).toEqual([
+      { kind: "set", value: "retry" }, { kind: "set", value: "retry" }, { kind: "unchanged" },
+    ]);
+    expect(core.config.value.channels.slack.appToken).toBe("");
+    expect(core.secretsPresent.value.slackAppToken).toBe(true);
+  });
+
   it("counts a save that only cleared a secret", async () => {
     const core = createCore();
     core.config.value = settings().config;

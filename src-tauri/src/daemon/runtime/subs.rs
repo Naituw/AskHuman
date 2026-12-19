@@ -69,6 +69,18 @@ pub(super) fn agents_snapshot_for_console(state: &Arc<ServerState>) -> serde_jso
 }
 
 pub(super) fn console_state_v7(state: &Arc<ServerState>) -> ipc::DesktopEvent {
+    console_state_with_local(
+        state,
+        agents_snapshot_for_console(state),
+        away_for_frame(state),
+    )
+}
+
+fn console_state_with_local(
+    state: &Arc<ServerState>,
+    agents: serde_json::Value,
+    away: Option<crate::daemon::away::AwaySnapshot>,
+) -> ipc::DesktopEvent {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let connected = ios_gateway(state).is_some_and(|g| g.broker_connected());
     let mut hosts = state.remote.hosts(connected);
@@ -89,8 +101,8 @@ pub(super) fn console_state_v7(state: &Arc<ServerState>) -> ipc::DesktopEvent {
             host_name: local_name,
             host_icon: local_icon,
             online: true,
-            agents: agents_snapshot_for_console(state),
-            away: away_for_frame(state).map(|a| serde_json::json!(a)),
+            agents,
+            away: away.map(|a| serde_json::json!(a)),
             receive_paused: false,
             broker_connected: connected,
             epoch: Some(state.started_at.to_string()),
@@ -116,18 +128,24 @@ pub(super) fn console_state_v7(state: &Arc<ServerState>) -> ipc::DesktopEvent {
 /// 向所有状态窗口推送一次 agent 全量快照（顺带剔除已断开的发送端）。
 /// agent 忙闲变化也影响菜单栏状态，故顺带刷新 TrayState。
 pub(super) fn broadcast_agents_state(state: &Arc<ServerState>) {
-    // 无订阅者时不构造快照（廉价早退）：新订阅者在订阅时自会拿到一份完整快照。
-    if has_agent_subs(state) {
-        let msg = ServerMsg::AgentsState {
-            agents: agents_snapshot_for_console(state),
-            away: away_for_frame(state),
-        };
-        if let Ok(mut subs) = state.agent_subs.lock() {
-            subs.retain(|tx| tx.send(msg.clone()).is_ok());
-        }
+    if !has_agent_subs(state) {
+        return ios_multiplex::RemoteBridge::publish_hosts(state);
     }
-    ios_multiplex::RemoteBridge::publish_hosts(state);
-    broadcast_tray_state(state);
+    // Share this broadcast's local picture only. New connections always get a fresh snapshot.
+    let agents = agents_snapshot_for_console(state);
+    let away = away_for_frame(state);
+    if let Ok(mut subs) = state.agent_subs.lock() {
+        subs.retain(|tx| {
+            tx.send(ServerMsg::AgentsState {
+                agents: agents.clone(),
+                away: away.clone(),
+            })
+            .is_ok()
+        });
+    }
+    ios_multiplex::RemoteBridge::publish_hosts_with(state, || {
+        console_state_with_local(state, agents, away)
+    });
 }
 
 /// 状态窗口订阅连接：注册发送端、立即推一次快照，随后专用写任务持续推送；读端接收

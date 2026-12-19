@@ -61,7 +61,7 @@ function settingsContext(id: AgentId, status: AgentModeStatus, piVersionProbing 
     AGENTS: [agent],
     modes: ref({ [id]: status } as Record<AgentId, AgentModeStatus>),
     modeReadError: ref<Partial<Record<AgentId, boolean>>>({}),
-    integrationLoading: ref(false),
+    modeLoading: ref(new Set<AgentId>()),
     piVersionLoading: ref(piVersionProbing),
     modeBusy: ref<Record<string, boolean>>({ [id]: false }),
     modeMessage: ref<Record<string, string | null>>({ [id]: null }),
@@ -333,7 +333,7 @@ describe("AgentPage", () => {
     it("shows a loading state instead of the groups while the integration status loads", () => {
       const { wrapper } = mountAgent("pi", modeStatus({ mode: "none" }), {
         change: (context) => {
-          context.integrationLoading.value = true;
+          context.modeLoading.value.add("pi");
         },
       });
       expect(wrapper.find("#integration-pi").exists()).toBe(false);

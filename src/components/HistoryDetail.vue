@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "./MarkdownContent.vue";
 import DeviceIcon from "./DeviceIcon.vue";
@@ -426,10 +426,6 @@ function openAnnotatedTarget(target: AttachmentAnnotationTarget) {
   }
 }
 
-onMounted(() => {
-  void preview.loadDragIcons();
-});
-
 onBeforeUnmount(() => {
   if (copiedSessionIdTimer) {
     clearTimeout(copiedSessionIdTimer);
@@ -565,7 +561,8 @@ const thumbs = images.urls;
       />
       <pre v-else-if="entry.message.text" class="plain-body" data-find-seg="message">{{ entry.message.text }}</pre>
 
-      <HistoryAttachments v-if="attachments.length" data-find-seg="files" :files="attachments" :offset="0" :images="images" :thumbs="thumbs" />
+      <HistoryAttachments v-if="attachments.length" data-find-seg="files" :files="attachments" :offset="0" :images="images" :thumbs="thumbs"
+        @pointerdown.left="preview.onAttachmentPointerDown" />
     </template>
 
     <!-- A note: what became of it. A reply keeps the way it reached the Agent. -->
@@ -576,7 +573,8 @@ const thumbs = images.urls;
           <span class="note-route">{{ t(`history.noteRoute.${noteReply.delivery}`) }}</span>
         </div>
         <pre v-if="noteReply.text.trim()" class="reply-text">{{ noteReply.text }}</pre>
-        <HistoryAttachments v-if="noteReply.attachments.length" :files="noteReply.attachments" :offset="attachments.length" :images="images" :thumbs="thumbs" />
+        <HistoryAttachments v-if="noteReply.attachments.length" :files="noteReply.attachments" :offset="attachments.length" :images="images" :thumbs="thumbs"
+          @pointerdown.left="preview.onAttachmentPointerDown" />
       </template>
       <p v-else class="note-received">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>

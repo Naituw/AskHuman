@@ -19,7 +19,7 @@ function input(over: Partial<NavStatusInput> = {}): NavStatusInput {
     modes: allNone(),
     modeReadError: {},
     piVersionLoading: false,
-    integrationLoading: false,
+    modeLoading: new Set(),
     channelState: () => "unconfigured",
     updateAvailable: false,
     ...over,
@@ -133,7 +133,7 @@ describe("buildNavStatus", () => {
     it("says nothing about the Agents before their status is read, rather than showing them all off", () => {
       const modes = allNone();
       modes.cursor = stale();
-      const status = buildNavStatus(input({ modes, integrationLoading: true }));
+      const status = buildNavStatus(input({ modes, modeLoading: new Set(AGENT_IDS) }));
       expect(status.counts).toEqual({});
       expect(status.attention.agents).toBeUndefined();
       expect(Object.keys(status.dots).some((address) => address.startsWith("agents/"))).toBe(false);

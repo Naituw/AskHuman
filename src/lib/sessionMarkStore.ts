@@ -23,6 +23,8 @@ let unlisten: UnlistenFn | null = null;
 let listening: Promise<void> | null = null;
 let burst: ReturnType<typeof setTimeout> | undefined;
 let lookup = 0;
+let initialized = false;
+let reading: Promise<void> | null = null;
 
 async function refresh(): Promise<void> {
   const token = ++lookup;
@@ -43,12 +45,22 @@ async function refresh(): Promise<void> {
   // An answer to an older read says nothing about what was written since.
   if (token !== lookup || !stored || typeof stored !== "object") return;
   sessionMarks.value = stored;
-  if (remote && typeof remote === "object") remoteSessionMarks.value = remote;
+  if (remote && typeof remote === "object") {
+    remoteSessionMarks.value = remote;
+    initialized = true;
+  }
 }
 
 function schedule(delayMs: number): void {
   clearTimeout(burst);
-  burst = setTimeout(() => void refresh(), delayMs);
+  burst = setTimeout(() => {
+    burst = undefined;
+    const read = refresh();
+    reading = read;
+    void read.finally(() => {
+      if (reading === read) reading = null;
+    });
+  }, delayMs);
 }
 
 function startListening(): void {
@@ -75,6 +87,10 @@ function startListening(): void {
 
 function stopListening(): void {
   clearTimeout(burst);
+  burst = undefined;
+  initialized = false;
+  reading = null;
+  lookup++;
   unlisten?.();
   unlisten = null;
   listening = null;
@@ -84,7 +100,8 @@ function stopListening(): void {
 export function watchSessionMarks(): () => void {
   users += 1;
   startListening();
-  schedule(0);
+  // Defer the first read past popup startup. Later subscribers share this window's live store.
+  if (!initialized && !reading && burst === undefined) schedule(0);
   let released = false;
   return () => {
     if (released) return;
@@ -171,7 +188,6 @@ export async function setSessionMark(
 export function resetSessionMarksForTest(): void {
   users = 0;
   stopListening();
-  lookup += 1;
   sessionMarks.value = {};
   remoteSessionMarks.value = {};
 }

@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   ctx: null as any,
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
-const ipc = vi.hoisted(() => ({ getSettings: vi.fn(), saveSettings: vi.fn() }));
+const ipc = vi.hoisted(() => ({ getSettingsFast: vi.fn(), saveSettings: vi.fn() }));
 const lazy = vi.hoisted(() => {
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
@@ -21,7 +21,8 @@ const lazy = vi.hoisted(() => {
 
 vi.mock("../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/ipc")>()),
-  getSettings: ipc.getSettings,
+  getSettingsFast: ipc.getSettingsFast,
+  getSettingsSecretPresence: async () => ({}),
   saveSettings: ipc.saveSettings,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -43,6 +44,8 @@ vi.mock("./settings/context", async (importOriginal) => {
         ...useSettingsRoute(everydayIntegrationsReadOnly, { page: "overview", child: "" }),
         ...createCore(),
         everydayIntegrationsReadOnly,
+        secretsPresent: ref({}),
+        secretsReady: ref(false),
         searchActive: ref(false),
         searchQuery: ref(""),
         runLoads: vi.fn(async () => {}),
@@ -80,7 +83,7 @@ let wrapper: VueWrapper | undefined;
 async function mountWindow(embedded?: { address: string }) {
   const payload = settings();
   payload.config.general.language = "en";
-  ipc.getSettings.mockResolvedValue(payload);
+  ipc.getSettingsFast.mockResolvedValue(payload);
   wrapper = mount(SettingsView, { props: { embedded }, attachTo: document.body, global: { plugins: [i18n] } });
   await flushPromises();
   return wrapper;

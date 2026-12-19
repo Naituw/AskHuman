@@ -223,19 +223,11 @@ export function useGeneralSettings(core: SettingsCore) {
 
   // 通用域初始化：历史条数、弹窗声音支持、Liquid Glass 支持探测。
   async function initGeneral() {
-    historyTotal.value = await historyCount();
-    try {
-      soundSupport.value = await popupSoundSupport();
-    } catch {
-      soundSupport.value = { kind: "none", names: [] };
-    }
-    if (isMac) {
-      try {
-        glassSupported.value = await isGlassSupported();
-      } catch {
-        glassSupported.value = false;
-      }
-    }
+    [historyTotal.value, soundSupport.value, glassSupported.value] = await Promise.all([
+      historyCount(),
+      popupSoundSupport().catch(() => ({ kind: "none" as const, names: [] })),
+      isMac ? isGlassSupported().catch(() => false) : false,
+    ]);
   }
 
   let generalReady = false;

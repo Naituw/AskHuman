@@ -38,7 +38,7 @@ export interface StatusTile {
   route: SettingsRoute;
   label: string;
   value: string;
-  tone: "ok" | "warn" | "muted";
+  tone: "ok" | "warn" | "muted" | null;
   sub: string;
 }
 
@@ -49,8 +49,8 @@ export interface OverviewInput {
   modes: Record<AgentId, AgentModeStatus>;
   modeReadError: Partial<Record<AgentId, boolean>>;
   piVersionLoading: boolean;
-  integrationLoading: boolean;
-  channelState: (id: ImChannelId) => ChannelState;
+  modeLoading: ReadonlySet<AgentId>;
+  channelState: (id: ImChannelId) => ChannelState | null;
   /** The channel's last unrecovered error, worded for the row (null when it has none). */
   channelIssue: (id: ImChannelId) => string | null;
   setup: SetupStatus | null;
@@ -70,7 +70,7 @@ const CHANNEL_ORDER: readonly ImChannelId[] = IM_CHANNEL_IDS;
 export function buildOverview(input: OverviewInput): Overview {
   const { t, config } = input;
   const agentsShown = !input.limits.everydayIntegrationsReadOnly;
-  const toUpdate = agentsShown && !input.integrationLoading ? agentsToUpdate(input) : [];
+  const toUpdate = agentsShown ? agentsToUpdate(input) : [];
   const pending: PendingItem[] = [];
 
   for (const agent of toUpdate) {
@@ -84,8 +84,8 @@ export function buildOverview(input: OverviewInput): Overview {
     });
   }
 
-  for (const id of CHANNEL_ORDER) {
-    const state = input.channelState(id);
+  const states = CHANNEL_ORDER.map(id => ({ id, state: input.channelState(id) }));
+  for (const { id, state } of states) {
     const name = routeLabel({ page: "remote", child: id }, t);
     const route: SettingsRoute = { page: "remote", child: id };
     if (state === "issue") {
@@ -153,7 +153,7 @@ export function buildOverview(input: OverviewInput): Overview {
     }),
   });
 
-  if (agentsShown && !input.integrationLoading) {
+  if (agentsShown && input.modeLoading.size === 0) {
     const integrated = AGENT_IDS.filter((id) => input.modes[id].mode !== "none").length;
     tiles.push({
       key: "agents",
@@ -168,10 +168,12 @@ export function buildOverview(input: OverviewInput): Overview {
     });
   }
 
-  const imReady = CHANNEL_ORDER.filter((id) => channelTone(input.channelState(id)) === "ok").length;
+  const imPending = states.some(({ state }) => state === null);
+  const imReady = states.filter(({ state }) => state !== null && channelTone(state) === "ok").length;
   const phoneOn = config.channels.ios.enabled;
   const remoteParts = [
-    imReady > 0 ? t("settings.ui.overview.imCount", { n: imReady }) : t("settings.ui.overview.imNone"),
+    imPending ? "…" :
+      imReady > 0 ? t("settings.ui.overview.imCount", { n: imReady }) : t("settings.ui.overview.imNone"),
   ];
   if (input.limits.supportsAgentTasks) {
     remoteParts.push(
@@ -183,7 +185,7 @@ export function buildOverview(input: OverviewInput): Overview {
     route: { page: "remote", child: "" },
     label: t("settings.ui.overview.tileRemote"),
     value: phoneOn ? t("settings.ui.overview.remoteOn") : t("settings.ui.overview.remoteOff"),
-    tone: phoneOn || imReady > 0 ? "ok" : "muted",
+    tone: phoneOn || imReady > 0 ? "ok" : imPending ? null : "muted",
     sub: remoteParts.join(" · "),
   });
 

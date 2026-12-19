@@ -1,5 +1,5 @@
 // Agent task settings: enable confirmation, readiness, and working-directory management.
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -22,6 +22,7 @@ import type {
 } from "../../lib/types";
 import { supportsAgentTasks } from "../../lib/platform";
 import type { SettingsCore } from "./context";
+import { AGENT_IDS } from "./nav";
 import type { ReadinessIssue } from "./readiness";
 import type { SettingsNav } from "./useSettingsRoute";
 
@@ -36,45 +37,56 @@ export const AGENT_INSTALL_DOCS: Record<AgentKind, string> = {
   dsh: "https://www.npmjs.com/package/@deepseek-ai/dsh",
 };
 
-export function useAgentTasks(core: SettingsCore, nav: Pick<SettingsNav, "navigate" | "gotoSettingsTarget">) {
+export function useAgentTasks(
+  core: SettingsCore,
+  nav: Pick<SettingsNav, "navigate" | "gotoSettingsTarget">,
+  tasksVisible: () => boolean,
+) {
   const { t } = useI18n();
   const { config, persist } = core;
 
   const taskWorkspaces = ref<AgentTaskWorkspace[]>([]);
-  const taskReadiness = ref<AgentTaskReadiness[]>([]);
+  const readiness = ref<AgentTaskReadiness[]>([]);
+  // Individual version probes must never make a channel claim that no Agent can start.
+  const taskReadiness = computed(() => readiness.value.length === AGENT_IDS.length ? readiness.value : []);
   const rexAvailable = ref<boolean | null>(null);
   const taskSettingsBusy = ref(false);
   const taskSettingsMessage = ref("");
   const workspacePanelOpen = ref(false);
   const workspaceMenuPath = ref<string | null>(null);
   let taskSettingsInflight: Promise<void> | null = null;
+  let readinessGeneration = 0;
   const readinessInflight = new Map<
     AgentKind,
     Promise<AgentTaskReadiness | undefined>
   >();
 
-  async function refreshTerminalStatus() {
+  async function refreshTerminalStatus(generation = readinessGeneration) {
     try {
       const status = await agentTaskTerminalStatus();
-      rexAvailable.value = status.rexAvailable;
+      if (generation === readinessGeneration) rexAvailable.value = status.rexAvailable;
     } catch {
-      rexAvailable.value = null;
+      if (generation === readinessGeneration) rexAvailable.value = null;
     }
   }
 
   async function refreshAgentTaskSettings(scan = false) {
+    const generation = readinessGeneration;
     taskSettingsBusy.value = true;
     taskSettingsMessage.value = "";
     try {
-      [taskWorkspaces.value, taskReadiness.value] = await Promise.all([
+      const [workspaces, items] = await Promise.all([
         agentTaskWorkspaces(scan),
         agentTaskReadiness({ force: scan }),
       ]);
-      await refreshTerminalStatus();
+      if (generation !== readinessGeneration) return;
+      taskWorkspaces.value = workspaces;
+      readiness.value = items;
+      await refreshTerminalStatus(generation);
     } catch (e) {
-      taskSettingsMessage.value = String(e);
+      if (generation === readinessGeneration) taskSettingsMessage.value = String(e);
     } finally {
-      taskSettingsBusy.value = false;
+      if (generation === readinessGeneration) taskSettingsBusy.value = false;
     }
   }
 
@@ -84,32 +96,41 @@ export function useAgentTasks(core: SettingsCore, nav: Pick<SettingsNav, "naviga
       await taskSettingsInflight;
       if (!force) return;
     }
-    const run = refreshAgentTaskSettings(force);
-    taskSettingsInflight = run.finally(() => {
+    const run = refreshAgentTaskSettings(force).finally(() => {
       if (taskSettingsInflight === run) taskSettingsInflight = null;
     });
-    await taskSettingsInflight;
+    taskSettingsInflight = run;
+    await run;
   }
 
-  // Probe a single agent (login-shell lookup + `--version`) instead of all five. Used by the
+  function invalidateAgentReadiness(kind: AgentKind) {
+    // A new visit must start its own read even if the previous batch is still running.
+    readinessGeneration++;
+    taskSettingsInflight = null;
+    readinessInflight.delete(kind);
+    readiness.value = readiness.value.filter(item => item.kind !== kind);
+    if (tasksVisible() && config.value?.agentTasks.enabled) void ensureAgentTaskSettings();
+    else taskSettingsBusy.value = false;
+  }
+
+  // Probe a single agent (login-shell lookup + `--version`) instead of all agents. Used by the
   // integration tab for the agents whose card reports a version requirement.
   async function ensureAgentReadiness(
     kind: AgentKind,
   ): Promise<AgentTaskReadiness | undefined> {
-    const existing = taskReadiness.value.find((item) => item.kind === kind);
+    const existing = readiness.value.find((item) => item.kind === kind);
     if (existing) return existing;
     const inflight = readinessInflight.get(kind);
     if (inflight) return inflight;
-    const run = (async () => {
-      const items = await agentTaskReadiness({ kind });
+    const tracked = agentTaskReadiness({ kind }).then(items => {
+      if (readinessInflight.get(kind) !== tracked) return undefined;
       const item = items.find((entry) => entry.kind === kind) ?? items[0];
       if (item) {
-        const rest = taskReadiness.value.filter((entry) => entry.kind !== kind);
-        taskReadiness.value = [...rest, item];
+        const rest = readiness.value.filter((entry) => entry.kind !== kind);
+        readiness.value = [...rest, item];
       }
       return item;
-    })();
-    const tracked = run.finally(() => {
+    }).finally(() => {
       if (readinessInflight.get(kind) === tracked) readinessInflight.delete(kind);
     });
     readinessInflight.set(kind, tracked);
@@ -268,6 +289,7 @@ export function useAgentTasks(core: SettingsCore, nav: Pick<SettingsNav, "naviga
     workspaceMenuPath,
     refreshAgentTaskSettings,
     ensureAgentTaskSettings,
+    invalidateAgentReadiness,
     ensurePiReadiness,
     ensureCodexReadiness,
     agentTasksConfirmOpen,

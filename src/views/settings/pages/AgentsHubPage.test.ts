@@ -40,7 +40,7 @@ function mountHub(options: Options = {}) {
     modes: ref(modes),
     modeReadError: ref<Partial<Record<AgentId, boolean>>>(options.readErrors ?? {}),
     piVersionLoading: ref(options.piVersionProbing ?? false),
-    integrationLoading: ref(options.loading ?? false),
+    modeLoading: ref(new Set(options.loading ? AGENT_DEFINITIONS.map(agent => agent.id) : [])),
     updateSummary: ref({ total: 0, rule: 0, hook: 0, mcp: 0, profiles: 0, ...options.update }),
     updateAllBusy: ref(options.updateAllBusy ?? false),
     updateAll: vi.fn(),
@@ -189,9 +189,9 @@ describe("AgentsHubPage", () => {
       expect(context.collaborationSummary).not.toHaveBeenCalledWith("antigravity");
     });
 
-    it("shows a loading state instead of the rows while the status loads", () => {
+    it("keeps the rows navigable without showing an uninstalled state during loading", () => {
       const { wrapper } = mountHub({ loading: true });
-      expect(wrapper.find('[data-testid^="agent-row-"]').exists()).toBe(false);
+      expect(rowOf(wrapper, "claude").text()).not.toContain(t("settings.integration.modeNone"));
       expect(wrapper.get("#agents-list").text()).toContain(t("common.loading"));
     });
   });

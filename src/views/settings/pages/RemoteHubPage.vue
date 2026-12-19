@@ -24,7 +24,7 @@ const config = computed(() => ctx.config.value!);
 const imRows = computed(() =>
   IM_CHANNEL_IDS.map((id) => {
     const state = channelCardState(id);
-    return { id, name: routeLabel({ page: "remote", child: id }, t), state, tone: channelTone(state) };
+    return { id, name: routeLabel({ page: "remote", child: id }, t), state, tone: state && channelTone(state) };
   }),
 );
 </script>
@@ -54,9 +54,10 @@ const imRows = computed(() =>
     >
       <template #lead><BrandBadge :id="row.id" :label="row.name" size="row" /></template>
       <SPill v-if="row.id === 'feishu'" tone="info" flat>{{ t("settings.channels.recommendedBadge") }}</SPill>
-      <SPill :tone="row.tone" dot flat :data-testid="`channel-state-${row.id}`">{{
+      <SPill v-if="row.tone" :tone="row.tone" dot flat :data-testid="`channel-state-${row.id}`">{{
         t(`settings.channels.state.${row.state}`)
       }}</SPill>
+      <span v-else aria-busy="true">…</span>
     </SRow>
   </SGroup>
 

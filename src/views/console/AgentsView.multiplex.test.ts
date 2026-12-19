@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import type { ConsoleHost, DesktopV7Client, DesktopV7Event, RemoteAgentView } from "../../lib/desktopV7";
 import AgentsView from "../AgentsView.vue";
+import InteractSlot from "./InteractSlot.vue";
+import { connectDesktopV7 } from "../../lib/desktopV7";
+import { listen } from "@tauri-apps/api/event";
 import InterjectView from "../InterjectView.vue";
 import SidebarHead from "./SidebarHead.vue";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
@@ -252,8 +255,12 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     const group = w.get(".group");
     expect(group.get(".proj-name").text()).toBe(name);
     await group.get(".plus-btn").trigger("click");
-    await flushPromises();
+    const header = w.get(".ws-head").element;
     expect(w.get(".ntp-proj").text()).toBe(name);
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(w.get(".ws-head").element).toBe(header);
     expect(w.get(".nt-locked-project").element.firstChild?.textContent?.trim()).toBe(name);
     expect(w.get(".nt-locked-path").text()).toBe(displayPath);
     await w.get(".nt-agent").trigger("click");
@@ -358,6 +365,274 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
   const localSession = {
     kind: "claude", sessionId: "s-same", title: "Local work", cwd: "/work/app", startedAt: 1, lastActivity: 2, state: "working",
   };
+  const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command);
+
+  it("keeps the loading state through early v7 snapshots, then shows the first local session", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    const checkLoading = () => {
+      expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
+      expect(w.find(".ws-sidebar .ws-spinner").exists()).toBe(true);
+      expect(w.text()).not.toMatch(/No Agents|No sessions|Disconnected/i);
+      expect(w.find('[data-testid="remote-host-offline-banner"]').exists()).toBe(false);
+    };
+    checkLoading();
+    await flushPromises();
+    checkLoading();
+    mocks.emitV7({ event: "consoleState", hosts: [] });
+    await flushPromises();
+    checkLoading();
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts().map(host => ({ ...host, brokerConnected: false })) });
+    await flushPromises();
+    checkLoading();
+    mocks.emitTauri("agents-updated", [{ ...localSession, lastActivity: 1_700_000_020 }]);
+    await flushPromises();
+    expect(w.get(".ws-head-title").text()).toBe("Local work");
+  });
+
+  it("waits for the host list after an empty local snapshot without flashing an empty page", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", []);
+    await flushPromises();
+    expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
+    expect(w.text()).not.toMatch(/No Agents|No sessions|Disconnected/i);
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    await flushPromises();
+    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+  });
+
+  it("keeps a requested remote session in loading until the initial local snapshot", async () => {
+    const previous = window.location.href;
+    try {
+      history.replaceState(null, "", "?targetHost=mac-a&session=s-same");
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      const hosts = sampleHosts();
+      hosts[1].online = hosts[1].brokerConnected = false;
+      mocks.emitV7({ event: "consoleState", hosts });
+      await flushPromises();
+      expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
+      expect(w.text()).not.toMatch(/No Agents|No sessions|Disconnected/i);
+      expect(w.find('[data-testid="remote-host-offline-banner"]').exists()).toBe(false);
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+      mocks.emitTauri("agents-updated", []);
+      await flushPromises();
+      expect(w.get(".ws-head-title").text()).toBe("Studio work");
+      expect(w.find('[data-testid="remote-host-offline-banner"]').exists()).toBe(false);
+    } finally {
+      history.replaceState(null, "", previous);
+    }
+  });
+
+  it.each(["disabled", "subscribe failed"])("finishes an empty startup with v7 %s", async failure => {
+    if (failure === "disabled") vi.mocked(connectDesktopV7).mockResolvedValueOnce(null);
+    else mocks.sendV7.mockRejectedValueOnce(new Error("subscription failed"));
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", []);
+    await flushPromises();
+    expect(w.find(".ws-main .ws-spinner").exists()).toBe(false);
+    expect(w.text()).toContain("No Agents tracked yet");
+  });
+
+  it("subscribes, loads sidebar extras and handles keys before init and v7 complete", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    let finishInit!: (value: unknown) => void;
+    let finishV7!: (value: DesktopV7Client | null) => void;
+    mocks.invoke.mockImplementation((cmd: string) => cmd === "agents_init"
+      ? new Promise(resolve => { finishInit = resolve; }) : invoke(cmd));
+    vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise(resolve => { finishV7 = resolve; }));
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    for (const name of ["agents_start_subscription", "new_task_projects", "todos_projects"]) {
+      expect(calls(name)).toHaveLength(1);
+    }
+    mocks.emitTauri("agents-updated", [localSession, { ...localSession, sessionId: "second", title: "Second", lastActivity: 1 }]);
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    await flushPromises();
+    expect(w.get(".ws-head-title").text()).toBe("Second");
+    finishInit(await invoke("agents_init"));
+    finishV7(null);
+    await flushPromises();
+  });
+
+  it("cleans up early and late listener registrations when another registration rejects", async () => {
+    const registration = vi.mocked(listen);
+    const original = registration.getMockImplementation()!;
+    let finish!: (off: () => void) => void;
+    const off = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      registration.mockImplementation((name, handler) => {
+        if (name === "agent-detail") return new Promise(resolve => { finish = resolve; });
+        if (name === "away-updated") return Promise.reject(new Error("unavailable"));
+        return original(name, handler);
+      });
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      await flushPromises();
+      expect(mocks.listeners.get("agents-updated")?.size).toBe(1);
+      w.unmount();
+      finish(off);
+      await flushPromises();
+      expect(off).toHaveBeenCalledOnce();
+      expect([...mocks.listeners.values()].every(handlers => !handlers.size)).toBe(true);
+      expect(calls("agents_start_subscription")).toHaveLength(0);
+    } finally {
+      registration.mockImplementation(original);
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps unchanged records stable and issues one peek even when switching changes pending state", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    const first = { ...localSession, currentTool: { name: "read", at: 2 } };
+    const second = { ...localSession, sessionId: "b", title: "Other", pendingInterject: true, lastActivity: 1 };
+    mocks.emitTauri("agents-updated", [first, second]);
+    await flushPromises();
+    const record = () => w.getComponent(InteractSlot).props("record");
+    const original = record();
+    mocks.invoke.mockClear();
+    for (let i = 0; i < 5; i++) {
+      mocks.emitTauri("agents-updated", structuredClone([first, second]));
+      await flushPromises();
+    }
+    expect(record()).toBe(original);
+    mocks.emitTauri("agents-updated", [{ ...second, lastActivity: 3 }, structuredClone(first)]);
+    await flushPromises();
+    expect(record()).toBe(original);
+    expect(calls("session_title_timeline")).toHaveLength(0);
+    expect(calls("interject_peek")).toHaveLength(0);
+    mocks.emitTauri("agents-goto", { session: "b" });
+    await flushPromises();
+    expect(calls("interject_peek")).toEqual([["interject_peek", { sessionId: "b" }]]);
+    expect(calls("session_title_timeline")).toHaveLength(1);
+    mocks.emitTauri("agents-updated", [first, { ...second, title: "Renamed" }]);
+    await flushPromises();
+    expect(record().title).toBe("Renamed");
+    expect(calls("session_title_timeline")).toHaveLength(2);
+    for (const event of ["history-updated", "history-titles-updated"]) {
+      mocks.invoke.mockClear();
+      mocks.emitTauri(event, null);
+      await flushPromises();
+      expect(calls("session_title_timeline")).toHaveLength(1);
+      expect(calls("interject_peek")).toHaveLength(0);
+    }
+    mocks.emitTauri("agents-updated", [first, { ...second, pendingInterject: false }]);
+    await flushPromises();
+    expect(calls("interject_peek")).toHaveLength(1);
+  });
+
+  it("keeps the composer and header in place while a lazy transcript loads and recovers on retry", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string) => cmd === "console_transcript"
+      ? Promise.resolve({ events: [{ type: "user", text: "Fetched" }], start: 0, total: 1, truncatedHead: false })
+      : invoke(cmd));
+    const load = vi.fn(() => { throw new Error("unavailable transcript chunk"); });
+    vi.doMock("./TranscriptPane.vue", load);
+    try {
+      const w = mount(AgentsView, {
+        global: { plugins: [createTestI18n()], config: { errorHandler: vi.fn() } },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", [localSession]);
+      await flushPromises();
+      expect(load).not.toHaveBeenCalled();
+      const header = w.get(".ws-head").element;
+      const composer = w.get("textarea").element;
+      await w.get('[data-testid="console-transcript-toggle"]').trigger("click");
+      expect(w.find(".ws-main .ws-place .ws-spinner").exists()).toBe(true);
+      await vi.dynamicImportSettled();
+      expect(load).toHaveBeenCalledOnce();
+      expect(w.get(".ws-head").element).toBe(header);
+      expect(w.get("textarea").element).toBe(composer);
+      vi.doUnmock("./TranscriptPane.vue");
+      await w.get(".ws-place .ws-btn").trigger("click");
+      await vi.dynamicImportSettled();
+      expect(w.get(".tx-user-text").text()).toBe("Fetched");
+      expect(w.get("textarea").element).toBe(composer);
+    } finally {
+      vi.doUnmock("./TranscriptPane.vue");
+    }
+  });
+
+  it("does not treat retained write steps as fresh edits when the detail window advances", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [localSession]);
+    await flushPromises();
+    const now = vi.spyOn(Date, "now").mockReturnValue(5000);
+    try {
+      const write = { kind: "write", object: "file.ts", state: "done" };
+      const read = { kind: "read", object: "other.ts", state: "done" };
+      const send = async (steps: typeof write[], stepsOmitted: number) => {
+        mocks.emitTauri("agent-detail", { sessionId: localSession.sessionId, steps, stepsOmitted, at: Date.now(), todos: [] });
+        await flushPromises();
+      };
+      mocks.invoke.mockClear();
+      await send([read, write], 0);
+      expect(calls("console_diff_stat")).toHaveLength(1);
+      now.mockReturnValue(9000);
+      await send([read, write, read], 0);
+      await send([write, read, read], 1);
+      expect(calls("console_diff_stat")).toHaveLength(1);
+      await send([read, read, write], 2);
+      expect(calls("console_diff_stat")).toHaveLength(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each([localSession.cwd, "/work/other"])("keeps a trailing Git refresh only within the same project when switching to %s", async cwd => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [localSession, { ...localSession, cwd, sessionId: "second", lastActivity: 1 }]);
+    await flushPromises();
+    const send = async (revision: string) => {
+      mocks.emitTauri("agent-detail", {
+        sessionId: localSession.sessionId, seq: 1, at: 100, todos: [], stepsOmitted: 0,
+        latestText: { id: "message", kind: "assistant", revision, truncated: false, text: "Editing" },
+        steps: [{ kind: "write", object: "file.ts", state: "done" }],
+      });
+      await flushPromises();
+    };
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      mocks.invoke.mockClear();
+      await send("one");
+      await vi.advanceTimersByTimeAsync(500);
+      await send("two");
+      await send("three");
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(calls("console_diff_stat")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls("console_diff_stat")).toHaveLength(2);
+      await send("three");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(calls("console_diff_stat")).toHaveLength(2);
+      await send("four");
+      await send("five");
+      mocks.emitTauri("agents-goto", { session: "second" });
+      await flushPromises();
+      expect(calls("console_diff_stat")).toHaveLength(cwd === localSession.cwd ? 3 : 4);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(calls("console_diff_stat")).toHaveLength(4);
+      expect(calls("console_diff_stat")[3]).toEqual(["console_diff_stat", { project: cwd }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])("keeps a New Task draft through a host jump and snapshot (prior selection: %s)", async selected => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);
@@ -366,6 +641,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     if (selected) mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
     await flushPromises();
     await w.get('[data-testid="new-task-button"]').trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
     await w.get("#nt-input").setValue("Keep this draft");
     await w.get('[data-testid="sidebar-toggle"]').trigger("click");
@@ -573,6 +849,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
       wrappers.push(w);
       await flushPromises();
+      mocks.emitTauri("agents-updated", []);
       const hosts = sampleHosts({ key: `${kind}:s-same`, kind, kindLabel: kind, state, canInterject: { ok: true } });
       mocks.emitV7({ event: "consoleState", hosts });
       mocks.emitTauri("agents-goto", { session: "s-same", targetHost: "mac-a" });

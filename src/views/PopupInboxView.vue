@@ -17,7 +17,7 @@ import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, confirmPopupReady, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -112,6 +112,8 @@ const flashed = ref(new Set<string>());
 const arriving = ref(new Set<string>());
 const arrivalNotice = ref<InstanceType<typeof InboxArrivalNotice> | null>(null);
 const pendingArrivals = new Set<string>();
+// Readiness belongs to the request, even when another layout replaces its transaction.
+const deferredArrivals = new Map<string, { show: PopupInboxRequest; strong: boolean }>();
 // Newcomers whose bubble plays although their body is already open: the small window opened onto them (C4).
 const shownArrivals = new Set<string>();
 let hostPresented = false;
@@ -250,7 +252,8 @@ let disposed = false;
 let tail = Promise.resolve();
 let nativePaused = false;
 const ordered = computed(() => inboxGroups(requests.value, groupOrder.value, compareInboxRequests).flatMap(group => group.requests));
-const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePresentation } = useInboxPresentation({
+const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePresentation,
+  activateInitial, claimReadyRepresentative, reportListed } = useInboxPresentation({
   // A covered workspace still owns its current visit. Visibility for receipts is checked separately.
   requests, view, look, visible: () => hostPresented && !loadingInitialSnapshot.value && look.value === "expanded"
     && view.value === "expanded" && !shifting.value && !motion.value && (!swap.value || swap.value.phase === "in"),
@@ -264,7 +267,7 @@ const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePre
   markSeen: id => {
     if (!persistent.value) markViewed(id);
   },
-  enqueue, nativeActivation, syncPreview: syncPresentedPreview, foreground: () => appActive.value,
+  enqueue, nativeActivation, syncPreview: syncAfterActivation, foreground: () => appActive.value,
 });
 const projectRows = (pending: readonly PopupInboxRequest[], order: readonly string[] = groupOrder.value,
   lock: HeldPage | null = held.value) => groupPages(pending, order, lock, {
@@ -475,7 +478,7 @@ const lossCategories = computed(() => discardCategories.filter(category => cance
 const cancelNoteCount = computed(() => cancelTargets.value.filter(target => target.acknowledgement).length);
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
-const compact = computed(() => compactList(projection.value.projects, droppableRows.value));
+const compact = computed(() => persistent.value ? compactList(projection.value.projects, droppableRows.value) : null);
 const workspaceExpanded = computed(() => mainOpen.value && !minimized.value);
 const workspaceFront = computed(() => workspaceExpanded.value && appActive.value);
 const filterDots = computed(() => {
@@ -492,8 +495,8 @@ const listUnread = computed(() => visibleProjects.value.some(group => group.rows
 const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
 let updatingList: Promise<unknown> = Promise.resolve();
 function updateCompact(arrival: string | null = null, delivery?: Delivery) {
-  if (!persistent.value) return;
   const list = compact.value;
+  if (!list) return;
   updatingList = updatingList.catch(() => {}).then(() => {
     if (disposed || !persistent.value) return;
     return workspace({ kind: "update", list, arrival, delivery, expanded: workspaceExpanded.value, animate: !reducedMotion() });
@@ -888,7 +891,7 @@ const drop = useInboxDrop({
   springBack: () => { void enqueue(async () => { carrying = true; try { await peekShrink(); } finally { carrying = false; } }); },
   fail: e => { error.value = String(e); dragLog.send({ action: "error" }); },
 });
-watch(compact, () => { if (persistent.value && !loadingInitialSnapshot.value) void updateCompact(); }, { flush: "post" });
+watch(compact, list => { if (list && !loadingInitialSnapshot.value) void updateCompact(); }, { flush: "post" });
 const visitKeyOf = (id: string | null) => id === null ? undefined : visitKeys.value.get(id);
 const previewOwnerOf = (key: string | undefined) => key === undefined ? null : previewIntents.get(key)?.ownerId ?? null;
 const presentedVisit = () => visitKeyOf(active.value);
@@ -974,6 +977,13 @@ function syncPresentedPreview(representative: string) {
     return nativePreviewSync.get(nativeSyncTarget(representative))?.();
   };
   return nativePending ? nativePending.then(sync) : sync();
+}
+
+// A representative change can invalidate either its arrival layout or a later reconciliation.
+let layoutInvalidated = false;
+async function syncAfterActivation(id: string) {
+  if (layoutInvalidated) await geometry();
+  else await syncPresentedPreview(id);
 }
 
 let pendingPreviewResize: (() => boolean) | undefined;
@@ -1133,6 +1143,8 @@ async function geometry(arrival = false, form: Form = {}) {
       // Force the pin to be applied before the native command changes WebKit's viewport.
       body?.getBoundingClientRect();
     }
+    const claim = claimReadyRepresentative();
+    if (claim) await claim;
     const representative = active.value;
     const visit = presentedVisit();
     const wantsPreview = previewWanted();
@@ -1171,13 +1183,23 @@ async function geometry(arrival = false, form: Form = {}) {
     }
     form.started?.();
     await invoke("popup_inbox_commit", { revision: prepared.revision, ...(form.animation ? { animation: form.animation } : {}) });
+    for (const { show, strong } of deferredArrivals.values()) {
+      if (strong && !terminals.has(show.requestId)) arrival = true;
+    }
     const finished = await invoke<InboxLayout | undefined>("popup_inbox_finish", { revision: prepared.revision, arrival });
     if (finished) allocation.value = finished;
-    return prepared;
+    layoutInvalidated = false;
   } catch (e) {
+    if (String(e) === "preview geometry changed") layoutInvalidated = true;
     if (prepared) await invoke("popup_inbox_finish", { revision: prepared.revision, arrival: false }).catch(() => {});
     throw e;
   }
+  if (deferredArrivals.size) {
+    const deferred = [...deferredArrivals.values()].map(item => item.show);
+    deferredArrivals.clear();
+    await reportArrivals(deferred);
+  }
+  return prepared;
 }
 // The page's requests as the pure model sees them. Requests whose end is already known (queued behind the current
 // work) are left out, except the one a decision is about (`keep`) or one that is about to be added (`without`).
@@ -1285,13 +1307,6 @@ function appActivity(inForeground: boolean) {
   }, LEAVE_GRACE_MS);
   timers.add(timer);
 }
-// Mount the newcomer hidden, wait until it can be answered, then open it: the small window must not reveal an empty body.
-async function openArrival(id: string, arrival: boolean) {
-  const timer = transitionClock();
-  try { await prepareRequest(id, timer); } finally { timer.cancel(); }
-  if (disposed || terminals.has(id) || !requests.value.some(r => r.requestId === id)) return;
-  await select(id, false, arrival);
-}
 // The footer / Sidebar "answer later" actions (C10, C11, C24). Marking only changes a display mark: nothing is
 // answered or cancelled, and a mark never survives the round.
 function markLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, true)); }
@@ -1345,22 +1360,60 @@ function prepareRow(id: string, timer: ReturnType<typeof transitionClock>) {
   const members = rowMembers(id);
   return members.length === 1 ? prepareRequest(id, timer) : Promise.all(members.map(member => prepareRequest(member, timer))).then(() => {});
 }
-async function awaitPage(id: string) {
+function pageDeadline() {
   const timer = transitionClock();
   void timer.wait(PAGE_READY_MS).then(waited => { if (waited) timer.cancel(); });
-  try { await prepareRow(id, timer); } finally { timer.cancel(); }
+  return timer;
 }
-async function select(requested: string, explicit = false, arrival = false, animate = false, deferShow = false) {
-  let id = pageController.rowOf(requested);
+async function awaitPage(id: string, shared?: ReturnType<typeof transitionClock>) {
+  const timer = shared ?? pageDeadline();
+  try { await prepareRow(id, timer); } finally { if (!shared) timer.cancel(); }
+}
+async function selectInitial(requested: string, explicit: boolean, arrival: boolean, deferShow: boolean) {
+  let timer: ReturnType<typeof transitionClock> | undefined;
+  try {
+    // Terminal facts arrive immediately, but their queue work cannot run until this batch finishes.
+    // Prefer another member of the same page, sharing the original deadline across successors.
+    while (requests.value.length && !disposed) {
+      const members = pageController.rowFor(requested)!.memberIds;
+      if (members.length > 1) await awaitPage(requested, timer ??= pageDeadline());
+      if (disposed) return;
+      for (const { requestId } of requests.value) if (terminals.has(requestId)) removeLocal(requestId);
+      if (!requests.value.length) break;
+      if (!terminals.has(requested) && await activateInitial(requested)) {
+        if (disposed) return;
+        await presentPage(requested, { explicit, arrival, deferShow });
+        return;
+      }
+      if (!requests.value.length) break;
+      if (terminals.has(requested)) {
+        requested = members.find(id => !terminals.has(id)) ?? requests.value[0].requestId;
+        explicit = false;
+      }
+    }
+    if (!disposed) await finishRound();
+  } finally { timer?.cancel(); }
+}
+async function select(requested: string, explicit = false, arrival = false, animate = false) {
+  const id = pageController.rowOf(requested);
   if (!requests.value.some(r => r.requestId === id)) return;
   rememberFocus();
   // R6/C9: opening a request from the small window expands it; the request keeps its mark.
-  const expanding = model.browse(collapseState(), id).effect === "expand";
-  if (rowMembers(id).length > 1) {
+  const expanding = view.value === "collapsed" && model.browse(collapseState(), id).effect === "expand";
+  // Prepare a strong arrival hidden, sharing one deadline with the rest of its row.
+  if ((expanding && arrival) || rowMembers(id).length > 1) {
     await awaitPage(id);
-    if (!requests.value.some(r => r.requestId === id)) return;
+    if (disposed || terminals.has(requested) || terminals.has(id) || !requests.value.some(r => r.requestId === id)) return;
+    // The deadline releases the queue. Keep the mini list usable until the arrival can actually be shown.
+    if (expanding && arrival && (!readyIds.has(requested) || !readyIds.has(id))) return;
   }
   if (await reconcilePresentation({ kind: "activate", id, requested }) === supersededActivation) return;
+  await presentPage(requested, { explicit, arrival, animate, expanding });
+}
+async function presentPage(requested: string, { explicit, arrival, animate, expanding, deferShow }: {
+  explicit: boolean; arrival: boolean; animate?: boolean; expanding?: boolean; deferShow?: boolean;
+}) {
+  let id = pageController.rowOf(requested);
   const left = animate && !expanding ? await leaveBody(id) : "none";
   if (left === "ended") {
     if (active.value) await syncPresentedPreview(active.value);
@@ -1499,15 +1552,31 @@ function toggleReviewSidebar() {
 function quietNote(show: PopupInboxRequest) {
   return show.interaction.type === "ask" && show.interaction.request.async === true && !show.interaction.request.noteAlert;
 }
-function append(show: PopupInboxRequest) {
-  if (!persistent.value && !requests.value.length) {
-    deferredPin = pinPreference && quietNote(show);
+function liveDelivery(show: PopupInboxRequest) {
+  return show.origin?.kind !== "remote" || !show.origin.fromSnapshot;
+}
+async function applyDeferredPin() {
+  await getCurrentWindow().setAlwaysOnTop(true);
+  pin.value = true;
+}
+function withSessionTitle(show: PopupInboxRequest) {
+  return { ...show, agentSessionTitle: sessionTitles.get(show.requestId) ?? show.agentSessionTitle };
+}
+function insertInitial(pending: readonly PopupInboxRequest[]) {
+  if (!persistent.value) {
+    deferredPin = pinPreference && quietNote(pending[0]);
     pin.value = deferredPin ? false : pinPreference;
+    sidebar.value = pending.length > 1;
   }
+  groupOrder.value = [...new Set([...groupOrder.value, ...pending.map(show => show.project)])];
+  requests.value = pending.map(withSessionTitle);
+}
+function append(show: PopupInboxRequest) {
+  if (!requests.value.length) return insertInitial([show]);
   reconcilePresentation({ kind: "beforeAdd", show });
   if (!groupOrder.value.includes(show.project)) groupOrder.value.push(show.project);
-  requests.value.push({ ...show, agentSessionTitle: sessionTitles.get(show.requestId) ?? show.agentSessionTitle });
-  if (!persistent.value && requests.value.length > 1) sidebar.value = true;
+  requests.value.push(withSessionTitle(show));
+  if (!persistent.value) sidebar.value = true;
 }
 function canRaise() {
   return raiseOnAsk.value && !workspaceFront.value && !blocked.value && !miniPeek && !drop.dragging.value;
@@ -1529,9 +1598,32 @@ async function notifyWorkspace(show: PopupInboxRequest) {
   await updateCompact(id, quiet ? "quiet" : "normal");
 }
 
+async function reportArrivals(shows: readonly PopupInboxRequest[]) {
+  await Promise.all(shows.map(show => {
+    const id = show.requestId;
+    if (terminals.has(id)) return;
+    // Keep an unfinished page mounted across workspace selection changes.
+    const preparing = members.has(id) && !readyIds.has(id);
+    if (preparing) preparedIds.value.add(id);
+    return reportListed(show, preparing);
+  }));
+  if (persistent.value) return;
+  for (const { requestId } of shows) if (arriving.value.has(requestId)) pendingArrivals.add(requestId);
+  flushArrivals();
+}
+
+function interruptArrivals(shows: readonly PopupInboxRequest[], strong: boolean, error: unknown): never {
+  for (const show of shows) {
+    if (String(error) === "preview geometry changed" && !terminals.has(show.requestId)) {
+      deferredArrivals.set(show.requestId, { show, strong: strong && !quietNote(show) && liveDelivery(show) });
+    } else cancelArrival(show.requestId);
+  }
+  throw error;
+}
+
 async function add(show: PopupInboxRequest, arrival = true) {
   if (terminals.has(show.requestId)) return;
-  if (show.origin?.kind === "remote" && show.origin.fromSnapshot) arrival = false;
+  arrival &&= liveDelivery(show);
   const previousRow = active.value === null ? undefined : pageController.rowFor(active.value);
   const existing = requests.value.findIndex(r => r.requestId === show.requestId);
   const fresh = existing < 0 || earlyArrivals.delete(show.requestId);
@@ -1548,39 +1640,29 @@ async function add(show: PopupInboxRequest, arrival = true) {
   if (declaration && await declaration === supersededActivation) return;
   if (!fresh) return;
   const strong = arrival && !quietNote(show);
-  if (!persistent.value && strong && deferredPin) {
-    await getCurrentWindow().setAlwaysOnTop(true);
-    pin.value = true;
-  }
+  if (!persistent.value && strong && deferredPin) await applyDeferredPin();
   const first = active.value === null;
-  if (first) await select(show.requestId);
-  if (persistent.value && arrival) await notifyWorkspace(show);
   // C4: the small window opens onto a live newcomer (a primary request); wake snapshots stay collapsed.
-  const opened = strong && view.value === "collapsed";
-  if (opened) await openArrival(show.requestId, arrival);
-  // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
-  if (opened && arrival) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
-  const animate = arrival && !persistent.value && unreadArrival(show.requestId);
-  if (animate) arriving.value.add(show.requestId);
-  await nextTick();
-  // Ready means that an answer surface exists, including navigation to unopened confirmations.
-  if (show.interaction.type === "confirm") await confirmPopupReady(show.requestId);
-  if (show.requestId !== active.value) await popupShowWindow(show.requestId);
-  if (opened) {
-    if (animate) { pendingArrivals.add(show.requestId); flushArrivals(); }
-    return;
-  }
-  if (arrival) {
-    try {
-      if (view.value === "collapsed") mini.value = smallWindow();
+  const shouldOpen = strong && view.value === "collapsed";
+  try {
+    if (first || shouldOpen) await select(show.requestId, false, strong);
+    if (disposed || terminals.has(show.requestId)) return;
+    const opened = shouldOpen && view.value === "expanded";
+    if (persistent.value && arrival) await notifyWorkspace(show);
+    // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
+    if (opened) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
+    if (arrival && !persistent.value && unreadArrival(show.requestId)) arriving.value.add(show.requestId);
+    await nextTick();
+    if (!first && !opened) {
+      if (arrival && view.value === "collapsed") mini.value = smallWindow();
       await geometry(strong);
       await nextTick();
-      if (animate && unreadArrival(show.requestId)) { pendingArrivals.add(show.requestId); flushArrivals(); }
-      else if (!persistent.value) cancelArrival(show.requestId);
-    } catch (e) { cancelArrival(show.requestId); throw e; }
-  } else await geometry();
+    }
+    await reportArrivals([show]);
+  } catch (e) { interruptArrivals([show], strong, e); }
 }
 function removeLocal(id: string) {
+  deferredArrivals.delete(id);
   cancelArrival(id);
   sessionTitles.delete(id);
   const key = visitKeys.value.get(id);
@@ -1681,6 +1763,7 @@ async function handleHostReload(handoffId: string) {
 }
 async function finishRound() {
   miniPeek = null;
+  layoutInvalidated = false;
   pendingArrivals.clear(); shownArrivals.clear(); arriving.value.clear(); arrivalNotice.value?.clear(); hostPresented = false;
   reconcilePresentation({ kind: "idle" });
   if (!persistent.value) { sidebar.value = false; sidebarWidth.value = 0; }
@@ -2578,9 +2661,8 @@ onMounted(async () => {
     // A fresh cold host may receive a burst before its WebView subscribes. Restored
     // or already-presented snapshots keep their unread state without replaying it.
     const initialArrival = !snapshot.recovered && !snapshot.reloaded && !hostPresented;
-    const fresh = persistent.value && initialArrival ? snapshot.requests.filter(r =>
-      !terminals.has(r.requestId) && !requests.value.some(old => old.requestId === r.requestId)
-      && (r.origin?.kind !== "remote" || !r.origin.fromSnapshot)) : [];
+    const fresh = initialArrival ? snapshot.requests.filter(r =>
+      !terminals.has(r.requestId) && liveDelivery(r) && !requests.value.some(old => old.requestId === r.requestId)) : [];
     const liveIds = new Set(snapshot.requests.map(r => r.requestId));
     const rv = snapshot.reloadView;
     if (rv) {
@@ -2594,33 +2676,44 @@ onMounted(async () => {
     const preferredFocus = snapshot.focusedRequestId
       ?? (rv?.activeRequestId && liveIds.has(rv.activeRequestId) ? rv.activeRequestId : null)
       ?? (rv?.lastBrowsed && liveIds.has(rv.lastBrowsed) ? rv.lastBrowsed : null);
-    const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: preferredFocus,
-      open: async (pending, id, explicit) => {
-        pending.forEach(append);
-        if (deferredPin && pending.some(r => !quietNote(r))) pin.value = true;
-        await select(id, explicit && explicitFocus, false, false, restoreCollapsed);
-        if (restoreCollapsed && requests.value.length > 0 && view.value === "expanded") {
-          await shrink(active.value, true);
-          if (active.value && readyIds.has(active.value)) {
-            await reconcilePresentation({ kind: "showReady", id: active.value });
+    const reveal = () => settingsTarget.value || snapshot.focusedRequestId != null || snapshot.restoreFocus;
+    const newestAsk = persistent.value && !reveal() && !rv?.workspace && canRaise()
+      ? fresh.filter(r => !quietNote(r)).sort(compareInboxRequests).pop() : undefined;
+    // Install the whole list before selecting, so the first commit already has the final sidebar and preview.
+    const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: preferredFocus ?? newestAsk?.requestId,
+      insert: insertInitial,
+      open: async (pending, id, hasQuestionAndNotes) => {
+        const arrivals = persistent.value || hasQuestionAndNotes ? [] : fresh;
+        const strong = arrivals.some(r => !quietNote(r));
+        if (deferredPin && strong) await applyDeferredPin();
+        else if (deferredPin && hasQuestionAndNotes) pin.value = true;
+        for (const request of arrivals) arriving.value.add(request.requestId);
+        try {
+          // Selection cancels the flights of the opened row's members.
+          await selectInitial(id, explicitFocus && id === preferredFocus, strong, restoreCollapsed);
+          if (disposed || active.value === null) return;
+          if (restoreCollapsed && view.value === "expanded") {
+            await shrink(active.value, true);
+            if (active.value && readyIds.has(active.value)) {
+              await reconcilePresentation({ kind: "showReady", id: active.value });
+            }
           }
-        }
-        for (const request of pending) {
-          if (terminals.has(request.requestId)) continue;
-          if (request.interaction.type === "confirm") await confirmPopupReady(request.requestId);
-          if (request.requestId !== active.value) await popupShowWindow(request.requestId);
-        }
+          await reportArrivals(pending);
+        } catch (e) { interruptArrivals(pending, strong, e); }
       },
     });
-    if (opening) await opening;
-    else for (const request of snapshot.requests) await add(request, initialArrival && !persistent.value);
-    loadingInitialSnapshot.value = false;
+    try {
+      if (opening) await opening;
+      else for (const request of snapshot.requests) await add(request, initialArrival && !persistent.value);
+    } finally {
+      loadingInitialSnapshot.value = false;
+    }
     if (!opening && preferredFocus) {
       await reconcilePresentation({ kind: "snapshotFocus", id: preferredFocus, open: id => select(id, explicitFocus) });
     }
     if (persistent.value) {
       secondary.value.clear();
-      if (settingsTarget.value || snapshot.focusedRequestId != null || snapshot.restoreFocus) {
+      if (reveal()) {
         await updateCompact();
         await revealWorkspace();
       } else if (rv?.workspace) {
@@ -2628,7 +2721,6 @@ onMounted(async () => {
         await updateCompact();
         await workspace({ kind: "resume", open: rv.workspace.open, minimized: minimized.value, mini: !!rv.workspace.mini });
       } else if (fresh.length) {
-        const newestAsk = canRaise() && fresh.filter(r => !quietNote(r)).sort(compareInboxRequests).pop();
         if (newestAsk) {
           await notifyWorkspace(newestAsk);
           for (const r of fresh) {

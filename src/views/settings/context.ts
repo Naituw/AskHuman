@@ -2,9 +2,9 @@
 // `createSettingsContext()` and provides them; the pages and their parts take what they need with
 // `useSettingsContext()`. The type is inferred from what `createSettingsContext` returns, so there
 // is no giant interface to keep in step by hand.
-import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
+import { computed, inject, provide, ref, toRef, watch, type InjectionKey, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { saveSettings } from "../../lib/ipc";
+import { saveSettings, settingsChannelHealth } from "../../lib/ipc";
 import { preferenceSnapshot, refreshPreferences } from "../../lib/preferenceSync";
 import type {
   AppConfig,
@@ -37,20 +37,34 @@ export interface SettingsCore {
   config: Ref<AppConfig | null>;
   everydayIntegrationsReadOnly: Ref<boolean>;
   secretsPresent: Ref<SecretsPresent>;
+  secretsReady: Ref<boolean>;
   persist: () => Promise<void>;
 }
 
-type ClearedKey =
-  | "dingding"
-  | "feishu"
-  | "telegram"
-  | "slackBot"
-  | "slackApp"
-  | "iosBroker";
+const secretKeys = {
+  dingding: "dingdingSecret",
+  feishu: "feishuSecret",
+  telegram: "telegramToken",
+  slackBot: "slackBotToken",
+  slackApp: "slackAppToken",
+  iosBroker: "iosBrokerPassword",
+} as const;
+
+type SecretKey = keyof SecretActions;
+const secretFields: Record<SecretKey, (channels: AppConfig["channels"]) => Ref<string>> = {
+  dingdingSecret: c => toRef(c.dingding, "clientSecret"),
+  feishuSecret: c => toRef(c.feishu, "appSecret"),
+  telegramToken: c => toRef(c.telegram, "botToken"),
+  slackBotToken: c => toRef(c.slack, "botToken"),
+  slackAppToken: c => toRef(c.slack, "appToken"),
+  iosBrokerPassword: c => toRef(c.ios, "password"),
+};
 
 // Shared with the setup wizard window, which must save, hide and clear secrets exactly like the
 // settings window does.
-export function createCore() {
+export function createCore(initialSecretsReady = true) {
+  // Setup loads config and presence together. Settings paints before the second read finishes.
+  const secretsReady = ref(initialSecretsReady);
   const config = ref<AppConfig | null>(null);
   let baseline: Record<string, string> = {};
   // A second toggle can match the old baseline while the first write is in flight.
@@ -82,31 +96,27 @@ export function createCore() {
     slackAppToken: false,
     iosBrokerPassword: false,
   });
-  const secretCleared = ref({
-    dingding: false,
-    feishu: false,
-    telegram: false,
-    slackBot: false,
-    slackApp: false,
-    iosBroker: false,
-  });
-  const SECRET_PLACEHOLDER = "••••••••";
-  // Counts the saves that went through, so the page bar can say "saved" each time one does.
-  const savedTick = ref(0);
-
-  // Build a secret's edit intent: a typed value wins (set); else an explicit clear; else unchanged.
-  function secretActionFor(value: string, cleared: boolean): SecretAction {
-    if (value && value.length > 0) return { kind: "set", value };
-    if (cleared) return { kind: "clear" };
-    return { kind: "unchanged" };
+  // Each input or explicit clear creates a distinct revision, even if the text is retyped.
+  type Edits = Partial<Record<SecretKey, { action: SecretAction }>>;
+  const edits: Edits = {};
+  for (const key of Object.values(secretKeys)) {
+    watch(
+      () => config.value && secretFields[key](config.value.channels).value,
+      value => { edits[key] = value ? { action: { kind: "set", value } } : undefined; },
+      { flush: "sync" },
+    );
   }
+  const SECRET_PLACEHOLDER = "••••••••";
+  const savedTick = ref(0);
 
   // Changes also come from blur handlers. The host must be able to wait for the
   // final write and leave the same form mounted when it fails.
   const saveError = ref("");
   let pending: Promise<void> | null = null;
   function persist(): Promise<void> {
-    const write = pending ? pending.then(save, save) : save();
+    const captured = secretsReady.value ? { ...edits } : {};
+    const writeCaptured = () => save(captured);
+    const write = pending ? pending.then(writeCaptured, writeCaptured) : writeCaptured();
     pending = write;
     void write.then(() => settle(""), error => settle(String(error)));
     function settle(error: string) {
@@ -122,81 +132,53 @@ export function createCore() {
     return !saveError.value;
   }
 
-  async function save() {
+  async function save(captured: Edits) {
     if (!config.value) return;
+    // Keep non-secret preferences current, but never send a later draft in the config payload.
     const c = config.value.channels;
-    const actions: SecretActions = {
-      dingdingSecret: secretActionFor(
-        c.dingding.clientSecret,
-        secretCleared.value.dingding
-      ),
-      feishuSecret: secretActionFor(c.feishu.appSecret, secretCleared.value.feishu),
-      telegramToken: secretActionFor(
-        c.telegram.botToken,
-        secretCleared.value.telegram
-      ),
-      slackBotToken: secretActionFor(
-        c.slack.botToken,
-        secretCleared.value.slackBot
-      ),
-      slackAppToken: secretActionFor(
-        c.slack.appToken,
-        secretCleared.value.slackApp
-      ),
-      iosBrokerPassword: secretActionFor(
-        c.ios.password,
-        secretCleared.value.iosBroker
-      ),
+    const channels = {
+      ...c,
+      dingding: { ...c.dingding },
+      feishu: { ...c.feishu },
+      telegram: { ...c.telegram },
+      slack: { ...c.slack },
+      ios: { ...c.ios },
     };
+    const actions = {} as SecretActions;
+    for (const key of Object.values(secretKeys)) {
+      const action = captured[key]?.action ?? { kind: "unchanged" };
+      actions[key] = action;
+      secretFields[key](channels).value = action.kind === "set" ? action.value : "";
+    }
     const snapshot = preferenceSnapshot(config.value);
     const changed = Object.keys(snapshot).filter(key => snapshot[key] !== baseline[key]);
     const design = windowDesignEdited.value ? config.value.general.newWindowDesign : undefined;
-    await saveSettings(config.value, actions, design === undefined ? changed : [...changed, "general.newWindowDesign"]);
+    await saveSettings(
+      { ...config.value, channels },
+      actions,
+      design === undefined ? changed : [...changed, "general.newWindowDesign"],
+    );
     if (design === config.value.general.newWindowDesign) windowDesignEdited.value = false;
     for (const key of changed) baseline[key] = snapshot[key];
     savedTick.value += 1;
-    // Reflect the saved state: a set secret becomes a "Saved" placeholder, a cleared one becomes
-    // empty. Wipe the field so the secret is never re-sent on subsequent saves.
-    finalizeSecret(actions.dingdingSecret, "dingdingSecret", "dingding");
-    finalizeSecret(actions.feishuSecret, "feishuSecret", "feishu");
-    finalizeSecret(actions.telegramToken, "telegramToken", "telegram");
-    finalizeSecret(actions.slackBotToken, "slackBotToken", "slackBot");
-    finalizeSecret(actions.slackAppToken, "slackAppToken", "slackApp");
-    finalizeSecret(actions.iosBrokerPassword, "iosBrokerPassword", "iosBroker");
-  }
-
-  function finalizeSecret(
-    action: SecretAction,
-    presentKey: keyof SecretsPresent,
-    clearedKey: ClearedKey
-  ) {
-    if (!config.value) return;
-    if (action.kind === "set") secretsPresent.value[presentKey] = true;
-    else if (action.kind === "clear") secretsPresent.value[presentKey] = false;
-    if (action.kind !== "unchanged") {
-      const c = config.value.channels;
-      if (clearedKey === "dingding") c.dingding.clientSecret = "";
-      else if (clearedKey === "feishu") c.feishu.appSecret = "";
-      else if (clearedKey === "slackBot") c.slack.botToken = "";
-      else if (clearedKey === "slackApp") c.slack.appToken = "";
-      else if (clearedKey === "iosBroker") c.ios.password = "";
-      else c.telegram.botToken = "";
+    for (const key of Object.values(secretKeys)) {
+      const revision = captured[key];
+      if (!revision || revision.action.kind === "unchanged") continue;
+      secretsPresent.value[key] = revision.action.kind === "set";
+      // Other queued saves of this revision no longer need to write it. A failed save leaves it intact.
+      revision.action = { kind: "unchanged" };
+      if (edits[key] === revision) {
+        edits[key] = undefined;
+        secretFields[key](c).value = "";
+      }
     }
-    secretCleared.value[clearedKey] = false;
   }
 
-  // "Clear" button: drop the saved secret (deletes the keychain entry on save) and re-persist so
-  // the daemon reloads with the secret gone.
-  function clearSecret(channel: ClearedKey) {
-    if (!config.value) return;
-    const c = config.value.channels;
-    if (channel === "dingding") c.dingding.clientSecret = "";
-    else if (channel === "feishu") c.feishu.appSecret = "";
-    else if (channel === "slackBot") c.slack.botToken = "";
-    else if (channel === "slackApp") c.slack.appToken = "";
-    else if (channel === "iosBroker") c.ios.password = "";
-    else c.telegram.botToken = "";
-    secretCleared.value[channel] = true;
+  function clearSecret(channel: keyof typeof secretKeys) {
+    if (!config.value || !secretsReady.value) return;
+    const key = secretKeys[channel];
+    secretFields[key](config.value.channels).value = "";
+    edits[key] = { action: { kind: "clear" } };
     persist();
   }
 
@@ -207,6 +189,7 @@ export function createCore() {
     windowDesignEdited,
     everydayIntegrationsReadOnly,
     secretsPresent,
+    secretsReady,
     SECRET_PLACEHOLDER,
     savedTick,
     persist,
@@ -218,24 +201,24 @@ export function createCore() {
 
 export function createSettingsContext(embedded?: { address: string; onNavigate: () => void; restart: () => void }) {
   const { t } = useI18n();
-  const core = createCore();
+  const core = createCore(false);
   const nav = useSettingsRoute(core.everydayIntegrationsReadOnly,
     embedded && resolveSettingsTarget(embedded.address)?.route, embedded?.onNavigate);
   const general = useGeneralSettings(core);
   const updates = useAboutUpdates(embedded);
-  const tasks = useAgentTasks(core, nav);
+  const tasks = useAgentTasks(core, nav, () => routeAddress(nav.route.value) === "remote/tasks");
   const integration = useIntegration(core, tasks);
   // Channel state is shown on the remote pages and on the overview, so it is read only while one is open.
   const channelsWatched = computed(
     () => nav.route.value.page === "remote" || nav.route.value.page === "overview",
   );
-  const channels = useChannels(core, channelsWatched);
+  const channels = useChannels(core, channelsWatched, settingsChannelHealth);
   const setup = useSetupStatus();
 
   function runLoad(load: SettingsLoad): Promise<void> {
     switch (load.type) {
       case "integration-status":
-        return integration.ensureIntegration();
+        return integration.ensureIntegration(load.agent);
       case "pi-version":
         return integration.ensurePiVersion();
       case "codex-version":
@@ -250,7 +233,13 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
   }
 
   async function runLoads(loads: SettingsLoad[]): Promise<void> {
-    await Promise.all(loads.map(runLoad));
+    // Window-wide badges start with the page but never hold up an unrelated jump.
+    const page = pageLoads(nav.route.value, nav.limits.value);
+    await Promise.all(loads.map(load => {
+      const read = runLoad(load);
+      if ("background" in load && load.background) return;
+      return page.some(item => item.type === load.type) ? read : undefined;
+    }));
   }
 
   /** Start what a place needs (it is cheap to call again: each load is guarded by its own state). */

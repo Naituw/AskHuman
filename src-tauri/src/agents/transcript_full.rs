@@ -7,7 +7,7 @@ use super::AgentKind;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Max bytes read from a transcript file (prefer tail when larger).
@@ -204,12 +204,7 @@ pub fn load_events(kind: AgentKind, session_id: &str) -> Result<TranscriptDoc, S
     }
     let path =
         transcript_path(kind, session_id).ok_or_else(|| "transcript not found".to_string())?;
-    let mut doc = load_path(kind, &path)?;
-    // Grok chat_history has no per-line times; backfill from sibling updates.jsonl when present.
-    if kind == AgentKind::Grok {
-        grok_backfill_times(path.parent(), &mut doc.events);
-    }
-    Ok(doc)
+    load_path(kind, &path)
 }
 
 /// Latest real user prompt in a session that has a reliable unix timestamp (seconds → ms).
@@ -267,7 +262,7 @@ fn last_timestamped_user_prompt_from_path(kind: AgentKind, path: &Path) -> Optio
         push_full(kind, &v, &mut events, &mut open_tools);
     }
     if kind == AgentKind::Grok {
-        grok_backfill_times(path.parent(), &mut events);
+        grok_backfill_times(path.parent(), &mut events, LAST_USER_PROMPT_SCAN_BYTES);
     }
     last_user_prompt_from_events(&events)
 }
@@ -554,7 +549,7 @@ pub fn load_path(kind: AgentKind, path: &Path) -> Result<TranscriptDoc, String> 
     }
     // Grok: chat_history has no timestamps — try sibling updates.jsonl.
     if kind == AgentKind::Grok {
-        grok_backfill_times(path.parent(), &mut events);
+        grok_backfill_times(path.parent(), &mut events, MAX_READ_BYTES);
     }
     Ok(TranscriptDoc {
         events,
@@ -565,21 +560,23 @@ pub fn load_path(kind: AgentKind, path: &Path) -> Result<TranscriptDoc, String> 
 
 /// Grok: assign times from `updates.jsonl` (`params._meta.agentTimestampMs` / `timestamp`)
 /// onto User/Assistant/Tool events in order of appearance.
-fn grok_backfill_times(session_dir: Option<&Path>, events: &mut [TranscriptEvent]) {
+fn grok_backfill_times(session_dir: Option<&Path>, events: &mut [TranscriptEvent], max_bytes: u64) {
     let Some(dir) = session_dir else {
         return;
     };
     let path = dir.join("updates.jsonl");
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Ok(file) = fs::File::open(path) else {
         return;
     };
+    // Updates match events by position from the start. A tail read would shift their timestamps.
+    let updates = BufReader::new(file.take(max_bytes));
     let mut user_ts: Vec<u64> = Vec::new();
     let mut asst_ts: Vec<u64> = Vec::new();
     let mut tool_ts: Vec<u64> = Vec::new();
     // agent_message_chunk fires many times per turn — take first ms of each contiguous run.
     let mut last_kind = String::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+    for line in updates.lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let su = v
@@ -644,7 +641,9 @@ fn read_lines_bounded(path: &Path, max_bytes: u64) -> Result<(Vec<String>, bool)
     let start = len.saturating_sub(max_bytes);
     f.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    f.take(max_bytes)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&buf);
     let mut lines: Vec<String> = text.lines().map(|s| s.to_string()).collect();
     if truncated_head && !lines.is_empty() {
@@ -2288,6 +2287,54 @@ mod tests {
             writeln!(file, "{line}").unwrap();
         }
         file
+    }
+
+    #[test]
+    fn grok_loaders_use_each_update_once_and_keep_explicit_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let root = dir.path().join(&session);
+        fs::create_dir(&root).unwrap();
+        let path = root.join("chat_history.jsonl");
+        fs::write(
+            &path,
+            r#"{"type":"user","content":"First"}
+{"type":"assistant","content":"Checking","tool_calls":[{"name":"read"}]}
+{"type":"assistant","content":"Finished","timestamp":105}
+{"type":"user","content":"Still waiting for a timestamp"}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("updates.jsonl"),
+            r#"{"params":{"update":{"sessionUpdate":"user_message_chunk"},"_meta":{"agentTimestampMs":101234}}}
+{"params":{"update":{"sessionUpdate":"agent_message_chunk"}},"timestamp":102}
+{"params":{"update":{"sessionUpdate":"agent_message_chunk"}},"timestamp":103}
+{"params":{"update":{"sessionUpdate":"tool_call"}},"timestamp":104}"#,
+        )
+        .unwrap();
+        crate::agents::session_paths::register(
+            AgentKind::Grok,
+            &session,
+            path.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+
+        let doc = load_events(AgentKind::Grok, &session).unwrap();
+        assert_eq!(doc, load_path(AgentKind::Grok, &path).unwrap());
+        let times: Vec<_> = doc
+            .events
+            .iter()
+            .map(|e| event_json(e)["at"].as_u64())
+            .collect();
+        assert_eq!(times, [Some(101), Some(102), Some(104), Some(105), None]);
+        assert_eq!(
+            last_timestamped_user_prompt(AgentKind::Grok, &session),
+            Some(LastUserPrompt {
+                text: "First".into(),
+                at_ms: 101_000
+            })
+        );
     }
 
     fn codex_response_user(timestamp: &str, text: &str) -> Value {

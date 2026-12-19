@@ -2,7 +2,7 @@
 // 完整会话视图（spec gui-agent-console C14）：进入定位最新、每页 200 条向上分页
 // （滚动位置锚定）、AskHuman 结构化问答卡（多问题 Q1/Qn 子块、长 message 折叠）。
 // 本组件自身是滚动容器（占满详情区正文）。
-import { nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { consoleTranscript } from "../../lib/ipc";
@@ -19,16 +19,17 @@ const props = defineProps<{
   fetchRemote?: (cursor: string | null, generation: number) => Promise<RemoteTranscriptPage>;
 }>();
 
-const events = ref<TranscriptEventJson[]>([]);
-/** 已加载窗口首事件的绝对下标。 */
+const events = shallowRef<TranscriptEventJson[]>([]);
+// Remote cursors have no absolute index. Count backwards from the first page into negative keys.
 const start = ref(0);
 const total = ref(0);
 const truncatedHead = ref(false);
 const remoteCursor = ref<string | null>(null);
 const loading = ref(false);
+const opening = computed(() => loading.value && !events.value.length);
 const error = ref("");
 const root = ref<HTMLElement | null>(null);
-const stickToBottom = ref(true);
+let stickToBottom = true;
 let loadGeneration = 0;
 
 // 长 message 折叠：按事件绝对下标记录展开态。
@@ -50,20 +51,24 @@ async function loadLatest(): Promise<void> {
   loading.value = true;
   error.value = "";
   remoteCursor.value = null;
+  events.value = [];
+  expanded.value.clear();
+  start.value = total.value = 0;
+  truncatedHead.value = false;
+  prependDistance = null;
+  readingAnchor = null;
+  changes.clear();
+  stickToBottom = true;
   try {
     if (props.hostId && props.hostId !== "local" && props.fetchRemote) {
       const page = await props.fetchRemote(null, gen);
       if (gen !== loadGeneration) return;
       if (page.error) {
         error.value = page.error;
-        events.value = [];
-        total.value = 0;
         return;
       }
       events.value = page.events;
-      start.value = 0;
       total.value = page.events.length;
-      truncatedHead.value = false;
       remoteCursor.value = page.nextCursor ?? null;
     } else {
       const page = await consoleTranscript(props.kind, props.sessionId, null);
@@ -73,9 +78,7 @@ async function loadLatest(): Promise<void> {
       total.value = page.total;
       truncatedHead.value = page.truncatedHead;
     }
-    await nextTick();
-    if (root.value) root.value.scrollTop = root.value.scrollHeight; // 进入即定位到最新
-    stickToBottom.value = true;
+    scheduleScroll();
   } catch (err) {
     if (gen === loadGeneration) error.value = String(err);
   } finally {
@@ -90,10 +93,8 @@ async function loadOlder(): Promise<void> {
   if (isRemote && !remoteCursor.value) return;
   const gen = loadGeneration;
   loading.value = true;
-  const el = root.value;
-  const prevHeight = el?.scrollHeight ?? 0;
-  const prevTop = el?.scrollTop ?? 0;
   try {
+    let older: TranscriptEventJson[];
     if (isRemote && props.fetchRemote) {
       const page = await props.fetchRemote(remoteCursor.value, gen);
       if (gen !== loadGeneration) return;
@@ -101,22 +102,23 @@ async function loadOlder(): Promise<void> {
         error.value = page.error;
         return;
       }
-      events.value = [...page.events, ...events.value];
-      total.value = events.value.length;
+      older = page.events;
+      start.value -= older.length;
+      total.value += older.length;
       remoteCursor.value = page.nextCursor ?? null;
-      await nextTick();
-      if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
     } else {
       const page = await consoleTranscript(props.kind, props.sessionId, start.value);
       if (gen !== loadGeneration) return;
-      events.value = [...page.events, ...events.value];
+      older = page.events;
       start.value = page.start;
       total.value = page.total;
       truncatedHead.value = page.truncatedHead;
-      await nextTick();
-      // 锚定：新内容插入顶部后，视野停在原内容处。
-      if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
     }
+    // Read the anchor when the page arrives: the reader can scroll during the request.
+    const el = root.value;
+    if (el) prependDistance = el.scrollHeight - el.scrollTop;
+    events.value = [...older, ...events.value];
+    scheduleScroll();
   } catch (err) {
     if (gen === loadGeneration) error.value = String(err);
   } finally {
@@ -137,44 +139,94 @@ function thinkingSnippet(text: string): string {
   return one.length < text.length ? `${one}…` : one;
 }
 
+let prependDistance: number | null = null;
+let readingAnchor: { row: Element; offset: number } | null = null;
+const list = ref<HTMLElement | null>(null);
+let scrollQueued = false;
+const changes = new Map<HTMLElement, number>();
+
+// Markdown announces a resize after layout. Remember the first visible row while scrolling,
+// before an image above it can grow across the viewport edge.
+function captureReadingAnchor(el: HTMLElement) {
+  const rows = list.value?.children;
+  if (!rows?.length) return null;
+  const top = el.getBoundingClientRect().top;
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+    else hi = mid;
+  }
+  const row = rows[lo];
+  if (!row) return null;
+  const offset = row.getBoundingClientRect().top - top;
+  return offset < el.clientHeight ? { row, offset } : null;
+}
+
 function onScroll(): void {
   const element = root.value;
   if (!element) return;
-  stickToBottom.value =
-    element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+  stickToBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+  readingAnchor = stickToBottom ? null : captureReadingAnchor(element);
+}
+
+function scheduleScroll(): void {
+  if (scrollQueued) return;
+  scrollQueued = true;
+  // Markdown hydrates on nextTick. Include those child updates in the same pre-paint adjustment.
+  void nextTick(() => queueMicrotask(flushScroll));
+}
+
+function flushScroll(): void {
+  scrollQueued = false;
+  const el = root.value;
+  if (!el) return;
+  if (prependDistance !== null) {
+    el.scrollTop = el.scrollHeight - prependDistance;
+    prependDistance = null;
+  } else if (stickToBottom) {
+    el.scrollTop = el.scrollHeight;
+  } else if (readingAnchor) {
+    const offset = readingAnchor.row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    if (offset !== readingAnchor.offset) el.scrollTop += offset - readingAnchor.offset;
+  } else if (changes.size) {
+    const top = el.getBoundingClientRect().top;
+    let offset = 0;
+    for (const [child, delta] of changes) {
+      if (child.getBoundingClientRect().bottom - Math.max(0, delta) <= top) offset += delta;
+    }
+    if (offset) el.scrollTop += offset;
+  }
+  changes.clear();
 }
 
 function onMarkdownUpdated(event: Event): void {
-  const element = root.value;
-  if (!element) return;
-  if (stickToBottom.value) {
-    void nextTick(() => {
-      if (root.value) root.value.scrollTop = root.value.scrollHeight;
-    });
-    return;
+  if (prependDistance !== null) return;
+  if (!stickToBottom && !readingAnchor) {
+    const delta = (event as CustomEvent<{ heightDelta?: number }>).detail?.heightDelta;
+    const child = event.target as HTMLElement;
+    if (!delta) return;
+    changes.set(child, (changes.get(child) ?? 0) + delta);
   }
-
-  const detail = (event as CustomEvent<{ heightDelta?: number }>).detail;
-  const delta = detail?.heightDelta ?? 0;
-  const changed = event.target as HTMLElement | null;
-  if (!delta || !changed) return;
-  const viewport = element.getBoundingClientRect();
-  const changedRect = changed.getBoundingClientRect();
-  if (changedRect.bottom <= viewport.top) element.scrollTop += delta;
+  scheduleScroll();
 }
 
-onMounted(loadLatest);
-watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], loadLatest);
+watch([() => props.hostId, () => props.kind, () => props.sessionId, () => props.agentKey], loadLatest, { immediate: true });
+onBeforeUnmount(() => { loadGeneration++; });
 </script>
 
 <template>
   <div
     ref="root"
     class="tx-root"
+    :class="{ 'ws-place': opening }"
+    :aria-busy="loading"
     @scroll.passive="onScroll"
     @markdown-content-updated="onMarkdownUpdated"
   >
-    <div class="tx-bar">
+    <span v-if="opening" class="ws-spinner" />
+    <div v-else-if="!error" class="tx-bar">
       <span class="tx-count">{{
         t("console.tx.loaded", { loaded: events.length, total })
       }}</span>
@@ -182,7 +234,7 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
 
     <div v-if="error" class="tx-error">{{ t("console.tx.error") }} · {{ error }}</div>
 
-    <div class="tx-top">
+    <div v-if="!opening" class="tx-top">
       <button v-if="start > 0" class="load-btn" :disabled="loading" @click="loadOlder">
         {{ t("console.tx.loadOlder", { n: Math.min(200, start), r: start }) }}
       </button>
@@ -194,7 +246,7 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
       <span v-if="loading" class="tx-begin">{{ t("console.tx.loading") }}</span>
     </div>
 
-    <div class="tx-list">
+    <div v-if="events.length" ref="list" class="tx-list">
       <template v-for="(e, i) in events" :key="start + i">
         <div v-if="e.type === 'user'" class="tx-user">
           <div class="tx-user-head">
@@ -272,8 +324,12 @@ watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], lo
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 0 var(--ws-gutter, 23px) 18px;
   background: var(--ws-paper);
+}
+.tx-root.ws-place {
+  padding: 0;
 }
 .tx-root::-webkit-scrollbar {
   width: var(--ws-scrollbar, 11px);

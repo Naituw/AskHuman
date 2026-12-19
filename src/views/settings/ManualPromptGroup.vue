@@ -50,7 +50,7 @@ const variants = computed<{ value: "cli" | "mcp"; label: string; disabled: boole
         :label="t('settings.integration.promptTitle')"
         @change="setPromptVariant"
       />
-      <button class="btn" type="button" @click="copyPrompt">
+      <button class="btn" type="button" :disabled="!prompt" @click="copyPrompt">
         {{ promptCopied ? t("settings.integration.copied") : t("settings.integration.copy") }}
       </button>
       <template #below>

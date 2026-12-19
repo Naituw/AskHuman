@@ -14,6 +14,8 @@ describe("unread ripple lifecycle", () => {
   let media: { matches: boolean; addListener: ReturnType<typeof vi.fn>; removeListener: ReturnType<typeof vi.fn> };
   let frames: Map<number, FrameRequestCallback>;
   const active = ref(true);
+  const observeIntersection = vi.fn();
+  const observeResize = vi.fn();
   const disconnectIntersection = vi.fn();
   const disconnectResize = vi.fn();
 
@@ -33,17 +35,18 @@ describe("unread ripple lifecycle", () => {
     vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
     media = { matches: false, addListener: vi.fn(callback => { motionChange = callback; }), removeListener: vi.fn() };
     vi.stubGlobal("matchMedia", () => media);
+    observeIntersection.mockClear(); observeResize.mockClear();
     disconnectIntersection.mockClear(); disconnectResize.mockClear();
     vi.stubGlobal("IntersectionObserver", class {
       constructor(callback: IntersectionObserverCallback) {
         visible = value => callback([{ isIntersecting: value } as IntersectionObserverEntry], {} as IntersectionObserver);
       }
-      observe() {}
+      observe = observeIntersection;
       disconnect = disconnectIntersection;
     });
     vi.stubGlobal("ResizeObserver", class {
       constructor(callback: () => void) { resize = callback; }
-      observe() {}
+      observe = observeResize;
       disconnect = disconnectResize;
     });
   });
@@ -60,6 +63,34 @@ describe("unread ripple lifecycle", () => {
     const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback(now));
   }
   const style = () => (wrapper.find(".inbox-unread-ripple").element as HTMLElement).style;
+
+  it("does no observer, listener or measurement work on read rows and detaches on every read", async () => {
+    active.value = false;
+    const listen = vi.spyOn(document, "addEventListener");
+    const remove = vi.spyOn(document, "removeEventListener");
+    start();
+    expect(observeIntersection).not.toHaveBeenCalled();
+    expect(observeResize).not.toHaveBeenCalled();
+    expect(media.addListener).not.toHaveBeenCalled();
+    expect(listen.mock.calls.some(([type]) => type === "visibilitychange")).toBe(false);
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled();
+    for (const cycle of [1, 2]) {
+      active.value = true;
+      await wrapper.vm.$nextTick();
+      expect(observeIntersection).toHaveBeenCalledTimes(cycle);
+      expect(observeResize).toHaveBeenCalledTimes(cycle);
+      expect(frames.size).toBe(0);
+      visible(true);
+      expect(frames.size).toBe(1);
+      active.value = false;
+      await wrapper.vm.$nextTick();
+      expect(frames.size).toBe(0);
+      expect(disconnectIntersection).toHaveBeenCalledTimes(cycle);
+      expect(disconnectResize).toHaveBeenCalledTimes(cycle);
+      expect(media.removeListener).toHaveBeenCalledTimes(cycle);
+      expect(remove.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(cycle);
+    }
+  });
 
   it("anchors to the dot, retains its phase on resize, and stops as soon as viewed", async () => {
     start(); visible(true);
@@ -92,10 +123,15 @@ describe("unread ripple lifecycle", () => {
 
   it("pauses outside the visible list or while the document is hidden", () => {
     start(); expect(frames.size).toBe(0);
+    resize();
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled();
     visible(true); expect(frames.size).toBe(1);
     visible(false); expect(frames.size).toBe(0); expect(style().opacity).toBe("0");
     visible(true); hidden = true; document.dispatchEvent(new Event("visibilitychange"));
     expect(frames.size).toBe(0);
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockClear();
+    resize();
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled();
     hidden = false; document.dispatchEvent(new Event("visibilitychange"));
     expect(frames.size).toBe(1);
   });
@@ -103,6 +139,7 @@ describe("unread ripple lifecycle", () => {
   it("respects reduced motion, including Safari's legacy media listeners", () => {
     media.matches = true; start(); visible(true);
     expect(frames.size).toBe(0); expect(style().opacity).toBe("0");
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled();
     media.matches = false; motionChange(); expect(frames.size).toBe(1);
     media.matches = true; motionChange(); expect(frames.size).toBe(0);
   });

@@ -35,6 +35,7 @@ const {
   browserActionError,
   browserErrorFile,
   browserErrorIndex,
+  onAttachmentPointerDown,
   onAttachmentDragStart,
   onAttachmentContextMenu,
   formatBytes,
@@ -86,7 +87,7 @@ const {
     </template>
 
     <div v-if="attachments.length" class="attachments" v-bind="memberAttrs">
-      <div class="att-list">
+      <div class="att-list" @pointerdown.left="onAttachmentPointerDown">
         <div
           v-for="(file, i) in attachments"
           :key="i"

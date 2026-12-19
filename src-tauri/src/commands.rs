@@ -3274,7 +3274,7 @@ fn local_attachments_exist(paths: Vec<String>) -> Vec<bool> {
 /// 获取文件的系统图标（macOS：NSWorkspace，Finder 同款）并返回 PNG data URL，
 /// 供前端把 -f 附件胶囊拖出到其它应用时作为拖拽预览图标。
 #[tauri::command]
-pub fn file_icon_data_url(
+pub async fn file_icon_data_url(
     window: tauri::Window,
     app: AppHandle,
     path: String,
@@ -3283,13 +3283,12 @@ pub fn file_icon_data_url(
     crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())?;
     #[cfg(target_os = "macos")]
     {
-        use std::sync::mpsc::channel;
-        let (tx, rx) = channel();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
             let _ = tx.send(crate::macos_quicklook::file_icon_png_base64(&path));
         })
         .map_err(|e| e.to_string())?;
-        rx.recv().map_err(|e| e.to_string())?
+        rx.await.map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -4251,6 +4250,50 @@ fn resolve_history_session_titles_with(
     output
 }
 
+/// Lazily open the batch sources on the first cache miss, outside the cache lock.
+fn history_title_resolver(
+    codex: &crate::codex_desktop::Config,
+) -> impl Fn(AgentKind, &str) -> Option<String> + '_ {
+    use crate::agents::{session_titles, title};
+    use std::cell::LazyCell;
+
+    let explicit = LazyCell::new(session_titles::ExplicitTitles::snapshot);
+    let threads = LazyCell::new(|| codex.thread_titles());
+    move |kind, id| {
+        if id.contains(['/', '\\', '\0']) || matches!(id, "." | "..") {
+            return None;
+        }
+        if crate::development::session::native_binding_allowed(kind, id) {
+            if kind == AgentKind::Antigravity {
+                if let Some(name) = session_titles::antigravity_manual_title(id) {
+                    return Some(title::clean_title(&name));
+                }
+            }
+            if let Some(entry) = explicit.get_entry(kind, id) {
+                // Bound development sessions must only read their own profile's transcript.
+                let manual = if kind == AgentKind::Codex
+                    && crate::development::session::for_native(kind, id).is_none()
+                {
+                    threads.as_ref().and_then(|db| db.manual_title(id))
+                } else {
+                    title::manual_native_title(kind, id, codex)
+                };
+                let chosen = session_titles::manual_title_supersedes(
+                    kind,
+                    &entry.title,
+                    entry.baseline_native_title.as_deref(),
+                    manual.as_deref(),
+                )
+                .unwrap_or(entry.title);
+                return Some(title::clean_title(&chosen));
+            }
+        }
+        title::resolve_title_after_explicit(kind, id, || {
+            threads.as_ref().and_then(|db| db.title(id))
+        })
+    }
+}
+
 /// Resolve exact native Agent session titles in one best-effort cached batch.
 #[tauri::command]
 pub async fn resolve_history_session_titles(
@@ -4268,13 +4311,7 @@ pub async fn resolve_history_session_titles(
             force,
             explicit_stamp,
             history_title_cache(),
-            |kind, session_id| {
-                crate::agents::title::resolve_title_with_codex_config(
-                    kind,
-                    session_id,
-                    &codex_config,
-                )
-            },
+            history_title_resolver(&codex_config),
         )
     })
     .await
@@ -4394,7 +4431,7 @@ pub fn open_history_session(
 
 /// Whether each channel secret is currently configured (keychain or plaintext fallback). Drives
 /// the settings page "Saved" placeholder without ever exposing the secret value.
-#[derive(Serialize)]
+#[derive(Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretsPresent {
     dingding_secret: bool,
@@ -4471,6 +4508,66 @@ pub async fn get_settings() -> Result<SettingsPayload, String> {
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastSettingsPayload {
+    everyday_integrations_read_only: bool,
+    config: AppConfig,
+    secrets_ready: bool,
+}
+
+/// Drain all six fields, including any plaintext left by an unavailable keychain.
+/// Only a fully resolved config can give authoritative presence flags.
+fn redact_settings_secrets(config: &mut AppConfig) -> SecretsPresent {
+    let take = |value: &mut String| !std::mem::take(value).is_empty();
+    let channels = &mut config.channels;
+    SecretsPresent {
+        dingding_secret: take(&mut channels.dingding.client_secret),
+        feishu_secret: take(&mut channels.feishu.app_secret),
+        telegram_token: take(&mut channels.telegram.bot_token),
+        slack_bot_token: take(&mut channels.slack.bot_token),
+        slack_app_token: take(&mut channels.slack.app_token),
+        ios_broker_password: take(&mut channels.ios.password),
+    }
+}
+
+#[tauri::command]
+pub async fn get_settings_fast() -> Result<FastSettingsPayload, String> {
+    blocking_command(|| {
+        let mut config = AppConfig::load_without_secrets();
+        config.session_title = config.session_title.for_display();
+        redact_settings_secrets(&mut config);
+        Ok(FastSettingsPayload {
+            everyday_integrations_read_only:
+                crate::integrations::mutation_lock::everyday_changes_blocked().unwrap_or(true),
+            config,
+            secrets_ready: false,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_settings_secret_presence() -> Result<SecretsPresent, String> {
+    blocking_command(|| {
+        // Only a plaintext migration can rewrite config.json. Serialize it with saves so
+        // it cannot restore a stale theme or language after an early edit.
+        let disk = redact_settings_secrets(&mut AppConfig::load_without_secrets());
+        let _lock = if disk != SecretsPresent::default() && !crate::secrets::writes_disabled() {
+            Some(
+                crate::file_lock::FileLock::exclusive(
+                    &crate::paths::config_file().with_extension("lock"),
+                )
+                .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
+        Ok(redact_settings_secrets(&mut AppConfig::load()))
+    })
+    .await
 }
 
 /// The factory quick replies in both interface languages: the settings card shows them as the list
@@ -4552,45 +4649,12 @@ fn save_settings_sync(
             crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
         }
     }
-    // Secrets are governed solely by the explicit actions (the incoming config carries blank
-    // placeholders). unchanged → leave the field empty so save() won't touch the keychain;
-    // set → store it via save(); clear → delete from the keychain now.
-    apply_secret_action(
-        &mut config.channels.dingding.client_secret,
-        crate::secrets::ACCOUNT_DINGTALK_SECRET,
-        secret_actions.dingding_secret,
-    );
-    apply_secret_action(
-        &mut config.channels.feishu.app_secret,
-        crate::secrets::ACCOUNT_FEISHU_SECRET,
-        secret_actions.feishu_secret,
-    );
-    apply_secret_action(
-        &mut config.channels.telegram.bot_token,
-        crate::secrets::ACCOUNT_TELEGRAM_TOKEN,
-        secret_actions.telegram_token,
-    );
-    apply_secret_action(
-        &mut config.channels.slack.bot_token,
-        crate::secrets::ACCOUNT_SLACK_BOT_TOKEN,
-        secret_actions.slack_bot_token,
-    );
-    apply_secret_action(
-        &mut config.channels.slack.app_token,
-        crate::secrets::ACCOUNT_SLACK_APP_TOKEN,
-        secret_actions.slack_app_token,
-    );
-    apply_secret_action(
-        &mut config.channels.ios.password,
-        crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
-        secret_actions.ios_broker_password,
-    );
     let cursor_bg_changed = {
         let _lock = crate::file_lock::FileLock::exclusive(
             &crate::paths::config_file().with_extension("lock"),
         )
         .map_err(|error| error.to_string())?;
-        let previous = AppConfig::load_without_secrets();
+        let previous = AppConfig::try_load_without_secrets().map_err(|error| error.to_string())?;
         keep_unedited_window_design(
             &mut config,
             &previous,
@@ -4617,7 +4681,46 @@ fn save_settings_sync(
             crate::integrations::inbox_launcher::sync(config.general.new_window_design)
                 .map_err(|e| e.to_string())?;
         }
-        config.save().map_err(|e| e.to_string())?;
+        // Unchanged secrets must retain their on-disk value, including plaintext fallbacks.
+        apply_secret_action(
+            &mut config.channels.dingding.client_secret,
+            &previous.channels.dingding.client_secret,
+            crate::secrets::ACCOUNT_DINGTALK_SECRET,
+            secret_actions.dingding_secret,
+        );
+        apply_secret_action(
+            &mut config.channels.feishu.app_secret,
+            &previous.channels.feishu.app_secret,
+            crate::secrets::ACCOUNT_FEISHU_SECRET,
+            secret_actions.feishu_secret,
+        );
+        apply_secret_action(
+            &mut config.channels.telegram.bot_token,
+            &previous.channels.telegram.bot_token,
+            crate::secrets::ACCOUNT_TELEGRAM_TOKEN,
+            secret_actions.telegram_token,
+        );
+        apply_secret_action(
+            &mut config.channels.slack.bot_token,
+            &previous.channels.slack.bot_token,
+            crate::secrets::ACCOUNT_SLACK_BOT_TOKEN,
+            secret_actions.slack_bot_token,
+        );
+        apply_secret_action(
+            &mut config.channels.slack.app_token,
+            &previous.channels.slack.app_token,
+            crate::secrets::ACCOUNT_SLACK_APP_TOKEN,
+            secret_actions.slack_app_token,
+        );
+        apply_secret_action(
+            &mut config.channels.ios.password,
+            &previous.channels.ios.password,
+            crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
+            secret_actions.ios_broker_password,
+        );
+        config
+            .save_to(&crate::paths::config_file())
+            .map_err(|e| e.to_string())?;
         let edited_width = ((previous.channels.popup.width - config.channels.popup.width).abs()
             > f64::EPSILON)
             .then_some(config.channels.popup.width);
@@ -5340,10 +5443,16 @@ pub async fn fork_task_launch(
 }
 
 /// Apply one secret's edit intent to the in-memory config field before persisting.
-fn apply_secret_action(field: &mut String, account: &str, action: SecretAction) {
+fn apply_secret_action(field: &mut String, previous: &str, account: &str, action: SecretAction) {
     match action {
-        SecretAction::Unchanged => field.clear(),
-        SecretAction::Set { value } => *field = value,
+        SecretAction::Unchanged => previous.clone_into(field),
+        SecretAction::Set { value } => {
+            if value.is_empty() || crate::secrets::set(account, &value).is_ok() {
+                field.clear();
+            } else {
+                *field = value;
+            }
+        }
         SecretAction::Clear => {
             let _ = crate::secrets::delete(account);
             field.clear();
@@ -5757,6 +5866,33 @@ pub fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> 
 #[tauri::command]
 pub fn apply_window_effect(app: AppHandle, effect: WindowEffect) {
     crate::app::apply_window_effect_to_all(&app, effect);
+}
+
+#[derive(Serialize)]
+pub struct SettingsChannelHealth {
+    issues: Vec<crate::ipc::ChannelIssueInfo>,
+    connected: Option<Vec<&'static str>>,
+}
+
+/// Use a single daemon response. Completeness belongs to the editable Settings form.
+#[tauri::command]
+pub async fn settings_channel_health() -> SettingsChannelHealth {
+    let status = crate::client::request_status().await;
+    let connected = status.as_ref().map(|status| {
+        crate::onboarding::channels::ORDER
+            .into_iter()
+            .filter(|id| {
+                let name = crate::cli::channel_cmd::conn_name(id);
+                status.im_connections.iter().any(|live| live == name)
+            })
+            .collect()
+    });
+    SettingsChannelHealth {
+        issues: status
+            .map(|status| status.channel_issues)
+            .unwrap_or_default(),
+        connected,
+    }
 }
 
 /// Channel health snapshot (R7): asks the daemon for each channel's latest unrecovered failure, which
@@ -7894,6 +8030,103 @@ mod agent_event_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn file_icon_data_url_keeps_the_async_ipc_contract() {
+        fn check<F: std::future::Future<Output = Result<String, String>> + Send>(
+            _: fn(tauri::Window, AppHandle, String, Option<String>) -> F,
+        ) {
+        }
+        check(file_icon_data_url);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_settings_fast_redacts_fallbacks_and_early_saves_preserve_them() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "get_settings_fast_redacts_fallbacks_and_early_saves_preserve_them",
+            );
+        }
+        testutil::throwaway_home();
+        assert!(crate::secrets::writes_disabled());
+        let mut disk = AppConfig::default();
+        disk.channels.dingding.client_secret = "fixture-ding".into();
+        disk.channels.feishu.app_secret = "fixture-feishu".into();
+        disk.channels.telegram.bot_token = "fixture-telegram".into();
+        disk.channels.slack.bot_token = "fixture-slack-bot".into();
+        disk.channels.slack.app_token = "fixture-slack-app".into();
+        disk.channels.ios.password = "fixture-ios".into();
+        disk.save_to(&crate::paths::config_file()).unwrap();
+
+        let mut fast = get_settings_fast().await.unwrap();
+        let json = serde_json::to_value(&fast).unwrap();
+        assert_eq!(json["secretsReady"], false);
+        assert!(json.get("secretsPresent").is_none());
+        assert!(!json.to_string().contains("fixture-"));
+        assert!(redact_settings_secrets(&mut fast.config) == SecretsPresent::default());
+        let full = get_settings().await.unwrap();
+        assert_eq!(
+            fast.everyday_integrations_read_only,
+            full.everyday_integrations_read_only
+        );
+        assert_eq!(
+            serde_json::to_value(&fast.config).unwrap(),
+            serde_json::to_value(&full.config).unwrap()
+        );
+
+        fast.config.general.theme = ThemeMode::Dark;
+        save_settings_sync(fast.config, SecretActions::default(), None).unwrap();
+        let saved = AppConfig::load_without_secrets();
+        assert_eq!(saved.general.theme, ThemeMode::Dark);
+        assert_eq!(
+            serde_json::to_value(saved.channels).unwrap(),
+            serde_json::to_value(disk.channels).unwrap()
+        );
+        let flags = get_settings_secret_presence().await.unwrap();
+        assert!(flags == full.secrets_present);
+        let flags = serde_json::to_value(flags).unwrap();
+        assert_eq!(flags.as_object().unwrap().len(), 6);
+        assert!(flags
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|value| value == true));
+
+        save_settings_sync(
+            full.config,
+            SecretActions {
+                telegram_token: SecretAction::Clear,
+                slack_bot_token: SecretAction::Set {
+                    value: "replacement".into(),
+                },
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let channels = AppConfig::load_without_secrets().channels;
+        assert!(channels.telegram.bot_token.is_empty());
+        assert_eq!(channels.slack.bot_token, "replacement");
+        assert_eq!(channels.slack.app_token, "fixture-slack-app");
+    }
+
+    #[test]
+    fn get_settings_fast_never_resolves_keychain_secrets() {
+        let source = include_str!("commands.rs");
+        let body = source
+            .split_once("pub async fn get_settings_fast(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(body.contains("AppConfig::load_without_secrets()"));
+        assert!(!body.contains("AppConfig::load()"));
+        assert!(!body.contains("secrets::"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn refreshed_settings_keeps_hidden_workspaces_out_of_the_task_picker() {
@@ -9005,6 +9238,94 @@ mod tests {
             agent_kind: agent_kind.to_string(),
             session_id: session_id.to_string(),
         }
+    }
+
+    #[test]
+    fn history_title_batch_reuses_explicit_snapshot_and_thread_database() {
+        use crate::agents::session_titles;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state_1.sqlite");
+        let config = crate::codex_desktop::Config {
+            codex_home: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT);
+             INSERT INTO threads VALUES ('a', 'Baseline', 'First'), ('b', 'Renamed', 'Second'), ('c', '', '  Third  request ');",
+        ).unwrap();
+        drop(db);
+        session_titles::with_test_file(&root.path().join("titles.json"), || {
+            for id in ["a", "b"] {
+                session_titles::set_with_baseline(
+                    AgentKind::Codex,
+                    id,
+                    "Original",
+                    Some("Baseline"),
+                )
+                .unwrap();
+            }
+            let resolve = history_title_resolver(&config);
+            assert_eq!(resolve(AgentKind::Codex, "a").as_deref(), Some("Original"));
+            // The open handle still serves later rows after the database leaves discovery.
+            #[cfg(unix)]
+            std::fs::rename(&path, root.path().join("old.sqlite")).unwrap();
+            session_titles::set_with_baseline(AgentKind::Codex, "a", "Changed", Some("Baseline"))
+                .unwrap();
+            assert_eq!(resolve(AgentKind::Codex, "a").as_deref(), Some("Original"));
+            assert_eq!(resolve(AgentKind::Codex, "b").as_deref(), Some("Renamed"));
+            assert_eq!(
+                resolve(AgentKind::Codex, "c").as_deref(),
+                Some("Third request")
+            );
+            assert_eq!(resolve(AgentKind::Codex, "../a"), None);
+        });
+    }
+
+    #[test]
+    fn history_title_batch_misses_use_rollouts_without_reopening_sources() {
+        use crate::agents::{session_paths, session_titles};
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::codex_desktop::Config {
+            codex_home: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let kind = AgentKind::Codex;
+        for id in ["batch-first", "batch-explicit", "batch-thread"] {
+            let path = root.path().join(format!("rollout-{id}.jsonl"));
+            std::fs::write(
+                &path,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"First request"}}"#,
+            )
+            .unwrap();
+            session_paths::register(kind, id, &path.to_string_lossy(), None).unwrap();
+        }
+        session_titles::with_test_file(&root.path().join("titles.json"), || {
+            let resolve = history_title_resolver(&config);
+            assert_eq!(
+                resolve(kind, "batch-first").as_deref(),
+                Some("First request")
+            );
+
+            // Both sources appear after the first lookup. Only the next batch may see them.
+            session_titles::set_with_baseline(kind, "batch-explicit", "New explicit", None)
+                .unwrap();
+            let db = rusqlite::Connection::open(root.path().join("state_1.sqlite")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT);
+                 INSERT INTO threads VALUES ('batch-thread', 'New thread');",
+            )
+            .unwrap();
+            for id in ["batch-explicit", "batch-thread"] {
+                assert_eq!(resolve(kind, id).as_deref(), Some("First request"));
+            }
+            let next = history_title_resolver(&config);
+            assert_eq!(
+                next(kind, "batch-explicit").as_deref(),
+                Some("New explicit")
+            );
+            assert_eq!(next(kind, "batch-thread").as_deref(), Some("New thread"));
+        });
     }
 
     #[test]

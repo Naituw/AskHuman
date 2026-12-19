@@ -2423,15 +2423,16 @@ where
     let window_bg = background_for(resolved_theme(config));
     // 新开窗：目标 tab 进初始 URL（无监听时序问题）。tab 值可带 `#elementId` 锚点后缀
     // （spec gui-agent-task-launch G5），必须转义避免 `#` 被当作 URL fragment 吞掉后续参数。
-    let mut url = match initial_tab {
-        Some(tab) => format!("index.html?view=settings&tab={}", urlencode(tab)),
-        None => "index.html?view=settings".to_string(),
-    };
+    let mut url = format!("secondary.html?view=settings&lang={}", lang.code());
+    if let Some(tab) = initial_tab {
+        url.push_str("&tab=");
+        url.push_str(&urlencode(tab));
+    }
     #[cfg(feature = "development-ui")]
     if std::env::var(crate::development::workbench::WINDOW_ENV)
         .is_ok_and(|kind| kind == "workbench")
     {
-        url = "index.html?view=development".into();
+        url = format!("secondary.html?view=development&lang={}", lang.code());
     }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
@@ -2483,7 +2484,7 @@ where
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = String::from("index.html?view=setup");
+    let mut url = format!("secondary.html?view=setup&lang={}", lang.code());
     if let Some(page) = page {
         url.push_str("&page=");
         url.push_str(&urlencode(page));
@@ -2551,7 +2552,7 @@ where
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
     // 基础 URL；`all` 与 `project` 经 query 传给前端（前端 onMounted 据此设默认过滤）。
-    let mut url = String::from("index.html?view=history");
+    let mut url = format!("secondary.html?view=history&lang={}", lang.code());
     if all || keep {
         url.push_str("&all=1");
     }
@@ -2726,7 +2727,10 @@ fn run_file_watch(
         };
         let signal = match file {
             WatchedFile::History if is_file_change(&event, "history.jsonl") => WatchSignal::Changed,
-            WatchedFile::History if is_file_change(&event, "session-titles.json") => {
+            WatchedFile::History
+                if is_file_change(&event, "session-titles.json")
+                    || is_file_change(&event, "session-title-history.jsonl") =>
+            {
                 WatchSignal::Titles
             }
             WatchedFile::Todos if is_file_change(&event, "todos.json") => WatchSignal::Changed,
@@ -2871,6 +2875,7 @@ where
     let session = session.filter(|s| !s.is_empty());
     if let Some(w) = manager.get_webview_window("agents") {
         watch_file(&w, WatchedFile::Todos);
+        watch_file(&w, WatchedFile::History);
         focus_existing_auxiliary_window(&w, pin_above_popup);
         if session.is_some() || target_host.is_some() {
             use tauri::Emitter;
@@ -2886,7 +2891,7 @@ where
     let window_bg = background_for(resolved_theme(config));
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
-    let mut url = String::from("index.html?view=agents");
+    let mut url = format!("secondary.html?view=agents&lang={}", lang.code());
     if let Some(host) = target_host {
         url.push_str("&targetHost=");
         url.push_str(&urlencode(host));
@@ -2914,8 +2919,9 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
-    // The embedded New Task form follows the same todo list as the standalone window.
+    // The embedded New Task form follows the todo list, and the session timeline follows history/title changes.
     watch_file(&win, WatchedFile::Todos);
+    watch_file(&win, WatchedFile::History);
     Ok(true)
 }
 
@@ -2952,7 +2958,7 @@ where
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = String::from("index.html?view=todos");
+    let mut url = format!("secondary.html?view=todos&lang={}", lang.code());
     if let Some(key) = project_override {
         url.push_str("&project=");
         url.push_str(&urlencode(key));
@@ -3021,7 +3027,7 @@ where
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = String::from("index.html?view=newtask");
+    let mut url = format!("secondary.html?view=newtask&lang={}", lang.code());
     if let Some(host) = target_host {
         url.push_str("&targetHost=");
         url.push_str(&urlencode(host));
@@ -3080,12 +3086,12 @@ where
     }
     let theme = window_theme(config);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = String::from("index.html?view=forktask&session=");
+    let lang = Lang::resolve(&config.general.language);
+    let mut url = format!("secondary.html?view=forktask&lang={}&session=", lang.code());
     url.push_str(&urlencode(source_session_id));
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
-    let lang = Lang::resolve(&config.general.language);
     let builder =
         WebviewWindowBuilder::new(manager, "fork-task", WebviewUrl::App(url.clone().into()))
             .title(crate::development::window_title(i18n::tr(
@@ -3128,7 +3134,10 @@ where
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = String::from("index.html?view=interject&session=");
+    let mut url = format!(
+        "secondary.html?view=interject&lang={}&session=",
+        lang.code()
+    );
     url.push_str(&urlencode(&target.session));
     if let Some(host) = target_host {
         url.push_str("&targetHost=");

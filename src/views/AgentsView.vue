@@ -3,14 +3,12 @@
 // task, Mac and state filters, sessions by project, the other windows) beside a paper column (the selected session, or the
 // page of a new task). Data: the daemon snapshot subscription (agents-updated) plus the detail frame of the focused session
 // (agent-detail, pushed when its signature changes).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useWindowListeners } from "./console/useWindowListeners";
 import "../styles/workspace-shared.css";
 import "./console/shell.css";
-import { applyTheme } from "../lib/theme";
 import { displayProjectPath, isInProject } from "../lib/projectPath";
-import { applyLanguage } from "../i18n";
 import {
   agentForceIdle,
   awayApply,
@@ -41,7 +39,6 @@ import { markBlockOf } from "../lib/sessionMarkHosts";
 import { useSessionTitleTimeline } from "../lib/useSessionTitleTimeline";
 import DeviceIcon from "../components/DeviceIcon.vue";
 import MarkLabelPill from "../components/MarkLabelPill.vue";
-import SessionMarkEditor from "../components/SessionMarkEditor.vue";
 import TitleHistoryMenu from "../components/TitleHistoryMenu.vue";
 import type {
   AgentDetailFrame,
@@ -50,7 +47,6 @@ import type {
   AwaySessionSetting,
   AwaySnapshot,
   ImageAttachment,
-  ThemeMode,
 } from "../lib/types";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
@@ -61,10 +57,8 @@ import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import WatchPane from "./console/WatchPane.vue";
-import TranscriptPane from "./console/TranscriptPane.vue";
 import DiffBar from "./console/DiffBar.vue";
 import InteractSlot from "./console/InteractSlot.vue";
-import NewTaskPane from "./console/NewTaskPane.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import {
   connectDesktopV7,
@@ -90,9 +84,57 @@ import {
 
 const { t } = useI18n();
 
-// ===== 数据 =====
-const agents = ref<AgentRecord[]>([]);
-const remoteHosts = ref<ConsoleHost[]>([]);
+// Keep the body at its final size and leave the header controls usable while a pane loads.
+const paneAttempt = ref(0);
+const editorAttempt = ref(0);
+const paneFallback = {
+  delay: 0,
+  loadingComponent: () => h("div", { class: "ws-place", "aria-busy": true }, h("span", { class: "ws-spinner" })),
+  errorComponent: () => h("div", { class: "ws-place" }, [
+    h("button", { class: "ws-btn", onClick: () => paneAttempt.value++ }, t("newTask.retryOptions")),
+  ]),
+};
+const TranscriptPane = defineAsyncComponent({ loader: () => import("./console/TranscriptPane.vue"), ...paneFallback });
+const NewTaskPane = defineAsyncComponent({ loader: () => import("./console/NewTaskPane.vue"), ...paneFallback });
+const SessionMarkEditor = defineAsyncComponent({
+  loader: () => import("../components/SessionMarkEditor.vue"),
+  delay: 0,
+  loadingComponent: {
+    setup() {
+      const cancel = () => { editingMark.value = null; };
+      document.addEventListener("focusin", cancel, true);
+      onBeforeUnmount(() => document.removeEventListener("focusin", cancel, true));
+      return () => null;
+    },
+  },
+  errorComponent: () => h("button", {
+    class: "ws-btn",
+    style: { position: "fixed", left: editingMark.value?.x + "px", top: editingMark.value?.y + "px" },
+    onClick: () => editorAttempt.value++,
+  }, t("newTask.retryOptions")),
+});
+
+const agents = shallowRef<AgentRecord[]>([]);
+const remoteHosts = shallowRef<ConsoleHost[]>([]);
+
+// Snapshots contain plain JSON, including nested tool, desktop and interjection state.
+function sameFields(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key =>
+    key in b && sameFields((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+function reconcileAgents(previous: AgentRecord[], next: AgentRecord[]): AgentRecord[] {
+  const byKey = new Map(previous.map(a => [recordSelectionKey(a), a]));
+  const rows = next.map(a => {
+    const old = byKey.get(recordSelectionKey(a));
+    return old && sameFields(old, a) ? old : a;
+  });
+  return rows.length === previous.length && rows.every((row, i) => row === previous[i]) ? previous : rows;
+}
+
 const localHostName = ref("");
 const localHostIcon = ref<string | null>(null);
 const hostFilter = ref<string>("all");
@@ -113,8 +155,8 @@ const allHosts = computed<ConsoleHost[]>(() => {
     ...remoteHosts.value,
   ];
 });
-const remoteAgents = computed<AgentRecord[]>(() =>
-  remoteHosts.value.flatMap((h) => extractRemoteAgents(h)),
+const remoteAgents = computed<AgentRecord[]>((previous) =>
+  reconcileAgents(previous ?? [], remoteHosts.value.flatMap(extractRemoteAgents)),
 );
 const allAgents = computed<AgentRecord[]>(() => [...agents.value, ...remoteAgents.value]);
 const hostById = computed(() => {
@@ -129,6 +171,7 @@ function hostStatusOf(host: ConsoleHost): "online" | "paused" | "offline" | "dis
 }
 // 是否已收到首帧快照（在此之前显示 Loading，而非"暂无 Agent"，避免误导）。
 const loaded = ref(false);
+const hostsSettled = ref(false);
 // 每秒重算一次相对时间与累计时长（与数据推送解耦）。
 const nowMs = ref(Date.now());
 const newTaskSupported = ref(false);
@@ -429,7 +472,7 @@ const recent = computed(() => {
 // 项目待办数徽标。
 const todoCounts = ref<Record<string, number>>({});
 
-async function loadSidebarExtras(): Promise<void> {
+async function loadRecentProjects(): Promise<void> {
   try {
     const projects = await newTaskProjects();
     recentAll.value = projects
@@ -438,6 +481,9 @@ async function loadSidebarExtras(): Promise<void> {
   } catch {
     recentAll.value = [];
   }
+}
+
+async function loadTodoCounts(): Promise<void> {
   try {
     const infos = await todosProjects();
     const counts: Record<string, number> = {};
@@ -511,12 +557,12 @@ function onMenuAway(setting: AwaySessionSetting): void {
   void onAwaySet(setting);
 }
 // The titles the selected session has had; another Mac's session has none here (docs/specs/session-title-sync.md §7.4).
-const selTitles = useSessionTitleTimeline({
+const { periods: selTitles, reload: reloadTitles } = useSessionTitleTimeline({
   agentKind: () => sel.value?.kind,
   sessionId: () => sel.value?.sessionId,
   title: () => sel.value?.title,
   enabled: () => !!sel.value && !isRemoteSel.value,
-}).periods;
+});
 const selHost = computed<ConsoleHost | null>(() =>
   sel.value?.hostId && sel.value.hostId !== "local"
     ? hostById.value.get(sel.value.hostId) ?? null
@@ -536,7 +582,46 @@ const viewMode = ref<"latest" | "transcript">("latest");
 
 /** diff 状态条刷新信号（C16：帧含编辑步时前沿节流 2s 后递增）。 */
 const editTick = ref(0);
-let lastDiffBumpMs = 0;
+let nextDiffAt = 0;
+let diffTimer: number | undefined;
+let lastWrite: { key: string; at?: number | null } | null = null;
+
+function resetWrites(): void {
+  window.clearTimeout(diffTimer);
+  diffTimer = undefined;
+  nextDiffAt = 0;
+  lastWrite = null;
+}
+
+function bumpDiff(): void {
+  diffTimer = undefined;
+  nextDiffAt = Date.now() + 2000;
+  editTick.value++;
+}
+
+function onDetail(next: AgentDetailFrame): void {
+  if (isRemoteSel.value || next.sessionId !== sel.value?.sessionId) return;
+  frame.value = next;
+  for (let i = next.steps.length - 1; i >= 0; i--) {
+    const step = next.steps[i];
+    if (step.kind !== "write") continue;
+    // Steps are numbered from the last message. Only the tail owns the frame timestamp:
+    // subsequent reads advance it while retaining the same write in the window.
+    const key = JSON.stringify([next.seq, next.latestText?.id, next.latestText?.revision,
+      next.stepsOmitted + i, step.name, step.object, step.state]);
+    if (key === lastWrite?.key && (i < next.steps.length - 1 || next.at === lastWrite.at)) return;
+
+    // One trailing refresh covers every edit in the throttle window, even if no more frames arrive.
+    if (diffTimer === undefined) {
+      const remaining = nextDiffAt - Date.now();
+      if (remaining > 0) diffTimer = window.setTimeout(bumpDiff, remaining);
+      else bumpDiff();
+    }
+    lastWrite = { key, at: next.at };
+    return;
+  }
+  lastWrite = null;
+}
 
 function selectSession(id: string): void {
   paneMode.value = "detail";
@@ -547,7 +632,9 @@ function selectSession(id: string): void {
 }
 
 let activeRemoteFocus: { hostId: string; agentKey: string; generation: number } | null = null;
+watch(() => isRemoteSel.value ? null : sel.value?.cwd, resetWrites);
 watch(selectedId, (key) => {
+  lastWrite = null;
   frame.value = null;
   const gen = ++focusGeneration;
   if (activeRemoteFocus && v7Client) {
@@ -579,7 +666,6 @@ watch(selectedId, (key) => {
   } else {
     agentsFocus(current?.sessionId ?? null).catch(() => {});
   }
-  void refreshPending();
 });
 
 watch(selHostOnline, (online, wasOnline) => {
@@ -598,7 +684,6 @@ watch(selHostOnline, (online, wasOnline) => {
       generation: gen,
     })
     .catch(() => {});
-  void refreshPending();
 });
 
 /** 键盘 ↑↓ 导航的可见会话平铺序（分组渲染序）。 */
@@ -615,6 +700,12 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  // Until the lazy editor mounts, it has no Escape listener of its own.
+  if (editingMark.value && e.key === "Escape") {
+    e.preventDefault();
+    editingMark.value = null;
+    return;
+  }
   const target = e.target as HTMLElement | null;
   if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
   if (e.key === "ArrowDown") {
@@ -772,19 +863,13 @@ const pendingText = ref("");
 const pendingCount = ref(0);
 const pendingAttachmentCount = ref(0);
 
+let pendingGeneration = 0;
 async function refreshPending(): Promise<void> {
+  const gen = ++pendingGeneration;
   const current = sel.value;
   const key = selectedId.value;
-  if (!key || !current) {
-    pendingText.value = "";
-    pendingCount.value = 0;
-    pendingAttachmentCount.value = 0;
-    return;
-  }
+  if (!key || !current) return;
   if (current.hostId && current.hostId !== "local") {
-    pendingText.value = "";
-    pendingCount.value = 0;
-    pendingAttachmentCount.value = 0;
     if (!v7Client || !hostById.value.get(current.hostId)?.online) return;
     const opId = crypto.randomUUID();
     const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
@@ -812,7 +897,7 @@ async function refreshPending(): Promise<void> {
             reject(err);
           });
       });
-      if (selectedId.value === key && res.body) {
+      if (gen === pendingGeneration && selectedId.value === key && res.body) {
         const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string; attachments?: number }>) : [];
         pendingCount.value =
           typeof res.body.pending === "number"
@@ -830,7 +915,7 @@ async function refreshPending(): Promise<void> {
   }
   try {
     const pending = await interjectPeek(current.sessionId);
-    if (selectedId.value === key) {
+    if (gen === pendingGeneration && selectedId.value === key) {
       pendingText.value = pending.text;
       pendingCount.value = pending.entries;
       pendingAttachmentCount.value = pending.attachments.length;
@@ -944,10 +1029,15 @@ async function onRemoteSend(
   return result;
 }
 
-// 快照里选中会话的 pendingInterject 变化 → 重新取气泡内容。
+// A switch can change both the key and the pending flag in the same snapshot.
 watch(
-  () => sel.value?.pendingInterject ?? false,
-  () => {
+  [() => sel.value && recordSelectionKey(sel.value), () => !!sel.value?.pendingInterject, selHostOnline],
+  ([key, , online], [previous]) => {
+    if (key !== previous || !online) {
+      pendingText.value = "";
+      pendingCount.value = 0;
+      pendingAttachmentCount.value = 0;
+    }
     void refreshPending();
   }
 );
@@ -1083,16 +1173,17 @@ function trySelectLaunched(): void {
 }
 
 // ===== 生命周期 =====
-const isLoading = computed(() => !loaded.value);
+// Local sessions can render immediately. An empty list or a remote target needs the host snapshot too.
+const isLoading = computed(() =>
+  !loaded.value || (!hostsSettled.value && hostFilter.value !== "local" &&
+    (hostFilter.value !== "all" || !agents.value.length))
+);
+const sidebarLoading = computed(() => isLoading.value && (!loaded.value || !recent.value.length));
 const isEmpty = computed(
   () => allAgents.value.length === 0 && recent.value.length === 0 && remoteHosts.value.length === 0
 );
 
-let unlistenAgents: UnlistenFn | null = null;
-let unlistenAway: UnlistenFn | null = null;
-let unlistenDetail: UnlistenFn | null = null;
-let unlistenSettings: UnlistenFn | null = null;
-let unlistenGoto: UnlistenFn | null = null;
+const { subscribe, followAppearance } = useWindowListeners();
 let ticker: number | undefined;
 // Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
 let pendingSelect: string | null = null;
@@ -1129,12 +1220,13 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       if (local?.hostName) localHostName.value = local.hostName;
       if (local?.hostIcon !== undefined) localHostIcon.value = local.hostIcon ?? null;
       remoteHosts.value = ev.hosts.filter((h) => h.hostId !== "local");
-      loaded.value = true;
+      hostsSettled.value = true;
       if (hostFilter.value !== "all" && hostFilter.value !== "local" && !remoteHosts.value.some((h) => h.hostId === hostFilter.value)) {
         hostFilter.value = "all";
       }
       trySelectLaunched();
-      selectTargetOrDefault();
+      // A v7 host list can precede the local snapshot. Only an explicit target needs early selection.
+      if (loaded.value || pendingSelect || hostFilter.value !== "all") selectTargetOrDefault();
       break;
     }
     case "consoleDetail": {
@@ -1233,7 +1325,7 @@ async function connectV7(): Promise<void> {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
   }
-  const client = await connectDesktopV7();
+  const client = await connectDesktopV7().catch(() => null);
   if (unmounted) {
     client?.close();
     return;
@@ -1247,7 +1339,9 @@ async function connectV7(): Promise<void> {
   v7Client?.close();
   v7Client = client;
   v7Off = client.onEvent(handleDesktopV7Event);
-  client.send({ op: "consoleSubscribeV7" }).catch(() => {});
+  client.send({ op: "consoleSubscribeV7" }).catch(() => {
+    if (client === v7Client) hostsSettled.value = true;
+  });
   if (activeRemoteFocus) {
     const gen = ++focusGeneration;
     activeRemoteFocus.generation = gen;
@@ -1264,6 +1358,7 @@ async function connectV7(): Promise<void> {
 
 function scheduleV7Reconnect(): void {
   if (unmounted || v7ReconnectTimer !== null) return;
+  hostsSettled.value = true;
   const delay = Math.min(5000, 1000 * Math.pow(2, v7ReconnectAttempt));
   v7ReconnectAttempt = Math.min(v7ReconnectAttempt + 1, 3);
   v7ReconnectTimer = window.setTimeout(() => {
@@ -1272,73 +1367,57 @@ function scheduleV7Reconnect(): void {
   }, delay);
 }
 
-onMounted(async () => {
+onMounted(() => {
   const params = new URLSearchParams(window.location.search);
   gotoAgents(params.get("targetHost"), params.get("session"));
-
-  // 先注册监听，再触发后端订阅：daemon 一连上就推首帧立即快照，监听必须先就绪才不丢帧。
-  unlistenAgents = await listen<AgentRecord[]>("agents-updated", (e) => {
-    agents.value = Array.isArray(e.payload) ? e.payload : [];
-    loaded.value = true;
-    trySelectLaunched();
-    selectTargetOrDefault();
-  });
-  unlistenAway = await listen<AwaySnapshot>("away-updated", (e) => {
-    away.value = e.payload ?? emptyAway();
-  });
-  awayCached()
-    .then((snapshot) => {
-      away.value = snapshot ?? emptyAway();
-    })
-    .catch(() => {});
-  unlistenDetail = await listen<AgentDetailFrame>("agent-detail", (e) => {
-    if (!isRemoteSel.value && e.payload?.sessionId === sel.value?.sessionId) {
-      frame.value = e.payload;
-      // C16：帧含「编辑/写入」步 → 触发 diff 状态条刷新（2s 前沿节流）。
-      if (e.payload.steps?.some((s) => s.kind === "write")) {
-        const now = Date.now();
-        if (now - lastDiffBumpMs > 2000) {
-          lastDiffBumpMs = now;
-          editTick.value += 1;
-        }
-      }
-    }
-  });
-  unlistenGoto = await listen<{ session?: string | null; targetHost?: string | null }>("agents-goto", (e) => {
-    gotoAgents(e.payload?.targetHost, e.payload?.session);
-  });
-  try {
-    const init = await agentsInit();
-    applyTheme(init.theme);
-    applyLanguage(init.lang);
-    newTaskSupported.value = init.newTaskSupported;
-    submitBareEnter.value = init.popupSubmitKey === "enter";
-  } catch {
-    /* 读取失败：保持兜底外观 */
-  }
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: string }>(
-    "settings-updated",
-    (e) => {
-      if (typeof e.payload.theme === "string") applyTheme(e.payload.theme);
-      if (typeof e.payload.language === "string") applyLanguage(e.payload.language);
-    }
-  );
-  // 监听已就绪，启动到 daemon 的快照订阅。
-  try {
-    await agentsStartSubscription();
-  } catch {
-    /* 订阅启动失败：窗口停留在 Loading，由后端重连逻辑兜底 */
-  }
-  await connectV7();
-  void loadSidebarExtras();
   window.addEventListener("keydown", onKeydown);
   ticker = window.setInterval(() => {
     nowMs.value = Date.now();
   }, 1000);
+
+  // The daemon pushes its first frame immediately. Only its own listeners gate the subscription.
+  void Promise.all([
+    subscribe<AgentRecord[]>("agents-updated", ({ payload }) => {
+      agents.value = reconcileAgents(agents.value, payload);
+      loaded.value = true;
+      trySelectLaunched();
+      selectTargetOrDefault();
+    }),
+    subscribe<AwaySnapshot>("away-updated", ({ payload }) => {
+      away.value = payload ?? emptyAway();
+    }),
+    subscribe<AgentDetailFrame>("agent-detail", ({ payload }) => onDetail(payload)),
+  ]).then(() => {
+    if (!unmounted) return agentsStartSubscription();
+  }).catch(err => console.warn("agents subscription failed", err));
+
+  const init = agentsInit();
+  void Promise.all([
+    subscribe<{ session?: string | null; targetHost?: string | null }>("agents-goto", ({ payload }) => {
+      gotoAgents(payload?.targetHost, payload?.session);
+    }),
+    followAppearance(init),
+    subscribe("history-updated", reloadTitles),
+    subscribe("history-titles-updated", reloadTitles),
+  ]).catch(err => console.warn("agents listener failed", err));
+
+  const initialAway = away.value;
+  void awayCached().then(snapshot => {
+    if (away.value === initialAway) away.value = snapshot ?? emptyAway();
+  }).catch(() => {});
+  void init.then(settings => {
+    if (unmounted) return;
+    newTaskSupported.value = settings.newTaskSupported;
+    submitBareEnter.value = settings.popupSubmitKey === "enter";
+  }).catch(() => {});
+  void connectV7();
+  void loadRecentProjects();
+  void loadTodoCounts();
 });
 
 onBeforeUnmount(() => {
   unmounted = true;
+  resetWrites();
   if (consoleNoticeTimer) {
     clearTimeout(consoleNoticeTimer);
     consoleNoticeTimer = null;
@@ -1347,11 +1426,6 @@ onBeforeUnmount(() => {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
   }
-  unlistenAgents?.();
-  unlistenAway?.();
-  unlistenDetail?.();
-  unlistenSettings?.();
-  unlistenGoto?.();
   v7Off?.();
   v7Client?.close();
   v7Client = null;
@@ -1396,7 +1470,7 @@ onBeforeUnmount(() => {
           <button type="button" :disabled="crossAwayBusy" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
         </div>
       </div>
-      <div v-if="isLoading" class="ws-list-note"><span class="ws-spinner" /></div>
+      <div v-if="sidebarLoading" class="ws-list-note"><span class="ws-spinner" /></div>
       <template v-else>
         <Sidebar
           :groups="groups"
@@ -1484,15 +1558,28 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <NewTaskPane
-        v-if="paneMode === 'newtask'"
-        :project="ntProject"
-        :locked="ntLocked"
-        :host-id="ntHost"
-        :hosts="allHosts"
-        @launched="onLaunched"
-        @close="paneMode = 'detail'"
-      />
+      <template v-if="paneMode === 'newtask'">
+        <header class="ws-head" data-tauri-drag-region="deep">
+          <h1 class="ws-head-title">{{ t("newTask.title") }}</h1>
+          <span v-if="ntLocked" class="ws-head-meta">
+            <span class="ws-meta-where ntp-proj" :title="displayProjectPath(ntProject)">{{ basename(ntProject) }}</span>
+            <span v-if="ntHost !== 'local'" class="ws-meta-mac ntp-host">{{ hostById.get(ntHost)?.hostName || ntHost }}</span>
+          </span>
+          <div class="ws-head-actions">
+            <button class="ws-icon-btn" type="button" :title="t('agents.confirmCancel')" :aria-label="t('agents.confirmCancel')" data-testid="new-task-close" @click="paneMode = 'detail'">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+          </div>
+        </header>
+        <NewTaskPane
+          :key="paneAttempt"
+          :project="ntProject"
+          :locked="ntLocked"
+          :host-id="ntHost"
+          :hosts="allHosts"
+          @launched="onLaunched"
+        />
+      </template>
 
       <div v-else-if="isLoading" class="ws-place">
         <span class="ws-spinner" />
@@ -1663,6 +1750,7 @@ onBeforeUnmount(() => {
         </div>
         <TranscriptPane
           v-else
+          :key="paneAttempt"
           class="ws-selectable"
           :kind="sel.kind"
           :session-id="sel.sessionId"
@@ -1706,7 +1794,12 @@ onBeforeUnmount(() => {
         <p v-else>{{ t("console.selectHint") }}</p>
       </div>
     </main>
-    <SessionMarkEditor v-if="editingMark" v-bind="editingMark" @close="editingMark = null" />
+    <SessionMarkEditor
+      v-if="editingMark"
+      :key="`${editorAttempt}:${editingMark.agentKind}:${recordSelectionKey(editingMark)}`"
+      v-bind="editingMark"
+      @close="editingMark = null"
+    />
     <div
       v-if="consoleNotice"
       class="console-toast"

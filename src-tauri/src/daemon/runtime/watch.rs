@@ -139,7 +139,6 @@ pub(super) async fn watch_tick(state: &Arc<ServerState>) {
     // 语言从快照解析（`Lang::current()` 每次读盘，2s 一拍的热路径不值得）。
     let lang = Lang::resolve(&config.general.language);
     let now = now_secs();
-    let snapshot = state.agents.snapshot();
     let waiting = state.registry.in_flight_agent_session_ids();
     let mut channels: Vec<String> = entries.iter().map(|e| e.channel.clone()).collect();
     channels.sort();
@@ -164,7 +163,8 @@ pub(super) async fn watch_tick(state: &Arc<ServerState>) {
         let ask_active = has_active_question_on(state, &ch);
         let select_active = select_is_last_on(state, &ch);
         for e in entries.iter().filter(|e| e.channel == ch) {
-            let rec = find_agent_by_session(&snapshot, &e.session_id);
+            let record = state.agents.watch_record(&e.session_id);
+            let rec = record.as_ref();
             let frame = crate::watch::build_frame(e.seq, rec, waiting.contains(&e.session_id));
             let final_kind = crate::watch::automatic_final_kind(&frame, rec, now);
             let finalize = final_kind.is_some();
@@ -320,10 +320,10 @@ fn gui_focus_tick(state: &Arc<ServerState>) {
     if targets.is_empty() {
         return;
     }
-    let snapshot = state.agents.snapshot();
     let waiting = state.registry.in_flight_agent_session_ids();
     for (idx, session_id, last_sig) in targets {
-        let rec = find_agent_by_session(&snapshot, &session_id);
+        let record = state.agents.watch_record(&session_id);
+        let rec = record.as_ref();
         let seq = rec
             .and_then(|r| r.get("seq").and_then(|v| v.as_u64()))
             .unwrap_or(0);
@@ -1552,7 +1552,69 @@ fn short_session_id(session_id: &str) -> String {
 
 #[cfg(test)]
 mod gui_focus_tests {
-    use super::frame_detail_json;
+    use super::*;
+
+    #[test]
+    fn focused_detail_tracks_the_selected_tool_and_closes_when_removed() {
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let kind = AgentKind::Dsh;
+        state.agents.upsert_working(kind, "other", None, None);
+        state
+            .agents
+            .upsert_working(kind, "focused", None, Some("/tmp/SampleApp".into()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        set_gui_focus(
+            &state,
+            &tx,
+            Some("focused".into()),
+            Some(("dsh:focused".into(), 7)),
+        );
+        let mut next = || {
+            gui_focus_tick(&state);
+            let ServerMsg::DesktopV7(event) = rx.try_recv().unwrap() else {
+                panic!("missing desktop event")
+            };
+            let ipc::DesktopEvent::ConsoleDetail {
+                agent_key,
+                generation,
+                seq,
+                closed,
+                frame,
+                ..
+            } = *event
+            else {
+                panic!("missing detail")
+            };
+            assert_eq!(agent_key, "dsh:focused");
+            assert_eq!(generation, 7);
+            assert_eq!(seq, frame["seq"].as_u64());
+            gui_focus_tick(&state);
+            assert!(rx.try_recv().is_err());
+            (closed, frame)
+        };
+        let (closed, frame) = next();
+        assert!(!closed);
+        assert_eq!(frame["seq"], 2);
+        assert_eq!(frame["project"], "SampleApp");
+        assert!(frame["activeElapsedSecs"].is_u64());
+        state.agents.set_current_tool(
+            kind,
+            "focused",
+            None,
+            "Read".into(),
+            Some("sample.rs".into()),
+        );
+        let (_, frame) = next();
+        assert_eq!(frame["steps"][0]["state"], "running");
+        assert_eq!(frame["steps"][0]["object"], "sample.rs");
+        state.agents.forget_session(kind, "focused");
+        let (closed, frame) = next();
+        assert!(closed);
+        assert_eq!(frame["phase"], "ended");
+        assert_eq!(frame["seq"], 0);
+    }
 
     /// detail JSON（spec gui-agent-console C8/R5）：tagged 结构、结构化工具类别、状态枚举串。
     #[test]

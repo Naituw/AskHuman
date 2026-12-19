@@ -713,8 +713,14 @@ impl RemoteBridge {
             .collect()
     }
     pub(super) fn publish_hosts(state: &Arc<ServerState>) {
+        Self::publish_hosts_with(state, || Self::console_state(state));
+    }
+    pub(super) fn publish_hosts_with(
+        state: &Arc<ServerState>,
+        console_state: impl FnOnce() -> DesktopEvent,
+    ) {
         if state.remote.events.receiver_count() > 0 {
-            let _ = state.remote.events.send(Self::console_state(state));
+            let _ = state.remote.events.send(console_state());
         }
         subs::broadcast_tray_state(state);
     }
@@ -1713,5 +1719,72 @@ impl RemoteBridge {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod broadcast_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn agent_broadcast_reaches_both_consoles_and_the_tray_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.config.lock().unwrap().channels.ios.mac_name = "Local".into();
+        state.remote.set_name("peer", "Peer");
+        state
+            .agents
+            .upsert_working(AgentKind::Dsh, "sample", None, None);
+        state.interject.submit("sample", "pending", vec![]);
+        let (agent_tx, mut desktop) = tokio::sync::mpsc::unbounded_channel();
+        state.agent_subs.lock().unwrap().push(agent_tx);
+        let (tray_tx, mut tray) = tokio::sync::mpsc::unbounded_channel();
+        state.tray_subs.lock().unwrap().push(tray_tx);
+        let mut events = state.remote.events.subscribe();
+
+        broadcast_agents_state(&state);
+        let ServerMsg::AgentsState { agents, .. } = desktop.try_recv().unwrap() else {
+            panic!("missing agent snapshot")
+        };
+        assert_eq!(agents[0]["pendingInterject"], true);
+        let DesktopEvent::ConsoleState { hosts } = events.try_recv().unwrap() else {
+            panic!("missing console snapshot")
+        };
+        assert_eq!(hosts[0].host_id, "local");
+        assert_eq!(hosts[0].agents, agents);
+        assert_eq!(hosts[1].host_id, "peer");
+        assert!(desktop.try_recv().is_err());
+        assert!(events.try_recv().is_err());
+
+        // Dropping the state closes the tray channel once every spawned broadcast finishes.
+        drop(state);
+        assert!(matches!(
+            tray.recv().await,
+            Some(ServerMsg::TrayState { .. })
+        ));
+        assert!(tray.recv().await.is_none());
+    }
+
+    #[test]
+    fn v7_only_broadcasts_and_reconnects_read_current_local_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.config.lock().unwrap().channels.ios.mac_name = "Local".into();
+        RemoteBridge::publish_hosts_with(&state, || panic!("no subscribers"));
+        let mut events = state.remote.events.subscribe();
+        state
+            .agents
+            .upsert_working(AgentKind::Dsh, "sample", None, None);
+        broadcast_agents_state(&state);
+        let DesktopEvent::ConsoleState { hosts } = events.try_recv().unwrap() else {
+            panic!("missing console snapshot")
+        };
+        assert_eq!(hosts[0].agents[0]["sessionId"], "sample");
+        drop(events);
+        state.agents.forget_session(AgentKind::Dsh, "sample");
+        let DesktopEvent::ConsoleState { hosts } = RemoteBridge::console_state(&state) else {
+            panic!("missing reconnect snapshot")
+        };
+        assert_eq!(hosts[0].agents, json!([]));
     }
 }

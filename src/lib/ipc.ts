@@ -296,6 +296,10 @@ export const showAttachmentMenu = (path: string) =>
   invoke<void>("show_attachment_menu", { path });
 
 export const getSettings = () => invoke<SettingsPayload>("get_settings");
+type FastSettingsPayload = Omit<SettingsPayload, "secretsPresent"> & { secretsReady: false };
+export const getSettingsFast = () => invoke<FastSettingsPayload>("get_settings_fast");
+export const getSettingsSecretPresence = () =>
+  invoke<SettingsPayload["secretsPresent"]>("get_settings_secret_presence");
 
 /** The factory quick replies in both interface languages, shown by the settings card until the list is edited. */
 export const quickReplyDefaults = () => invoke<QuickReplyDefaults>("quick_reply_defaults");
@@ -802,6 +806,9 @@ export const updateDismiss = (version: string) =>
 export const restartSettings = () => invoke<void>("restart_settings");
 
 /** 渠道健康快照（R7）：各渠道最近未恢复的故障；daemon 未运行返回空。 */
+export const settingsChannelHealth = () =>
+  invoke<{ issues: ChannelIssue[]; connected: string[] | null }>("settings_channel_health");
+
 export const channelHealth = () =>
   invoke<ChannelIssue[]>("channel_health");
 

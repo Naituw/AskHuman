@@ -74,12 +74,14 @@ function makeContext(enabled = true) {
   });
   const persist = vi.fn(async () => {});
   const jumpElement = ref("");
+  const secretsReady = ref(true);
   const gotoSettingsTarget = vi.fn();
   useSettingsContext.mockReturnValue({
     config,
     persist,
     jumpElement,
     gotoSettingsTarget,
+    secretsReady,
     secretsPresent: ref({ iosBrokerPassword: true }),
     SECRET_PLACEHOLDER: "••••",
     clearSecret: vi.fn(),
@@ -90,7 +92,7 @@ function makeContext(enabled = true) {
     navigate: vi.fn(),
     goTo: vi.fn(),
   });
-  return { config, persist, jumpElement, gotoSettingsTarget };
+  return { config, persist, jumpElement, gotoSettingsTarget, secretsReady };
 }
 
 describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
@@ -104,6 +106,28 @@ describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("waits for secret presence before showing connection status and the linked password form", async () => {
+    const { jumpElement, gotoSettingsTarget, secretsReady } = makeContext();
+    secretsReady.value = false;
+    jumpElement.value = "ios-connection";
+    iosOp.mockResolvedValue({ kind: "state", state: { connected: true, phones: [phone] } });
+    const w = mount(IosPage, { attachTo: "#mount", global: { plugins: [i18n] } });
+    try {
+      await flushPromises();
+      expect(w.find('[data-testid="channel-state-ios"]').exists()).toBe(false);
+      expect(w.find('[data-testid="ios-password"]').exists()).toBe(false);
+      expect(w.find('[data-testid="ios-steps"]').exists()).toBe(false);
+      expect(gotoSettingsTarget).not.toHaveBeenCalled();
+      secretsReady.value = true;
+      await flushPromises();
+      expect(w.get('[data-testid="channel-state-ios"]').text()).toBe("Connected");
+      expect(w.get('[data-testid="ios-password"]').attributes("placeholder")).toBe("••••");
+      expect(gotoSettingsTarget).toHaveBeenCalledExactlyOnceWith("ios-connection");
+    } finally {
+      w.unmount();
+    }
   });
 
   it("revisits the Macs jump when a gateway retry mounts the section after the highlight expires", async () => {

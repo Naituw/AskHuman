@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import HistoryDetail from "./HistoryDetail.vue";
 import { i18n } from "../i18n";
 import type { HistoryEntry } from "../lib/types";
-import { attachmentsExist, localImagePrepare, localImageReleaseScope, openPath, readImageDataUrl } from "../lib/ipc";
+import { attachmentsExist, fileIconDataUrl, localImagePrepare, localImageReleaseScope, openPath, readImageDataUrl } from "../lib/ipc";
 import { provideHistoryPreview, useHistoryPreview, type HistoryPreview } from "../views/history/useHistoryPreview";
 import { collectFindableText } from "../lib/findInDom";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
@@ -28,6 +28,9 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({
   startDrag: vi.fn(async () => {}),
+}));
+vi.mock("../lib/platform", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/platform")>(), isMac: true,
 }));
 
 vi.mock("../lib/ipc", () => ({
@@ -175,6 +178,32 @@ describe("HistoryDetail", () => {
         attachments: [{ path: "/tmp/retry.log", name: "retry.log", size: 2048, isImage: false }],
         annotations: [{ quote: "TimeoutError", note: "Which timeout?" }],
       },
+    });
+
+    it("leaves drag icons cold across selections and reuses a pressed reply file's icon after remount", async () => {
+      const { wrapper, current } = mountDetail(replied());
+      await flushPromises();
+      current.value = { ...replied(), id: "other-entry" };
+      await flushPromises();
+      expect(fileIconDataUrl).not.toHaveBeenCalled();
+      const icon = "data:image/png;base64,reply";
+      vi.mocked(fileIconDataUrl).mockResolvedValueOnce(icon);
+      const chip = wrapper.get('[data-attachment-index="1"]');
+      const svg = chip.get(".att-icon svg").element;
+      await chip.get(".att-name").trigger("pointerdown");
+      await flushPromises();
+      expect(fileIconDataUrl).toHaveBeenCalledExactlyOnceWith("/tmp/retry.log");
+      expect(chip.get(".att-icon svg").element).toBe(svg);
+      await chip.trigger("dragstart");
+      await flushPromises();
+      current.value = replied();
+      await flushPromises();
+      await wrapper.get('[data-attachment-index="1"]').trigger("dragstart");
+      await flushPromises();
+      expect(fileIconDataUrl).toHaveBeenCalledOnce();
+      expect(vi.mocked(startDrag).mock.calls.map(([options]) => options)).toEqual([
+        { item: ["/tmp/retry.log"], icon }, { item: ["/tmp/retry.log"], icon },
+      ]);
     });
 
     it("tags it and says it was received instead of showing the empty question", () => {

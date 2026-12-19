@@ -41,69 +41,13 @@ import type {
   CollaborationStyleApplyResult,
   SessionTitleConfig,
 } from "../../lib/types";
-import { isMac, isWindows, supportsAgentTasks } from "../../lib/platform";
+import { isMac, isWindows } from "../../lib/platform";
 import type { SettingsCore } from "./context";
 
 const PI_MINIMUM_VERSION = "0.82.0";
 
-export function useIntegration(
-  core: SettingsCore,
-  tasks: {
-    refreshAgentTaskSettings: (scan?: boolean) => Promise<void>;
-    ensurePiReadiness: () => Promise<AgentTaskReadiness | undefined>;
-    ensureCodexReadiness: () => Promise<AgentTaskReadiness | undefined>;
-    taskReadiness: { value: AgentTaskReadiness[] };
-  },
-) {
-  const { t } = useI18n();
-  const { config } = core;
-  const {
-    refreshAgentTaskSettings,
-    ensurePiReadiness,
-    ensureCodexReadiness,
-    taskReadiness,
-  } = tasks;
-
-  // 「在文件管理器中显示」的按平台措辞（访达 / 文件资源管理器 / 文件管理器），单一来源。
-  const revealLabel = computed(() => {
-    if (isMac) return t("settings.integration.revealInFinder");
-    if (isWindows) return t("settings.integration.revealInExplorer");
-    return t("settings.integration.revealInFileManager");
-  });
-
-  const prompt = ref("");
-  const promptCopied = ref(false);
-  // 手动集成卡的提示词变体：CLI 版 / MCP 版（切换即重载正文）。
-  const promptVariant = ref<"cli" | "mcp">("cli");
-  const promptAgent = ref<AgentId | "">("");
-  const promptSupportsCli = computed(() => !promptAgent.value || AGENTS.find((agent) => agent.id === promptAgent.value)?.hasCli);
-  const promptSupportsMcp = computed(() => !promptAgent.value || AGENTS.find((agent) => agent.id === promptAgent.value)?.hasMcp);
-
-  // 各 Agent 的展示信息。Codex 没有「超时 Hook」概念（hasTimeoutHook=false），
-  // 且无法延长 CLI 超时，故推荐 MCP；Cursor / Claude Code 有可靠超时 Hook，推荐 CLI。
-  // `hasCli`：是否提供 CLI 档（超时 Hook 方案）。Grok 的 Composer CLI 会自动后台化，
-  // 超时不可靠，故仅 None|Mcp 两态。`instructionKind`：指令载体（规则文件 vs skill）。
-  // Codex's carrier is the SessionStart hook ("hook"): the protocol is injected at session start
-  // instead of living in a static AGENTS.md block.
-  const AGENTS: {
-    id: AgentId;
-    title: string;
-    hasTimeoutHook: boolean;
-    hasCli: boolean;
-    hasMcp: boolean;
-    instructionKind: "rule" | "skill" | "hook";
-    recommended: AgentMode;
-  }[] = [
-    { id: "cursor", title: "Cursor", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
-    { id: "claude", title: "Claude Code", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
-    { id: "codex", title: "Codex", hasTimeoutHook: false, hasCli: true, hasMcp: true, instructionKind: "hook", recommended: "mcp" },
-    { id: "grok", title: "Grok", hasTimeoutHook: false, hasCli: false, hasMcp: true, instructionKind: "skill", recommended: "mcp" },
-    { id: "antigravity", title: "Antigravity", hasTimeoutHook: false, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "mcp" },
-    { id: "pi", title: "Pi", hasTimeoutHook: true, hasCli: true, hasMcp: false, instructionKind: "rule", recommended: "cli" },
-    { id: "dsh", title: "DeepSeek Harness", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
-  ];
-
-  const emptyMode = (): AgentModeStatus => ({
+export function emptyAgentMode(): AgentModeStatus {
+  return {
     mode: "none",
     needsUpdate: false,
     ruleNeedsUpdate: false,
@@ -161,15 +105,73 @@ export function useIntegration(
     profiles: [],
     discoveredProfiles: [],
     titleNative: "none",
+  };
+}
+
+export function useIntegration(
+  core: SettingsCore,
+  tasks: {
+    invalidateAgentReadiness: (agent: AgentId) => void;
+    ensurePiReadiness: () => Promise<AgentTaskReadiness | undefined>;
+    ensureCodexReadiness: () => Promise<AgentTaskReadiness | undefined>;
+  },
+) {
+  const { t } = useI18n();
+  const { config } = core;
+  const {
+    invalidateAgentReadiness,
+    ensurePiReadiness,
+    ensureCodexReadiness,
+  } = tasks;
+
+  // Platform-specific label for "Reveal in file manager" (Finder / File Explorer / File Manager).
+  const revealLabel = computed(() => {
+    if (isMac) return t("settings.integration.revealInFinder");
+    if (isWindows) return t("settings.integration.revealInExplorer");
+    return t("settings.integration.revealInFileManager");
   });
+
+  const prompt = ref("");
+  const promptCopied = ref(false);
+  // Prompt variant for the manual integration card: CLI or MCP (switching reloads the text).
+  const promptVariant = ref<"cli" | "mcp">("cli");
+  const promptAgent = ref<AgentId | "">("");
+  const promptSupportsCli = computed(() => !promptAgent.value || AGENTS.find((agent) => agent.id === promptAgent.value)?.hasCli);
+  const promptSupportsMcp = computed(() => !promptAgent.value || AGENTS.find((agent) => agent.id === promptAgent.value)?.hasMcp);
+
+  // Display metadata per Agent. Codex has no timeout hook (hasTimeoutHook=false) and cannot extend
+  // CLI timeouts, so MCP is recommended; Cursor and Claude Code have reliable timeout hooks, so CLI
+  // is recommended. `hasCli` indicates whether a CLI tier is offered. Grok's Composer CLI
+  // auto-backgrounds with unreliable timeouts, so it only offers None|Mcp. `instructionKind` is the
+  // instruction carrier (rules file vs skill).
+  // Codex's carrier is the SessionStart hook ("hook"): the protocol is injected at session start
+  // instead of living in a static AGENTS.md block.
+  const AGENTS: {
+    id: AgentId;
+    title: string;
+    hasTimeoutHook: boolean;
+    hasCli: boolean;
+    hasMcp: boolean;
+    instructionKind: "rule" | "skill" | "hook";
+    recommended: AgentMode;
+  }[] = [
+    { id: "cursor", title: "Cursor", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
+    { id: "claude", title: "Claude Code", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
+    { id: "codex", title: "Codex", hasTimeoutHook: false, hasCli: true, hasMcp: true, instructionKind: "hook", recommended: "mcp" },
+    { id: "grok", title: "Grok", hasTimeoutHook: false, hasCli: false, hasMcp: true, instructionKind: "skill", recommended: "mcp" },
+    { id: "antigravity", title: "Antigravity", hasTimeoutHook: false, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "mcp" },
+    { id: "pi", title: "Pi", hasTimeoutHook: true, hasCli: true, hasMcp: false, instructionKind: "rule", recommended: "cli" },
+    { id: "dsh", title: "DeepSeek Harness", hasTimeoutHook: true, hasCli: true, hasMcp: true, instructionKind: "rule", recommended: "cli" },
+  ];
+
   const modes = ref<Record<AgentId, AgentModeStatus>>({
-    cursor: emptyMode(),
-    claude: emptyMode(),
-    codex: emptyMode(),
-    grok: emptyMode(),
-    pi: emptyMode(),
-    antigravity: emptyMode(),
-    dsh: emptyMode(),
+    cursor: emptyAgentMode(),
+    claude: emptyAgentMode(),
+    codex: emptyAgentMode(),
+    grok: emptyAgentMode(),
+    pi: emptyAgentMode(),
+    antigravity: emptyAgentMode(),
+    dsh: emptyAgentMode(),
   });
   const modeBusy = ref<Record<AgentId, boolean>>({
     cursor: false,
@@ -210,11 +212,6 @@ export function useIntegration(
     };
   }
 
-  function overlayPiVersionIfKnown() {
-    const item = taskReadiness.value.find((entry) => entry.kind === "pi");
-    if (item) overlayPiVersion(item);
-  }
-
   // Codex: the version floor is the one for SessionStart-hook protocol delivery. An unreadable
   // version (Codex not installed) counts as supported, so the card never shows a false alarm.
   function overlayCodexVersion(item: AgentTaskReadiness) {
@@ -226,17 +223,17 @@ export function useIntegration(
     };
   }
 
-  function overlayCodexVersionIfKnown() {
-    const item = taskReadiness.value.find((entry) => entry.kind === "codex");
-    if (item) overlayCodexVersion(item);
-  }
-
   async function refreshMode(agent: AgentId) {
     try {
-      modes.value[agent] = await agentModeStatus(agent);
+      const status = await agentModeStatus(agent);
+      // A mode change invalidates launch readiness but cannot change the installed CLI version.
+      // Keep any version probe that finished before this independent mode read.
+      if (agent === "pi" || agent === "codex") {
+        const { agentVersion, minimumVersion, versionSupported } = modes.value[agent];
+        Object.assign(status, { agentVersion, minimumVersion, versionSupported });
+      }
+      modes.value[agent] = status;
       modeReadError.value[agent] = false;
-      if (agent === "pi") { overlayPiVersionIfKnown(); }
-      if (agent === "codex") { overlayCodexVersionIfKnown(); }
     } catch (error) {
       modeReadError.value[agent] = true;
       modeMessage.value[agent] = String(error);
@@ -244,65 +241,42 @@ export function useIntegration(
     }
   }
 
-  const integrationLoading = ref(true);
+  const modeLoading = ref(new Set(AGENTS.map(agent => agent.id)));
+  const initialReads = new Map<AgentId, Promise<void>>();
+
+  // The sidebar starts every read, but a deep link only joins the one it displays.
+  async function ensureIntegration(agent?: AgentId) {
+    for (const id of modeLoading.value) {
+      if (initialReads.has(id)) continue;
+      const read = refreshMode(id).finally(() => {
+        modeLoading.value.delete(id);
+        initialReads.delete(id);
+      });
+      initialReads.set(id, read);
+    }
+    if (agent) await initialReads.get(agent);
+  }
+
   const piVersionLoading = ref(false);
-  let integrationInflight: Promise<void> | null = null;
-  let integrationReady = false;
-  let piVersionInflight: Promise<void> | null = null;
-  let piVersionReady = false;
-  let codexVersionInflight: Promise<void> | null = null;
-  let codexVersionReady = false;
-
-  async function ensureIntegration() {
-    if (integrationReady) return;
-    if (integrationInflight) return integrationInflight;
-    const run = initIntegration().finally(() => {
-      if (integrationInflight === run) integrationInflight = null;
-      integrationReady = true;
-      integrationLoading.value = false;
-    });
-    integrationInflight = run;
-    return run;
-  }
-
   async function ensurePiVersion() {
-    if (piVersionReady) return;
-    if (piVersionInflight) return piVersionInflight;
-    const run = (async () => {
-      piVersionLoading.value = true;
-      try {
-        const item = await ensurePiReadiness();
-        if (item) overlayPiVersion(item);
-      } finally {
-        piVersionLoading.value = false;
-        piVersionReady = true;
-      }
-    })();
-    piVersionInflight = run.finally(() => {
-      if (piVersionInflight === run) piVersionInflight = null;
-    });
-    return piVersionInflight;
+    piVersionLoading.value = true;
+    try {
+      const item = await ensurePiReadiness();
+      if (item) overlayPiVersion(item);
+    } catch {
+      // A failed probe is retried on the next visit.
+    } finally {
+      piVersionLoading.value = false;
+    }
   }
 
-  // Informational only (no spinner, no error surface): the card shows a message only after the
-  // probe confirms an old Codex.
   async function ensureCodexVersion() {
-    if (codexVersionReady) return;
-    if (codexVersionInflight) return codexVersionInflight;
-    const run = (async () => {
-      try {
-        const item = await ensureCodexReadiness();
-        if (item) overlayCodexVersion(item);
-      } catch {
-        /* A failed probe leaves the default "supported" state. */
-      } finally {
-        codexVersionReady = true;
-      }
-    })();
-    codexVersionInflight = run.finally(() => {
-      if (codexVersionInflight === run) codexVersionInflight = null;
-    });
-    return codexVersionInflight;
+    try {
+      const item = await ensureCodexReadiness();
+      if (item) overlayCodexVersion(item);
+    } catch {
+      // Only show a warning after a probe confirms an old Codex.
+    }
   }
 
   // 一键切换到目标模式（含「未集成」）：自动卸旧装新。
@@ -317,9 +291,10 @@ export function useIntegration(
       modeMessage.value[agent] = String(e);
       modeError.value[agent] = true;
     } finally {
+      // A failed switch can already have removed part of the old integration.
+      invalidateAgentReadiness(agent);
       modeBusy.value[agent] = false;
       await refreshMode(agent);
-      if (supportsAgentTasks) await refreshAgentTaskSettings(false);
     }
   }
 
@@ -335,9 +310,9 @@ export function useIntegration(
       modeMessage.value[agent] = String(e);
       modeError.value[agent] = true;
     } finally {
+      invalidateAgentReadiness(agent);
       modeBusy.value[agent] = false;
       await refreshMode(agent);
-      if (supportsAgentTasks) await refreshAgentTaskSettings(false);
     }
   }
 
@@ -425,11 +400,9 @@ export function useIntegration(
       modeMessage.value[agent] = String(e);
       modeError.value[agent] = true;
     } finally {
+      invalidateAgentReadiness(agent);
       modeBusy.value[agent] = false;
       await refreshMode(agent);
-      if (artifact === "hook" && supportsAgentTasks) {
-        await refreshAgentTaskSettings(false);
-      }
     }
   }
 
@@ -556,6 +529,7 @@ export function useIntegration(
       modeMessage.value[agent] = String(e);
       modeError.value[agent] = true;
     } finally {
+      invalidateAgentReadiness(agent);
       modeBusy.value[agent] = false;
     }
     await refreshMode(agent);
@@ -565,7 +539,6 @@ export function useIntegration(
   async function updateAgent(agent: AgentId) {
     if (modeBusy.value[agent]) return;
     await applyAgentUpdate(agent);
-    if (supportsAgentTasks) await refreshAgentTaskSettings(false);
   }
 
   // 一键更新所有 Agent 的过期产物（逐家调用整模式更新，幂等）。
@@ -579,7 +552,6 @@ export function useIntegration(
       }
     } finally {
       updateAllBusy.value = false;
-      if (supportsAgentTasks) await refreshAgentTaskSettings(false);
     }
   }
 
@@ -608,8 +580,14 @@ export function useIntegration(
   let promptRequest = 0;
   async function loadPrompt() {
     const request = ++promptRequest;
-    const text = await getPrompt(promptVariant.value, promptAgent.value || undefined);
-    if (request === promptRequest) prompt.value = text;
+    prompt.value = "";
+    if (promptVariant.value === "mcp") void ensureMcpPath();
+    try {
+      const text = await getPrompt(promptVariant.value, promptAgent.value || undefined);
+      if (request === promptRequest) prompt.value = text;
+    } catch (error) {
+      if (request === promptRequest) collabError.value[promptAgent.value || "default"] = String(error);
+    }
   }
 
   function setPromptVariant(v: "cli" | "mcp") {
@@ -619,6 +597,7 @@ export function useIntegration(
   }
 
   function setPromptAgent(agent: AgentId | "") {
+    ensureCollabDefaults();
     promptAgent.value = agent;
     if (!promptSupportsCli.value) promptVariant.value = "mcp";
     if (!promptSupportsMcp.value) promptVariant.value = "cli";
@@ -631,8 +610,14 @@ export function useIntegration(
   const collabResults = ref<Record<string, CollaborationStyleApplyResult[]>>({});
   const collabDefaults = ref({ aligned: "", autonomous: "" });
 
-  async function ensureCollabDefaults() {
-    collabDefaults.value = await collaborationStyleDefaults();
+  let defaultsRequest: Promise<void> | undefined;
+  function ensureCollabDefaults() {
+    defaultsRequest ??= collaborationStyleDefaults().then(defaults => {
+      collabDefaults.value = defaults;
+    }).catch(error => {
+      defaultsRequest = undefined;
+      collabError.value.default = String(error);
+    });
   }
 
   function collaborationSummary(agent: AgentId) {
@@ -786,6 +771,7 @@ tool_timeout_sec = 86400`,
   const mcpTomlCopied = ref(false);
 
   async function copyMcpExample(kind: "json" | "toml") {
+    await ensureMcpPath();
     const text = kind === "json" ? mcpExampleJson.value : mcpExampleToml.value;
     try {
       await navigator.clipboard.writeText(text);
@@ -807,20 +793,15 @@ tool_timeout_sec = 86400`,
     setTimeout(() => (promptCopied.value = false), 1500);
   }
 
-  // 集成域初始化：加载提示词、可执行路径与各 Agent 集成状态。
-  async function initIntegration() {
-    try {
-      await ensureCollabDefaults();
-      await loadPrompt();
-    } catch (error) {
-      collabError.value.default = String(error);
-    }
-    try {
-      mcpExePath.value = await mcpCommandPath();
-    } catch {
-      /* 取不到路径时保留占位符 */
-    }
-    await Promise.all(AGENTS.map((a) => refreshMode(a.id)));
+  let mcpPathRequest: Promise<void> | undefined;
+  function ensureMcpPath() {
+    mcpPathRequest ??= mcpCommandPath().then(path => {
+      mcpExePath.value = path;
+    }).catch(() => {
+      // Keep the placeholder if the executable cannot be located.
+      mcpPathRequest = undefined;
+    });
+    return mcpPathRequest;
   }
 
   return {
@@ -850,7 +831,7 @@ tool_timeout_sec = 86400`,
     clearSessionTitles,
     AGENTS,
     modes,
-    integrationLoading,
+    modeLoading,
     piVersionLoading,
     ensureIntegration,
     ensurePiVersion,
@@ -890,6 +871,5 @@ tool_timeout_sec = 86400`,
     mcpTomlCopied,
     copyMcpExample,
     copyPrompt,
-    initIntegration,
   };
 }

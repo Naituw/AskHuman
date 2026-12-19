@@ -34,10 +34,9 @@ function mountIntegration(sessionTitle?: SessionTitleConfig) {
   const Harness = defineComponent({
     setup() {
       api = useIntegration({ config } as unknown as SettingsCore, {
-        refreshAgentTaskSettings: vi.fn(),
+        invalidateAgentReadiness: vi.fn(),
         ensurePiReadiness: vi.fn(),
         ensureCodexReadiness: vi.fn(),
-        taskReadiness: { value: [] },
       });
       return () => null;
     },

@@ -39,7 +39,7 @@ import { deriveIosSetup, stepStatus, type IosStepNumber } from "../useIosSetup";
 
 const { t, locale } = useI18n();
 const ctx = useSettingsContext();
-const { persist } = ctx;
+const { persist, secretsReady } = ctx;
 const channel = useIosChannel();
 provideIosChannel(channel);
 const {
@@ -113,15 +113,18 @@ const showMacs = computed(
       activeMacInvites.value.length > 0 ||
       activeMacJoins.value.length > 0),
 );
-watch(showMacs, shown => {
-  if (!shown || ctx.jumpElement.value !== "ios-macs") return;
-  ctx.jumpElement.value = "";
-  void ctx.gotoSettingsTarget("ios-macs");
-});
 const showConnection = computed(
-  () => ios.value.enabled && (setup.value.ready || setup.value.connected || activeMacs.value.length > 0),
+  () => secretsReady.value && ios.value.enabled && (setup.value.ready || setup.value.connected || activeMacs.value.length > 0),
 );
 const showKeep = computed(() => ios.value.enabled && (setup.value.ready || activeMacs.value.length > 0));
+
+// A deep link may arrive before the gateway or the password presence that reveals its row.
+watch([showMacs, showConnection, showKeep, () => setup.value.ready], () => {
+  const id = ctx.jumpElement.value;
+  if (!id.startsWith("ios-") || !document.getElementById(id)) return;
+  ctx.jumpElement.value = "";
+  void ctx.gotoSettingsTarget(id);
+}, { flush: "post" });
 
 // ——— the guide ———
 
@@ -196,9 +199,10 @@ function onSettingsAction(event: Event) {
 <template>
   <SPageHead :title="t('settings.channels.ios.title')">
     <template #status>
-      <SPill :tone="channelTone(setup.tag)" dot flat data-testid="channel-state-ios">{{
+      <SPill v-if="secretsReady" :tone="channelTone(setup.tag)" dot flat data-testid="channel-state-ios">{{
         t(`settings.channels.state.${setup.tag}`)
       }}</SPill>
+      <span v-else aria-busy="true">…</span>
     </template>
     <template #action>
       <button class="btn" type="button" data-testid="channel-guide" @click="openGuide">
@@ -248,7 +252,8 @@ function onSettingsAction(event: Event) {
     <IosAgentBox />
   </SGroup>
 
-  <template v-if="ios.enabled && (!setup.ready || stepsOpen)">
+  <div v-if="ios.enabled && !secretsReady" class="settings-section-loading" aria-busy="true">{{ t("common.loading") }}</div>
+  <template v-else-if="ios.enabled && (!setup.ready || stepsOpen)">
     <SGroup :title="t('settings.channels.ios.stepsTitle')">
       <template #action>
         <span class="ios-progress" data-testid="ios-progress">{{

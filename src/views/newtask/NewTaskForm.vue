@@ -2,7 +2,7 @@
 // Shared by the standalone window and embedded console. The host handles post-launch navigation.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useWindowListeners } from "../console/useWindowListeners";
 import {
   agentTaskReadiness,
   antigravityLaunchStatus,
@@ -25,6 +25,7 @@ import {
 import type {
   AgentKind,
   AgentTaskReadiness,
+  NewTaskInit,
   NewTaskOptions,
   NewTaskProject,
   PopupSubmitKey,
@@ -64,6 +65,8 @@ import { useTaskSkills } from "./useTaskSkills";
 const { t, te } = useI18n();
 
 const props = defineProps<{
+  /** The standalone window shares its in-flight settings read with the form. */
+  init?: Promise<NewTaskInit>;
   /** 锁定项目（控制台内嵌版）：项目区只读展示、不加载候选下拉。 */
   lockProject?: string | null;
   /** 初始预选（窗口版 URL 参数）；挂载时应用。 */
@@ -101,6 +104,11 @@ const remoteOptionsError = ref("");
 const remoteLockedUnmatched = ref(false);
 let localPermissionPrompt = "ask";
 let hostGeneration = 0;
+let preselectionGeneration = 0;
+let defaults: Promise<void>;
+let targetCatalog: Promise<void>;
+let disposed = false;
+let connection: Promise<void>;
 let v7Client: DesktopV7Client | null = null;
 let v7Off: (() => void) | null = null;
 const taskWaiters = new Map<string, (res: { ok: boolean; body?: Record<string, unknown>; error?: string }) => void>();
@@ -156,7 +164,8 @@ const locked = computed(() => !!props.lockProject);
 
 // ===== 项目 =====
 const projects = ref<NewTaskProject[]>([]);
-const selectedProject = ref("");
+const selectedProject = ref(props.lockProject || props.initialProject || "");
+const localProjectsLoading = ref(false);
 /** The selected workspace’s project key, used to look up todos. */
 const projectKey = ref("");
 
@@ -201,7 +210,7 @@ const selectedTodo = ref<{
 const todoMissing = ref(false);
 const inputText = ref("");
 let todoSequence = 0;
-let todoToPreselect: string | null = null;
+let todoToPreselect = props.initialTodo ?? null;
 
 async function loadTodosFor(path: string): Promise<void> {
   const current = ++todoSequence;
@@ -276,7 +285,7 @@ async function onProjectChange(): Promise<void> {
   todos.value = [];
   launchError.value = "";
   launchUnknown.value = false;
-  await loadTodosFor(selectedProject.value);
+  await loadSelection(false);
 }
 
 function selectManual(): void {
@@ -385,6 +394,8 @@ async function loadRemoteHostOptions(): Promise<void> {
   remoteOptionsError.value = "";
   remoteLockedUnmatched.value = false;
   try {
+    await connection;
+    if (gen !== hostGeneration) return;
     const opts = (await sendRemoteTaskOp({ kind: "options" }, gen)) as unknown as RemoteTaskOptions;
     if (gen !== hostGeneration) return;
     remoteOptions.value = opts;
@@ -436,19 +447,14 @@ async function loadRemoteHostOptions(): Promise<void> {
     try { lastAgent = localStorage.getItem(lastAgentStorageKey()); } catch { /* optional */ }
     selectedKind.value = (available.find((item) => item.kind === lastAgent) ?? available[0])?.kind ?? null;
     permissionChoice.value = readSavedPermission(selectedKind.value);
-    if (selectedProject.value) {
-      await loadTodosFor(selectedProject.value);
-    }
   } catch (err) {
     if (gen !== hostGeneration) return;
     remoteOptionsError.value = String(err);
     readiness.value = [];
-  } finally {
-    if (gen === hostGeneration) remoteOptionsLoading.value = false;
   }
 }
 
-async function onTargetHostChange(): Promise<void> {
+function resetTarget(): void {
   hostGeneration += 1;
   // Preserve inputText across target Mac switches; reset target-specific catalogs & receipts.
   selectManual();
@@ -459,6 +465,8 @@ async function onTargetHostChange(): Promise<void> {
   readiness.value = null;
   selectedKind.value = null;
   remoteOptions.value = null;
+  remoteOptionsLoading.value = false;
+  localProjectsLoading.value = false;
   remoteOptionsError.value = "";
   remoteLockedUnmatched.value = false;
   permissionPrompt.value = localPermissionPrompt;
@@ -468,19 +476,56 @@ async function onTargetHostChange(): Promise<void> {
   dismissSkillPicker();
   operationId.value = crypto.randomUUID();
   unansweredCreate = null;
-  if (isRemoteHost.value) {
-    await loadRemoteHostOptions();
-  } else {
-    try {
-      if (!locked.value) applyProjects(await newTaskProjects());
-      await loadTodosFor(selectedProject.value);
-    } catch { /* ignore */ }
-    void loadReadiness();
+}
+
+function onTargetHostChange(): void {
+  resetTarget();
+  void loadSelection(true);
+}
+
+// A goto and a manual choice can supersede each other even on the same host. Share the
+// host's catalog, but only the current selection can load its todos and finish startup.
+async function loadSelection(reloadHost: boolean): Promise<void> {
+  const generation = ++preselectionGeneration;
+  todoSequence++;
+  if (reloadHost) targetCatalog = isRemoteHost.value ? loadRemoteHostOptions() : loadLocal();
+  await targetCatalog;
+  if (generation !== preselectionGeneration) return;
+  if (!remoteOptionsError.value) await loadTodosFor(selectedProject.value);
+  await defaults;
+  if (generation !== preselectionGeneration) return;
+  remoteOptionsLoading.value = false;
+  loaded.value = true;
+}
+
+async function loadLocal(): Promise<void> {
+  const gen = hostGeneration;
+  void loadReadiness();
+  localProjectsLoading.value = true;
+  try {
+    if (!locked.value) {
+      const cached = await newTaskProjects();
+      if (gen !== hostGeneration) return;
+      applyProjects(cached);
+      // A cold workspace index can be empty until the scan finishes. Keep a usable selection
+      // visible during a background scan, and wait for it only when there is nothing to show.
+      if (!loaded.value || !projects.value.length) {
+        const scan = newTaskProjectsRefreshed().then(list => {
+          if (gen === hostGeneration) applyProjects(list);
+        }).catch(err => console.warn("new-task projects refresh failed", err));
+        if (!projects.value.length) await scan;
+      }
+    }
+  } catch (err) {
+    console.warn("new-task init load failed", err);
+  } finally {
+    if (gen === hostGeneration) localProjectsLoading.value = false;
   }
 }
 
 async function loadReadiness(): Promise<void> {
   if (isRemoteHost.value) return;
+  const gen = hostGeneration;
   try {
     const [list, status, cursor, antigravity, dsh] = await Promise.all([
       agentTaskReadiness(),
@@ -489,7 +534,7 @@ async function loadReadiness(): Promise<void> {
       antigravityLaunchStatus(true).catch(() => null),
       dshLaunchStatus(true).catch(() => null),
     ]);
-    if (isRemoteHost.value) return;
+    if (gen !== hostGeneration) return;
     desktop.value = status;
     cursorLaunch.value = cursor;
     antigravityLaunch.value = antigravity;
@@ -504,6 +549,7 @@ async function loadReadiness(): Promise<void> {
     try { lastAgent = localStorage.getItem(lastAgentStorageKey()); } catch { /* Preferences are optional. */ }
     selectedKind.value = (available.find((item) => item.kind === lastAgent) ?? available[0])?.kind ?? null;
   } catch (err) {
+    if (gen !== hostGeneration) return;
     console.warn("new-task readiness failed", err);
     readiness.value = [];
   }
@@ -962,13 +1008,17 @@ async function applyPreselect(
   hostId?: string | null,
 ): Promise<void> {
   const nextHost = hostId || "local";
-  if (nextHost !== targetHost.value) {
+  const changedHost = nextHost !== targetHost.value;
+  if (changedHost) {
     targetHost.value = nextHost;
-    await onTargetHostChange();
+    resetTarget();
   }
+  // Apply the requested reset now. A draft typed during loading belongs to this selection.
   if (project) {
     selectedProject.value = project;
-    applyProjects(projects.value.slice());
+    if (!changedHost && !localProjectsLoading.value && (!remoteOptionsLoading.value || remoteOptions.value)) {
+      applyProjects(projects.value);
+    }
   }
   selectManual();
   todoToPreselect = todoId;
@@ -983,7 +1033,7 @@ async function applyPreselect(
   resetTaskChoices();
   resetMark();
   permissionChoice.value = readSavedPermission(selectedKind.value);
-  await loadTodosFor(selectedProject.value);
+  await loadSelection(changedHost);
 }
 
 defineExpose({ applyPreselect });
@@ -994,44 +1044,19 @@ function applyPopupSubmitKey(value: unknown): void {
   }
 }
 
-let unlistenSettings: UnlistenFn | null = null;
-let unlistenTodos: UnlistenFn | null = null;
+const { subscribe } = useWindowListeners();
 
 function onWindowFocus(): void {
   void loadReadiness();
   void loadTaskOptions();
 }
 
-onMounted(async () => {
-  window.addEventListener("focus", onWindowFocus);
-  try {
-    const init = await newTaskInit();
-    applyPopupSubmitKey(init.popupSubmitKey);
-    localPermissionPrompt = init.permissionPrompt;
-    permissionPrompt.value = init.permissionPrompt;
-  } catch {
-    /* 读取失败：保持兜底默认 */
-  }
-  if (props.lockProject) {
-    selectedProject.value = props.lockProject;
-  } else if (props.initialProject) {
-    selectedProject.value = props.initialProject;
-  }
-
-  unlistenSettings = await listen<{ popupSubmitKey?: PopupSubmitKey }>(
-    "settings-updated",
-    (e) => {
-      applyPopupSubmitKey(e.payload.popupSubmitKey);
-      void loadReadiness();
-      void loadTaskOptions();
-    }
-  );
-  // todos.json 被任意进程改写 → 重载所选项目待办；选中待办被删时保留快照并提示（IM D31）。
-  unlistenTodos = await listen("todos-updated", () => {
-    if (!isRemoteHost.value) void loadTodosFor(selectedProject.value);
-  });
-
+async function connectV7(): Promise<void> {
   const client = await connectDesktopV7();
+  if (disposed) {
+    client?.close();
+    return;
+  }
   if (client) {
     v7Client = client;
     v7Off = client.onEvent((ev) => {
@@ -1067,41 +1092,39 @@ onMounted(async () => {
     });
     client.send({ op: "consoleSubscribeV7" }).catch(() => {});
   }
+}
 
-  // 首屏：本地或远端项目列表 + 所选项目待办。
-  try {
-    if (isRemoteHost.value) {
-      await loadRemoteHostOptions();
-    } else {
-      if (!locked.value) {
-        applyProjects(await newTaskProjects());
+onMounted(async () => {
+  window.addEventListener("focus", onWindowFocus);
+  let submitKeyChanged = false;
+  void Promise.all([
+    subscribe<{ popupSubmitKey?: PopupSubmitKey }>("settings-updated", ({ payload }) => {
+      if (payload.popupSubmitKey) {
+        submitKeyChanged = true;
+        applyPopupSubmitKey(payload.popupSubmitKey);
       }
-      await applyPreselect(null, props.initialTodo ?? null);
-    }
-  } catch (err) {
-    console.warn("new-task init load failed", err);
-  } finally {
-    loaded.value = true;
-  }
-  if (!isRemoteHost.value) {
-    void loadReadiness();
-    if (!locked.value) {
-      void (async () => {
-        try {
-          const refreshed = await newTaskProjectsRefreshed();
-          if (!isRemoteHost.value) applyProjects(refreshed);
-        } catch (err) {
-          console.warn("new-task projects refresh failed", err);
-        }
-      })();
-    }
-  }
+      onWindowFocus();
+    }),
+    subscribe("todos-updated", () => {
+      if (!isRemoteHost.value) void loadTodosFor(selectedProject.value);
+    }),
+  ]).catch(err => console.warn("new-task listener failed", err));
+
+  defaults = (props.init ?? newTaskInit()).then(init => {
+    if (!submitKeyChanged) applyPopupSubmitKey(init.popupSubmitKey);
+    localPermissionPrompt = init.permissionPrompt;
+    if (!isRemoteHost.value) permissionPrompt.value = init.permissionPrompt;
+  }).catch(() => {});
+  // Only remote operations depend on this form's own control stream.
+  connection = connectV7();
+  await loadSelection(true);
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  hostGeneration++;
+  preselectionGeneration++;
   window.removeEventListener("focus", onWindowFocus);
-  unlistenSettings?.();
-  unlistenTodos?.();
   v7Off?.();
   v7Client?.close();
   v7Client = null;
@@ -1154,7 +1177,10 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
-        <div v-if="!locked && !projects.length && !remoteOptionsLoading" class="nt-empty">
+        <div v-if="localProjectsLoading" class="nt-empty">
+          <span class="nt-spinner" />
+        </div>
+        <div v-else-if="!locked && !projects.length && !remoteOptionsLoading" class="nt-empty">
           <p class="nt-empty-title">{{ t("newTask.noProjects") }}</p>
           <p class="nt-empty-hint">{{ t("newTask.noProjectsHint") }}</p>
         </div>

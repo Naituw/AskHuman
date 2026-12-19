@@ -105,6 +105,7 @@ describe("IosPage", () => {
       config,
       persist,
       jumpElement: ref(""),
+      secretsReady: ref(true),
       secretsPresent,
       SECRET_PLACEHOLDER: "••••",
       clearSecret: vi.fn(),
@@ -173,6 +174,30 @@ describe("IosPage", () => {
   const byId = (wrapper: Page, id: string) => wrapper.get(`[data-testid="${id}"]`);
   const tag = (wrapper: Page) => byId(wrapper, "channel-state-ios").text();
   const stepClasses = (wrapper: Page, n: number) => byId(wrapper, `ios-step-${n}`).classes();
+
+  it("keeps a paired phone out of the setup guide and defers a connection jump until presence arrives", async () => {
+    const ctx = useSettingsContext();
+    ctx.secretsReady.value = false;
+    secretsPresent.value.iosBrokerPassword = false;
+    ctx.jumpElement.value = "ios-connection";
+    ctx.gotoSettingsTarget = vi.fn();
+    iosOp.mockResolvedValue({ kind: "state", state: gateway() });
+    const wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="channel-state-ios"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="ios-steps"]').exists()).toBe(false);
+    expect(wrapper.find("#ios-connection").exists()).toBe(false);
+    expect(ctx.gotoSettingsTarget).not.toHaveBeenCalled();
+
+    secretsPresent.value.iosBrokerPassword = true;
+    ctx.secretsReady.value = true;
+    await flushPromises();
+    expect(tag(wrapper)).toBe("Connected");
+    expect(wrapper.find('[data-testid="ios-steps"]').exists()).toBe(false);
+    expect(wrapper.find("#ios-connection").exists()).toBe(true);
+    expect(ctx.gotoSettingsTarget).toHaveBeenCalledExactlyOnceWith("ios-connection");
+    wrapper.unmount();
+  });
 
   // ——— the three forms of the page ———
 

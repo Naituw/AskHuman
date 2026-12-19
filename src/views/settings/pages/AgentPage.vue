@@ -38,7 +38,7 @@ const {
   modes,
   modeReadError,
   piVersionLoading,
-  integrationLoading,
+  modeLoading,
   modeBusy,
   modeMessage,
   modeError,
@@ -257,7 +257,7 @@ const piVersionMessage = computed(() =>
     </template>
   </SCallout>
 
-  <SGroup v-if="integrationLoading">
+  <SGroup v-if="modeLoading.has(id)">
     <div class="settings-section-loading">
       <span class="permission-state-spinner" aria-hidden="true"></span>
       <p>{{ t("common.loading") }}</p>

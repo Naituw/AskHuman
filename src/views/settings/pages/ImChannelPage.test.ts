@@ -54,6 +54,7 @@ function mountChannel(id: ImChannelId, options: Options = {}) {
     route: ref({ page: "remote", child: id as string }),
     navigate: vi.fn(),
     persist: vi.fn(async () => {}),
+    secretsReady: ref(true),
     secretsPresent: ref(secrets(options.secrets)),
     SECRET_PLACEHOLDER: "••••••••",
     clearSecret: vi.fn(),

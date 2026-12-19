@@ -15,6 +15,8 @@ describe("per-Agent collaboration settings", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(ipc.agentModeStatus).mockResolvedValue(modeStatus());
+    vi.mocked(ipc.collaborationStyleDefaults).mockResolvedValue({ aligned: "a", autonomous: "b" });
+    vi.mocked(ipc.mcpCommandPath).mockResolvedValue("/bin/example");
     vi.mocked(ipc.getPrompt).mockResolvedValue("saved prompt");
   });
 
@@ -22,14 +24,15 @@ describe("per-Agent collaboration settings", () => {
     const payload = settings();
     const core: SettingsCore = {
       config: ref(payload.config), everydayIntegrationsReadOnly: ref(false),
+      secretsReady: ref(true),
       secretsPresent: ref(payload.secretsPresent), persist: vi.fn(),
     };
     let integration!: ReturnType<typeof useIntegration>;
     const wrapper = mount(defineComponent({
       setup() {
         integration = useIntegration(core, {
-          refreshAgentTaskSettings: vi.fn(), ensurePiReadiness: vi.fn(),
-          ensureCodexReadiness: vi.fn(), taskReadiness: ref([]),
+          invalidateAgentReadiness: vi.fn(), ensurePiReadiness: vi.fn(),
+          ensureCodexReadiness: vi.fn(),
         });
         return () => null;
       },

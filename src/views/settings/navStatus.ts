@@ -23,8 +23,8 @@ export interface NavStatusInput {
   modeReadError: Partial<Record<AgentId, boolean>>;
   piVersionLoading: boolean;
   /** Before the Agent status is read, every Agent would look "off": say nothing instead. */
-  integrationLoading: boolean;
-  channelState: (id: ImChannelId) => ChannelState;
+  modeLoading: ReadonlySet<AgentId>;
+  channelState: (id: ImChannelId) => ChannelState | null;
   updateAvailable: boolean;
 }
 
@@ -37,9 +37,12 @@ export interface NavStatus {
   dots: Record<string, StatusDot>;
 }
 
-type AgentStateInput = Pick<NavStatusInput, "modes" | "modeReadError" | "piVersionLoading">;
+type AgentStateInput = Pick<NavStatusInput, "modes" | "modeReadError" | "piVersionLoading"> & {
+  modeLoading?: ReadonlySet<AgentId>;
+};
 
 function tagsOf(id: AgentId, input: AgentStateInput) {
+  if (input.modeLoading?.has(id)) return [];
   return agentTags({
     id,
     status: input.modes[id],
@@ -66,13 +69,14 @@ export function buildNavStatus(input: NavStatusInput): NavStatus {
     dots[routeAddress({ page, child })] = value;
   };
 
-  if (!input.limits.everydayIntegrationsReadOnly && !input.integrationLoading) {
+  if (!input.limits.everydayIntegrationsReadOnly) {
     const updating = agentsToUpdate(input).length;
     if (updating > 0) counts.agents = updating;
     const needing = new Set(agentsNeedingAttention(input));
     // An update is a number on the row; any other trouble (an Agent too old, a profile problem) is a dot.
     if (needing.size > 0 && updating === 0) attention.agents = true;
     for (const id of AGENT_IDS) {
+      if (input.modeLoading.has(id)) continue;
       if (needing.has(id)) dot("agents", id, "warn");
       else dot("agents", id, input.modes[id].mode !== "none" ? "ok" : "off");
     }
@@ -83,7 +87,9 @@ export function buildNavStatus(input: NavStatusInput): NavStatus {
     dot("remote", "ios", config.channels.ios.enabled ? "ok" : "off");
     let remoteAttention = false;
     for (const id of IM_CHANNEL_IDS) {
-      const tone = channelTone(input.channelState(id));
+      const state = input.channelState(id);
+      if (state === null) continue;
+      const tone = channelTone(state);
       dot("remote", id, tone === "ok" ? "ok" : tone === "warn" ? "warn" : "off");
       if (tone === "warn") remoteAttention = true;
     }

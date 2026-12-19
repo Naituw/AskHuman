@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { rippleFrame, rippleRadius } from "./unreadRipple";
 
 const props = defineProps<{ active: boolean }>();
@@ -7,17 +7,14 @@ const circle = ref<HTMLElement | null>(null);
 let row: HTMLElement | null = null;
 let radius = 0;
 let epoch = 0;
-let mounted = false;
 let visible = false;
 let running = false;
 let frame: number | null = null;
 let rest: ReturnType<typeof setTimeout> | null = null;
-let intersection: IntersectionObserver | undefined;
-let resize: ResizeObserver | undefined;
 let reduced: MediaQueryList | undefined;
 
 function canRun() {
-  return mounted && props.active && visible && radius > 0 && !document.hidden && !reduced?.matches;
+  return props.active && visible && !document.hidden && !reduced?.matches;
 }
 
 function stop() {
@@ -59,20 +56,13 @@ function tick(now: number) {
   } else frame = requestAnimationFrame(tick);
 }
 
-function sync() {
-  if (!canRun()) { stop(); return; }
-  if (running) return;
-  running = true;
-  epoch = performance.now();
-  tick(epoch);
-}
-
 function measure() {
+  if (!canRun()) { stop(); return; }
   const dot = row?.querySelector<HTMLElement>(".inbox-dot");
   if (!row || !dot || !circle.value) return;
   const bounds = row.getBoundingClientRect();
   const point = dot.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) { radius = 0; sync(); return; }
+  if (!bounds.width || !bounds.height) { stop(); return; }
   const x = point.left + point.width / 2 - bounds.left;
   const y = point.top + point.height / 2 - bounds.top;
   radius = rippleRadius(bounds.width, bounds.height, x, y);
@@ -81,45 +71,55 @@ function measure() {
     width: `${radius * 2}px`, height: `${radius * 2}px`,
     left: `${x - radius}px`, top: `${y - radius}px`,
   });
-  if (running) paint(performance.now());
-  sync();
+  if (running) { paint(performance.now()); return; }
+  running = true;
+  epoch = performance.now();
+  tick(epoch);
 }
 
-watch(() => props.active, sync);
-onMounted(() => {
-  mounted = true;
-  row = circle.value!.parentElement;
+function observe() {
+  row = circle.value!.parentElement!;
+  let intersection: IntersectionObserver | undefined;
+  let resize: ResizeObserver | undefined;
   reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-  if (reduced?.addEventListener) reduced.addEventListener("change", sync);
-  else reduced?.addListener(sync);
-  document.addEventListener("visibilitychange", sync);
+  if (reduced?.addEventListener) reduced.addEventListener("change", measure);
+  else reduced?.addListener(measure);
+  document.addEventListener("visibilitychange", measure);
   if (typeof IntersectionObserver !== "undefined") {
     intersection = new IntersectionObserver(entries => {
       visible = entries.some(entry => entry.isIntersecting);
-      sync();
+      measure();
     });
-    intersection.observe(row!);
-  } else visible = true;
+    intersection.observe(row);
+  } else {
+    visible = true;
+    measure();
+  }
   if (typeof ResizeObserver !== "undefined") {
     resize = new ResizeObserver(measure);
-    resize.observe(row!);
+    resize.observe(row);
   } else window.addEventListener("resize", measure);
-  measure();
-});
+  return () => {
+    stop();
+    row = null;
+    visible = false;
+    intersection?.disconnect();
+    resize?.disconnect();
+    document.removeEventListener("visibilitychange", measure);
+    window.removeEventListener("resize", measure);
+    if (reduced?.removeEventListener) reduced.removeEventListener("change", measure);
+    else reduced?.removeListener(measure);
+  };
+}
 
-onBeforeUnmount(() => {
-  mounted = false;
-  stop();
-  intersection?.disconnect();
-  resize?.disconnect();
-  document.removeEventListener("visibilitychange", sync);
-  window.removeEventListener("resize", measure);
-  if (reduced?.removeEventListener) reduced.removeEventListener("change", sync);
-  else reduced?.removeListener(sync);
+onMounted(() => {
+  watch(() => props.active, (active, _, onCleanup) => {
+    if (active) onCleanup(observe());
+  }, { immediate: true, flush: "post" });
 });
 </script>
 
-<template><span ref="circle" class="inbox-unread-ripple" aria-hidden="true" /></template>
+<template><span ref="circle" class="inbox-unread-ripple" :class="{ active }" aria-hidden="true" /></template>
 
 <style scoped>
 .inbox-unread-ripple {
@@ -128,6 +128,8 @@ onBeforeUnmount(() => {
   pointer-events: none;
   border-radius: 50%;
   opacity: 0;
+}
+.inbox-unread-ripple.active {
   will-change: transform, opacity;
 }
 </style>

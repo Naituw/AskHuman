@@ -116,11 +116,59 @@ describe("session marks in the Console", () => {
     expect(w.get(".ws-head .dt-mark-label").text()).toBe("前端");
   });
 
+  it.each(["Escape", "composer focus"])("cancels a pending editor on %s without stealing focus when the module arrives", async action => {
+    const actual = await import("../../components/SessionMarkEditor.vue");
+    let finish!: () => void;
+    const delayed = new Promise<void>(resolve => { finish = resolve; });
+    let started!: () => void;
+    const loading = new Promise<void>(resolve => { started = resolve; });
+    vi.doMock("../../components/SessionMarkEditor.vue", async () => {
+      started();
+      await delayed;
+      return actual;
+    });
+    try {
+      const w = await open([session({ state: "working" })]);
+      (await headItem(w)).click();
+      await loading;
+      if (action === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      else w.get<HTMLTextAreaElement>(".composer-input").element.focus();
+      const focused = document.activeElement;
+      await flushPromises();
+      finish();
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(editor()).toBeNull();
+      expect(document.activeElement).toBe(focused);
+    } finally {
+      finish();
+      vi.doUnmock("../../components/SessionMarkEditor.vue");
+    }
+  });
+
+  it("starts a fresh editor when switching sessions with an unsaved draft", async () => {
+    const w = await open([session(), session({ sessionId: "s2", title: "Another task", lastActivity: 1 })]);
+    (await headItem(w)).click();
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    const original = editor()!;
+    const title = original.querySelector<HTMLInputElement>("#sme-title")!;
+    title.value = "Unsaved";
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+    mocks.emitTauri("agents-goto", { session: "s2" });
+    await flushPromises();
+    (await headItem(w)).click();
+    await flushPromises();
+    expect(editor()).not.toBe(original);
+    expect(editor()!.querySelector<HTMLInputElement>("#sme-title")!.value).toBe("Another task");
+  });
+
   it("opens the editor from the header, with the session's title", async () => {
     const w = await open([session()]);
     await w.get(".sess").trigger("click");
     await flushPromises();
     (await headItem(w)).click();
+    await vi.dynamicImportSettled();
     await flushPromises();
     expect(editor()).not.toBeNull();
     expect(editor()!.querySelector<HTMLInputElement>("#sme-title")!.value).toBe("Fix the cache");
@@ -141,6 +189,7 @@ describe("session marks in the Console", () => {
     second.element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }));
     await flushPromises();
     Array.from(menu()!.querySelectorAll<HTMLButtonElement>("[role='menuitem']")).find((item) => item.textContent!.includes("Edit mark"))!.click();
+    await vi.dynamicImportSettled();
     await flushPromises();
     expect(editor()).not.toBeNull();
     expect(editor()!.style.left).toBe("30px");
@@ -207,6 +256,7 @@ describe("session marks in the Console", () => {
       const button = await headItem(w);
       expect(button.disabled).toBe(false);
       button.click();
+      await vi.dynamicImportSettled();
       await flushPromises();
       expect(editor()).not.toBeNull();
       expect(editor()!.textContent).toContain("Studio Mac");

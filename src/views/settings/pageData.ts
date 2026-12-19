@@ -1,12 +1,12 @@
 // What each place of the settings window needs loaded before (or while) it is shown. The loads are
 // data, not calls, so which page asks for what is one table that can be read and tested; the
 // context runs them (each is guarded by its own state, so asking again is cheap).
+import type { AgentId } from "../../lib/types";
 import { DEFAULT_LIMITS, limitRoute, type NavLimits, type SettingsRoute } from "./nav";
 
 export type SettingsLoad =
-  | { type: "integration-status" }
-  | { type: "pi-version" }
-  | { type: "codex-version" }
+  | { type: "integration-status"; agent?: AgentId }
+  | { type: "pi-version" | "codex-version"; background?: true }
   | { type: "general" }
   | { type: "about" }
   | { type: "agent-tasks"; force: boolean };
@@ -24,8 +24,17 @@ export function pageLoads(route: SettingsRoute, limits: NavLimits = DEFAULT_LIMI
     case "general":
     case "popup":
       return [{ type: "general" }];
-    case "agents":
-      return [{ type: "integration-status" }, { type: "pi-version" }, { type: "codex-version" }];
+    case "agents": {
+      if (!shown.child) return [
+        { type: "integration-status" },
+        { type: "pi-version", background: true },
+        { type: "codex-version", background: true },
+      ];
+      const loads: SettingsLoad[] = [{ type: "integration-status", agent: shown.child as AgentId }];
+      if (shown.child === "pi") loads.push({ type: "pi-version" });
+      if (shown.child === "codex") loads.push({ type: "codex-version" });
+      return loads;
+    }
     case "remote":
       return shown.child === "tasks" && limits.supportsAgentTasks
         ? [{ type: "agent-tasks", force: false }]
@@ -38,18 +47,15 @@ export function pageLoads(route: SettingsRoute, limits: NavLimits = DEFAULT_LIMI
 }
 
 /**
- * The loads started once `get_settings` has returned: the page being opened, plus the window's own
+ * The loads started once `get_settings_fast` has returned: the page being opened, plus the window's own
  * status, which always starts in the background whatever page opens. The sidebar shows the Agents
  * update badge and the app version with its "update available" mark, and the overview is built from
  * the same data.
  */
 export function mountLoads(route: SettingsRoute, limits: NavLimits = DEFAULT_LIMITS): SettingsLoad[] {
-  const loads: SettingsLoad[] = [];
-  const add = (load: SettingsLoad) => {
-    if (!loads.some((existing) => existing.type === load.type)) loads.push(load);
-  };
-  if (!limits.everydayIntegrationsReadOnly) add({ type: "integration-status" });
-  add({ type: "about" });
-  for (const load of pageLoads(route, limits)) add(load);
-  return loads;
+  const page = pageLoads(route, limits);
+  const background: SettingsLoad[] = [];
+  if (!limits.everydayIntegrationsReadOnly) background.push({ type: "integration-status" });
+  background.push({ type: "about" });
+  return [...background.filter(load => !page.some(item => item.type === load.type)), ...page];
 }

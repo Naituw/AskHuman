@@ -20,6 +20,7 @@ const ipc = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/ipc", () => ipc);
+vi.mock("../../lib/platform", () => ({ supportsAgentTasks: true }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 function mountComposable() {
@@ -34,7 +35,7 @@ function mountComposable() {
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useAgentTasks(core, nav);
+        api = useAgentTasks(core, nav, () => false);
         return () => h("div");
       },
     }),
@@ -89,4 +90,57 @@ describe("useAgentTasks: readiness links", () => {
 
     expect(order).toEqual(["navigate", "jump"]);
   });
+});
+
+it("shares an in-flight Tasks read and releases it after both failure and success", async () => {
+  const { api, wrapper } = mountComposable();
+  ipc.agentTaskReadiness.mockResolvedValue([]);
+  ipc.agentTaskWorkspaces.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue([]);
+  await Promise.all([api.ensureAgentTaskSettings(), api.ensureAgentTaskSettings()]);
+  expect(ipc.agentTaskWorkspaces).toHaveBeenCalledTimes(1);
+  expect(api.taskSettingsMessage.value).toContain("unavailable");
+  await api.ensureAgentTaskSettings();
+  expect(api.taskSettingsMessage.value).toBe("");
+  expect(api.rexAvailable.value).toBe(true);
+  await api.ensureAgentTaskSettings();
+  expect(ipc.agentTaskWorkspaces).toHaveBeenCalledTimes(3);
+  wrapper.unmount();
+});
+
+it("invalidates only the changed Agent and never treats one version probe as a full Tasks report", async () => {
+  const { api, wrapper } = mountComposable();
+  ipc.agentTaskReadiness.mockReset().mockImplementation(async ({ kind }) => [{ kind }]);
+  await api.ensurePiReadiness();
+  await api.ensureCodexReadiness();
+  expect(api.taskReadiness.value).toEqual([]);
+  api.invalidateAgentReadiness("codex");
+  await api.ensurePiReadiness();
+  await api.ensureCodexReadiness();
+  expect(ipc.agentTaskReadiness.mock.calls).toEqual([
+    [{ kind: "pi" }], [{ kind: "codex" }], [{ kind: "codex" }],
+  ]);
+  wrapper.unmount();
+});
+
+it("ignores an invalidated batch failure while a new Tasks visit is loading", async () => {
+  const { api, wrapper } = mountComposable();
+  let fail!: (error: Error) => void;
+  let finish!: () => void;
+  ipc.agentTaskWorkspaces.mockResolvedValue([]);
+  ipc.agentTaskReadiness.mockReset()
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+  const stale = api.ensureAgentTaskSettings();
+  api.invalidateAgentReadiness("claude");
+  const current = api.ensureAgentTaskSettings();
+  fail(new Error("stale error"));
+  await stale;
+  expect(api.taskSettingsBusy.value).toBe(true);
+  expect(api.taskSettingsMessage.value).toBe("");
+  const shared = api.ensureAgentTaskSettings();
+  expect(ipc.agentTaskReadiness).toHaveBeenCalledTimes(2);
+  finish();
+  await Promise.all([current, shared]);
+  expect(api.taskSettingsBusy.value).toBe(false);
+  wrapper.unmount();
 });

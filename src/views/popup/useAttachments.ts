@@ -6,7 +6,7 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import type { FileAttachment, ImageAttachment } from "../../lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { primaryModifierPressed } from "../../lib/platform";
+import { isMac, primaryModifierPressed } from "../../lib/platform";
 import { newReadingState, useAttachmentContent, type PreviewContent } from "./useAttachmentContent";
 import { useAttachmentPreview, type PreviewDelegate } from "./useAttachmentPreview";
 import { useLinkedFiles } from "./useLinkedFiles";
@@ -17,6 +17,21 @@ export type PanelContent = PreviewContent | { kind: "inlineBlock"; block: Inline
 
 // The native drag plugin requires PNG even when the attached image is another format.
 const FALLBACK_ICON = fallbackDragIcon;
+
+// Drag images never participate in chip rendering. Share a bounded cache across visits in this window.
+const dragIcons = new Map<string, string>();
+const loadingIcons = new Set<string>();
+async function prepareDragIcon(path: string) {
+  if (!isMac || dragIcons.has(path) || loadingIcons.has(path)) return;
+  loadingIcons.add(path);
+  try {
+    const icon = await fileIconDataUrl(path);
+    if (dragIcons.size >= 64) dragIcons.delete(dragIcons.keys().next().value!);
+    dragIcons.set(path, icon);
+  } catch {
+    // The native drag can always use the bundled PNG.
+  } finally { loadingIcons.delete(path); }
+}
 
 export function useAttachments(deps: {
   attachments: ComputedRef<FileAttachment[]>;
@@ -97,7 +112,6 @@ export function useAttachments(deps: {
   });
   const stopBrowserWatch = watch(deps.requestId, () => { browserToken++; browserOpening.value = false; }, { flush: "sync" });
   const thumbs = ref<Record<string, string>>({});
-  const dragIcons = ref<Record<string, string>>({});
   const attRefs = ref<HTMLElement[]>([]);
   const draggingOut = ref(false);
   let suppressClickUntil = 0;
@@ -305,12 +319,12 @@ export function useAttachments(deps: {
     };
     await Promise.all(Array.from({ length: concurrency }, worker));
   }
-  async function loadDragIcons() {
+  function onAttachmentPointerDown(event: PointerEvent) {
     if (deps.remote?.value) return;
-    for (const file of attachments.value) {
-      if (dragIcons.value[file.path]) continue;
-      try { dragIcons.value[file.path] = await fileIconDataUrl(file.path); } catch { /* Use the valid PNG fallback. */ }
-    }
+    const chip = (event.target as Element).closest<HTMLElement>(".attachment[data-attachment-index]");
+    if (!chip) return;
+    const file = attachments.value[Number(chip.dataset.attachmentIndex)];
+    if (!missing.value.has(file.path)) void prepareDragIcon(file.path);
   }
   function onAttachmentContextMenu(_file: FileAttachment, i: number, e: MouseEvent) {
     e.preventDefault();
@@ -376,13 +390,9 @@ export function useAttachments(deps: {
     }
     if (missing.value.has(file.path)) { refuseDrag(file); return; }
     draggingOut.value = true;
-    // Warm drag icon cache lazily in the background without blocking startDrag or draggingOut.
-    if (!dragIcons.value[file.path]) {
-      void fileIconDataUrl(file.path)
-        .then(icon => { if (!disposed) dragIcons.value[file.path] = icon; })
-        .catch(() => { /* Use the valid PNG fallback. */ });
-    }
-    startDrag({ item: [file.path], icon: dragIcons.value[file.path] || FALLBACK_ICON }, () => {
+    // A preview drag can start without a chip press. Never hold the drag for Finder.
+    void prepareDragIcon(file.path);
+    startDrag({ item: [file.path], icon: dragIcons.get(file.path) || FALLBACK_ICON }, () => {
       suppressClickUntil = Date.now() + 300;
       setTimeout(() => (draggingOut.value = false), 300);
     }).catch(error => { draggingOut.value = false; console.error("Attachment drag failed", error); });
@@ -403,7 +413,7 @@ export function useAttachments(deps: {
     panelLoading: computed(() => !isInlineBlockPreview.value && (isReplyPreview.value ? reply.loading.value : content.previewLoading.value)),
     panelReadingState: computed(() => blockItem.value?.reading ?? (isReplyPreview.value ? reply.readingState.value : content.currentReadingState.value)),
     thumbs, draggingOut, missing, refusedDrag, setAttRef, selectFile, openFile, openBrowser, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, browserErrorFile, onBackgroundClick,
-    handleAttachmentKey, formatBytes, loadThumbs, loadDragIcons, onAttachmentContextMenu, onAttachmentDragStart,
+    handleAttachmentKey, formatBytes, loadThumbs, onAttachmentPointerDown, onAttachmentContextMenu, onAttachmentDragStart,
     initAttachmentPreviewListeners, disposeAttachments,
   };
 }
