@@ -163,7 +163,7 @@ const launchAgents = computed(() => {
 
   <SGroup id="task-terminal" :title="t('settings.ui.tasks.runtime')">
     <SRow
-      :title="isWindows ? 'Windows Terminal' : t('settings.agentTasks.terminalLabel')"
+      :title="t('settings.agentTasks.terminalLabel')"
       :tip="isWindows ? undefined : t('settings.agentTasks.terminalHint')"
     >
       <SSeg

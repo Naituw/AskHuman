@@ -688,7 +688,7 @@ impl AppConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentTaskTerminal {
-    /// Platform default terminal (Terminal.app on macOS, Windows Terminal on Windows).
+    /// Platform default terminal (Terminal.app on macOS, Windows Terminal with system console fallback on Windows).
     #[default]
     #[serde(alias = "terminal-app")]
     System,

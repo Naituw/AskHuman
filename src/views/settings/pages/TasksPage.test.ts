@@ -614,7 +614,7 @@ describe("TasksPage: the switch and the rest of the page", () => {
       await flushPromises();
 
       expect(wrapper.find('[data-testid="agent-task-terminal"]').exists()).toBe(false);
-      expect(wrapper.get("#task-terminal").text()).toContain("Windows Terminal");
+      expect(wrapper.get("#task-terminal").text()).toContain("CLI terminal");
       await wrapper.get("#task-terminal .btn").trigger("click");
       expect(api.testAgentTaskTerminal).toHaveBeenCalledTimes(1);
     });

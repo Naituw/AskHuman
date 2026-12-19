@@ -147,15 +147,33 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
         cmd.args(["-a", "Terminal"]).arg(path).status()
     };
     #[cfg(windows)]
-    let status = {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = Command::new("wt.exe");
-        crate::development::routing::scrub_external_command_env(&mut cmd);
-        cmd.args(["-w", "new", "new-tab", "--startingDirectory"])
-            .arg(path)
-            .creation_flags(0x08000000)
-            .status()
-    };
+    {
+        if let Some(wt) = crate::integrations::agent_launch::resolve_windows_terminal() {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new(wt);
+            crate::development::routing::scrub_external_command_env(&mut cmd);
+            let status = cmd
+                .args(["-w", "new", "new-tab", "--startingDirectory"])
+                .arg(path)
+                .creation_flags(0x08000000)
+                .status();
+            return if status.map_err(|e| e.to_string())?.success() {
+                Ok(())
+            } else {
+                Err("terminal could not open this directory".into())
+            };
+        }
+        let shell = crate::integrations::agent_launch::resolve_windows_shell()
+            .ok_or_else(|| "no supported terminal is available".to_string())?;
+        return crate::integrations::agent_launch::spawn_windows_console(
+            &shell,
+            &[],
+            Some(path),
+            None,
+            true,
+        )
+        .map_err(|_| "terminal could not open this directory".to_string());
+    }
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
         let terminal = [
@@ -178,7 +196,7 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     if status.map_err(|e| e.to_string())?.success() {
         Ok(())
     } else {

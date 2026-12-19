@@ -826,12 +826,12 @@ pub fn terminal_available() -> bool {
 
 #[cfg(target_os = "windows")]
 pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
-    resolve_windows_terminal().is_some()
+    true
 }
 
 #[cfg(target_os = "windows")]
 pub fn terminal_available() -> bool {
-    resolve_windows_terminal().is_some()
+    true
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -867,14 +867,21 @@ end tell"#;
         .ok_or_else(|| anyhow!("Terminal.app rejected the test"))
 }
 
-/// Open a harmless Windows Terminal tab using only fixed arguments.
+/// Open a harmless Windows Terminal tab (or a system console window when `wt.exe` is unavailable)
+/// using only fixed arguments.
 #[cfg(target_os = "windows")]
 pub fn test_terminal() -> Result<()> {
+    if let Some(terminal) = resolve_windows_terminal() {
+        return test_windows_terminal_with_wt(&terminal);
+    }
+    test_windows_terminal_in_console()
+}
+
+#[cfg(target_os = "windows")]
+fn test_windows_terminal_with_wt(terminal: &str) -> Result<()> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
-    let terminal = resolve_windows_terminal()
-        .ok_or_else(|| anyhow!("Windows Terminal (wt.exe) is unavailable"))?;
     let status = Command::new(terminal)
         .args([
             "-w",
@@ -897,6 +904,28 @@ pub fn test_terminal() -> Result<()> {
         .success()
         .then_some(())
         .ok_or_else(|| anyhow!("Windows Terminal rejected the test"))
+}
+
+#[cfg(target_os = "windows")]
+fn test_windows_terminal_in_console() -> Result<()> {
+    let cmd = resolve_windows_cmd()
+        .ok_or_else(|| anyhow!("Windows command prompt (cmd.exe) is unavailable"))?;
+    spawn_windows_console(
+        &cmd,
+        &[
+            "/d",
+            "/k",
+            "echo",
+            "AskHuman",
+            "Terminal",
+            "test",
+            "succeeded.",
+        ],
+        None,
+        Some("AskHuman Test"),
+        true,
+    )
+    .context("failed to open a Windows console test window")
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1348,16 +1377,23 @@ end run"#;
     Ok(())
 }
 
-/// Open a uniquely named Windows Terminal window and pass only the trusted AskHuman executable
-/// plus the opaque launch token. A fixed, application-suppressed tab title gives the focus adapter
-/// an exact target without exposing the task or relying on a mutable tab index.
+/// Open a uniquely named Windows Terminal window when `wt.exe` is available, or fall back to a
+/// dedicated native system console window (`CREATE_NEW_CONSOLE`) on machines without Windows
+/// Terminal (such as Windows 10 or LTSC). Only the trusted AskHuman executable and opaque launch
+/// token are passed.
 #[cfg(target_os = "windows")]
 pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
+    if let Some(terminal) = resolve_windows_terminal() {
+        return open_terminal_with_wt(&terminal, record);
+    }
+    open_terminal_in_console(record)
+}
+
+#[cfg(target_os = "windows")]
+fn open_terminal_with_wt(terminal: &str, record: &LaunchRecord) -> Result<()> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
-    let terminal = resolve_windows_terminal()
-        .ok_or_else(|| anyhow!("Windows Terminal (wt.exe) is required to launch Agent tasks"))?;
     let (window_name, tab_title) =
         super::terminal_focus::windows_terminal_identity(&record.id).map_err(anyhow::Error::msg)?;
     let mut command = Command::new(terminal);
@@ -1380,6 +1416,20 @@ pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
         return Err(anyhow!("Windows Terminal rejected the launch request"));
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn open_terminal_in_console(record: &LaunchRecord) -> Result<()> {
+    let (_, window_title) =
+        super::terminal_focus::windows_terminal_identity(&record.id).map_err(anyhow::Error::msg)?;
+    spawn_windows_console(
+        Path::new(&record.askhuman_executable),
+        &["__agent-launch", &record.id, "--console-host"],
+        Some(record.windows_cwd()),
+        Some(&window_title),
+        false,
+    )
+    .context("failed to open a Windows console window for the Agent task")
 }
 
 fn terminal_helper_command(askhuman_executable: &str, launch_id: &str) -> String {
@@ -1481,12 +1531,15 @@ pub fn run_helper(args: &[String]) -> Result<()> {
     enforce_max(&record)?;
     #[cfg(windows)]
     {
-        let action = if super::terminal_focus::register_windows_terminal_window(&record.id).is_ok()
-        {
-            "window_registered"
-        } else {
-            "window_registration_failed"
-        };
+        let console_host = args.get(1).is_some_and(|arg| arg == "--console-host");
+        let action =
+            if super::terminal_focus::register_windows_terminal_window(&record.id, console_host)
+                .is_ok()
+            {
+                "window_registered"
+            } else {
+                "window_registration_failed"
+            };
         crate::daemon::lifecycle::log_runtime_event("windows_terminal", action, None);
     }
     #[cfg(not(windows))]
@@ -2464,15 +2517,258 @@ pub(crate) fn resolve_windows_terminal() -> Option<String> {
     // Microsoft Store execution aliases are zero-byte reparse points. Rust canonicalization can
     // reject them even though CreateProcess resolves them correctly, so prefer the fixed per-user
     // WindowsApps alias instead of treating it like a regular Agent executable.
-    let alias = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)?
-        .join("Microsoft")
-        .join("WindowsApps")
-        .join("wt.exe");
-    if fs::symlink_metadata(&alias).is_ok() {
-        return Some(alias.to_string_lossy().to_string());
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let alias = local_app_data
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if fs::symlink_metadata(&alias).is_ok() {
+            return Some(alias.to_string_lossy().to_string());
+        }
     }
     resolve_windows_executable("wt.exe")
+}
+
+#[cfg(windows)]
+pub(crate) fn resolve_windows_shell() -> Option<PathBuf> {
+    let pwsh = where_windows_executable("pwsh.exe").map(PathBuf::from);
+    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let comspec = std::env::var_os("ComSpec").map(PathBuf::from);
+    select_windows_directory_shell_in(pwsh.as_deref(), system_root.as_deref(), comspec.as_deref())
+        .or_else(|| where_windows_executable("powershell.exe").map(PathBuf::from))
+        .or_else(|| where_windows_executable("cmd.exe").map(PathBuf::from))
+}
+
+#[cfg(windows)]
+fn resolve_windows_cmd() -> Option<PathBuf> {
+    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let comspec = std::env::var_os("ComSpec").map(PathBuf::from);
+    select_windows_cmd_in(system_root.as_deref(), comspec.as_deref())
+        .or_else(|| where_windows_executable("cmd.exe").map(PathBuf::from))
+}
+
+/// Prefer PowerShell 7 (`pwsh.exe`), then built-in Windows PowerShell 5.1, then `cmd.exe`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn select_windows_directory_shell_in(
+    pwsh: Option<&Path>,
+    system_root: Option<&Path>,
+    comspec: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(path) = pwsh.filter(|path| is_windows_launchable(path)) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(root) = system_root {
+        let powershell = root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if is_windows_launchable(&powershell) {
+            return Some(powershell);
+        }
+    }
+    select_windows_cmd_in(system_root, comspec)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn select_windows_cmd_in(system_root: Option<&Path>, comspec: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = comspec.filter(|path| is_windows_launchable(path)) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(root) = system_root {
+        let cmd = root.join("System32").join("cmd.exe");
+        if is_windows_launchable(&cmd) {
+            return Some(cmd);
+        }
+    }
+    None
+}
+
+/// Quote an executable and argument vector for Win32 `CreateProcessW` following
+/// `CommandLineToArgvW` rules. Rejects NULs everywhere and quotes in the executable path.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn encode_windows_command_line(executable: &str, args: &[&str]) -> Result<String> {
+    if executable.is_empty() || executable.contains('\0') || executable.contains('"') {
+        return Err(anyhow!("invalid Windows executable path"));
+    }
+    let mut line = String::with_capacity(executable.len() + 2);
+    line.push('"');
+    line.push_str(executable);
+    line.push('"');
+    for &arg in args {
+        if arg.contains('\0') {
+            return Err(anyhow!("Windows command argument cannot contain NUL"));
+        }
+        line.push(' ');
+        append_windows_arg(&mut line, arg);
+    }
+    Ok(line)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn append_windows_arg(out: &mut String, arg: &str) {
+    let needs_quotes = arg.is_empty() || arg.chars().any(|c| matches!(c, ' ' | '\t' | '"'));
+    if !needs_quotes {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..backslashes * 2 + 1 {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+}
+
+/// Launch a Windows console process in a fresh visible console window with handle inheritance
+/// disabled (`bInheritHandles = FALSE`, `STARTF_USESTDHANDLES` unset) so the child always receives
+/// its own live `CONIN$`/`CONOUT$` TTY even when started from a redirected background daemon.
+#[cfg(windows)]
+pub(crate) fn spawn_windows_console(
+    executable: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    title: Option<&str>,
+    scrub_external_env: bool,
+) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
+        PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    let simplified_exe = dunce::simplified(executable);
+    let exe_str = simplified_exe.to_string_lossy();
+    let command_line_str = encode_windows_command_line(&exe_str, args)?;
+    let mut application: Vec<u16> = simplified_exe.as_os_str().encode_wide().collect();
+    application.push(0);
+    let mut command_line: Vec<u16> = command_line_str.encode_utf16().collect();
+    command_line.push(0);
+    let cwd_wide = cwd.map(|dir| {
+        let mut wide: Vec<u16> = dunce::simplified(dir).as_os_str().encode_wide().collect();
+        wide.push(0);
+        wide
+    });
+    let mut title_wide = title.map(|text| {
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        wide.push(0);
+        wide
+    });
+    let environment = if scrub_external_env {
+        Some(windows_scrubbed_environment()?)
+    } else {
+        None
+    };
+
+    let mut startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    if let Some(title) = title_wide.as_mut() {
+        startup.lpTitle = title.as_mut_ptr();
+    }
+    let creation_flags = CREATE_NEW_CONSOLE
+        | CREATE_NEW_PROCESS_GROUP
+        | if environment.is_some() {
+            CREATE_UNICODE_ENVIRONMENT
+        } else {
+            0
+        };
+    let mut process = PROCESS_INFORMATION::default();
+    let created = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            creation_flags,
+            environment
+                .as_ref()
+                .map_or(std::ptr::null(), |block| block.as_ptr().cast()),
+            cwd_wide
+                .as_ref()
+                .map_or(std::ptr::null(), |dir| dir.as_ptr()),
+            &startup,
+            &mut process,
+        )
+    };
+    if created == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    unsafe {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn build_windows_scrubbed_environment<'a>(entries: impl Iterator<Item = &'a [u16]>) -> Vec<u16> {
+    let mut result = Vec::new();
+    for entry in entries {
+        let name_end = entry
+            .iter()
+            .position(|ch| *ch == b'=' as u16)
+            .unwrap_or(entry.len());
+        let name = String::from_utf16_lossy(&entry[..name_end]);
+        let drop_var = name.eq_ignore_ascii_case(crate::development::routing::TARGET_ENV)
+            || name.eq_ignore_ascii_case(crate::executable::INTERNAL_LAUNCH_ENTRY_ENV)
+            || crate::development::client_environment_key(&name);
+        if !drop_var {
+            result.extend_from_slice(entry);
+            result.push(0);
+        }
+    }
+    result.push(0);
+    if result.len() == 1 {
+        result.push(0);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn windows_scrubbed_environment() -> std::io::Result<Vec<u16>> {
+    use windows_sys::Win32::System::Environment::{
+        FreeEnvironmentStringsW, GetEnvironmentStringsW,
+    };
+    unsafe {
+        let block = GetEnvironmentStringsW();
+        if block.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entries = Vec::new();
+        let mut pointer = block;
+        while *pointer != 0 {
+            let mut length = 0;
+            while *pointer.add(length) != 0 {
+                length += 1;
+            }
+            entries.push(std::slice::from_raw_parts(pointer, length));
+            pointer = pointer.add(length + 1);
+        }
+        let result = build_windows_scrubbed_environment(entries.into_iter());
+        FreeEnvironmentStringsW(block);
+        Ok(result)
+    }
 }
 
 #[cfg(windows)]
@@ -2643,7 +2939,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 // Only the Windows build calls this; it stays target-independent so its tests run everywhere.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn is_windows_launchable(path: &Path) -> bool {
     path.is_file()
         && path
@@ -2979,6 +3275,182 @@ mod tests {
             Some(agy)
         );
         assert_eq!(windows_known_executable_in("agy", None), None);
+    }
+
+    #[test]
+    fn windows_command_line_encoding_follows_argv_quoting_rules() {
+        assert_eq!(
+            encode_windows_command_line(
+                r"C:\Program Files\AskHuman\AskHuman.exe",
+                &["__agent-launch", "abc-123", "--console-host"],
+            )
+            .unwrap(),
+            r#""C:\Program Files\AskHuman\AskHuman.exe" __agent-launch abc-123 --console-host"#
+        );
+        assert_eq!(
+            encode_windows_command_line(
+                r"C:\Windows\System32\cmd.exe",
+                &["", "two words", r#"a"b"#, r#"c\"d"#, r"C:\path with space\"],
+            )
+            .unwrap(),
+            r#""C:\Windows\System32\cmd.exe" "" "two words" "a\"b" "c\\\"d" "C:\path with space\\""#
+        );
+        assert!(encode_windows_command_line("", &[]).is_err());
+        assert!(encode_windows_command_line(r#"C:\bad"path.exe"#, &[]).is_err());
+        assert!(encode_windows_command_line("C:\\bad\0.exe", &[]).is_err());
+        assert!(encode_windows_command_line(r"C:\ok.exe", &["bad\0arg"]).is_err());
+    }
+
+    #[test]
+    fn windows_directory_shell_prefers_pwsh_then_powershell_then_cmd() {
+        let dir = tempfile::tempdir().unwrap();
+        let system_root = dir.path().join("Windows");
+        let cmd = system_root.join("System32").join("cmd.exe");
+        let custom_cmd = dir.path().join("custom-cmd.exe");
+        let powershell = system_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let pwsh = dir.path().join("pwsh").join("pwsh.exe");
+        let non_launchable = dir.path().join("pwsh.txt");
+        fs::write(&non_launchable, b"").unwrap();
+
+        assert_eq!(
+            select_windows_directory_shell_in(
+                Some(&non_launchable),
+                Some(&system_root),
+                Some(&custom_cmd),
+            ),
+            None
+        );
+
+        fs::create_dir_all(cmd.parent().unwrap()).unwrap();
+        fs::write(&cmd, b"").unwrap();
+        assert_eq!(
+            select_windows_directory_shell_in(None, Some(&system_root), None),
+            Some(cmd.clone())
+        );
+        assert_eq!(
+            select_windows_cmd_in(Some(&system_root), None),
+            Some(cmd.clone())
+        );
+
+        fs::write(&custom_cmd, b"").unwrap();
+        assert_eq!(
+            select_windows_directory_shell_in(None, Some(&system_root), Some(&custom_cmd)),
+            Some(custom_cmd.clone())
+        );
+        assert_eq!(
+            select_windows_cmd_in(Some(&system_root), Some(&custom_cmd)),
+            Some(custom_cmd.clone())
+        );
+
+        fs::create_dir_all(powershell.parent().unwrap()).unwrap();
+        fs::write(&powershell, b"").unwrap();
+        assert_eq!(
+            select_windows_directory_shell_in(None, Some(&system_root), Some(&custom_cmd)),
+            Some(powershell.clone())
+        );
+
+        fs::create_dir_all(pwsh.parent().unwrap()).unwrap();
+        fs::write(&pwsh, b"").unwrap();
+        assert_eq!(
+            select_windows_directory_shell_in(Some(&pwsh), Some(&system_root), Some(&custom_cmd)),
+            Some(pwsh)
+        );
+    }
+
+    #[test]
+    fn windows_scrubbed_environment_drops_internal_vars_and_keeps_drive_entries() {
+        let raw = [
+            r"=C:=C:\Users\me".to_string(),
+            r"PATH=C:\Windows\System32".to_string(),
+            format!(
+                "{}={}",
+                crate::development::routing::TARGET_ENV.to_ascii_lowercase(),
+                "secret-target"
+            ),
+            format!("{}=1", crate::executable::INTERNAL_LAUNCH_ENTRY_ENV),
+            format!("{}=dev", crate::development::session::PROFILE_ENV),
+            "USERPROFILE=C:\\Users\\me".to_string(),
+        ];
+        let wide: Vec<Vec<u16>> = raw
+            .iter()
+            .map(|entry| entry.encode_utf16().collect())
+            .collect();
+        let block = build_windows_scrubbed_environment(wide.iter().map(Vec::as_slice));
+        assert!(block.ends_with(&[0, 0]));
+        let decoded: Vec<String> = block[..block.len() - 2]
+            .split(|ch| *ch == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(
+            decoded,
+            vec![
+                r"=C:=C:\Users\me",
+                r"PATH=C:\Windows\System32",
+                r"USERPROFILE=C:\Users\me",
+            ]
+        );
+        assert_eq!(
+            build_windows_scrubbed_environment(std::iter::empty()),
+            vec![0, 0]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_console_fallback_spawns_isolated_console_with_cwd_and_tty() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_dir = dir.path().join("space dir");
+        fs::create_dir_all(&work_dir).unwrap();
+        let script = work_dir.join("check.cmd");
+        let result_file = work_dir.join("result.txt");
+        fs::write(
+            &script,
+            "@echo off\r\n> result.tmp echo CD=%CD%\r\nmode con >nul 2>&1\r\nif errorlevel 1 (>> result.tmp echo TTY=0) else (>> result.tmp echo TTY=1)\r\nmove /y result.tmp result.txt >nul\r\n",
+        )
+        .unwrap();
+
+        let cmd = resolve_windows_cmd().expect("cmd.exe must exist on Windows");
+        spawn_windows_console(
+            &cmd,
+            &["/d", "/c", "check.cmd"],
+            Some(&work_dir),
+            Some("AskHuman Console Test"),
+            true,
+        )
+        .expect("spawn_windows_console should launch cmd.exe");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let content = loop {
+            if let Ok(text) = fs::read_to_string(&result_file) {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for console child to write {}",
+                result_file.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let expected_cwd = dunce::simplified(&fs::canonicalize(&work_dir).unwrap())
+            .to_string_lossy()
+            .to_string();
+        let observed_cwd = content
+            .lines()
+            .find_map(|line| line.strip_prefix("CD="))
+            .map(str::trim)
+            .unwrap_or("");
+        assert!(
+            observed_cwd.eq_ignore_ascii_case(&expected_cwd),
+            "expected cwd {expected_cwd}, got {observed_cwd} (raw: {content:?})"
+        );
+        assert!(
+            content.lines().any(|line| line.trim() == "TTY=1"),
+            "expected live console TTY in child, got: {content:?}"
+        );
     }
 
     #[test]

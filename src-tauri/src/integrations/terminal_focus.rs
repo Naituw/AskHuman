@@ -1,10 +1,12 @@
 //! Focus the exact terminal surface registered for an Agent session.
 //!
 //! macOS sessions keep the existing TTY-based Terminal.app/iTerm2 adapters. AskHuman-created
-//! Windows sessions use a UUID window name plus a suppressed application title. The launch helper
-//! captures that exact top-level HWND while tab 0 is active. Focus validates the persisted HWND,
-//! process identity, and Windows Terminal owner before asking the known-live named window to select
-//! tab 0; this prevents `wt.exe` from creating a replacement window for a stale identity.
+//! Windows sessions use either a UUID-named Windows Terminal window with a suppressed application
+//! title, or a dedicated system console window (`CREATE_NEW_CONSOLE`) when `wt.exe` is absent. The
+//! launch helper captures that exact top-level HWND while the window is active. Focus validates the
+//! persisted HWND, process identity, and terminal owner before activating it (and for Windows
+//! Terminal, asking the known-live named window to select tab 0 so `wt.exe` cannot create a
+//! replacement window for a stale identity).
 
 // Only the Windows build calls this; it stays target-independent so its tests run everywhere.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -79,6 +81,15 @@ fn is_windows_terminal(candidate: &WindowCandidate) -> bool {
 }
 
 // Only the Windows build calls this; it stays target-independent so its tests run everywhere.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn is_windows_console_host(candidate: &WindowCandidate) -> bool {
+    candidate
+        .class_name
+        .eq_ignore_ascii_case("ConsoleWindowClass")
+        || is_windows_terminal(candidate)
+}
+
+// Only the Windows build calls this; it stays target-independent so its tests run everywhere.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn select_registered_windows_terminal(
     candidates: &[WindowCandidate],
@@ -96,13 +107,42 @@ fn select_registered_windows_terminal(
     }
 }
 
-#[cfg(target_os = "windows")]
-#[derive(serde::Serialize, serde::Deserialize)]
+// Only the Windows build calls this; it stays target-independent so its tests run everywhere.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn select_registered_console_host(
+    candidates: &[WindowCandidate],
+    expected_title: &str,
+) -> Result<isize, String> {
+    let matches: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.title == expected_title)
+        .filter(|candidate| is_windows_console_host(candidate))
+        .collect();
+    match matches.as_slice() {
+        [candidate] => Ok(candidate.handle),
+        [] => Err("focus terminal: registered console window was not found".to_string()),
+        _ => Err("focus terminal: registered console identity is ambiguous".to_string()),
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WindowsTerminalHost {
+    #[default]
+    WindowsTerminal,
+    ConsoleHost,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowsTerminalRegistration {
     launch_id: String,
     handle: u64,
     process_id: u32,
+    #[serde(default)]
+    host: WindowsTerminalHost,
 }
 
 #[cfg(target_os = "windows")]
@@ -112,40 +152,33 @@ fn registration_path(launch_id: &str) -> std::path::PathBuf {
         .join(format!("{launch_id}.json"))
 }
 
-/// Capture the dedicated Windows Terminal HWND while the launch tab's fixed title is active.
-/// The helper runs inside that tab before starting the Agent, so this is the reliable point to
-/// bind Windows Terminal's internal named window to a cross-process Win32 identity.
+/// Capture the dedicated Windows Terminal or system console HWND while the launch window's fixed
+/// title is active. The helper runs inside that window before starting the Agent, so this is the
+/// reliable point to bind the launch UUID to a cross-process Win32 identity.
 #[cfg(target_os = "windows")]
-pub fn register_windows_terminal_window(launch_id: &str) -> Result<(), String> {
+pub fn register_windows_terminal_window(launch_id: &str, console_host: bool) -> Result<(), String> {
     let id = uuid::Uuid::parse_str(launch_id)
         .map_err(|_| "focus terminal: invalid registered launch identity".to_string())?
         .hyphenated()
         .to_string();
     let (_, expected_title) = windows_terminal_identity(&id)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let candidate = loop {
-        let candidates = enumerate_windows(&expected_title)?;
-        match select_registered_windows_terminal(&candidates, &expected_title) {
-            Ok(handle) => {
-                let candidate = candidates
-                    .into_iter()
-                    .find(|candidate| candidate.handle == handle)
-                    .ok_or_else(|| "focus terminal: registered window disappeared".to_string())?;
-                break candidate;
-            }
-            Err(error) if error.ends_with("was not found") => {}
-            Err(error) => return Err(error),
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err("focus terminal: launched Windows Terminal window was not found".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let (candidate, host) = if console_host {
+        (
+            capture_console_host_window(&expected_title)?,
+            WindowsTerminalHost::ConsoleHost,
+        )
+    } else {
+        (
+            capture_named_windows_terminal(&expected_title)?,
+            WindowsTerminalHost::WindowsTerminal,
+        )
     };
 
     let registration = WindowsTerminalRegistration {
         launch_id: id.clone(),
         handle: candidate.handle as u64,
         process_id: candidate.process_id,
+        host,
     };
     let path = registration_path(&id);
     let parent = path
@@ -162,6 +195,74 @@ pub fn register_windows_terminal_window(launch_id: &str) -> Result<(), String> {
     std::fs::rename(&temp, &path)
         .map_err(|error| format!("focus terminal: cannot commit registration: {error}"))?;
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn capture_named_windows_terminal(expected_title: &str) -> Result<WindowCandidate, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let candidates = enumerate_windows(expected_title)?;
+        match select_registered_windows_terminal(&candidates, expected_title) {
+            Ok(handle) => {
+                return candidates
+                    .into_iter()
+                    .find(|candidate| candidate.handle == handle)
+                    .ok_or_else(|| "focus terminal: registered window disappeared".to_string());
+            }
+            Err(error) if error.ends_with("was not found") => {}
+            Err(error) => return Err(error),
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("focus terminal: launched Windows Terminal window was not found".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn capture_console_host_window(expected_title: &str) -> Result<WindowCandidate, String> {
+    use windows_sys::Win32::System::Console::{GetConsoleWindow, SetConsoleTitleW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let mut title_wide: Vec<u16> = expected_title.encode_utf16().collect();
+    title_wide.push(0);
+    unsafe {
+        let _ = SetConsoleTitleW(title_wide.as_ptr());
+    }
+
+    let console_hwnd = unsafe { GetConsoleWindow() };
+    if !console_hwnd.is_null() && unsafe { IsWindowVisible(console_hwnd) } != 0 {
+        if let Some(candidate) = window_candidate(console_hwnd) {
+            if candidate
+                .class_name
+                .eq_ignore_ascii_case("ConsoleWindowClass")
+            {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    // When the OS default terminal delegates `CREATE_NEW_CONSOLE` to Windows Terminal,
+    // `GetConsoleWindow()` returns a hidden `PseudoConsoleWindow`; capture the visible host window
+    // by its exact title instead.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let candidates = enumerate_windows(expected_title)?;
+        match select_registered_console_host(&candidates, expected_title) {
+            Ok(handle) => {
+                return candidates
+                    .into_iter()
+                    .find(|candidate| candidate.handle == handle)
+                    .ok_or_else(|| "focus terminal: registered window disappeared".to_string());
+            }
+            Err(error) if error.ends_with("was not found") => {}
+            Err(error) => return Err(error),
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("focus terminal: launched console window was not found".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -196,30 +297,36 @@ fn focus_windows_terminal(launch_id: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&path);
         "focus terminal: registered Windows Terminal window was not found".to_string()
     })?;
-    if candidate.process_id != registration.process_id || !is_windows_terminal(&candidate) {
+    let host_matches = match registration.host {
+        WindowsTerminalHost::WindowsTerminal => is_windows_terminal(&candidate),
+        WindowsTerminalHost::ConsoleHost => is_windows_console_host(&candidate),
+    };
+    if candidate.process_id != registration.process_id || !host_matches {
         let _ = std::fs::remove_file(&path);
         return Err("focus terminal: stale Windows Terminal registration".into());
     }
 
-    // The stored HWND proves the dedicated named window still exists, so routing this fixed
-    // `focus-tab` command cannot create the phantom window that an unvalidated `wt -w` can.
-    let terminal = super::agent_launch::resolve_windows_terminal()
-        .ok_or_else(|| "focus terminal: wt.exe is unavailable".to_string())?;
-    let status = std::process::Command::new(terminal)
-        .args(["-w", &window_name, "focus-tab", "-t", "0"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|error| format!("focus terminal: wt.exe failed: {error}"))?;
-    if !status.success() {
-        return Err("focus terminal: Windows Terminal rejected focus-tab".into());
-    }
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    while window_title(hwnd).as_deref() != Some(expected_title.as_str()) {
-        if std::time::Instant::now() >= deadline {
-            return Err("focus terminal: registered tab did not become active".into());
+    if registration.host == WindowsTerminalHost::WindowsTerminal {
+        // The stored HWND proves the dedicated named window still exists, so routing this fixed
+        // `focus-tab` command cannot create the phantom window that an unvalidated `wt -w` can.
+        let terminal = super::agent_launch::resolve_windows_terminal()
+            .ok_or_else(|| "focus terminal: wt.exe is unavailable".to_string())?;
+        let status = std::process::Command::new(terminal)
+            .args(["-w", &window_name, "focus-tab", "-t", "0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|error| format!("focus terminal: wt.exe failed: {error}"))?;
+        if !status.success() {
+            return Err("focus terminal: Windows Terminal rejected focus-tab".into());
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        while window_title(hwnd).as_deref() != Some(expected_title.as_str()) {
+            if std::time::Instant::now() >= deadline {
+                return Err("focus terminal: registered tab did not become active".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
 
     unsafe {
@@ -837,6 +944,59 @@ mod tests {
         assert!(
             select_registered_windows_terminal(&[candidate.clone(), candidate], &title).is_err()
         );
+    }
+
+    #[test]
+    fn console_host_selection_accepts_conhost_and_windows_terminal_and_rejects_other_apps() {
+        let title = windows_terminal_identity(ID).unwrap().1;
+        let conhost = WindowCandidate {
+            handle: 11,
+            title: title.clone(),
+            class_name: "ConsoleWindowClass".into(),
+            executable: Some(r"C:\Windows\System32\conhost.exe".into()),
+            process_id: 100,
+        };
+        let wt = WindowCandidate {
+            handle: 12,
+            title: title.clone(),
+            class_name: "CASCADIA_HOSTING_WINDOW_CLASS".into(),
+            executable: Some(r"C:\Program Files\WindowsApps\WindowsTerminal.exe".into()),
+            process_id: 200,
+        };
+        let notepad = WindowCandidate {
+            handle: 13,
+            title: title.clone(),
+            class_name: "Notepad".into(),
+            executable: Some(r"C:\Windows\notepad.exe".into()),
+            process_id: 300,
+        };
+        assert_eq!(
+            select_registered_console_host(&[notepad.clone(), conhost.clone()], &title).unwrap(),
+            11
+        );
+        assert_eq!(
+            select_registered_console_host(&[notepad, wt.clone()], &title).unwrap(),
+            12
+        );
+        assert!(select_registered_console_host(&[conhost, wt], &title).is_err());
+    }
+
+    #[test]
+    fn windows_registration_defaults_missing_host_to_windows_terminal() {
+        let legacy: WindowsTerminalRegistration =
+            serde_json::from_str(r#"{"launchId":"abc","handle":42,"processId":99}"#).unwrap();
+        assert_eq!(legacy.host, WindowsTerminalHost::WindowsTerminal);
+
+        let fallback = WindowsTerminalRegistration {
+            launch_id: "abc".into(),
+            handle: 42,
+            process_id: 99,
+            host: WindowsTerminalHost::ConsoleHost,
+        };
+        let json = serde_json::to_string(&fallback).unwrap();
+        assert!(json.contains(r#""host":"console-host""#));
+        let parsed: WindowsTerminalRegistration = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, fallback);
     }
 
     #[cfg(target_os = "macos")]

@@ -33,9 +33,9 @@ pub(super) async fn start_fork_flow(
     }
     if !crate::integrations::agent_launch::terminal_available() {
         let text = match lang {
-            Lang::Zh => "没有找到受支持的系统终端（macOS Terminal.app 或 Windows Terminal）。",
+            Lang::Zh => "没有找到受支持的系统终端（macOS Terminal.app 或 Windows 终端 / 控制台）。",
             Lang::En => {
-                "No supported system terminal was found (macOS Terminal.app or Windows Terminal)."
+                "No supported system terminal was found (macOS Terminal.app or Windows terminal/console)."
             }
         };
         let _ = reply_channel_text(channel_id, config, text).await;
@@ -140,9 +140,9 @@ pub(super) async fn start_fork_source(
     }
     if !crate::integrations::agent_launch::terminal_available() {
         let text = match lang {
-            Lang::Zh => "没有找到受支持的系统终端（macOS Terminal.app 或 Windows Terminal）。",
+            Lang::Zh => "没有找到受支持的系统终端（macOS Terminal.app 或 Windows 终端 / 控制台）。",
             Lang::En => {
-                "No supported system terminal was found (macOS Terminal.app or Windows Terminal)."
+                "No supported system terminal was found (macOS Terminal.app or Windows terminal/console)."
             }
         };
         let _ = reply_channel_text(channel_id, config, text).await;
