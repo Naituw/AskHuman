@@ -16,7 +16,7 @@ use cairo::Region;
 use crossbeam_channel::SendError;
 use gdk::{Cursor, CursorType, EventKey, EventMask, ScrollDirection, WindowEdge, WindowState};
 use gio::Cancellable;
-use glib::{source::Priority, translate::ToGlibPtr, MainContext};
+use glib::{source::Priority, MainContext};
 use gtk::{
   cairo, gdk, gio,
   glib::{self},
@@ -283,6 +283,9 @@ impl<T: 'static> EventLoop<T> {
 
     let mut taskbar = TaskbarIndicator::new();
     let is_wayland = window_target.is_wayland();
+    let is_x11 = window_target.display.backend().is_x11();
+    let ignored_cursor_windows: Rc<RefCell<HashSet<WindowId>>> =
+      Rc::new(RefCell::new(HashSet::new()));
 
     // Receive portal events
     #[cfg(feature = "dbus")]
@@ -450,7 +453,13 @@ impl<T: 'static> EventLoop<T> {
             }
           }
           WindowRequest::CursorIgnoreEvents(ignore) => {
-            apply_cursor_ignore(&window, ignore, !is_wayland);
+            if ignore {
+              ignored_cursor_windows.borrow_mut().insert(id);
+            } else {
+              ignored_cursor_windows.borrow_mut().remove(&id);
+            }
+            let region = ignore.then(Region::create);
+            window.input_shape_combine_region(region.as_ref());
           }
           WindowRequest::ProgressBarState(_) => unreachable!(),
           WindowRequest::BadgeCount(_, _) => unreachable!(),
@@ -658,7 +667,9 @@ impl<T: 'static> EventLoop<T> {
             });
 
             let tx_clone = event_tx.clone();
+            let ignored = ignored_cursor_windows.clone();
             window.connect_destroy(move |_| {
+              ignored.borrow_mut().remove(&id);
               if let Err(e) = tx_clone.send(Event::WindowEvent {
                 window_id: RootWindowId(id),
                 event: WindowEvent::Destroyed,
@@ -669,6 +680,21 @@ impl<T: 'static> EventLoop<T> {
                 );
               }
             });
+
+            if is_x11 {
+              // Reparenting X11 window managers such as xfwm4 only copy client
+              // ShapeInput onto their frame on ShapeNotify after framing.
+              // Re-apply the empty input region on MapNotify (map-event) so
+              // click-through requested before show propagates without a race.
+              let ignored = ignored_cursor_windows.clone();
+              window.connect_map_event(move |window, _| {
+                if window.is_mapped() && ignored.borrow().contains(&id) {
+                  let region = Region::create();
+                  window.input_shape_combine_region(Some(&region));
+                }
+                glib::Propagation::Proceed
+              });
+            }
 
             let tx_clone = event_tx.clone();
             window.connect_enter_notify_event(move |_, _| {
@@ -1272,40 +1298,6 @@ impl CursorIcon {
       CursorIcon::RowResize => "row-resize",
       CursorIcon::Default => "default",
     }
-  }
-}
-
-fn apply_cursor_ignore(window: &gtk::Window, ignore: bool, shape_ancestors: bool) {
-  let region = ignore.then(Region::create);
-  window.input_shape_combine_region(region.as_ref());
-  if !shape_ancestors {
-    return;
-  }
-  // X11 window managers reparent mapped clients into a frame. That frame keeps
-  // the default full input region, so pointer events stop there even after the
-  // client itself is click-through. Apply the same input shape to every
-  // ancestor below the root.
-  let Some(gdk_window) = window.window() else {
-    return;
-  };
-  let root = gdk_window.screen().root_window();
-  let mut ancestor = gdk_window.parent();
-  while let Some(parent) = ancestor {
-    if root.as_ref() == Some(&parent) {
-      break;
-    }
-    unsafe {
-      gdk::ffi::gdk_window_input_shape_combine_region(
-        parent.to_glib_none().0,
-        region
-          .as_ref()
-          .map(|region| region.to_glib_none().0)
-          .unwrap_or(std::ptr::null_mut()),
-        0,
-        0,
-      );
-    }
-    ancestor = parent.parent();
   }
 }
 
