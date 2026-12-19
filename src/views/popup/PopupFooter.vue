@@ -39,10 +39,12 @@ const note = computed(() => {
 });
 const question = computed(() => action.value && !action.value.isNote.value && !action.value.isConfirm.value ? action.value : null);
 const navigation = computed(() => question.value?.isMulti.value && !question.value.armedDirective.value);
-const answered = computed(() => {
+const unanswered = computed(() => {
   const ctx = question.value;
-  return ctx?.questions.value.filter((_, i) => ctx.isAnswered(i)).length ?? 0;
+  return ctx?.questions.value.flatMap((_, i) => ctx.isAnswered(i) ? [] : [i]) ?? [];
 });
+const unansweredHint = computed(() => t("popup.goToUnanswered", { n: unanswered.value.length }));
+
 const setupHint = computed(() => action.value && !note.value && !action.value.request.value?.setupProbe
   ? action.value.setupHint.value : null);
 const sendingLabel = computed(() => action.value?.submitting.value || action.value?.mixedPageSending.value ? t("popup.inbox.sending") : null);
@@ -170,15 +172,23 @@ function pressPrimary(event: MouseEvent) {
           v-if="action?.isConfirm.value || primary.key" class="sc">{{ primary.key }}</kbd>
       </template>
     </button>
-    <button v-if="question && navigation && (question.verticalMode.value ? question.lastSeen.value : question.allViewed.value)"
-      class="btn nav-submit" :class="{ 'btn-primary': question.submitPrimary.value }" type="button"
-      :disabled="question.mixedSend.value ? !question.canSendMixedPage.value : question.submitting.value || !question.canSubmit.value"
-      v-on="submitPress">
-      {{ sendingLabel ?? t("common.submit") }}
-      <kbd v-if="question.mixedSend.value ? mixedKeyShown : question.submitShowsCmdEnter.value" class="sc">{{ question.submitKeyLabel.value }}</kbd>
-    </button>
+    <template v-if="question && navigation && (question.verticalMode.value ? question.lastSeen.value : question.allViewed.value)">
+      <button v-if="unanswered.length" class="nav-unanswered" type="button"
+        :title="unansweredHint" :aria-label="unansweredHint"
+        :data-compact="t('popup.unansweredShort', { n: unanswered.length })"
+        :disabled="question.submitting.value || question.mixedPageSending.value"
+        @mousedown.prevent @click="question.goToQuestion(unanswered[0])">
+        <span>{{ t("popup.unanswered", { n: unanswered.length }) }}</span>
+      </button>
+      <button class="btn nav-submit" :class="{ 'btn-primary': question.submitPrimary.value }" type="button"
+        :disabled="question.mixedSend.value ? !question.canSendMixedPage.value : question.submitting.value || !question.canSubmit.value"
+        v-on="submitPress">
+        {{ sendingLabel ?? t("common.submit") }}
+        <kbd v-if="question.mixedSend.value ? mixedKeyShown : question.submitShowsCmdEnter.value" class="sc">{{ question.submitKeyLabel.value }}</kbd>
+      </button>
+    </template>
     <span v-else-if="workspace && question && navigation" class="nav-progress">
-      {{ t("popup.workspace.progress", { n: answered, total: question.total.value }) }}
+      {{ t("popup.workspace.progress", { n: question.total.value - unanswered.length, total: question.total.value }) }}
     </span>
     <NoteWakeConfirm v-if="note && member" :key="`wake:${member.id}`" :busy="note.busy" :wake-open="note.wakeOpen" :active="note.active"
       @dismiss-wake="note.dismissWake" @confirm-wake="note.confirmWake" />

@@ -724,6 +724,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   column-gap:0; flex-wrap:nowrap;
 }
 .inbox-workspace .workspace-navigation > :is(.qr-anchor,.btn-later,.an-chip,.nav-submit,.nav-progress) { margin-left:var(--action-gap); }
+.inbox-workspace .footer.workspace-navigation > .nav-unanswered { order:1; margin-inline:var(--action-gap); }
 .inbox-workspace .workspace-navigation > :is(.nav-previous,.nav-primary,.nav-submit,.nav-progress) {
   order:2; width:var(--nav-width); white-space:nowrap; flex:none;
 }
@@ -766,8 +767,13 @@ button.workspace-counts:active { background:var(--ws-selected); }
   .inbox-workspace .popup-main .footer.workspace-navigation .nav-primary { min-width:0; }
 }
 @container (max-width:465px) {
+  .inbox-workspace .footer.workspace-navigation:has(.nav-unanswered),
   :root:not(.macos) .inbox-workspace .footer.workspace-navigation:has(.an-chip),
   .inbox-workspace .footer.workspace-navigation:lang(en):has(.an-chip) { --qr-label:none; --qr-icon:block; }
+  .inbox-workspace .popup-main .footer.workspace-navigation {
+    --nav-width:26px; --action-gap:4px; padding-inline:8px;
+  }
+  .inbox-workspace .popup-main .footer.workspace-navigation .btn { padding-inline:4px; }
 }
 @container (max-width:385px) {
   .inbox-workspace .footer.workspace-navigation:has(.an-chip),
@@ -777,7 +783,9 @@ button.workspace-counts:active { background:var(--ws-selected); }
   :root:not(.macos) .inbox-workspace .popup-main .footer.workspace-navigation .nav-submit { font-size:12px; padding-inline:3px; gap:3px; }
   :root:not(.macos) .inbox-workspace .popup-main .footer.workspace-navigation .nav-submit .sc { font-size:10px; }
 }
-@container (max-width:465px) {
+@container (max-width:700px) {
+  .inbox-workspace .footer.workspace-navigation:has(.nav-unanswered):has(.an-chip) { --qr-label:none; --qr-icon:block; }
+  .inbox-workspace .footer.workspace-navigation:has(.nav-unanswered) .an-chip-label { display:none; }
   .inbox-workspace .footer.workspace-navigation .qr-trigger:not(.an-chip) :is(.qr-label,svg:not(.qr-compact)) { display:var(--qr-label,inline); }
   .inbox-workspace .footer.workspace-navigation .qr-trigger .qr-compact {
     display:var(--qr-icon,none); width:17px; height:17px; opacity:1; margin:0; stroke:currentColor; stroke-width:1.45; fill:none; stroke-linecap:round; stroke-linejoin:round;

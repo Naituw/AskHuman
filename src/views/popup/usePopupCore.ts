@@ -1876,15 +1876,27 @@ export function usePopupCore(scope?: PopupScope) {
     focusComposer(i, true);
   }
 
+  function focusChoiceRegion(i: number) {
+    const target = verticalMode.value ? cardRefs.value[i] : sequentialAnswerRef.value;
+    if (target && acceptsInput()) {
+      // Standalone questions have no skip link to supply a programmatic focus target.
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+    return target;
+  }
+
+  function focusNavigatedAnswer(i: number) {
+    if (selectOnly.value) focusChoiceRegion(i);
+    else focusComposer(i, true);
+  }
+
   function skipToQuestion() {
     if (!acceptsInput()) return;
     const i = actionQuestionIndex.value;
-    const target = selectOnly.value
-      ? verticalMode.value ? cardRefs.value[i] : sequentialAnswerRef.value
-      : inputRefs.value[i];
+    const target = selectOnly.value ? focusChoiceRegion(i) : inputRefs.value[i];
     if (!target) return; // The outgoing step can be unmounted before its successor enters.
-    if (selectOnly.value) target.focus({ preventScroll: true });
-    else focusQuestionAction(i);
+    if (!selectOnly.value) focusQuestionAction(i);
     void nextTick(() => target.scrollIntoView({ block: "nearest" }));
   }
 
@@ -2081,7 +2093,7 @@ export function usePopupCore(scope?: PopupScope) {
     setActive(i, false); // 先置当前题、不滚动（滚动放到展开之后）
     activeLockUntil = Date.now() + NAV_LOCK_MS;
     nextTick(() => {
-      focusComposer(i, true);
+      focusNavigatedAnswer(i);
       nextTick(() => {
         activeLockUntil = Date.now() + NAV_LOCK_MS; // 展开后重置锁：确保覆盖此刻才开始的 smooth 滚动动画
         scrollQuestionIntoView(i);
@@ -2089,14 +2101,16 @@ export function usePopupCore(scope?: PopupScope) {
     });
   }
 
-  // Move relative to the unified action target and let goToIdx transfer focus before scrolling.
-  function goRel(delta: number) {
-    goToIdx(actionQuestionIndex.value + delta);
-  }
-
-  // 旧版顺序模式切题：仅一题可见，改 current 即换页（聚焦/滚动由 Transition after-enter 处理）。
-  function goToSeq(index: number) {
-    if (index < 0 || index >= total.value || index === current.value) return;
+  function goToQuestion(index: number) {
+    if (verticalMode.value) {
+      goToIdx(index);
+      flashCard(current.value);
+      return;
+    }
+    if (index < 0 || index >= total.value) return;
+    // Only a change of step triggers the sequential pane's after-enter focus.
+    if (index === current.value) return skipToQuestion();
+    slideDir.value = index < current.value ? "prev" : "next";
     speech.stopListening(); // 切题前停语音，避免回调写进旧题
     clearComposerOwner();
     nextSequentialFocusIsManual = true;
@@ -2124,7 +2138,7 @@ export function usePopupCore(scope?: PopupScope) {
       pendingFindRevealResolve = null;
       return;
     }
-    if (nextSequentialFocusIsManual) focusComposer(current.value, true);
+    if (nextSequentialFocusIsManual) focusNavigatedAnswer(current.value);
     else focusComposerIfInitiallyVisible(current.value);
     nextSequentialFocusIsManual = false;
     autoGrow(current.value);
@@ -2135,39 +2149,21 @@ export function usePopupCore(scope?: PopupScope) {
 
   // 纵向导航统一在此闪一下：无论来自「上一个/下一个」按钮还是 ⌘[/⌘]，落点题都整题闪一次（用户要求按钮也闪）。
   function goPrev() {
-    if (verticalMode.value) {
-      // 已在首题：「上一个」= 把上方 message 完整露出（滚到最顶），而非无动作（用户预期两级：Q2→Q1 露出 Q1、
-      // 在 Q1 再上一个才露出 message）。
-      if (actionQuestionIndex.value === 0) {
-        activeLockUntil = Date.now() + NAV_LOCK_MS;
-        scrollContentToTop();
-        flashCard(0);
-        return;
-      }
-      goRel(-1);
-      flashCard(current.value);
+    const from = actionQuestionIndex.value;
+    // Previous on the first card reveals the message above it.
+    if (verticalMode.value && from === 0) {
+      activeLockUntil = Date.now() + NAV_LOCK_MS;
+      scrollContentToTop();
+      flashCard(0);
       return;
     }
-    slideDir.value = "prev";
-    goToSeq(current.value - 1);
+    goToQuestion(from - 1);
   }
 
   function goNext() {
-    if (verticalMode.value) {
-      // 当前题**完全在屏外**（如长 message 刚打开把 Q1 顶到屏外）→ 先把它露出来 + 聚焦 + 闪一下，而非直接跳下一题
-      // （用户反馈：刚打开点「下一个」直接跳到 Q2、Q1 从没露出）。仅「底部被切一点」不算屏外，可正常推进到下一题。
-      const from = actionQuestionIndex.value;
-      if (isCardOffScreen(from)) {
-        goToIdx(from);
-        flashCard(from);
-        return;
-      }
-      goRel(1);
-      flashCard(current.value);
-      return;
-    }
-    slideDir.value = "next";
-    goToSeq(current.value + 1);
+    const from = actionQuestionIndex.value;
+    // Reveal a completely offscreen card before advancing beyond it.
+    goToQuestion(verticalMode.value && isCardOffScreen(from) ? from : from + 1);
   }
 
   // 从 from 之后找第一个「未答」/「未看过」的题；无则 -1（供 ⌘↵ 智能推进）。
@@ -4108,6 +4104,7 @@ export function usePopupCore(scope?: PopupScope) {
     dropHint,
     dropNotice,
     setActive,
+    goToQuestion,
     goPrev,
     goNext,
     onQuestionEntered,

@@ -1899,6 +1899,21 @@ mark.popup-find-hit-current,
 /* A button's label stays on one line; an armed directive makes the send label longer, and wrapping the others
    would shift the whole row. */
 .footer .btn { white-space: nowrap; }
+.nav-unanswered {
+  flex: none;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 12px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.nav-unanswered:is(:hover, :focus-visible):enabled { color: var(--accent); text-decoration: underline; }
+@container (max-width: 600px) {
+  .nav-unanswered span { display: none; }
+  .nav-unanswered::before { content: attr(data-compact); }
+}
 
 /* Every member occupies full rows. Opening the reply keeps the same gap below its message. */
 .content.ng-flat > * {

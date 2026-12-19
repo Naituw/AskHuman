@@ -1179,6 +1179,23 @@ describe("notes on the Agent's text", () => {
       expect(call.submission.annotations).toEqual([{ quote: "indexes", note: "Which ones?" }]);
     });
 
+    it("lets an annotation go out with every question unanswered", async () => {
+      interaction = () => ask("a", {
+        questions: ["First?", "Second?"].map(message => ({ message, predefinedOptions: [] })),
+      });
+      const w = await mountPopup();
+      await addNote(w, "indexes", "Which ones?");
+      expect(w.find(".nav-unanswered").exists()).toBe(false);
+      await w.get('.q-card[data-q-index="1"]').trigger("mousedown");
+      expect(w.get(".nav-unanswered").text()).toBe("2 unanswered");
+      await w.get(".nav-submit").trigger("click");
+      await flushPromises();
+      expect(calls("submit_popup")).toMatchObject([{ submission: {
+        answers: [{ userInput: "" }, { userInput: "" }],
+        annotations: [{ quote: "indexes", note: "Which ones?" }],
+      } }]);
+    });
+
     it("sends no annotations field when there are none", async () => {
       const w = await mountPopup();
       await answerBox(w).setValue("Take the first.");

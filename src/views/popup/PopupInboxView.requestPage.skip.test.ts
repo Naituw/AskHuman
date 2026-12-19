@@ -1,20 +1,23 @@
-import { flushPromises } from "@vue/test-utils";
+import { config, flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, noteToSend } from "./requestPageSend.testkit";
 
 describe("the mixed page's skip to question button", () => {
   const rig = useRequestPageInbox(true);
+  const stubs = config.global.stubs;
   const skip = ".content > button.question-skip";
   const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
   const scroll = vi.fn(function (this: Element, _options: ScrollIntoViewOptions) {});
   const other = () => askToSend("b", 4, { agentSessionId: "other" });
 
   beforeEach(() => {
+    config.global.stubs = { ...stubs, transition: false };
     scroll.mockClear();
     Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
   });
   afterEach(() => {
+    config.global.stubs = stubs;
     if (originalScroll) Object.defineProperty(Element.prototype, "scrollIntoView", originalScroll);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   });
@@ -92,14 +95,74 @@ describe("the mixed page's skip to question button", () => {
     const next = pane.get(".nav-primary");
     expect(next.attributes("aria-label")).toBe("Next");
     expect(next.find("kbd").exists()).toBe(false);
+    expect(pane.get(".nav-progress").text()).toBe("0 / 2 answered");
+    expect(pane.find(".nav-unanswered").exists()).toBe(false);
     expect(pane.find(".nav-submit").exists()).toBe(false);
     await next.trigger("click");
     await flushPromises();
     expect(next.attributes("disabled")).toBeDefined();
     expect(pane.get(".nav-submit").text()).toContain("Submit");
+    expect(pane.get(".nav-unanswered").text()).toBe("2 unanswered");
     await pane.get(".nav-previous").trigger("click");
     await flushPromises();
     expect(next.attributes("disabled")).toBeUndefined();
+    expect(rig.invoke.mock.calls.some(([cmd]) => cmd === "submit_popup")).toBe(false);
+  });
+
+  it.each([true, false])("jumps to the first unanswered question and keeps Submit mounted (vertical: %s)", async vertical => {
+    if (!vertical) rig.workspace();
+    await rig.mountInbox(questionForm(3, vertical, false));
+    const pane = rig.pane("q");
+    const field = (i: number) => pane.get<HTMLTextAreaElement>(`[data-composer-index="${i}"] textarea`);
+    await field(0).setValue("First answer");
+    if (vertical) {
+      field(2).element.focus();
+      await flushPromises();
+    } else {
+      await pane.get(".nav-primary").trigger("click");
+      await flushPromises();
+      await pane.get(".nav-primary").trigger("click");
+      await flushPromises();
+    }
+    const submit = pane.get<HTMLButtonElement>(".nav-submit").element;
+    const hint = pane.get<HTMLButtonElement>(".nav-unanswered");
+    expect(hint.element.nextElementSibling).toBe(submit);
+    expect(hint.attributes("aria-label")).toBe("2 unanswered. Go to the first unanswered question");
+    expect(hint.attributes("title")).toBe(hint.attributes("aria-label"));
+    expect(submit.disabled).toBe(false);
+    hint.element.focus();
+    await hint.trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(field(1).element);
+    await field(1).setValue("Second answer");
+    expect(hint.text()).toBe("1 unanswered");
+    await hint.trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(field(2).element);
+    await field(2).setValue("Third answer");
+    expect(pane.find(".nav-unanswered").exists()).toBe(false);
+    expect(pane.get(".nav-submit").element).toBe(submit);
+    expect(rig.invoke.mock.calls.some(([cmd]) => cmd === "submit_popup")).toBe(false);
+  });
+
+  it.each([true, false])("moves focus from the hint to the first unanswered strict-choice region (vertical: %s)", async vertical => {
+    await rig.mountStandalone(questionForm(2, vertical));
+    const pane = rig.inbox;
+    if (vertical) await pane.get('.q-card[data-q-index="1"]').trigger("mousedown");
+    else await pane.get(".nav-primary").trigger("click");
+    await flushPromises();
+    const hint = pane.get<HTMLButtonElement>(".nav-unanswered").element;
+    const first = () => pane.get(vertical ? '.q-card[data-q-index="0"]' : ".question-pane");
+    // The second activation targets the same question, with no new transition.
+    for (let i = 0; i < 2; i++) {
+      hint.focus();
+      hint.click();
+      await flushPromises();
+      expect(first().text()).toContain("Choice 1");
+      expect(document.activeElement).toBe(first().element);
+      expect(first().attributes("tabindex")).toBe("-1");
+    }
+    expect(pane.get<HTMLButtonElement>(".nav-submit").element.disabled).toBe(true);
     expect(rig.invoke.mock.calls.some(([cmd]) => cmd === "submit_popup")).toBe(false);
   });
 

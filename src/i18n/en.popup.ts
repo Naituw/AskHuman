@@ -490,6 +490,9 @@ export default {
     send: "Send",
     prev: "Previous",
     next: "Next",
+    unanswered: "{n} unanswered",
+    unansweredShort: "{n} left",
+    goToUnanswered: "{n} unanswered. Go to the first unanswered question",
     nav: {
       agentConsole: "View in Agent Window",
       pin: "Keep on top",

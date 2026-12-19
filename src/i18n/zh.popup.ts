@@ -485,6 +485,9 @@ export default {
     send: "发送",
     prev: "上一个",
     next: "下一个",
+    unanswered: "还有 {n} 题未答",
+    unansweredShort: "{n} 未答",
+    goToUnanswered: "还有 {n} 题未答，跳到第一道未答题",
     nav: {
       agentConsole: "在 Agent 窗口中查看",
       pin: "窗口置顶",

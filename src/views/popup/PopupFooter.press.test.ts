@@ -20,6 +20,7 @@ function request(id: string, isNote = false) {
     request: ref(null), setupHint: ref({ id: "remote", page: "remote" }), setupHintAct, setupHintDismiss,
     armedDirective: ref(null), mixedSend: fixed(false), mixedPageSending: fixed(false), canSendMixedPage: fixed(false),
     actionQuestionIndex: fixed(0), total: fixed(2), verticalMode: fixed(false), lastSeen: fixed(false), allViewed: fixed(true),
+    questions: fixed(["First", "Second"].map(message => ({ message, predefinedOptions: [] }))), isAnswered: () => false,
     nextPrimary: fixed(true), submitPrimary: fixed(false), onLastQuestion: fixed(false), submitShowsCmdEnter: fixed(false),
     canGoPrev: fixed(false), canSubmit: fixed(true), submitKeyLabel: fixed(""), submit, goNext,
     laterAvailable: fixed(false), laterMarked: fixed(false), toggleLater: vi.fn(),
@@ -56,9 +57,11 @@ describe("press and release on a retained footer control", () => {
     const note = request("n", true), question = request("q");
     const { show, primary } = footer((startsOnNote ? note : question).member);
     const button = primary();
+    const label = Array.from(button.element.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
     mouse(button.element, "mousedown");
     await show((startsOnNote ? question : note).member);
     expect(primary().element).toBe(button.element);
+    expect(label?.parentElement).toBe(button.element);
     expect(primary().text()).toContain(startsOnNote ? "Next" : "Received");
     mouse(button.element, "mouseup");
     mouse(button.element, "click");
