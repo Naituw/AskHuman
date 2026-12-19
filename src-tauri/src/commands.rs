@@ -6154,14 +6154,21 @@ async fn prepare_interject_attachments(
 /// 插话窗口挂载时调用：打开到 daemon 的 composer 专属连接（登记「composer 打开中」，
 /// 此后该 session 的 PreToolUse hook 挂起等待）+ 查询待送达全文作预填。连接生命周期与窗口一致。
 #[tauri::command]
-pub async fn interject_init(session_id: String) -> Result<InterjectInit, String> {
+pub async fn interject_init(app: AppHandle, session_id: String) -> Result<InterjectInit, String> {
+    let token = crate::client::composer::begin_open(&session_id);
+    // Reject late first polls after the window was already destroyed before reservation.
+    let label = crate::gui_host::interject_label(&session_id);
+    if app.get_webview_window(&label).is_none() {
+        crate::client::composer::close_by_label(&label);
+        return Err("interject window closed".to_string());
+    }
     // 现读配置而非 `AppState.config`（同 `todos_init`，避免常驻宿主的过期快照）。
     let config = AppConfig::load_without_secrets();
     let theme = theme_str(config.general.theme);
     let lang = crate::i18n::Lang::resolve(&config.general.language)
         .code()
         .to_string();
-    let (text, entries, attachments) = crate::client::composer::open(&session_id).await;
+    let (text, entries, attachments) = crate::client::composer::open(&session_id, token).await;
     Ok(InterjectInit {
         theme,
         lang,

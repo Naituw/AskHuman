@@ -301,6 +301,69 @@ async fn an_open_composer_holds_the_invocation_without_losing_the_turn_start() {
     held.task.await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn closing_during_prefill_releases_the_held_invocation_and_the_next_poll() {
+    use super::super::subs::handle_interject_composer;
+    use crate::client::composer;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let world = world();
+    call(&world.state, world.start(ROOT)).await;
+    let (mut reader, mut writer, mut hook) = connection();
+    // Keep the daemon's reply at the test boundary until the window closes.
+    let (_withheld, client_in) = tokio::io::duplex(1024);
+    let opening = tokio::spawn(composer::open_with(
+        ROOT,
+        composer::begin_open(ROOT),
+        std::future::ready(Ok((BufReader::new(client_in), hook.writer))),
+    ));
+    let Control::InterjectComposer { session_id } =
+        control_loop(&mut reader, &mut writer, &world.state).await
+    else {
+        panic!("the daemon did not recognize the composer");
+    };
+    let state = world.state.clone();
+    state.active.fetch_add(1, Ordering::SeqCst);
+    let daemon = tokio::spawn(async move {
+        handle_interject_composer(reader, writer, &state, session_id).await;
+        state.active.fetch_sub(1, Ordering::SeqCst);
+    });
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), hook.reader.read::<ServerMsg>())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(ServerMsg::InterjectState { .. })
+    ));
+    let mut held = call_held(&world.state, world.invocation(ROOT, 0, Ask::Interjection)).await;
+    composer::close(ROOT);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), opening)
+            .await
+            .unwrap()
+            .unwrap(),
+        (String::new(), 0, vec![])
+    );
+    tokio::time::timeout(Duration::from_secs(1), daemon)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), held.hook.frame())
+            .await
+            .unwrap()
+            .0,
+        InterjectAction::Release
+    );
+    tokio::time::timeout(Duration::from_secs(1), held.task)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = call(&world.state, world.invocation(ROOT, 1, Ask::Interjection)).await;
+    assert_eq!(next, [(InterjectAction::None, String::new())]);
+}
+
 #[tokio::test]
 async fn the_turn_a_woken_conversation_announces_answers_the_message_waiting_for_it() {
     use crate::agents::control::Operation;

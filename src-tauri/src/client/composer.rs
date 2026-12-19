@@ -9,61 +9,97 @@
 
 use crate::ipc::{self, ClientMsg, ServerMsg};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::io::{AsyncBufRead, AsyncWrite};
+use tokio::sync::{mpsc, Notify};
 
-/// 活跃 composer 连接（key = 窗口 label；drop 发送端即关连接）。
-static CONNS: OnceLock<Mutex<HashMap<String, mpsc::UnboundedSender<ClientMsg>>>> = OnceLock::new();
+type Prefill = (String, usize, Vec<crate::models::FileAttachment>);
 
-fn conns() -> &'static Mutex<HashMap<String, mpsc::UnboundedSender<ClientMsg>>> {
+enum ComposerSlot {
+    Opening(Arc<Notify>),
+    Ready(mpsc::UnboundedSender<ClientMsg>),
+}
+
+static CONNS: OnceLock<Mutex<HashMap<String, ComposerSlot>>> = OnceLock::new();
+
+fn conns() -> &'static Mutex<HashMap<String, ComposerSlot>> {
     CONNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 预填查询的等待上限（daemon 在本机，正常毫秒级；超时不致命——仅缺预填）。
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 打开（或重开）某 session 的 composer 连接：登记「composer 打开」+ 查询待送达全文作预填。
-/// 返回全文、条数与附件；daemon 不可达 / 查询超时返回空（窗口仍可提交，走兜底连接）。
-/// 须在 tokio 运行时上下文内调用（Tauri async 命令满足）。
-pub async fn open(session_id: &str) -> (String, usize, Vec<crate::models::FileAttachment>) {
+/// Reserve the label before loading window settings. A close before the first
+/// poll leaves a permit for the opening task.
+pub(crate) fn begin_open(session_id: &str) -> Arc<Notify> {
     let label = crate::gui_host::interject_label(session_id);
-    close_by_label(&label); // 同窗重开：先关旧连接（daemon 侧 composer 计数配平）。
-
-    let Ok((reader, mut writer)) = super::open_for_subscribe().await else {
-        return (String::new(), 0, Vec::new());
-    };
-    let mut reader = ipc::MessageReader::new(reader);
-    let register = ClientMsg::InterjectComposer {
-        session_id: session_id.to_string(),
-    };
-    if ipc::write_msg(&mut writer, &register).await.is_err() {
-        return (String::new(), 0, Vec::new());
+    let token = Arc::new(Notify::new());
+    let previous = conns()
+        .lock()
+        .unwrap()
+        .insert(label, ComposerSlot::Opening(Arc::clone(&token)));
+    if let Some(ComposerSlot::Opening(old)) = previous {
+        old.notify_one();
     }
+    token
+}
 
-    // 预填查询（同连接请求-响应）。
-    let mut text = String::new();
-    let mut entries = 0usize;
-    let mut attachments = Vec::new();
-    let query = ClientMsg::InterjectQuery {
-        session_id: session_id.to_string(),
+pub(crate) async fn open(session_id: &str, token: Arc<Notify>) -> Prefill {
+    open_with(session_id, token, super::open_for_subscribe()).await
+}
+
+pub(crate) async fn open_with<R, W>(
+    session_id: &str,
+    token: Arc<Notify>,
+    connect: impl Future<Output = std::io::Result<(R, W)>>,
+) -> Prefill
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let init = async {
+        let (reader, mut writer) = connect.await.ok()?;
+        let mut reader = ipc::MessageReader::new(reader);
+        let register = ClientMsg::InterjectComposer {
+            session_id: session_id.to_string(),
+        };
+        ipc::write_msg(&mut writer, &register).await.ok()?;
+        let query = ClientMsg::InterjectQuery {
+            session_id: session_id.to_string(),
+        };
+        ipc::write_msg(&mut writer, &query).await.ok()?;
+        let prefill =
+            match tokio::time::timeout(QUERY_TIMEOUT, read_interject_state(&mut reader)).await {
+                Ok(Some(prefill)) => prefill,
+                Ok(None) => return None,
+                Err(_) => Prefill::default(),
+            };
+        Some((reader, writer, prefill))
     };
-    if ipc::write_msg(&mut writer, &query).await.is_ok() {
-        if let Ok(Some((t, n, files))) =
-            tokio::time::timeout(QUERY_TIMEOUT, read_interject_state(&mut reader)).await
-        {
-            text = t;
-            entries = n;
-            attachments = files;
-        }
-    }
+    let result = tokio::select! {
+        biased;
+        _ = token.notified() => return Prefill::default(),
+        result = init => result,
+    };
 
-    // 常驻任务：把窗口侧消息（提交等）串行写往 daemon；读端仅探测 daemon 断开。
-    // 发送端全部 drop（关窗/取消）→ 排空剩余消息后退出 → 连接关闭 = composer 关闭。
-    let (tx, rx) = mpsc::unbounded_channel::<ClientMsg>();
-    tokio::spawn(run_connection(label.clone(), reader, writer, rx));
-    conns().lock().unwrap().insert(label, tx);
-    (text, entries, attachments)
+    // A close or replacement can win between the last read and this lock.
+    let label = crate::gui_host::interject_label(session_id);
+    let mut slots = conns().lock().unwrap();
+    if !matches!(slots.get(&label), Some(ComposerSlot::Opening(current)) if Arc::ptr_eq(current, &token))
+    {
+        return Prefill::default();
+    }
+    let Some((reader, writer, prefill)) = result else {
+        slots.remove(&label);
+        return Prefill::default();
+    };
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    slots.insert(label.clone(), ComposerSlot::Ready(tx));
+    drop(slots);
+    tokio::spawn(run_connection(label, reader, writer, rx));
+    prefill
 }
 
 async fn run_connection<R, W>(
@@ -72,8 +108,8 @@ async fn run_connection<R, W>(
     mut writer: W,
     mut rx: mpsc::UnboundedReceiver<ClientMsg>,
 ) where
-    R: tokio::io::AsyncBufRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
 {
     loop {
         tokio::select! {
@@ -110,12 +146,10 @@ pub async fn submit(session_id: &str, text: &str, attachments: Vec<crate::models
         text: text.to_string(),
         attachments,
     };
-    let sent = conns()
-        .lock()
-        .unwrap()
-        .get(&label)
-        .map(|tx| tx.send(msg.clone()).is_ok())
-        .unwrap_or(false);
+    let sent = matches!(
+        conns().lock().unwrap().get(&label),
+        Some(ComposerSlot::Ready(tx)) if tx.send(msg.clone()).is_ok()
+    );
     if !sent {
         one_shot(msg).await;
     }
@@ -128,7 +162,10 @@ pub fn close(session_id: &str) {
 
 /// 按窗口 label 关闭（窗口 Destroyed 事件兜底用，label 无法反推 session）。幂等。
 pub fn close_by_label(label: &str) {
-    conns().lock().unwrap().remove(label);
+    let previous = conns().lock().unwrap().remove(label);
+    if let Some(ComposerSlot::Opening(token)) = previous {
+        token.notify_one();
+    }
 }
 
 /// 一次性连接发送（composer 连接不可用时的兜底；`InterjectSubmit`/`InterjectClear`
@@ -141,11 +178,9 @@ pub async fn one_shot(msg: ClientMsg) {
 }
 
 /// 读到下一帧 `InterjectState`（跳过其它帧）；EOF/错误返回 None。
-async fn read_interject_state<R>(
-    reader: &mut ipc::MessageReader<R>,
-) -> Option<(String, usize, Vec<crate::models::FileAttachment>)>
+async fn read_interject_state<R>(reader: &mut ipc::MessageReader<R>) -> Option<Prefill>
 where
-    R: tokio::io::AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin,
 {
     loop {
         match reader.read::<ServerMsg>().await {
@@ -163,6 +198,67 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui_host::interject_label;
+    use futures_util::FutureExt;
+    use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+    use tokio::sync::oneshot;
+
+    type Transport = (BufReader<ReadHalf<DuplexStream>>, WriteHalf<DuplexStream>);
+    type Peer = BufReader<DuplexStream>;
+
+    fn connection() -> (Transport, Peer) {
+        let (client, peer) = tokio::io::duplex(1024);
+        let (reader, writer) = tokio::io::split(client);
+        ((BufReader::new(reader), writer), BufReader::new(peer))
+    }
+
+    async fn registered(
+        session: &'static str,
+        token: Arc<Notify>,
+    ) -> (tokio::task::JoinHandle<Prefill>, Peer) {
+        let (transport, mut peer) = connection();
+        let task = tokio::spawn(open_with(session, token, std::future::ready(Ok(transport))));
+        assert!(matches!(
+            ipc::read_msg(&mut peer).await.unwrap(),
+            Some(ClientMsg::InterjectComposer { session_id }) if session_id == session
+        ));
+        assert!(matches!(
+            ipc::read_msg(&mut peer).await.unwrap(),
+            Some(ClientMsg::InterjectQuery { session_id }) if session_id == session
+        ));
+        (task, peer)
+    }
+
+    async fn reply(peer: &mut Peer, text: &str) {
+        ipc::write_msg(
+            peer,
+            &ServerMsg::InterjectState {
+                text: text.into(),
+                entries: 1,
+                attachments: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn ready(session: &'static str) -> Peer {
+        let (task, mut peer) = registered(session, begin_open(session)).await;
+        reply(&mut peer, "draft").await;
+        assert_eq!(task.await.unwrap(), ("draft".into(), 1, vec![]));
+        peer
+    }
+
+    fn assert_closed(session: &str, peer: &mut Peer) {
+        assert!(!conns()
+            .lock()
+            .unwrap()
+            .contains_key(&interject_label(session)));
+        assert!(matches!(
+            ipc::read_msg::<_, ClientMsg>(peer).now_or_never(),
+            Some(Ok(None))
+        ));
+    }
 
     /// close 幂等：未注册的 label 关闭不 panic。
     #[test]
@@ -175,14 +271,140 @@ mod tests {
     #[tokio::test]
     async fn close_drops_sender() {
         let (tx, mut rx) = mpsc::unbounded_channel::<ClientMsg>();
-        conns().lock().unwrap().insert("interject-test".into(), tx);
+        conns()
+            .lock()
+            .unwrap()
+            .insert("interject-test".into(), ComposerSlot::Ready(tx));
         close_by_label("interject-test");
         assert!(rx.recv().await.is_none());
     }
 
+    #[tokio::test]
+    async fn close_before_first_poll_skips_connect() {
+        let session = "cancel-during-config";
+        let token = begin_open(session);
+        let (transport, mut peer) = connection();
+        close(session);
+        let connect = async move { Ok(transport) }.inspect(|_| panic!("connected after close"));
+        assert_eq!(open_with(session, token, connect).await, Prefill::default());
+        assert_closed(session, &mut peer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_cancels_pending_connect() {
+        let session = "cancel-connect";
+        let (transport, mut peer) = connection();
+        let (started, connecting) = oneshot::channel();
+        let (resume, wait) = oneshot::channel();
+        let task = tokio::spawn(open_with(session, begin_open(session), async move {
+            started.send(()).unwrap();
+            wait.await.unwrap();
+            Ok(transport)
+        }));
+        connecting.await.unwrap();
+        close(session);
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap(), Prefill::default());
+        assert!(resume.send(()).is_err());
+        assert_closed(session, &mut peer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn destroy_during_prefill_closes_the_registered_socket() {
+        let session = "destroy-prefill";
+        let (task, mut peer) = registered(session, begin_open(session)).await;
+        close_by_label(&interject_label(session));
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap(), Prefill::default());
+        assert_closed(session, &mut peer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prefill_timeout_keeps_the_composer_open_and_eof_removes_the_reservation() {
+        let session = "timeout-prefill";
+        let (task, mut peer) = registered(session, begin_open(session)).await;
+        tokio::time::advance(QUERY_TIMEOUT).await;
+        assert_eq!(task.await.unwrap(), Prefill::default());
+        assert!(matches!(
+            conns().lock().unwrap().get(&interject_label(session)),
+            Some(ComposerSlot::Ready(_))
+        ));
+        close(session);
+        assert!(ipc::read_msg::<_, ClientMsg>(&mut peer)
+            .await
+            .unwrap()
+            .is_none());
+
+        let eof_session = "eof-prefill";
+        let (task, mut eof_peer) = registered(eof_session, begin_open(eof_session)).await;
+        eof_peer.shutdown().await.unwrap();
+        assert_eq!(task.await.unwrap(), Prefill::default());
+        assert_closed(eof_session, &mut eof_peer);
+    }
+
+    #[tokio::test]
+    async fn late_success_or_failure_cannot_displace_the_new_composer() {
+        let other = "unrelated";
+        let mut unrelated = ready(other).await;
+        for (session, success) in [("late-success", true), ("late-failure", false)] {
+            let old = begin_open(session);
+            let mut current = ready(session).await;
+            // Consume the permit to exercise the race where initialization won
+            // the select just before the replacement took the lock.
+            assert!(old.notified().now_or_never().is_some());
+            let (task, mut stale) = registered(session, old).await;
+            if success {
+                reply(&mut stale, "stale").await;
+            } else {
+                stale.shutdown().await.unwrap();
+            }
+            assert_eq!(task.await.unwrap(), Prefill::default());
+            assert!(matches!(
+                ipc::read_msg::<_, ClientMsg>(&mut stale).now_or_never(),
+                Some(Ok(None))
+            ));
+            for id in [session, other] {
+                assert!(matches!(
+                    conns().lock().unwrap().get(&interject_label(id)),
+                    Some(ComposerSlot::Ready(_))
+                ));
+            }
+            close(session);
+            assert!(ipc::read_msg::<_, ClientMsg>(&mut current)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        close(other);
+        assert!(ipc::read_msg::<_, ClientMsg>(&mut unrelated)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn immediate_close_drains_the_submit_before_eof() {
+        let session = "submit-close";
+        let mut peer = ready(session).await;
+        submit(session, "send this", vec![]).await;
+        close(session);
+        assert!(matches!(
+            ipc::read_msg(&mut peer).await.unwrap(),
+            Some(ClientMsg::InterjectSubmit { session_id, text, .. })
+                if session_id == session && text == "send this"
+        ));
+        assert!(ipc::read_msg::<_, ClientMsg>(&mut peer)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn prefill_timeout_keeps_the_partial_response_for_the_connection() {
-        use tokio::io::AsyncWriteExt;
         let expected = "late prefill".repeat(2048);
         let message = ServerMsg::InterjectState {
             text: expected.clone(),
@@ -210,7 +432,6 @@ mod tests {
 
     #[tokio::test]
     async fn outgoing_messages_preserve_an_incoming_partial_frame() {
-        use tokio::io::AsyncWriteExt;
         let (client, server) = tokio::io::duplex(128);
         let (read, write) = tokio::io::split(client);
         let (read_server, mut write_server) = tokio::io::split(server);
