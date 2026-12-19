@@ -1,4 +1,4 @@
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { reactive, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
@@ -6,9 +6,12 @@ import PopupPage from "./PopupPage.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 const openTestPopup = vi.hoisted(() => vi.fn());
+const openInbox = vi.hoisted(() => vi.fn());
 
 vi.mock("../context", () => ({ useSettingsContext }));
-vi.mock("../../../lib/ipc", () => ({ openTestPopup }));
+vi.mock("../../../lib/ipc", () => ({ openInbox, openTestPopup }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({ supported: false })) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("../../../lib/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/platform")>();
   return {
@@ -24,6 +27,7 @@ type Sound = { kind: "none" } | { kind: "default" } | { kind: "named"; names: st
 
 describe("PopupPage", () => {
   const persist = vi.fn(async () => {});
+  const flushSettings = vi.fn(async () => true);
   const actions = {
     stepWidth: vi.fn(),
     stepHeight: vi.fn(),
@@ -41,16 +45,20 @@ describe("PopupPage", () => {
     opts: {
       windowMode?: "merged" | "independent";
       enabled?: boolean;
+      newWindowDesign?: boolean;
+      embedded?: boolean;
       mac?: boolean;
       sound?: Sound;
       glass?: boolean;
       width?: number;
+      height?: number;
       shortcut?: string;
     } = {},
   ) {
     const config = ref(
       reactive({
         general: {
+          newWindowDesign: opts.newWindowDesign ?? true,
           alwaysOnTop: true,
           popupSubmitKey: "cmdEnter",
           appearAnimation: "alert",
@@ -64,17 +72,25 @@ describe("PopupPage", () => {
             enabled: opts.enabled ?? true,
             ...(opts.windowMode !== undefined ? { windowMode: opts.windowMode } : {}),
             width: opts.width ?? 560,
-            height: 620,
+            height: opts.height ?? 620,
             rememberSize: true,
           },
         },
-        experimental: { verticalQuestions: false },
+        experimental: {
+          enabled: false,
+          verticalQuestions: false,
+          inboxMiniStyle: "card",
+          inboxRaiseOnAsk: false,
+          inboxSystemNotifications: true,
+        },
       }),
     );
     useSettingsContext.mockReturnValue({
       config,
+      embedded: opts.embedded ?? false,
       isMac: opts.mac ?? true,
       persist,
+      flushSettings,
       ...actions,
       glassSupported: ref(opts.glass ?? false),
       effectiveWindowEffect: ref("blur"),
@@ -100,7 +116,9 @@ describe("PopupPage", () => {
   beforeEach(() => {
     i18n.global.locale.value = "en";
     persist.mockClear();
+    flushSettings.mockClear();
     openTestPopup.mockReset();
+    openInbox.mockReset();
     for (const fn of Object.values(actions)) fn.mockReset();
   });
 
@@ -125,6 +143,15 @@ describe("PopupPage", () => {
       expect(openTestPopup).toHaveBeenCalledTimes(1);
     });
 
+    it("disables previews when local delivery is off", async () => {
+      const { wrapper } = setup({ enabled: false });
+      const button = wrapper.get('[data-testid="popup-test"]');
+      expect(button.attributes("disabled")).toBeDefined();
+      expect(button.attributes("title")).toContain("Enable local questions");
+      await button.trigger("click");
+      expect(openTestPopup).not.toHaveBeenCalled();
+    });
+
     it("leaves out what only exists on a Mac, and the sound when the system has none", () => {
       const { wrapper } = setup({ mac: false, sound: { kind: "none" } });
       expect(groupTitles(wrapper)).toEqual(["Window behavior", "Default size"]);
@@ -133,9 +160,95 @@ describe("PopupPage", () => {
     });
   });
 
+  describe("window design", () => {
+    it("waits for the new design to be saved before opening AskHuman", async () => {
+      const { wrapper } = setup({ newWindowDesign: false });
+      let finish!: (saved: boolean) => void;
+      flushSettings.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+      await wrapper.get("[data-testid=persistent-inbox]").setValue(true);
+      const open = wrapper.get("#persistent-inbox .btn");
+      await open.trigger("click");
+      expect(flushSettings).toHaveBeenCalledOnce();
+      expect(openInbox).not.toHaveBeenCalled();
+      finish(true);
+      await flushPromises();
+      expect(openInbox).toHaveBeenCalledOnce();
+
+      flushSettings.mockResolvedValueOnce(false);
+      await open.trigger("click");
+      expect(openInbox).toHaveBeenCalledOnce();
+    });
+
+    it("opens AskHuman from standalone Settings with Labs off, and keeps Classic controls separate", async () => {
+      const { wrapper, config } = setup();
+      const toggle = wrapper.get("#popup-behavior #persistent-inbox [data-testid=persistent-inbox]");
+      expect(toggle.attributes("aria-label")).toBe("Use new window design");
+      expect((toggle.element as HTMLInputElement).checked).toBe(true);
+      expect(wrapper.find(".inbox-option").exists()).toBe(true);
+      expect(wrapper.find("#always-on-top").exists()).toBe(false);
+      expect(wrapper.find("#appear-animation").exists()).toBe(false);
+      const open = wrapper.get("#persistent-inbox .btn");
+      expect(open.text()).toBe("Open AskHuman");
+      await open.trigger("click");
+      expect(openInbox).toHaveBeenCalledOnce();
+
+      await toggle.setValue(false);
+      expect(config.value.general.newWindowDesign).toBe(false);
+      expect(config.value.general.alwaysOnTop).toBe(true);
+      expect(wrapper.find("#persistent-inbox .btn").exists()).toBe(false);
+      expect(wrapper.find(".inbox-option").exists()).toBe(false);
+      expect(wrapper.find("#always-on-top").exists()).toBe(true);
+      expect(wrapper.find("#appear-animation").exists()).toBe(true);
+      expect(persist).toHaveBeenCalledOnce();
+    });
+
+    it("omits the open action inside AskHuman", () => {
+      const { wrapper } = setup({ embedded: true });
+      expect(wrapper.find("#persistent-inbox .btn").exists()).toBe(false);
+      expect(wrapper.find("[data-testid=persistent-inbox]").exists()).toBe(true);
+    });
+
+    it.each([
+      ["en", "Use new window design", ["List", "Card", "Pill"]],
+      ["zh", "使用新窗口设计", ["会话列表", "消息卡片", "单行胶囊"]],
+    ] as const)("remembers the reminder style and raise preference across mode switches in %s", async (locale, label, styles) => {
+      i18n.global.locale.value = locale;
+      const { wrapper, config } = setup({ newWindowDesign: false });
+      const toggle = wrapper.get("[data-testid=persistent-inbox]");
+      expect(toggle.attributes("aria-label")).toBe(label);
+      expect(wrapper.find(".inbox-option").exists()).toBe(false);
+      await toggle.setValue(true);
+      const buttons = wrapper.findAll(".inbox-option button.seg");
+      expect(buttons.map(button => button.text())).toEqual(styles);
+      expect(buttons.map(button => button.attributes("aria-pressed"))).toEqual(["false", "true", "false"]);
+      await buttons[2].trigger("click");
+      expect(persist).toHaveBeenCalledTimes(2);
+      await wrapper.get("[data-testid=inbox-raise-on-ask]").setValue(true);
+      expect(persist).toHaveBeenCalledTimes(3);
+      await toggle.setValue(false);
+      expect(wrapper.find(".inbox-option").exists()).toBe(false);
+      await toggle.setValue(true);
+      expect(config.value.experimental.inboxRaiseOnAsk).toBe(true);
+      expect(config.value.experimental.inboxMiniStyle).toBe("line");
+      expect(wrapper.get(".inbox-option .active").text()).toBe(styles[2]);
+    });
+
+    it("keeps appear animation exclusive to macOS in Classic mode", () => {
+      const { wrapper } = setup({ mac: false, newWindowDesign: false });
+      expect(wrapper.find("#always-on-top").exists()).toBe(true);
+      expect(wrapper.find("#appear-animation").exists()).toBe(false);
+    });
+  });
+
   describe("turning the window off", () => {
-    it("explains what is left and hides the size, which only matters while it is on", async () => {
-      const { config, wrapper } = setup();
+    it("keeps the answer pane size and Open AskHuman available with local delivery off", () => {
+      const { wrapper } = setup({ enabled: false });
+      expect(wrapper.get("#popup-size .sx-info").attributes("data-tip")).toContain("excluding the sidebar");
+      expect(wrapper.find("#persistent-inbox .btn").exists()).toBe(true);
+    });
+
+    it("explains remote delivery and hides the size in Classic mode", async () => {
+      const { config, wrapper } = setup({ newWindowDesign: false });
       expect(wrapper.find("#popup-size").exists()).toBe(true);
       expect(wrapper.find("#popup-enable .sx-group-footer").exists()).toBe(false);
 
@@ -156,7 +269,7 @@ describe("PopupPage", () => {
 
   describe("how it behaves", () => {
     it("saves the switches it owns", async () => {
-      const { config, wrapper } = setup();
+      const { config, wrapper } = setup({ newWindowDesign: false });
       await wrapper.get("#always-on-top input").setValue(false);
       expect(config.value.general.alwaysOnTop).toBe(false);
       await wrapper.get("#prewarm input").setValue(false);
@@ -192,7 +305,7 @@ describe("PopupPage", () => {
     });
 
     it("hands a chosen material and animation to their handlers", async () => {
-      const { wrapper } = setup();
+      const { wrapper } = setup({ newWindowDesign: false });
       await wrapper.findAll("#window-effect .seg")[0].trigger("click");
       expect(actions.changeWindowEffect).toHaveBeenCalledWith("solid");
       expect(segTexts(wrapper, "#appear-animation")).toEqual(["None", "Standard", "Prominent"]);
@@ -202,6 +315,7 @@ describe("PopupPage", () => {
 
     it("lists the system sounds by name when the platform has them, and previews the chosen one", async () => {
       const { wrapper } = setup({ sound: { kind: "named", names: ["Glass", "Ping"] } });
+      expect(wrapper.get("#sound .sx-info").attributes("data-tip")).toContain("macOS notification settings");
       const options = wrapper.findAll("#sound option").map((o) => o.text());
       expect(options).toEqual(["Off", "Glass", "Ping"]);
       await wrapper.get("#sound select").setValue("Ping");
@@ -218,7 +332,7 @@ describe("PopupPage", () => {
 
   describe("how big it opens", () => {
     it("steps the width and height, and stops at the ends", async () => {
-      const { wrapper } = setup({ width: 360 });
+      const { wrapper } = setup({ width: 420, height: 500 });
       const [lessWide, wider, lessTall, taller] = wrapper.findAll("#popup-size .stepper button");
       expect(lessWide.attributes("disabled")).toBeDefined();
       expect(wider.attributes("disabled")).toBeUndefined();
@@ -228,6 +342,17 @@ describe("PopupPage", () => {
       expect(actions.stepHeight).toHaveBeenCalledWith(-20);
       await taller.trigger("click");
       expect(actions.stepHeight).toHaveBeenCalledWith(20);
+    });
+
+    it("displays the minimum size for older dimensions below the floor", () => {
+      const { wrapper } = setup({ width: 360, height: 360 });
+      expect(wrapper.findAll("#popup-size .stepper .val").map(value => value.text())).toEqual(["420", "480"]);
+    });
+
+    it("disables the decrease buttons at 420 by 480", () => {
+      const { wrapper } = setup({ width: 420, height: 480 });
+      const buttons = wrapper.findAll("#popup-size .stepper button");
+      expect(buttons.map(button => button.attributes("disabled") !== undefined)).toEqual([true, false, true, false]);
     });
 
     it("saves whether to remember the size the person gave it", async () => {

@@ -30,6 +30,7 @@ function build(
   options: {
     limits?: Partial<NavLimits>;
     isMac?: boolean;
+    newWindowDesign?: boolean;
     facts?: (agent: AgentId) => AgentSearchFacts | null;
   } = {},
 ): SearchEntry[] {
@@ -38,6 +39,7 @@ function build(
     t: (key, params) => i18n.global.t(key, params ?? {}),
     limits: { ...DEFAULT_LIMITS, ...options.limits },
     isMac: options.isMac ?? true,
+    newWindowDesign: options.newWindowDesign ?? true,
     agentFacts: options.facts ?? (() => ALL_FACTS),
   });
 }
@@ -106,8 +108,8 @@ describe("the places", () => {
 
   it("lists the Mac-only settings only on a Mac", () => {
     for (const element of ["speech", "window-effect", "appear-animation", "away-welcome-back"]) {
-      expect(build("en", { isMac: true }).some((entry) => entry.element === element), `${element} on a Mac`).toBe(true);
-      expect(build("en", { isMac: false }).some((entry) => entry.element === element), `${element} elsewhere`).toBe(false);
+      expect(build("en", { isMac: true, newWindowDesign: false }).some((entry) => entry.element === element), `${element} on a Mac`).toBe(true);
+      expect(build("en", { isMac: false, newWindowDesign: false }).some((entry) => entry.element === element), `${element} elsewhere`).toBe(false);
     }
   });
 });
@@ -157,11 +159,31 @@ describe("what an Agent's page offers", () => {
 });
 
 describe("wording", () => {
+  it.each(["zh", "en"] as const)("finds the window design without Labs in %s", (locale) => {
+    const entries = build(locale);
+    const inbox = entries.filter(entry => entry.element === "persistent-inbox");
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0].route).toEqual({ page: "popup", child: "" });
+    for (const query of [
+      "使用新窗口设计", "新窗口设计", "常驻", "经典弹窗", "提醒小窗", "自动展开", "系统通知",
+      "use new window design", "new window design", "persistent inbox", "classic popup", "reminder", "notifications",
+    ]) {
+      expect(find(entries, query), query).toContain(inbox[0]);
+    }
+  });
+
+  it("takes searches for hidden Classic controls to the design switch", () => {
+    const entries = build();
+    for (const query of ["Always on top", "Appear animation"]) {
+      expect(find(entries, query).map(entry => entry.element)).toEqual(["persistent-inbox"]);
+    }
+  });
+
   it.each([
     ["zh", "窗口置顶", ["提问窗口模式", "独立窗口", "合并窗口"]],
     ["en", "Always on top", ["Question window mode", "window mode"]],
   ] as const)("finds the visible Question window row and omits the retired window mode in %s", (locale, title, retired) => {
-    const entries = build(locale);
+    const entries = build(locale, { newWindowDesign: false });
     expect(find(entries, title)).toContainEqual(
       expect.objectContaining({ route: { page: "popup", child: "" }, element: "always-on-top", title }),
     );

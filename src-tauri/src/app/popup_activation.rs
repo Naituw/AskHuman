@@ -68,6 +68,9 @@ mod platform {
             }
         }
         if let Some(app) = APP.get() {
+            if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
+                inbox.set_inbox_visible(value == 0);
+            }
             let _ = app.emit("popup-inbox-minimized", value != 0);
         }
     }

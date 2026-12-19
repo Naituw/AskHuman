@@ -533,12 +533,15 @@ function toggleSidebar() {
     if (sidebar.value && !renderedSidebar.value) drawer.value = true;
   });
 }
+function markWorkspaceOpen() {
+  mainOpen.value = true;
+  minimized.value = false;
+}
 async function revealWorkspace() {
   miniPeek = null;
   if (!allocation.value) await geometry();
   await workspace({ kind: "reveal" });
-  mainOpen.value = true;
-  minimized.value = false;
+  markWorkspaceOpen();
   await nextTick();
   if (settingsTarget.value) return;
   if (pageCancel.value) focusCancelDialog();
@@ -1506,8 +1509,7 @@ async function notifyWorkspace(show: PopupInboxRequest) {
     if (terminals.has(id)) return;
     if (canRaise()) {
       await updateCompact(id, "raise");
-      mainOpen.value = true;
-      minimized.value = false;
+      markWorkspaceOpen();
       return;
     }
   }
@@ -2479,6 +2481,7 @@ onMounted(async () => {
       minimized.value = event.payload;
       if (persistent.value && workspaceExpanded.value && !miniPeek) void workspace({ kind: "foreground" });
     }),
+    listen("popup-inbox-raised", markWorkspaceOpen),
     listen("popup-inbox-close", closeInbox),
     listen<string>("popup-inbox-settings", ({ payload }) => {
       if (loadingInitialSnapshot.value) beginSettings(payload);

@@ -60,7 +60,9 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "Management:".to_string(),
             "  setup [--text]          Guided setup after install: connect your Agents and, optionally, remote answering (terminal version when there is no graphical session)".to_string(),
             "  --settings              Open the settings window".to_string(),
-            "  --inbox                 Open the experimental inbox (or settings if disabled)".to_string(),
+            "  --inbox                 Open the persistent inbox (or Settings in classic mode)".to_string(),
+            "  Inbox settings: general.newWindowDesign (default true), experimental.inboxMiniStyle (list/card/line),".to_string(),
+            "                  experimental.inboxRaiseOnAsk, experimental.inboxSystemNotifications".to_string(),
             "  --history [--all]       Open the reply history window (current project; --all for every project)".to_string(),
             "  --caller-agent antigravity  Declare the caller family (prefix before command; no session authority)".to_string(),
             "  --show-last [N]         Print recent completed AskHuman exchange(s) for this Agent session (N=1–10, default 1)".to_string(),
@@ -111,7 +113,9 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "管理:".to_string(),
             "  setup [--text]          安装后的引导设置：接入 Agent，并可选配置远程回答（没有图形会话时使用终端版）".to_string(),
             "  --settings              启动设置界面".to_string(),
-            "  --inbox                 打开常驻主窗口（未启用时打开设置）".to_string(),
+            "  --inbox                 打开常驻主窗口（经典模式下打开设置）".to_string(),
+            "  主窗口设置：general.newWindowDesign（默认开启）、experimental.inboxMiniStyle（list/card/line）、".to_string(),
+            "              experimental.inboxRaiseOnAsk、experimental.inboxSystemNotifications".to_string(),
             "  --history [--all]       启动回复历史窗口（默认当前项目；--all 查看全部项目）".to_string(),
             "  --caller-agent antigravity  声明调用家族（放在命令前，不提供会话身份）".to_string(),
             "  --show-last [N]         输出当前 Agent 会话最近 N 条已完成 AskHuman 问答（N=1–10，默认 1）".to_string(),
@@ -696,6 +700,23 @@ mod tests {
             assert!(ah.contains("todo add"));
             // 旧「固定英文结束句」已废除，不应再出现在 help 里。
             assert!(!ah.contains("no more tasks"));
+        }
+    }
+
+    #[test]
+    fn inbox_help_names_the_local_settings_in_both_languages() {
+        for lang in [Lang::En, Lang::Zh] {
+            let help = help_text(lang, false);
+            for key in [
+                "--inbox",
+                "general.newWindowDesign",
+                "experimental.inboxMiniStyle",
+                "experimental.inboxRaiseOnAsk",
+                "experimental.inboxSystemNotifications",
+            ] {
+                assert!(help.contains(key), "{key}");
+            }
+            assert!(!help.contains("experimental inbox"));
         }
     }
 

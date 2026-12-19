@@ -307,8 +307,8 @@ pub fn dispatch() {
     match argv[1].as_str() {
         "--inbox" => {
             if !crate::config::AppConfig::load_without_secrets()
-                .experimental
-                .persistent_inbox
+                .general
+                .new_window_design
             {
                 crate::app::run_settings(crate::config::AppConfig::load_without_secrets());
             }

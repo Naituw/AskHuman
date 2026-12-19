@@ -1,9 +1,23 @@
-//! User-level launcher for the optional inbox. The terminal still gets normal CLI help.
+//! User-level launcher for the persistent inbox. The terminal still gets normal CLI help.
 use std::io;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
+fn config_lock() -> io::Result<crate::file_lock::FileLock> {
+    crate::file_lock::FileLock::exclusive(&crate::paths::config_file().with_extension("lock"))
+}
+
+pub fn reconcile_from_config() -> io::Result<()> {
+    let _lock = config_lock()?;
+    sync(
+        crate::config::AppConfig::load_without_secrets()
+            .general
+            .new_window_design,
+    )
+}
+
+/// Callers hold config.lock through the launcher update.
 pub fn sync(enabled: bool) -> io::Result<()> {
     #[cfg(test)]
     test_sync::record(enabled);
@@ -56,10 +70,19 @@ pub fn ensure_helper_ready() -> io::Result<PathBuf> {
             "inbox helper unavailable in isolated test context",
         ));
     }
+    let _lock = config_lock()?;
+    if !crate::config::AppConfig::load_without_secrets()
+        .general
+        .new_window_design
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "inbox disabled in Classic mode",
+        ));
+    }
     let dev = crate::dev_instance::is_dev_instance_context();
     let home = crate::paths::integration_home();
-    let exe = std::env::current_exe()?;
-    install_macos(&home, &exe, true, dev, true)?;
+    sync(true)?;
     Ok(home
         .join("Applications")
         .join(bundle_name(dev))
@@ -357,7 +380,14 @@ mod isolated_tests {
         let before = launcher_fingerprint();
         sync(true).unwrap();
         sync(false).unwrap();
-        assert_eq!(test_sync::take(), vec![true, false]);
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.general.new_window_design = false;
+        cfg.save_to(&crate::paths::config_file()).unwrap();
+        reconcile_from_config().unwrap();
+        cfg.general.new_window_design = true;
+        cfg.save_to(&crate::paths::config_file()).unwrap();
+        reconcile_from_config().unwrap();
+        assert_eq!(test_sync::take(), vec![true, false, false, true]);
         assert_eq!(launcher_fingerprint(), before);
     }
 

@@ -90,25 +90,3 @@ it("sits on the Labs page next to the todo storage card", async () => {
   expect(wrapper.find("[data-testid=agent-notes-switch]").exists()).toBe(true);
   expect(wrapper.find("[data-testid=todo-sync]").exists()).toBe(true);
 });
-
-it("keeps just the three reminder styles under the enabled inbox and remembers the choice", async () => {
-  const { default: LabsPage } = await import("./pages/LabsPage.vue");
-  const config = ref({ experimental: { enabled: true, persistentInbox: false, inboxMiniStyle: "card", inboxRaiseOnAsk: false } });
-  useSettingsContext.mockReturnValue({ config, persist, jumpElement: ref("") });
-  const wrapper = mount(LabsPage, { global: { plugins: [i18n] } });
-  const toggle = wrapper.get("[data-testid=persistent-inbox]");
-  expect(wrapper.find(".inbox-option").exists()).toBe(false);
-  await toggle.setValue(true);
-  const buttons = wrapper.findAll(".inbox-option button.seg");
-  expect(buttons.map(button => button.attributes("aria-pressed"))).toEqual(["false", "true", "false"]);
-  await buttons[2].trigger("click");
-  expect(persist).toHaveBeenCalledTimes(2);
-  await wrapper.get("[data-testid=inbox-raise-on-ask]").setValue(true);
-  expect(persist).toHaveBeenCalledTimes(3);
-  await toggle.setValue(false);
-  expect(wrapper.find(".inbox-option").exists()).toBe(false);
-  await toggle.setValue(true);
-  expect(config.value.experimental.inboxRaiseOnAsk).toBe(true);
-  expect(config.value.experimental.inboxMiniStyle).toBe("line");
-  expect(wrapper.get(".inbox-option .active").text()).toContain("Pill");
-});

@@ -49,6 +49,7 @@ function mountOverview(options: Options = {}) {
   ) as Record<AgentId, AgentModeStatus>;
   const context = {
     config: ref<AppConfig | null>(config),
+    flushSettings: vi.fn(async () => true),
     limits: ref(options.limits ?? DEFAULT_LIMITS),
     modes: ref(modes),
     modeReadError: ref<Partial<Record<AgentId, boolean>>>({}),
@@ -243,6 +244,17 @@ describe("OverviewPage", () => {
       const { wrapper } = mountOverview();
       const row = wrapper.get('[data-testid="overview-test-popup"]').element.closest(".sx-row") as HTMLElement;
       expect(row.querySelector(".sx-row-sub")).toBeNull();
+    });
+
+    it("disables the test while local delivery is off", async () => {
+      const { wrapper, context } = mountOverview();
+      context.config.value!.channels.popup.enabled = false;
+      await wrapper.vm.$nextTick();
+      const button = wrapper.get('[data-testid="overview-test-popup"]');
+      expect(button.attributes("disabled")).toBeDefined();
+      expect(button.attributes("title")).toBe(t("settings.popupBehavior.testPopupDisabled"));
+      await button.trigger("click");
+      expect(openTestPopup).not.toHaveBeenCalled();
     });
 
     it("shows a test popup", async () => {

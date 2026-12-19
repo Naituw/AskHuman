@@ -682,6 +682,12 @@ pub enum ClientMsg {
     DesktopV7(Box<DesktopOp>),
     PopupHostHelloV7 {
         token: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "effectivePersistent"
+        )]
+        effective_persistent: Option<bool>,
     },
     DesktopHello {
         protocol_version: u32,
@@ -761,6 +767,16 @@ pub enum ClientMsg {
     /// support in PopupHostAccepted. Each row ends with the member displayed on its face.
     PopupRows {
         rows: Vec<Vec<String>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        settings_open: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inbox_pinned: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "effectivePersistent"
+        )]
+        effective_persistent: Option<bool>,
     },
     /// The host has no visible requests; retirement is authorized against the current ledger.
     PopupHostIdle {
@@ -1266,6 +1282,9 @@ pub enum ServerMsg {
         /// True when the active Popup Host supports lossless draft-preserving reload.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         popup_host_reloadable: bool,
+        /// The persistent window is currently visible and floating.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inbox_pinned: bool,
     },
     /// 聚焦并闪烁某请求的弹窗（daemon→该请求的 GUI Helper）。弹窗进程据此 `set_focus` + 通知前端闪烁。
     FocusPopup {
@@ -1854,6 +1873,7 @@ mod tests {
             mac_peers: Vec::new(),
             popup_host_adopted: false,
             popup_host_reloadable: false,
+            inbox_pinned: true,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"trayState""#));

@@ -160,6 +160,17 @@ describe("resolveSettingsTarget", () => {
       expect(resolveSettingsTarget(raw)?.route).toEqual({ page, child });
     });
 
+    it.each(["labs", "experimental"])("redirects the old %s inbox link and keeps its action", (page) => {
+      for (const action of ["", "open"]) {
+        const suffix = action ? "#" + action : "";
+        expect(resolveSettingsTarget(page + "#persistent-inbox" + suffix)).toEqual({
+          route: { page: "popup", child: "" },
+          element: "persistent-inbox",
+          action,
+        });
+      }
+    });
+
     it("keeps the element and the action of an old address", () => {
       expect(resolveSettingsTarget("channel#channel-ios#start")).toEqual({
         route: { page: "remote", child: "ios" },

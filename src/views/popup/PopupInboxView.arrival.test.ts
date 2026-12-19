@@ -125,6 +125,21 @@ describe("inbox arrival lifecycle", () => {
       await emit("popup-inbox-close");
       expect(actions()).toContainEqual({ kind: "close" });
     });
+    it("reveals a targeted test question over embedded Settings even with automatic raising off", async () => {
+      snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a", raiseOnAsk: false };
+      const view = await open();
+      await emit("popup-inbox-settings", "popup#persistent-inbox");
+      const preview = request("preview", 2);
+      if (preview.interaction.type === "ask") preview.interaction.request.setupProbe = true;
+      await emit("popup-inbox-show", preview);
+      expect(view.find(".config-page").exists()).toBe(true);
+      mocks.invoke.mockClear();
+      await emit("popup-inbox-focus", "preview");
+      expect(flushSettings).toHaveBeenCalledOnce();
+      expect(view.find(".config-page").exists()).toBe(false);
+      expect(view.get('[data-inbox-row="preview"]').classes()).toContain("selected");
+      expect(actions()).toContainEqual({ kind: "reveal" });
+    });
     it("keeps the same settings page on failure and refuses an unsafe reload", async () => {
       snapshot = { persistent: true, requests: [], recovered: false, settingsTab: "popup" };
       const view = await open();
@@ -308,6 +323,18 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
     expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 280, y: 310 }] });
   });
+  it("tracks a non-activating notification fallback without requesting focus", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false };
+    const view = await open();
+    await emit("popup-app-active", false);
+    await emit("popup-inbox-raised");
+    await emit("popup-inbox-show", request("b", 2));
+    expect(actions()).toContainEqual(expect.objectContaining({ arrival: "b", expanded: true }));
+    expect(actions().some(a => a.kind === "reveal")).toBe(false);
+    expect(view.get('[data-inbox-row="a"]').classes()).toContain("unread");
+    expect(mocks.focus).not.toHaveBeenCalled();
+  });
+
   it("prepares a hidden request without marking it read or stealing focus, then reveals that row", async () => {
     snapshot = { persistent: true, requests: [request("a", 1)], recovered: false };
     const view = await open();

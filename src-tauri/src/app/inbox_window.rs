@@ -184,7 +184,7 @@ struct Row {
     droppable: bool,
 }
 
-#[derive(Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Delivery {
     #[default]
@@ -364,8 +364,34 @@ fn avoid_capsule(work: super::away_capsule::Area, at: (i32, i32), size: (i32, i3
     at.1
 }
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[derive(Debug, PartialEq)]
+enum NotificationAction {
+    Focus,
+    Reveal,
+    None,
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn notification_action(
+    result: std::io::Result<std::process::Output>,
+    delivery: Delivery,
+) -> NotificationAction {
+    match result {
+        Ok(out) if out.status.success() => {
+            if out.stdout.starts_with(b"default") {
+                NotificationAction::Focus
+            } else {
+                NotificationAction::None
+            }
+        }
+        _ if delivery == Delivery::Normal => NotificationAction::Reveal,
+        _ => NotificationAction::None,
+    }
+}
+
 #[cfg(target_os = "linux")]
-fn notify_desktop(app: &AppHandle, list: &List, arrival: &str, quiet: bool) {
+fn notify_desktop(app: &AppHandle, list: &List, arrival: &str, delivery: Delivery) {
     let Some(row) = list
         .rows
         .iter()
@@ -378,7 +404,7 @@ fn notify_desktop(app: &AppHandle, list: &List, arrival: &str, quiet: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut command = tokio::process::Command::new("notify-send");
-        if quiet {
+        if delivery == Delivery::Quiet {
             command.arg("--hint=boolean:suppress-sound:true");
         }
         let result = command
@@ -391,10 +417,22 @@ fn notify_desktop(app: &AppHandle, list: &List, arrival: &str, quiet: bool) {
             .kill_on_drop(true)
             .output()
             .await;
-        if result.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"default")) {
-            let inbox = app.state::<Inbox>();
-            if inbox.persistent() && inbox.request(&id).is_ok() {
-                inbox.request_focus(&app, id);
+        let action = notification_action(result, delivery);
+        if action == NotificationAction::None {
+            return;
+        }
+        let inbox = app.state::<Inbox>();
+        if !inbox.persistent() || inbox.request(&id).is_err() {
+            return;
+        }
+        if action == NotificationAction::Focus {
+            inbox.request_focus(&app, id);
+        } else if let Some(main) = app.get_webview_window("popup") {
+            // Keep the current editor, including embedded Settings.
+            let mini = app.state::<Mini>();
+            let _guard = mini.transition.lock().await;
+            if open(&app, &main, &inbox, false).await.is_ok() {
+                let _ = main.emit("popup-inbox-raised", ());
             }
         }
     });
@@ -572,6 +610,7 @@ async fn display(app: &AppHandle, mini: &WebviewWindow, main: &WebviewWindow) ->
             animate(main, mini, true).await?;
         }
         main.hide()?;
+        app.state::<Inbox>().set_inbox_visible(false);
     }
     if !mini.is_visible()? && state.requested.load(Ordering::SeqCst) {
         mini.show()?;
@@ -637,6 +676,7 @@ async fn open(
         }
         super::popup_transition::front(main).await?;
     }
+    inbox.set_inbox_visible(true);
     // An empty FocusRequest only records workspace_open in the daemon.
     let _ = inbox.send(ClientMsg::FocusRequest {
         request_id: String::new(),
@@ -659,7 +699,7 @@ async fn restore(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
     return_to_main(app, main)?;
     #[cfg(target_os = "macos")]
     crate::macos_dock_icon::set_activation_policy(app, tauri::ActivationPolicy::Regular);
-    main.set_always_on_top(false)
+    main.set_always_on_top(app.state::<Inbox>().inbox_pinned())
 }
 
 /// What tells one display from another: its position, size and scale together. The position alone
@@ -812,6 +852,8 @@ pub async fn popup_workspace(
         } => {
             // Foreground reloads use Reveal. A background handoff must not activate the app.
             if open {
+                main.set_always_on_top(inbox.inbox_pinned())
+                    .map_err(|e| e.to_string())?;
                 #[cfg(target_os = "macos")]
                 {
                     let w = main.clone();
@@ -829,6 +871,7 @@ pub async fn popup_workspace(
                 if minimized {
                     main.minimize().map_err(|e| e.to_string())?;
                 }
+                inbox.set_inbox_visible(!minimized);
                 let _ = inbox.send(ClientMsg::FocusRequest {
                     request_id: String::new(),
                     settings_tab: None,
@@ -841,6 +884,8 @@ pub async fn popup_workspace(
             }
         }
         Action::Peek => {
+            main.set_always_on_top(inbox.inbox_pinned())
+                .map_err(|e| e.to_string())?;
             if main.is_minimized().unwrap_or(false) {
                 main.unminimize().map_err(|e| e.to_string())?;
             }
@@ -936,7 +981,7 @@ pub async fn popup_workspace(
             #[cfg(target_os = "linux")]
             if !visible && !super::popup_preview::can_position(&main.as_ref().window()) {
                 if let Some(id) = arrival.as_ref().filter(|_| !to_main) {
-                    notify_desktop(app, &list, id, delivery == Delivery::Quiet);
+                    notify_desktop(app, &list, id, delivery);
                 }
                 *mini.list.lock().unwrap() = Some(list);
                 return Ok(None);
@@ -978,6 +1023,35 @@ pub async fn popup_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn wayland_activates_only_for_clicks_and_keeps_quiet_failures_silent() {
+        use std::os::unix::process::ExitStatusExt;
+        let result = |code, stdout: &[u8]| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.to_vec(),
+                stderr: Vec::new(),
+            })
+        };
+        use NotificationAction::*;
+        for delivery in [Delivery::Normal, Delivery::Quiet] {
+            assert_eq!(
+                notification_action(result(0, b"default\n"), delivery),
+                Focus
+            );
+            assert_eq!(notification_action(result(0, b""), delivery), None);
+            let fallback = if delivery == Delivery::Quiet {
+                None
+            } else {
+                Reveal
+            };
+            assert_eq!(notification_action(result(1, b""), delivery), fallback);
+            let missing = Err(std::io::ErrorKind::NotFound.into());
+            assert_eq!(notification_action(missing, delivery), fallback);
+        }
+    }
 
     #[test]
     fn style_controls_size_independently_of_the_number_of_messages() {

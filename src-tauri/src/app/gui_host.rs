@@ -113,6 +113,7 @@ pub struct TrayData {
     pub popup_host_adopted: bool,
     /// True when the active Popup Host supports lossless draft-preserving reload.
     pub popup_host_reloadable: bool,
+    pub inbox_pinned: bool,
 }
 
 impl TrayData {
@@ -365,7 +366,7 @@ pub struct HostState {
     /// Last applied `general.alwaysOnTop` value, so `apply_config` only promotes focused hosted
     /// windows on an actual `false -> true` toggle (not on unrelated theme/language saves).
     always_on_top: AtomicBool,
-    persistent_inbox: AtomicBool,
+    new_window_design: AtomicBool,
     /// Set once the initial `start_status_subscription` probe either receives its first
     /// `TrayState` frame or observes that the daemon is unavailable.
     first_status_done: AtomicBool,
@@ -469,15 +470,18 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
         binary_stale: AtomicBool::new(false),
         pinned_windows: Mutex::new(PinnedWindows::default()),
         always_on_top: AtomicBool::new(
-            config.general.always_on_top && !config.experimental.persistent_inbox,
+            config.general.always_on_top && !config.general.new_window_design,
         ),
-        persistent_inbox: AtomicBool::new(config.experimental.persistent_inbox),
+        new_window_design: AtomicBool::new(config.general.new_window_design),
         first_status_done: AtomicBool::new(false),
         first_status_notify: Notify::new(),
     });
 
+    tauri::async_runtime::spawn_blocking(|| {
+        let _ = crate::integrations::inbox_launcher::reconcile_from_config();
+    });
     #[cfg(target_os = "macos")]
-    let persistent = config.experimental.persistent_inbox;
+    let persistent = config.general.new_window_design;
     // 初始活动策略（macOS）：有图标 → accessory（不占 Dock/Cmd-Tab）；off → regular（窗口正常入坞）。
     #[cfg(target_os = "macos")]
     {
@@ -861,7 +865,7 @@ pub fn refresh_tray(app: &AppHandle) {
         dark_tray,
         setup_pending,
     );
-    let persistent = state.persistent_inbox.load(Ordering::SeqCst);
+    let persistent = state.new_window_design.load(Ordering::SeqCst);
     if persistent {
         sig.push_str("|inbox");
     }
@@ -2346,12 +2350,18 @@ pub(crate) fn should_pin_above_popup(app: &AppHandle, cfg: &AppConfig) -> bool {
     app.try_state::<HostState>()
         .map(|s| {
             let daemon_up = s.daemon_up.load(Ordering::SeqCst);
-            let active_requests = s.data.lock().unwrap().active_requests;
-            should_pin_above_popup_for(
-                cfg.general.always_on_top && !cfg.experimental.persistent_inbox,
-                daemon_up,
-                active_requests,
-            )
+            let data = s.data.lock().unwrap();
+            if daemon_up && data.inbox_pinned {
+                true
+            } else if cfg.general.new_window_design {
+                false
+            } else {
+                should_pin_above_popup_for(
+                    cfg.general.always_on_top,
+                    daemon_up,
+                    data.active_requests,
+                )
+            }
         })
         .unwrap_or(false)
 }
@@ -2502,7 +2512,7 @@ pub(crate) fn open_window_as(
         crate::perf::mark_env("todos.host.open");
     }
     let cfg = AppConfig::load_without_secrets();
-    if matches!(kind, WindowKind::Settings) && cfg.experimental.persistent_inbox {
+    if matches!(kind, WindowKind::Settings) && cfg.general.new_window_design {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             if crate::client::open_inbox_settings(param.as_deref())
@@ -3006,6 +3016,7 @@ fn start_status_subscription(app: AppHandle) {
                                 mac_peers,
                                 popup_host_adopted,
                                 popup_host_reloadable,
+                                inbox_pinned,
                             })) => {
                                 let persisted = crate::update::state::load();
                                 let (update_available, update_latest, pending) =
@@ -3017,7 +3028,9 @@ fn start_status_subscription(app: AppHandle) {
                                         &crate::update::current_version(),
                                     );
                                 if let Some(state) = app.try_state::<HostState>() {
-                                    *state.data.lock().unwrap() = TrayData {
+                                    let mut data = state.data.lock().unwrap();
+                                    let unpinned = data.inbox_pinned && !inbox_pinned;
+                                    *data = TrayData {
                                         version,
                                         uptime_secs,
                                         active_requests,
@@ -3035,10 +3048,12 @@ fn start_status_subscription(app: AppHandle) {
                                         mac_peers,
                                         popup_host_adopted,
                                         popup_host_reloadable,
+                                        inbox_pinned,
                                     };
-                                }
-                                if active_requests == 0 {
-                                    schedule_unpin_hosted_windows(&app);
+                                    drop(data);
+                                    if unpinned || (active_requests == 0 && !inbox_pinned) {
+                                        schedule_unpin_hosted_windows(&app);
+                                    }
                                 }
                                 mark_initial_status_done(&app);
                                 refresh_on_main(&app);
@@ -3119,7 +3134,9 @@ fn set_daemon_up(app: &AppHandle, up: bool) {
         if !up {
             // Clear stale active_requests on disconnect so a subsequent reconnect cannot observe
             // the previous connection's count before the first TrayState frame arrives.
-            state.data.lock().unwrap().active_requests = 0;
+            let mut data = state.data.lock().unwrap();
+            data.active_requests = 0;
+            data.inbox_pinned = false;
         }
     }
     if became_up {
@@ -3216,8 +3233,8 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
             let _ = app.emit("settings-updated", general);
         }
     }
-    let persistent = cfg.experimental.persistent_inbox;
-    let prev_persistent = state.persistent_inbox.swap(persistent, Ordering::SeqCst);
+    let persistent = cfg.general.new_window_design;
+    let prev_persistent = state.new_window_design.swap(persistent, Ordering::SeqCst);
     let always_on_top = cfg.general.always_on_top && !persistent;
     let prev_always_on_top = state.always_on_top.swap(always_on_top, Ordering::SeqCst);
     let daemon_up = state.daemon_up.load(Ordering::SeqCst);

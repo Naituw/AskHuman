@@ -353,7 +353,7 @@ pub fn popup_inbox_rows(
     window
         .try_state::<crate::app::popup_inbox::Inbox>()
         .ok_or("popup inbox is unavailable")?
-        .send(crate::ipc::ClientMsg::PopupRows { rows })
+        .update_rows(rows)
 }
 
 /// `page`: the other requests the popup shows on the same page as `request_id` (a session's notes);
@@ -4408,6 +4408,13 @@ pub fn quick_reply_defaults() -> QuickReplyDefaults {
     }
 }
 
+// A local setting can change via the CLI while this form is open, even without preference sync.
+fn keep_unedited_window_design(config: &mut AppConfig, previous: &AppConfig, changed: &[String]) {
+    if !changed.iter().any(|key| key == "general.newWindowDesign") {
+        config.general.new_window_design = previous.general.new_window_design;
+    }
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
@@ -4472,6 +4479,11 @@ pub async fn save_settings(
         )
         .map_err(|error| error.to_string())?;
         let previous = AppConfig::load_without_secrets();
+        keep_unedited_window_design(
+            &mut config,
+            &previous,
+            changed_preferences.as_deref().unwrap_or_default(),
+        );
         if let Some(changed) = changed_preferences {
             crate::preferences_sync::keep_unedited(&mut config, &previous, &changed)?;
         }
@@ -4481,6 +4493,7 @@ pub async fn save_settings(
             != config
                 .cursor_desktop
                 .suppress_background_completion_follow_up;
+        let prev_new_window_design = previous.general.new_window_design;
         let saved = previous.general;
         config.general.collaboration_style = saved.collaboration_style;
         config.general.collaboration_style_custom_text = saved.collaboration_style_custom_text;
@@ -4488,8 +4501,8 @@ pub async fn save_settings(
         // Session title settings have their own save, which also refreshes the Agents'
         // instructions; a settings window opened before that must not write its copy back.
         config.session_title = previous.session_title;
-        if config.experimental.persistent_inbox != previous.experimental.persistent_inbox {
-            crate::integrations::inbox_launcher::sync(config.experimental.persistent_inbox)
+        if config.general.new_window_design != prev_new_window_design {
+            crate::integrations::inbox_launcher::sync(config.general.new_window_design)
                 .map_err(|e| e.to_string())?;
         }
         config.save().map_err(|e| e.to_string())?;
@@ -5500,38 +5513,17 @@ pub fn clear_session_title_history() -> Result<usize, String> {
     crate::agents::title_history::clear_all().map_err(|error| error.to_string())
 }
 
-/// 设置页「弹出测试窗口」：以独立子进程跑一个多问题示例，
-/// 完全复用真实弹窗流程并读取已保存的配置（含出现动画），便于快速预览效果。
+/// Submit a local probe without a CLI caller or a stdout reply.
 #[tauri::command]
-pub fn open_test_popup() -> Result<(), String> {
-    use std::process::{Command, Stdio};
-    let lang = crate::i18n::Lang::current();
-    let exe = crate::executable::launch_path()
-        .map_err(|e| crate::i18n::tr(lang, "cmd.locateExeFailed").replace("{e}", &e.to_string()))?;
-    Command::new(exe)
-        .args([
-            crate::i18n::tr(lang, "test.message"),
-            "-q",
-            crate::i18n::tr(lang, "test.questionAppearance"),
-            "-o!",
-            crate::i18n::tr(lang, "test.optionGood"),
-            "-o",
-            crate::i18n::tr(lang, "test.optionAdjust"),
-            "-q",
-            crate::i18n::tr(lang, "test.questionAnimation"),
-            "-o!",
-            crate::i18n::tr(lang, "test.optionSmooth"),
-            "-o",
-            crate::i18n::tr(lang, "test.optionLaggy"),
-            "-q",
-            crate::i18n::tr(lang, "test.questionSuggestions"),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| crate::i18n::tr(lang, "cmd.testPopupFailed").replace("{e}", &e.to_string()))?;
-    Ok(())
+pub fn open_test_popup() {
+    let task = crate::onboarding::probe::settings_preview(
+        &uuid::Uuid::new_v4().to_string(),
+        crate::i18n::Lang::current(),
+    );
+    tauri::async_runtime::spawn(async move {
+        let accepted = std::sync::Mutex::new(None);
+        let _ = crate::client::internal_ask(task, &accepted).await;
+    });
 }
 
 /// Popup sound platform support for settings UI rendering.
@@ -7691,6 +7683,18 @@ mod agent_event_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrelated_settings_save_preserves_a_cli_window_design_change() {
+        let mut disk = AppConfig::default();
+        disk.general.new_window_design = false;
+        let mut form = AppConfig::default();
+        keep_unedited_window_design(&mut form, &disk, &["general.theme".into()]);
+        assert!(!form.general.new_window_design);
+        form.general.new_window_design = true;
+        keep_unedited_window_design(&mut form, &disk, &["general.newWindowDesign".into()]);
+        assert!(form.general.new_window_design);
+    }
 
     #[test]
     fn todo_project_ranking_keeps_finished_workspace_in_place() {

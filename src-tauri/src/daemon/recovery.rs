@@ -158,6 +158,8 @@ pub enum ClientOperation {
     },
     PopupHostV7 {
         desktop_protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effective_persistent: Option<bool>,
         token: String,
         pid: u32,
         known_ids: Vec<String>,

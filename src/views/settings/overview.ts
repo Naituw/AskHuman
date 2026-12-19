@@ -195,9 +195,11 @@ export function buildOverview(input: OverviewInput): Overview {
     label: t("settings.ui.overview.tilePopup"),
     value: !popup.enabled
       ? t("settings.ui.overview.popupOff")
-      : config.general.alwaysOnTop
-        ? t("settings.ui.overview.popupTop")
-        : t("settings.ui.overview.popupNormal"),
+      : config.general.newWindowDesign
+        ? t("settings.ui.overview.popupNew")
+        : config.general.alwaysOnTop
+          ? t("settings.ui.overview.popupTop")
+          : t("settings.ui.overview.popupNormal"),
     tone: popup.enabled ? "ok" : "muted",
     sub: !popup.enabled
       ? t("settings.ui.overview.popupOffSub")

@@ -30,6 +30,8 @@ pub(crate) struct PopupGeometryState {
     pub height: Option<f64>,
     pub preview_width: Option<f64>,
     pub sidebar_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_always_on_top: Option<bool>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rev: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -161,13 +163,40 @@ fn save_revisioned_patch_at(path: &Path, patch: &RevisionedPatch) -> Result<u64,
     if patch.is_empty() {
         return Ok(0);
     }
+    update_ui_state_at(path, |state| patch.apply_to(state))
+}
+
+pub(crate) fn read_inbox_always_on_top() -> bool {
+    load_geometry_state_at(&geometry_state_path())
+        .inbox_always_on_top
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn save_inbox_always_on_top(pinned: bool) {
+    let _ = save_inbox_pin_at(&geometry_state_path(), pinned);
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn save_inbox_pin_at(path: &Path, pinned: bool) -> Result<u64, String> {
+    update_ui_state_at(path, |state| {
+        state.inbox_always_on_top = Some(pinned);
+        true
+    })
+}
+
+// Pin changes share the geometry writer's lock and atomic rename, but never advance its revisions.
+fn update_ui_state_at(
+    path: &Path,
+    update: impl FnOnce(&mut PopupGeometryState) -> bool,
+) -> Result<u64, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let lock_path = path.with_extension("lock");
     let _lock = crate::file_lock::FileLock::exclusive(&lock_path).map_err(|e| e.to_string())?;
     let mut state = load_geometry_state_at(path);
-    if !patch.apply_to(&mut state) {
+    if !update(&mut state) {
         return Ok(state.rev);
     }
     let data = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
@@ -693,6 +722,34 @@ mod tests {
         );
         assert_eq!(persistence_scale(2.0, 1.5, false), Some(2.0));
         assert_eq!(persistence_scale(2.0, 1.5, true), Some(3.0));
+    }
+
+    #[test]
+    fn inbox_pin_and_geometry_writes_preserve_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uistate.json");
+        let patch = RevisionedPatch::from_patch(
+            PopupGeometryPatch {
+                width: Some(600.0),
+                height: Some(700.0),
+                preview_width: Some(800.0),
+                sidebar_width: Some(250.0),
+            },
+            None,
+        );
+        save_revisioned_patch_at(&path, &patch).unwrap();
+        let mut expected = load_geometry_state_at(&path);
+        assert_eq!(expected.inbox_always_on_top, None);
+        for pinned in [true, false] {
+            save_inbox_pin_at(&path, pinned).unwrap();
+            expected.inbox_always_on_top = Some(pinned);
+            assert_eq!(load_geometry_state_at(&path), expected);
+        }
+        let resize = normalize_settings_override(Some(640.0), None);
+        save_revisioned_patch_at(&path, &RevisionedPatch::from_patch(resize, None)).unwrap();
+        let resized = load_geometry_state_at(&path);
+        assert_eq!(resized.width, Some(640.0));
+        assert_eq!(resized.inbox_always_on_top, Some(false));
     }
 
     #[test]

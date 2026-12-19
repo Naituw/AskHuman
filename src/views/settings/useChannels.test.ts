@@ -42,6 +42,22 @@ describe("channelCardState", () => {
     await flushPromises();
   }
 
+  it("steps legacy dimensions up from the displayed minimums on the first click", async () => {
+    Object.assign(cfg.value!.channels, { popup: { width: 360, height: 360 } });
+    await mountIt();
+    api.stepWidth(20);
+    api.stepHeight(20);
+    expect(cfg.value!.channels.popup).toMatchObject({ width: 440, height: 500 });
+  });
+
+  it("clamps the saved popup dimensions when one step crosses the minimum", async () => {
+    Object.assign(cfg.value!.channels, { popup: { width: 430, height: 490 } });
+    await mountIt();
+    api.stepWidth(-20);
+    api.stepHeight(-20);
+    expect(cfg.value!.channels.popup).toMatchObject({ width: 420, height: 480 });
+  });
+
   /** A Feishu card with every required field typed in. */
   function fillFeishu(enabled: boolean) {
     const feishu = cfg.value!.channels.feishu;

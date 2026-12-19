@@ -834,6 +834,7 @@ pub(super) async fn handle(
         }
         ClientOperation::PopupHostV7 {
             desktop_protocol,
+            effective_persistent,
             token,
             pid,
             known_ids,
@@ -848,6 +849,7 @@ pub(super) async fn handle(
                     (known_ids, known_refs),
                     desktop_protocol,
                     reload_handoff,
+                    effective_persistent,
                     reader,
                     writer,
                     state,

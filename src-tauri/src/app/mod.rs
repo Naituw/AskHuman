@@ -708,12 +708,14 @@ pub fn run_popup_host(token: String, handoff_id: Option<String>) -> ! {
     let reload_handoff = handoff_id
         .as_deref()
         .and_then(popup_reload::load_and_consume);
+    let config = AppConfig::load_without_secrets();
+    let persistent = config.general.new_window_design;
     let reconnect_token = token.clone();
     let connected = tauri::async_runtime::block_on(async move {
         let stream = crate::client::connect_stream().await?;
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
-        let (hello, supported) = popup_recovery::host_hello(&token, Vec::new()).await;
+        let (hello, supported) = popup_recovery::host_hello(&token, Vec::new(), persistent).await;
         ipc::write_msg(&mut writer, &hello).await?;
         match ipc::read_msg::<_, ServerMsg>(&mut reader).await? {
             Some(ServerMsg::PopupHostAccepted {
@@ -746,6 +748,7 @@ pub fn run_popup_host(token: String, handoff_id: Option<String>) -> ! {
         writer,
         popup_recovery::Kind::Host {
             token: reconnect_token,
+            persistent,
             accepts_popup_rows,
         },
         supported,
@@ -758,7 +761,7 @@ pub fn run_popup_host(token: String, handoff_id: Option<String>) -> ! {
             false,
         )),
         popup_edit: None,
-        config: AppConfig::load_without_secrets(),
+        config,
         source: String::new(),
         project: String::new(),
         agent_kind: None,
@@ -944,9 +947,12 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
     let popup_theme = state.config.general.theme;
     let raise_on_ask = state.config.experimental.inbox_raise_on_ask;
     let lang = Lang::resolve(&state.config.general.language);
-    let menu_persistent = state.config.experimental.persistent_inbox;
+    let menu_persistent = state.config.general.new_window_design;
     let window_bg = background_for(resolved_theme(&state.config));
-    let persistent = matches!(view, View::PopupInbox) && state.config.experimental.persistent_inbox;
+    let popup_host = matches!(view, View::PopupInbox);
+    let persistent = popup_host && menu_persistent;
+    let inbox_pinned = popup_host && popup_size::read_inbox_always_on_top();
+    let pin_state = persistent.then_some(inbox_pinned);
     let (popup_w, popup_h) = if persistent {
         popup_size::workspace_size(&state.config.channels.popup)
     } else {
@@ -959,7 +965,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         tao::platform::macos::set_activate_on_launch(false);
     }
     let pin_preference = state.config.general.always_on_top;
-    let always_on_top = pin_preference && !persistent;
+    let always_on_top = pin_state.unwrap_or(pin_preference);
     let window_effect = state.config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     // 方案6 预热弹窗：建窗后隐藏待命、不带请求，由首条 `Show` 领用上屏（延后 show）。
@@ -993,7 +999,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .manage(crate::html_sandbox::Registry::default());
     #[cfg(target_os = "linux")]
     let builder = builder.manage(linux_dpi::PageScaleState::default());
-    let builder = app_menu::attach(builder, lang, menu_persistent);
+    let builder = app_menu::attach(builder, lang, menu_persistent, pin_state);
     let app = builder
         .invoke_handler(invoke::handle)
         .on_window_event(|window, event| {
@@ -1138,7 +1144,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             #[cfg(not(target_os = "macos"))]
             app.manage(popup_preview_actions::MenuOwner::default());
             // Configure initial macOS activation policy before `applicationDidFinishLaunching:`.
-            // GUI host sets its own policy inside `gui_host::setup` based on `menuBarIcon` and `persistentInbox`.
+            // GUI host sets its own policy inside `gui_host::setup` based on `menuBarIcon` and `newWindowDesign`.
             #[cfg(target_os = "macos")]
             if !matches!(view, View::GuiHost) {
                 let initial_policy = if warm && !persistent {
@@ -1268,7 +1274,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
 
                     if matches!(view, View::PopupInbox) {
-                        popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"), persistent, raise_on_ask, pin_preference)?;
+                        popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"), persistent, raise_on_ask, pin_preference, inbox_pinned)?;
                     } else {
                         match popup_ipc {
                             // —— GUI Helper 模式：作答经 IPC 回 Daemon，无本地协调器 / 消息渠道 ——
@@ -1509,7 +1515,6 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 View::Settings => {
                     // Window build only needs general (theme); get_settings() reads secrets later.
                     let config = AppConfig::load_without_secrets();
-                    // 独立 --settings 进程内无弹窗 → 不置顶（popup_pin 恒 false）。
                     let _ = create_settings_window(app, &config, popup_pin(app, &config), None)?;
                 }
                 View::History { all } => {
@@ -1549,7 +1554,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 }
                 View::Agents => {
                     let config = AppConfig::load_without_secrets();
-                    let _ = create_agents_window(app, &config, None, None, false)?;
+                    let _ = create_agents_window(app, &config, None, None, popup_pin(app, &config))?;
                     // 订阅不在此处启动：daemon 一连上就推一帧立即快照，若现在就连，emit 会早于
                     // 前端注册 `agents-updated` 监听（Tauri 事件不缓存）而丢首帧，窗口空等到下一次
                     // 周期推送（15s 内随机）。改由前端挂载、监听就绪后经 `agents_start_subscription`
@@ -2342,20 +2347,18 @@ mod window_effect_tests {
     }
 }
 
-/// 「辅助窗口是否应浮于置顶弹窗之上」的进程内判定：当前进程内存在 popup 窗口且弹窗置顶。
-/// 仅适用于弹窗助手进程（弹窗与辅助窗口同进程）；统一 GUI 宿主里弹窗在另一进程，需另行判定。
+/// Only a live popup can require an auxiliary window to float alongside it.
 pub(crate) fn popup_pin<R, M>(manager: &M, config: &AppConfig) -> bool
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    if config.experimental.persistent_inbox || !config.general.always_on_top {
-        return false;
-    }
     if let Some(inbox) = manager.try_state::<popup_inbox::Inbox>() {
-        return inbox.presented();
+        return inbox.auxiliary_pin();
     }
-    manager.get_webview_window("popup").is_some()
+    !config.general.new_window_design
+        && config.general.always_on_top
+        && manager.get_webview_window("popup").is_some()
 }
 
 /// Compute the window label for an interject composer window.

@@ -45,16 +45,25 @@ See [iCloud todo sync](todo-sync.en.md) for requirements, setup, and limitations
 
 **Settings → Question window**
 
-- **Enable the question window on this Mac** — when it is off, this computer shows no question windows and questions go only to the remote channels that are on; "Open a test window" at the top right of the page checks that it works.
-- **Window behavior** — always on top, submit shortcut, window pre-warming, and showing multiple questions vertically.
-- **Look & sound** — window material (macOS only): macOS 11–25 offers solid / blur, while macOS 26+ also offers glass. The default is blur; solid is fully opaque; older systems resolve an existing glass preference to blur without rewriting the config. Appear animation (macOS only): None / Document / Alert. And the popup sound.
-- **Default size** — whether to remember the window size, plus the default width and height.
+- **Enable the question window on this Mac** controls local delivery. Turn it off to send questions only to enabled remote channels. With the new design, you can still open AskHuman manually.
+- **Use new window design** is on by default. The window stays open after you answer, with messages, history, and todos within reach. Turn it off to return to the classic popup. If you have pending requests, the switch takes effect once you finish them.
+  - **Reminder style** offers List, Card (the default), and Pill. Cards and pills rotate every five seconds. Hover to pause.
+  - **Bring questions to the front** is off by default. Turn it on to bring the window forward for questions and approvals while you keep typing in the current app.
+  - **macOS notifications in background** is on by default on macOS. Choose **Allow Notifications** or **Open System Settings** if prompted. AskHuman skips the notification when the compact reminder is already visible.
+  - The design and these three reminder preferences apply only to this computer. Switching to Classic hides the reminder options and keeps your choices.
+- **Window behavior** also covers the submit shortcut, window pre-warming, and vertical layout for multiple questions. Only the classic popup offers **Always on top** in Settings and **Appear animation** on macOS.
+- **Look and sound** controls the sound AskHuman plays. When it is off, background notifications still follow your macOS notification settings. On macOS 11–25, choose Solid or Blur for the window material. macOS 26 and later also offer Glass. Blur is the default. Solid is opaque. Earlier systems display Glass as Blur and keep your saved choice.
+- **Default size** lets you remember the last size or choose a starting width and height. With the new design, width applies to the answer pane and excludes the sidebar. The minimum settings are 420 wide and 480 high. These controls remain available in the new design even when local delivery is off.
 - **Voice input** (macOS only) — recognition language and trigger shortcut.
 - **Quick replies** — see below.
 
 ## Answer windows
 
-Requests from multiple agents appear in one unified window, grouped by project in the sidebar. Each request retains its own draft, and the window hides after all requests finish. Whether to keep a hidden popup host ready for faster opening is controlled by **Question window → Window behavior → Pre-warm window**.
+Questions from multiple Agents share one window, grouped by project. Switch between them in the sidebar. Each question keeps its own draft. In the new design, a compact reminder handles new arrivals when you close or minimize the window. Closing it keeps pending questions and drafts. Click a reminder to return to that question. The classic popup hides after the last answer.
+
+The new window starts unpinned. On macOS, bring the main AskHuman window forward and choose **Window → Float on Top**. AskHuman remembers this choice separately from the classic popup’s pin setting.
+
+Choose **Open AskHuman** on the final setup page or in standalone Question window settings, or run `AskHuman --inbox` to open the main window even when there are no questions. With local delivery enabled, **Open test window** and the setup wizard’s **Test on this computer** show a question only on this computer. The new window focuses that question even when automatic raising is off.
 
 The legacy **Independent** window mode has been retired in favor of the merged window. Users who previously configured independent mode see a one-time notice at the top of **Question window** that can be dismissed with **Got it**.
 

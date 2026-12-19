@@ -23,9 +23,9 @@ const persist = vi.fn(async () => {});
 
 function mountOptions(inboxSystemNotifications = true) {
   const config = ref({
+    general: { newWindowDesign: true },
     experimental: reactive({
-      enabled: true,
-      persistentInbox: true,
+      enabled: false,
       inboxMiniStyle: "card",
       inboxRaiseOnAsk: false,
       inboxSystemNotifications,
@@ -73,6 +73,7 @@ it("offers an explicit Allow Notifications button when enabled and notDetermined
   const { wrapper } = mountOptions(true);
   await flushPromises();
 
+  expect(wrapper.get(".sx-row-sub").text()).toContain("not been granted");
   const btn = wrapper.get("[data-testid=inbox-system-notifications-request-auth]");
   await btn.trigger("click");
   await flushPromises();
@@ -86,6 +87,7 @@ it("shows the System Settings button when denied and hides it once authorized", 
   const { wrapper } = mountOptions(true);
   await flushPromises();
 
+  expect(wrapper.get(".sx-row-sub").text()).toContain("turned off in System Settings");
   const btn = wrapper.get("[data-testid=inbox-system-notifications-open-settings]");
   await btn.trigger("click");
   expect(invoke).toHaveBeenCalledWith("inbox_notification_open_settings");

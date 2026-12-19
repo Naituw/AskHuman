@@ -291,10 +291,14 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
             .cmp(&b.name.to_lowercase())
             .then_with(|| a.host_id.cmp(&b.host_id))
     });
-    let (popup_host_adopted, popup_host_reloadable) = {
+    let (popup_host_adopted, popup_host_reloadable, inbox_pinned) = {
         let host = state.popup_inbox.lock().unwrap();
         fold_pending_rows(&mut pending_requests, &host.folded_rows);
-        (host.adopted(), host.reloadable())
+        (
+            host.adopted(),
+            host.reloadable(),
+            host.inbox_pinned && host.sender().is_some(),
+        )
     };
     ServerMsg::TrayState {
         running: true,
@@ -316,6 +320,7 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
         mac_peers,
         popup_host_adopted,
         popup_host_reloadable,
+        inbox_pinned,
     }
 }
 

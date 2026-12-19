@@ -4,11 +4,13 @@
 // here, so changing how questions appear is one page.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { openTestPopup } from "../../../lib/ipc";
+import { openInbox, openTestPopup } from "../../../lib/ipc";
 import { primaryModifierLabel, primaryShortcutLabel } from "../../../lib/platform";
 import { formatShortcut } from "../../../lib/shortcut";
 import type { PopupAnimation, PopupSubmitKey, WindowEffect } from "../../../lib/types";
 import { useSettingsContext } from "../context";
+import { MIN_POPUP_HEIGHT, MIN_POPUP_WIDTH } from "../useChannels";
+import InboxOptions from "../InboxOptions.vue";
 import QuickRepliesCard from "../QuickRepliesCard.vue";
 import SCallout from "../shell/SCallout.vue";
 import SGroup from "../shell/SGroup.vue";
@@ -71,6 +73,10 @@ const animations = computed<{ value: PopupAnimation; label: string }[]>(() => [
   { value: "alert", label: t("settings.popupBehavior.animAlert") },
 ]);
 
+async function openAfterSave(open: () => Promise<void>) {
+  if (await ctx.flushSettings()) await open();
+}
+
 function dismissWindowModeNotice() {
   config.value.channels.popup.windowMode = "merged";
   void persist();
@@ -80,7 +86,10 @@ function dismissWindowModeNotice() {
 <template>
   <SPageHead :title="t('settings.ui.nav.popup')">
     <template #action>
-      <button class="btn" type="button" data-testid="popup-test" @click="openTestPopup">
+      <button class="btn" type="button" data-testid="popup-test"
+        :disabled="!popup.enabled"
+        :title="!popup.enabled ? t('settings.popupBehavior.testPopupDisabled') : undefined"
+        @click="openAfterSave(openTestPopup)">
         {{ t("settings.ui.popup.testAction") }}
       </button>
     </template>
@@ -108,7 +117,23 @@ function dismissWindowModeNotice() {
   </SGroup>
 
   <SGroup id="popup-behavior" :title="t('settings.popupBehavior.title')">
-    <SRow id="always-on-top" :title="t('settings.popupBehavior.alwaysOnTop')">
+    <SRow
+      id="persistent-inbox"
+      :title="t('settings.popupBehavior.newWindowDesign')"
+      :tip="t('settings.popupBehavior.newWindowDesignTip')"
+    >
+      <button v-if="config.general.newWindowDesign && !ctx.embedded" class="btn" type="button" @click="openAfterSave(openInbox)">
+        {{ t("settings.popupBehavior.openInbox") }}
+      </button>
+      <SSwitch
+        v-model="config.general.newWindowDesign"
+        :label="t('settings.popupBehavior.newWindowDesign')"
+        testid="persistent-inbox"
+        @change="persist"
+      />
+    </SRow>
+    <InboxOptions v-if="config.general.newWindowDesign" />
+    <SRow v-if="!config.general.newWindowDesign" id="always-on-top" :title="t('settings.popupBehavior.alwaysOnTop')">
       <SSwitch v-model="config.general.alwaysOnTop" :label="t('settings.popupBehavior.alwaysOnTop')" @change="persist" />
     </SRow>
     <SRow id="submit-key" :title="t('settings.popupBehavior.submitKey')" :tip="submitKeyHint">
@@ -145,7 +170,7 @@ function dismissWindowModeNotice() {
           @change="changeWindowEffect"
         />
       </SRow>
-      <SRow id="appear-animation" :title="t('settings.popupBehavior.appearAnimation')">
+      <SRow v-if="!config.general.newWindowDesign" id="appear-animation" :title="t('settings.popupBehavior.appearAnimation')">
         <SSeg
           :model-value="config.general.appearAnimation"
           :options="animations"
@@ -154,7 +179,12 @@ function dismissWindowModeNotice() {
         />
       </SRow>
     </template>
-    <SRow v-if="soundSupport.kind !== 'none'" id="sound" :title="t('settings.popupBehavior.sound')">
+    <SRow
+      v-if="soundSupport.kind !== 'none'"
+      id="sound"
+      :title="t('settings.popupBehavior.sound')"
+      :tip="isMac ? t('settings.popupBehavior.soundTipMac') : t('settings.popupBehavior.soundTip')"
+    >
       <select
         class="select"
         :value="config.general.popupSound"
@@ -173,16 +203,19 @@ function dismissWindowModeNotice() {
     </SRow>
   </SGroup>
 
-  <SGroup v-if="popup.enabled" id="popup-size" :title="t('settings.ui.popup.size')">
+  <SGroup v-if="popup.enabled || config.general.newWindowDesign" id="popup-size" :title="t('settings.ui.popup.size')">
     <SRow :title="t('settings.channels.rememberSize')">
       <SSwitch v-model="popup.rememberSize" :label="t('settings.channels.rememberSize')" @change="persist" />
     </SRow>
-    <SRow :title="t('settings.channels.defaultWidth')">
+    <SRow
+      :title="t('settings.channels.defaultWidth')"
+      :tip="config.general.newWindowDesign ? t('settings.popupBehavior.answerWidthTip') : undefined"
+    >
       <div class="stepper">
-        <button type="button" :disabled="popup.width <= 360" :aria-label="t('settings.channels.defaultWidth') + ' −'" @click="stepWidth(-20)">
+        <button type="button" :disabled="popup.width <= MIN_POPUP_WIDTH" :aria-label="t('settings.channels.defaultWidth') + ' −'" @click="stepWidth(-20)">
           −
         </button>
-        <span class="val">{{ Math.round(popup.width) }}</span>
+        <span class="val">{{ Math.max(MIN_POPUP_WIDTH, Math.round(popup.width)) }}</span>
         <button type="button" :disabled="popup.width >= 1200" :aria-label="t('settings.channels.defaultWidth') + ' +'" @click="stepWidth(20)">
           +
         </button>
@@ -190,10 +223,10 @@ function dismissWindowModeNotice() {
     </SRow>
     <SRow :title="t('settings.channels.defaultHeight')">
       <div class="stepper">
-        <button type="button" :disabled="popup.height <= 360" :aria-label="t('settings.channels.defaultHeight') + ' −'" @click="stepHeight(-20)">
+        <button type="button" :disabled="popup.height <= MIN_POPUP_HEIGHT" :aria-label="t('settings.channels.defaultHeight') + ' −'" @click="stepHeight(-20)">
           −
         </button>
-        <span class="val">{{ Math.round(popup.height) }}</span>
+        <span class="val">{{ Math.max(MIN_POPUP_HEIGHT, Math.round(popup.height)) }}</span>
         <button type="button" :disabled="popup.height >= 1400" :aria-label="t('settings.channels.defaultHeight') + ' +'" @click="stepHeight(20)">
           +
         </button>

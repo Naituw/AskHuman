@@ -8,17 +8,27 @@ import { i18n } from "../i18n";
 import { settings } from "./setup/setup.testkit";
 import SettingsView from "./SettingsView.vue";
 
-const state = vi.hoisted(() => ({ ctx: null as any }));
-const ipc = vi.hoisted(() => ({ getSettings: vi.fn() }));
+const state = vi.hoisted(() => ({
+  ctx: null as any,
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+const ipc = vi.hoisted(() => ({ getSettings: vi.fn(), saveSettings: vi.fn() }));
 
 vi.mock("../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/ipc")>()),
   getSettings: ipc.getSettings,
+  saveSettings: ipc.saveSettings,
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name, handler) => {
+    state.listeners.set(name, handler);
+    return () => state.listeners.delete(name);
+  }),
+}));
 vi.mock("tauri-plugin-liquid-glass-api", () => ({ isGlassSupported: vi.fn(async () => false) }));
-// The real route, with the rest of the context's state as plain refs: the window only reads them.
-vi.mock("./settings/context", async () => {
+// Use the real route and save baseline, with the rest of the context as plain refs.
+vi.mock("./settings/context", async (importOriginal) => {
+  const { createCore } = await importOriginal<typeof import("./settings/context")>();
   const { ref } = await import("vue");
   const { useSettingsRoute } = await import("./settings/useSettingsRoute");
   return {
@@ -26,12 +36,10 @@ vi.mock("./settings/context", async () => {
       const everydayIntegrationsReadOnly = ref(false);
       state.ctx = {
         ...useSettingsRoute(everydayIntegrationsReadOnly, { page: "overview", child: "" }),
-        config: ref(null),
+        ...createCore(),
         everydayIntegrationsReadOnly,
-        secretsPresent: ref({}),
         searchActive: ref(false),
         searchQuery: ref(""),
-        savedTick: ref(0),
         runLoads: vi.fn(async () => {}),
         goTo: vi.fn(async () => {}),
       };
@@ -54,11 +62,11 @@ vi.mock("./settings/SetupBanner.vue", () => ({ default: { template: "<div />" } 
 
 let wrapper: VueWrapper | undefined;
 
-async function mountWindow() {
+async function mountWindow(embedded?: { address: string }) {
   const payload = settings();
   payload.config.general.language = "en";
   ipc.getSettings.mockResolvedValue(payload);
-  wrapper = mount(SettingsView, { attachTo: document.body, global: { plugins: [i18n] } });
+  wrapper = mount(SettingsView, { props: { embedded }, attachTo: document.body, global: { plugins: [i18n] } });
   await flushPromises();
   return wrapper;
 }
@@ -76,6 +84,7 @@ async function scrollTo(top: number) {
 
 beforeEach(() => {
   i18n.global.locale.value = "en";
+  ipc.saveSettings.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -83,6 +92,62 @@ afterEach(() => {
   wrapper = undefined;
   vi.useRealTimers();
   document.body.innerHTML = "";
+});
+
+it("accepts a CLI opt-out without leaving embedded Settings on the next unrelated save", async () => {
+  const view = await mountWindow({ address: "overview" });
+  state.listeners.get("settings-updated")!({ payload: { newWindowDesign: false } });
+  expect(state.ctx.config.value.general.newWindowDesign).toBe(false);
+  state.ctx.config.value.general.alwaysOnTop = false;
+  await state.ctx.persist();
+  expect(ipc.saveSettings.mock.calls[0][2]).not.toContain("general.newWindowDesign");
+  expect(view.emitted("leave")).toBeUndefined();
+});
+
+it.each([false, true])("keeps the final toggle when the first save echoes, starting at %s", async initial => {
+  const view = await mountWindow({ address: "overview" });
+  const update = (newWindowDesign: boolean) => state.listeners.get("settings-updated")!({ payload: { newWindowDesign } });
+  update(initial);
+  const general = state.ctx.config.value.general;
+  const writes: boolean[] = [];
+  let finish!: () => void;
+  ipc.saveSettings.mockImplementation(config => {
+    writes.push(config.general.newWindowDesign);
+    return new Promise<void>(resolve => { finish = resolve; });
+  });
+
+  general.newWindowDesign = !initial;
+  const first = state.ctx.persist();
+  general.newWindowDesign = initial;
+  const second = state.ctx.persist();
+  update(!initial);
+  expect(general.newWindowDesign).toBe(initial);
+  finish();
+  await first;
+  await nextTick();
+  expect(writes).toEqual([!initial, initial]);
+  expect(ipc.saveSettings.mock.calls[1][2]).toContain("general.newWindowDesign");
+  update(!initial);
+  expect(general.newWindowDesign).toBe(initial);
+  finish();
+  await second;
+  expect(general.newWindowDesign).toBe(initial);
+  expect(view.emitted("leave")).toBeUndefined();
+  update(!initial);
+  expect(general.newWindowDesign).toBe(!initial);
+});
+
+it("leaves embedded Settings only after saving a switch to Classic", async () => {
+  const view = await mountWindow({ address: "overview" });
+  await state.ctx.persist();
+  expect(view.emitted("leave")).toBeUndefined();
+  state.ctx.config.value.general.newWindowDesign = false;
+  await nextTick();
+  expect(view.emitted("leave")).toBeUndefined();
+  await state.ctx.persist();
+  expect(view.emitted("leave")).toHaveLength(1);
+  await state.ctx.persist();
+  expect(view.emitted("leave")).toHaveLength(1);
 });
 
 describe("the bar over the page", () => {

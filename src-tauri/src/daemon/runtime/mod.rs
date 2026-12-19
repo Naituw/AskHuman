@@ -1084,18 +1084,28 @@ fn refresh_update_snapshot(state: &Arc<ServerState>) {
 }
 
 fn broadcast_popup_state(state: &Arc<ServerState>, message: ServerMsg) {
-    let (shared, supported) = {
-        let host = state.popup_inbox.lock().unwrap();
-        (host.sender(), host.saved().is_some())
+    let shared = {
+        let mut host = state.popup_inbox.lock().unwrap();
+        let shared = host.sender();
+        if let Some(sender) = &shared {
+            if let ServerMsg::ConfigChanged { general } = &message {
+                if let Some(next) = general
+                    .get("newWindowDesign")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    host.expect_mode_if_idle(next);
+                }
+            }
+            // Serialize the expected mode and the config frame with the next assignment.
+            if host.saved().is_some() || !matches!(message, ServerMsg::Recovery { .. }) {
+                let _ = sender.send(message.clone());
+            }
+        }
+        shared
     };
     state
         .registry
-        .broadcast_to_guis_except(message.clone(), shared.as_ref());
-    if let Some(sender) = shared {
-        if supported || !matches!(message, ServerMsg::Recovery { .. }) {
-            let _ = sender.send(message);
-        }
-    }
+        .broadcast_to_guis_except(message, shared.as_ref());
 }
 
 /// 检测盘上二进制是否已被换新（应用内更新或外部 npm 更新）。变化则标记 pending + 广播。
@@ -1624,7 +1634,12 @@ async fn serve(
     }
 
     // 菜单栏图标已开启则兜底拉起 GUI 宿主（单实例去重；always 主要靠登录项）。
-    maybe_spawn_gui_host(&state.config.lock().unwrap().clone());
+    maybe_spawn_gui_host(&state.config_snapshot());
+    if has_display() {
+        background_tasks.push(tokio::task::spawn_blocking(|| {
+            let _ = crate::integrations::inbox_launcher::reconcile_from_config();
+        }));
+    }
 
     // 方案6：daemon ready 后预热一个弹窗实例（self-gated：关 / 无显示则不补）。新 daemon / 二进制换新
     // 后的首个弹窗仍冷，但其余请求都能命中热实例。
@@ -1901,7 +1916,7 @@ enum Control {
     SubmitConfirm(Box<ConfirmTask>),
     Gui(String),
     PopupHost(String),
-    PopupHostV7(String),
+    PopupHostV7(String, Option<bool>),
     Desktop(Box<ipc::DesktopOp>),
     /// 方案6 预热弹窗握手：接管连接，入热池待命、等领用。
     GuiWarm,
@@ -2072,12 +2087,14 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
         Control::SubmitConfirm(task) => handle_submit_confirm(*task, reader, w, &state).await,
         Control::Gui(token) => handle_gui(token, reader, w, &state).await,
         Control::Desktop(op) => ios_multiplex::desktop_connection(&state, *op, reader, w).await,
-        Control::PopupHostV7(token) => {
-            inbox::handle_popup_host_version(
+        Control::PopupHostV7(token, effective_persistent) => {
+            inbox::handle_popup_host_v7(
                 token,
                 None,
                 Default::default(),
                 ipc::PROTOCOL_VERSION,
+                false,
+                effective_persistent,
                 reader,
                 w,
                 &state,
@@ -2142,7 +2159,10 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 )
                 .await;
             }
-            ClientMsg::PopupHostHelloV7 { token } => return Control::PopupHostV7(token),
+            ClientMsg::PopupHostHelloV7 {
+                token,
+                effective_persistent,
+            } => return Control::PopupHostV7(token, effective_persistent),
             ClientMsg::DesktopV7(op) if negotiated_v7 => return Control::Desktop(op),
             ClientMsg::DesktopV7(_) => return Control::Closed,
             ClientMsg::Ios { ref op } if op.mac_management() && !negotiated_v7 => {
@@ -3985,9 +4005,7 @@ async fn handle_submit_recoverable(
         .await;
         return;
     }
-    // The setup wizard's own test questions (`docs/plans/onboarding.md` §4.1) differ from an
-    // ordinary question in the four places that read this policy below; everything else is
-    // shared with it. An ordinary question gets today's behavior.
+    // Setup and Settings share the same probe delivery policy.
     let probe_policy = crate::onboarding::probe::policy(crate::onboarding::probe::parse_probe_id(
         task.native_request_id.as_deref(),
     ));
@@ -4247,12 +4265,19 @@ async fn handle_submit_recoverable(
 
     // 按接收请求时的 Daemon 配置快照决定是否投放 Popup。配置禁用或无显示
     // 环境时必须完全跳过 Helper，让 IM 成为唯一作答渠道。
-    let popup_enabled = probe_policy.popup
-        && development_popup_enabled(
-            &state.config_snapshot(),
+    let popup_enabled = probe_policy.popup && {
+        // A preview can follow a delivery or mode change before the config watcher runs.
+        let config = if entry.probe == Some(crate::onboarding::probe::ProbeTarget::Popup) {
+            refresh_inbox_config_from_disk(state)
+        } else {
+            state.config_snapshot()
+        };
+        development_popup_enabled(
+            &config,
             entry.request().message.development.as_deref(),
             has_display(),
-        );
+        )
+    };
     // 方案3（spec §6.1）：尽早 spawn GUI Helper（独立短命进程，带一次性 token），让其 WebView
     // 初始化与下面的「入站监听 + IM 建连」并行——token 在 `registry.create()` 即登记，helper 可
     // 立即连上，不存在「helper 先连、entry 未注册」竞态。冷启动下这把 IM 建连（数百 ms）整段移出
@@ -6355,10 +6380,10 @@ fn cleanup_temp_dirs_in(base: &std::path::Path, max_age: Duration) {
 }
 
 // A notification preference update needs delivery but no window rebuild.
-fn inbox_chrome_changed(old: &ExperimentalConfig, new: &ExperimentalConfig) -> bool {
-    old.persistent_inbox != new.persistent_inbox
-        || old.inbox_mini_style != new.inbox_mini_style
-        || old.inbox_raise_on_ask != new.inbox_raise_on_ask
+fn inbox_chrome_changed(old: &AppConfig, new: &AppConfig) -> bool {
+    old.general.new_window_design != new.general.new_window_design
+        || old.experimental.inbox_mini_style != new.experimental.inbox_mini_style
+        || old.experimental.inbox_raise_on_ask != new.experimental.inbox_raise_on_ask
 }
 
 fn broadcast_popup_config(
@@ -6367,7 +6392,6 @@ fn broadcast_popup_config(
     inbox: &ExperimentalConfig,
 ) {
     let mut general = general.unwrap_or(serde_json::Value::Null);
-    general["persistentInbox"] = serde_json::json!(inbox.persistent_inbox);
     general["inboxRaiseOnAsk"] = serde_json::json!(inbox.inbox_raise_on_ask);
     general["inboxMiniStyle"] = serde_json::json!(inbox.inbox_mini_style);
     general["inboxSystemNotifications"] = serde_json::json!(inbox.inbox_system_notifications);
@@ -6386,25 +6410,29 @@ fn sync_warm_host(state: &Arc<ServerState>, rebuild: bool) {
 }
 
 /// Leave credentials and unrelated preferences to the full config watcher.
-fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) {
-    let disk = AppConfig::load_without_secrets().experimental;
+fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
+    let disk = AppConfig::load_without_secrets();
     let (general, inbox_changed) = {
         let mut config = state.config.lock().unwrap();
-        let inbox = &mut config.experimental;
-        let inbox_changed = inbox_chrome_changed(inbox, &disk);
-        if !inbox_changed && inbox.inbox_system_notifications == disk.inbox_system_notifications {
-            return;
+        let inbox_changed = inbox_chrome_changed(&config, &disk);
+        if !inbox_changed
+            && config.experimental.inbox_system_notifications
+                == disk.experimental.inbox_system_notifications
+        {
+            return disk;
         }
-        inbox.persistent_inbox = disk.persistent_inbox;
-        inbox.inbox_mini_style = disk.inbox_mini_style;
-        inbox.inbox_raise_on_ask = disk.inbox_raise_on_ask;
-        inbox.inbox_system_notifications = disk.inbox_system_notifications;
+        config.general.new_window_design = disk.general.new_window_design;
+        let inbox = &mut config.experimental;
+        inbox.inbox_mini_style = disk.experimental.inbox_mini_style;
+        inbox.inbox_raise_on_ask = disk.experimental.inbox_raise_on_ask;
+        inbox.inbox_system_notifications = disk.experimental.inbox_system_notifications;
         (serde_json::to_value(&config.general).ok(), inbox_changed)
     };
-    broadcast_popup_config(state, general, &disk);
+    broadcast_popup_config(state, general, &disk.experimental);
     if cfg!(target_os = "macos") && inbox_changed {
         sync_warm_host(state, true);
     }
+    disk
 }
 
 /// Debounced `config.json` change handler: reload config and synchronize only changed domains.
@@ -6430,7 +6458,7 @@ async fn on_config_changed(state: &Arc<ServerState>) {
             ios_multiplex::RemoteBridge::publish_hosts(state);
         }
     }
-    let inbox_changed = inbox_chrome_changed(&old.experimental, &new.experimental);
+    let inbox_changed = inbox_chrome_changed(&old, &new);
     let notifications_changed =
         old.experimental.inbox_system_notifications != new.experimental.inbox_system_notifications;
     if general_changed || inbox_changed || notifications_changed {

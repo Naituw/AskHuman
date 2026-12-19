@@ -15,24 +15,28 @@
 //! the windows does (`commands::open_*`, `client::open_inbox`), so an entry behaves the same whichever
 //! process shows it. The menu bar icon's own menu is a different thing and lives in `gui_host`.
 //!
-//! The menu depends on two settings, the interface language and the persistent window. A process
-//! installs it from its config at start and follows both through the config-change path it already
-//! has (`refresh`), never by polling.
+//! Language and window mode follow config changes. Only the persistent Popup Host contributes
+//! the live Float on Top checkmark.
 //!
 //! Only macOS has an application menu; elsewhere every entry point here does nothing.
 
 #[cfg(target_os = "macos")]
-pub use imp::{attach, handle_event, refresh, refresh_from_general};
+pub use imp::{attach, handle_event, refresh, refresh_from_general, refresh_pin};
 
 #[cfg(not(target_os = "macos"))]
-pub use other::{attach, handle_event, refresh, refresh_from_general};
+pub use other::{attach, handle_event, refresh, refresh_from_general, refresh_pin};
 
 #[cfg(not(target_os = "macos"))]
 mod other {
     use crate::i18n::Lang;
     use tauri::{AppHandle, Builder, Wry};
 
-    pub fn attach(builder: Builder<Wry>, _lang: Lang, _persistent: bool) -> Builder<Wry> {
+    pub fn attach(
+        builder: Builder<Wry>,
+        _lang: Lang,
+        _persistent: bool,
+        _pin_state: Option<bool>,
+    ) -> Builder<Wry> {
         builder
     }
 
@@ -42,6 +46,8 @@ mod other {
 
     pub fn refresh(_app: &AppHandle, _lang: Lang, _persistent: bool) {}
 
+    pub fn refresh_pin(_app: &AppHandle, _pin_state: Option<bool>) {}
+
     pub fn refresh_from_general(_app: &AppHandle, _general: &serde_json::Value) {}
 }
 
@@ -50,10 +56,10 @@ mod imp {
     use crate::i18n::{tr, Lang};
     use std::sync::Mutex;
     use tauri::menu::{
-        AboutMetadata, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
-        WINDOW_SUBMENU_ID,
+        AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu,
+        HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
     };
-    use tauri::{AppHandle, Builder, Runtime, Wry};
+    use tauri::{AppHandle, Builder, Manager, Runtime, Wry};
 
     /// The settings address "Check for Updates…" opens: the update group of the About page, with the
     /// action that makes the page run a check as a click on its "Check" button would.
@@ -64,6 +70,7 @@ mod imp {
     enum Action {
         Settings,
         CheckUpdate,
+        FloatOnTop,
         OpenInbox,
         History,
         Todos,
@@ -71,21 +78,22 @@ mod imp {
     }
 
     impl Action {
-        const ALL: [Action; 6] = [
+        const ALL: [Action; 7] = [
             Action::Settings,
             Action::CheckUpdate,
+            Action::FloatOnTop,
             Action::OpenInbox,
             Action::History,
             Action::Todos,
             Action::Agents,
         ];
 
-        /// The menu item id. The shared prefix keeps these apart from the ids of the menu bar icon's
-        /// menu, whose events reach the same handler.
+        /// These ids must stay distinct from tray menu ids, which reach the same handler.
         fn id(self) -> &'static str {
             match self {
                 Action::Settings => "app_menu.settings",
                 Action::CheckUpdate => "app_menu.check_update",
+                Action::FloatOnTop => "app-menu.float-on-top",
                 Action::OpenInbox => "app_menu.open_inbox",
                 Action::History => "app_menu.history",
                 Action::Todos => "app_menu.todos",
@@ -125,6 +133,11 @@ mod imp {
             label: String,
             accelerator: Option<&'static str>,
         },
+        Check {
+            action: Action,
+            label: String,
+            checked: bool,
+        },
         Native {
             kind: Native,
             label: String,
@@ -152,7 +165,7 @@ mod imp {
     }
 
     /// The menu bar, as data. `app` is the product name that the app menu and its items carry.
-    fn spec(lang: Lang, persistent: bool, app: &str) -> Vec<Section> {
+    fn spec(lang: Lang, persistent: bool, pin_state: Option<bool>, app: &str) -> Vec<Section> {
         let text = |key: &'static str| tr(lang, key).replace("{app}", app);
         let native = |kind: Native, key: &'static str| Item::Native {
             kind,
@@ -170,6 +183,13 @@ mod imp {
             native(Native::Zoom, "appMenu.zoom"),
             Item::Separator,
         ];
+        if let Some(checked) = pin_state {
+            windows.push(Item::Check {
+                action: Action::FloatOnTop,
+                label: text("appMenu.floatOnTop"),
+                checked,
+            });
+        }
         if persistent {
             windows.push(custom(Action::OpenInbox, "appMenu.openInbox", None));
         }
@@ -235,11 +255,12 @@ mod imp {
         ]
     }
 
-    /// The two settings the menu depends on.
+    /// The inputs to the menu for this process.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Key {
         lang: Lang,
         persistent: bool,
+        pin_state: Option<bool>,
     }
 
     impl Key {
@@ -253,9 +274,11 @@ mod imp {
                     .map(Lang::resolve)
                     .unwrap_or(self.lang),
                 persistent: general
-                    .get("persistentInbox")
+                    .get("newWindowDesign")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(self.persistent),
+                // A preference change can precede the actual host switch by a whole round.
+                pin_state: self.pin_state,
             }
         }
     }
@@ -288,7 +311,7 @@ mod imp {
         };
 
         let mut submenus = Vec::new();
-        for menu in spec(key.lang, key.persistent, &package.name) {
+        for menu in spec(key.lang, key.persistent, key.pin_state, &package.name) {
             let submenu = match menu.kind {
                 Kind::Window => Submenu::<R>::with_id(app, WINDOW_SUBMENU_ID, &menu.title, true),
                 Kind::Help => Submenu::<R>::with_id(app, HELP_SUBMENU_ID, &menu.title, true),
@@ -307,6 +330,18 @@ mod imp {
                         label,
                         true,
                         *accelerator,
+                    )?)?,
+                    Item::Check {
+                        action,
+                        label,
+                        checked,
+                    } => submenu.append(&CheckMenuItem::with_id(
+                        app,
+                        action.id(),
+                        label,
+                        true,
+                        *checked,
+                        None::<&str>,
                     )?)?,
                     Item::Native { kind, label } => {
                         let label = Some(label.as_str());
@@ -344,8 +379,17 @@ mod imp {
 
     /// Install the menu while the app is built. Should it fail to build, the app keeps Tauri's
     /// default menu rather than none.
-    pub fn attach(builder: Builder<Wry>, lang: Lang, persistent: bool) -> Builder<Wry> {
-        let key = Key { lang, persistent };
+    pub fn attach(
+        builder: Builder<Wry>,
+        lang: Lang,
+        persistent: bool,
+        pin_state: Option<bool>,
+    ) -> Builder<Wry> {
+        let key = Key {
+            lang,
+            persistent,
+            pin_state,
+        };
         builder.menu(move |app| {
             *INSTALLED.lock().unwrap() = Some(key);
             build(app, key).or_else(|_| Menu::default(app))
@@ -372,6 +416,11 @@ mod imp {
             Action::CheckUpdate => {
                 let _ = open_settings(app, Some(CHECK_UPDATE_ADDRESS.to_owned()));
             }
+            Action::FloatOnTop => {
+                if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
+                    inbox.toggle_inbox_pin(&app);
+                }
+            }
             Action::OpenInbox => {
                 tauri::async_runtime::spawn(crate::client::open_inbox());
             }
@@ -382,10 +431,29 @@ mod imp {
         }
     }
 
-    /// Rebuild the menu for a new language or persistent-window setting; a call that changes
-    /// neither does nothing.
+    /// The GUI Host has no inbox window to pin.
     pub fn refresh(app: &AppHandle, lang: Lang, persistent: bool) {
-        install(app, Key { lang, persistent });
+        install(
+            app,
+            Key {
+                lang,
+                persistent,
+                pin_state: None,
+            },
+        );
+    }
+
+    pub fn refresh_pin(app: &AppHandle, pin_state: Option<bool>) {
+        let Some(current) = *INSTALLED.lock().unwrap() else {
+            return;
+        };
+        install(
+            app,
+            Key {
+                pin_state,
+                ..current
+            },
+        );
     }
 
     /// `refresh` for the `general` object of a config-change broadcast.
@@ -429,19 +497,21 @@ mod imp {
                 .map(|item| match item {
                     Item::Separator => None,
                     Item::Native { label, .. } => Some((label.as_str(), None)),
-                    Item::Action { action, label, .. } => Some((label.as_str(), Some(*action))),
+                    Item::Action { action, label, .. } | Item::Check { action, label, .. } => {
+                        Some((label.as_str(), Some(*action)))
+                    }
                 })
                 .collect()
         }
 
         #[test]
         fn the_bar_keeps_the_default_menus_in_the_default_order() {
-            let menus = spec(Lang::En, true, "AskHuman");
+            let menus = spec(Lang::En, true, None, "AskHuman");
             assert_eq!(
                 titles(&menus),
                 ["AskHuman", "File", "Edit", "View", "Window", "Help"]
             );
-            let menus = spec(Lang::Zh, true, "AskHuman");
+            let menus = spec(Lang::Zh, true, None, "AskHuman");
             assert_eq!(
                 titles(&menus),
                 ["AskHuman", "文件", "编辑", "显示", "窗口", "帮助"]
@@ -450,7 +520,7 @@ mod imp {
 
         #[test]
         fn the_app_menu_has_settings_and_update_check_between_the_system_items() {
-            let menus = spec(Lang::Zh, false, "AskHuman");
+            let menus = spec(Lang::Zh, false, None, "AskHuman");
             assert_eq!(
                 entries(menu(&menus, Kind::App)),
                 [
@@ -471,7 +541,7 @@ mod imp {
 
         #[test]
         fn settings_alone_has_a_shortcut() {
-            let menus = spec(Lang::En, true, "AskHuman");
+            let menus = spec(Lang::En, true, None, "AskHuman");
             let shortcuts: Vec<_> = menus
                 .iter()
                 .flat_map(|menu| &menu.items)
@@ -489,7 +559,7 @@ mod imp {
 
         #[test]
         fn the_window_menu_lists_the_apps_windows_between_the_system_items() {
-            let menus = spec(Lang::Zh, true, "AskHuman");
+            let menus = spec(Lang::Zh, true, None, "AskHuman");
             assert_eq!(
                 entries(menu(&menus, Kind::Window)),
                 [
@@ -504,7 +574,7 @@ mod imp {
                     Some(("关闭窗口", None)),
                 ]
             );
-            let menus = spec(Lang::En, true, "AskHuman");
+            let menus = spec(Lang::En, true, None, "AskHuman");
             let labels: Vec<_> = entries(menu(&menus, Kind::Window))
                 .into_iter()
                 .flatten()
@@ -525,10 +595,43 @@ mod imp {
         }
 
         #[test]
+        fn only_the_live_persistent_popup_has_a_float_on_top_checkmark() {
+            assert_eq!(Action::FloatOnTop.id(), "app-menu.float-on-top");
+            for (lang, label) in [(Lang::En, "Float on Top"), (Lang::Zh, "置顶显示")] {
+                for checked in [false, true] {
+                    let menus = spec(lang, true, Some(checked), "AskHuman");
+                    let items = &menu(&menus, Kind::Window).items;
+                    assert_eq!(
+                        items[3],
+                        Item::Check {
+                            action: Action::FloatOnTop,
+                            label: label.to_owned(),
+                            checked,
+                        }
+                    );
+                    assert!(matches!(
+                        items[4],
+                        Item::Action {
+                            action: Action::OpenInbox,
+                            ..
+                        }
+                    ));
+                }
+                for persistent in [false, true] {
+                    let menus = spec(lang, persistent, None, "AskHuman");
+                    assert!(!menu(&menus, Kind::Window)
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, Item::Check { .. })));
+                }
+            }
+        }
+
+        #[test]
         fn open_askhuman_is_offered_only_with_the_persistent_window() {
             for lang in [Lang::En, Lang::Zh] {
                 let has = |persistent| {
-                    spec(lang, persistent, "AskHuman")
+                    spec(lang, persistent, None, "AskHuman")
                         .iter()
                         .flat_map(|menu| &menu.items)
                         .any(|item| {
@@ -548,7 +651,7 @@ mod imp {
 
         #[test]
         fn the_edit_menu_keeps_every_default_item() {
-            let menus = spec(Lang::En, false, "AskHuman");
+            let menus = spec(Lang::En, false, None, "AskHuman");
             let kinds: Vec<_> = menu(&menus, Kind::Edit)
                 .items
                 .iter()
@@ -574,11 +677,13 @@ mod imp {
         fn every_label_is_worded_in_both_languages() {
             // `tr` hands back the key itself for one it does not know.
             for lang in [Lang::En, Lang::Zh] {
-                for menu in spec(lang, true, "AskHuman") {
+                for menu in spec(lang, true, Some(false), "AskHuman") {
                     assert!(!menu.title.starts_with("appMenu."), "{:?}", menu.title);
                     for item in &menu.items {
                         match item {
-                            Item::Action { label, .. } | Item::Native { label, .. } => {
+                            Item::Action { label, .. }
+                            | Item::Check { label, .. }
+                            | Item::Native { label, .. } => {
                                 assert!(!label.is_empty() && !label.starts_with("appMenu."));
                                 assert!(!label.contains("{app}"), "{label}");
                             }
@@ -591,7 +696,7 @@ mod imp {
 
         #[test]
         fn the_product_name_goes_into_the_items_that_name_it() {
-            let menus = spec(Lang::En, false, "AskHuman Dev");
+            let menus = spec(Lang::En, false, None, "AskHuman Dev");
             let app = menu(&menus, Kind::App);
             assert_eq!(app.title, "AskHuman Dev");
             let labels: Vec<_> = entries(app).into_iter().flatten().map(|e| e.0).collect();
@@ -625,12 +730,12 @@ mod imp {
 
         #[test]
         fn each_action_is_offered_exactly_once_with_the_persistent_window_on() {
-            let menus = spec(Lang::En, true, "AskHuman");
+            let menus = spec(Lang::En, true, Some(false), "AskHuman");
             let offered: Vec<_> = menus
                 .iter()
                 .flat_map(|menu| &menu.items)
                 .filter_map(|item| match item {
-                    Item::Action { action, .. } => Some(*action),
+                    Item::Action { action, .. } | Item::Check { action, .. } => Some(*action),
                     _ => None,
                 })
                 .collect();
@@ -644,27 +749,30 @@ mod imp {
             let key = Key {
                 lang: Lang::En,
                 persistent: false,
+                pin_state: None,
             };
             let merged =
-                key.merged(&serde_json::json!({ "language": "zh", "persistentInbox": true }));
+                key.merged(&serde_json::json!({ "language": "zh", "newWindowDesign": true }));
             assert_eq!(
                 merged,
                 Key {
                     lang: Lang::Zh,
-                    persistent: true
+                    persistent: true,
+                    pin_state: None,
                 }
             );
             assert_eq!(key.merged(&serde_json::json!({ "theme": "dark" })), key);
             assert_eq!(
-                key.merged(&serde_json::json!({ "persistentInbox": true })),
+                key.merged(&serde_json::json!({ "newWindowDesign": true })),
                 Key {
                     lang: Lang::En,
-                    persistent: true
+                    persistent: true,
+                    pin_state: None,
                 }
             );
             // A value of the wrong type is not a change.
             assert_eq!(
-                key.merged(&serde_json::json!({ "language": 3, "persistentInbox": "yes" })),
+                key.merged(&serde_json::json!({ "language": 3, "newWindowDesign": "yes" })),
                 key
             );
         }
@@ -674,6 +782,7 @@ mod imp {
             let en = Key {
                 lang: Lang::En,
                 persistent: false,
+                pin_state: None,
             };
             let mut installed = None;
             assert!(changes(&mut installed, en));
@@ -689,6 +798,25 @@ mod imp {
                 Key {
                     persistent: true,
                     ..zh
+                }
+            ));
+            let pinned = Key {
+                persistent: true,
+                pin_state: Some(true),
+                ..zh
+            };
+            assert!(changes(&mut installed, pinned));
+            assert_eq!(
+                pinned
+                    .merged(&serde_json::json!({"language": "en"}))
+                    .pin_state,
+                Some(true)
+            );
+            assert!(changes(
+                &mut installed,
+                Key {
+                    pin_state: Some(false),
+                    ..pinned
                 }
             ));
             assert!(changes(&mut installed, en));

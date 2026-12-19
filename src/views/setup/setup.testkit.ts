@@ -88,6 +88,7 @@ export function config(opts: ConfigOptions = {}): AppConfig {
     general: {
       theme: "light",
       language: "en",
+      newWindowDesign: true,
       collaborationStyle: opts.style ?? "aligned",
       menuBarIcon: opts.menuBarIcon ?? "active",
       daemonLifecycle: opts.daemonLifecycle ?? "activity",

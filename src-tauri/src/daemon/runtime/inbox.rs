@@ -328,6 +328,12 @@ pub(super) fn detach_entry(
     }
     false
 }
+// A host can keep its current presentation until pending requests and Settings close.
+fn live_effective_persistent(state: &ServerState) -> bool {
+    let live = state.popup_inbox.lock().unwrap().effective_persistent();
+    live.unwrap_or_else(|| state.config.lock().unwrap().general.new_window_design)
+}
+
 pub(super) fn show_entry(
     entry: &InteractionEntry,
     tx: &tokio::sync::mpsc::UnboundedSender<ServerMsg>,
@@ -341,7 +347,7 @@ pub(super) fn show_entry(
     if let InteractionEntry::Remote(remote) = entry {
         remote.held.store(true, Ordering::SeqCst);
         // A notification may be dismissed without ever showing the remote body.
-        if !state.config_snapshot().experimental.persistent_inbox {
+        if !live_effective_persistent(state) {
             remote.shown.store(true, Ordering::SeqCst);
         }
         let _ = tx.send(ServerMsg::Show(show));
@@ -845,6 +851,10 @@ pub(super) fn popup_launch_blocked(state: &Arc<ServerState>) -> bool {
 /// now; the caller treats the popup like any other channel that could not be delivered to.
 pub(super) fn dispatch_inbox_popup(entry: InteractionEntry, state: &Arc<ServerState>) -> bool {
     prune_inbox(state);
+    let reveal_probe = matches!(&entry, InteractionEntry::Ask(ask)
+        if ask.probe == Some(crate::onboarding::probe::ProbeTarget::Popup))
+        && (live_effective_persistent(state)
+            || state.config.lock().unwrap().general.new_window_design);
     let (tx, launch, added) = {
         let mut host = state.popup_inbox.lock().unwrap();
         let now = Instant::now();
@@ -863,23 +873,30 @@ pub(super) fn dispatch_inbox_popup(entry: InteractionEntry, state: &Arc<ServerSt
         } else {
             Launch::Running
         };
-        (
-            if host.is_reloading() {
-                None
-            } else if matches!(entry, InteractionEntry::Remote(_)) {
-                host.v7_sender()
-            } else {
-                host.sender().filter(|_| host.visible(entry.request_id()))
-            },
-            launch,
-            added,
-        )
+        let tx = if host.is_reloading() {
+            None
+        } else if matches!(entry, InteractionEntry::Remote(_)) {
+            host.v7_sender()
+        } else {
+            host.sender().filter(|_| host.visible(entry.request_id()))
+        };
+        // A cold host consumes this target after receiving its initial requests.
+        if added && reveal_probe && tx.is_none() {
+            host.request_focus(entry.request_id());
+        }
+        (tx, launch, added)
     };
     if !added {
         return true;
     }
     if let Some(tx) = tx {
         show_entry(&entry, &tx, state);
+        if reveal_probe {
+            let _ = tx.send(ServerMsg::FocusPopup {
+                request_id: entry.request_id().to_owned(),
+                settings_tab: None,
+            });
+        }
     }
     if let Launch::Started(lease) = launch {
         spawn_inbox_host(lease, state);
@@ -920,7 +937,7 @@ pub(super) async fn open_inbox(state: &Arc<ServerState>, settings_tab: Option<St
     if !has_display()
         || state.draining.load(Ordering::SeqCst)
         || state.closing.load(Ordering::SeqCst)
-        || (settings_tab.is_some() && !state.config_snapshot().experimental.persistent_inbox)
+        || (settings_tab.is_some() && !state.config_snapshot().general.new_window_design)
     {
         return false;
     }
@@ -1143,7 +1160,10 @@ pub(super) async fn handle_popup_host_version<R, W>(
     R: tokio::io::AsyncBufRead + Unpin + Send,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    handle_popup_host_v7(token, pid, known, protocol, false, reader, writer, state).await
+    handle_popup_host_v7(
+        token, pid, known, protocol, false, None, reader, writer, state,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1153,6 +1173,7 @@ pub(super) async fn handle_popup_host_v7<R, W>(
     known: (Vec<String>, Vec<ipc::PopupRef>),
     protocol: u32,
     reload_handoff: bool,
+    effective_persistent: Option<bool>,
     reader: R,
     writer: W,
     state: &Arc<ServerState>,
@@ -1179,12 +1200,14 @@ pub(super) async fn handle_popup_host_v7<R, W>(
     // independent requests provide liveness, including while the host is recovering.
     state.active.fetch_sub(1, Ordering::SeqCst);
     let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
-    let initial_workspace = state.config.lock().unwrap().experimental.persistent_inbox;
+    let initial_workspace = effective_persistent
+        .unwrap_or_else(|| state.config.lock().unwrap().general.new_window_design);
     let (accepted, is_adopted) = {
         let mut host = state.popup_inbox.lock().unwrap();
         let accepted = host.connect_protocol(&token, tx.clone(), protocol);
         let is_adopted = accepted.is_some() && host.adopted();
         if accepted.is_some() {
+            host.set_effective_persistent(initial_workspace);
             host.set_reload_handoff(reload_handoff);
             if is_adopted && protocol == 6 {
                 host.restrict_legacy_forms(&known_ids);
@@ -1384,7 +1407,7 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                         super::popup_prewarm_requested(&config)
                             && !state.draining.load(Ordering::SeqCst),
                         cfg!(target_os = "macos")
-                            && config.experimental.persistent_inbox != initial_workspace,
+                            && config.general.new_window_design != initial_workspace,
                     )
                 };
                 let (answered, keep_warm) = {
@@ -1618,9 +1641,22 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                 });
                 prune_inbox(state);
             }
-            ClientMsg::PopupRows { rows } => {
+            ClientMsg::PopupRows {
+                rows,
+                settings_open,
+                inbox_pinned,
+                effective_persistent,
+            } => {
                 let mut host = state.popup_inbox.lock().unwrap();
-                if host.generation() == Some(generation) && host.folded_rows != rows {
+                if host.generation() != Some(generation) {
+                    continue;
+                }
+                if let Some(persistent) = effective_persistent {
+                    host.set_effective_persistent(persistent);
+                }
+                host.settings_open = settings_open;
+                if host.folded_rows != rows || host.inbox_pinned != inbox_pinned {
+                    host.inbox_pinned = inbox_pinned;
                     host.folded_rows = rows;
                     drop(host);
                     broadcast_tray_state(state);

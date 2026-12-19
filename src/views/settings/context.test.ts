@@ -20,6 +20,22 @@ beforeEach(() => {
 });
 
 describe("createCore: saving", () => {
+  it("marks only local edits to the window design and ignores echoes during an edit", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    expect(core.acceptWindowDesign(false)).toBe(true);
+    await core.persist();
+    expect(saveSettings.mock.calls[0][2]).not.toContain("general.newWindowDesign");
+
+    core.config.value.general.newWindowDesign = true;
+    expect(core.acceptWindowDesign(false)).toBe(false);
+    expect(core.config.value.general.newWindowDesign).toBe(true);
+    await core.persist();
+    expect(saveSettings.mock.calls[1][2]).toContain("general.newWindowDesign");
+    await core.persist();
+    expect(saveSettings.mock.calls[2][2]).not.toContain("general.newWindowDesign");
+  });
+
   it("counts each save that went through", async () => {
     const core = createCore();
     core.config.value = settings().config;

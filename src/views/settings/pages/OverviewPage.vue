@@ -40,6 +40,10 @@ const {
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
 
+async function testPopup() {
+  if (await ctx.flushSettings()) await openTestPopup();
+}
+
 const overview = computed(() =>
   buildOverview({
     t,
@@ -148,7 +152,10 @@ function run(item: PendingItem) {
 
   <SGroup id="overview-quick" :title="t('settings.ui.overview.quick')">
     <SRow id="test-popup" :title="t('settings.popupBehavior.testPopup')">
-      <button class="btn btn-icon-text" type="button" data-testid="overview-test-popup" @click="openTestPopup">
+      <button class="btn btn-icon-text" type="button" data-testid="overview-test-popup"
+        :disabled="!config.channels.popup.enabled"
+        :title="!config.channels.popup.enabled ? t('settings.popupBehavior.testPopupDisabled') : undefined"
+        @click="testPopup">
         <SIcon name="play" />{{ t("settings.ui.overview.testPopupAction") }}
       </button>
     </SRow>

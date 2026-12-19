@@ -151,6 +151,9 @@ function legacyRoute(tab: string, element: string): SettingsRoute | null {
  */
 export function resolveSettingsTarget(raw: string): ResolvedTarget | null {
   const { place, element, action } = parseSettingsTarget(raw);
+  if ((place === "labs" || place === "experimental") && element === "persistent-inbox") {
+    return { route: { page: "popup", child: "" }, element, action };
+  }
   const [pageName = "", child = ""] = place.split("/");
   if (isPage(pageName)) {
     // A sub-page the page does not have is a typo, not a place: keep the page only when no child was named.

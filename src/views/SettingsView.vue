@@ -127,8 +127,8 @@ defineExpose({
 });
 let savedTimer: number | undefined;
 watch(savedTick, () => {
-  if (initial && config.value) {
-    const persistent = !!config.value.experimental.persistentInbox;
+  if (initial && config.value && !ctx.windowDesignEdited.value) {
+    const persistent = config.value.general.newWindowDesign;
     if (wasPersistent && !persistent) emit("leave");
     wasPersistent = persistent;
   }
@@ -164,7 +164,7 @@ onMounted(async () => {
   if (disposed) return;
   // Before `config`, so the first render already knows whether the Agents page exists.
   everydayIntegrationsReadOnly.value = payload.everydayIntegrationsReadOnly === true;
-  wasPersistent = !!payload.config.experimental.persistentInbox;
+  wasPersistent = payload.config.general.newWindowDesign;
   config.value = payload.config;
   secretsPresent.value = payload.secretsPresent;
   applyTheme(payload.config.general.theme);
@@ -173,7 +173,11 @@ onMounted(async () => {
     ctx.acceptPreferences(e.payload);
   });
   if (disposed) { unlistenPreferences(); return; }
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage }>("settings-updated", (e) => {
+  unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage; newWindowDesign?: boolean }>("settings-updated", (e) => {
+    const { newWindowDesign } = e.payload;
+    if (typeof newWindowDesign === "boolean" && ctx.acceptWindowDesign(newWindowDesign)) {
+      wasPersistent = newWindowDesign;
+    }
     if (e.payload.language) {
       if (!initial) applyLanguage(e.payload.language);
       ctx.acceptPreferences({ "general.language": e.payload.language });

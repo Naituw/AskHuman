@@ -29,6 +29,9 @@ import {
 } from "../setup/channelDefs";
 import type { SettingsCore } from "./context";
 
+export const MIN_POPUP_WIDTH = 420;
+export const MIN_POPUP_HEIGHT = 480;
+
 /**
  * `watching` says whether something on screen shows channel state (the remote pages, the
  * overview, the setup wizard's remote step): the health is read when it turns true and polled
@@ -136,8 +139,8 @@ export function useChannels(core: SettingsCore, watching: Ref<boolean> = ref(fal
   function stepWidth(delta: number) {
     if (!config.value) return;
     config.value.channels.popup.width = clamp(
-      config.value.channels.popup.width + delta,
-      360,
+      Math.max(MIN_POPUP_WIDTH, config.value.channels.popup.width) + delta,
+      MIN_POPUP_WIDTH,
       1200
     );
     persist();
@@ -146,8 +149,8 @@ export function useChannels(core: SettingsCore, watching: Ref<boolean> = ref(fal
   function stepHeight(delta: number) {
     if (!config.value) return;
     config.value.channels.popup.height = clamp(
-      config.value.channels.popup.height + delta,
-      360,
+      Math.max(MIN_POPUP_HEIGHT, config.value.channels.popup.height) + delta,
+      MIN_POPUP_HEIGHT,
       1400
     );
     persist();

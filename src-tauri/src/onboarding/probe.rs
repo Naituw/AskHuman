@@ -184,13 +184,13 @@ pub fn ids_of(pending: &[PendingRequestInfo]) -> HashSet<String> {
 pub fn build_task(target: ProbeTarget, nonce: &str, lang: Lang) -> TaskRequest {
     let (explanation, question, option, source) = match (target, lang) {
         (ProbeTarget::Popup, Lang::Zh) => (
-            "这是 AskHuman 设置向导发来的测试提问。看到这个窗口，说明本机弹窗工作正常。",
+            "这是 AskHuman 设置向导发来的测试提问。请点击「收到」确认本机可以接收提问。",
             "能看到这条测试提问吗？",
             "收到",
             "AskHuman 设置向导",
         ),
         (ProbeTarget::Popup, Lang::En) => (
-            "This is a test question from the AskHuman setup wizard. Seeing this window means the desktop popup works.",
+            "This is a test question from the AskHuman setup wizard. Click “Received” to confirm this computer can receive questions.",
             "Can you see this test question?",
             "Received",
             "AskHuman setup wizard",
@@ -208,20 +208,72 @@ pub fn build_task(target: ProbeTarget, nonce: &str, lang: Lang) -> TaskRequest {
             "AskHuman setup wizard",
         ),
     };
-    TaskRequest {
-        caller_cwd: None,
-        native_request_id: Some(native_id(target, nonce)),
-        message: MessagePrompt::new(explanation.to_string(), Vec::new()),
-        questions: vec![Question::new(
+    probe_task(
+        native_id(target, nonce),
+        lang,
+        source,
+        explanation,
+        vec![Question::new(
             question.to_string(),
             vec![OptionItem::new(option, true)],
         )],
+        true,
+    )
+}
+
+/// Settings uses the same local delivery policy as Setup, with a multi-question preview.
+pub fn settings_preview(nonce: &str, lang: Lang) -> TaskRequest {
+    let text = |key| crate::i18n::tr(lang, key);
+    let choice = |question, recommended, other| {
+        Question::new(
+            text(question).to_owned(),
+            vec![
+                OptionItem::new(text(recommended), true),
+                OptionItem::new(text(other), false),
+            ],
+        )
+    };
+    probe_task(
+        native_id(ProbeTarget::Popup, nonce),
+        lang,
+        text("title.settings"),
+        text("test.message"),
+        vec![
+            choice(
+                "test.questionAppearance",
+                "test.optionGood",
+                "test.optionAdjust",
+            ),
+            choice(
+                "test.questionAnimation",
+                "test.optionSmooth",
+                "test.optionLaggy",
+            ),
+            Question::new(text("test.questionSuggestions").to_owned(), Vec::new()),
+        ],
+        false,
+    )
+}
+
+fn probe_task(
+    id: String,
+    lang: Lang,
+    source: &str,
+    explanation: &str,
+    questions: Vec<Question>,
+    single_choice: bool,
+) -> TaskRequest {
+    TaskRequest {
+        caller_cwd: None,
+        native_request_id: Some(id),
+        message: MessagePrompt::new(explanation.to_string(), Vec::new()),
+        questions,
         is_markdown: false,
         source: source.to_string(),
         lang: lang.code().to_string(),
         project: String::new(),
-        select_only: true,
-        single: true,
+        select_only: single_choice,
+        single: single_choice,
         output_format: OutputFormat::Json,
         // The daemon keeps a probe out of the reply history itself; leaving this true keeps the
         // request an ordinary question for the popup (a request without history is a Stop card).
@@ -466,6 +518,24 @@ mod tests {
             first_new_agent_ask(&HashSet::new(), &frame),
             Some("pi".to_string())
         );
+    }
+
+    #[test]
+    fn settings_preview_is_local_only_and_allows_a_written_answer() {
+        let id = native_id(ProbeTarget::Popup, ID);
+        let task = settings_preview(ID, Lang::En);
+        assert_eq!(task.native_request_id.as_deref(), Some(id.as_str()));
+        let delivery = policy(parse_probe_id(task.native_request_id.as_deref()));
+        assert!(delivery.popup);
+        assert_eq!(delivery.im, ImScope::Nothing);
+        assert!(!delivery.im.reaches_ios() && !delivery.ask_received_hook);
+        assert_eq!(task.caller_pid, 0);
+        assert_eq!(task.questions.len(), 3);
+        assert_eq!(task.questions[0].predefined_options.len(), 2);
+        assert!(task.questions[2].predefined_options.is_empty());
+        assert!(!task.select_only && !task.single);
+        assert!(task.agent_kind.is_none() && task.agent_session_id.is_none());
+        assert!(!delivery.follow_active_channel);
     }
 
     #[test]

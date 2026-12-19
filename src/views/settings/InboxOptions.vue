@@ -11,75 +11,68 @@ const { t } = useI18n();
 const { config, persist } = useSettingsContext();
 const options = computed(() => config.value!.experimental);
 const styles = computed(() => [
-  { value: "list" as const, label: t("settings.experimental.miniList") },
-  { value: "card" as const, label: t("settings.experimental.miniCard") },
-  { value: "line" as const, label: t("settings.experimental.miniLine") },
+  { value: "list" as const, label: t("settings.popupBehavior.miniList") },
+  { value: "card" as const, label: t("settings.popupBehavior.miniCard") },
+  { value: "line" as const, label: t("settings.popupBehavior.miniLine") },
 ]);
-
-const systemNotificationsEnabled = computed({
-  get: () => options.value.inboxSystemNotifications ?? true,
-  set: (value: boolean) => {
-    options.value.inboxSystemNotifications = value;
-  },
-});
 
 const { notificationsSupported, notificationStatus, requestingAuth,
   requestNotificationPermission, openNotificationSettings } = useInboxNotifications();
 
 const notificationSub = computed(() => {
-  if (!systemNotificationsEnabled.value) return undefined;
+  if (!options.value.inboxSystemNotifications) return undefined;
   if (notificationStatus.value === "denied") {
-    return t("settings.experimental.systemNotificationsDenied");
+    return t("settings.popupBehavior.systemNotificationsDenied");
   }
   if (notificationStatus.value === "notDetermined") {
-    return t("settings.experimental.systemNotificationsNotDetermined");
+    return t("settings.popupBehavior.systemNotificationsNotDetermined");
   }
   return undefined;
 });
 
 async function onToggleSystemNotifications() {
   await persist();
-  if (systemNotificationsEnabled.value) await requestNotificationPermission();
+  if (options.value.inboxSystemNotifications) await requestNotificationPermission();
 }
 </script>
 
 <template>
-  <SRow class="inbox-option" :title="t('settings.experimental.miniStyle')" :tip="t('settings.experimental.miniTip')">
-    <SSeg v-model="options.inboxMiniStyle" :options="styles" :label="t('settings.experimental.miniStyle')" @change="persist" />
+  <SRow class="inbox-option" :title="t('settings.popupBehavior.miniStyle')" :tip="t('settings.popupBehavior.miniTip')">
+    <SSeg v-model="options.inboxMiniStyle" :options="styles" :label="t('settings.popupBehavior.miniStyle')" @change="persist" />
   </SRow>
-  <SRow class="inbox-option" :title="t('settings.experimental.raiseOnAsk')" :tip="t('settings.experimental.raiseOnAskTip')">
-    <SSwitch v-model="options.inboxRaiseOnAsk" :label="t('settings.experimental.raiseOnAsk')"
+  <SRow class="inbox-option" :title="t('settings.popupBehavior.raiseOnAsk')" :tip="t('settings.popupBehavior.raiseOnAskTip')">
+    <SSwitch v-model="options.inboxRaiseOnAsk" :label="t('settings.popupBehavior.raiseOnAsk')"
       testid="inbox-raise-on-ask" @change="persist" />
   </SRow>
   <SRow
     v-if="notificationsSupported"
     class="inbox-option"
-    :title="t('settings.experimental.systemNotifications')"
-    :tip="t('settings.experimental.systemNotificationsTip')"
-    :sub="notificationSub"
+    :title="t('settings.popupBehavior.systemNotifications')"
+    :tip="t('settings.popupBehavior.systemNotificationsTip')"
+    :desc="notificationSub"
   >
     <button
-      v-if="systemNotificationsEnabled && notificationStatus === 'notDetermined'"
+      v-if="options.inboxSystemNotifications && notificationStatus === 'notDetermined'"
       type="button"
       class="btn"
       :disabled="requestingAuth"
       data-testid="inbox-system-notifications-request-auth"
       @click="requestNotificationPermission"
     >
-      {{ t("settings.experimental.systemNotificationsRequestAuth") }}
+      {{ t("settings.popupBehavior.systemNotificationsRequestAuth") }}
     </button>
     <button
-      v-if="systemNotificationsEnabled && notificationStatus === 'denied'"
+      v-if="options.inboxSystemNotifications && notificationStatus === 'denied'"
       type="button"
       class="btn"
       data-testid="inbox-system-notifications-open-settings"
       @click="openNotificationSettings"
     >
-      {{ t("settings.experimental.systemNotificationsOpenSettings") }}
+      {{ t("settings.popupBehavior.systemNotificationsOpenSettings") }}
     </button>
     <SSwitch
-      v-model="systemNotificationsEnabled"
-      :label="t('settings.experimental.systemNotifications')"
+      v-model="options.inboxSystemNotifications"
+      :label="t('settings.popupBehavior.systemNotifications')"
       testid="inbox-system-notifications"
       @change="onToggleSystemNotifications"
     />

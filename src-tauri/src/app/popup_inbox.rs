@@ -68,6 +68,9 @@ struct Terminal {
 struct Inner {
     persistent: bool,
     preferred_persistent: bool,
+    inbox_pinned: bool,
+    inbox_visible: bool,
+    folded_rows: Vec<Vec<String>>,
     raise_on_ask: bool,
     system_notifications: bool,
     frontend_ready: bool,
@@ -117,6 +120,11 @@ impl Inner {
         self.adopt_workspace_frame = self.persistent;
         Some(self.persistent)
     }
+
+    fn visible_pin(&self) -> bool {
+        self.persistent && self.inbox_visible && self.inbox_pinned
+    }
+
     fn insert(&mut self, show: ShowPayload) -> bool {
         if self.terminal.contains(&show.request_id) {
             return false;
@@ -281,6 +289,15 @@ pub struct Snapshot {
     presented: bool,
     focused_request_id: Option<String>,
 }
+
+fn unpin_auxiliary_windows(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if super::gui_host::is_hosted_label(&label) {
+            let _ = window.set_always_on_top(false);
+        }
+    }
+}
+
 impl Inbox {
     pub fn new(tx: UnboundedSender<ClientMsg>, generation: u64, recovered: bool) -> Self {
         static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -495,8 +512,73 @@ impl Inbox {
     pub fn finish_workspace_frame(&self) {
         self.inner.lock().unwrap().adopt_workspace_frame = false;
     }
+    pub fn auxiliary_pin(&self) -> bool {
+        let state = self.inner.lock().unwrap();
+        if state.persistent {
+            state.visible_pin()
+        } else {
+            state.presented && state.pin_preference
+        }
+    }
+
+    // Publish one consistent tray snapshot, including changes that leave the rows unchanged.
+    fn publish_rows(
+        &self,
+        state: &Inner,
+        effective_persistent: Option<bool>,
+    ) -> Result<(), String> {
+        self.send(ClientMsg::PopupRows {
+            rows: state.folded_rows.clone(),
+            settings_open: state.settings_open,
+            inbox_pinned: state.visible_pin(),
+            effective_persistent,
+        })
+    }
+
+    pub fn update_rows(&self, rows: Vec<Vec<String>>) -> Result<(), String> {
+        let mut state = self.inner.lock().unwrap();
+        state.folded_rows = rows;
+        self.publish_rows(&state, None)
+    }
+
+    pub fn set_inbox_visible(&self, visible: bool) {
+        let mut state = self.inner.lock().unwrap();
+        let previous = state.visible_pin();
+        state.inbox_visible = visible;
+        if previous != state.visible_pin() {
+            let _ = self.publish_rows(&state, None);
+        }
+    }
+
+    pub fn inbox_pinned(&self) -> bool {
+        self.inner.lock().unwrap().inbox_pinned
+    }
+    #[cfg(target_os = "macos")]
+    pub fn toggle_inbox_pin(&self, app: &AppHandle) {
+        let next = {
+            let mut state = self.inner.lock().unwrap();
+            if !state.persistent {
+                return;
+            }
+            state.inbox_pinned = !state.inbox_pinned;
+            let _ = self.publish_rows(&state, None);
+            state.inbox_pinned
+        };
+        if let Some(window) = app.get_webview_window("popup") {
+            let _ = window.set_always_on_top(next);
+        }
+        if !next {
+            unpin_auxiliary_windows(app);
+        }
+        super::popup_size::save_inbox_always_on_top(next);
+        super::app_menu::refresh_pin(app, Some(next));
+    }
     pub fn settings_closed(&self, app: &AppHandle) {
-        self.inner.lock().unwrap().settings_open = false;
+        {
+            let mut state = self.inner.lock().unwrap();
+            state.settings_open = false;
+            let _ = self.publish_rows(&state, None);
+        }
         if self.settle_mode(app) && !self.persistent() {
             self.idle(app);
         }
@@ -515,13 +597,14 @@ impl Inbox {
                 let _ = super::create_settings_window(
                     &handle,
                     &cfg,
-                    cfg.general.always_on_top,
+                    super::popup_pin(&handle, &cfg),
                     Some(&tab),
                 );
             });
             return;
         }
         state.settings_open = true;
+        let _ = self.publish_rows(&state, None);
         if state.frontend_ready {
             drop(state);
             let _ = app.emit("popup-inbox-settings", tab);
@@ -536,8 +619,8 @@ impl Inbox {
     /// Adopt the persistent flag currently on disk and switch variants if the host is idle.
     fn apply_disk_persistent(&self, app: &AppHandle) {
         let next = crate::config::AppConfig::load_without_secrets()
-            .experimental
-            .persistent_inbox;
+            .general
+            .new_window_design;
         self.inner.lock().unwrap().preferred_persistent = next;
         if self.settle_mode(app) && !next {
             self.idle(app);
@@ -548,12 +631,19 @@ impl Inbox {
     }
     /// Switch variants only between rounds. Never replace a live editor.
     pub fn settle_mode(&self, app: &AppHandle) -> bool {
-        let Some(persistent) = self.inner.lock().unwrap().settle_mode() else {
+        let mut state = self.inner.lock().unwrap();
+        let Some(persistent) = state.settle_mode() else {
             return false;
         };
+        let pin_state = persistent.then_some(state.inbox_pinned);
+        state.folded_rows.clear();
+        state.inbox_visible = false;
+        let _ = self.publish_rows(&state, Some(persistent));
+        drop(state);
+        super::app_menu::refresh_pin(app, pin_state);
         if let Some(window) = app.get_webview_window("popup") {
             let config = crate::config::AppConfig::load_without_secrets();
-            let _ = window.set_always_on_top(!persistent && config.general.always_on_top);
+            let _ = window.set_always_on_top(pin_state.unwrap_or(config.general.always_on_top));
             if persistent {
                 #[cfg(target_os = "macos")]
                 crate::macos_dock_icon::set_activation_policy(
@@ -570,7 +660,7 @@ impl Inbox {
                     );
                     let _ = window.set_size(tauri::LogicalSize::new(width, height));
                 }
-                super::macos_notify::warmup(app, true);
+                super::macos_notify::warmup(app, config.experimental.inbox_system_notifications);
             } else {
                 super::inbox_window::clear(app);
             }
@@ -676,6 +766,7 @@ impl Inbox {
         state.reload_focus_pending = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
+        self.set_inbox_visible(false);
         self.clear_all_remote_assets();
         super::popup_size::flush_pending_geometry();
         if let Some(window) = app.get_webview_window("popup") {
@@ -687,11 +778,7 @@ impl Inbox {
             }
         }
         // Unpin any auxiliary windows opened via the in-process fallback before the popup hides.
-        for (label, window) in app.webview_windows() {
-            if super::gui_host::is_hosted_label(&label) {
-                let _ = window.set_always_on_top(false);
-            }
-        }
+        unpin_auxiliary_windows(app);
         #[cfg(target_os = "macos")]
         {
             let app = app.clone();
@@ -1238,7 +1325,7 @@ impl Inbox {
             }
             ServerMsg::ConfigChanged { general } => {
                 if let Some(next) = general
-                    .get("persistentInbox")
+                    .get("newWindowDesign")
                     .and_then(serde_json::Value::as_bool)
                 {
                     self.inner.lock().unwrap().preferred_persistent = next;
@@ -1259,9 +1346,14 @@ impl Inbox {
                     .get("inboxSystemNotifications")
                     .and_then(serde_json::Value::as_bool)
                 {
-                    self.inner.lock().unwrap().system_notifications = enabled;
+                    let warmup = {
+                        let mut state = self.inner.lock().unwrap();
+                        let was_enabled =
+                            std::mem::replace(&mut state.system_notifications, enabled);
+                        !was_enabled && state.persistent && state.preferred_persistent
+                    };
                     if enabled {
-                        super::macos_notify::warmup(app, self.persistent());
+                        super::macos_notify::warmup(app, warmup);
                     } else {
                         super::macos_notify::clear_all(app);
                     }
@@ -1286,17 +1378,13 @@ impl Inbox {
                         let mut state = self.inner.lock().unwrap();
                         std::mem::replace(&mut state.pin_preference, always_on_top) != always_on_top
                     };
-                    if changed {
+                    if changed && !self.persistent() {
                         if let Some(window) = app.get_webview_window("popup") {
-                            let _ = window.set_always_on_top(always_on_top && !self.persistent());
+                            let _ = window.set_always_on_top(always_on_top);
                         }
                     }
-                    if !always_on_top {
-                        for (label, window) in app.webview_windows() {
-                            if super::gui_host::is_hosted_label(&label) {
-                                let _ = window.set_always_on_top(false);
-                            }
-                        }
+                    if !always_on_top && !self.persistent() {
+                        unpin_auxiliary_windows(app);
                     }
                 }
                 super::app_menu::refresh_from_general(app, &general);
@@ -1335,6 +1423,7 @@ pub(super) fn setup(
     persistent: bool,
     raise_on_ask: bool,
     pin_preference: bool,
+    inbox_pinned: bool,
 ) -> tauri::Result<()> {
     let (generation, recovered) = ipc.host.expect("shared popup requires a host lease");
     app.manage(super::inbox_window::Mini::default());
@@ -1344,21 +1433,23 @@ pub(super) fn setup(
             .with_recovery(ipc.recoverable)
             .with_reload_handoff(ipc.reload_handoff),
     );
+    let notifications = app
+        .state::<super::AppState>()
+        .config
+        .experimental
+        .inbox_system_notifications;
     {
         let inbox = app.state::<Inbox>();
         let mut state = inbox.inner.lock().unwrap();
         state.persistent = persistent;
         state.preferred_persistent = persistent;
         state.raise_on_ask = raise_on_ask;
-        state.system_notifications = app
-            .state::<super::AppState>()
-            .config
-            .experimental
-            .inbox_system_notifications;
+        state.system_notifications = notifications;
         state.pin_preference = pin_preference;
+        state.inbox_pinned = inbox_pinned;
     }
     let app = app.handle().clone();
-    super::macos_notify::warmup(&app, persistent);
+    super::macos_notify::warmup(&app, persistent && notifications);
     super::gui_host::watch_setup_changes(app.clone());
     super::session_marks_watch::start(app.clone());
     crate::preferences_sync::watch_settings(app.clone());
@@ -1593,6 +1684,25 @@ mod tests {
         assert!(inbox.activate_page("ghost", &names(&["a"])).is_err());
         // A refused activation changes nothing.
         assert!(inbox.active("a") && inbox.active("b"));
+    }
+
+    #[test]
+    fn auxiliary_windows_follow_only_the_current_modes_pin() {
+        let inbox = presented_inbox(&["a"]);
+        for pinned in [true, false] {
+            {
+                let mut state = inbox.inner.lock().unwrap();
+                state.persistent = true;
+                state.inbox_pinned = pinned;
+                state.pin_preference = !pinned;
+            }
+            inbox.set_inbox_visible(false);
+            assert!(!inbox.auxiliary_pin());
+            inbox.set_inbox_visible(true);
+            assert_eq!(inbox.auxiliary_pin(), pinned);
+            inbox.inner.lock().unwrap().persistent = false;
+            assert_eq!(inbox.auxiliary_pin(), !pinned);
+        }
     }
 
     #[test]

@@ -53,9 +53,18 @@ type ClearedKey =
 export function createCore() {
   const config = ref<AppConfig | null>(null);
   let baseline: Record<string, string> = {};
-  watch(config, value => {
-    if (value) baseline = preferenceSnapshot(value);
+  // A second toggle can match the old baseline while the first write is in flight.
+  const windowDesignEdited = ref(false);
+  watch([config, () => config.value?.general.newWindowDesign], ([value], [previous]) => {
+    windowDesignEdited.value = value === previous;
+    if (value && value !== previous) baseline = preferenceSnapshot(value);
   }, { flush: "sync" });
+  function acceptWindowDesign(enabled: boolean) {
+    if (!config.value || windowDesignEdited.value) return false;
+    config.value.general.newWindowDesign = enabled;
+    windowDesignEdited.value = false;
+    return true;
+  }
   function acceptPreferences(values: Record<string, unknown>) {
     if (config.value) refreshPreferences(config.value, baseline, values);
   }
@@ -141,7 +150,9 @@ export function createCore() {
     };
     const snapshot = preferenceSnapshot(config.value);
     const changed = Object.keys(snapshot).filter(key => snapshot[key] !== baseline[key]);
-    await saveSettings(config.value, actions, changed);
+    const design = windowDesignEdited.value ? config.value.general.newWindowDesign : undefined;
+    await saveSettings(config.value, actions, design === undefined ? changed : [...changed, "general.newWindowDesign"]);
+    if (design === config.value.general.newWindowDesign) windowDesignEdited.value = false;
     for (const key of changed) baseline[key] = snapshot[key];
     savedTick.value += 1;
     // Reflect the saved state: a set secret becomes a "Saved" placeholder, a cleared one becomes
@@ -192,6 +203,8 @@ export function createCore() {
   return {
     config,
     acceptPreferences,
+    acceptWindowDesign,
+    windowDesignEdited,
     everydayIntegrationsReadOnly,
     secretsPresent,
     SECRET_PLACEHOLDER,
@@ -274,6 +287,7 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
     buildSearchIndex({
       t,
       limits: nav.limits.value,
+      newWindowDesign: core.config.value?.general.newWindowDesign === true,
       isMac,
       agentFacts: (agent) => {
         const mode = integration.modes.value[agent];
@@ -290,6 +304,7 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
   const search = useSettingsSearch({ entries: searchIndex, open: openTarget });
 
   const ctx = {
+    embedded: !!embedded,
     isMac,
     isWindows,
     supportsAgentTasks,

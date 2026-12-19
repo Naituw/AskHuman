@@ -4,7 +4,7 @@
 // keep running), and how to use it from here on (docs/specs/onboarding.md D8, D12, D19, D25).
 import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
-import { openSettings } from "../../lib/ipc";
+import { openInbox, openSettings } from "../../lib/ipc";
 import { isMac } from "../../lib/platform";
 import BrandBadge from "./BrandBadge.vue";
 import ProbeRow from "./ProbeRow.vue";
@@ -16,6 +16,7 @@ import { useSetupContext } from "./useSetup";
 const { t } = useI18n();
 const ctx = useSetupContext();
 const {
+  config,
   status,
   rows,
   rowsLoaded,
@@ -264,6 +265,15 @@ onMounted(async () => {
       {{ finishError }}
     </p>
     <span class="spacer"></span>
+    <button
+      v-if="config?.general.newWindowDesign"
+      class="btn btn-lg"
+      type="button"
+      data-testid="done-open-inbox"
+      @click="openInbox"
+    >
+      {{ t("settings.popupBehavior.openInbox") }}
+    </button>
     <button
       class="btn btn-primary btn-lg"
       type="button"

@@ -36,6 +36,7 @@ const ipc = vi.hoisted(() => ({
   channelHealth: vi.fn(),
   detectCancel: vi.fn(),
   openSettings: vi.fn(),
+  openInbox: vi.fn(),
   openPath: vi.fn(),
   iosOp: vi.fn(),
   telegramTest: vi.fn(),
@@ -1654,6 +1655,18 @@ describe("setup wizard", () => {
     const chipIds = (w: VueWrapper, prefix: string) =>
       w.findAll(`[data-testid^="${prefix}"]`).map((chip) => chip.attributes("data-testid"));
 
+    it("opens AskHuman without finishing setup, and hides that action in Classic mode", async () => {
+      const w = await mountWizard("done");
+      expect(text(w, "done-open-inbox")).toBe("Open AskHuman");
+      await click(w, "done-open-inbox");
+      expect(ipc.openInbox).toHaveBeenCalledOnce();
+      expect(ipc.setupFinish).not.toHaveBeenCalled();
+      expect(win.close).not.toHaveBeenCalled();
+      payload.config.general.newWindowDesign = false;
+      const classic = await mountWizard("done");
+      expect(find(classic, "done-open-inbox").exists()).toBe(false);
+    });
+
     it("summarises the Agents, the style, the channels and what is switched on", async () => {
       rowsValue = mixedRows();
       payload = settings({ style: "autonomous" });
@@ -1978,6 +1991,18 @@ describe("setup wizard", () => {
     };
 
     describe("the desktop popup check", () => {
+      it.each([
+        ["en", "only on this computer", "The test was cancelled."],
+        ["zh", "仅在这台电脑", "本次测试已取消"],
+      ] as const)("describes a local test and cancellation without assuming a window was closed (%s)", async (language, local, cancelled) => {
+        payload.config.general.language = language;
+        const w = await mountWizard("done");
+        expect(text(w, "probe-popup")).toContain(local);
+        await click(w, "probe-popup-start");
+        await ended("probe-1", "popup", "cancelled");
+        expect(text(w, "probe-popup-status")).toContain(cancelled);
+      });
+
       it("starts the test question and follows it to its end", async () => {
         const w = await mountWizard("done");
         expect(find(w, "probe-popup-status").exists()).toBe(false);

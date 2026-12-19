@@ -370,6 +370,8 @@ export const clearSessionTitleHistory = () => invoke<number>("clear_session_titl
 export const collaborationStyleDefaults = () =>
   invoke<{ aligned: string; autonomous: string }>("collaboration_style_defaults");
 
+export const openInbox = () => invoke<void>("open_inbox");
+
 export const openTestPopup = () => invoke<void>("open_test_popup");
 
 export const popupSoundSupport = () =>

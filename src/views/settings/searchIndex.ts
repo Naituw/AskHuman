@@ -28,12 +28,13 @@ export interface SearchIndexDeps {
   t: Translate;
   limits: NavLimits;
   isMac: boolean;
+  newWindowDesign: boolean;
   /** Null for an Agent that is not integrated (its page has only the mode switch). */
   agentFacts: (agent: AgentId) => AgentSearchFacts | null;
 }
 
 export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
-  const { t, limits, isMac } = deps;
+  const { t, limits, isMac, newWindowDesign } = deps;
   const entries: SearchEntry[] = [];
 
   const at = (page: SettingsRoute["page"], child = "") => ({ page, child }) as SettingsRoute;
@@ -103,7 +104,23 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.ui.popup.offFooter"),
   ]);
   add(popup, "popup-behavior", t("settings.popupBehavior.title"), ["popup", "弹窗"]);
-  add(popup, "always-on-top", t("settings.popupBehavior.alwaysOnTop"));
+  add(popup, "persistent-inbox", t("settings.popupBehavior.newWindowDesign"), [
+    t("settings.popupBehavior.newWindowDesignTip"),
+    t("settings.popupBehavior.openInbox"),
+    t("settings.popupBehavior.miniStyle"),
+    t("settings.popupBehavior.miniList"),
+    t("settings.popupBehavior.miniCard"),
+    t("settings.popupBehavior.miniLine"),
+    t("settings.popupBehavior.raiseOnAsk"),
+    t("settings.popupBehavior.raiseOnAskTip"),
+    t("settings.popupBehavior.systemNotifications"),
+    "使用新窗口设计", "常驻", "经典弹窗", "提醒小窗", "自动展开", "系统通知",
+    "use new window design", "persistent inbox", "classic popup", "reminder", "notifications",
+    // A search for a hidden Classic control should land on the switch that reveals it.
+    ...(newWindowDesign ? [t("settings.popupBehavior.alwaysOnTop")] : []),
+    ...(newWindowDesign && isMac ? [t("settings.popupBehavior.appearAnimation")] : []),
+  ]);
+  if (!newWindowDesign) add(popup, "always-on-top", t("settings.popupBehavior.alwaysOnTop"));
   add(popup, "submit-key", t("settings.popupBehavior.submitKey"), [
     t("settings.popupBehavior.submitKeyEnter"),
   ]);
@@ -128,7 +145,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
       t("settings.popupBehavior.effectBlur"),
       t("settings.popupBehavior.effectGlass"),
     ]);
-    add(popup, "appear-animation", t("settings.popupBehavior.appearAnimation"));
+    if (!newWindowDesign) add(popup, "appear-animation", t("settings.popupBehavior.appearAnimation"));
   }
   add(popup, "sound", t("settings.popupBehavior.sound"));
   add(popup, "popup-size", t("settings.ui.popup.size"), [
@@ -325,11 +342,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   const labs = at("labs");
   addPlace(labs);
   add(labs, "labs-master", t("settings.experimental.enableLabel"));
-  add(labs, "persistent-inbox", t("settings.experimental.inboxTitle"), [
-    t("settings.experimental.inboxDesc"), t("settings.experimental.miniStyle"),
-    t("settings.experimental.raiseOnAsk"), t("settings.experimental.raiseOnAskTip"),
-    t("settings.experimental.miniList"), t("settings.experimental.miniCard"), t("settings.experimental.miniLine"),
-  ]);
   add(labs, "agent-notes", t("settings.experimental.agentNotesTitle"), [t("settings.experimental.agentNotesDesc"), t("settings.experimental.noteAlert"), t("settings.experimental.noteAlertTip")]);
   add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
 

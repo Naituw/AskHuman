@@ -13,6 +13,7 @@ type Writer = transport::OwnedWriteHalf;
 pub(super) enum Kind {
     Host {
         token: String,
+        persistent: bool,
         accepts_popup_rows: bool,
     },
     Independent {
@@ -40,11 +41,16 @@ pub(super) fn operation(operation: ClientOperation) -> ClientMsg {
     }
 }
 
-pub(super) async fn host_hello(token: &str, known_ids: Vec<String>) -> (ClientMsg, bool) {
+pub(super) async fn host_hello(
+    token: &str,
+    known_ids: Vec<String>,
+    persistent: bool,
+) -> (ClientMsg, bool) {
     let supported = crate::client::recovery::available().await;
     let hello = if supported {
         operation(ClientOperation::PopupHostV7 {
             desktop_protocol: ipc::PROTOCOL_VERSION,
+            effective_persistent: Some(persistent),
             known_refs: vec![],
             pending_ids: vec![],
             token: token.into(),
@@ -54,6 +60,7 @@ pub(super) async fn host_hello(token: &str, known_ids: Vec<String>) -> (ClientMs
         })
     } else {
         ClientMsg::PopupHostHelloV7 {
+            effective_persistent: Some(persistent),
             token: token.into(),
         }
     };
@@ -209,7 +216,10 @@ pub(super) fn bridge(
                 message = reader.read::<ServerMsg>() => message,
                 outgoing = messages.recv() => {
                     let Some(message) = outgoing else { return; };
-                    if let ClientMsg::PopupRows { .. } = &message {
+                    if let ClientMsg::PopupRows { effective_persistent, .. } = &message {
+                        if let (Kind::Host { persistent, .. }, Some(next)) = (&mut kind, effective_persistent) {
+                            *persistent = *next;
+                        }
                         folded_rows = Some(message.clone());
                         if !kind.accepts_rows() {
                             continue;
@@ -233,20 +243,21 @@ pub(super) fn bridge(
                             if let Ok(stream) = crate::client::connect_stream().await {
                                 let (read, mut write) = stream.into_split();
                                 let hello = match &kind {
-                                    Kind::Host { token, .. } => {
-                                        operation(ClientOperation::PopupHostV7 {
-                                            desktop_protocol: ipc::PROTOCOL_VERSION,
-                                            known_refs: refs.values().cloned().collect(),
-                                            pending_ids: pending
-                                                .values()
-                                                .filter_map(pending_id)
-                                                .collect(),
-                                            token: token.clone(),
-                                            pid: std::process::id(),
-                                            known_ids: known.iter().cloned().collect(),
-                                            reload_handoff: true,
-                                        })
-                                    }
+                                    Kind::Host {
+                                        token, persistent, ..
+                                    } => operation(ClientOperation::PopupHostV7 {
+                                        desktop_protocol: ipc::PROTOCOL_VERSION,
+                                        effective_persistent: Some(*persistent),
+                                        known_refs: refs.values().cloned().collect(),
+                                        pending_ids: pending
+                                            .values()
+                                            .filter_map(pending_id)
+                                            .collect(),
+                                        token: token.clone(),
+                                        pid: std::process::id(),
+                                        known_ids: known.iter().cloned().collect(),
+                                        reload_handoff: true,
+                                    }),
                                     Kind::Independent {
                                         token: Some(token),
                                         request_id,
@@ -429,6 +440,7 @@ mod tests {
             };
             let host = Kind::Host {
                 token: "test".into(),
+                persistent: true,
                 accepts_popup_rows,
             };
             assert_eq!(host.accepts_rows(), offer == Some(true));

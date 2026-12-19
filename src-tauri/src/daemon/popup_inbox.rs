@@ -20,7 +20,11 @@ pub struct SavedHost {
 enum Phase {
     Absent,
     Starting(Lease),
-    Connected(Lease, UnboundedSender<ServerMsg>),
+    Connected {
+        lease: Lease,
+        tx: UnboundedSender<ServerMsg>,
+        effective_persistent: Option<bool>,
+    },
 }
 #[derive(Clone)]
 pub struct Assignment<T> {
@@ -116,6 +120,8 @@ pub struct Host<T> {
     legacy_forms: Option<HashSet<String>>,
     /// Presentation only. Entries in the ledger still have independent lifetimes.
     pub(super) folded_rows: Vec<Vec<String>>,
+    pub(super) settings_open: bool,
+    pub(super) inbox_pinned: bool,
     generation: u64,
     requests: BTreeMap<String, Assignment<T>>,
     failures: VecDeque<Instant>,
@@ -148,6 +154,8 @@ impl<T> Default for Host<T> {
             desktop_protocol: 0,
             legacy_forms: None,
             folded_rows: Vec::new(),
+            settings_open: false,
+            inbox_pinned: false,
             generation: 0,
             requests: BTreeMap::new(),
             failures: VecDeque::new(),
@@ -189,7 +197,7 @@ impl<T: Clone> Host<T> {
     }
 
     pub fn reloadable(&self) -> bool {
-        matches!(self.phase, Phase::Connected(_, _)) && self.reload_handoff
+        matches!(self.phase, Phase::Connected { .. }) && self.reload_handoff
     }
 
     pub fn is_reloading(&self) -> bool {
@@ -218,7 +226,7 @@ impl<T: Clone> Host<T> {
                 message: Some("popup host is already starting".into()),
                 pending_count: self.requests.len(),
             }),
-            Phase::Connected(lease, tx) => {
+            Phase::Connected { lease, tx, .. } => {
                 let generation = lease.generation;
                 let tx = tx.clone();
                 // Even without cards an open workspace can be editing settings.
@@ -357,7 +365,7 @@ impl<T: Clone> Host<T> {
 
     pub fn saved(&self) -> Option<SavedHost> {
         let lease = match &self.phase {
-            Phase::Starting(lease) | Phase::Connected(lease, _) => lease,
+            Phase::Starting(lease) | Phase::Connected { lease, .. } => lease,
             Phase::Absent => return None,
         };
         Some(SavedHost {
@@ -372,7 +380,7 @@ impl<T: Clone> Host<T> {
     }
 
     pub fn detach(&mut self) {
-        if let Phase::Connected(lease, _) = &self.phase {
+        if let Phase::Connected { lease, .. } = &self.phase {
             self.phase = Phase::Starting(lease.clone());
         }
     }
@@ -510,13 +518,19 @@ impl<T: Clone> Host<T> {
         // put Show ahead of the handshake expected by the host's bootstrap reader.
         self.desktop_protocol = protocol;
         self.folded_rows.clear();
+        self.settings_open = false;
+        self.inbox_pinned = false;
         let _ = tx.send(ServerMsg::PopupHostAccepted {
             protocol_version: protocol,
             accepts_popup_rows: true,
             generation,
             recovered: self.recovered,
         });
-        self.phase = Phase::Connected(lease, tx);
+        self.phase = Phase::Connected {
+            lease,
+            tx,
+            effective_persistent: None,
+        };
         self.flush_settings();
         // Authenticated: this host is no longer the daemon's to end on a timeout.
         self.owned_child = None;
@@ -547,9 +561,36 @@ impl<T: Clone> Host<T> {
         }
     }
 
+    pub fn effective_persistent(&self) -> Option<bool> {
+        match &self.phase {
+            Phase::Connected {
+                effective_persistent,
+                ..
+            } => *effective_persistent,
+            _ => None,
+        }
+    }
+
+    /// ConfigChanged takes effect before the next Show unless an editor holds the current mode.
+    pub fn expect_mode_if_idle(&mut self, persistent: bool) {
+        if self.requests.is_empty() && !self.settings_open {
+            self.set_effective_persistent(persistent);
+        }
+    }
+
+    pub fn set_effective_persistent(&mut self, persistent: bool) {
+        if let Phase::Connected {
+            effective_persistent,
+            ..
+        } = &mut self.phase
+        {
+            *effective_persistent = Some(persistent);
+        }
+    }
+
     pub fn sender(&self) -> Option<UnboundedSender<ServerMsg>> {
         match &self.phase {
-            Phase::Connected(_, tx) => Some(tx.clone()),
+            Phase::Connected { tx, .. } => Some(tx.clone()),
             _ => None,
         }
     }
@@ -561,7 +602,7 @@ impl<T: Clone> Host<T> {
     pub fn generation(&self) -> Option<u64> {
         match &self.phase {
             Phase::Absent => None,
-            Phase::Starting(lease) | Phase::Connected(lease, _) => Some(lease.generation),
+            Phase::Starting(lease) | Phase::Connected { lease, .. } => Some(lease.generation),
         }
     }
 
@@ -633,7 +674,7 @@ impl<T: Clone> Host<T> {
             return Recovery::Stale;
         }
         let was_connected =
-            matches!(self.phase, Phase::Connected(_, _)) || self.recovery_pid.is_some();
+            matches!(self.phase, Phase::Connected { .. }) || self.recovery_pid.is_some();
         // A host that never authenticated is still running somewhere; it must not outlive its lease.
         self.abandon_owned();
         self.phase = Phase::Absent;

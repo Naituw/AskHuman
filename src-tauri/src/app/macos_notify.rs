@@ -333,21 +333,14 @@ mod imp {
         }
     }
 
-    pub fn warmup(app: &AppHandle, persistent: bool) {
-        if !persistent || crate::development::routing::keychain_withheld() {
+    pub fn warmup(app: &AppHandle, enabled: bool) {
+        if !enabled || crate::development::routing::keychain_withheld() {
             return;
         }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = tokio::task::spawn_blocking(|| crate::integrations::inbox_launcher::sync(true))
-                .await;
-            if crate::config::AppConfig::load_without_secrets()
-                .experimental
-                .inbox_system_notifications
-            {
-                if let Some(notifier) = app.try_state::<MacNotifier>() {
-                    let _ = notifier.ensure_helper(&app).await;
-                }
+            if let Some(notifier) = app.try_state::<MacNotifier>() {
+                let _ = notifier.ensure_helper(&app).await;
             }
         });
     }
@@ -533,7 +526,7 @@ mod imp {
         }
     }
 
-    pub fn warmup(_app: &AppHandle, _persistent: bool) {}
+    pub fn warmup(_app: &AppHandle, _enabled: bool) {}
     pub fn clear_all(_app: &AppHandle) {}
 
     pub async fn status(_app: &AppHandle) -> Result<NotificationStatus, String> {

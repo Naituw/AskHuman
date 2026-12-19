@@ -183,6 +183,8 @@ pub struct GeneralConfig {
     pub theme: ThemeMode,
     /// 界面语言：`"auto"`（跟随系统）/ `"en"` / `"zh"`。回退英文。
     pub language: String,
+    /// Keep the merged inbox accessible between requests.
+    pub new_window_design: bool,
     pub always_on_top: bool,
     pub appear_animation: PopupAnimation,
     pub window_effect: WindowEffect,
@@ -318,6 +320,7 @@ impl Default for GeneralConfig {
         Self {
             theme: ThemeMode::System,
             language: "auto".to_string(),
+            new_window_design: true,
             always_on_top: true,
             appear_animation: PopupAnimation::Alert,
             window_effect: WindowEffect::Blur,
@@ -652,8 +655,6 @@ pub struct ExperimentalConfig {
     pub agent_notes: bool,
     /// Give new notes the same attention as questions on every receiving device.
     pub note_alert: bool,
-    /// Keep the merged inbox accessible between requests. Independent of Labs visibility.
-    pub persistent_inbox: bool,
     pub inbox_mini_style: InboxMiniStyle,
     pub inbox_raise_on_ask: bool,
     /// Post native macOS notifications when new requests arrive while the persistent inbox is in the background.
@@ -668,7 +669,6 @@ impl Default for ExperimentalConfig {
             vertical_questions: true,
             agent_notes: false,
             note_alert: false,
-            persistent_inbox: false,
             inbox_mini_style: InboxMiniStyle::default(),
             inbox_raise_on_ask: false,
             inbox_system_notifications: true,
@@ -1234,6 +1234,7 @@ mod tests {
         let c = AppConfig::default();
         assert_eq!(c.general.theme, ThemeMode::System);
         assert_eq!(c.general.language, "auto");
+        assert!(c.general.new_window_design);
         assert!(c.general.always_on_top);
         assert_eq!(c.general.appear_animation, PopupAnimation::Alert);
         assert_eq!(c.general.window_effect, WindowEffect::Blur);
@@ -1535,23 +1536,45 @@ mod tests {
     }
 
     #[test]
-    fn persistent_inbox_is_opt_in_and_independent_of_labs_visibility() {
-        let old: ExperimentalConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
-        assert!(!old.persistent_inbox);
-        assert_eq!(old.inbox_mini_style, InboxMiniStyle::Card);
-        assert!(!old.inbox_raise_on_ask);
-        assert!(old.inbox_system_notifications);
-        let disabled: ExperimentalConfig =
-            serde_json::from_str(r#"{"inboxSystemNotifications":false}"#).unwrap();
-        assert!(!disabled.inbox_system_notifications);
-        let line: ExperimentalConfig =
-            serde_json::from_str(r#"{"inboxMiniStyle":"line"}"#).unwrap();
-        assert_eq!(line.inbox_mini_style, InboxMiniStyle::Line);
-        assert!(!line.persistent_inbox);
-        let new: ExperimentalConfig = serde_json::from_str(r#"{"persistentInbox":true}"#).unwrap();
-        assert!(!new.enabled);
-        assert!(new.persistent_inbox);
-        assert!(new.vertical_questions);
+    fn new_window_design_defaults_on_regardless_of_legacy_mode_or_labs_visibility() {
+        for input in [
+            "{}",
+            r#"{"general":{},"experimental":{"enabled":true}}"#,
+            r#"{"experimental":{"persistentInbox":false}}"#,
+            r#"{"experimental":{"enabled":true,"persistentInbox":true}}"#,
+        ] {
+            let config: AppConfig = serde_json::from_str(input).unwrap();
+            assert!(config.general.new_window_design);
+            assert_eq!(config.experimental.inbox_mini_style, InboxMiniStyle::Card);
+            assert!(!config.experimental.inbox_raise_on_ask);
+            assert!(config.experimental.inbox_system_notifications);
+            let saved = serde_json::to_value(config).unwrap();
+            assert_eq!(saved["general"]["newWindowDesign"], true);
+            assert!(saved["experimental"].get("persistentInbox").is_none());
+        }
+    }
+
+    #[test]
+    fn classic_opt_out_and_reminder_choices_survive_a_save() {
+        let config: AppConfig = serde_json::from_value(serde_json::json!({
+            "general": {"newWindowDesign": false},
+            "experimental": {
+                "enabled": true,
+                "persistentInbox": true,
+                "inboxMiniStyle": "line",
+                "inboxRaiseOnAsk": true,
+                "inboxSystemNotifications": false
+            }
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(config).unwrap();
+        assert_eq!(saved["general"]["newWindowDesign"], false);
+        assert!(saved["experimental"].get("persistentInbox").is_none());
+        let restored: AppConfig = serde_json::from_value(saved).unwrap();
+        assert!(!restored.general.new_window_design);
+        assert_eq!(restored.experimental.inbox_mini_style, InboxMiniStyle::Line);
+        assert!(restored.experimental.inbox_raise_on_ask);
+        assert!(!restored.experimental.inbox_system_notifications);
     }
 
     #[test]
@@ -1622,6 +1645,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("nope.json");
         let c = AppConfig::load_from(&path);
+        assert!(c.general.new_window_design);
         assert!(c.general.always_on_top);
     }
 
@@ -1633,6 +1657,7 @@ mod tests {
         let c = AppConfig::load_from(&path);
         assert_eq!(c.general.theme, ThemeMode::Dark);
         // 缺失字段走默认
+        assert!(c.general.new_window_design);
         assert!(c.general.always_on_top);
         assert!(c.channels.popup.enabled);
     }

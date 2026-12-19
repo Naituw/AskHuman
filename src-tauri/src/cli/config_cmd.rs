@@ -125,7 +125,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
-    let prev_persistent_inbox = cfg.experimental.persistent_inbox;
+    let prev_new_window_design = cfg.general.new_window_design;
     // Only materialize the optional scalar on a direct edit, never on unrelated writes.
     if key == TITLE_SWITCH {
         cfg.session_title = cfg.session_title.for_display();
@@ -152,7 +152,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
-    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
+    sync_new_window_launcher(prev_new_window_design, cfg.general.new_window_design)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
@@ -220,7 +220,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
-    let prev_persistent_inbox = cfg.experimental.persistent_inbox;
+    let prev_new_window_design = cfg.general.new_window_design;
     if key == TITLE_SWITCH {
         cfg.session_title.enabled = None;
     } else {
@@ -241,7 +241,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
-    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
+    sync_new_window_launcher(prev_new_window_design, cfg.general.new_window_design)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
@@ -259,7 +259,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
 
 /// Settings save installs or removes the inbox launcher when the persistent flag changes.
 /// Isolated instances skip the real Start Menu / Applications files inside `sync`.
-fn sync_persistent_inbox_launcher(previous: bool, next: bool) -> Result<(), String> {
+fn sync_new_window_launcher(previous: bool, next: bool) -> Result<(), String> {
     if previous != next {
         crate::integrations::inbox_launcher::sync(next).map_err(|e| e.to_string())?;
     }
@@ -353,6 +353,7 @@ fn help(lang: Lang) -> String {
   config sync                     Read a preference sync request as JSON on stdin\n\
 \n\
   Keys: general.* / channels.<name>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
+  Inbox: general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n\
   Secret keys: channels.dingding.clientSecret, channels.feishu.appSecret,\n\
                channels.telegram.botToken, channels.slack.botToken, channels.slack.appToken,\n\
                channels.ios.password",
@@ -367,6 +368,7 @@ fn help(lang: Lang) -> String {
   config sync                     从标准输入读取偏好同步 JSON 请求\n\
 \n\
   键：general.* / channels.<渠道>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
+  主窗口：general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n\
   密钥键：channels.dingding.clientSecret、channels.feishu.appSecret、\n\
           channels.telegram.botToken、channels.slack.botToken、channels.slack.appToken、\n\
           channels.ios.password",
@@ -418,14 +420,14 @@ mod tests {
 }
 
 #[cfg(test)]
-mod persistent_inbox_launcher_tests {
+mod inbox_launcher_tests {
     use super::*;
     use crate::integrations::inbox_launcher::test_sync;
 
-    /// Setting or resetting `experimental.persistentInbox` must sync the launcher the same way Settings
+    /// Setting or resetting `general.newWindowDesign` must sync the launcher the same way Settings
     /// save does, and an isolated instance must not touch the real Start Menu files.
     #[test]
-    fn config_set_persistent_inbox_syncs_the_launcher_and_skips_isolated_files() {
+    fn config_set_new_window_design_syncs_the_launcher_and_skips_isolated_files() {
         const CHILD: &str = "ASKHUMAN_TEST_CONFIG_SET_LAUNCHER_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().unwrap();
@@ -435,7 +437,7 @@ mod persistent_inbox_launcher_tests {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "cli::config_cmd::persistent_inbox_launcher_tests::config_set_persistent_inbox_syncs_the_launcher_and_skips_isolated_files",
+                    "cli::config_cmd::inbox_launcher_tests::config_set_new_window_design_syncs_the_launcher_and_skips_isolated_files",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
@@ -463,31 +465,28 @@ mod persistent_inbox_launcher_tests {
         let before = real_launcher_exists();
         test_sync::take();
 
-        let key = "experimental.persistentInbox";
+        let key = "general.newWindowDesign";
+        let enabled = || AppConfig::load_without_secrets().general.new_window_design;
+        assert!(enabled());
         set(&[key.into(), "true".into()], Lang::En).unwrap();
-        assert!(
-            AppConfig::load_without_secrets()
-                .experimental
-                .persistent_inbox
-        );
-        assert_eq!(test_sync::take(), vec![true]);
-        assert_eq!(real_launcher_exists(), before);
+        assert!(test_sync::take().is_empty());
 
         set(&[key.into(), "false".into()], Lang::En).unwrap();
-        assert!(
-            !AppConfig::load_without_secrets()
-                .experimental
-                .persistent_inbox
-        );
+        assert!(!enabled());
         assert_eq!(test_sync::take(), vec![false]);
         assert_eq!(real_launcher_exists(), before);
-
         set(&[key.into(), "false".into()], Lang::En).unwrap();
         assert!(test_sync::take().is_empty());
 
         set(&[key.into(), "true".into()], Lang::En).unwrap();
+        assert!(enabled());
+        assert_eq!(test_sync::take(), vec![true]);
+        assert_eq!(real_launcher_exists(), before);
+
+        set(&[key.into(), "false".into()], Lang::En).unwrap();
         unset(&[key.into()], Lang::En).unwrap();
-        assert_eq!(test_sync::take(), vec![true, false]);
+        assert!(enabled());
+        assert_eq!(test_sync::take(), vec![false, true]);
         unset(&[key.into()], Lang::En).unwrap();
         assert!(test_sync::take().is_empty());
         assert_eq!(real_launcher_exists(), before);

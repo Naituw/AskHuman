@@ -12,7 +12,7 @@ import { buildOverview, type OverviewInput, type StatusTile } from "./overview";
 
 const t = (key: string, params?: Record<string, unknown>) => i18n.global.t(key, params ?? {});
 
-function config(over: { menuBarIcon?: string; popup?: boolean; alwaysOnTop?: boolean; replies?: string[]; ios?: boolean; tasks?: boolean; daemon?: string } = {}): AppConfig {
+function config(over: { menuBarIcon?: string; popup?: boolean; newWindowDesign?: boolean; alwaysOnTop?: boolean; replies?: string[]; ios?: boolean; tasks?: boolean; daemon?: string } = {}): AppConfig {
   const cfg = baseConfig({
     menuBarIcon: over.menuBarIcon,
     daemonLifecycle: over.daemon,
@@ -20,7 +20,11 @@ function config(over: { menuBarIcon?: string; popup?: boolean; alwaysOnTop?: boo
     agentTasks: over.tasks,
   });
   Object.assign(cfg.channels, { popup: { enabled: over.popup ?? true, rememberSize: true, width: 600, height: 700 } });
-  Object.assign(cfg.general, { alwaysOnTop: over.alwaysOnTop ?? false, quickReplies: over.replies ?? [] });
+  Object.assign(cfg.general, {
+    newWindowDesign: over.newWindowDesign ?? true,
+    alwaysOnTop: over.alwaysOnTop ?? true,
+    quickReplies: over.replies ?? [],
+  });
   return cfg;
 }
 
@@ -315,13 +319,19 @@ describe("buildOverview", () => {
         });
       });
 
-      it("says whether it stays on top, and how to submit", () => {
-        const top = tile(buildOverview(input({ config: config({ alwaysOnTop: true }) })).tiles, "popup");
-        expect(top.value).toBe(t("settings.ui.overview.popupTop"));
+      it.each([
+        ["en", "New window design", "Classic popup · Always on top", "Classic popup"],
+        ["zh", "新窗口设计", "经典弹窗 · 置顶", "经典弹窗"],
+      ] as const)("only reports the Classic pin in Classic mode (%s)", (locale, current, pinned, unpinned) => {
+        i18n.global.locale.value = locale;
+        const design = tile(buildOverview(input({ config: config({ alwaysOnTop: true }) })).tiles, "popup");
+        expect(design.value).toBe(current);
+        const top = tile(buildOverview(input({ config: config({ newWindowDesign: false, alwaysOnTop: true }) })).tiles, "popup");
+        expect(top.value).toBe(pinned);
         expect(top.tone).toBe("ok");
         expect(top.sub).toBe(t("settings.ui.overview.submitWith", { shortcut: "⌘↵" }));
-        const normal = tile(buildOverview(input({ config: config({ alwaysOnTop: false }), submitShortcut: "Enter" })).tiles, "popup");
-        expect(normal.value).toBe(t("settings.ui.overview.popupNormal"));
+        const normal = tile(buildOverview(input({ config: config({ newWindowDesign: false, alwaysOnTop: false }), submitShortcut: "Enter" })).tiles, "popup");
+        expect(normal.value).toBe(unpinned);
         expect(normal.sub).toBe(t("settings.ui.overview.submitWith", { shortcut: "Enter" }));
       });
 

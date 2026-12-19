@@ -617,6 +617,72 @@ async fn an_abandoned_request_is_cancelled_with_its_draft_kept_before_the_table_
 }
 
 #[tokio::test]
+async fn only_local_probes_reveal_the_new_window_after_show() {
+    use crate::i18n::Lang;
+    use crate::onboarding::probe::{self, ProbeTarget};
+
+    for (persistent, local_probe, live_mode) in [
+        (true, true, None),
+        (true, true, Some(false)),
+        (false, true, None),
+        (true, false, None),
+    ] {
+        let state = state();
+        state.config.lock().unwrap().general.new_window_design = persistent;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+        state
+            .popup_inbox
+            .lock()
+            .unwrap()
+            .connect(&lease.token, tx)
+            .unwrap();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMsg::PopupHostAccepted { .. }
+        ));
+
+        if let Some(mode) = live_mode {
+            state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .set_effective_persistent(mode);
+        }
+        let mut task = probe::build_task(ProbeTarget::Popup, "setup", Lang::En);
+        if !local_probe {
+            task.native_request_id = None;
+        }
+        let (entry, _result) = state.registry.create(task, None);
+        assert!(dispatch_popup(&entry, &state, "", false));
+        assert!(
+            matches!(rx.try_recv().unwrap(), ServerMsg::Show(show) if show.request_id == entry.request_id)
+        );
+        if persistent && local_probe {
+            assert!(matches!(rx.try_recv().unwrap(), ServerMsg::FocusPopup {
+                request_id, settings_tab: None
+            } if request_id == entry.request_id));
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn settings_preview_queues_targeted_focus_for_a_starting_host() {
+    let state = state();
+    let _lease = state.popup_inbox.lock().unwrap().start().unwrap();
+    let task = crate::onboarding::probe::settings_preview("settings", crate::i18n::Lang::En);
+    let (entry, _result) = state.registry.create(task, None);
+    assert!(dispatch_popup(&entry, &state, "", false));
+    let mut host = state.popup_inbox.lock().unwrap();
+    assert_eq!(
+        host.take_focus().as_deref(),
+        Some(entry.request_id.as_str())
+    );
+    assert!(host.take_focus().is_none());
+}
+
+#[tokio::test]
 async fn legacy_independent_window_mode_dispatches_to_merged_popup_host() {
     let state = state();
     {
@@ -1061,11 +1127,13 @@ async fn popup_rows_update_the_tray_without_changing_individual_requests() {
     let (read, write) = tokio::io::split(server);
     let cloned = state.clone();
     let handler = tokio::spawn(async move {
-        handle_popup_host_version(
+        handle_popup_host_v7(
             lease.token,
             None,
             (vec![], vec![]),
             ipc::PROTOCOL_VERSION,
+            false,
+            Some(false),
             BufReader::new(read),
             write,
             &cloned,
@@ -1081,6 +1149,19 @@ async fn popup_rows_update_the_tray_without_changing_individual_requests() {
             ..
         }
     ));
+    assert!(!live_effective_persistent(&state));
+    // A settled mode update must take effect even when the folded rows stay empty.
+    ipc::write_msg(
+        &mut write,
+        &ClientMsg::PopupRows {
+            rows: vec![],
+            settings_open: false,
+            inbox_pinned: false,
+            effective_persistent: Some(true),
+        },
+    )
+    .await
+    .unwrap();
     let (tx, mut updates) = tokio::sync::mpsc::unbounded_channel();
     state.tray_subs.lock().unwrap().push(tx);
     let all = vec![&note.request_id, &other.request_id, &ask.request_id];
@@ -1099,21 +1180,33 @@ async fn popup_rows_update_the_tray_without_changing_individual_requests() {
         ),
         (vec![], all),
     ] {
-        ipc::write_msg(&mut write, &ClientMsg::PopupRows { rows })
-            .await
-            .unwrap();
+        let pinned = !rows.is_empty();
+        ipc::write_msg(
+            &mut write,
+            &ClientMsg::PopupRows {
+                rows,
+                settings_open: false,
+                inbox_pinned: pinned,
+                effective_persistent: None,
+            },
+        )
+        .await
+        .unwrap();
         let update = tokio::time::timeout(Duration::from_secs(2), updates.recv())
             .await
             .unwrap()
             .unwrap();
         let ServerMsg::TrayState {
             active_requests,
+            inbox_pinned,
             pending_requests,
             ..
         } = update
         else {
             panic!()
         };
+        assert!(live_effective_persistent(&state));
+        assert_eq!(inbox_pinned, pinned);
         assert_eq!(active_requests, expected.len());
         assert_eq!(
             pending_requests
@@ -1382,7 +1475,7 @@ async fn assert_idle_host_retires(change_window_mode: bool) {
                 // Suppress the real replacement process in this test.
                 state.closing.store(true, Ordering::SeqCst);
                 let mut config = state.config.lock().unwrap();
-                config.experimental.persistent_inbox = !config.experimental.persistent_inbox;
+                config.general.new_window_design = !config.general.new_window_design;
             } else {
                 state.draining.store(true, Ordering::SeqCst);
             }
@@ -1829,6 +1922,98 @@ async fn v7_accepts_before_replay_and_keeps_an_unknown_remote_submission_recover
     task.abort();
 }
 
+fn remote_form(state: &ServerState) -> Arc<crate::daemon::request::RemoteEntry> {
+    let remote = ipc::PopupRef {
+        ui_key: "remote/form".into(),
+        target_host: "office".into(),
+        origin_request_id: "original".into(),
+    };
+    let summary=serde_json::from_value(serde_json::json!({"id":"original","kind":"ask","project":{"name":"project","key":"/project"},"agent":{"kind":"claude","label":"Claude"},"createdAt":3,"preview":"question","contentHash":"hash","size":10})).unwrap();
+    state
+        .registry
+        .insert_mirror(crate::daemon::request::Mirror {
+            request: remote,
+            sequence: 12,
+            host_name: "Office".into(),
+            host_icon: None,
+            summary,
+            view: None,
+            from_snapshot: false,
+            draft_binding: None,
+        })
+}
+
+fn push_design_change(
+    state: &Arc<ServerState>,
+    initial: bool,
+    settings_open: bool,
+) -> tokio::sync::mpsc::UnboundedReceiver<ServerMsg> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let mut host = state.popup_inbox.lock().unwrap();
+        let lease = host.start().unwrap();
+        host.connect_protocol(&lease.token, tx, ipc::PROTOCOL_VERSION)
+            .unwrap();
+        host.set_effective_persistent(initial);
+        host.settings_open = settings_open;
+    }
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerMsg::PopupHostAccepted { .. }
+    ));
+    state.config.lock().unwrap().general.new_window_design = !initial;
+    let config = state.config_snapshot();
+    broadcast_popup_config(
+        state,
+        serde_json::to_value(config.general).ok(),
+        &config.experimental,
+    );
+    assert!(
+        matches!(rx.try_recv().unwrap(), ServerMsg::ConfigChanged { general }
+        if general["newWindowDesign"] == !initial)
+    );
+    rx
+}
+
+#[tokio::test]
+async fn idle_classic_host_applies_enable_before_the_next_probe_and_remote_arrival() {
+    let state = state();
+    let rx = push_design_change(&state, false, false);
+    // No PopupRows acknowledgement has arrived yet.
+    assert_persistent_delivery(&state, rx);
+}
+
+#[tokio::test]
+async fn deferred_classic_switch_reveals_previews_and_waits_for_remote_visibility() {
+    let state = state();
+    let rx = push_design_change(&state, true, true);
+    assert_persistent_delivery(&state, rx);
+}
+
+fn assert_persistent_delivery(
+    state: &Arc<ServerState>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<ServerMsg>,
+) {
+    let task = crate::onboarding::probe::settings_preview("settings", crate::i18n::Lang::En);
+    let (entry, _result) = state.registry.create(task, None);
+    assert!(dispatch_popup(&entry, state, "", false));
+    assert!(
+        matches!(rx.try_recv().unwrap(), ServerMsg::Show(show) if show.request_id == entry.request_id)
+    );
+    assert!(matches!(rx.try_recv().unwrap(), ServerMsg::FocusPopup {
+        request_id, settings_tab: None
+    } if request_id == entry.request_id));
+
+    let remote = remote_form(state);
+    assert!(dispatch_inbox_popup(
+        InteractionEntry::Remote(remote.clone()),
+        state
+    ));
+    assert!(matches!(rx.try_recv().unwrap(), ServerMsg::Show(_)));
+    assert!(remote.held.load(Ordering::SeqCst));
+    assert!(!remote.shown.load(Ordering::SeqCst));
+}
+
 #[tokio::test]
 async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
     let state = state();
@@ -1842,24 +2027,7 @@ async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
         birth: None,
     };
     *state.popup_inbox.lock().unwrap() = Host::restore(saved);
-    let remote = ipc::PopupRef {
-        ui_key: "remote/form".into(),
-        target_host: "office".into(),
-        origin_request_id: "original".into(),
-    };
-    let summary=serde_json::from_value(serde_json::json!({"id":"original","kind":"ask","project":{"name":"project","key":"/project"},"agent":{"kind":"claude","label":"Claude"},"createdAt":3,"preview":"question","contentHash":"hash","size":10})).unwrap();
-    let entry = state
-        .registry
-        .insert_mirror(crate::daemon::request::Mirror {
-            request: remote.clone(),
-            sequence: 12,
-            host_name: "Office".into(),
-            host_icon: None,
-            summary,
-            view: None,
-            from_snapshot: false,
-            draft_binding: None,
-        });
+    let entry = remote_form(&state);
     entry.held.store(true, Ordering::SeqCst);
     assert!(dispatch_inbox_popup(
         InteractionEntry::Remote(entry.clone()),
@@ -1869,7 +2037,7 @@ async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
         .popup_inbox
         .lock()
         .unwrap()
-        .get(&remote.ui_key)
+        .get(&entry.request.ui_key)
         .is_none());
     let (client, server) = tokio::io::duplex(16 * 1024);
     let (r, mut w) = tokio::io::split(client);
@@ -1961,6 +2129,7 @@ async fn adopted_reloadable_host_receives_outdated_and_hands_off_on_reload() {
             (known_ids, vec![]),
             ipc::PROTOCOL_VERSION,
             true,
+            Some(true),
             tokio::io::BufReader::new(r),
             w2,
             &cloned,
@@ -2093,21 +2262,28 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
 
     let directory = tempfile::tempdir().unwrap();
     let state = test_state(directory.path());
+    state.config.lock().unwrap().general.new_window_design = false;
     let mut config = state.config_snapshot();
-    assert!(!config.experimental.persistent_inbox);
     std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
     config.save_to(&crate::paths::config_file()).unwrap();
     state.draining.store(false, Ordering::SeqCst);
     let mut messages = connect_idle(&state);
 
-    config.experimental.persistent_inbox = true;
+    // A preview reads delivery from disk without consuming the channel watcher's update.
+    state.config.lock().unwrap().channels.popup.enabled = false;
+    let preview = refresh_inbox_config_from_disk(&state);
+    assert!(development_popup_enabled(&preview, None, true));
+    assert!(!state.config_snapshot().channels.popup.enabled);
+    state.config.lock().unwrap().channels.popup.enabled = true;
+
+    config.general.new_window_design = true;
     config.save_to(&crate::paths::config_file()).unwrap();
     assert!(open_inbox(&state, None).await);
 
     let first = messages.try_recv().unwrap();
     assert!(
-        matches!(first, ServerMsg::ConfigChanged { ref general } if general["persistentInbox"] == true),
-        "expected ConfigChanged with persistentInbox, got {first:?}"
+        matches!(first, ServerMsg::ConfigChanged { ref general } if general["newWindowDesign"] == true),
+        "expected ConfigChanged with newWindowDesign, got {first:?}"
     );
     let next = messages.try_recv().unwrap();
     #[cfg(not(target_os = "macos"))]
@@ -2131,6 +2307,13 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
     config.experimental.inbox_system_notifications = false;
     config.save_to(&crate::paths::config_file()).unwrap();
     refresh_inbox_config_from_disk(&state);
+    let refreshed = state.config_snapshot();
+    assert!(refreshed.experimental.inbox_raise_on_ask);
+    assert_eq!(
+        refreshed.experimental.inbox_mini_style,
+        crate::config::InboxMiniStyle::Line
+    );
+    assert!(!refreshed.experimental.inbox_system_notifications);
     assert!(state.config_snapshot().experimental.agent_notes);
     let mut messages = connect_idle(&state);
     on_config_changed(&state).await;
