@@ -45,7 +45,7 @@ try {
   for (const word of ['help', 'Help', 'HELP']) assertSame(run(word), agentHelp, word);
 
   // A subcommand: what that subcommand prints for `<subcommand> help`.
-  for (const topic of ['agents', 'channel', 'config', 'dev', 'doctor', 'popup', 'setup', 'todo']) {
+  for (const topic of ['agents', 'away', 'channel', 'config', 'daemon', 'dev', 'doctor', 'popup', 'setup', 'todo', 'todo-sync', 'update']) {
     assertSame(run('help', topic), run(topic, 'help'), `help ${topic}`);
   }
   assertSame(run('help', 'TODO'), run('todo', 'help'), 'help TODO');
@@ -63,7 +63,7 @@ try {
   assert.match(agentHelp.stdout, /`[^`\n]*AskHuman[^`\n]* help html`/);
 
   // Subcommands with no help of their own, and anything else: how to ask, like the bare word.
-  for (const word of ['away', 'daemon', 'update', 'mcp', 'cursor', 'nonsense']) {
+  for (const word of ['mcp', 'cursor', 'nonsense']) {
     assertSame(run('help', word), agentHelp, `help ${word}`);
   }
 
