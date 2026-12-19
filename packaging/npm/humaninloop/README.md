@@ -4,7 +4,7 @@ English | [简体中文](https://github.com/Naituw/AskHuman/blob/main/README.zh-
 
 **A better way for Agents to ask — and for you to answer.**
 
-AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: a window opens on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone or a chat app (Telegram, Slack, DingTalk, Feishu).
+AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: the request arrives in AskHuman on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone or a chat app (Telegram, Slack, DingTalk, Feishu).
 
 <p align="center">
   <img src="https://media.githubusercontent.com/media/Naituw/AskHuman/main/assets/hero-en-light.webp" alt="The AskHuman window: requests from six Agents waiting in the sidebar; the open one is an Agent's message with a chart and two annotations, followed by a question with a recommended answer" width="800">
@@ -20,7 +20,7 @@ AskHuman setup                                # connect your Agents (--text: ter
 AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 ```
 
-`AskHuman setup` takes about two minutes. It connects your Agents (Cursor, Claude Code, Codex, Grok, Pi, Antigravity) and, if you want, answering from your iPhone or a chat app. It lists the files it will change before changing them, and you can run it again at any time.
+`AskHuman setup` takes about two minutes. It connects your Agents (Cursor, Claude Code, Codex, Grok, Pi, Antigravity, DeepSeek Harness) and, if you want, answering from your iPhone or a chat app. It lists the files it will change before changing them, and you can run it again at any time.
 
 ## As a dependency (programmatic use)
 

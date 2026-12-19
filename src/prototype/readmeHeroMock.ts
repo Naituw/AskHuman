@@ -1,8 +1,8 @@
 // Mock backend for the README hero screenshots. Like annotationsMock.ts it lets the product's own window run in a plain
-// browser: here the unified window (`PopupInboxView`: the Sidebar with requests from different Agents, and the open
-// request beside it). The open request is an Agent-style report (English or Chinese, `?lang=`) that exercises what the
-// README promises: an inline image, inline code, a recommended answer and notes written on the message. Nothing here
-// ships; the screenshots are the only output.
+// browser: here the persistent inbox window (`PopupInboxView` with `persistent: true`: the Sidebar with requests from
+// different Agents, and the open request beside it). The open request is an Agent-style report (English or Chinese,
+// `?lang=`) that exercises what the README promises: an inline image, inline code, a recommended answer and notes
+// written on the message. Nothing here ships; the screenshots are the only output.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AskRequest, PopupInboxRequest, PopupInit } from "../lib/types";
 import { readParams as readBase, type FrameParams } from "./replyMenuMock";
@@ -96,7 +96,7 @@ const ROOT = "/Users/emily/Developer";
 const PROJECT = `${ROOT}/acme-api`;
 // The Markdown names a path inside the project, as an agent would; the mock serves the same picture for it.
 const CHART_PATH = `${PROJECT}/docs/latency.svg`;
-const CHART_SIZE = { width: 722, height: 104 };
+const CHART_SIZE = { width: 688, height: 104 };
 const AGENT_NAMES: Record<AgentKind, string> = {
   claude: "Claude Code", codex: "Codex", cursor: "Cursor", grok: "Grok", antigravity: "Antigravity", pi: "Pi",
 };
@@ -114,9 +114,9 @@ function chartUrl(theme: "light" | "dark", text: Copy["chart"]): string {
   <text x="18" y="41" font-size="11" fill="${c.muted}">${text.subtitle}</text>
   <g font-size="11" fill="${c.label}">
     <text x="18" y="65">${text.lru}</text>
-    <rect x="122" y="54" width="210" height="14" rx="3" fill="${c.lru}"/><text x="340" y="65">2.1 ms</text>
+    <rect x="122" y="54" width="200" height="14" rx="3" fill="${c.lru}"/><text x="330" y="65">2.1 ms</text>
     <text x="18" y="87">${text.redis}</text>
-    <rect x="122" y="76" width="480" height="14" rx="3" fill="${c.redis}"/><text x="610" y="87">4.8 ms</text>
+    <rect x="122" y="76" width="458" height="14" rx="3" fill="${c.redis}"/><text x="588" y="87">4.8 ms</text>
   </g>
 </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -227,16 +227,32 @@ export function installMock(params: HeroParams): void {
     const request = items.find((item) => item.requestId === requestId) ?? items[0];
     switch (cmd) {
       case "popup_inbox_init":
-        return { recovered: false, presented: true, requests: items, focusedRequestId: items[0].requestId };
+        return {
+          persistent: true,
+          preferredPersistent: true,
+          recovered: false,
+          presented: true,
+          requests: items,
+          focusedRequestId: items[0].requestId,
+        };
       case "popup_inbox_layout":
       case "popup_inbox_resize_preview": {
-        // The Sidebar is 240 px and a 6 px divider; the request takes the rest of the window.
-        const mainWidth = window.innerWidth - 246;
+        // The Sidebar is 260 px and a 6 px divider; the request takes the rest of the window.
+        const sidebarWidth = 260;
+        const mainWidth = window.innerWidth - sidebarWidth - 6;
         return {
-          revision: ++layoutRevision, sidebarWidth: 240, mainWidth, mainHeight: window.innerHeight, previewWidth: 0,
-          limited: false, frame: { width: window.innerWidth, height: window.innerHeight },
+          revision: ++layoutRevision,
+          sidebarWidth,
+          sidebarPreferred: sidebarWidth,
+          mainWidth,
+          mainHeight: window.innerHeight,
+          previewWidth: 0,
+          limited: false,
+          frame: { width: window.innerWidth, height: window.innerHeight },
         };
       }
+      case "popup_workspace":
+        return null;
       case "popup_init":
         return initPayload(params, request);
       case "popup_agent_terminal":
@@ -258,6 +274,17 @@ export function installMock(params: HeroParams): void {
         return false;
       case "todos_list":
         return [];
+      case "session_marks_load":
+      case "session_marks_remote_load":
+        return {};
+      case "session_title_pinned":
+        return false;
+      case "popup_update_state":
+        return { available: false, pending: false, latestVersion: "", applyMode: "automatic" };
+      case "popup_setup_hint":
+        return null;
+      case "popup_session_history":
+        return { origin: "local", items: [], more: false, historyEnabled: true };
       case "local_image_create_scope":
         return "readme-scope";
       case "local_image_prepare":

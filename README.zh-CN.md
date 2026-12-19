@@ -8,7 +8,7 @@
 
 **让 Agent 更好地提问，让你更好地回答。**
 
-AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：桌面上弹出一个窗口，你的回复直接回到 Agent。不在电脑前时，同一个请求也可以在 iPhone 或聊天软件里回答。
+AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：请求送达桌面上的 AskHuman 窗口，你的回复直接回到 Agent。不在电脑前时，同一个请求也可以在 iPhone 或聊天软件里回答。
 
 <p align="center">
   <picture>
