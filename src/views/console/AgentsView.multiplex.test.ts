@@ -2,8 +2,9 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { ConsoleHost, DesktopV7Event } from "../../lib/desktopV7";
+import type { ConsoleHost, DesktopV7Client, DesktopV7Event, RemoteAgentView } from "../../lib/desktopV7";
 import AgentsView from "../AgentsView.vue";
+import InterjectView from "../InterjectView.vue";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
 
 const mocks = vi.hoisted(() => {
@@ -14,6 +15,8 @@ const mocks = vi.hoisted(() => {
     listeners,
     v7Sent,
     invoke: vi.fn(),
+    uploadFiles: vi.fn<DesktopV7Client["uploadFiles"]>(),
+    fileToDataUrl: vi.fn(),
     sendV7: vi.fn(async (op: Record<string, unknown>) => {
       v7Sent.push(op);
     }),
@@ -31,6 +34,8 @@ const mocks = vi.hoisted(() => {
       v7Sent.length = 0;
       v7Handler = null;
       this.invoke.mockReset();
+      this.uploadFiles.mockReset().mockResolvedValue([]);
+      this.fileToDataUrl.mockReset();
       this.sendV7.mockClear();
     },
   };
@@ -56,13 +61,18 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 
+vi.mock("../../lib/theme", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/theme")>(),
+  fileToDataUrl: mocks.fileToDataUrl,
+}));
+
 vi.mock("../../lib/desktopV7", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/desktopV7")>();
   return {
     ...actual,
     connectDesktopV7: vi.fn(async () => ({
       send: (op: Record<string, unknown>) => mocks.sendV7(op),
-      uploadFiles: vi.fn(async () => []),
+      uploadFiles: mocks.uploadFiles,
       onEvent: (handler: (ev: DesktopV7Event) => void) => {
         mocks.setV7Handler(handler);
         return () => mocks.setV7Handler(null);
@@ -84,7 +94,7 @@ async function openAwayScope(w: VueWrapper): Promise<void> {
   await flushPromises();
 }
 
-function sampleHosts(): ConsoleHost[] {
+function sampleHosts(studioAgent: Partial<RemoteAgentView> = {}): ConsoleHost[] {
   return [
     {
       hostId: "local",
@@ -117,6 +127,7 @@ function sampleHosts(): ConsoleHost[] {
           turnSteps: 2,
           canInterject: { ok: true },
           followed: false,
+          ...studioAgent,
         },
       ],
     },
@@ -404,7 +415,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await textarea.setValue("check logs");
     await w.get("button.send").trigger("click");
     await flushPromises();
-    const ijCall = mocks.v7Sent.find((op) => op.op === "consoleInterject" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "append");
+    const ijCall = mocks.v7Sent.find((op) => op.op === "consoleInterject" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "send");
     expect(ijCall).toBeDefined();
     // Before ACK, draft is STILL preserved!
     expect((textarea.element as HTMLTextAreaElement).value).toBe("check logs");
@@ -443,6 +454,152 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     const note = w.get('[data-testid="cross-away-note"]').text();
     expect(note).toContain("Studio Mac");
     expect(note).toContain("Laptop Mac");
+  });
+
+  describe("remote messages with attachments", () => {
+    const image = { filename: "note.png", mediaType: "image/png", data: "data:image/png;base64,AA==" };
+
+    async function paste(w: VueWrapper, data = image.data) {
+      mocks.fileToDataUrl.mockResolvedValueOnce(data);
+      const file = new File(["image"], image.filename, { type: image.mediaType });
+      await w.get("textarea").trigger("paste", {
+        clipboardData: { items: [{ kind: "file", type: file.type, getAsFile: () => file }] },
+      });
+      await flushPromises();
+    }
+
+    async function consoleComposer(kind = "codex", state = "idle") {
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      const hosts = sampleHosts({ key: `${kind}:s-same`, kind, kindLabel: kind, state, canInterject: { ok: true } });
+      mocks.emitV7({ event: "consoleState", hosts });
+      mocks.emitTauri("agents-goto", { session: "s-same", targetHost: "mac-a" });
+      await flushPromises();
+      return w;
+    }
+
+    async function interjectComposer() {
+      const url = window.location.href;
+      window.history.replaceState(null, "", "?targetHost=mac-a&session=s-same&kind=codex");
+      const w = mount(InterjectView, { global: { plugins: [createTestI18n()] } });
+      window.history.replaceState(null, "", url);
+      wrappers.push(w);
+      await flushPromises();
+      const query = mocks.v7Sent.find((op) => op.op === "consoleInterject")!;
+      expect(query.operation).toEqual({ kind: "query" });
+      mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: query.opId as string, body: { pending: 0 } });
+      await flushPromises();
+      return w;
+    }
+
+    async function send(w: VueWrapper, selector = "button.send") {
+      const before = mocks.v7Sent.length;
+      await w.get(selector).trigger("click");
+      await flushPromises();
+      const op = mocks.v7Sent.slice(before).find((op) => op.op === "consoleInterject");
+      expect(op).toMatchObject({ targetHost: "mac-a", opId: expect.any(String), operation: { kind: "send" } });
+      return op as { opId: string; agentKey: string; operation: unknown };
+    }
+
+    beforeEach(() => {
+      mocks.uploadFiles.mockResolvedValueOnce(["upload-1"]).mockResolvedValueOnce(["upload-2"]);
+    });
+
+    for (const kind of ["antigravity", "codex", "cursor"]) {
+      it.each(["idle", "ended"])(`sends an attachment to a remote %s ${kind} session`, async (state) => {
+        const w = await consoleComposer(kind, state);
+        await w.get("textarea").setValue("check logs");
+        await paste(w);
+        const op = await send(w);
+        const agentKey = `${kind}:s-same`;
+        expect(mocks.uploadFiles).toHaveBeenCalledWith("mac-a", { agentKey }, [], [image]);
+        expect(op.agentKey).toBe(agentKey);
+        expect(op.operation).toEqual({ kind: "send", text: "check logs", files: ["upload-1"] });
+        mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: op.opId, body: { status: "delivered" } });
+        await flushPromises();
+        expect(w.get("textarea").element.value).toBe("");
+        expect(w.find(".thumb").exists()).toBe(false);
+      });
+    }
+
+    it("retries the same upload and operation after the console's acknowledgement timer expires", async () => {
+      const w = await consoleComposer();
+      await paste(w);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const first = await send(w);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(w.get('[role="alert"]').text()).toContain("timed out");
+        expect(await send(w)).toEqual(first);
+        expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["Agents", "Interject"])("reuses the operation after a daemon timeout in %s until the pasted image changes", async (view) => {
+      const w = view === "Agents" ? await consoleComposer() : await interjectComposer();
+      const button = view === "Agents" ? "button.send" : ".ij-footer .btn-primary";
+      await w.get("textarea").setValue("check logs");
+      await paste(w);
+      const first = await send(w, button);
+      const timeout = { event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" } as const;
+      mocks.emitV7(timeout);
+      await flushPromises();
+      expect(await send(w, button)).toEqual(first);
+      expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
+
+      mocks.emitV7(timeout);
+      await flushPromises();
+      await w.get(".thumb .remove").trigger("click");
+      const replacement = { ...image, data: "data:image/png;base64,AQ==" };
+      await paste(w, replacement.data);
+      const next = await send(w, button);
+      expect(mocks.uploadFiles).toHaveBeenNthCalledWith(2, "mac-a", { agentKey: first.agentKey }, [], [replacement]);
+      expect(next.opId).not.toBe(first.opId);
+      expect(next.operation).toEqual({ kind: "send", text: "check logs", files: ["upload-2"] });
+    });
+
+    it.each(["timeout", "controlUnknown", "desktopUnknown"])(
+      "keeps an unresolved %s operation until a terminal response",
+      async (reason) => {
+        const w = await consoleComposer();
+        await paste(w);
+        const first = await send(w);
+        const target = { hostId: "mac-a", opId: first.opId };
+        if (reason === "timeout") {
+          mocks.emitV7({ ...target, event: "operationError", error: "timeout" });
+        } else {
+          mocks.emitV7({ ...target, event: "interjectResult", body: { status: "rejected", reason } });
+        }
+        await flushPromises();
+        expect(await send(w)).toEqual(first);
+        mocks.emitV7({ ...target, event: "interjectResult", body: { status: "delivered" } });
+        await flushPromises();
+        await paste(w);
+        const next = await send(w);
+        expect(next.opId).not.toBe(first.opId);
+        expect(next.operation).toEqual({ kind: "send", text: "", files: ["upload-2"] });
+        expect(mocks.uploadFiles).toHaveBeenCalledTimes(2);
+      },
+    );
+  });
+
+  it("shows a local Interject submission error and leaves the draft editable", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "interject_init") return { theme: "light", lang: "en", text: "", entries: 0, attachments: [] };
+      if (cmd === "interject_submit") throw new Error("Missing attachment");
+    });
+    const w = mount(InterjectView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    await w.get("textarea").setValue("check logs");
+    await w.get(".ij-footer .btn-primary").trigger("click");
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toBe("Missing attachment");
+    expect(w.get("textarea").element.disabled).toBe(false);
+    expect(w.get("textarea").element.value).toBe("check logs");
   });
 
   describe("away banner for other Macs", () => {

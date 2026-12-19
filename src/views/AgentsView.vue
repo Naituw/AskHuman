@@ -142,10 +142,11 @@ let v7ReconnectAttempt = 0;
 let unmounted = false;
 let focusGeneration = 0;
 const transcriptWaiters = new Map<string, (page: RemoteTranscriptPage) => void>();
-const interjectWaiters = new Map<string, (result: { ok: boolean; error?: string; body?: Record<string, unknown> }) => void>();
+type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown> };
+const interjectWaiters = new Map<string, (result: InterjectResult) => void>();
 const awayWaiters = new Map<string, (results: Record<string, AwayResult>) => void>();
 const draftsByKey = ref<Record<string, string>>({});
-let pendingRemoteSend: { key: string; sig: string; opId: string; files: string[] } | null = null;
+const pendingRemoteSends = new Map<string, { sig: string; opId: string; files: string[] }>();
 
 function onDraftChange(key: string, text: string): void {
   if (!text) {
@@ -893,22 +894,23 @@ async function onRemoteSend(
   const sig = JSON.stringify({
     text,
     filePaths,
-    images: pastedImages.map((img) => `${img.filename ?? ""}:${img.data.length}`),
+    images: pastedImages.map((img) => [img.filename, img.mediaType, img.data]),
   });
   let files: string[];
   let opId: string;
-  if (pendingRemoteSend && pendingRemoteSend.key === key && pendingRemoteSend.sig === sig) {
-    files = pendingRemoteSend.files;
-    opId = pendingRemoteSend.opId;
+  const cached = pendingRemoteSends.get(key);
+  if (cached && cached.sig === sig) {
+    files = cached.files;
+    opId = cached.opId;
   } else {
     files =
       filePaths.length || pastedImages.length
         ? await v7Client.uploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
         : [];
     opId = crypto.randomUUID();
-    pendingRemoteSend = { key, sig, opId, files };
+    pendingRemoteSends.set(key, { sig, opId, files });
   }
-  const result = await new Promise<{ ok: boolean; error?: string }>((resolve, reject) => {
+  const result = await new Promise<InterjectResult>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       interjectWaiters.delete(opId);
       reject(new Error("Interject acknowledgement timed out"));
@@ -923,7 +925,7 @@ async function onRemoteSend(
         targetHost: a.hostId,
         agentKey,
         opId,
-        operation: { kind: "append", text, files },
+        operation: { kind: "send", text, files },
       })
       .catch((err) => {
         window.clearTimeout(timer);
@@ -931,9 +933,18 @@ async function onRemoteSend(
         reject(err);
       });
   });
-  pendingRemoteSend = null;
+  // Unresolved outcomes can still reach Origin or have already been delivered; keep opId for dedup retries.
+  const unresolved =
+    result.error === "timeout" ||
+    result.error === "controlUnknown" ||
+    result.error === "desktopUnknown";
+  if (pendingRemoteSends.get(key)?.opId === opId && (result.ok || !unresolved)) {
+    pendingRemoteSends.delete(key);
+  }
   if (result.ok) {
-    onDraftChange(key, "");
+    if ((draftsByKey.value[key] ?? "").trim() === text) {
+      onDraftChange(key, "");
+    }
     window.setTimeout(() => void refreshPending(), 200);
   }
   return result;

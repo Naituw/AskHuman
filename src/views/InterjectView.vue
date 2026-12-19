@@ -30,7 +30,8 @@ const remoteAgentKey = kind ? `${kind}:${session}` : session;
 const submitError = ref("");
 let v7Client: DesktopV7Client | null = null;
 let v7Off: (() => void) | null = null;
-const remoteWaiters = new Map<string, (res: { ok: boolean; error?: string; body?: Record<string, unknown> }) => void>();
+type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown> };
+const remoteWaiters = new Map<string, (res: InterjectResult) => void>();
 let pendingRemoteRetry: { sig: string; opId: string; files: string[] } | null = null;
 
 const text = ref("");
@@ -66,7 +67,7 @@ async function send(): Promise<void> {
       const sig = JSON.stringify({
         trimmed,
         paths: attachments.filePaths.value,
-        images: attachments.pastedImages.value.map((img) => `${img.filename ?? ""}:${img.data.length}`),
+        images: attachments.pastedImages.value.map((img) => [img.filename, img.mediaType, img.data]),
         clear: !hasContent,
         replace: hasContent && pendingEntries.value > 0 && !attachments.hasAttachments.value,
       });
@@ -91,7 +92,7 @@ async function send(): Promise<void> {
         : pendingEntries.value > 0 && files.length === 0
         ? { kind: "replace", text: trimmed }
         : { kind: "send", text: trimmed, files };
-      const res = await new Promise<{ ok: boolean; error?: string }>((resolve, reject) => {
+      const res = await new Promise<InterjectResult>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           remoteWaiters.delete(opId);
           reject(new Error("Interject timed out"));
@@ -108,7 +109,11 @@ async function send(): Promise<void> {
             reject(err);
           });
       });
-      pendingRemoteRetry = null;
+      const unresolved =
+        res.error === "timeout" ||
+        res.error === "controlUnknown" ||
+        res.error === "desktopUnknown";
+      if (res.ok || !unresolved) pendingRemoteRetry = null;
       if (!res.ok) {
         submitError.value = res.error || "Remote interject rejected";
         sending.value = false;
@@ -130,7 +135,7 @@ async function send(): Promise<void> {
     );
     // 后端提交后即关窗；此处无需善后。
   } catch (err) {
-    console.warn("interject submit failed", err);
+    submitError.value = err instanceof Error ? err.message : String(err);
     sending.value = false;
   }
 }

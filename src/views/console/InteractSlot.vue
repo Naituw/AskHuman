@@ -114,6 +114,7 @@ function showComposer(): boolean {
   );
 }
 function placeholder(): string {
+  if (isRemote() && props.record.state !== "working" && remoteInterjectAllowed()) return t("console.messagePlaceholder");
   if (props.record.desktop?.connected) return t("desktop.message");
   return t(props.record.canMessage || direct.value ? "console.messagePlaceholder" : "console.composerPlaceholder");
 }

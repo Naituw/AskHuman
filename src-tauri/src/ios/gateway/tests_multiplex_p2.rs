@@ -758,6 +758,109 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
 }
 
 #[tokio::test(start_paused = true)]
+async fn paired_mac_retries_a_send_to_a_messageable_idle_agent_with_one_upload() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let key = "antigravity:s1";
+    let mut agent = sample_agent(key, "idle");
+    agent.can_interject = wire::CanInterject {
+        ok: true,
+        reason: None,
+    };
+    origin.host.set_agents(vec![agent]);
+    *origin.host.interject_result.lock().unwrap() = Some(InterjectResult {
+        started_control: None,
+        status: "delivered",
+        reason: None,
+        pending: 0,
+    });
+    net.ready_pair("origin", "peer").await;
+
+    let upload = crypto::new_id();
+    let bytes = b"test output";
+    net.command(
+        "peer",
+        "origin",
+        &wire::UploadBegin {
+            upload_id: upload.clone(),
+            name: "log.txt".into(),
+            mime: "text/plain".into(),
+            size: bytes.len() as u64,
+            chunks: 1,
+            sha256: crypto::sha256_hex(bytes),
+            scope: wire::UploadScope {
+                request_id: None,
+                agent_key: Some(key.into()),
+                task_id: None,
+            },
+        },
+    )
+    .await;
+    net.settle_until(|| !peer.host.remote_values(t::UPLOAD_ACK).is_empty())
+        .await;
+    peer.gateway
+        .remote_upload_chunk(&origin.mac_id, &upload, 0, bytes.to_vec())
+        .await
+        .unwrap();
+    net.settle_until(|| {
+        peer.host
+            .remote_values(t::UPLOAD_ACK)
+            .iter()
+            .any(|ack| ack["status"] == "complete")
+    })
+    .await;
+
+    let send = wire::InterjectSend {
+        client_msg_id: "continue".into(),
+        agent_key: key.into(),
+        text: "check logs".into(),
+        files: vec![upload],
+    };
+    for count in 1..=2 {
+        net.command("peer", "origin", &send).await;
+        net.settle_until(|| peer.host.remote_values(t::INTERJECT_ACK).len() == count)
+            .await;
+    }
+    let acks = peer.host.remote_values(t::INTERJECT_ACK);
+    assert_eq!(acks[0]["status"], "delivered");
+    assert_eq!(acks[1], acks[0]);
+    assert_eq!(*origin.host.interject_ids.lock().unwrap(), ["continue"]);
+    let staged = origin.host.staged.lock().unwrap();
+    assert_eq!(staged.len(), 1);
+    assert_eq!(std::fs::read(&staged[0].path).unwrap(), bytes);
+}
+
+#[tokio::test(start_paused = true)]
+async fn paired_mac_append_is_refused_for_an_idle_agent_without_a_message_channel() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let key = "claude:s1";
+    origin.host.set_agents(vec![sample_agent(key, "idle")]);
+    net.ready_pair("origin", "peer").await;
+    peer.gateway
+        .remote_queue_edit(
+            &origin.mac_id,
+            QueueEdit::Append,
+            wire::InterjectSend {
+                client_msg_id: "append".into(),
+                agent_key: key.into(),
+                text: "check logs".into(),
+                files: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    net.settle_until(|| !peer.host.remote_values(t::INTERJECT_ACK).is_empty())
+        .await;
+    let ack = &peer.host.remote_values(t::INTERJECT_ACK)[0];
+    assert_eq!(ack["status"], "rejected");
+    assert_eq!(ack["reason"], "notWorking");
+    assert!(origin.host.interjects.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn lost_answer_ack_replays_after_peer_restart_without_a_second_decision() {
     let mut net = TestMultiplex::new(&["origin", "peer"]).await;
     net.ready_pair("origin", "peer").await;

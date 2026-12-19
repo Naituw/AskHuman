@@ -127,6 +127,29 @@ describe("local working-session interjects", () => {
 });
 
 describe("InteractSlot composer", () => {
+  it.each(["idle", "ended"] as const)(
+    "offers a message and sends it remotely when an %s session allows interjection",
+    async (state) => {
+      const remoteSend = vi.fn(async () => ({ ok: true }));
+      const wrapper = mount(InteractSlot, {
+        props: {
+          record: { ...record, state, hostId: "mac-a", canInterject: { ok: true } },
+          hostOnline: true, remoteSend, submitBareEnter: true, pendingText: "",
+          pendingCount: 0, pendingAttachmentCount: 0, newTaskSupported: false,
+        },
+        global: { plugins: [i18n] },
+      });
+      const input = wrapper.get("textarea");
+      expect(input.attributes("placeholder")).toBe(i18n.global.t("console.messagePlaceholder"));
+      await input.setValue("continue");
+      await wrapper.get(".send").trigger("click");
+      await flushPromises();
+      expect(remoteSend).toHaveBeenCalledWith("continue", [], []);
+      expect(input.element.value).toBe("");
+      wrapper.unmount();
+    },
+  );
+
   it("draws one card with a text input and a vector attachment action", async () => {
     const wrapper = mount(InteractSlot, {
       props: {
