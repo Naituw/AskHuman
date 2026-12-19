@@ -3435,17 +3435,22 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
-        let expected_cwd = dunce::simplified(&fs::canonicalize(&work_dir).unwrap())
-            .to_string_lossy()
-            .to_string();
-        let observed_cwd = content
+        let expected_cwd = fs::canonicalize(&work_dir).unwrap();
+        let raw_cwd = content
             .lines()
             .find_map(|line| line.strip_prefix("CD="))
             .map(str::trim)
-            .unwrap_or("");
-        assert!(
-            observed_cwd.eq_ignore_ascii_case(&expected_cwd),
-            "expected cwd {expected_cwd}, got {observed_cwd} (raw: {content:?})"
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| panic!("missing CD= line in console child output: {content:?}"));
+        let observed_cwd = fs::canonicalize(raw_cwd).unwrap_or_else(|error| {
+            panic!("failed to canonicalize observed cwd {raw_cwd:?}: {error} (raw: {content:?})")
+        });
+        assert_eq!(
+            observed_cwd,
+            expected_cwd,
+            "expected cwd {}, got {} (raw: {content:?})",
+            expected_cwd.display(),
+            observed_cwd.display()
         );
         assert!(
             content.lines().any(|line| line.trim() == "TTY=1"),
