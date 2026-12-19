@@ -212,14 +212,22 @@ describe("inbox arrival lifecycle", () => {
     expect(view.findAll(".workspace-tools button")).toHaveLength(4);
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
   });
-  it("reveals the workspace when --inbox focus arrives before persistent mode is applied", async () => {
+  it("reveals a warm host's workspace on focus after switching to persistent mode", async () => {
     snapshot = { persistent: false, requests: [], recovered: false };
     await open();
-    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(0);
-    await emit("popup-inbox-focus", "");
-    expect(actions().filter(a => a.kind === "reveal")).toHaveLength(0);
     await emit("popup-inbox-mode", true);
+    expect(actions()).not.toContainEqual({ kind: "reveal" });
+    await emit("popup-inbox-focus", "");
     expect(actions()).toContainEqual({ kind: "reveal" });
+  });
+  it("keeps classic focus in the current round when persistent mode starts later", async () => {
+    await open();
+    await emit("popup-inbox-focus", "");
+    expect(mocks.focus).toHaveBeenCalledOnce();
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "phone" });
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_inbox_idle");
+    await emit("popup-inbox-mode", true);
+    expect(actions()).not.toContainEqual({ kind: "reveal" });
   });
   it("animates the local last submission into the empty workspace, with its row collapsing throughout", async () => {
     snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };

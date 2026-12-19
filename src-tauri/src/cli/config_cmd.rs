@@ -152,13 +152,13 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
+    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
     refresh_session_title_instructions(&prev_session_title, &cfg.session_title);
-    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
     note_background_choice(&key);
     print_line(&cfgio::t(
         lang,
@@ -241,13 +241,13 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
+    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
     refresh_session_title_instructions(&prev_session_title, &cfg.session_title);
-    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
     note_background_choice(key);
     print_line(&cfgio::t(
         lang,
@@ -420,8 +420,9 @@ mod tests {
 #[cfg(test)]
 mod persistent_inbox_launcher_tests {
     use super::*;
+    use crate::integrations::inbox_launcher::test_sync;
 
-    /// `config set experimental.persistentInbox` must sync the launcher the same way Settings
+    /// Setting or resetting `experimental.persistentInbox` must sync the launcher the same way Settings
     /// save does, and an isolated instance must not touch the real Start Menu files.
     #[test]
     fn config_set_persistent_inbox_syncs_the_launcher_and_skips_isolated_files() {
@@ -460,46 +461,36 @@ mod persistent_inbox_launcher_tests {
             .save_to(&crate::paths::config_file())
             .unwrap();
         let before = real_launcher_exists();
-        crate::integrations::inbox_launcher::test_sync::take();
+        test_sync::take();
 
-        set(
-            &["experimental.persistentInbox".into(), "true".into()],
-            Lang::En,
-        )
-        .unwrap();
+        let key = "experimental.persistentInbox";
+        set(&[key.into(), "true".into()], Lang::En).unwrap();
         assert!(
             AppConfig::load_without_secrets()
                 .experimental
                 .persistent_inbox
         );
-        assert_eq!(
-            crate::integrations::inbox_launcher::test_sync::take(),
-            vec![true]
-        );
+        assert_eq!(test_sync::take(), vec![true]);
         assert_eq!(real_launcher_exists(), before);
 
-        set(
-            &["experimental.persistentInbox".into(), "false".into()],
-            Lang::En,
-        )
-        .unwrap();
+        set(&[key.into(), "false".into()], Lang::En).unwrap();
         assert!(
             !AppConfig::load_without_secrets()
                 .experimental
                 .persistent_inbox
         );
-        assert_eq!(
-            crate::integrations::inbox_launcher::test_sync::take(),
-            vec![false]
-        );
+        assert_eq!(test_sync::take(), vec![false]);
         assert_eq!(real_launcher_exists(), before);
 
-        set(
-            &["experimental.persistentInbox".into(), "false".into()],
-            Lang::En,
-        )
-        .unwrap();
-        assert!(crate::integrations::inbox_launcher::test_sync::take().is_empty());
+        set(&[key.into(), "false".into()], Lang::En).unwrap();
+        assert!(test_sync::take().is_empty());
+
+        set(&[key.into(), "true".into()], Lang::En).unwrap();
+        unset(&[key.into()], Lang::En).unwrap();
+        assert_eq!(test_sync::take(), vec![true, false]);
+        unset(&[key.into()], Lang::En).unwrap();
+        assert!(test_sync::take().is_empty());
+        assert_eq!(real_launcher_exists(), before);
     }
 
     fn real_launcher_exists() -> bool {

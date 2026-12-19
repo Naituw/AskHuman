@@ -2079,60 +2079,61 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
         return;
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        std::env::set_var("DISPLAY", ":0");
-    }
+    let connect_idle = |state: &ServerState| {
+        let mut host = state.popup_inbox.lock().unwrap();
+        let lease = host.start().unwrap();
+        let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        host.connect(&lease.token, sender).unwrap();
+        assert!(matches!(
+            messages.try_recv().unwrap(),
+            ServerMsg::PopupHostAccepted { .. }
+        ));
+        messages
+    };
 
     let directory = tempfile::tempdir().unwrap();
     let state = test_state(directory.path());
-    let mut config = AppConfig::default();
-    config.general.popup_prewarm = false;
-    config.experimental.agent_notes = true;
-    config.session_title.enabled = Some(true);
-    config.experimental.persistent_inbox = false;
+    let mut config = state.config_snapshot();
+    assert!(!config.experimental.persistent_inbox);
     std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
     config.save_to(&crate::paths::config_file()).unwrap();
-    *state.config.lock().unwrap() = config.clone();
     state.draining.store(false, Ordering::SeqCst);
-
-    let lease = state.popup_inbox.lock().unwrap().start().unwrap();
-    let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
-    state
-        .popup_inbox
-        .lock()
-        .unwrap()
-        .connect(&lease.token, sender)
-        .unwrap();
-    assert!(matches!(
-        messages.try_recv().unwrap(),
-        ServerMsg::PopupHostAccepted { .. }
-    ));
-    // macOS rebuilds an idle host when persistent mode changes, so the title bar can match the
-    // new window. An open workspace keeps that host, which is the process `--inbox` must focus
-    // before the file watcher reloads config.
-    state.popup_inbox.lock().unwrap().workspace_open = true;
+    let mut messages = connect_idle(&state);
 
     config.experimental.persistent_inbox = true;
     config.save_to(&crate::paths::config_file()).unwrap();
     assert!(open_inbox(&state, None).await);
 
-    let first = messages
-        .try_recv()
-        .expect("ConfigChanged before FocusPopup");
+    let first = messages.try_recv().unwrap();
     assert!(
         matches!(first, ServerMsg::ConfigChanged { ref general } if general["persistentInbox"] == true),
         "expected ConfigChanged with persistentInbox, got {first:?}"
     );
-    let focused = messages.try_recv().expect("FocusPopup after ConfigChanged");
-    assert!(
-        matches!(
-            focused,
-            ServerMsg::FocusPopup {
-                ref request_id,
-                settings_tab: None
-            } if request_id.is_empty()
-        ),
-        "expected empty FocusPopup, got {focused:?}"
-    );
+    let next = messages.try_recv().unwrap();
+    #[cfg(not(target_os = "macos"))]
+    assert!(matches!(
+        next,
+        ServerMsg::FocusPopup { request_id, settings_tab: None } if request_id.is_empty()
+    ));
+    #[cfg(target_os = "macos")]
+    {
+        // The replacement host must rebuild the title bar before taking the queued focus.
+        assert!(matches!(next, ServerMsg::PopupHostShutdown));
+        let mut host = state.popup_inbox.lock().unwrap();
+        assert_eq!(host.take_focus().as_deref(), Some(""));
+    }
+
+    // An idle host connected after the refresh would see any duplicate broadcast or recycle.
+    let state = test_state(directory.path());
+    config.experimental.agent_notes = false;
+    config.experimental.inbox_raise_on_ask = true;
+    config.experimental.inbox_mini_style = crate::config::InboxMiniStyle::Line;
+    config.experimental.inbox_system_notifications = false;
+    config.save_to(&crate::paths::config_file()).unwrap();
+    refresh_inbox_config_from_disk(&state);
+    assert!(state.config_snapshot().experimental.agent_notes);
+    let mut messages = connect_idle(&state);
+    on_config_changed(&state).await;
+    assert!(!state.config_snapshot().experimental.agent_notes);
+    assert!(messages.try_recv().is_err());
 }

@@ -915,10 +915,8 @@ pub(super) fn recycle_inbox(state: &Arc<ServerState>) {
 /// The existing focus command with no target means "return to the workspace".
 /// Use the same generation and cold-start reservation as a real request, without a fake row.
 pub(super) async fn open_inbox(state: &Arc<ServerState>, settings_tab: Option<String>) -> bool {
-    // `config set` can be followed immediately by `--inbox`. The file watcher waits 300ms of
-    // silence before reloading, so apply the disk config here and let ConfigChanged reach the
-    // host before FocusPopup.
-    on_config_changed(state).await;
+    // `--inbox` can follow `config set` before the debounced watcher delivers the new mode.
+    refresh_inbox_config_from_disk(state);
     if !has_display()
         || state.draining.load(Ordering::SeqCst)
         || state.closing.load(Ordering::SeqCst)

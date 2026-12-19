@@ -1140,9 +1140,9 @@ impl Inbox {
                 if let Some(tab) = settings_tab {
                     self.open_settings(app, tab);
                 } else {
-                    // `--inbox` may arrive before the daemon's ConfigChanged. Disk already has
-                    // the new persistent flag, so settle that mode before delivering focus.
-                    self.apply_disk_persistent(app);
+                    if request_id.is_empty() {
+                        self.apply_disk_persistent(app);
+                    }
                     self.request_focus(app, request_id);
                 }
             }
