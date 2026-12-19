@@ -12,7 +12,7 @@ use std::{
   time::Instant,
 };
 
-use cairo::{RectangleInt, Region};
+use cairo::Region;
 use crossbeam_channel::SendError;
 use gdk::{Cursor, CursorType, EventKey, EventMask, ScrollDirection, WindowEdge, WindowState};
 use gio::Cancellable;
@@ -450,7 +450,8 @@ impl<T: 'static> EventLoop<T> {
             }
           }
           WindowRequest::CursorIgnoreEvents(ignore) => {
-            apply_cursor_ignore_events(&window, ignore);
+            let region = ignore.then(Region::create);
+            window.input_shape_combine_region(region.as_ref());
           }
           WindowRequest::ProgressBarState(_) => unreachable!(),
           WindowRequest::BadgeCount(_, _) => unreachable!(),
@@ -1300,26 +1301,5 @@ impl ResizeDirection {
       ResizeDirection::SouthWest => WindowEdge::SouthWest,
       ResizeDirection::West => WindowEdge::West,
     }
-  }
-}
-
-/// Apply click-through on a GTK window.
-///
-/// `gtk_widget_get_window` returns `None` until the widget is realized. Hidden windows created
-/// with `visible(false)` are typically unrealized, so the previous `unwrap` aborted the process
-/// when a caller asked to ignore cursor events before the first show. Realize first, then apply
-/// the input shape when a `GdkWindow` exists. A missing native window is left unchanged rather
-/// than panicking; the caller can apply the same request again after `show`.
-fn apply_cursor_ignore_events(window: &gtk::Window, ignore: bool) {
-  if window.window().is_none() {
-    window.realize();
-  }
-  if ignore {
-    if let Some(gdk_window) = window.window() {
-      let empty_region = Region::create_rectangle(&RectangleInt::new(0, 0, 1, 1));
-      gdk_window.input_shape_combine_region(&empty_region, 0, 0);
-    }
-  } else {
-    window.input_shape_combine_region(None);
   }
 }

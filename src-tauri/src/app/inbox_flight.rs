@@ -281,10 +281,6 @@ impl Flight {
         *self.0.lock().unwrap() = plans;
         if previous.is_empty() {
             window.show()?;
-            // Linux tao can only set the input shape after the hidden overlay is realized.
-            // Showing maps the window, so apply click-through again in case the first request
-            // ran before a GdkWindow existed.
-            window.set_ignore_cursor_events(true)?;
         }
         self.sync(app)
     }

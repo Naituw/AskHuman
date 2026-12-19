@@ -1927,15 +1927,19 @@ mod tests {
             width: 554.0,
             height: 614.0,
         };
-        let adopted = frame_when_entering_persistent(classic, (806.0, 620.0));
+        let mut sim = Sim::new();
+        sim.run(Request::default());
+        let preferred_main = sim.geometry.preferred_main;
+        sim.geometry.workspace = true;
+        sim.frame = frame_when_entering_persistent(classic, (806.0, 620.0));
+        let layout = sim.run(workspace_preview(false));
+        let frame = layout.frame;
         assert_eq!(
-            (adopted.x, adopted.y, adopted.width, adopted.height),
+            (frame.x, frame.y, frame.width, frame.height),
             (40.0, 50.0, 806.0, 620.0)
         );
-        let (main, sidebar, _) = workspace_regions(classic.width, 240.0, false, 560.0);
-        assert_eq!((main, sidebar), (554.0, 0.0));
-        let (main, sidebar, _) = workspace_regions(adopted.width, 240.0, false, 560.0);
-        assert_eq!((main, sidebar), (560.0, 240.0));
+        assert_eq!((layout.main_width, layout.sidebar_width), (560.0, 240.0));
+        assert_eq!(sim.geometry.preferred_main, preferred_main);
     }
 
     #[test]
