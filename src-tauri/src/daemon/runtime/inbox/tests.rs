@@ -2108,6 +2108,10 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
         messages.try_recv().unwrap(),
         ServerMsg::PopupHostAccepted { .. }
     ));
+    // macOS rebuilds an idle host when persistent mode changes, so the title bar can match the
+    // new window. An open workspace keeps that host, which is the process `--inbox` must focus
+    // before the file watcher reloads config.
+    state.popup_inbox.lock().unwrap().workspace_open = true;
 
     config.experimental.persistent_inbox = true;
     config.save_to(&crate::paths::config_file()).unwrap();
@@ -2120,11 +2124,15 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
         matches!(first, ServerMsg::ConfigChanged { ref general } if general["persistentInbox"] == true),
         "expected ConfigChanged with persistentInbox, got {first:?}"
     );
-    assert!(matches!(
-        messages.try_recv().unwrap(),
-        ServerMsg::FocusPopup {
-            request_id,
-            settings_tab: None
-        } if request_id.is_empty()
-    ));
+    let focused = messages.try_recv().expect("FocusPopup after ConfigChanged");
+    assert!(
+        matches!(
+            focused,
+            ServerMsg::FocusPopup {
+                ref request_id,
+                settings_tab: None
+            } if request_id.is_empty()
+        ),
+        "expected empty FocusPopup, got {focused:?}"
+    );
 }
