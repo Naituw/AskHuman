@@ -283,6 +283,9 @@ impl<T: 'static> EventLoop<T> {
 
     let mut taskbar = TaskbarIndicator::new();
     let is_wayland = window_target.is_wayland();
+    let is_x11 = window_target.display.backend().is_x11();
+    let ignored_cursor_windows: Rc<RefCell<HashSet<WindowId>>> =
+      Rc::new(RefCell::new(HashSet::new()));
 
     // Receive portal events
     #[cfg(feature = "dbus")]
@@ -450,6 +453,11 @@ impl<T: 'static> EventLoop<T> {
             }
           }
           WindowRequest::CursorIgnoreEvents(ignore) => {
+            if ignore {
+              ignored_cursor_windows.borrow_mut().insert(id);
+            } else {
+              ignored_cursor_windows.borrow_mut().remove(&id);
+            }
             let region = ignore.then(Region::create);
             window.input_shape_combine_region(region.as_ref());
           }
@@ -659,7 +667,9 @@ impl<T: 'static> EventLoop<T> {
             });
 
             let tx_clone = event_tx.clone();
+            let ignored = ignored_cursor_windows.clone();
             window.connect_destroy(move |_| {
+              ignored.borrow_mut().remove(&id);
               if let Err(e) = tx_clone.send(Event::WindowEvent {
                 window_id: RootWindowId(id),
                 event: WindowEvent::Destroyed,
@@ -670,6 +680,21 @@ impl<T: 'static> EventLoop<T> {
                 );
               }
             });
+
+            if is_x11 {
+              // Reparenting X11 window managers such as xfwm4 only copy client
+              // ShapeInput onto their frame on ShapeNotify after framing.
+              // Re-apply the empty input region on MapNotify (map-event) so
+              // click-through requested before show propagates without a race.
+              let ignored = ignored_cursor_windows.clone();
+              window.connect_map_event(move |window, _| {
+                if window.is_mapped() && ignored.borrow().contains(&id) {
+                  let region = Region::create();
+                  window.input_shape_combine_region(Some(&region));
+                }
+                glib::Propagation::Proceed
+              });
+            }
 
             let tx_clone = event_tx.clone();
             window.connect_enter_notify_event(move |_, _| {
