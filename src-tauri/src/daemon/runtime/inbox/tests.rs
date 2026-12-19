@@ -2044,3 +2044,80 @@ async fn adopted_reloadable_host_receives_outdated_and_hands_off_on_reload() {
     assert_eq!(host.generation(), Some(8));
     assert_eq!(host.requests().len(), 1);
 }
+
+/// `--inbox` right after enabling persistent mode must not wait for the 300ms config watcher.
+#[tokio::test]
+async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
+    const CHILD: &str = "ASKHUMAN_TEST_OPEN_INBOX_CONFIG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let state = home.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "daemon::server_impl::inbox::tests::open_inbox_applies_a_just_written_persistent_flag_before_focus",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", &home)
+            .env(
+                crate::development::routing::TARGET_ENV,
+                crate::development::testkit::isolated_target_json(&state),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = test_state(directory.path());
+    let mut config = AppConfig::default();
+    config.general.popup_prewarm = false;
+    config.experimental.agent_notes = true;
+    config.session_title.enabled = Some(true);
+    config.experimental.persistent_inbox = false;
+    std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
+    config.save_to(&crate::paths::config_file()).unwrap();
+    *state.config.lock().unwrap() = config.clone();
+    state.draining.store(false, Ordering::SeqCst);
+
+    let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+    let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    state
+        .popup_inbox
+        .lock()
+        .unwrap()
+        .connect(&lease.token, sender)
+        .unwrap();
+    assert!(matches!(
+        messages.try_recv().unwrap(),
+        ServerMsg::PopupHostAccepted { .. }
+    ));
+
+    config.experimental.persistent_inbox = true;
+    config.save_to(&crate::paths::config_file()).unwrap();
+    assert!(open_inbox(&state, None).await);
+
+    let first = messages
+        .try_recv()
+        .expect("ConfigChanged before FocusPopup");
+    assert!(
+        matches!(first, ServerMsg::ConfigChanged { ref general } if general["persistentInbox"] == true),
+        "expected ConfigChanged with persistentInbox, got {first:?}"
+    );
+    assert!(matches!(
+        messages.try_recv().unwrap(),
+        ServerMsg::FocusPopup {
+            request_id,
+            settings_tab: None
+        } if request_id.is_empty()
+    ));
+}

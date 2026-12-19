@@ -66,6 +66,9 @@ const requests = ref<PopupInboxRequest[]>([]);
 const sessionTitles = new Map<string, string>();
 const groupOrder = ref<string[]>([]);
 const persistent = ref(false);
+/// `--inbox` can deliver an empty focus while this page is still in the classic popup. Keep that
+/// open request until persistent mode is applied, then reveal the workspace.
+let pendingWorkspaceOpen: string | null = null;
 const raiseOnAsk = ref(false);
 const systemNotifications = ref(false);
 provide(workspaceKey, persistent);
@@ -2024,8 +2027,12 @@ async function openWorkspaceTarget(id: string) {
 }
 function focusInbox(id: string) {
   void enqueue(async () => {
-    if (!id && !persistent.value) id = active.value ?? requests.value[0]?.requestId ?? "";
+    if (!id && !persistent.value) {
+      pendingWorkspaceOpen = id;
+      id = active.value ?? requests.value[0]?.requestId ?? "";
+    }
     if (!id && !persistent.value) return;
+    if (persistent.value) pendingWorkspaceOpen = null;
     if (id && (terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
     if (id && settingsTarget.value && !await leaveSettings()) return;
     const current = pageCancel.value;
@@ -2445,7 +2452,15 @@ onMounted(async () => {
       if (loadingInitialSnapshot.value) beginSettings(payload);
       else void enqueue(() => showSettings(payload));
     }),
-    listen<boolean>("popup-inbox-mode", event => { setWorkspace(event.payload); }),
+    listen<boolean>("popup-inbox-mode", event => {
+      const reopen = pendingWorkspaceOpen !== null || mainOpen.value;
+      setWorkspace(event.payload);
+      if (event.payload && reopen) {
+        const id = pendingWorkspaceOpen ?? "";
+        pendingWorkspaceOpen = null;
+        focusInbox(id);
+      }
+    }),
     listen<string>("popup-mini-hover", ({ payload }) => {
       if (!persistent.value) return;
       if (!payload) { springBackMini(); return; }
@@ -2513,6 +2528,8 @@ onMounted(async () => {
     setWorkspace(true);
     if (!settingsTarget.value && snapshot.settingsTab != null) beginSettings(snapshot.settingsTab);
     mainOpen.value = snapshot.focusedRequestId != null || !!snapshot.restoreFocus || !!snapshot.reloadView?.workspace?.open;
+  } else if (snapshot.focusedRequestId != null) {
+    pendingWorkspaceOpen = snapshot.focusedRequestId;
   }
   updating.value = snapshot.updating ?? false;
   hostOutdated.value = snapshot.outdated ?? false;

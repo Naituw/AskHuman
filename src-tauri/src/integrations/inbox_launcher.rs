@@ -5,6 +5,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 pub fn sync(enabled: bool) -> io::Result<()> {
+    #[cfg(test)]
+    test_sync::record(enabled);
     if crate::development::routing::keychain_withheld() {
         return Ok(());
     }
@@ -297,6 +299,97 @@ fn install(_: &Path, exe: &Path, enabled: bool) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other("Cannot create AskHuman shortcut"))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_sync {
+    use std::sync::Mutex;
+
+    static CALLS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(enabled: bool) {
+        CALLS.lock().unwrap().push(enabled);
+    }
+
+    pub(crate) fn take() -> Vec<bool> {
+        std::mem::take(&mut *CALLS.lock().unwrap())
+    }
+}
+
+#[cfg(test)]
+mod isolated_tests {
+    use super::*;
+
+    /// Isolated instances must not create or remove the real Start Menu / Applications launcher.
+    #[test]
+    fn isolated_sync_leaves_the_real_launcher_untouched() {
+        const CHILD: &str = "ASKHUMAN_TEST_INBOX_LAUNCHER_ISOLATED_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().canonicalize().unwrap();
+            let state = home.join("state");
+            std::fs::create_dir(&state).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integrations::inbox_launcher::isolated_tests::isolated_sync_leaves_the_real_launcher_untouched",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &home)
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&state),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert!(crate::development::routing::keychain_withheld());
+        let before = launcher_fingerprint();
+        sync(true).unwrap();
+        sync(false).unwrap();
+        assert_eq!(test_sync::take(), vec![true, false]);
+        assert_eq!(launcher_fingerprint(), before);
+    }
+
+    fn launcher_fingerprint() -> Option<(bool, Option<std::time::SystemTime>)> {
+        let path = real_launcher_path()?;
+        let meta = std::fs::metadata(&path).ok();
+        Some((path.exists(), meta.and_then(|m| m.modified().ok())))
+    }
+
+    fn real_launcher_path() -> Option<std::path::PathBuf> {
+        #[cfg(target_os = "windows")]
+        {
+            let app_data = dirs::data_dir()?;
+            Some(app_data.join("Microsoft/Windows/Start Menu/Programs/AskHuman Inbox.lnk"))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Some(
+                crate::paths::account::home()
+                    .ok()?
+                    .join("Applications/AskHuman Inbox.app"),
+            )
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let base = dirs::data_dir()?;
+            Some(base.join("applications/askhuman-inbox.desktop"))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
     }
 }
 
