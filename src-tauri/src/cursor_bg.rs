@@ -27,17 +27,18 @@ use uuid::Uuid;
 
 mod handback;
 
+const STARTING_FILE: &str = "starting.json";
 const META_FILE: &str = "meta.json";
 const EXIT_FILE: &str = "exit.json";
 const OUTPUT_FILE: &str = "output.log";
 const CURSOR_FILE: &str = "cursor.offset";
 
 const DEFAULT_WAIT_MS: u64 = 10_000;
-const MAX_WAIT_MS: u64 = 20_000;
+const MAX_WAIT_MS: u64 = 30 * 60 * 1_000;
 const DEFAULT_STOP_GRACE_MS: u64 = 3_000;
 const MAX_STOP_GRACE_MS: u64 = 10_000;
 const CLEAN_TOTAL_GRACE_MS: u64 = 1_500;
-const SHIM_START_WAIT_MS: u64 = 1_500;
+const SHIM_START_WAIT_MS: u64 = 5_000;
 
 const MAX_INCREMENTAL_BYTES: usize = 16 * 1024;
 const MAX_ALL_BYTES: usize = 32 * 1024;
@@ -72,14 +73,22 @@ struct JobExit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JobLifecycleState {
+    Starting,
+    StartFailed,
     Running,
     Exited,
     Killed,
 }
 
 impl JobLifecycleState {
+    fn is_active(self) -> bool {
+        matches!(self, Self::Starting | Self::Running)
+    }
+
     fn as_str(self) -> &'static str {
         match self {
+            Self::Starting => "starting",
+            Self::StartFailed => "start_failed",
             Self::Running => "running",
             Self::Exited => "exited",
             Self::Killed => "killed",
@@ -171,6 +180,7 @@ USAGE:
   AskHuman __bg status [<job_id>] [--session <sid>] [--tail <N> | --all]
   AskHuman __bg list [--session <sid>]
   AskHuman __bg wait <job_id> [--session <sid>] [--timeout-ms <ms> | --timeout <secs>] [--until <regex>]
+      Wait timeout defaults to 10s and is capped at 30m (1800s / 1800000ms).
   AskHuman __bg stop <job_id> [--session <sid>] [--grace-ms <ms>]
   AskHuman __bg kill <job_id> [--session <sid>]
   AskHuman __bg clean [--session <sid>]"
@@ -685,41 +695,115 @@ fn cmd_start(base_state_dir: &Path, args: &[String]) -> i32 {
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
-    if let Err(err) = cmd.spawn() {
-        eprintln!("failed to spawn detached shim: {err}");
-        return 1;
-    }
-
-    let meta_path = job_dir.join(META_FILE);
-    let deadline = Instant::now() + Duration::from_millis(SHIM_START_WAIT_MS);
-    let meta = loop {
-        if let Some(m) = read_json::<JobMeta>(&meta_path) {
-            break Some(m);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("failed to spawn detached shim: {err}");
+            return 1;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break None;
-        }
-        let slice = remaining.min(Duration::from_millis(50));
-        let _ = rx.recv_timeout(slice);
     };
-
-    let Some(meta) = meta else {
-        eprintln!(
-            "timed out waiting for job {} metadata in {}",
-            job_id,
-            job_dir.display()
-        );
-        return 1;
+    let deadline = Instant::now() + Duration::from_millis(SHIM_START_WAIT_MS);
+    let shim_pid = child.id();
+    let starting = JobMeta {
+        job_id,
+        session_id,
+        label: parsed.label,
+        command: parsed.exec_spec.display_command(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        // setsid / CREATE_NEW_PROCESS_GROUP makes the shim the group leader at spawn.
+        pid: shim_pid,
+        pgid: shim_pid,
+        started_at_ms: now_ms(),
+        process_start_sig: process_start_signature(shim_pid),
+    };
+    let (meta, state) = match register_shim(&job_dir, starting, &mut child, &rx, deadline) {
+        Ok(job) => job,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
     };
 
     let output_path = job_dir.join(OUTPUT_FILE);
-    let (state, _, _) = inspect_job_state(&job_dir, &meta);
     println!("job_id: {}", meta.job_id);
     println!("state: {}", state.as_str());
     println!("pid: {}", meta.pid);
     println!("output_file: {}", output_path.display());
     0
+}
+
+type JobEvents = std::sync::mpsc::Receiver<notify::Result<notify::Event>>;
+
+fn wait_for_job_event(events: &JobEvents, remaining: Duration, slice_ms: u64) {
+    if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+        events.recv_timeout(remaining.min(Duration::from_millis(slice_ms)))
+    {
+        // A failed watcher drops its sender, so recv_timeout no longer blocks.
+        std::thread::sleep(remaining.min(Duration::from_millis(200)));
+    }
+}
+
+fn register_shim(
+    job_dir: &Path,
+    starting: JobMeta,
+    child: &mut std::process::Child,
+    events: &JobEvents,
+    deadline: Instant,
+) -> Result<(JobMeta, JobLifecycleState), String> {
+    let marker = job_dir.join(STARTING_FILE);
+    let recorded = atomic_write_json(&marker, &starting);
+    match await_shim_start(job_dir, child, events, deadline) {
+        Ok(Some(meta)) => {
+            // A fast shim can publish before we write the starting record.
+            let _ = std::fs::remove_file(marker);
+            let (state, _, _) = inspect_job_state(job_dir, &meta);
+            Ok((meta, state))
+        }
+        Ok(None) => {
+            if let Err(err) = recorded {
+                // Neither record is available to status, stop or end-of-turn cleanup.
+                if !send_force_kill(&starting) {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+                return Err(format!(
+                    "failed to register job {}: cannot write {STARTING_FILE} ({err}) and no {META_FILE} appeared",
+                    starting.job_id
+                ));
+            }
+            Ok((starting, JobLifecycleState::Starting))
+        }
+        // A concurrent stop may still be writing exit.json against this starting record.
+        Err(err) => Err(format!("failed to start job {}: {err}", starting.job_id)),
+    }
+}
+
+fn await_shim_start(
+    job_dir: &Path,
+    child: &mut std::process::Child,
+    events: &JobEvents,
+    deadline: Instant,
+) -> Result<Option<JobMeta>, String> {
+    let meta_path = job_dir.join(META_FILE);
+    loop {
+        if let Some(meta) = read_json(&meta_path) {
+            return Ok(Some(meta));
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| format!("cannot check shim: {err}"))?
+        {
+            // A fast job can publish and exit between the read and try_wait.
+            return read_json(&meta_path)
+                .map(Some)
+                .ok_or_else(|| format!("shim exited ({status}) without writing {META_FILE}"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        wait_for_job_event(events, remaining, 50);
+    }
 }
 
 #[cfg(unix)]
@@ -903,7 +987,7 @@ fn cmd_shim(args: &[String]) -> i32 {
         process_start_sig: start_sig,
         started_at_ms: now_ms(),
     };
-    let _ = atomic_write_json(&job_dir.join(META_FILE), &meta);
+    publish_shim_meta(&job_dir, &meta);
 
     let mut child = match spawn_res {
         Ok(c) => c,
@@ -953,6 +1037,25 @@ fn cmd_shim(args: &[String]) -> i32 {
     0
 }
 
+fn publish_shim_meta(job_dir: &Path, meta: &JobMeta) {
+    if let Err(err) = atomic_write_json(&job_dir.join(META_FILE), meta) {
+        let message = format!(
+            "failed to publish {META_FILE} for job {}: {err}",
+            meta.job_id
+        );
+        eprintln!("{message}");
+        if let Ok(mut log) = OpenOptions::new()
+            .append(true)
+            .open(job_dir.join(OUTPUT_FILE))
+        {
+            let _ = writeln!(log, "{message}");
+        }
+        return;
+    }
+    // The launcher may already have returned "starting".
+    let _ = std::fs::remove_file(job_dir.join(STARTING_FILE));
+}
+
 fn write_shim_failure(
     job_dir: &Path,
     session_id: &str,
@@ -974,11 +1077,11 @@ fn write_shim_failure(
         process_start_sig: process_start_signature(pid),
         started_at_ms: now_ms(),
     };
-    let _ = atomic_write_json(&job_dir.join(META_FILE), &meta);
     let _ = std::fs::write(
         job_dir.join(OUTPUT_FILE),
         format!("shim initialization error: {error_message}\n"),
     );
+    publish_shim_meta(job_dir, &meta);
     let exit = JobExit {
         exit_code: Some(1),
         signal: None,
@@ -1102,13 +1205,37 @@ fn read_exit_record(job_dir: &Path) -> Option<JobExit> {
         .or_else(|| handback::registry::read_exit(job_dir))
 }
 
+/// Read the provisional record first: the shim publishes meta.json before removing it,
+/// so readers crossing that transition always see at least one record.
+fn read_job_meta_with_origin(job_dir: &Path) -> Option<(JobMeta, bool)> {
+    let starting = read_json::<JobMeta>(&job_dir.join(STARTING_FILE));
+    if let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
+        return Some((meta, false));
+    }
+    starting.map(|meta| (meta, true))
+}
+
+fn read_job_meta(job_dir: &Path) -> Option<JobMeta> {
+    read_job_meta_with_origin(job_dir).map(|(meta, _)| meta)
+}
+
+fn has_job_record(job_dir: &Path) -> bool {
+    job_dir.join(STARTING_FILE).exists() || job_dir.join(META_FILE).exists()
+}
+
 fn inspect_job_state(job_dir: &Path, meta: &JobMeta) -> (JobLifecycleState, Option<JobExit>, u64) {
     if let Some(exit) = read_exit_record(job_dir) {
         return finish_exit_state(meta, exit);
     }
     let elapsed = now_ms().saturating_sub(meta.started_at_ms);
+    let starting = !job_dir.join(META_FILE).exists() && job_dir.join(STARTING_FILE).exists();
     if is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
-        return (JobLifecycleState::Running, None, elapsed);
+        let state = if starting {
+            JobLifecycleState::Starting
+        } else {
+            JobLifecycleState::Running
+        };
+        return (state, None, elapsed);
     }
     // Re-read the exit record after observing the process dead: it is persisted right before the
     // process exits (`exit.json` by the shim, the `exit` file by the trap of a handed-back job), so
@@ -1116,6 +1243,9 @@ fn inspect_job_state(job_dir: &Path, meta: &JobMeta) -> (JobLifecycleState, Opti
     // guaranteed to be visible on disk.
     if let Some(exit) = read_exit_record(job_dir) {
         return finish_exit_state(meta, exit);
+    }
+    if starting && !job_dir.join(META_FILE).exists() {
+        return (JobLifecycleState::StartFailed, None, elapsed);
     }
     (JobLifecycleState::Killed, None, elapsed)
 }
@@ -1447,7 +1577,7 @@ fn cmd_status(base_state_dir: &Path, args: &[String]) -> i32 {
     };
 
     let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
-    let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) else {
+    let Some(meta) = read_job_meta(&job_dir) else {
         eprintln!(
             "job not found: {job_id} (session: {})",
             sanitize_id(&session_id)
@@ -1481,7 +1611,7 @@ fn list_session_jobs(base_state_dir: &Path, session_id: &str) -> i32 {
         for entry in entries.flatten() {
             let job_dir = entry.path();
             if job_dir.is_dir() {
-                if let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
+                if let Some(meta) = read_job_meta(&job_dir) {
                     jobs.push((job_dir, meta));
                 }
             }
@@ -1522,101 +1652,100 @@ fn list_session_jobs(base_state_dir: &Path, session_id: &str) -> i32 {
 
 // ===== Subcommand: wait =====
 
-enum WaitOutcome {
-    Matched {
-        state: JobLifecycleState,
-        exit: Option<JobExit>,
-        elapsed_ms: u64,
-        output: ReadOutputResult,
-    },
-    Finished {
-        state: JobLifecycleState,
-        exit: Option<JobExit>,
-        elapsed_ms: u64,
-        output: ReadOutputResult,
-    },
-    TimedOut {
-        elapsed_ms: u64,
-        output: ReadOutputResult,
-    },
+#[derive(PartialEq, Eq)]
+enum WaitReason {
+    Matched,
+    Finished,
+    TimedOut,
 }
 
-fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
-    let mut session: Option<String> = None;
-    let mut job_id: Option<String> = None;
-    let mut timeout_ms: u64 = DEFAULT_WAIT_MS;
-    let mut until_pattern: Option<String> = None;
-    let mut idx = 0usize;
+struct WaitOutcome {
+    reason: WaitReason,
+    state: JobLifecycleState,
+    exit: Option<JobExit>,
+    elapsed_ms: u64,
+}
+
+struct WaitArgs {
+    session: Option<String>,
+    job_id: String,
+    requested_timeout_ms: Option<u64>,
+    until_pattern: Option<String>,
+}
+
+impl WaitArgs {
+    fn effective_timeout_ms(&self) -> u64 {
+        self.requested_timeout_ms
+            .unwrap_or(DEFAULT_WAIT_MS)
+            .min(MAX_WAIT_MS)
+    }
+}
+
+fn parse_wait_args(args: &[String]) -> Result<WaitArgs, String> {
+    let mut session = None;
+    let mut job_id = None;
+    let mut requested_timeout_ms = None;
+    let mut until_pattern = None;
+    let mut idx = 0;
 
     while idx < args.len() {
         let arg = &args[idx];
         match flag_key(arg) {
-            "--session" => match parse_flag_value(args, &mut idx, "--session") {
-                Ok(val) => session = Some(val),
-                Err(err) => {
-                    eprintln!("{err}");
-                    return 2;
-                }
-            },
-            "--timeout-ms" => match parse_flag_value(args, &mut idx, "--timeout-ms") {
-                Ok(val) => match val.parse::<u64>() {
-                    Ok(ms) => timeout_ms = ms.min(MAX_WAIT_MS),
-                    Err(_) => {
-                        eprintln!("invalid --timeout-ms value: {val}");
-                        return 2;
-                    }
-                },
-                Err(err) => {
-                    eprintln!("{err}");
-                    return 2;
-                }
-            },
-            "--timeout" => match parse_flag_value(args, &mut idx, "--timeout") {
-                Ok(val) => match val.parse::<f64>() {
-                    Ok(secs) if secs.is_finite() && secs >= 0.0 => {
-                        timeout_ms = ((secs * 1000.0) as u64).min(MAX_WAIT_MS);
-                    }
-                    _ => {
-                        eprintln!("invalid --timeout value: {val}");
-                        return 2;
-                    }
-                },
-                Err(err) => {
-                    eprintln!("{err}");
-                    return 2;
-                }
-            },
-            "--until" => match parse_flag_value(args, &mut idx, "--until") {
-                Ok(val) => until_pattern = Some(val),
-                Err(err) => {
-                    eprintln!("{err}");
-                    return 2;
-                }
-            },
-            "--help" | "-h" => {
-                print_help();
-                return 0;
+            "--session" => session = Some(parse_flag_value(args, &mut idx, "--session")?),
+            "--until" => until_pattern = Some(parse_flag_value(args, &mut idx, "--until")?),
+            "--timeout-ms" => {
+                let val = parse_flag_value(args, &mut idx, "--timeout-ms")?;
+                requested_timeout_ms = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --timeout-ms value: {val}"))?,
+                );
             }
+            "--timeout" => {
+                let val = parse_flag_value(args, &mut idx, "--timeout")?;
+                let secs = val
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|secs| secs.is_finite() && *secs >= 0.0)
+                    .ok_or_else(|| format!("invalid --timeout value: {val}"))?;
+                // Rust's float-to-integer cast saturates at u64::MAX, even if the product overflows.
+                requested_timeout_ms = Some((secs * 1_000.0) as u64);
+            }
+            "--help" | "-h" => return Err("help".into()),
             other if other.starts_with('-') => {
-                eprintln!("unknown flag for wait: {other}");
-                return 2;
+                return Err(format!("unknown flag for wait: {other}"))
             }
-            positional => {
-                if job_id.is_none() {
-                    job_id = Some(positional.to_string());
-                } else {
-                    eprintln!("unexpected extra positional argument: {positional}");
-                    return 2;
-                }
-            }
+            _ if job_id.is_none() => job_id = Some(arg.clone()),
+            _ => return Err(format!("unexpected extra positional argument: {arg}")),
         }
         idx += 1;
     }
+    Ok(WaitArgs {
+        session,
+        job_id: job_id.ok_or("missing <job_id> for wait")?,
+        requested_timeout_ms,
+        until_pattern,
+    })
+}
 
-    let Some(job_id) = job_id else {
-        eprintln!("missing <job_id> for wait");
-        return 2;
+fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
+    let parsed = match parse_wait_args(args) {
+        Ok(parsed) => parsed,
+        Err(err) if err == "help" => {
+            print_help();
+            return 0;
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
     };
+    let effective_timeout_ms = parsed.effective_timeout_ms();
+    let WaitArgs {
+        session,
+        job_id,
+        requested_timeout_ms,
+        until_pattern,
+    } = parsed;
 
     let compiled_re = match until_pattern.as_deref() {
         Some(pattern) => match Regex::new(pattern) {
@@ -1631,7 +1760,7 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
 
     let session_id = resolve_session_id(session.as_deref());
     let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
-    if !job_dir.join(META_FILE).exists() {
+    if !has_job_record(&job_dir) {
         eprintln!(
             "job not found: {job_id} (session: {})",
             sanitize_id(&session_id)
@@ -1639,66 +1768,37 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
         return 1;
     }
 
-    let Some(outcome) = wait_for_job(&job_dir, timeout_ms, compiled_re.as_ref()) else {
+    let Some(outcome) = wait_for_job(&job_dir, effective_timeout_ms, compiled_re.as_ref()) else {
         eprintln!("failed to read job metadata for {job_id}");
         return 1;
     };
 
     println!("job_id: {job_id}");
-    match outcome {
-        WaitOutcome::Matched {
-            state,
-            exit,
-            elapsed_ms,
-            output,
-        } => {
-            println!("state: {}", state.as_str());
-            println!("matched: true");
-            if let Some(ref ex) = exit {
-                if let Some(code) = ex.exit_code {
-                    println!("exit_code: {code}");
-                }
-                if let Some(sig) = ex.signal {
-                    println!("signal: {sig}");
-                }
-            }
-            println!("elapsed_ms: {elapsed_ms}");
-            print_output_files(&job_dir);
-            print_output_block(&job_dir, &output);
+    if let Some(requested) = requested_timeout_ms.filter(|&r| r > MAX_WAIT_MS) {
+        println!("requested_timeout_ms: {requested}");
+        println!("effective_timeout_ms: {effective_timeout_ms}");
+    }
+    println!("state: {}", outcome.state.as_str());
+    if outcome.reason == WaitReason::TimedOut {
+        println!("timed_out: true");
+    }
+    if compiled_re.is_some() {
+        println!("matched: {}", outcome.reason == WaitReason::Matched);
+    }
+    if let Some(ex) = outcome.exit {
+        if let Some(code) = ex.exit_code {
+            println!("exit_code: {code}");
         }
-        WaitOutcome::Finished {
-            state,
-            exit,
-            elapsed_ms,
-            output,
-        } => {
-            println!("state: {}", state.as_str());
-            if compiled_re.is_some() {
-                println!("matched: false");
-            }
-            if let Some(ref ex) = exit {
-                if let Some(code) = ex.exit_code {
-                    println!("exit_code: {code}");
-                }
-                if let Some(sig) = ex.signal {
-                    println!("signal: {sig}");
-                }
-            }
-            println!("elapsed_ms: {elapsed_ms}");
-            print_output_files(&job_dir);
-            print_output_block(&job_dir, &output);
-        }
-        WaitOutcome::TimedOut { elapsed_ms, output } => {
-            println!("state: running");
-            println!("timed_out: true");
-            if compiled_re.is_some() {
-                println!("matched: false");
-            }
-            println!("elapsed_ms: {elapsed_ms}");
-            print_output_files(&job_dir);
-            print_output_block(&job_dir, &output);
+        if let Some(sig) = ex.signal {
+            println!("signal: {sig}");
         }
     }
+    println!("elapsed_ms: {}", outcome.elapsed_ms);
+    print_output_files(&job_dir);
+    print_output_block(
+        &job_dir,
+        &read_job_output(&job_dir, OutputReadMode::Incremental),
+    );
     0
 }
 
@@ -1732,9 +1832,7 @@ fn unread_source_matches_regex(job_dir: &Path, source: OutputSource, re: &Regex)
 }
 
 fn wait_for_job(job_dir: &Path, timeout_ms: u64, until: Option<&Regex>) -> Option<WaitOutcome> {
-    let meta = read_json::<JobMeta>(&job_dir.join(META_FILE))?;
-    let capped_ms = timeout_ms.min(MAX_WAIT_MS);
-    let deadline = Instant::now() + Duration::from_millis(capped_ms);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -1746,41 +1844,36 @@ fn wait_for_job(job_dir: &Path, timeout_ms: u64, until: Option<&Regex>) -> Optio
         let _ = w.watch(job_dir, RecursiveMode::NonRecursive);
     }
 
+    let (mut meta, mut provisional) = read_job_meta_with_origin(job_dir)?;
     loop {
-        if let Some(re) = until {
-            if unread_output_matches_regex(job_dir, re) {
-                let (state, exit, elapsed_ms) = inspect_job_state(job_dir, &meta);
-                let output = read_job_output(job_dir, OutputReadMode::Incremental);
-                return Some(WaitOutcome::Matched {
-                    state,
-                    exit,
-                    elapsed_ms,
-                    output,
-                });
+        if provisional {
+            if let Some(published) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
+                meta = published;
+                provisional = false;
             }
         }
-
         let (state, exit, elapsed_ms) = inspect_job_state(job_dir, &meta);
-        if state != JobLifecycleState::Running {
-            let output = read_job_output(job_dir, OutputReadMode::Incremental);
-            return Some(WaitOutcome::Finished {
-                state,
-                exit,
-                elapsed_ms,
-                output,
-            });
-        }
-
+        let matched = state != JobLifecycleState::StartFailed
+            && until.is_some_and(|re| unread_output_matches_regex(job_dir, re));
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            let output = read_job_output(job_dir, OutputReadMode::Incremental);
-            return Some(WaitOutcome::TimedOut { elapsed_ms, output });
-        }
-
-        // Wait on filesystem events (`exit.json` or `output.log` updates); bound individual
-        // recv_timeout slices to 2s so an external `SIGKILL` without `exit.json` still resolves.
-        let slice = remaining.min(Duration::from_millis(2_000));
-        let _ = rx.recv_timeout(slice);
+        let reason = if matched {
+            WaitReason::Matched
+        } else if !state.is_active() {
+            WaitReason::Finished
+        } else if remaining.is_zero() {
+            WaitReason::TimedOut
+        } else {
+            // One watcher and deadline span startup, output and exit. Bound each receive so
+            // an external SIGKILL without an exit record still resolves.
+            wait_for_job_event(&rx, remaining, 2_000);
+            continue;
+        };
+        return Some(WaitOutcome {
+            reason,
+            state,
+            exit,
+            elapsed_ms,
+        });
     }
 }
 
@@ -1841,7 +1934,7 @@ fn cmd_stop(base_state_dir: &Path, args: &[String]) -> i32 {
     };
     let session_id = resolve_session_id(session.as_deref());
     let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
-    if !job_dir.join(META_FILE).exists() {
+    if !has_job_record(&job_dir) {
         eprintln!(
             "job not found: {job_id} (session: {})",
             sanitize_id(&session_id)
@@ -1911,7 +2004,7 @@ fn cmd_kill(base_state_dir: &Path, args: &[String]) -> i32 {
     };
     let session_id = resolve_session_id(session.as_deref());
     let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
-    if !job_dir.join(META_FILE).exists() {
+    if !has_job_record(&job_dir) {
         eprintln!(
             "job not found: {job_id} (session: {})",
             sanitize_id(&session_id)
@@ -2052,11 +2145,11 @@ fn stop_job_dir(
     job_dir: &Path,
     grace_ms: u64,
 ) -> Result<(JobLifecycleState, Option<JobExit>), String> {
-    let meta = read_json::<JobMeta>(&job_dir.join(META_FILE))
+    let meta = read_job_meta(job_dir)
         .ok_or_else(|| format!("missing metadata in {}", job_dir.display()))?;
 
     let (state, exit, _) = inspect_job_state(job_dir, &meta);
-    if state != JobLifecycleState::Running && !has_live_job_group(&meta) {
+    if !state.is_active() && !has_live_job_group(&meta) {
         return Ok((state, exit));
     }
 
@@ -2076,14 +2169,22 @@ fn stop_job_dir(
             let deadline = Instant::now() + Duration::from_millis(capped_grace);
             loop {
                 let (cur_state, cur_exit, _) = inspect_job_state(job_dir, &meta);
-                if cur_state != JobLifecycleState::Running && !has_live_job_group(&meta) {
+                if !cur_state.is_active() && !has_live_job_group(&meta) {
+                    if state == JobLifecycleState::Starting && cur_exit.is_none() {
+                        #[cfg(unix)]
+                        let signal = Some(libc::SIGTERM);
+                        #[cfg(not(unix))]
+                        let signal = None;
+                        let exit = record_killed_exit_if_missing(job_dir, signal);
+                        return Ok((JobLifecycleState::Killed, Some(exit)));
+                    }
                     return Ok((cur_state, cur_exit));
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     break;
                 }
-                let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
+                wait_for_job_event(&rx, remaining, 100);
             }
         }
     }
@@ -2105,28 +2206,27 @@ pub fn clean_session(session_id: &str) -> usize {
     clean_session_in(&crate::paths::state_dir(), session_id, CLEAN_TOTAL_GRACE_MS)
 }
 
-/// Stop all running `__bg` jobs (including detached process-group stragglers) for `session_id`
-/// under `base_state_dir` within `grace_ms` total budget, then remove the session's runtime job
-/// directory. Returns the count stopped.
+/// Stop jobs present at the start of cleanup within a shared grace period. A new job
+/// can join this session while the old process groups are shutting down.
 pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) -> usize {
     let session_dir = bg_session_dir(base_state_dir, session_id);
-    if !session_dir.exists() {
+    let Ok(entries) = std::fs::read_dir(&session_dir) else {
         return 0;
-    }
-
-    let mut running_jobs: Vec<(PathBuf, JobMeta)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&session_dir) {
-        for entry in entries.flatten() {
-            let job_dir = entry.path();
-            if !job_dir.is_dir() {
-                continue;
-            }
-            if let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
-                let (state, _, _) = inspect_job_state(&job_dir, &meta);
-                if state == JobLifecycleState::Running || has_live_job_group(&meta) {
-                    running_jobs.push((job_dir, meta));
-                }
-            }
+    };
+    let snapshot: Vec<_> = entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            let meta = read_job_meta(&path);
+            (path, meta)
+        })
+        .collect();
+    let mut running_jobs = Vec::new();
+    for (job_dir, meta) in &snapshot {
+        let Some(meta) = meta else { continue };
+        let (state, _, _) = inspect_job_state(job_dir, meta);
+        if state.is_active() || has_live_job_group(meta) {
+            running_jobs.push((job_dir, meta));
         }
     }
 
@@ -2154,8 +2254,7 @@ pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) 
                 let deadline = Instant::now() + Duration::from_millis(capped_grace);
                 loop {
                     let any_alive = running_jobs.iter().any(|(dir, meta)| {
-                        inspect_job_state(dir, meta).0 == JobLifecycleState::Running
-                            || has_live_job_group(meta)
+                        inspect_job_state(dir, meta).0.is_active() || has_live_job_group(meta)
                     });
                     if !any_alive {
                         break;
@@ -2164,7 +2263,7 @@ pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) 
                     if remaining.is_zero() {
                         break;
                     }
-                    let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
+                    wait_for_job_event(&rx, remaining, 100);
                 }
             }
         }
@@ -2174,17 +2273,30 @@ pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) 
         #[cfg(not(unix))]
         let kill_sig = None;
         for (job_dir, meta) in &running_jobs {
-            if inspect_job_state(job_dir, meta).0 == JobLifecycleState::Running
-                || has_live_job_group(meta)
-            {
+            if inspect_job_state(job_dir, meta).0.is_active() || has_live_job_group(meta) {
                 let _ = send_force_kill(meta);
                 let _ = record_killed_exit_if_missing(job_dir, kill_sig);
             }
         }
     }
 
-    let _ = std::fs::remove_dir_all(&session_dir);
+    remove_session_snapshot(&session_dir, &snapshot);
     stopped_count
+}
+
+fn remove_session_snapshot(session_dir: &Path, snapshot: &[(PathBuf, Option<JobMeta>)]) {
+    for (path, meta) in snapshot {
+        if path.is_dir() {
+            // A pending directory may have registered a job during the grace period.
+            if meta.is_none() && has_job_record(path) {
+                continue;
+            }
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let _ = std::fs::remove_dir(session_dir);
 }
 
 // ===== Cursor preToolUse Shell Denial =====
@@ -2837,6 +2949,270 @@ mod tests {
         let escape_reason = pre_tool_use_shell_denial(&fg_escape, "AskHuman")
             .expect("foreground unawaited escape must be denied");
         assert!(escape_reason.contains("AskHuman __bg start"));
+    }
+
+    #[test]
+    fn wait_timeouts_keep_the_request_and_cap_the_effective_duration() {
+        for (flags, requested, effective) in [
+            ("", None, 10_000),
+            ("--timeout=0", Some(0), 0),
+            ("--timeout 120.5", Some(120_500), 120_500),
+            ("--timeout-ms 600000", Some(600_000), 600_000),
+            ("--timeout-ms=1800000", Some(1_800_000), 1_800_000),
+            ("--timeout 99999", Some(99_999_000), MAX_WAIT_MS),
+            ("--timeout 1e30", Some(u64::MAX), MAX_WAIT_MS),
+            ("--timeout=1e308", Some(u64::MAX), MAX_WAIT_MS),
+            (
+                "--timeout 1 --timeout-ms=1800001",
+                Some(1_800_001),
+                MAX_WAIT_MS,
+            ),
+        ] {
+            let args: Vec<_> = std::iter::once("bg-1")
+                .chain(flags.split_whitespace())
+                .map(str::to_owned)
+                .collect();
+            let parsed = parse_wait_args(&args).unwrap();
+            assert_eq!(parsed.requested_timeout_ms, requested, "{flags}");
+            assert_eq!(parsed.effective_timeout_ms(), effective, "{flags}");
+        }
+        for bad in [
+            "--timeout=-1",
+            "--timeout=NaN",
+            "--timeout=inf",
+            "--timeout-ms=1.5",
+        ] {
+            assert!(parse_wait_args(&["bg-1".into(), bad.into()]).is_err());
+        }
+        assert!(help_text().contains("10s and is capped at 30m (1800s / 1800000ms)"));
+    }
+
+    fn starting_job(base: &Path, pid: u32) -> (PathBuf, JobMeta) {
+        let dir = bg_job_dir(base, "sess-1", "bg-1");
+        let meta = JobMeta {
+            job_id: "bg-1".into(),
+            session_id: "sess-1".into(),
+            label: None,
+            command: "echo ready".into(),
+            cwd: "/tmp".into(),
+            pid,
+            pgid: pid,
+            process_start_sig: process_start_signature(pid),
+            started_at_ms: now_ms(),
+        };
+        atomic_write_json(&dir.join(STARTING_FILE), &meta).unwrap();
+        (dir, meta)
+    }
+
+    #[test]
+    fn a_disconnected_job_watcher_still_waits_for_the_remaining_slice() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(tx);
+        let start = Instant::now();
+        let remaining = Duration::from_millis(5);
+        wait_for_job_event(&rx, remaining, 50);
+        assert!(start.elapsed() >= remaining);
+    }
+
+    #[test]
+    fn until_matches_unread_output_before_the_shim_publishes_metadata() {
+        let base = TempDir::new().unwrap();
+        let (dir, _) = starting_job(base.path(), std::process::id());
+        std::fs::write(dir.join(OUTPUT_FILE), "READY\n").unwrap();
+        assert!(matches!(
+            wait_for_job(&dir, 0, Some(&Regex::new("READY").unwrap())),
+            Some(WaitOutcome {
+                reason: WaitReason::Matched,
+                state: JobLifecycleState::Starting,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn cleanup_preserves_jobs_created_after_the_session_snapshot() {
+        let base = TempDir::new().unwrap();
+        let session = bg_session_dir(base.path(), "sess-1");
+        let (old, _) = starting_job(base.path(), 0);
+        let snapshot = [(old.clone(), read_job_meta(&old))];
+        let new = session.join("bg-2");
+        ensure_private_dir(&new).unwrap();
+        std::fs::write(new.join(OUTPUT_FILE), "READY").unwrap();
+        remove_session_snapshot(&session, &snapshot);
+        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read_to_string(new.join(OUTPUT_FILE)).unwrap(),
+            "READY"
+        );
+        remove_session_snapshot(&session, &[(new, None)]);
+        assert!(!session.exists());
+    }
+
+    #[test]
+    fn cleanup_preserves_a_job_registered_after_its_directory_was_snapshotted() {
+        let base = TempDir::new().unwrap();
+        let session = bg_session_dir(base.path(), "sess-1");
+        let pending = session.join("bg-1");
+        ensure_private_dir(&pending).unwrap();
+        let snapshot = [(pending.clone(), read_job_meta(&pending))];
+        assert!(snapshot[0].1.is_none());
+        starting_job(base.path(), 0);
+        remove_session_snapshot(&session, &snapshot);
+        assert_eq!(read_job_meta(&pending).unwrap().job_id, "bg-1");
+    }
+
+    #[test]
+    fn metadata_publication_failure_is_visible_in_the_job_log() {
+        let base = TempDir::new().unwrap();
+        let (dir, meta) = starting_job(base.path(), 0);
+        std::fs::create_dir(dir.join(META_FILE)).unwrap();
+        std::fs::write(dir.join(OUTPUT_FILE), "existing output\n").unwrap();
+        publish_shim_meta(&dir, &meta);
+        assert!(dir.join(STARTING_FILE).exists());
+        assert!(std::fs::read_to_string(dir.join(OUTPUT_FILE))
+            .unwrap()
+            .starts_with("existing output\nfailed to publish meta.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unregistered_shim_is_terminated_and_reaped_when_startup_expires() {
+        use std::os::unix::process::CommandExt;
+        let base = TempDir::new().unwrap();
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let (dir, meta) = starting_job(base.path(), child.id());
+        std::fs::remove_file(dir.join(STARTING_FILE)).unwrap();
+        std::fs::create_dir(dir.join(STARTING_FILE)).unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let error = register_shim(&dir, meta, &mut child, &rx, Instant::now()).unwrap_err();
+        assert!(error.contains("cannot write starting.json"));
+        assert!(!child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_starting_shim_preserves_the_killed_record_for_status() {
+        use std::os::unix::process::CommandExt;
+        for grace in [0, 500] {
+            let base = TempDir::new().unwrap();
+            let mut child = Command::new("/bin/sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let (dir, meta) = starting_job(base.path(), child.id());
+            let reaper = std::thread::spawn(move || {
+                child.wait().unwrap();
+                child
+            });
+            let (state, exit) = stop_job_dir(&dir, grace).unwrap();
+            let mut child = reaper.join().unwrap();
+            assert_eq!(state, JobLifecycleState::Killed);
+            assert!(exit.unwrap().killed_by_harness);
+            let (_tx, rx) = std::sync::mpsc::channel();
+            assert!(register_shim(&dir, meta, &mut child, &rx, Instant::now()).is_err());
+            assert_eq!(
+                inspect_job_state(&dir, &read_job_meta(&dir).unwrap()).0,
+                JobLifecycleState::Killed
+            );
+        }
+    }
+
+    #[test]
+    fn status_and_wait_recognize_a_live_start_then_the_published_job() {
+        let base = TempDir::new().unwrap();
+        let (dir, meta) = starting_job(base.path(), std::process::id());
+        let args = [
+            "bg-1".into(),
+            "--session=sess-1".into(),
+            "--timeout-ms=0".into(),
+        ];
+        assert_eq!(cmd_status(base.path(), &args[..2]), 0);
+        assert_eq!(cmd_list(base.path(), &args[1..2]), 0);
+        assert_eq!(
+            inspect_job_state(&dir, &read_job_meta(&dir).unwrap()).0,
+            JobLifecycleState::Starting
+        );
+        assert_eq!(cmd_wait(base.path(), &args), 0);
+        assert!(matches!(
+            wait_for_job(&dir, 0, None),
+            Some(WaitOutcome {
+                reason: WaitReason::TimedOut,
+                state: JobLifecycleState::Starting,
+                ..
+            })
+        ));
+
+        publish_shim_meta(&dir, &meta);
+        assert!(!dir.join(STARTING_FILE).exists());
+        assert!(matches!(
+            wait_for_job(&dir, 0, None),
+            Some(WaitOutcome {
+                reason: WaitReason::TimedOut,
+                state: JobLifecycleState::Running,
+                ..
+            })
+        ));
+        std::fs::write(dir.join(OUTPUT_FILE), "ready").unwrap();
+        assert!(matches!(
+            wait_for_job(&dir, 0, Some(&Regex::new("ready").unwrap())),
+            Some(WaitOutcome {
+                reason: WaitReason::Matched,
+                state: JobLifecycleState::Running,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn status_and_wait_report_failed_start_when_the_shim_has_gone() {
+        let base = TempDir::new().unwrap();
+        let (dir, _) = starting_job(base.path(), 0);
+        let args = [
+            "bg-1".into(),
+            "--session=sess-1".into(),
+            "--timeout=1e30".into(),
+        ];
+        assert_eq!(cmd_status(base.path(), &args[..2]), 0);
+        assert_eq!(
+            inspect_job_state(&dir, &read_job_meta(&dir).unwrap()).0,
+            JobLifecycleState::StartFailed
+        );
+        assert!(matches!(
+            wait_for_job(&dir, 0, None),
+            Some(WaitOutcome {
+                reason: WaitReason::Finished,
+                state: JobLifecycleState::StartFailed,
+                ..
+            })
+        ));
+        assert_eq!(cmd_wait(base.path(), &args), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_start_deadline_distinguishes_live_exited_and_published() {
+        let base = TempDir::new().unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let (dir, meta) = starting_job(base.path(), child.id());
+        let live = await_shim_start(&dir, &mut child, &rx, Instant::now());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(live.unwrap().is_none());
+        let failure =
+            register_shim(&dir, meta.clone(), &mut child, &rx, Instant::now()).unwrap_err();
+        assert!(failure.contains("without writing meta.json"));
+        assert_eq!(read_job_meta(&dir).unwrap().pid, child.id());
+        publish_shim_meta(&dir, &meta);
+        let published = await_shim_start(&dir, &mut child, &rx, Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(published.pid, child.id());
     }
 
     #[test]

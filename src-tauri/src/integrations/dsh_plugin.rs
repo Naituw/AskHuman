@@ -691,6 +691,100 @@ mod tests {
     }
 
     #[test]
+    fn cli_timeout_exempts_standalone_nonblocking_commands_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("check.mjs");
+        let checks = r#"
+import assert from "node:assert/strict";
+assert.equal(askHumanCommandKind('echo AskHuman && ls'), undefined);
+for (const command of [
+  'AskHuman agents title "Flash"',
+  'AskHuman todo add "First && second"',
+  "AskHuman --show-last 3 --full",
+  "AskHuman --async -m note",
+  "AskHuman --help",
+  "AskHuman daemon status",
+  "AskHuman doctor",
+  'AskHuman --caller-agent antigravity --instance isolated --home "/tmp/test home" agents title X',
+  "AskHuman --instance=dev --worktree=/repo todo add task",
+  'env LANG=C "/Applications/AskHuman" --agent-help 2>&1 | head -80',
+  "AskHuman __bg wait bg-1 --timeout 120",
+  "AskHuman --scripting-help",
+  "AskHuman --version",
+  "AskHuman config show",
+  "AskHuman away status",
+  "AskHuman channel list",
+  "AskHuman channel ios status",
+  "AskHuman dev status",
+  "AskHuman dev ask --help",
+  "AskHuman dev ask -h",
+  "AskHuman dev ask --worktree /repo --help -- 'Proceed?'",
+  "AskHuman help",
+  "AskHuman HELP todo",
+  "AskHuman status",
+  "AskHuman STATUS 2>&1 | head -80",
+  "AskHuman -m 'A | B' --no-reply",
+  "AskHuman todo add 'Show $(AskHuman -q example)'",
+  "AskHuman --no-reply --stdin <<'EOF'\nAskHuman -q example\nEOF",
+  "AskHuman --no-reply --stdin <<\"END\"\nAskHuman --whats-next\nEND",
+]) assert.equal(askHumanCommandKind(command), "nonblocking", command);
+for (const command of [
+  'AskHuman agents title "Flash"; AskHuman --agent-help',
+  'AskHuman agents title X && AskHuman -q "Proceed?"',
+  "AskHuman --whats-next; AskHuman --show-last",
+  "AskHuman --instance=system --whats-next",
+  'AskHuman "Ready?" -o yes',
+  "AskHuman -q todo",
+  'AskHuman -q "Explain --no-reply"',
+  'AskHuman --output json -q "Proceed?" --escalate "Build blocked"',
+  "AskHuman --agent-help | AskHuman --stdin",
+  "AskHuman -q '--help'",
+  "AskHuman --question '-h'",
+  "AskHuman -q 'Choose' -o '--async'",
+  "AskHuman -q 'Choose' --option '--no-reply'",
+  "AskHuman -q 'Choose' -o! '--help'",
+  "AskHuman -m '--async'",
+  "AskHuman -q 'Review?' -f '--help'",
+  "AskHuman help --whats-next",
+  "AskHuman help -q foo",
+  "AskHuman HELP -q 'Proceed?'",
+  "AskHuman status -q 'Continue?'",
+  "AskHuman channel ios test-question",
+  "AskHuman dev ask --worktree /repo -- 'Proceed?'",
+  "AskHuman -q 'Choose' --escalate -o '--async' -o 'normal'",
+  "AskHuman -q 'Choose' --escalate 'Review needed' -o '--async' -o 'normal'",
+  "AskHuman dev ask --worktree /repo -- '--help'",
+  "AskHuman -q 'Proceed?' # --no-reply",
+  "AskHuman --agent-help |& AskHuman -q go",
+  "AskHuman --agent-help & AskHuman -q go",
+  "AskHuman todo list && (AskHuman -q go)",
+  "AskHuman todo add \"$(AskHuman -q go)\"",
+  "AskHuman --stdin <<'EOF'\nAskHuman --no-reply\nEOF",
+  "AskHuman --no-reply --stdin <<'EOF'\nAskHuman --agent-help\nEOF\nAskHuman -q go",
+  "AskHuman --no-reply --stdin <<\\EOF\nnote\nEOF\nAskHuman -q go",
+  "diff <(sort a) <(sort b) && AskHuman --whats-next",
+  "AskHuman --agent-help 2>&1 | head -80 && AskHuman -q go",
+  "bash -lc 'cd /tmp && AskHuman -q \"Proceed?\"'",
+  "AskHuman -q \"Should I run \\\"mycli\\\" --help first?\"",
+  "AskHuman --instance system cursor --whats-next",
+  "AskHuman -q \"Which flags?\" --escalate=\"Cannot run --help locally\"",
+  "AskHuman --question=\"Run --help first?\"",
+]) assert.equal(askHumanCommandKind(command), "command", command);
+"#;
+        std::fs::write(&script, render(&config()).unwrap() + checks).unwrap();
+        let result = std::process::Command::new("node").arg(script).output();
+        if matches!(&result, Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+            return;
+        }
+        let output = result.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn the_cli_grant_is_the_show_last_directory_and_nothing_wider() {
         let roots = cli_writable_roots();
         assert_eq!(

@@ -333,7 +333,7 @@ fn notice(spec: &Spec, pid: u32, dir: &Path, deadline: Duration) -> String {
         "[AskHuman handback] The command is still running after {secs}s. It was NOT moved to \
          Cursor's background registry; it continues as AskHuman job {id} (pid {pid}).\n\
          Output so far is shown above; it keeps being written to {out} and {err}.\n\
-         Next: AskHuman __bg wait {id}  (waits up to 20s per call)  |  AskHuman __bg status {id}  \
+         Next: AskHuman __bg wait {id}  (default 10s, --timeout up to 30m)  |  AskHuman __bg status {id}  \
          |  AskHuman __bg stop {id}\n",
         secs = deadline.as_secs(),
         out = dir.join(STDOUT_LOG).display(),
@@ -434,7 +434,7 @@ mod tests {
              Output so far is shown above; it keeps being written to \
              /state/cursor-bg/sess/bg-0123abcd/stdout.log and \
              /state/cursor-bg/sess/bg-0123abcd/stderr.log.\n\
-             Next: AskHuman __bg wait bg-0123abcd  (waits up to 20s per call)  |  \
+             Next: AskHuman __bg wait bg-0123abcd  (default 10s, --timeout up to 30m)  |  \
              AskHuman __bg status bg-0123abcd  |  AskHuman __bg stop bg-0123abcd\n"
         );
     }

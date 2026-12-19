@@ -117,7 +117,7 @@ fn explain_text(command: &str, params: &rewrite::Params<'_>) -> String {
         return "rewrite: none (native background request)\n".to_string();
     }
     let verdict = classify::classify(command);
-    let timeout = hook::timeout_only_ms(&verdict, params.deadline_ms);
+    let timeout = hook::timeout_only_ms(&verdict, params.deadline_ms, command);
     match verdict {
         Verdict::Pure(plan) => {
             let mut text = format!(
@@ -189,6 +189,10 @@ mod tests {
             .ends_with("rewrite: none (timeout only)\ntimeout_ms: 20000\n"));
         assert!(
             explain_text("AskHuman __bg start -- make", &short).ends_with("timeout_ms: 20000\n")
+        );
+        assert!(
+            explain_text("AskHuman __bg wait bg-1 --timeout 120", &short)
+                .ends_with("timeout_ms: 135000\n")
         );
         assert!(!explain_text("AskHuman ask ok", &short).contains("timeout_ms"));
     }

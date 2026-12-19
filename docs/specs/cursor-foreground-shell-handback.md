@@ -140,7 +140,7 @@ T 为模型给的正等待时间。按语法树识别真实的 AskHuman 调用�
 |---|---|
 | 纯命令，T > 10 秒 | 原 T 交还，Cursor 使用 T 加 15 秒兜底。保留原先已覆盖的长命令行为。 |
 | 纯命令，0 < T ≤ 10 秒 | 仅将 Cursor 超时设为 20 秒。 |
-| 无法安全放进子进程的普通命令，含单独或复合的 `AskHuman __bg` | T ≤ 20 秒时给 20 秒，T > 20 秒时给 T 加 min(T, 30 分钟)。正好 20 秒无需改动。 |
+| 无法安全放进子进程的普通命令，含单独或复合的 `AskHuman __bg` | T ≤ 20 秒时给 20 秒，T > 20 秒时给 T 加 min(T, 30 分钟)；含 `AskHuman __bg wait` 时至少覆盖等待预算（单次上限 30 分钟）加 15 秒兜底余量。正好无需改动时忽略。 |
 | 其他 AskHuman 调用、空输入、过大、解析失败或后台语法 | 不改动。 |
 
 仅延时时只输出 `updated_input.timeout`，不重复发送命令、不创建作业目录，也不要求模型拆开执行。保留原有目录、导出变量、条件与管道。新上限不是固定等待时间，命令提前结束就直接返回。延时无法保证防止所有唤醒。比如原 T 为 8 秒，实际跑了 22.599 秒，提升到 20 秒后仍可能被 Cursor 收编。
@@ -149,7 +149,7 @@ T 为模型给的正等待时间。按语法树识别真实的 AskHuman 调用�
 
 **顺序**：门槛判定与作业目录的创建发生在**所有 deny 之后**——既有的 B1+ 护栏 deny、人工插话（interjection）deny 优先，只有「没人拒绝」的调用才会走到这里，所以被拒绝的调用不会留下作业目录。
 
-**日志**。守护进程以 `component=handback` 记录 `rewritten`（交还包装）、`extended`（仅延时）或 `skipped`（跳过）。仅记录动作、固定原因标签、作业标识或新超时，不记录命令内容。
+**日志**。守护进程以 `component=handback` 默认仅记录内部失败类原因（`executable_path` / `job_directory` / `render`）；设置 `ASKHUMAN_HANDBACK_TRACE=1` 时一并记录常规 `rewritten`、`extended` 与 `skipped`。仅记录动作、固定原因标签、作业标识或新超时，不记录命令内容。
 
 ### 5.2 「纯命令」静态判定（AST，tree-sitter-bash `=0.25.1`，复用 `shell_safety.rs`）
 
@@ -242,7 +242,7 @@ fi
   ```
   [AskHuman handback] The command is still running after <T/1000>s. It was NOT moved to Cursor's background registry; it continues as AskHuman job <job_id> (pid <pid>).
   Output so far is shown above and keeps being written to <dir>/stdout.log and <dir>/stderr.log.
-  Next: <program> __bg wait <job_id>   (≤20s per call)  |  <program> __bg status <job_id>  |  <program> __bg stop <job_id>
+  Next: <program> __bg wait <job_id>  (default 10s, --timeout up to 30m)  |  <program> __bg status <job_id>  |  <program> __bg stop <job_id>
   ```
 - **`__bg` 兼容**（`cursor_bg.rs` 里的 `OutputSource`）：`status` / `wait` / `stop` / `kill` / `list` / `clean` 对交还作业：
   - 输出：先读 `stdout.log` 再读 `stderr.log`，各有自己的游标；只有 stderr 有内容时才加 `[stdout]` / `[stderr]` 小标题；`--tail N` 是**每个流**各取 N 行；`--until <regex>` 匹配任一流的未读部分；`status` / `wait` 多打一行 `stderr_file:`；
@@ -358,7 +358,7 @@ fi
 `__agent-hook cursor activity` 的 stdin JSON → stdout JSON：开关关 ⇒ 无输出；子代理事件 / 非 Shell / `toolInputTruncated` / `timeout` 缺失 / 人工问答 ⇒ 无输出。验证 10 秒与 20 秒两端、30 分钟增量上限、默认 30 秒、`__bg` 复合命令只返回超时；与 deny / interjection 的优先级（deny 优先）；`updated_input` 形状；任何内部错误 ⇒ 无输出（fail-open）；与既有 `askhuman-timeout` hook 并存。
 
 ### L4 · `__bg` 集成
-`handback` 作业的 list / status / wait（≤ 20 s 上限）/ stop / kill / clean；输出游标；`stderr_file`；pid / pgid 复用安全（指纹校验）；与 B1+ 回合结束后唤醒判定的交互。
+`handback` 作业的 list / status / wait（默认 10 s、上限 30 m）/ stop / kill / clean；输出游标；`stderr_file`；pid / pgid 复用安全（指纹校验）；与 B1+ 回合结束后唤醒判定的交互。
 
 **端到端冒烟（真 debug 二进制，隔离实例，不涉及 Cursor；2026-12-11 本机 24 项全部通过）**：用 `--instance isolated --home <临时目录>` 起的 debug 二进制，向 `__agent-hook cursor activity` 喂合成的 `preToolUse` 载荷，再把返回的改写命令放进「独立会话（`setsid`）、非登录非交互的 `zsh -c 'builtin eval "$1"'`」替身里执行。覆盖：开关关 / `timeout` 缺失（既有守卫 deny，不改写）/ ≤ 30 s / 运行 AskHuman / 有状态 / 后台 `&`（守卫 deny）⇒ 都不改写，也不留作业目录；会话 ID 在环境变量缺失时取自载荷；`updated_input.timeout` = T + 15 s；改写文本通过 `zsh -n`；快命令的退出码（3）与 stdout / stderr 分流原样转发、作业目录被移除；长命令在 3 s 处交还——调用在约 3.2 s 返回而作业继续跑 12 s（走的是管道，作业没有占住 Cursor 的 stdio），提示里有作业 ID，`__bg status` 显示 `running`，`__bg wait` 得到 `exited` / `exit_code: 7` 和交还之后才产生的输出。
 

@@ -366,7 +366,7 @@ test('CLI mode sends an AskHuman call without the 24 h timeout back, and deliver
   });
 });
 
-test('CLI mode exempts standalone agent help from the human wait timeout', async (t) => {
+test('CLI mode exempts standalone non-blocking AskHuman commands from the human wait timeout', async (t) => {
   const host = await startHost(t);
   const agent = host.agent();
   await host.emit('agent/created', { agent, source: 'startup' });
@@ -375,6 +375,23 @@ test('CLI mode exempts standalone agent help from the human wait timeout', async
     'AskHuman --agent-help',
     'AskHuman --agent-help 2>&1 | head -80',
     `env LANG=C "${host.config.executable}" --agent-help | head -n 60`,
+    'AskHuman agents title "Flash"',
+    'AskHuman todo add "Follow up later"',
+    'AskHuman --show-last',
+    'AskHuman --no-reply "Status update"',
+    'AskHuman daemon status',
+    'AskHuman doctor',
+    'AskHuman help',
+    'AskHuman HELP todo',
+    'AskHuman status',
+    'AskHuman STATUS 2>&1 | head -80',
+    "AskHuman -m 'A | B' --no-reply",
+    "AskHuman todo add 'Show $(AskHuman -q example)'",
+    "AskHuman --no-reply --stdin <<'EOF'\nAskHuman -q example\nEOF",
+    'AskHuman --no-reply --stdin <<"END"\nAskHuman --whats-next\nEND',
+    'AskHuman dev ask --help',
+    'AskHuman dev ask -h',
+    "AskHuman dev ask --worktree /repo --help -- 'Proceed?'",
   ]) {
     assert.equal(await host.waterfall('tools/pre-execute', bash(agent, randomUUID(), command)), 'host-default', command);
   }
@@ -385,6 +402,38 @@ test('CLI mode exempts standalone agent help from the human wait timeout', async
     'AskHuman --whats-next; AskHuman --agent-help 2>&1 | head -60',
     'AskHuman --agent-help | AskHuman --stdin',
     'AskHuman agents title "Flash"; AskHuman --agent-help',
+    'AskHuman agents title "Flash"; AskHuman -q "ready?"',
+    "AskHuman -q '--help'",
+    "AskHuman --question '-h'",
+    "AskHuman -q 'Choose' -o '--async'",
+    "AskHuman -q 'Choose' --option '--no-reply'",
+    "AskHuman -q 'Choose' -o! '--help'",
+    "AskHuman -m '--async'",
+    "AskHuman -q 'Review?' -f '--help'",
+    'AskHuman help --whats-next',
+    'AskHuman help -q foo',
+    "AskHuman HELP -q 'Proceed?'",
+    "AskHuman status -q 'Continue?'",
+    'AskHuman channel ios test-question',
+    "AskHuman dev ask --worktree /repo -- 'Proceed?'",
+    "AskHuman -q 'Choose' --escalate -o '--async' -o 'normal'",
+    "AskHuman -q 'Choose' --escalate 'Review needed' -o '--async' -o 'normal'",
+    "AskHuman dev ask --worktree /repo -- '--help'",
+    "AskHuman -q 'Proceed?' # --no-reply",
+    'AskHuman --agent-help |& AskHuman -q go',
+    'AskHuman --agent-help & AskHuman -q go',
+    'AskHuman todo list && (AskHuman -q go)',
+    'AskHuman todo add "$(AskHuman -q go)"',
+    "AskHuman --stdin <<'EOF'\nAskHuman --no-reply\nEOF",
+    "AskHuman --no-reply --stdin <<'EOF'\nAskHuman --agent-help\nEOF\nAskHuman -q go",
+    "AskHuman --no-reply --stdin <<\\EOF\nnote\nEOF\nAskHuman -q go",
+    'diff <(sort a) <(sort b) && AskHuman --whats-next',
+    'AskHuman --agent-help 2>&1 | head -80 && AskHuman -q go',
+    'bash -lc \'cd /tmp && AskHuman -q "Proceed?"\'',
+    'AskHuman -q "Should I run \\"mycli\\" --help first?"',
+    'AskHuman --instance system cursor --whats-next',
+    'AskHuman -q "Which flags?" --escalate="Cannot run --help locally"',
+    'AskHuman --question="Run --help first?"',
   ]) {
     const result = await host.waterfall('tools/pre-execute', bash(agent, randomUUID(), command, 120_000));
     assert.equal(result.kind, 'deny', command);

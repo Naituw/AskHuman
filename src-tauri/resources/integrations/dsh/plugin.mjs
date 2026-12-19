@@ -173,25 +173,114 @@ function basename(value) {
   return name.endsWith(".exe") ? name.slice(0, -4) : name;
 }
 
+const ROUTING_OPTIONS = new Set(["--caller-agent", "--instance", "--worktree", "--home", "--config"]);
+const NONBLOCKING_COMMANDS = new Set([
+  "agents", "todo", "daemon", "doctor", "config", "away", "popup", "update", "setup",
+  "--agent-help", "--scripting-help", "--version", "-v", "--show-last", "--settings", "--inbox", "--history", "--todos",
+]);
+const ASK_VALUE_OPTIONS = new Set([
+  "-q", "--question", "-o", "--option", "-o!", "--option!", "-f", "--file", "-m", "--message", "--output",
+]);
+
+function isNonblockingArgs(args) {
+  // Pre-routing launchers are recognized only as the original first argument (cli/mod.rs).
+  if (["cursor", "__bg", "__agent-hook"].includes(args[0])) return true;
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === "--dev" || arg === "--prod") i += 1;
+    else if (ROUTING_OPTIONS.has(arg.split("=", 1)[0])) i += arg.includes("=") ? 1 : 2;
+    else break;
+  }
+  const first = args[i];
+  if (NONBLOCKING_COMMANDS.has(first)) return true;
+  if (first === "dev") {
+    if (args[i + 1] !== "ask") return true;
+    for (let j = i + 2; j < args.length && args[j] !== "--"; j++) {
+      if (args[j] === "--help" || args[j] === "-h") return true;
+    }
+    return false;
+  }
+  if (first === "channel") return !(args[i + 1] === "ios" && args[i + 2] === "test-question");
+  if (first?.toLowerCase() === "status" && args.length === i + 1) return true;
+  if (first?.toLowerCase() === "help" && !args.slice(i + 1).some((word) => word.startsWith("-"))) return true;
+  for (; i < args.length && args[i] !== "--"; i++) {
+    if (ASK_VALUE_OPTIONS.has(args[i])) i += 1;
+    else if (args[i] === "--escalate" && i + 1 < args.length && !args[i + 1].startsWith("-")) i += 1;
+    else if (args[i].startsWith("--escalate=") || ASK_VALUE_OPTIONS.has(args[i].split("=", 1)[0])) return false;
+    else if (["--no-reply", "--async", "--help", "-h"].includes(args[i])) return true;
+  }
+  return false;
+}
+
+// Strip a single trailing quoted heredoc (`--stdin <<'EOF'\n...\nEOF`) when nothing follows it.
+function stripTrailingQuotedHeredoc(command) {
+  const nl = command.indexOf("\n");
+  if (nl < 0) return command;
+  const header = command.slice(0, nl);
+  const match = header.match(/<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)")[ \t]*$/);
+  if (!match) return command;
+  const marker = match[2] ?? match[3];
+  const stripTabs = Boolean(match[1]);
+  const lines = command.slice(nl + 1).split("\n");
+  const norm = (line) => (stripTabs ? line.replace(/^\t+/, "") : line).replace(/\r$/, "");
+  if (norm(lines.at(-1) ?? "") !== marker) return command;
+  if (lines.slice(0, -1).some((line) => norm(line) === marker)) return command;
+  return header.slice(0, match.index).trimEnd();
+}
+
+// Fail-safe guard: reject any unquoted shell control syntax or double-quoted substitution before exempting.
+function hasUnquotedShellMeta(command) {
+  let quote = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") return true;
+      else if (ch === '"') quote = null;
+      else if ((ch === "$" && command[i + 1] === "(") || ch === "`") return true;
+    } else if (ch === "\\") {
+      return true;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if ("#;&|(){}`\n<>".includes(ch) || (ch === "$" && command[i + 1] === "(")) {
+      return true;
+    }
+  }
+  return quote !== null;
+}
+
+function askHumanTokenIndex(tokens) {
+  let index = 0;
+  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
+  if (["command", "exec"].includes(tokens[index]?.toLowerCase())) index += 1;
+  if (tokens[index]?.toLowerCase() === "env") {
+    index += 1;
+    while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
+  }
+  return index;
+}
+
 function askHumanCommandKind(command) {
   const allowed = new Set(["askhuman", "humaninloop", basename(CONFIG.programName), basename(CONFIG.executable)]);
-  // DSH also reads help through "2>&1 | head -80". Only strip that display filter,
-  // so a second command in the same shell call still requires the long timeout.
-  const invocation = command.trim().replace(/\|[ \t]*head[ \t]+-(?:n[ \t]*)?\d+$/, "");
-  const segments = invocation.split(/&&|\|\||[;|\n]/);
-  for (const segment of segments) {
-    const tokens = shellTokens(segment.trim());
-    let index = 0;
-    while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
-    if (["command", "exec"].includes(tokens[index]?.toLowerCase())) index += 1;
-    if (tokens[index]?.toLowerCase() === "env") {
-      index += 1;
-      while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
+  const trimmed = command.trim();
+  const simple = stripTrailingQuotedHeredoc(trimmed)
+    .replace(/[ \t]*\|[ \t]*head[ \t]+-(?:n[ \t]*)?\d+[ \t]*$/, "")
+    .replace(/[ \t]+2>&1[ \t]*$/, "")
+    .trim();
+  if (!hasUnquotedShellMeta(simple)) {
+    const tokens = shellTokens(simple);
+    const index = askHumanTokenIndex(tokens);
+    if (allowed.has(basename(tokens[index] ?? ""))) {
+      return isNonblockingArgs(tokens.slice(index + 1)) ? "nonblocking" : "command";
     }
-    if (!allowed.has(basename(tokens[index] ?? ""))) continue;
-    const args = tokens.slice(index + 1);
-    if (args.at(-1) === "2>&1") args.pop();
-    return segments.length === 1 && args.length === 1 && args[0] === "--agent-help" ? "help" : "command";
+  }
+  // Complex or compound shell commands stay fail-safe: if any segment runs AskHuman, require the 24h timeout.
+  for (const segment of trimmed.split(/&&|\|\||[;|\n]/)) {
+    const tokens = shellTokens(segment.trim());
+    const index = askHumanTokenIndex(tokens);
+    if (allowed.has(basename(tokens[index] ?? ""))) return "command";
   }
   return undefined;
 }
@@ -1128,8 +1217,8 @@ export function apply(ctx) {
       if (st.subagent && CONFIG.subagentGuard && askHumanCall) {
         return { kind: "deny", reason: guardText ?? FALLBACK_GUARD_TEXT };
       }
-      // Standalone help returns immediately. Keep calls that may wait for a person in the
-      // foreground. The tool arguments are frozen, so return the required timeout to the caller.
+      // Keep calls that may wait for a person in the foreground. The tool arguments are
+      // frozen, so return the required timeout to the caller.
       if (CONFIG.cli && cliCall === "command") {
         const timeout = exec.arguments?.timeoutMs;
         if (typeof timeout !== "number" || timeout < ASK_TIMEOUT_MS) {

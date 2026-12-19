@@ -4,11 +4,13 @@
 //! Short calls and commands that must stay in the original shell can receive a timeout-only
 //! update. This never splits a compound command or starts another job.
 
-use super::classify::{classify, Impurity, Verdict};
+use super::classify::{classify, parse, Impurity, Verdict};
 use super::job::create_job;
 use super::rewrite::{render, Params};
+use crate::cursor_bg::{parse_wait_args, MAX_WAIT_MS};
 use serde_json::{json, Value};
 use std::path::Path;
+use tree_sitter::Node;
 
 const MIN_TAKEOVER_TIMEOUT_MS: u64 = 10_000;
 const MIN_FOREGROUND_WAIT_MS: u64 = 20_000;
@@ -53,21 +55,198 @@ pub(crate) enum Decision {
     },
 }
 
+const WRAPPERS: &[&str] = &[
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "time",
+    "nice",
+    "noglob",
+    "nocorrect",
+];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
+
+#[derive(Default)]
+struct WaitBudget {
+    ms: u64,
+    other_work: bool,
+}
+
+fn shell_word<'a>(node: Node<'_>, command: &'a str) -> &'a str {
+    let raw = &command[node.byte_range()];
+    raw.strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        .unwrap_or(raw)
+}
+
+fn expanded(node: Node<'_>, command: &str) -> bool {
+    match node.kind() {
+        "raw_string" => false,
+        "concatenation" => {
+            let mut cursor = node.walk();
+            let dynamic = node
+                .named_children(&mut cursor)
+                .any(|part| expanded(part, command));
+            dynamic
+        }
+        _ => command[node.byte_range()].contains(['$', '`']),
+    }
+}
+
+/// Sum effective wait budgets for `__bg wait` commands; use one full cap for waits inside loops.
+fn wait_budget_ms(command: &str, depth: usize, in_loop: bool) -> WaitBudget {
+    let mut budget = WaitBudget::default();
+    let Some(tree) = parse(command) else {
+        return budget;
+    };
+    let mut stack = vec![(tree.root_node(), in_loop)];
+    while let Some((node, in_loop)) = stack.pop() {
+        let in_loop = in_loop
+            || matches!(
+                node.kind(),
+                "for_statement" | "while_statement" | "until_statement" | "c_style_for_statement"
+            );
+        let mut cursor = node.walk();
+        stack.extend(
+            node.named_children(&mut cursor)
+                .map(|child| (child, in_loop)),
+        );
+        if node.kind() != "command" {
+            continue;
+        }
+        let words: Vec<_> = node
+            .child_by_field_name("name")
+            .into_iter()
+            .chain(node.children_by_field_name("argument", &mut cursor))
+            .collect();
+        let part = command_wait_ms(&words, command, depth, in_loop);
+        budget.ms = budget.ms.saturating_add(part.ms);
+        budget.other_work |= part.other_work;
+    }
+    budget
+}
+
+fn command_wait_ms(
+    mut words: &[Node<'_>],
+    command: &str,
+    depth: usize,
+    in_loop: bool,
+) -> WaitBudget {
+    let text = |node: &Node<'_>| shell_word(*node, command);
+    while let Some((first, args)) = words.split_first() {
+        let program = text(first).rsplit('/').next().unwrap_or_default();
+        if WRAPPERS.contains(&program) {
+            let mut skip = 0;
+            while let Some(arg) = args.get(skip).map(text) {
+                if arg == "--" {
+                    skip += 1;
+                    break;
+                }
+                if (arg.len() > 1 && arg.starts_with('-')) || arg.contains('=') {
+                    skip += 1;
+                } else {
+                    break;
+                }
+            }
+            words = args.get(skip..).unwrap_or_default();
+            continue;
+        }
+        if SHELLS.contains(&program) && depth < 3 {
+            for (at, arg) in args.iter().enumerate() {
+                let flag = text(arg);
+                if flag == "--" || !flag.starts_with('-') {
+                    break;
+                }
+                if !flag.starts_with("--") && flag[1..].contains('c') {
+                    if let Some(script) = args.get(at + 1).map(text) {
+                        return wait_budget_ms(script, depth + 1, in_loop);
+                    }
+                    break;
+                }
+            }
+        }
+        if program.eq_ignore_ascii_case("askhuman") || program.eq_ignore_ascii_case("askhuman.exe")
+        {
+            if let [bg, wait, rest @ ..] = args {
+                if text(bg) == "__bg" && text(wait) == "wait" {
+                    let ms = if in_loop {
+                        MAX_WAIT_MS
+                    } else {
+                        wait_duration_ms(rest, command)
+                    };
+                    return WaitBudget {
+                        ms,
+                        other_work: false,
+                    };
+                }
+            }
+        }
+        break;
+    }
+    WaitBudget {
+        ms: 0,
+        other_work: true,
+    }
+}
+
+fn wait_duration_ms(args: &[Node<'_>], command: &str) -> u64 {
+    let mut words = Vec::with_capacity(args.len());
+    for &node in args {
+        let word = shell_word(node, command);
+        let timeout_value = matches!(
+            words.last().map(String::as_str),
+            Some("--timeout" | "--timeout-ms")
+        ) || word.starts_with("--timeout=")
+            || word.starts_with("--timeout-ms=");
+        if timeout_value && expanded(node, command) {
+            return MAX_WAIT_MS;
+        }
+        words.push(if node.kind() == "concatenation" {
+            word.replace(['\'', '"'], "")
+        } else {
+            word.to_owned()
+        });
+    }
+    parse_wait_args(&words).map_or(0, |args| args.effective_timeout_ms())
+}
+
 /// A timeout-only decision never creates a job. A native background request or interactive
 /// AskHuman call has its own handler. Unparseable input stays untouched.
-pub(super) fn timeout_only_ms(verdict: &Verdict, ms: u64) -> Option<u64> {
-    match verdict {
-        Verdict::Pure(_) if ms > MIN_TAKEOVER_TIMEOUT_MS => None,
+pub(super) fn timeout_only_ms(verdict: &Verdict, ms: u64, command: &str) -> Option<u64> {
+    let base = match verdict {
+        Verdict::Pure(_) if ms > MIN_TAKEOVER_TIMEOUT_MS => return None,
         Verdict::Impure(
             Impurity::RunsAskHuman
             | Impurity::Empty
             | Impurity::TooLarge
             | Impurity::SyntaxError
             | Impurity::Background,
-        ) => None,
-        _ if ms <= MIN_FOREGROUND_WAIT_MS => Some(MIN_FOREGROUND_WAIT_MS),
-        _ => Some(ms.saturating_add(ms.min(MAX_EXTRA_WAIT_MS))),
+        ) => return None,
+        _ if ms <= MIN_FOREGROUND_WAIT_MS => MIN_FOREGROUND_WAIT_MS,
+        _ => ms.saturating_add(ms.min(MAX_EXTRA_WAIT_MS)),
+    };
+    if matches!(verdict, Verdict::Impure(Impurity::RunsBackgroundManager)) {
+        let budget = wait_budget_ms(command, 0, false);
+        if budget.ms > 0 {
+            let other_ms = if budget.other_work {
+                ms.min(MAX_EXTRA_WAIT_MS)
+            } else {
+                0
+            };
+            return Some(
+                base.max(
+                    budget
+                        .ms
+                        .saturating_add(other_ms)
+                        .saturating_add(FAIL_SAFE_MARGIN_MS),
+                ),
+            );
+        }
     }
+    Some(base)
 }
 
 pub(crate) fn decide(call: &Call<'_>, around: &Surroundings<'_>) -> Decision {
@@ -79,7 +258,7 @@ pub(crate) fn decide(call: &Call<'_>, around: &Surroundings<'_>) -> Decision {
     };
     let deadline_ms = declared as u64;
     let verdict = classify(call.command);
-    if let Some(timeout_ms) = timeout_only_ms(&verdict, deadline_ms) {
+    if let Some(timeout_ms) = timeout_only_ms(&verdict, deadline_ms, call.command) {
         return if timeout_ms == deadline_ms {
             Decision::Ignore
         } else {
@@ -157,9 +336,22 @@ pub(crate) fn answer(call: &Call<'_>, around: &Surroundings<'_>) -> Option<Value
     }
 }
 
-/// One line in the daemon log per decision about a candidate: what was decided and why, never any
-/// of the command.
+fn should_audit_handback(action: &str, reason: &str, trace_enabled: bool) -> bool {
+    trace_enabled
+        || (action == "skipped" && matches!(reason, "executable_path" | "job_directory" | "render"))
+}
+
+/// Keep internal failures visible even when routine decision tracing is off.
 fn audit(session_id: &str, action: &'static str, reason: &str) {
+    let trace_enabled = std::env::var("ASKHUMAN_HANDBACK_TRACE").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    });
+    if !should_audit_handback(action, reason, trace_enabled) {
+        return;
+    }
     crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
         component: "handback",
         action,
@@ -176,7 +368,135 @@ fn audit(session_id: &str, action: &'static str, reason: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cursor_bg::DEFAULT_WAIT_MS;
     use std::path::PathBuf;
+
+    #[test]
+    fn handback_audit_defaults_to_internal_failures_only() {
+        for (action, reason, by_default) in [
+            ("extended", "timeout_ms=60000", false),
+            ("rewritten", "job=bg-1 timeout_ms=45000", false),
+            ("skipped", "background", false),
+            ("skipped", "syntax_error", false),
+            ("skipped", "executable_path", true),
+            ("skipped", "job_directory", true),
+            ("skipped", "render", true),
+        ] {
+            assert_eq!(should_audit_handback(action, reason, false), by_default);
+            assert!(should_audit_handback(action, reason, true));
+        }
+    }
+
+    #[test]
+    fn shell_timeout_covers_all_managed_waits_and_keeps_larger_extensions() {
+        for (command, ms, expected) in [
+            ("AskHuman __bg wait bg-1 --timeout 120", 30_000, 135_000),
+            (
+                "AskHuman __bg wait bg-1 --timeout-ms 600000",
+                30_000,
+                615_000,
+            ),
+            (
+                "AskHuman __bg wait bg-1 --timeout 99999",
+                30_000,
+                MAX_WAIT_MS + 15_000,
+            ),
+            ("AskHuman __bg wait bg-1 --timeout 1e30", 30_000, 1_815_000),
+            ("AskHuman __bg wait bg-1 --timeout 120", 200_000, 400_000),
+            (
+                "cd /repo && AskHuman __bg wait bg-1 --timeout=90",
+                30_000,
+                135_000,
+            ),
+            (
+                "cd /repo && AskHuman __bg wait bg-1 --timeout-ms=90000",
+                30_000,
+                135_000,
+            ),
+            ("AskHuman __bg wait bg-1", 5_000, DEFAULT_WAIT_MS + 15_000),
+            (
+                "AskHuman __bg wait a --timeout 60 && AskHuman __bg wait b --timeout 60",
+                30_000,
+                135_000,
+            ),
+            (
+                "AskHuman __bg wait a --timeout 9999; AskHuman __bg wait b --timeout-ms=2000000",
+                30_000,
+                2 * MAX_WAIT_MS + 15_000,
+            ),
+            (
+                "sh -c 'AskHuman __bg wait a --timeout 55.5 || AskHuman __bg wait b' | tail",
+                30_000,
+                110_500,
+            ),
+            (
+                "env X=1 /bin/askhuman __bg wait a --until '--timeout 999' --timeout 90 | head",
+                30_000,
+                135_000,
+            ),
+            (
+                r#"t=120 && AskHuman __bg wait bg-1 --timeout "$t""#,
+                30_000,
+                MAX_WAIT_MS + 15_000,
+            ),
+            (
+                r#"sh -c 'AskHuman __bg wait bg-1 --timeout "$1"' _ 120"#,
+                30_000,
+                MAX_WAIT_MS + 15_000,
+            ),
+            (
+                "AskHuman __bg wait bg-1 --timeout-ms=${duration}",
+                30_000,
+                MAX_WAIT_MS + 15_000,
+            ),
+            (
+                "AskHuman __bg wait bg-1 --timeout $((60 * 2))",
+                30_000,
+                MAX_WAIT_MS + 15_000,
+            ),
+            (
+                "AskHuman __bg wait bg-1 --timeout $(printf 120)",
+                30_000,
+                MAX_WAIT_MS + 45_000,
+            ),
+            ("AskHuman __bg wait bg-1 --timeout abc", 30_000, 60_000),
+            ("AskHuman __bg wait bg-1 --timeout '$t'", 30_000, 60_000),
+            (
+                r#"for id in bg-1 bg-2; do AskHuman __bg wait "$id" --timeout 60; done"#,
+                30_000,
+                MAX_WAIT_MS + 15_000,
+            ),
+            (
+                "while true; do AskHuman __bg wait a; done",
+                30_000,
+                MAX_WAIT_MS + 45_000,
+            ),
+            (
+                "sleep 25 && AskHuman __bg wait bg-1 --timeout 60",
+                30_000,
+                105_000,
+            ),
+            ("AskHuman __bg start -- make --timeout 120", 30_000, 60_000),
+            (
+                "AskHuman __bg status a; echo AskHuman __bg wait a --timeout 999",
+                30_000,
+                60_000,
+            ),
+            ("AskHuman __bg stop a", 3_000, 20_000),
+        ] {
+            let verdict = classify(command);
+            assert_eq!(
+                verdict,
+                Verdict::Impure(Impurity::RunsBackgroundManager),
+                "{command}"
+            );
+            assert_eq!(
+                timeout_only_ms(&verdict, ms, command),
+                Some(expected),
+                "{command}"
+            );
+        }
+    }
 
     struct Fixture {
         state: tempfile::TempDir,
@@ -356,7 +676,8 @@ mod tests {
                     15_000,
                     20_000,
                 ),
-                ("AskHuman __bg wait bg-1234abcd", 19_999, 20_000),
+                ("AskHuman __bg wait bg-1234abcd", 19_999, 25_000),
+                ("AskHuman __bg wait bg-1 --timeout 120", 30_000, 135_000),
                 ("AskHuman __bg start -- make", 20_001, 40_002),
                 ("cd /a && one; cd /b && two; sleep 40", 30_000, 60_000),
                 ("source .env && make", 120_000, 240_000),
@@ -473,6 +794,7 @@ mod tests {
                 ("make", None),
                 ("export A=1; make", Some(20_000.0)),
                 ("AskHuman __bg start -- make", Some(20_000.0)),
+                ("AskHuman __bg wait a --timeout 5", Some(20_000.0)),
                 ("AskHuman ask", Some(3_000.0)),
                 ("AskHuman ask", Some(86_400_000.0)),
             ] {
