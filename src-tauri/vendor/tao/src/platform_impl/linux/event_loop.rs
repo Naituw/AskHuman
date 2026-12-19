@@ -12,7 +12,7 @@ use std::{
   time::Instant,
 };
 
-use cairo::{RectangleInt, Region};
+use cairo::Region;
 use crossbeam_channel::SendError;
 use gdk::{Cursor, CursorType, EventKey, EventMask, ScrollDirection, WindowEdge, WindowState};
 use gio::Cancellable;
@@ -450,15 +450,8 @@ impl<T: 'static> EventLoop<T> {
             }
           }
           WindowRequest::CursorIgnoreEvents(ignore) => {
-            if ignore {
-              let empty_region = Region::create_rectangle(&RectangleInt::new(0, 0, 1, 1));
-              window
-                .window()
-                .unwrap()
-                .input_shape_combine_region(&empty_region, 0, 0);
-            } else {
-              window.input_shape_combine_region(None)
-            };
+            let region = ignore.then(Region::create);
+            window.input_shape_combine_region(region.as_ref());
           }
           WindowRequest::ProgressBarState(_) => unreachable!(),
           WindowRequest::BadgeCount(_, _) => unreachable!(),

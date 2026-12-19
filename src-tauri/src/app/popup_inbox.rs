@@ -1,4 +1,5 @@
 //! Request-scoped state and IPC bridge for the instance's single popup window.
+
 use crate::history::DraftKey;
 use crate::ipc::{ClientMsg, ServerMsg, ShowPayload};
 use serde::Serialize;
@@ -8,6 +9,17 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc::UnboundedSender, oneshot, Notify};
 use tokio::time::Instant;
+
+/// Native window size for a CSS workspace extent. Linux page scale is applied the same way
+/// as cold-start window creation so a mode switch lands on the same pixels.
+fn workspace_window_size(app: &AppHandle, workspace: (f64, f64)) -> (f64, f64) {
+    super::popup_size::platform_window_size(
+        workspace,
+        super::page_scale_for(app),
+        cfg!(target_os = "linux"),
+    )
+    .unwrap_or(workspace)
+}
 
 /// How long the host holds still for the draft of a card whose caller went away (spec
 /// `popup-draft-on-cancel` D5/D6): from the moment the card closed. The page reads the card the
@@ -77,6 +89,9 @@ struct Inner {
     page: HashSet<String>,
     submissions: HashMap<String, PendingSubmission>,
     presented: bool,
+    /// The next expanded layout after entering persistent mode must adopt the workspace size.
+    /// The live frame is still the classic answer column until that transaction runs.
+    adopt_workspace_frame: bool,
     launch_ids: HashMap<String, String>,
     focus: Option<String>,
     cycle: u64,
@@ -91,6 +106,17 @@ fn quiet_note(request: &ShowPayload) -> bool {
 }
 
 impl Inner {
+    fn settle_mode(&mut self) -> Option<bool> {
+        if self.settings_open
+            || !self.requests.is_empty()
+            || self.persistent == self.preferred_persistent
+        {
+            return None;
+        }
+        self.persistent = self.preferred_persistent;
+        self.adopt_workspace_frame = self.persistent;
+        Some(self.persistent)
+    }
     fn insert(&mut self, show: ShowPayload) -> bool {
         if self.terminal.contains(&show.request_id) {
             return false;
@@ -463,6 +489,12 @@ impl Inbox {
     pub fn persistent(&self) -> bool {
         self.inner.lock().unwrap().persistent
     }
+    pub fn adopts_workspace_frame(&self) -> bool {
+        self.inner.lock().unwrap().adopt_workspace_frame
+    }
+    pub fn finish_workspace_frame(&self) {
+        self.inner.lock().unwrap().adopt_workspace_frame = false;
+    }
     pub fn settings_closed(&self, app: &AppHandle) {
         self.inner.lock().unwrap().settings_open = false;
         if self.settle_mode(app) && !self.persistent() {
@@ -515,17 +547,10 @@ impl Inbox {
         !self.inner.lock().unwrap().requests.is_empty()
     }
     /// Switch variants only between rounds. Never replace a live editor.
-    fn settle_mode(&self, app: &AppHandle) -> bool {
-        let mut state = self.inner.lock().unwrap();
-        if state.settings_open
-            || !state.requests.is_empty()
-            || state.persistent == state.preferred_persistent
-        {
+    pub fn settle_mode(&self, app: &AppHandle) -> bool {
+        let Some(persistent) = self.inner.lock().unwrap().settle_mode() else {
             return false;
-        }
-        state.persistent = state.preferred_persistent;
-        let persistent = state.persistent;
-        drop(state);
+        };
         if let Some(window) = app.get_webview_window("popup") {
             let config = crate::config::AppConfig::load_without_secrets();
             let _ = window.set_always_on_top(!persistent && config.general.always_on_top);
@@ -536,8 +561,13 @@ impl Inbox {
                     tauri::ActivationPolicy::Regular,
                 );
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(320., 260.)));
+                // Resize a visible window inside the next layout transaction so the resize
+                // event cannot be remembered as a change to the classic answer width.
                 if !window.is_visible().unwrap_or(false) {
-                    let (width, height) = super::popup_size::workspace_size(&config.channels.popup);
+                    let (width, height) = workspace_window_size(
+                        app,
+                        super::popup_size::workspace_size(&config.channels.popup),
+                    );
                     let _ = window.set_size(tauri::LogicalSize::new(width, height));
                 }
                 super::macos_notify::warmup(app, true);
@@ -599,7 +629,23 @@ impl Inbox {
             .map_err(|_| "popup daemon connection is unavailable".into())
     }
     pub fn end_round(&self, app: &AppHandle) -> bool {
-        if self.settle_mode(app) || !self.persistent() {
+        self.end_round_with(
+            || self.settle_mode(app),
+            || {
+                super::inbox_window::clear(app);
+                app.get_webview_window("popup").is_some_and(|w| {
+                    w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false)
+                })
+            },
+        )
+    }
+    fn end_round_with(
+        &self,
+        settle_mode: impl FnOnce() -> bool,
+        clear_window: impl FnOnce() -> bool,
+    ) -> bool {
+        // A classic round must reset its sidebar-free layout before entering the workspace.
+        if !self.persistent() || settle_mode() {
             return false;
         }
         let mut state = self.inner.lock().unwrap();
@@ -615,9 +661,7 @@ impl Inbox {
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
         self.clear_all_remote_assets();
-        super::inbox_window::clear(app);
-        app.get_webview_window("popup")
-            .is_some_and(|w| w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false))
+        clear_window()
     }
     pub fn begin_idle(&self, app: &AppHandle) -> bool {
         let mut state = self.inner.lock().unwrap();
@@ -1401,6 +1445,20 @@ mod tests {
             let snapshot = serde_json::to_value(inbox.snapshot()).unwrap();
             assert_eq!(snapshot["systemNotifications"], enabled);
         }
+    }
+
+    #[test]
+    fn classic_round_defers_the_workspace_switch_until_after_idle_reset() {
+        let inbox = presented_inbox(&[]);
+        inbox.inner.lock().unwrap().preferred_persistent = true;
+        let settle = || inbox.inner.lock().unwrap().settle_mode().is_some();
+        assert!(!inbox.end_round_with(settle, || unreachable!()));
+        assert!(!inbox.persistent());
+        assert!(!inbox.adopts_workspace_frame());
+
+        assert!(settle());
+        assert!(inbox.persistent());
+        assert!(inbox.adopts_workspace_frame());
     }
 
     #[test]

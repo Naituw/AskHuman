@@ -17,7 +17,7 @@ The patch retains the original left-button-down event before the native window d
 WebKit. The latest primary gesture is bound to its window, consumed once by `drag_window()`, and
 cleared on mouse-up or window close. A released button or a missing event cannot start a drag.
 Native background dragging consumes the gesture too. All event ownership stays on the UI thread,
-and no cache borrow is held while AppKit runs. Other platforms are unchanged.
+and no cache borrow is held while AppKit runs.
 
 Two additional macOS hooks support native server-side titlebar dragging on Overlay windows:
 - `platform::macos::set_native_titlebar_drag_filter` lets the host tell `drag_window()` when
@@ -27,12 +27,24 @@ Two additional macOS hooks support native server-side titlebar dragging on Overl
   shrinking it and places the three standard window buttons at the exact vertical offset they
   occupy without the accessory.
 
-Regression: `cargo run --manifest-path src-tauri/Cargo.toml --example popup_window_drag_regression --features custom-protocol`.
+On Linux, `CursorIgnoreEvents` in `src/platform_impl/linux/event_loop.rs` used to unwrap a
+`GdkWindow` before a hidden overlay had one. The handler now calls GTK's widget-level
+`window.input_shape_combine_region` with an empty Cairo region for click-through or `None` to
+restore input. GTK applies the shape when the widget is realized, so the overlay can request
+click-through once before its first show.
 
 The manifest also carries `[lints.rust] warnings = "allow"`. Cargo hides the compiler output of registry
 dependencies but prints it for `path` dependencies such as this copy, so every build repeated 20 warnings of
 upstream code (constants deprecated by newer objc2 releases, `unsafe` blocks that objc2 made redundant, dead
 code). The table gives back what an unvendored `tao` would show, which is nothing. It changes no code.
 
-Keep the version pinned to the vendored release. Remove this patch once the upstream version used
-by Tauri preserves a valid original mouse-down event across IPC and passes this regression.
+## Verification and removal
+
+Keep the version pinned to the vendored release until the Tao version used by Tauri passes both checks.
+
+- On macOS, run `cargo run --manifest-path src-tauri/Cargo.toml --example popup_window_drag_regression --features custom-protocol`.
+  Retire the drag patch when upstream preserves the original mouse-down event across IPC and passes this regression.
+- On Linux, create a hidden overlay, call `set_ignore_cursor_events(true)` once, then show it.
+  Verify the first show succeeds and clicks reach the window beneath it, including at the top-left
+  corner. Call `set_ignore_cursor_events(false)` and verify the overlay receives clicks again.
+  Retire the Linux patch when upstream passes this check without forcing realization or repeating the request.

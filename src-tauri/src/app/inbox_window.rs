@@ -314,7 +314,9 @@ fn mini_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .accept_first_mouse(true)
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .skip_taskbar(true)
-        .resizable(false)
+        // A non-resizable GTK window with WebKit snaps to 200px tall when shown, and a later
+        // resize cannot shrink it. Linux keeps the mini resizable and pins min=max after place.
+        .resizable(cfg!(target_os = "linux"))
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .theme(super::window_theme(&config))
@@ -528,6 +530,11 @@ fn place(
     let size = tauri::PhysicalSize::new(width as u32, height as u32);
     if mini.outer_size()? != size {
         mini.set_size(size)?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        mini.set_min_size(Some(size))?;
+        mini.set_max_size(Some(size))?;
     }
     if mini.outer_position()? != target || !mini.is_visible()? {
         #[cfg(target_os = "linux")]

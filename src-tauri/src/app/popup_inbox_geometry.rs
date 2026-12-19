@@ -15,6 +15,14 @@ const DEFAULT_PREVIEW: f64 = 700.0;
 /// preview takes the answer's place until the user goes back to it.
 const COVER_BELOW: f64 = 719.0;
 
+/// The first persistent layout after a mode switch uses the workspace size. Keeping the
+/// classic answer-column frame would collapse the sidebar.
+pub(super) fn frame_when_entering_persistent(mut frame: Frame, workspace: (f64, f64)) -> Frame {
+    frame.width = workspace.0;
+    frame.height = workspace.1;
+    frame
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Frame {
@@ -1124,7 +1132,7 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
         super::popup_gesture::yield_to_press(window, "prepare", super::popup_gesture::STEP_WAIT)
             .await;
     }
-    let (frame, page_scale, work, special) = native(window)?;
+    let (mut frame, page_scale, work, special) = native(window)?;
     let native_scale = window.scale_factor().map_err(|e| e.to_string())?;
     let config = crate::config::AppConfig::load_without_secrets()
         .channels
@@ -1135,6 +1143,14 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
         preview: super::popup_size::restored_preview_width_with_state(&config, &geometry_state),
         sidebar: super::popup_size::restored_sidebar_width_with_state(&config, &geometry_state),
     };
+    if !special
+        && window
+            .app_handle()
+            .try_state::<super::popup_inbox::Inbox>()
+            .is_some_and(|inbox| inbox.persistent() && inbox.adopts_workspace_frame())
+    {
+        frame = frame_when_entering_persistent(frame, super::popup_size::workspace_size(&config));
+    }
     let native = Native {
         frame,
         native_scale,
@@ -1293,6 +1309,13 @@ pub async fn finish(window: &Window, revision: u64, arrival: bool) -> Result<All
         owner.inbox.finished(revision, &allocation);
     }
     publish(window, &allocation);
+    if let Some(inbox) = window.try_state::<super::popup_inbox::Inbox>() {
+        let special = state(window).lock().unwrap().inbox.special;
+        if !special && inbox.persistent() && inbox.adopts_workspace_frame() && !allocation.collapsed
+        {
+            inbox.finish_workspace_frame();
+        }
+    }
     if arrival
         && !window.state::<super::popup_inbox::Inbox>().persistent()
         && window
@@ -1894,6 +1917,31 @@ mod tests {
         allocation.responsive();
         allocation
     }
+    #[test]
+    fn entering_persistent_mode_expands_a_classic_frame_to_the_workspace() {
+        // Linux classic popups measured 554 wide. A persistent layout that keeps that
+        // width hides the sidebar; the first workspace frame has to grow to 806.
+        let classic = Frame {
+            x: 40.0,
+            y: 50.0,
+            width: 554.0,
+            height: 614.0,
+        };
+        let mut sim = Sim::new();
+        sim.run(Request::default());
+        let preferred_main = sim.geometry.preferred_main;
+        sim.geometry.workspace = true;
+        sim.frame = frame_when_entering_persistent(classic, (806.0, 620.0));
+        let layout = sim.run(workspace_preview(false));
+        let frame = layout.frame;
+        assert_eq!(
+            (frame.x, frame.y, frame.width, frame.height),
+            (40.0, 50.0, 806.0, 620.0)
+        );
+        assert_eq!((layout.main_width, layout.sidebar_width), (560.0, 240.0));
+        assert_eq!(sim.geometry.preferred_main, preferred_main);
+    }
+
     #[test]
     fn workspace_columns_fit_without_changing_the_frame() {
         for w in [320., 390., 616., 617., 718., 719., 934., 935., 1152.] {
