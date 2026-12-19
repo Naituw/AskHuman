@@ -3,12 +3,13 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 // Vitest hands CSS imports an empty string, so the sources are read from disk.
 const FILES = {
   workspace: "src/views/popup/workspace.css",
+  popup: "src/views/popup/popup.css",
   newTask: "src/views/newtask/newtask.css",
   fork: "src/views/ForkTaskView.vue",
   interact: "src/views/console/InteractSlot.vue",
   sidebar: "src/views/console/Sidebar.vue",
 } as const;
-const src: Record<keyof typeof FILES, string> = { workspace: "", newTask: "", fork: "", interact: "", sidebar: "" };
+const src: Record<keyof typeof FILES, string> = { workspace: "", popup: "", newTask: "", fork: "", interact: "", sidebar: "" };
 beforeAll(async () => {
   const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
   for (const key of Object.keys(FILES) as (keyof typeof FILES)[]) src[key] = readFileSync(FILES[key], "utf8");
@@ -54,6 +55,22 @@ describe("the focus of the message box of the Agent window", () => {
     const text = ruleOf(src.interact, ".composer-input:focus,\n.composer-input:focus-visible");
     expect(text).toContain("box-shadow: none");
     expect(ruleOf(src.interact, ".composer:focus-within")).toContain("border-color:");
+  });
+});
+
+describe("the attachment and microphone buttons of the message boxes", () => {
+  it("aligns the Agent window attachment button with the text and the bottom inset", () => {
+    expect(ruleOf(src.interact, ".composer-attach")).toContain("margin-left: -6px");
+  });
+
+  it("scopes every popup image and microphone button selector to a composer", () => {
+    const selectors = [...src.popup.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{/g)]
+      .flatMap(([, group]) => group.split(",").map(selector => selector.trim()))
+      .filter(selector => /\.(?:img-btn|mic-btn)\b/.test(selector));
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const selector of selectors) {
+      expect(selector).toMatch(/^\.(?:input-wrap|answer-composer)(?:\.[\w-]+)*\s+\.(?:img-btn|mic-btn)\b/);
+    }
   });
 });
 

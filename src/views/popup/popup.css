@@ -1,7 +1,5 @@
-/* 弹窗样式（原 PopupView.vue 的 scoped 样式）。
-   拆分区块子组件后改为普通样式表：弹窗视图只在弹窗窗口加载（设置/历史等为独立窗口 + 异步
-   chunk），作用域天然隔离；且导航 flashCard 在运行时给卡片加 .flash 类，scoped 属性选择器
-   无法跨组件命中，普通选择器可以。 */
+/* Popup styles are bundled into the shared entry stylesheet. Use container selectors to limit
+   rules to their intended surfaces while supporting classes applied across component boundaries. */
 
 .popup {
   height: 100vh;
@@ -1723,7 +1721,7 @@ mark.popup-find-hit-current,
   position: relative;
   display: flex;
 }
-.img-btn {
+.input-wrap .img-btn {
   position: absolute;
   right: 8px;
   bottom: 8px;
@@ -1738,16 +1736,16 @@ mark.popup-find-hit-current,
   color: var(--text-secondary);
   cursor: default;
 }
-.img-btn:hover {
+.input-wrap .img-btn:hover {
   background: var(--bg-elevated);
   color: var(--text-primary);
 }
-.img-btn svg {
+.input-wrap .img-btn svg {
   width: 17px;
   height: 17px;
 }
 /* 语音输入按钮：与图片按钮并列，置于其左侧 */
-.mic-btn {
+.input-wrap .mic-btn {
   position: absolute;
   right: 38px;
   bottom: 8px;
@@ -1762,22 +1760,22 @@ mark.popup-find-hit-current,
   color: var(--text-secondary);
   cursor: default;
 }
-.mic-btn:hover {
+.input-wrap .mic-btn:hover {
   background: var(--bg-elevated);
   color: var(--text-primary);
 }
-.mic-btn svg {
+.input-wrap .mic-btn svg {
   width: 17px;
   height: 17px;
 }
 /* 准备中（loading）：初始化/下载模型期间显示 iOS 风格转圈（渐隐拖尾环），未真正录制 */
-.mic-btn.loading {
+.input-wrap .mic-btn.loading {
   color: var(--text-secondary);
 }
-.mic-btn.loading svg {
+.input-wrap .mic-btn.loading svg {
   display: none;
 }
-.mic-btn.loading::before {
+.input-wrap .mic-btn.loading::before {
   content: "";
   width: 15px;
   height: 15px;
@@ -1805,8 +1803,8 @@ mark.popup-find-hit-current,
   }
 }
 /* 录音中：实心蓝（同发送按钮）+ 白色图标 + 透明度呼吸（不缩放） */
-.mic-btn.recording,
-.mic-btn.recording:hover {
+.input-wrap .mic-btn.recording,
+.input-wrap .mic-btn.recording:hover {
   color: #fff;
   background: var(--accent);
   animation: mic-breathe 1.6s ease-in-out infinite;
@@ -1821,8 +1819,8 @@ mark.popup-find-hit-current,
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mic-btn.recording,
-  .mic-btn.loading::before {
+  .input-wrap .mic-btn.recording,
+  .input-wrap .mic-btn.loading::before {
     animation: none;
   }
 }

@@ -29,7 +29,10 @@ const record: AgentRecord = {
   state: "working",
 };
 
+let globalStyles: HTMLStyleElement | undefined;
 afterEach(() => {
+  globalStyles?.remove();
+  globalStyles = undefined;
   document.body.innerHTML = "";
 });
 
@@ -50,9 +53,29 @@ describe("InteractSlot composer", () => {
     await flushPromises();
 
     expect(wrapper.get(".composer .composer-input").element.tagName.toLowerCase()).toBe("textarea");
-    expect(wrapper.get(".composer .img-btn svg").element.tagName.toLowerCase()).toBe("svg");
+    expect(wrapper.get(".composer .composer-attach svg").element.tagName.toLowerCase()).toBe("svg");
     expect(wrapper.find(".attach-button").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("📎");
+    wrapper.unmount();
+  });
+
+  it("keeps the attachment button in the composer when the popup stylesheet is loaded globally", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    globalStyles = document.createElement("style");
+    globalStyles.textContent = ["src/views/popup/popup.css", "src/views/console/shell.css"]
+      .map(path => readFileSync(path, "utf8")).join("\n");
+    document.head.append(globalStyles);
+
+    const wrapper = mount(InteractSlot, {
+      props: { record, submitBareEnter: false, pendingText: "", pendingCount: 0, pendingAttachmentCount: 0, newTaskSupported: false },
+      attachTo: document.body,
+      global: { plugins: [i18n] },
+    });
+    await flushPromises();
+    const button = wrapper.get(".composer-bar .composer-attach");
+    expect(button.classes()).not.toContain("img-btn");
+    expect(getComputedStyle(button.element).display).toBe("inline-flex");
+    expect(getComputedStyle(button.element).position).not.toBe("absolute");
     wrapper.unmount();
   });
 
@@ -64,7 +87,7 @@ describe("InteractSlot composer", () => {
       global: { plugins: [i18n] },
     });
     await flushPromises();
-    await wrapper.get(".img-btn").trigger("click");
+    await wrapper.get(".composer-attach").trigger("click");
     await flushPromises();
     expect(wrapper.get(".thumb img").attributes("src")).toBe("askhuman-image://localhost//tmp/a.png");
     await wrapper.get(".thumb img").trigger("error");

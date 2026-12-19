@@ -302,7 +302,7 @@ onBeforeUnmount(() => unlistenDrop?.());
           />
           <div class="composer-bar">
             <button
-              class="ws-icon-btn img-btn"
+              class="ws-icon-btn composer-attach"
               type="button"
               :title="t('interject.addAttachment')"
               :aria-label="t('interject.addAttachment')"
@@ -455,11 +455,12 @@ onBeforeUnmount(() => unlistenDrop?.());
   align-items: center;
   gap: 6px;
 }
-.img-btn {
+.composer-attach {
   width: 28px;
   height: 28px;
+  margin-left: -6px;
 }
-.img-btn svg {
+.composer-attach svg {
   width: 16px;
   height: 16px;
 }
