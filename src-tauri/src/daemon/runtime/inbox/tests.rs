@@ -2044,3 +2044,96 @@ async fn adopted_reloadable_host_receives_outdated_and_hands_off_on_reload() {
     assert_eq!(host.generation(), Some(8));
     assert_eq!(host.requests().len(), 1);
 }
+
+/// `--inbox` right after enabling persistent mode must not wait for the 300ms config watcher.
+#[tokio::test]
+async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
+    const CHILD: &str = "ASKHUMAN_TEST_OPEN_INBOX_CONFIG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let state = home.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "daemon::server_impl::inbox::tests::open_inbox_applies_a_just_written_persistent_flag_before_focus",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", &home)
+            .env(
+                crate::development::routing::TARGET_ENV,
+                crate::development::testkit::isolated_target_json(&state),
+            )
+            // Linux CI is headless; `open_inbox` refuses to run without DISPLAY.
+            .env("DISPLAY", ":0")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let connect_idle = |state: &ServerState| {
+        let mut host = state.popup_inbox.lock().unwrap();
+        let lease = host.start().unwrap();
+        let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        host.connect(&lease.token, sender).unwrap();
+        assert!(matches!(
+            messages.try_recv().unwrap(),
+            ServerMsg::PopupHostAccepted { .. }
+        ));
+        messages
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = test_state(directory.path());
+    let mut config = state.config_snapshot();
+    assert!(!config.experimental.persistent_inbox);
+    std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
+    config.save_to(&crate::paths::config_file()).unwrap();
+    state.draining.store(false, Ordering::SeqCst);
+    let mut messages = connect_idle(&state);
+
+    config.experimental.persistent_inbox = true;
+    config.save_to(&crate::paths::config_file()).unwrap();
+    assert!(open_inbox(&state, None).await);
+
+    let first = messages.try_recv().unwrap();
+    assert!(
+        matches!(first, ServerMsg::ConfigChanged { ref general } if general["persistentInbox"] == true),
+        "expected ConfigChanged with persistentInbox, got {first:?}"
+    );
+    let next = messages.try_recv().unwrap();
+    #[cfg(not(target_os = "macos"))]
+    assert!(matches!(
+        next,
+        ServerMsg::FocusPopup { request_id, settings_tab: None } if request_id.is_empty()
+    ));
+    #[cfg(target_os = "macos")]
+    {
+        // The replacement host must rebuild the title bar before taking the queued focus.
+        assert!(matches!(next, ServerMsg::PopupHostShutdown));
+        let mut host = state.popup_inbox.lock().unwrap();
+        assert_eq!(host.take_focus().as_deref(), Some(""));
+    }
+
+    // An idle host connected after the refresh would see any duplicate broadcast or recycle.
+    let state = test_state(directory.path());
+    config.experimental.agent_notes = false;
+    config.experimental.inbox_raise_on_ask = true;
+    config.experimental.inbox_mini_style = crate::config::InboxMiniStyle::Line;
+    config.experimental.inbox_system_notifications = false;
+    config.save_to(&crate::paths::config_file()).unwrap();
+    refresh_inbox_config_from_disk(&state);
+    assert!(state.config_snapshot().experimental.agent_notes);
+    let mut messages = connect_idle(&state);
+    on_config_changed(&state).await;
+    assert!(!state.config_snapshot().experimental.agent_notes);
+    assert!(messages.try_recv().is_err());
+}

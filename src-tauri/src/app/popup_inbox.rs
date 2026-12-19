@@ -501,6 +501,16 @@ impl Inbox {
         self.inner.lock().unwrap().focus = Some(id.clone());
         let _ = app.emit("popup-inbox-focus", id);
     }
+    /// Adopt the persistent flag currently on disk and switch variants if the host is idle.
+    fn apply_disk_persistent(&self, app: &AppHandle) {
+        let next = crate::config::AppConfig::load_without_secrets()
+            .experimental
+            .persistent_inbox;
+        self.inner.lock().unwrap().preferred_persistent = next;
+        if self.settle_mode(app) && !next {
+            self.idle(app);
+        }
+    }
     pub fn pending(&self) -> bool {
         !self.inner.lock().unwrap().requests.is_empty()
     }
@@ -1130,6 +1140,9 @@ impl Inbox {
                 if let Some(tab) = settings_tab {
                     self.open_settings(app, tab);
                 } else {
+                    if request_id.is_empty() {
+                        self.apply_disk_persistent(app);
+                    }
                     self.request_focus(app, request_id);
                 }
             }

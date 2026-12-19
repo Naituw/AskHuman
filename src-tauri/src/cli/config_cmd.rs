@@ -125,6 +125,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
+    let prev_persistent_inbox = cfg.experimental.persistent_inbox;
     // Only materialize the optional scalar on a direct edit, never on unrelated writes.
     if key == TITLE_SWITCH {
         cfg.session_title = cfg.session_title.for_display();
@@ -151,6 +152,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
+    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
@@ -218,6 +220,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     let cursor_was_configured = crate::cursor_desktop::configured(&cfg.cursor_desktop);
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
+    let prev_persistent_inbox = cfg.experimental.persistent_inbox;
     if key == TITLE_SWITCH {
         cfg.session_title.enabled = None;
     } else {
@@ -238,6 +241,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
     }
+    sync_persistent_inbox_launcher(prev_persistent_inbox, cfg.experimental.persistent_inbox)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
@@ -250,6 +254,15 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
         &format!("{key} reset to default"),
         &format!("{key} 已重置为默认值"),
     ));
+    Ok(())
+}
+
+/// Settings save installs or removes the inbox launcher when the persistent flag changes.
+/// Isolated instances skip the real Start Menu / Applications files inside `sync`.
+fn sync_persistent_inbox_launcher(previous: bool, next: bool) -> Result<(), String> {
+    if previous != next {
+        crate::integrations::inbox_launcher::sync(next).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -401,5 +414,110 @@ mod tests {
         uistate::update(|state| state.onboarding.background_decided = false);
         assert!(set(&args(&["general.menuBarIcon", "sideways"]), Lang::En).is_err());
         assert!(!uistate::load().onboarding.background_decided);
+    }
+}
+
+#[cfg(test)]
+mod persistent_inbox_launcher_tests {
+    use super::*;
+    use crate::integrations::inbox_launcher::test_sync;
+
+    /// Setting or resetting `experimental.persistentInbox` must sync the launcher the same way Settings
+    /// save does, and an isolated instance must not touch the real Start Menu files.
+    #[test]
+    fn config_set_persistent_inbox_syncs_the_launcher_and_skips_isolated_files() {
+        const CHILD: &str = "ASKHUMAN_TEST_CONFIG_SET_LAUNCHER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().canonicalize().unwrap();
+            let state = home.join("state");
+            std::fs::create_dir(&state).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::config_cmd::persistent_inbox_launcher_tests::config_set_persistent_inbox_syncs_the_launcher_and_skips_isolated_files",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &home)
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&state),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert!(crate::development::routing::keychain_withheld());
+        std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
+        AppConfig::default()
+            .save_to(&crate::paths::config_file())
+            .unwrap();
+        let before = real_launcher_exists();
+        test_sync::take();
+
+        let key = "experimental.persistentInbox";
+        set(&[key.into(), "true".into()], Lang::En).unwrap();
+        assert!(
+            AppConfig::load_without_secrets()
+                .experimental
+                .persistent_inbox
+        );
+        assert_eq!(test_sync::take(), vec![true]);
+        assert_eq!(real_launcher_exists(), before);
+
+        set(&[key.into(), "false".into()], Lang::En).unwrap();
+        assert!(
+            !AppConfig::load_without_secrets()
+                .experimental
+                .persistent_inbox
+        );
+        assert_eq!(test_sync::take(), vec![false]);
+        assert_eq!(real_launcher_exists(), before);
+
+        set(&[key.into(), "false".into()], Lang::En).unwrap();
+        assert!(test_sync::take().is_empty());
+
+        set(&[key.into(), "true".into()], Lang::En).unwrap();
+        unset(&[key.into()], Lang::En).unwrap();
+        assert_eq!(test_sync::take(), vec![true, false]);
+        unset(&[key.into()], Lang::En).unwrap();
+        assert!(test_sync::take().is_empty());
+        assert_eq!(real_launcher_exists(), before);
+    }
+
+    fn real_launcher_exists() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            dirs::data_dir()
+                .map(|dir| {
+                    dir.join("Microsoft/Windows/Start Menu/Programs/AskHuman Inbox.lnk")
+                        .exists()
+                })
+                .unwrap_or(false)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::paths::account::home()
+                .map(|home| home.join("Applications/AskHuman Inbox.app").exists())
+                .unwrap_or(false)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            dirs::data_dir()
+                .map(|dir| dir.join("applications/askhuman-inbox.desktop").exists())
+                .unwrap_or(false)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            false
+        }
     }
 }

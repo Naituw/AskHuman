@@ -19,7 +19,7 @@ use crate::channels::slack::SlackChannel;
 use crate::channels::telegram::TelegramChannel;
 use crate::channels::Channel;
 use crate::client;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ExperimentalConfig};
 use crate::dingtalk::router::DdRouter;
 use crate::feishu::router::FsRouter;
 use crate::i18n::Lang;
@@ -6354,18 +6354,70 @@ fn cleanup_temp_dirs_in(base: &std::path::Path, max_age: Duration) {
     }
 }
 
+// A notification preference update needs delivery but no window rebuild.
+fn inbox_chrome_changed(old: &ExperimentalConfig, new: &ExperimentalConfig) -> bool {
+    old.persistent_inbox != new.persistent_inbox
+        || old.inbox_mini_style != new.inbox_mini_style
+        || old.inbox_raise_on_ask != new.inbox_raise_on_ask
+}
+
+fn broadcast_popup_config(
+    state: &Arc<ServerState>,
+    general: Option<serde_json::Value>,
+    inbox: &ExperimentalConfig,
+) {
+    let mut general = general.unwrap_or(serde_json::Value::Null);
+    general["persistentInbox"] = serde_json::json!(inbox.persistent_inbox);
+    general["inboxRaiseOnAsk"] = serde_json::json!(inbox.inbox_raise_on_ask);
+    general["inboxMiniStyle"] = serde_json::json!(inbox.inbox_mini_style);
+    general["inboxSystemNotifications"] = serde_json::json!(inbox.inbox_system_notifications);
+    broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
+}
+
+fn sync_warm_host(state: &Arc<ServerState>, rebuild: bool) {
+    if warm_enabled(state) {
+        if rebuild {
+            recycle_warm(state);
+        }
+        maybe_topup_warm(state);
+    } else {
+        recycle_warm(state);
+    }
+}
+
+/// Leave credentials and unrelated preferences to the full config watcher.
+fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) {
+    let disk = AppConfig::load_without_secrets().experimental;
+    let (general, inbox_changed) = {
+        let mut config = state.config.lock().unwrap();
+        let inbox = &mut config.experimental;
+        let inbox_changed = inbox_chrome_changed(inbox, &disk);
+        if !inbox_changed && inbox.inbox_system_notifications == disk.inbox_system_notifications {
+            return;
+        }
+        inbox.persistent_inbox = disk.persistent_inbox;
+        inbox.inbox_mini_style = disk.inbox_mini_style;
+        inbox.inbox_raise_on_ask = disk.inbox_raise_on_ask;
+        inbox.inbox_system_notifications = disk.inbox_system_notifications;
+        (serde_json::to_value(&config.general).ok(), inbox_changed)
+    };
+    broadcast_popup_config(state, general, &disk);
+    if cfg!(target_os = "macos") && inbox_changed {
+        sync_warm_host(state, true);
+    }
+}
+
 /// Debounced `config.json` change handler: reload config and synchronize only changed domains.
 async fn on_config_changed(state: &Arc<ServerState>) {
     let new = crate::development::channel_safety::runtime_config(AppConfig::load());
-    let old = { state.config.lock().unwrap().clone() };
+    // Publish before invalidating: a request that reads the configuration after the routers were
+    // invalidated must see the new credentials, never connect with the old ones.
+    let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
     let old_general = serde_json::to_value(&old.general).ok();
     let new_general = serde_json::to_value(&new.general).ok();
     let general_changed = old_general != new_general;
     let channels_changed =
         serde_json::to_value(&old.channels).ok() != serde_json::to_value(&new.channels).ok();
-    // Publish before invalidating: a request that reads the configuration after the routers were
-    // invalidated must see the new credentials, never connect with the old ones.
-    *state.config.lock().unwrap() = new.clone();
     if channels_changed {
         invalidate_changed_routers(state, &old, &new);
         // Cached watch transport clients hold channel credentials; clear only when channels changed.
@@ -6378,20 +6430,11 @@ async fn on_config_changed(state: &Arc<ServerState>) {
             ios_multiplex::RemoteBridge::publish_hosts(state);
         }
     }
-    let inbox_changed = old.experimental.persistent_inbox != new.experimental.persistent_inbox
-        || old.experimental.inbox_mini_style != new.experimental.inbox_mini_style
-        || old.experimental.inbox_raise_on_ask != new.experimental.inbox_raise_on_ask;
-    // A notification preference update needs delivery but no window rebuild.
+    let inbox_changed = inbox_chrome_changed(&old.experimental, &new.experimental);
     let notifications_changed =
         old.experimental.inbox_system_notifications != new.experimental.inbox_system_notifications;
     if general_changed || inbox_changed || notifications_changed {
-        let mut general = new_general.unwrap_or(serde_json::Value::Null);
-        general["persistentInbox"] = serde_json::Value::Bool(new.experimental.persistent_inbox);
-        general["inboxRaiseOnAsk"] = serde_json::json!(new.experimental.inbox_raise_on_ask);
-        general["inboxMiniStyle"] = serde_json::json!(new.experimental.inbox_mini_style);
-        general["inboxSystemNotifications"] =
-            serde_json::Value::Bool(new.experimental.inbox_system_notifications);
-        broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
+        broadcast_popup_config(state, new_general, &new.experimental);
     }
     if old.general.menu_bar_icon != new.general.menu_bar_icon
         || old.general.daemon_lifecycle != new.general.daemon_lifecycle
@@ -6405,14 +6448,7 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // Tauri fixes macOS traffic light placement when the webview window is built.
     let chrome_changed = cfg!(target_os = "macos") && inbox_changed;
     if general_changed || channels_changed || chrome_changed {
-        if warm_enabled(state) {
-            if effect_changed || chrome_changed {
-                recycle_warm(state);
-            }
-            maybe_topup_warm(state);
-        } else {
-            recycle_warm(state);
-        }
+        sync_warm_host(state, effect_changed || chrome_changed);
     }
     if old.general.daemon_lifecycle != new.general.daemon_lifecycle {
         sync_daemon_login_item();
