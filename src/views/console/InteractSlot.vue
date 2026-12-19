@@ -28,6 +28,12 @@ const props = defineProps<{
   hostOnline?: boolean;
   /** Optional externally-preserved draft text (e.g. unsent draft when switching sessions). */
   savedDraft?: string;
+  /** Local working-session interject handler; resolves once IPC write succeeds, rejects on failure so draft stays intact. */
+  localSend?: (
+    text: string,
+    filePaths: string[],
+    pastedImages: ImageAttachment[],
+  ) => Promise<void>;
   /** Remote Mac interject handler that resolves only after Origin's interject.ack arrives. */
   remoteSend?: (
     text: string,
@@ -65,6 +71,7 @@ watch(
   () => {
     draft.value = props.savedDraft ?? "";
     attachments.reset();
+    busy.value = false;
     pending.value = null;
     direct.value = null;
     stopId = null;
@@ -185,7 +192,27 @@ async function send(): Promise<void> {
     return;
   }
   if (!props.record.desktop || (!props.record.desktop.connected && props.record.state === "working" && !pending.value)) {
-    emit("send", text, attachments.filePaths.value, attachments.pastedImages.value);
+    if (!props.localSend) {
+      emit("send", text, attachments.filePaths.value, attachments.pastedImages.value);
+    } else {
+      const key = recordSelectionKey(props.record);
+      const filePaths = [...attachments.filePaths.value];
+      const pastedImages = [...attachments.pastedImages.value];
+      busy.value = true;
+      error.value = "";
+      receipt.value = "";
+      try {
+        await props.localSend(text, filePaths, pastedImages);
+        if (recordSelectionKey(props.record) !== key) return;
+      } catch (e) {
+        if (recordSelectionKey(props.record) === key) {
+          error.value = e instanceof Error ? e.message : String(e);
+        }
+        return;
+      } finally {
+        if (recordSelectionKey(props.record) === key) busy.value = false;
+      }
+    }
     draft.value = "";
     attachments.reset();
     return;

@@ -1142,8 +1142,22 @@ pub async fn request_detect(req: DetectRequest) -> Option<Result<String, String>
     }
 }
 
-/// 生命周期事件上报（reporter 用，spec D20）：确保 daemon 在跑（拿不到也尽力直连），
-/// 发一条 `AgentEvent` 即走。全程 best-effort，任何失败静默——hook 不能因追踪而拖慢/报错。
+/// Write and flush one event without waiting for a daemon reply.
+pub(crate) async fn send_agent_event(msg: ClientMsg) -> std::io::Result<()> {
+    if !background_peer_ready().await {
+        return Err(Error::other("daemon is unavailable"));
+    }
+    let (mut reader, mut writer) = connect_split().await?;
+    if !accepts_observation(&mut reader, &mut writer, &msg).await {
+        return Err(Error::other(
+            "daemon does not support agent lifecycle observations",
+        ));
+    }
+    ipc::write_msg(&mut writer, &msg).await
+}
+
+/// Best-effort reporting for synchronous CLI hooks only. This creates a Tokio runtime,
+/// so async callers must use `send_agent_event(msg).await`.
 pub fn report_agent_event(msg: ClientMsg) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1151,19 +1165,7 @@ pub fn report_agent_event(msg: ClientMsg) {
     else {
         return;
     };
-    rt.block_on(async {
-        // 即便 daemon 在排空（WouldBlock）也继续尝试直连：control_loop 不依赖 Hello 即可处理 AgentEvent，
-        // 排空中的 daemon 退出前会持久化、由新 daemon 重载。
-        if !background_peer_ready().await {
-            return;
-        }
-        if let Ok((mut reader, mut writer)) = connect_split().await {
-            if !accepts_observation(&mut reader, &mut writer, &msg).await {
-                return;
-            }
-            let _ = ipc::write_msg(&mut writer, &msg).await;
-        }
-    });
+    let _ = rt.block_on(send_agent_event(msg));
 }
 
 /// Old peers can decode additive metadata but would misreport interrupted turns as completed.
@@ -1566,11 +1568,6 @@ where
             Ok(None) | Err(_) => return None,
         }
     }
-}
-
-/// 状态窗口手动把某 agent 置空闲（纠正漏 hook 卡「工作中」）：即发即走，best-effort。
-pub fn force_agent_idle(session_id: String) {
-    report_agent_event(ClientMsg::AgentForceIdle { session_id });
 }
 
 /// 查询某 session 的待送达插话全文、条目数与附件（控制台气泡，spec gui-agent-console C3）：

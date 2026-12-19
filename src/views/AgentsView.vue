@@ -954,10 +954,10 @@ async function onSend(
 ): Promise<void> {
   const a = sel.value;
   if (!a) return;
-  try {
-    await interjectAppend(a.sessionId, text, filePaths, pastedImages);
-  } catch (err) {
-    console.warn("interject append failed", err);
+  const key = recordSelectionKey(a);
+  await interjectAppend(a.sessionId, text, filePaths, pastedImages);
+  if ((draftsByKey.value[key] ?? "").trim() === text) {
+    onDraftChange(key, "");
   }
   // daemon 广播快照会触发 refreshPending；这里再直接刷一次兜底（广播先于落队列极罕见）。
   window.setTimeout(() => void refreshPending(), 200);
@@ -1687,8 +1687,8 @@ onBeforeUnmount(() => {
           :new-task-supported="newTaskSupported"
           :host-online="selHostOnline"
           :saved-draft="draftsByKey[recordSelectionKey(sel)] ?? ''"
+          :local-send="!isRemoteSel ? onSend : undefined"
           :remote-send="isRemoteSel ? onRemoteSend : undefined"
-          @send="onSend"
           @revoke="onRevoke"
           @new-task="(path) => onPlus(path, sel?.hostId)"
           @update:draft="onDraftChange"

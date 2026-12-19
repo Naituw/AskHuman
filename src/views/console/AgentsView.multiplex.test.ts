@@ -252,6 +252,97 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("new_task_launch", expect.objectContaining({ workspace: cwd }));
   });
 
+  it("keeps a failed local draft across switches and clears only the sending session after a successful retry", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    const session = { kind: "claude", state: "working", startedAt: 1, cwd: "/work/app" };
+    mocks.emitTauri("agents-updated", [
+      { ...session, sessionId: "first", lastActivity: 3 },
+      { ...session, sessionId: "second", lastActivity: 2 },
+    ]);
+    await flushPromises();
+    const select = async (session: string) => {
+      mocks.emitTauri("agents-goto", { session });
+      await flushPromises();
+    };
+    const peeks = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "interject_peek");
+    const initialPeeks = peeks().length;
+    const invoke = mocks.invoke.getMockImplementation()!;
+    const append = vi.fn().mockRejectedValueOnce("IPC write failed");
+    mocks.invoke.mockImplementation((cmd: string) => cmd === "interject_append" ? append() : invoke(cmd));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await w.get("textarea").setValue("check logs");
+      await w.get("button.send").trigger("click");
+      await flushPromises();
+      expect(mocks.invoke).toHaveBeenCalledWith("interject_append", {
+        sessionId: "first", text: "check logs", filePaths: [], pastedImages: [],
+      });
+      expect(w.get('.interact [role="alert"]').text()).toBe("IPC write failed");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(peeks()).toHaveLength(initialPeeks);
+
+      await select("second");
+      await w.get("textarea").setValue("other draft");
+      await select("first");
+      expect(w.get("textarea").element.value).toBe("check logs");
+      let finish!: () => void;
+      append.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      await w.get("button.send").trigger("click");
+      expect(w.get("textarea").element.readOnly).toBe(true);
+      await select("second");
+      expect(w.get("textarea").element.readOnly).toBe(false);
+      const beforeSuccess = peeks().length;
+      finish();
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(peeks()).toHaveLength(beforeSuccess + 1);
+      expect(w.get("textarea").element.value).toBe("other draft");
+      await select("first");
+      expect(w.get("textarea").element.value).toBe("");
+      await select("second");
+      expect(w.get("textarea").element.value).toBe("other draft");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("catches rejected focus, force-idle and revoke commands", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    const commands = ["focus_request", "agent_force_idle", "interject_clear"];
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (commands.includes(cmd)) return Promise.reject(cmd);
+      if (cmd === "interject_peek") return { text: "queued", entries: 1, attachments: [] };
+      return invoke(cmd);
+    });
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [{
+      kind: "claude", sessionId: "local", startedAt: 1, lastActivity: 2,
+      state: "working", waitingRequestId: "question",
+    }]);
+    await flushPromises();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await w.get(".ws-wait button").trigger("click");
+      await w.get('[data-testid="console-more"]').trigger("click");
+      document.body.querySelector<HTMLButtonElement>('[data-testid="console-mark-idle"]')!.click();
+      await flushPromises();
+      await w.get(".idle-confirm .primary").trigger("click");
+      await w.get(".pending-revoke").trigger("click");
+      await flushPromises();
+      for (const cmd of commands) {
+        expect(warn).toHaveBeenCalledWith(expect.any(String), cmd);
+      }
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
   it("renders All Macs view, isolates identical sessionIds, keeps paused Mac active, keeps offline Mac read-only, gates Watch generations, and reports mixed cross-Mac Away", async () => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);

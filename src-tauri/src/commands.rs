@@ -6067,11 +6067,12 @@ pub fn focus_agent_terminal(pid: Option<u32>, launch_id: Option<String>) -> Resu
     crate::integrations::terminal_focus::focus_agent_terminal(pid, launch_id.as_deref())
 }
 
-/// 手动把某 agent 置为「空闲」（状态窗口纠正漏 hook 卡「工作中」场景）：向 daemon 发一条
-/// `AgentForceIdle`，daemon 改状态后会经订阅推回新快照刷新窗口。即发即走、best-effort。
+/// Mark an agent idle after a missed hook. The daemon publishes the updated snapshot.
 #[tauri::command]
-pub fn agent_force_idle(session_id: String) {
-    crate::client::force_agent_idle(session_id);
+pub async fn agent_force_idle(session_id: String) -> Result<(), String> {
+    crate::client::send_agent_event(crate::ipc::ClientMsg::AgentForceIdle { session_id })
+        .await
+        .map_err(|error| error.to_string())
 }
 
 // ===== Agent 插话（spec agent-interject）=====
@@ -6202,11 +6203,12 @@ pub fn interject_cancel(app: AppHandle, session_id: String) {
     close_interject_window(&app, &session_id);
 }
 
-/// 撤回某 session 的全部待送达插话（AgentsView 徽标撤回按钮）。即发即走、best-effort；
-/// daemon 清空后经订阅推回新快照（徽标消失）。
+/// Clear all pending interjections. The daemon publishes the updated queue in its next snapshot.
 #[tauri::command]
-pub fn interject_clear(session_id: String) {
-    crate::client::report_agent_event(crate::ipc::ClientMsg::InterjectClear { session_id });
+pub async fn interject_clear(session_id: String) -> Result<(), String> {
+    crate::client::send_agent_event(crate::ipc::ClientMsg::InterjectClear { session_id })
+        .await
+        .map_err(|error| error.to_string())
 }
 
 // ===== Agent 控制台（spec gui-agent-console）=====
@@ -6219,11 +6221,13 @@ pub fn agents_focus(session_id: Option<String>) {
 
 /// 「去回答」（C7）：请求 daemon 聚焦对应请求的弹窗（托盘「待答」子菜单同款链路，即发即走）。
 #[tauri::command]
-pub fn focus_request(request_id: String) {
-    crate::client::report_agent_event(crate::ipc::ClientMsg::FocusRequest {
+pub async fn focus_request(request_id: String) -> Result<(), String> {
+    crate::client::send_agent_event(crate::ipc::ClientMsg::FocusRequest {
         request_id,
         settings_tab: None,
-    });
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// 控制台输入框发消息（C3 追加语义，同 IM `/msg`）：不覆盖既有待送达队列，即发即走。
@@ -6239,12 +6243,13 @@ pub async fn interject_append(
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::report_agent_event(crate::ipc::ClientMsg::InterjectAppend {
+    crate::client::send_agent_event(crate::ipc::ClientMsg::InterjectAppend {
         session_id,
         text,
         attachments,
-    });
-    Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// 控制台给不在工作中的 Cursor Desktop 聊天直接发消息：不排队，由 daemon 送进原聊天并回判定
@@ -7491,6 +7496,178 @@ pub fn restart_settings(app: AppHandle) -> Result<(), String> {
         .map_err(|e| crate::i18n::tr(lang, "cmd.openFailed").replace("{e}", &e.to_string()))?;
     app.exit(0);
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod agent_event_tests {
+    use super::*;
+    use crate::ipc::{self, transport, ClientMsg, HelloAck, HelloStatus, ServerMsg};
+    use crate::onboarding::testutil;
+    use serde_json::json;
+    use tokio::io::BufReader;
+    use tokio::runtime::Builder;
+
+    async fn answer_hello(
+        listener: &transport::Listener,
+        agent_lifecycle_version: u32,
+    ) -> BufReader<transport::Stream> {
+        let mut peer = BufReader::new(listener.accept().await.unwrap().0);
+        assert!(matches!(
+            ipc::read_msg(&mut peer).await.unwrap(),
+            Some(ClientMsg::Hello(_))
+        ));
+        ipc::write_msg(
+            peer.get_mut(),
+            &ServerMsg::HelloAck(HelloAck {
+                protocol_version: ipc::PROTOCOL_VERSION,
+                daemon_version: "test".into(),
+                status: HelloStatus::Ok,
+                agent_lifecycle_version,
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap();
+        peer
+    }
+
+    async fn check_commands() {
+        let path = testutil::throwaway_home().join("notes.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let listener = transport::bind().unwrap();
+        let commands = async {
+            interject_append(
+                "s".into(),
+                "read this".into(),
+                Some(vec![path.clone()]),
+                None,
+            )
+            .await
+            .unwrap();
+            interject_clear("s".into()).await.unwrap();
+            focus_request("r".into()).await.unwrap();
+            agent_force_idle("s".into()).await.unwrap();
+        };
+        let daemon = async {
+            for expected in [
+                ClientMsg::InterjectAppend {
+                    session_id: "s".into(),
+                    text: "read this".into(),
+                    attachments: vec![crate::models::FileAttachment {
+                        path: path.clone(),
+                        name: "notes.txt".into(),
+                        size: 5,
+                        is_image: false,
+                    }],
+                },
+                ClientMsg::InterjectClear {
+                    session_id: "s".into(),
+                },
+                ClientMsg::FocusRequest {
+                    request_id: "r".into(),
+                    settings_tab: None,
+                },
+                ClientMsg::AgentForceIdle {
+                    session_id: "s".into(),
+                },
+            ] {
+                // Readiness uses its own connection. Never reply on the event connection.
+                answer_hello(&listener, 1).await;
+                let mut peer = BufReader::new(listener.accept().await.unwrap().0);
+                let event = ipc::read_msg::<_, ClientMsg>(&mut peer)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(json!(event), json!(expected));
+                assert!(ipc::read_msg::<_, ClientMsg>(&mut peer)
+                    .await
+                    .unwrap()
+                    .is_none());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(commands, daemon);
+        })
+        .await
+        .expect("commands must finish without an event reply");
+    }
+
+    #[test]
+    fn commands_send_on_both_tokio_runtimes() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(module_path!(), "commands_send_on_both_tokio_runtimes");
+        }
+        for mut builder in [Builder::new_current_thread(), Builder::new_multi_thread()] {
+            let runtime = builder.enable_all().build().unwrap();
+            runtime.block_on(runtime.spawn(check_commands())).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn sender_and_append_report_a_missing_daemon() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "sender_and_append_report_a_missing_daemon",
+            );
+        }
+        testutil::throwaway_home();
+        // Prevent automatic daemon startup so the direct connection also finds no listener.
+        std::fs::create_dir(crate::daemon::lifecycle::spawn_lock_path()).unwrap();
+        let error = crate::client::send_agent_event(ClientMsg::InterjectClear {
+            session_id: "s".into(),
+        })
+        .await
+        .unwrap_err();
+        let append = interject_append("s".into(), "text".into(), None, None).await;
+        assert_eq!(append, Err(error.to_string()));
+    }
+
+    #[tokio::test]
+    async fn missing_attachment_fails_before_connecting() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "missing_attachment_fails_before_connecting",
+            );
+        }
+        let missing = testutil::throwaway_home().join("missing.txt");
+        let listener = transport::bind().unwrap();
+        let files = Some(vec![missing.to_string_lossy().into_owned()]);
+        tokio::select! {
+            _ = listener.accept() => panic!("attachment validation must precede IPC"),
+            result = interject_append("s".into(), "text".into(), files, None) => {
+                assert!(result.unwrap_err().contains("missing.txt"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_hook_sends_observations_only_to_capable_peers() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "sync_hook_sends_observations_only_to_capable_peers",
+            );
+        }
+        testutil::throwaway_home();
+        let listener = transport::bind().unwrap();
+        let msg: ClientMsg = serde_json::from_value(json!({
+            "type": "agentEvent", "agent": "claude", "event": "turn-end", "session_id": "s",
+            "observation": { "result": { "outcome": "interrupted" } }
+        }))
+        .unwrap();
+        for version in [1, 0] {
+            let event = msg.clone();
+            let hook = std::thread::spawn(move || crate::client::report_agent_event(event));
+            answer_hello(&listener, 1).await;
+            let mut peer = answer_hello(&listener, version).await;
+            let received = ipc::read_msg::<_, ClientMsg>(&mut peer).await.unwrap();
+            hook.join().unwrap();
+            assert_eq!(json!(received), json!((version == 1).then_some(&msg)));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
+import { fileToDataUrl } from "../../lib/theme";
 import type { AgentRecord } from "../../lib/types";
 import InteractSlot from "./InteractSlot.vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -34,6 +35,95 @@ afterEach(() => {
   globalStyles?.remove();
   globalStyles = undefined;
   document.body.innerHTML = "";
+});
+
+describe("local working-session interjects", () => {
+  function composer() {
+    const localSend = vi.fn(async () => {});
+    const wrapper = mount(InteractSlot, {
+      props: {
+        record, localSend, submitBareEnter: true, pendingText: "",
+        pendingCount: 0, pendingAttachmentCount: 0, newTaskSupported: false,
+      },
+      global: { plugins: [i18n] },
+    });
+    return { wrapper, localSend, input: wrapper.get("textarea"), send: wrapper.get(".send") };
+  }
+
+  it("locks the draft during the write and keeps the text, file and pasted image for retry on failure", async () => {
+    const { wrapper, localSend, input, send } = composer();
+    let rejectWrite!: (error: Error) => void;
+    localSend.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectWrite = reject; }));
+    await input.setValue("  check this  ");
+    vi.mocked(openDialog).mockResolvedValueOnce(["/tmp/notes.txt"]);
+    await wrapper.get(".composer-bar .ws-icon-btn").trigger("click");
+    const image = { data: "data:image/png;base64,AA==", mediaType: "image/png", filename: "note.png" };
+    vi.mocked(fileToDataUrl).mockResolvedValueOnce(image.data);
+    const file = new File(["image"], image.filename, { type: image.mediaType });
+    await input.trigger("paste", {
+      clipboardData: { items: [{ kind: "file", type: file.type, getAsFile: () => file }] },
+    });
+    await flushPromises();
+
+    await send.trigger("click");
+    expect(input.element.readOnly).toBe(true);
+    expect(input.element.value).toBe("  check this  ");
+    expect(send.attributes("disabled")).toBeDefined();
+    await input.trigger("keydown", { key: "Enter" });
+    expect(localSend).toHaveBeenCalledTimes(1);
+    expect(localSend).toHaveBeenCalledWith("check this", ["/tmp/notes.txt"], [image]);
+    expect(wrapper.emitted("send")).toBeUndefined();
+
+    rejectWrite(new Error("Missing attachment"));
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toBe("Missing attachment");
+    expect(input.element.readOnly).toBe(false);
+    expect(input.element.value).toBe("  check this  ");
+    expect(wrapper.get(".reply-file").text()).toContain("notes.txt");
+    expect(wrapper.get(".thumb img").attributes("src")).toBe(image.data);
+
+    await send.trigger("click");
+    await flushPromises();
+    expect(localSend).toHaveBeenNthCalledWith(2, "check this", ["/tmp/notes.txt"], [image]);
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(input.element.value).toBe("");
+    expect(wrapper.find(".composer-attachments").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("sends an attachment alone through the local hook for a disconnected working desktop", async () => {
+    const { wrapper, localSend, send } = composer();
+    await wrapper.setProps({ record: { ...record, desktop: { connected: false } } });
+    vi.mocked(openDialog).mockResolvedValueOnce(["/tmp/notes.txt"]);
+    await wrapper.get(".composer-bar .ws-icon-btn").trigger("click");
+    await flushPromises();
+    await send.trigger("click");
+    await flushPromises();
+    expect(localSend).toHaveBeenCalledWith("", ["/tmp/notes.txt"], []);
+    expect(wrapper.find(".composer-attachments").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each(["success", "failure"])("ignores a late %s after switching sessions in the same slot", async (outcome) => {
+    const { wrapper, localSend, input, send } = composer();
+    let finish!: () => void;
+    localSend.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = outcome === "success" ? resolve : () => reject("Previous session failed");
+    })).mockRejectedValueOnce("Current session failed");
+    await input.setValue("first draft");
+    await send.trigger("click");
+    await wrapper.setProps({ record: { ...record, sessionId: "session-2" }, savedDraft: "second draft" });
+    expect(input.element.readOnly).toBe(false);
+    await send.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toBe("Current session failed");
+
+    finish();
+    await flushPromises();
+    expect(input.element.value).toBe("second draft");
+    expect(wrapper.get('[role="alert"]').text()).toBe("Current session failed");
+    wrapper.unmount();
+  });
 });
 
 describe("InteractSlot composer", () => {
