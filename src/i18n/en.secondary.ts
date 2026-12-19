@@ -97,6 +97,7 @@ export default {
       popup: {
         enable: "Enable the question window on this Mac",
         offFooter: "While it is off, questions are only sent to the remote channels that are enabled.",
+        design: "Window design",
         look: "Look and sound",
         size: "Default size",
         testAction: "Open test window",

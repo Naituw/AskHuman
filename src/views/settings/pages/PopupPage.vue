@@ -116,7 +116,7 @@ function dismissWindowModeNotice() {
     </SRow>
   </SGroup>
 
-  <SGroup id="popup-behavior" :title="t('settings.popupBehavior.title')">
+  <SGroup id="popup-design" :title="t('settings.ui.popup.design')">
     <SRow
       id="persistent-inbox"
       :title="t('settings.popupBehavior.newWindowDesign')"
@@ -133,6 +133,9 @@ function dismissWindowModeNotice() {
       />
     </SRow>
     <InboxOptions v-if="config.general.newWindowDesign" />
+  </SGroup>
+
+  <SGroup id="popup-behavior" :title="t('settings.popupBehavior.title')">
     <SRow v-if="!config.general.newWindowDesign" id="always-on-top" :title="t('settings.popupBehavior.alwaysOnTop')">
       <SSwitch v-model="config.general.alwaysOnTop" :label="t('settings.popupBehavior.alwaysOnTop')" @change="persist" />
     </SRow>

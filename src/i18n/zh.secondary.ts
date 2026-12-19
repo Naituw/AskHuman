@@ -97,6 +97,7 @@ export default {
       popup: {
         enable: "启用本机提问窗口",
         offFooter: "关闭后，问题只会发送到已启用的远程渠道。",
+        design: "窗口设计",
         look: "外观与声音",
         size: "默认大小",
         testAction: "弹出测试窗口",

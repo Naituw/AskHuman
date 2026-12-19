@@ -80,7 +80,7 @@ async function onToggleSystemNotifications() {
 </template>
 
 <style scoped>
-.inbox-option { margin-inline-start: 16px; flex-wrap: wrap; }
+.inbox-option { flex-wrap: wrap; }
 .inbox-option :deep(.sx-row-ctl) { max-width: 100%; }
 .inbox-option :deep(.segmented) { flex-wrap: wrap; }
 </style>

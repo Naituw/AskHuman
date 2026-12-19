@@ -127,6 +127,7 @@ describe("PopupPage", () => {
       const { wrapper } = setup();
       expect(wrapper.get("h1").text()).toBe("Question window");
       expect(groupTitles(wrapper)).toEqual([
+        "Window design",
         "Window behavior",
         "Look and sound",
         "Default size",
@@ -154,7 +155,7 @@ describe("PopupPage", () => {
 
     it("leaves out what only exists on a Mac, and the sound when the system has none", () => {
       const { wrapper } = setup({ mac: false, sound: { kind: "none" } });
-      expect(groupTitles(wrapper)).toEqual(["Window behavior", "Default size"]);
+      expect(groupTitles(wrapper)).toEqual(["Window design", "Window behavior", "Default size"]);
       expect(wrapper.find("#window-effect").exists()).toBe(false);
       expect(wrapper.find("#speech").exists()).toBe(false);
     });
@@ -181,7 +182,8 @@ describe("PopupPage", () => {
 
     it("opens AskHuman from standalone Settings with Labs off, and keeps Classic controls separate", async () => {
       const { wrapper, config } = setup();
-      const toggle = wrapper.get("#popup-behavior #persistent-inbox [data-testid=persistent-inbox]");
+      const toggle = wrapper.get("#popup-design #persistent-inbox [data-testid=persistent-inbox]");
+      expect(wrapper.find("#popup-behavior #persistent-inbox").exists()).toBe(false);
       expect(toggle.attributes("aria-label")).toBe("Use new window design");
       expect((toggle.element as HTMLInputElement).checked).toBe(true);
       expect(wrapper.find(".inbox-option").exists()).toBe(true);

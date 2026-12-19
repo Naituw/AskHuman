@@ -165,8 +165,8 @@ describe("wording", () => {
     expect(inbox).toHaveLength(1);
     expect(inbox[0].route).toEqual({ page: "popup", child: "" });
     for (const query of [
-      "使用新窗口设计", "新窗口设计", "常驻", "经典弹窗", "提醒小窗", "自动展开", "系统通知",
-      "use new window design", "new window design", "persistent inbox", "classic popup", "reminder", "notifications",
+      "窗口设计", "使用新窗口设计", "新窗口设计", "常驻", "经典弹窗", "提醒小窗", "自动展开", "系统通知",
+      "window design", "use new window design", "new window design", "persistent inbox", "classic popup", "reminder", "notifications",
     ]) {
       expect(find(entries, query), query).toContain(inbox[0]);
     }

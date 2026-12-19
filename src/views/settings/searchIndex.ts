@@ -105,6 +105,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   ]);
   add(popup, "popup-behavior", t("settings.popupBehavior.title"), ["popup", "弹窗"]);
   add(popup, "persistent-inbox", t("settings.popupBehavior.newWindowDesign"), [
+    t("settings.ui.popup.design"),
     t("settings.popupBehavior.newWindowDesignTip"),
     t("settings.popupBehavior.openInbox"),
     t("settings.popupBehavior.miniStyle"),
