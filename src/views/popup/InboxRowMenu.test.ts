@@ -1,16 +1,17 @@
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { h, ref, type VNode } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import InboxRowMenu from "./InboxRowMenu.vue";
 
 enableAutoUnmount(afterEach);
 
-function open(props: Record<string, unknown> = {}) {
+function open(props: Record<string, unknown> = {}, items: string | (() => VNode[]) = '<button type="button" role="menuitem" class="irm-item">One</button>') {
   const outside = document.createElement("button");
   document.body.append(outside);
   const wrapper = mount(InboxRowMenu, {
     props: { x: 400, y: 40, rowActions: false, ...props },
-    slots: { default: '<button type="button" role="menuitem" class="irm-item">One</button>' },
+    slots: { default: items },
     global: { plugins: [i18n] },
     attachTo: document.body,
   });
@@ -30,6 +31,44 @@ describe("InboxRowMenu", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
+  });
+
+  it("skips disabled items in document order with a Safari 13 compatible selector", async () => {
+    open({}, `
+      <button role="menuitemradio">First</button>
+      <button role="menuitem" disabled>Unavailable</button>
+      <button role="menuitemradio" disabled aria-checked="true">Unavailable choice</button>
+      <button role="menuitem">Last</button>
+    `);
+    const query = vi.spyOn(menu(), "querySelectorAll");
+    await flushPromises();
+    expect(document.activeElement?.textContent).toBe("First");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    expect(document.activeElement?.textContent).toBe("Last");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+    expect(document.activeElement?.textContent).toBe("First");
+    expect(query).not.toHaveBeenCalledWith(expect.stringContaining(":is("));
+  });
+
+  it("fits late menu items and restores focus only when the focused item disappears", async () => {
+    const labels = ref(["Filter", "Agents"]);
+    const y = window.innerHeight - 120;
+    const { outside } = open({ y }, () => labels.value.map(label => h("button", { role: "menuitem", key: label }, label)));
+    await flushPromises();
+    expect(menu().style.top).toBe(`${y}px`);
+    expect(document.activeElement?.textContent).toBe("Filter");
+
+    vi.spyOn(menu(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 150));
+    labels.value.push("Pause");
+    await flushPromises();
+    expect(menu().style.top).toBe(`${window.innerHeight - 150 - 8}px`);
+    labels.value.shift();
+    await flushPromises();
+    expect(document.activeElement?.textContent).toBe("Agents");
+    outside.focus();
+    labels.value.pop();
+    await flushPromises();
+    expect(document.activeElement).toBe(outside);
   });
 
   describe("placement from an anchor", () => {
@@ -95,6 +134,30 @@ describe("InboxRowMenu", () => {
       const { wrapper } = open({ modal: true });
       press(menu().querySelector("button")!, "pointerdown");
       expect(wrapper.emitted("close")).toBeUndefined();
+    });
+
+    it("keeps items unhighlighted on pointer open until arrow keys move focus", async () => {
+      const { wrapper } = open({ persistent: true, autoFocusItem: false }, [
+        '<button type="button" role="menuitem">First</button>',
+        '<button type="button" role="menuitem">Second</button>',
+      ].join(""));
+      await flushPromises();
+      const buttons = [...menu().querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(document.activeElement).toBe(menu());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement).toBe(buttons[0]);
+      wrapper.unmount();
+
+      const up = open({ persistent: true, autoFocusItem: false }, [
+        '<button type="button" role="menuitem">First</button>',
+        '<button type="button" role="menuitem">Second</button>',
+      ].join(""));
+      await flushPromises();
+      const upButtons = [...menu().querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(document.activeElement).toBe(menu());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+      expect(document.activeElement).toBe(upButtons[1]);
+      up.wrapper.unmount();
     });
   });
 });

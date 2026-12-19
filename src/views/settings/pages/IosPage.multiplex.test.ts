@@ -73,9 +73,13 @@ function makeContext(enabled = true) {
     general: reactive({ daemonLifecycle: "activity" }),
   });
   const persist = vi.fn(async () => {});
+  const jumpElement = ref("");
+  const gotoSettingsTarget = vi.fn();
   useSettingsContext.mockReturnValue({
     config,
     persist,
+    jumpElement,
+    gotoSettingsTarget,
     secretsPresent: ref({ iosBrokerPassword: true }),
     SECRET_PLACEHOLDER: "••••",
     clearSecret: vi.fn(),
@@ -86,7 +90,7 @@ function makeContext(enabled = true) {
     navigate: vi.fn(),
     goTo: vi.fn(),
   });
-  return { config, persist };
+  return { config, persist, jumpElement, gotoSettingsTarget };
 }
 
 describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
@@ -102,8 +106,28 @@ describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
     document.body.innerHTML = "";
   });
 
+  it("revisits the Macs jump when a gateway retry mounts the section after the highlight expires", async () => {
+    vi.useFakeTimers();
+    const { jumpElement, gotoSettingsTarget } = makeContext();
+    jumpElement.value = "ios-macs";
+    iosOp.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ kind: "state", state: { connected: false, phones: [], macPeers: [macPeer] } });
+    const w = mount(IosPage, { attachTo: "#mount", global: { plugins: [i18n] } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(w.find("#ios-macs").exists()).toBe(false);
+      expect(gotoSettingsTarget).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(w.find("#ios-macs").exists()).toBe(true);
+      expect(gotoSettingsTarget).toHaveBeenCalledExactlyOnceWith("ios-macs");
+    } finally {
+      w.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("supports pure-Mac configuration (zero phones) without ticking off phone setup steps", async () => {
-    makeContext(true);
+    const { gotoSettingsTarget } = makeContext(true);
     iosOp.mockResolvedValue({
       kind: "state",
       state: {
@@ -127,6 +151,7 @@ describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
     expect(w.find('[data-testid="ios-step-3"]').classes()).not.toContain("done");
     // Paired Macs section is visible and usable even with zero phones!
     expect(w.find('[data-testid="ios-mac-section"]').exists()).toBe(true);
+    expect(gotoSettingsTarget).not.toHaveBeenCalled();
     expect(w.find('[data-testid="mac-peer-row"]').text()).toContain("Studio Mac");
     // Pure-Mac mode also exposes KeepAlive, AgentTasks, Connection details, and Traffic
     expect(w.find('[data-testid="ios-conn"]').exists()).toBe(true);

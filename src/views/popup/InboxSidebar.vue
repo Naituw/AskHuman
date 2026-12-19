@@ -9,7 +9,7 @@ import BrandBadge from "../setup/BrandBadge.vue";
 import SessionMarkEditor from "../../components/SessionMarkEditor.vue";
 import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import { isMac } from "../../lib/platform";
 import InboxCounts from "./InboxCounts.vue";
@@ -31,6 +31,7 @@ export interface MacFilterOption {
   icon?: string | null;
   count: number;
 }
+export type DeviceAction = "agents" | "pause" | "resume" | "settings";
 
 const props = defineProps<{
   persistent?: boolean;
@@ -50,6 +51,7 @@ const props = defineProps<{
   /** Available sources including the unfiltered list. */
   macFilters?: readonly MacFilterOption[];
   macFilter?: string;
+  macReceivePaused?: Readonly<Record<string, boolean>>;
 }>();
 const emit = defineEmits<{
   toggle: [];
@@ -70,12 +72,58 @@ const emit = defineEmits<{
   shrink: [];
   /** Change which sources the list displays. */
   filterMac: [id: string];
+  deviceAction: [action: DeviceAction, hostId: string, label: string];
+  deviceMenuOpen: [hostId: string];
 }>();
 const { t, locale } = useI18n();
 const scope = computed(() => props.macFilter && props.macFilter !== "all"
   ? props.macFilters?.find(m => m.id === props.macFilter)
   : undefined);
 const devices = computed(() => !!scope.value || (props.macFilters?.length ?? 0) > 2);
+const deviceLabel = (group: ProjectRows) => group.hostName || t("popup.inbox.thisMac");
+const showDeviceSource = (group: ProjectRows) => !scope.value && (devices.value || Boolean(group.hostName))
+  && group.rows.every(row => row.hostId === group.hostId);
+const deviceMenu = ref<{
+  anchor: HTMLElement; x: number; y: number; groupPath: string; hostId: string; label: string; icon: string | null;
+  viaKeyboard: boolean;
+} | null>(null);
+const deviceMenuCount = computed(() => props.macFilters?.find(m => m.id === deviceMenu.value?.hostId)?.count);
+const isPaused = computed(() => deviceMenu.value ? props.macReceivePaused?.[deviceMenu.value.hostId] : undefined);
+watchEffect(() => {
+  const open = deviceMenu.value;
+  if (!open) return;
+  const group = props.projects.find(group => group.path === open.groupPath);
+  if (props.blocked || !props.persistent || !group || !showDeviceSource(group)) deviceMenu.value = null;
+});
+watch(() => props.projects, () => {
+  const open = deviceMenu.value;
+  if (!open) return;
+  const { right, bottom, width, height } = open.anchor.getBoundingClientRect();
+  if (width > 0 || height > 0) {
+    open.x = right;
+    open.y = bottom + 4;
+  }
+}, { flush: "post" });
+function toggleDeviceMenu(event: MouseEvent, group: ProjectRows) {
+  if (deviceMenu.value?.groupPath === group.path) {
+    deviceMenu.value = null;
+    return;
+  }
+  const anchor = event.currentTarget as HTMLElement;
+  const { right, bottom } = anchor.getBoundingClientRect();
+  const hostId = group.hostId ?? "local";
+  deviceMenu.value = {
+    anchor, x: right, y: bottom + 4, groupPath: group.path, hostId, label: deviceLabel(group), icon: group.hostIcon,
+    viaKeyboard: event.detail === 0,
+  };
+  emit("deviceMenuOpen", hostId);
+}
+function chooseDeviceAction(action: DeviceAction | "filter") {
+  const { hostId, label } = deviceMenu.value!;
+  deviceMenu.value = null;
+  if (action === "filter") emit("filterMac", hostId);
+  else emit("deviceAction", action, hostId, label);
+}
 const summary = computed(() => pageCounts(props.projects));
 const hasRequests = computed(() => props.projects.length > 0 || !!scope.value);
 // The counts stand under the wordmark on a Mac. Elsewhere the system's title already names the window, so they lead the row
@@ -110,6 +158,12 @@ function toggleActions(event: MouseEvent) {
   actions.value = actions.value ? null : { anchor, x: right, y: bottom + 4 };
 }
 const tools = ["agents", "todos", "history", "settings"] as const;
+const toolIcons = {
+  agents: "M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4",
+  todos: "M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9",
+  history: "M2.75 8.75a9.8 9.8 0 1 1 .82 8.25M2.75 4.5v4.25H7M12 7.5V12l3.25 2",
+  settings: "M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+};
 function timeLabel(ms: number) {
   return ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false}) : "";
 }
@@ -269,13 +323,13 @@ function onNavigationMouseDown(event: MouseEvent) {
           <h2 :title="group.hostName ? `${group.hostName} · ${group.displayProject || projectName(group.path)}` : group.path">
             <template v-if="persistent">
               <b>{{ group.displayProject || projectName(group.path) }}</b>
-              <button v-if="devices && !scope && group.rows.every(row => row.hostId === group.hostId)" type="button" class="device-source"
-                :title="t('popup.workspace.deviceOnly', { name: group.hostName || t('popup.inbox.thisMac') })"
-                @click="emit('filterMac', group.hostId ?? 'local')">
+              <button v-if="showDeviceSource(group)" type="button" class="device-source"
+                aria-haspopup="menu" :aria-expanded="deviceMenu?.groupPath === group.path"
+                :title="t('popup.workspace.deviceMenu', { name: deviceLabel(group) })"
+                @click="toggleDeviceMenu($event, group)">
                 <DeviceIcon :icon="group.hostIcon" fallback="imac" class="inbox-device-icon" />
-                {{ group.hostName || t("popup.inbox.thisMac") }}
+                {{ deviceLabel(group) }}
               </button>
-              <span v-else-if="!devices && !scope && group.hostName" class="device-source-static"><DeviceIcon :icon="group.hostIcon" fallback="imac" class="inbox-device-icon" />{{ group.hostName }}</span>
             </template>
             <template v-else>
               {{ group.displayProject || projectName(group.path) }}
@@ -371,17 +425,43 @@ function onNavigationMouseDown(event: MouseEvent) {
         <slot />
         <div class="workspace-tools" :lang="locale" :aria-label="t('popup.workspace.tools')" @pointerdown.capture="emit('remember')">
           <button v-for="tool in tools" :key="tool" type="button" @click="emit('tool', tool)">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path v-if="tool === 'agents'" d="M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4"/>
-              <path v-else-if="tool === 'todos'" d="M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9"/>
-              <path v-else-if="tool === 'history'" d="M2.75 8.75a9.8 9.8 0 1 1 .82 8.25M2.75 4.5v4.25H7M12 7.5V12l3.25 2"/>
-              <path v-else d="M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/>
-            </svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons[tool]" /></svg>
             {{ t("popup.workspace." + tool) }}
           </button>
         </div>
       </div>
     </div>
+    <InboxRowMenu v-if="deviceMenu" :key="deviceMenu.groupPath" :anchor="deviceMenu.anchor" :x="deviceMenu.x" :y="deviceMenu.y"
+      menu-class="ws-menu device-group-menu" persistent modal :row-actions="false" :auto-focus-item="deviceMenu.viaKeyboard"
+      @close="deviceMenu = null">
+      <div class="irm-title device-group-menu-title">
+        <DeviceIcon :icon="deviceMenu.icon" fallback="imac" class="inbox-device-icon" />
+        <span>{{ deviceMenu.label }}</span>
+      </div>
+      <button v-if="devices && !scope" class="irm-item" type="button" role="menuitem" data-device-action="filter"
+        @click="chooseDeviceAction('filter')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8Z" /></svg>
+        <span>{{ t("popup.workspace.deviceOnly", { name: deviceMenu.label }) }}</span>
+        <small v-if="deviceMenuCount != null">{{ deviceMenuCount }}</small>
+      </button>
+      <div v-if="devices && !scope" class="irm-separator" role="separator" />
+      <button class="irm-item" type="button" role="menuitem" data-device-action="agents" @click="chooseDeviceAction('agents')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.agents" /></svg>
+        <span>{{ t("popup.workspace.viewInAgents") }}</span>
+      </button>
+      <button v-if="deviceMenu.hostId !== 'local' && typeof isPaused === 'boolean'" class="irm-item" type="button"
+        role="menuitem" data-device-action="toggleReceivePaused" @click="chooseDeviceAction(isPaused ? 'resume' : 'pause')">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path v-if="isPaused" d="M6 4l13 8-13 8Z" />
+          <path v-else d="M6 5h4v14H6zM14 5h4v14h-4z" />
+        </svg>
+        <span>{{ isPaused ? t("popup.workspace.resumeDevice") : t("popup.workspace.pauseDevice") }}</span>
+      </button>
+      <button class="irm-item" type="button" role="menuitem" data-device-action="settings" @click="chooseDeviceAction('settings')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.settings" /></svg>
+        <span>{{ t("popup.workspace.deviceSettings") }}</span>
+      </button>
+    </InboxRowMenu>
     <InboxRowMenu :persistent="persistent" v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll" :row-actions="hasRowActions(menuRow)"
       @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))">
       <SessionToolMenuItems v-if="menuTools.length" :tools="menuTools" @choose="tool => chooseFromMenu(row => emit('rowTool', tool, row.representativeId))" />

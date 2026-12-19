@@ -2,9 +2,10 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { PopupInboxRequest, PopupInit, RemoteOrigin } from "../../lib/types";
+import type { IosOp, PopupInboxRequest, PopupInit, RemoteOrigin } from "../../lib/types";
 import InboxSidebar from "./InboxSidebar.vue";
 import { groupPages } from "./requestPageProjection";
+import PopupInboxView from "../PopupInboxView.vue";
 import PopupView from "../PopupView.vue";
 
 const mocks = vi.hoisted(() => {
@@ -194,28 +195,44 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(w.emitted("filterMac")).toEqual([["mac-a"]]);
   });
 
-  it("lets a project source narrow the workspace and a device menu reveal hidden unread hosts", async () => {
+  const deviceMenu = () => document.querySelector<HTMLElement>(".device-group-menu");
+  const item = (action: string) => deviceMenu()!.querySelector<HTMLButtonElement>(`[data-device-action="${action}"]`);
+  const actions = () => [...deviceMenu()!.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(button => button.dataset.deviceAction);
+  function workspaceSidebar(remoteOnly = false) {
     const local = makeRequest("local", 1, { project: "/work/app" });
-    const remote = makeRequest("remote/a", 2, { project: "mac:mac-a:/work/app", origin: makeRemoteOrigin() });
-    const { projects } = groupPages([local, remote], [local.project, remote.project], null,
+    const remote = makeRequest("remote/a", 2, { project: "mac:mac-a:/work/app", origin: makeRemoteOrigin({ hostIcon: "mac-studio" }) });
+    const requests = remoteOnly ? [remote] : [local, remote];
+    const { projects } = groupPages(requests, requests.map(r => r.project), null,
       { visited: new Set(), drafts: new Set(), secondary: new Set() });
     const macFilters = [
-      { id: "all", label: "All", count: 2 },
-      { id: "local", label: "This Mac", count: 1 },
+      { id: "all", label: "All", count: requests.length },
+      ...(remoteOnly ? [] : [{ id: "local", label: "This Mac", count: 1 }]),
       { id: "mac-a", label: "Studio Mac", count: 1 },
     ];
     const w = mount(InboxSidebar, {
+      attachTo: document.body,
       props: {
-        persistent: true, projects, selectedId: "local", macFilters, macFilter: "all",
+        persistent: true, projects, selectedId: requests[0].requestId, macFilters, macFilter: "all",
         arriving: new Set<string>(), flashed: new Set<string>(), blocked: false, motion: null, collapsingGroup: null,
       },
       global: { plugins: [createTestI18n()] },
     });
     wrappers.push(w);
+    return { w, projects, macFilters };
+  }
+
+  it("lets a project source narrow the workspace and a device menu reveal hidden unread hosts", async () => {
+    const { w, projects } = workspaceSidebar();
     expect(w.find(".inbox-mac-filters").exists()).toBe(false);
     expect(w.get(".workspace-counts").text()).not.toContain("All");
     expect(w.get(".workspace-counts span").text()).toBe("Asks 2");
     await w.findAll(".device-source")[1].trigger("click");
+    expect(deviceMenu()).not.toBeNull();
+    expect(w.emitted("filterMac")).toBeUndefined();
+    expect(actions()).toEqual(["filter", "agents", "settings"]);
+    item("filter")!.click();
+    await flushPromises();
+    expect(deviceMenu()).toBeNull();
     expect(w.emitted("filterMac")).toEqual([["mac-a"]]);
     await w.setProps({ macFilter: "mac-a", projects: [projects[1]], filterDots: new Set(["local"]) });
     expect(w.find(".device-source").exists()).toBe(false);
@@ -235,6 +252,254 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     document.querySelector<HTMLButtonElement>('.device-menu [data-mac-filter="all"]')!.click();
     expect(w.emitted("filterMac")).toEqual([["mac-a"], ["all"]]);
     expect(w.emitted("choose")).toBeUndefined();
+  });
+
+  it("offers device actions without a filter when only one remote Mac has requests", async () => {
+    const { w } = workspaceSidebar(true);
+    await w.setProps({ macReceivePaused: { "mac-a": false } });
+    const trigger = w.get("button.device-source");
+    expect(trigger.text()).toBe("Studio Mac");
+    expect(trigger.attributes("title")).toBe("Studio Mac options");
+    expect(trigger.attributes("aria-haspopup")).toBe("menu");
+    await trigger.trigger("click");
+    await flushPromises();
+    expect(w.emitted("deviceMenuOpen")).toEqual([["mac-a"]]);
+    expect(deviceMenu()!.querySelector(".device-group-menu-title")?.textContent).toBe("Studio Mac");
+    expect(deviceMenu()!.querySelector('[data-device-icon="mac-studio"]')).not.toBeNull();
+    expect(deviceMenu()!.querySelector('[role="separator"]')).toBeNull();
+    expect(actions()).toEqual(["agents", "toggleReceivePaused", "settings"]);
+    expect(document.activeElement).toBe(item("agents"));
+    item("agents")!.click();
+    await flushPromises();
+    expect(deviceMenu()).toBeNull();
+    expect(w.emitted("deviceAction")).toEqual([["agents", "mac-a", "Studio Mac"]]);
+    expect(w.emitted("filterMac")).toBeUndefined();
+  });
+
+  it("shows source counts, toggles remote reception, and returns focus on Escape", async () => {
+    const { w, macFilters } = workspaceSidebar();
+    await w.setProps({
+      macFilters: macFilters.map(m => ({ ...m, count: m.id === "all" ? 4 : m.id === "local" ? 1 : 3 })),
+      macReceivePaused: { local: true, "mac-a": false },
+    });
+    const [local, remote] = w.findAll(".device-source");
+    expect(local.text()).toBe("This Mac");
+    await local.trigger("click");
+    await flushPromises();
+    expect(local.attributes("aria-expanded")).toBe("true");
+    expect(remote.attributes("aria-expanded")).toBe("false");
+    expect(actions()).toEqual(["filter", "agents", "settings"]);
+    expect(item("filter")!.querySelector("small")?.textContent).toBe("1");
+    expect(document.activeElement).toBe(item("filter"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(deviceMenu()).toBeNull();
+    expect(document.activeElement).toBe(local.element);
+    expect(local.attributes("aria-expanded")).toBe("false");
+
+    await remote.trigger("click");
+    await remote.trigger("pointerdown");
+    await remote.trigger("click");
+    expect(deviceMenu()).toBeNull();
+    expect(w.emitted("deviceMenuOpen")).toEqual([["local"], ["mac-a"]]);
+    await remote.trigger("click");
+    expect(actions()).toEqual(["filter", "agents", "toggleReceivePaused", "settings"]);
+    expect(item("filter")!.querySelector("span")?.textContent).toBe("Show requests from Studio Mac only");
+    expect(item("filter")!.querySelector("small")?.textContent).toBe("3");
+    expect(item("toggleReceivePaused")!.textContent).toBe("Pause requests from this device");
+    item("toggleReceivePaused")!.click();
+    await flushPromises();
+    expect(deviceMenu()).toBeNull();
+    await remote.trigger("click");
+    await w.setProps({ macReceivePaused: { "mac-a": true } });
+    expect(item("toggleReceivePaused")!.textContent).toBe("Resume requests from this device");
+    item("toggleReceivePaused")!.click();
+    expect(w.emitted("deviceAction")).toEqual([["pause", "mac-a", "Studio Mac"], ["resume", "mac-a", "Studio Mac"]]);
+    expect(w.emitted("filterMac")).toBeUndefined();
+  });
+
+  it("follows the device button and restores focus when the preceding project disappears", async () => {
+    const { w, projects, macFilters } = workspaceSidebar();
+    const remote = w.findAll(".device-source")[1];
+    vi.spyOn(remote.element, "getBoundingClientRect").mockImplementation(() =>
+      remote.element.closest(".inbox-group")!.previousElementSibling
+        ? new DOMRect(240, 300, 80, 20) : new DOMRect(220, 100, 80, 20));
+    await remote.trigger("click");
+    await flushPromises();
+    const menu = deviceMenu()!;
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 150));
+    expect(document.activeElement).toBe(item("filter"));
+    await w.setProps({ projects: [projects[1]], macFilters: macFilters.filter(m => m.id !== "local") });
+    await flushPromises();
+    expect(deviceMenu()).toBe(menu);
+    expect(menu.style.left).toBe("100px");
+    expect(menu.style.top).toBe("124px");
+    expect(document.activeElement).toBe(item("agents"));
+  });
+
+  it("dismisses the menu when blocked, filtered or removed and omits mixed and local-only sources", async () => {
+    const { w, projects } = workspaceSidebar();
+    const remote = w.findAll(".device-source")[1];
+    await remote.trigger("click");
+    await w.setProps({ blocked: true });
+    expect(deviceMenu()).toBeNull();
+    await w.setProps({ blocked: false });
+    await remote.trigger("click");
+    await w.setProps({ macFilter: "mac-a" });
+    expect(deviceMenu()).toBeNull();
+    expect(w.find(".device-source").exists()).toBe(false);
+    await w.setProps({ macFilter: "all" });
+    await w.findAll(".device-source")[1].trigger("click");
+    await w.setProps({ projects: [projects[0]], macFilters: [] });
+    expect(deviceMenu()).toBeNull();
+    expect(w.find(".device-source").exists()).toBe(false);
+    await w.setProps({ projects: [{ ...projects[1], rows: projects.flatMap(group => group.rows) }] });
+    expect(w.find(".device-source").exists()).toBe(false);
+  });
+
+  async function openWorkspace() {
+    vi.stubGlobal("CSS", { escape: (s: string) => s });
+    const requests = [
+      makeRequest("local", 1, { kind: "permission", interaction: { type: "confirm", request: {
+        id: "local", title: "Run command?", context: [], detail: { summary: "Verify changes", bodyMd: "" },
+        choices: [
+          { id: "allow", label: "Allow once", description: "", role: "primary" },
+          { id: "deny", label: "Deny", description: "", role: "destructive" },
+        ],
+        presentation: { type: "singleSelectSubmit", submitLabel: "Submit" },
+        dismissActionId: "deny", createdAtMs: 1, expiresAtMs: 2,
+      } } }),
+      makeRequest("remote/a", 2, { project: "mac:mac-a:/work/app", origin: makeRemoteOrigin() }),
+    ];
+    const peer = { hostId: "mac-a", receivePaused: false };
+    const readPeers = vi.fn(async () => ({ kind: "state", state: { macPeers: [{ ...peer }] } }));
+    const setPaused = vi.fn(async (paused: boolean) => { peer.receivePaused = paused; });
+    mocks.invoke.mockImplementation(async (command: string, args: { op: IosOp }) => {
+      if (command === "popup_inbox_init") return { persistent: true, presented: true, recovered: false, requests, focusedRequestId: "local" };
+      if (command === "popup_init") return { ...requests[0], theme: "light", alwaysOnTop: false, language: "en",
+        sourceName: requests[0].source, projectName: "app", popupSubmitKey: "enter", warm: true };
+      if (command === "todos_list") return [];
+      if (command === "popup_update_state") return { available: false, pending: false };
+      if (command === "popup_inbox_layout") return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0 };
+      if (command === "session_marks_load" || command === "session_marks_remote_load") return {};
+      if (command === "ios_op") {
+        if (args.op.op === "state") return readPeers();
+        if (args.op.op === "macSetReceivePaused") return setPaused(args.op.paused);
+      }
+    });
+    const w = mount(PopupInboxView, {
+      attachTo: document.body,
+      global: {
+        plugins: [createTestI18n()],
+        stubs: {
+          InboxSettings: { template: "<div />", methods: { prepareClose: () => true } },
+        },
+      },
+    });
+    wrappers.push(w);
+    await flushPromises();
+    const sidebar = w.getComponent(InboxSidebar);
+    async function choose(label: string, action: string) {
+      await sidebar.findAll(".device-source").find(button => button.text() === label)!.trigger("click");
+      await flushPromises();
+      item(action)!.click();
+      await flushPromises();
+      expect(deviceMenu()).toBeNull();
+    }
+    return { w, sidebar, choose, peer, readPeers, setPaused };
+  }
+
+  it("leaves bare Enter on the device button and its menu to the browser while a permission is ready", async () => {
+    const { w, sidebar } = await openWorkspace();
+    await w.get(".confirm-options [role=radio]").trigger("click");
+    const enter = (target: HTMLElement) => {
+      target.focus();
+      return target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    };
+    const trigger = sidebar.get<HTMLButtonElement>(".device-source").element;
+    expect(enter(trigger)).toBe(true);
+    trigger.click();
+    await flushPromises();
+    expect(enter(item("agents")!)).toBe(true);
+    item("agents")!.click();
+    await flushPromises();
+    const submissions = () => mocks.invoke.mock.calls.filter(([command]) => command === "submit_confirm_action");
+    expect(submissions()).toHaveLength(0);
+    expect(enter(document.body)).toBe(false);
+    await flushPromises();
+    expect(submissions()).toHaveLength(1);
+  });
+
+  it("opens Agents and device settings for the chosen host and refreshes peers on leaving settings", async () => {
+    const { sidebar, choose, peer, readPeers } = await openWorkspace();
+    expect(readPeers).toHaveBeenCalledTimes(1);
+    await choose("This Mac", "agents");
+    expect(mocks.invoke).toHaveBeenCalledWith("open_console_target", { targetHost: "local", session: null });
+    await choose("This Mac", "settings");
+    expect(mocks.invoke).toHaveBeenCalledWith("open_settings", { tab: "remote/ios#channel-ios" });
+    expect(readPeers).toHaveBeenCalledTimes(1);
+    await choose("Studio Mac", "agents");
+    expect(mocks.invoke).toHaveBeenCalledWith("open_console_target", { targetHost: "mac-a", session: null });
+    await choose("Studio Mac", "settings");
+    expect(mocks.invoke).toHaveBeenCalledWith("open_settings", { tab: "remote/ios#ios-macs" });
+    expect(readPeers).toHaveBeenCalledTimes(3);
+    mocks.emitEvent("popup-inbox-settings", "remote/ios#ios-macs");
+    await flushPromises();
+    peer.receivePaused = true;
+    mocks.emitEvent("popup-inbox-close", undefined);
+    await flushPromises();
+    expect(readPeers).toHaveBeenCalledTimes(4);
+    expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": true });
+  });
+
+  it("pauses and resumes the chosen Mac and reports the updated state", async () => {
+    const { w, sidebar, choose } = await openWorkspace();
+    expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": false });
+    await choose("Studio Mac", "toggleReceivePaused");
+    expect(mocks.invoke).toHaveBeenCalledWith("ios_op", { op: { op: "macSetReceivePaused", hostId: "mac-a", paused: true } });
+    expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": true });
+    expect(w.get(".inbox-notice").text()).toBe("Paused requests from Studio Mac");
+    await choose("Studio Mac", "toggleReceivePaused");
+    expect(mocks.invoke).toHaveBeenCalledWith("ios_op", { op: { op: "macSetReceivePaused", hostId: "mac-a", paused: false } });
+    expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": false });
+    expect(w.get(".inbox-notice").text()).toBe("Resumed requests from Studio Mac");
+  });
+
+  it.each(["before", "during"])("discards stale peer reads started %s a pause write", async when => {
+    const { sidebar, choose, peer, readPeers, setPaused } = await openWorkspace();
+    let finishWrite!: () => void;
+    setPaused.mockImplementationOnce(paused => new Promise(resolve => {
+      finishWrite = () => { peer.receivePaused = paused; resolve(); };
+    }));
+    if (when === "during") await choose("Studio Mac", "toggleReceivePaused");
+    let finishRead!: () => void;
+    readPeers.mockImplementationOnce(() => new Promise(resolve => {
+      const snapshot = { ...peer };
+      finishRead = () => resolve({ kind: "state", state: { macPeers: [snapshot] } });
+    }));
+    if (when === "before") await choose("Studio Mac", "toggleReceivePaused");
+    else await sidebar.findAll(".device-source").find(button => button.text() === "Studio Mac")!.trigger("click");
+    finishWrite();
+    await flushPromises();
+    expect(peer.receivePaused).toBe(true);
+    finishRead();
+    await flushPromises();
+    expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": true });
+  });
+
+  it("warns and refreshes the peer state after a failed device update", async () => {
+    const { w, sidebar, choose, readPeers, setPaused } = await openWorkspace();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      setPaused.mockImplementationOnce(() => { throw new Error("offline"); });
+      await choose("Studio Mac", "toggleReceivePaused");
+      expect(warn).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
+      expect(w.get('.inbox-notice[role="alert"]').text()).toBe("Could not update device setting");
+      expect(readPeers).toHaveBeenCalledTimes(3);
+      expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": false });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("shows remote target-Mac warning banner for both Permission and Ask-shaped Stop, and handles bodyState loading/failed/retry", async () => {

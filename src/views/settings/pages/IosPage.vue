@@ -113,6 +113,11 @@ const showMacs = computed(
       activeMacInvites.value.length > 0 ||
       activeMacJoins.value.length > 0),
 );
+watch(showMacs, shown => {
+  if (!shown || ctx.jumpElement.value !== "ios-macs") return;
+  ctx.jumpElement.value = "";
+  void ctx.gotoSettingsTarget("ios-macs");
+});
 const showConnection = computed(
   () => ios.value.enabled && (setup.value.ready || setup.value.connected || activeMacs.value.length > 0),
 );

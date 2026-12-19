@@ -3,7 +3,7 @@
 // on hover. It opens at the pointer, takes the focus, and goes away on a choice, Esc, a press elsewhere, a scroll or the
 // window losing focus. The popup's other menus work the same way (SourcePopover): drawn in the body, so that no clipped or
 // transformed ancestor in the list can move or cut it.
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, onUpdated, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const props = withDefaults(defineProps<{
@@ -26,12 +26,14 @@ const props = withDefaults(defineProps<{
   canAcknowledge?: boolean;
   /** The row's own actions (later, all received) follow whatever the slot holds; off for a row that has only the slot's. */
   rowActions?: boolean;
-}>(), { rowActions: true });
+  /** Focus an item on open (keyboard / radio menus); off lets pointer opens stay unhighlighted until hover or arrow keys. */
+  autoFocusItem?: boolean;
+}>(), { rowActions: true, autoFocusItem: true });
 const emit = defineEmits<{ close: []; later: []; acknowledge: [] }>();
 const { t } = useI18n();
 
 const menu = ref<HTMLElement | null>(null);
-const at = ref({ left: props.x, top: props.y });
+const at = reactive({ left: props.x, top: props.y });
 const MARGIN = 8;
 
 // The menu opens at the pointer; near an edge of a small window it slides back inside.
@@ -40,12 +42,12 @@ function place() {
   if (!box || box.width === 0) return;
   const x = props.anchor && !props.alignStart ? props.x - box.width : props.x;
   const left = props.devices && props.anchor ? props.anchor.parentElement!.getBoundingClientRect().left + MARGIN : MARGIN;
-  at.value = {
-    left: Math.max(left, Math.min(x, window.innerWidth - box.width - MARGIN)),
-    top: Math.max(MARGIN, Math.min(props.y, window.innerHeight - box.height - MARGIN)),
-  };
+  at.left = Math.max(left, Math.min(x, window.innerWidth - box.width - MARGIN));
+  at.top = Math.max(MARGIN, Math.min(props.y, window.innerHeight - box.height - MARGIN));
 }
-const items = () => [...(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]') ?? [])];
+const items = () => [...(menu.value?.querySelectorAll<HTMLButtonElement>(
+  ':scope [role="menuitem"]:not(:disabled), :scope [role="menuitemradio"]:not(:disabled)',
+) ?? [])];
 function close() { emit("close"); }
 function onScroll(event: Event) {
   if (event.target !== menu.value) close();
@@ -60,8 +62,12 @@ function onKey(event: KeyboardEvent) {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault(); event.stopPropagation();
   const all = items();
+  if (!all.length) return;
   const index = all.indexOf(document.activeElement as HTMLButtonElement);
-  all[(index + (event.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+  const next = index < 0
+    ? (event.key === "ArrowDown" ? 0 : all.length - 1)
+    : (index + (event.key === "ArrowDown" ? 1 : -1) + all.length) % all.length;
+  all[next]?.focus();
 }
 function outside(event: PointerEvent) {
   if (menu.value?.contains(event.target as Node) || props.anchor?.contains(event.target as Node)) return;
@@ -89,8 +95,17 @@ onMounted(async () => {
   window.addEventListener("blur", close);
   await nextTick();
   place();
-  const choices = items();
-  (choices.find(item => item.getAttribute("aria-checked") === "true") ?? choices[0])?.focus();
+  if (props.autoFocusItem) {
+    const choices = items();
+    (choices.find(item => item.getAttribute("aria-checked") === "true") ?? choices[0])?.focus();
+  } else {
+    menu.value?.focus({ preventScroll: true });
+  }
+});
+onUpdated(() => {
+  place();
+  const active = document.activeElement;
+  if (menu.value && (!active || active === document.body)) items()[0]?.focus();
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey, true);
@@ -103,7 +118,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div ref="menu" class="inbox-row-menu" :class="[{ 'device-menu': devices }, menuClass]" role="menu" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
+    <div ref="menu" class="inbox-row-menu" :class="[{ 'device-menu': devices }, menuClass]" role="menu" tabindex="-1" :style="{ left: `${at.left}px`, top: `${at.top}px` }" @contextmenu.prevent>
       <slot />
       <div v-if="$slots.default && rowActions && (!persistent || canAcknowledge)" class="irm-separator" role="separator" />
       <button v-if="rowActions && !persistent" class="irm-item" type="button" role="menuitem" @click="emit('later')">
@@ -126,7 +141,7 @@ onBeforeUnmount(() => {
   position: fixed; z-index: 90; box-sizing: border-box; min-width: 150px; max-width: calc(100vw - 16px); padding: 5px;
   display: flex; flex-direction: column; text-align: left; font-size: 12.5px; color: var(--text-primary);
   background: var(--surface-overlay); border: 1px solid var(--border, rgba(127, 127, 127, .2)); border-radius: 10px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, .28);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .28); outline: none;
 }
 .irm-item {
   display: flex; align-items: center; gap: 9px; width: 100%; box-sizing: border-box; padding: 6px 10px; border: 0; border-radius: 6px;

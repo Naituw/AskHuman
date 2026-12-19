@@ -317,6 +317,7 @@ function passFilter(a: AgentRecord): boolean {
 }
 
 const inHostFilter = (a: AgentRecord): boolean => hostFilter.value === "all" || (a.hostId ?? "local") === hostFilter.value;
+const compareSessions = (x: AgentRecord, y: AgentRecord) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x);
 /** The sessions under each state filter, within the chosen Mac. */
 const filterCounts = computed<Record<ConsoleFilter, number>>(() => {
   const scoped = allAgents.value.filter(inHostFilter);
@@ -353,11 +354,7 @@ const macOptions = computed<MacOption[]>(() => {
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
   const map = new Map<string, { group: ProjectGroup; items: AgentRecord[] }>();
-  const source = allAgents.value.filter((a) => {
-    const h = a.hostId ?? "local";
-    if (hostFilter.value !== "all" && h !== hostFilter.value) return false;
-    return passFilter(a);
-  });
+  const source = allAgents.value.filter(a => inHostFilter(a) && passFilter(a));
   for (const a of source) {
     const hostId = a.hostId ?? "local";
     const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
@@ -396,10 +393,7 @@ const groups = computed<ProjectGroup[]>(() => {
   }
   const result: ProjectGroup[] = [];
   for (const { group, items } of map.values()) {
-    items.sort((x, y) => {
-      const w = stateWeight(x) - stateWeight(y);
-      return w !== 0 ? w : anchor(y) - anchor(x);
-    });
+    items.sort(compareSessions);
     group.items = items;
     result.push(group);
   }
@@ -1100,8 +1094,33 @@ let unlistenDetail: UnlistenFn | null = null;
 let unlistenSettings: UnlistenFn | null = null;
 let unlistenGoto: UnlistenFn | null = null;
 let ticker: number | undefined;
-// URL 预选（open_agents(session) 寻址，R4）：首帧快照到达后生效。
-let pendingSelect: { session: string; targetHost?: string | null } | null = null;
+// Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
+let pendingSelect: string | null = null;
+function selectTargetOrDefault() {
+  if (pendingSelect) {
+    if (allAgents.value.some(a => recordSelectionKey(a) === pendingSelect)) {
+      selectSession(pendingSelect);
+      pendingSelect = null;
+    }
+  } else if (!selectedId.value && paneMode.value === "detail") {
+    const first = allAgents.value.filter(a => inHostFilter(a) && passFilter(a)).sort(compareSessions)[0];
+    if (first) selectSession(recordSelectionKey(first));
+  }
+}
+
+function gotoAgents(targetHost?: string | null, session?: string | null) {
+  if (session) {
+    if (targetHost && targetHost !== "local") hostFilter.value = targetHost;
+    pendingSelect = sessionSelectionKey(targetHost ?? "local", session);
+  } else if (targetHost) {
+    pendingSelect = null;
+    hostFilter.value = targetHost;
+    sidebarOpen.value = true;
+    if (paneMode.value !== "detail") return;
+    if (!sel.value || !inHostFilter(sel.value) || !passFilter(sel.value)) selectedId.value = null;
+  } else return;
+  selectTargetOrDefault();
+}
 
 function handleDesktopV7Event(ev: DesktopV7Event): void {
   switch (ev.event) {
@@ -1115,18 +1134,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
         hostFilter.value = "all";
       }
       trySelectLaunched();
-      if (pendingSelect) {
-        const key = sessionSelectionKey(pendingSelect.targetHost ?? "local", pendingSelect.session);
-        if (allAgents.value.some((a) => recordSelectionKey(a) === key)) {
-          selectSession(key);
-          pendingSelect = null;
-        }
-      } else if (!selectedId.value && allAgents.value.length > 0) {
-        const sorted = [...allAgents.value].sort(
-          (x, y) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x),
-        );
-        selectSession(recordSelectionKey(sorted[0]));
-      }
+      selectTargetOrDefault();
       break;
     }
     case "consoleDetail": {
@@ -1266,29 +1274,14 @@ function scheduleV7Reconnect(): void {
 
 onMounted(async () => {
   const params = new URLSearchParams(window.location.search);
-  const urlSession = params.get("session");
-  const urlHost = params.get("targetHost");
-  if (urlSession) pendingSelect = { session: urlSession, targetHost: urlHost };
-  if (urlHost && urlHost !== "local") hostFilter.value = urlHost;
+  gotoAgents(params.get("targetHost"), params.get("session"));
 
   // 先注册监听，再触发后端订阅：daemon 一连上就推首帧立即快照，监听必须先就绪才不丢帧。
   unlistenAgents = await listen<AgentRecord[]>("agents-updated", (e) => {
     agents.value = Array.isArray(e.payload) ? e.payload : [];
     loaded.value = true;
     trySelectLaunched();
-    // 预选（URL / goto 事件）或默认选中最近活动的会话。
-    if (pendingSelect) {
-      const key = sessionSelectionKey(pendingSelect.targetHost ?? "local", pendingSelect.session);
-      if (allAgents.value.some((a) => recordSelectionKey(a) === key)) {
-        selectSession(key);
-        pendingSelect = null;
-      }
-    } else if (!selectedId.value && allAgents.value.length > 0) {
-      const sorted = [...allAgents.value].sort(
-        (x, y) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x)
-      );
-      selectSession(recordSelectionKey(sorted[0]));
-    }
+    selectTargetOrDefault();
   });
   unlistenAway = await listen<AwaySnapshot>("away-updated", (e) => {
     away.value = e.payload ?? emptyAway();
@@ -1312,16 +1305,7 @@ onMounted(async () => {
     }
   });
   unlistenGoto = await listen<{ session?: string | null; targetHost?: string | null }>("agents-goto", (e) => {
-    const session = e.payload?.session;
-    const targetHost = e.payload?.targetHost;
-    if (targetHost && targetHost !== "local") hostFilter.value = targetHost;
-    if (!session) return;
-    const key = sessionSelectionKey(targetHost ?? "local", session);
-    if (allAgents.value.some((a) => recordSelectionKey(a) === key)) {
-      selectSession(key);
-    } else {
-      pendingSelect = { session, targetHost };
-    }
+    gotoAgents(e.payload?.targetHost, e.payload?.session);
   });
   try {
     const init = await agentsInit();

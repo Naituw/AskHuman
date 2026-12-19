@@ -3916,6 +3916,16 @@ pub async fn open_console_target(
         .map_err(|e| e.to_string())?;
         return rx.await.map_err(|e| e.to_string())?;
     }
+    if host.is_none() && session.is_none() {
+        let _ = crate::gui_host::host_open(
+            crate::gui_host::WindowKind::Agents,
+            false,
+            None,
+            None,
+            None,
+        );
+        return Ok(());
+    }
     let target = crate::gui_host::TargetWindow {
         kind: crate::gui_host::WindowKind::Agents,
         target_host: host.unwrap_or_else(|| "local".to_owned()),

@@ -10,13 +10,13 @@ import PopupMember from "./popup/PopupMember.vue";
 import PopupRegions from "./popup/PopupRegions.vue";
 import PopupHostNotice, { type HostNoticeKind } from "./popup/PopupHostNotice.vue";
 import type { PopupMemberEntry } from "./popup/context";
-import InboxSidebar, { type MacFilterOption } from "./popup/InboxSidebar.vue";
+import InboxSidebar, { type DeviceAction, type MacFilterOption } from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, confirmPopupReady, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -279,6 +279,22 @@ watch(foldedRows, async (rows, previous) => {
   if (JSON.stringify(rows) !== JSON.stringify(previous)) await invoke("popup_inbox_rows", { rows });
 }, { flush: "post" });
 const hasRemoteRequests = computed(() => requests.value.some(r => r.origin?.kind === "remote"));
+const macReceivePaused = ref<Record<string, boolean>>({});
+let macPeersSeq = 0;
+async function refreshMacPeers() {
+  if (disposed || !persistent.value || !hasRemoteRequests.value) return;
+  const seq = ++macPeersSeq;
+  try {
+    const result = await iosOp({ op: "state" });
+    if (disposed || seq !== macPeersSeq || result.kind !== "state") return;
+    macReceivePaused.value = Object.fromEntries((result.state?.macPeers ?? []).map(peer => [peer.hostId, Boolean(peer.receivePaused)]));
+  } catch (cause) {
+    console.warn("Could not refresh inbox devices", cause);
+  }
+}
+watch(() => persistent.value && hasRemoteRequests.value, enabled => {
+  if (enabled) void refreshMacPeers();
+});
 const macFilter = ref<string>("all");
 const macFilters = computed<MacFilterOption[]>(() => {
   if (!hasRemoteRequests.value) return [];
@@ -552,6 +568,7 @@ async function leaveSettings(view = false, restart = false) {
   const target = view ? newInSettings.value[0]?.requestId : undefined;
   settingsTarget.value = null;
   settingsArrivals.value.clear();
+  if (hasRemoteRequests.value) void refreshMacPeers();
   await workspace({ kind: "settingsClosed" });
   await nextTick();
   if (persistent.value) {
@@ -589,6 +606,28 @@ async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "setting
   // or project (a list row's menu does too).
   if (tool === "history") return openHistoryAsLeft();
   return openTodosAsLeft();
+}
+async function onDeviceAction(action: DeviceAction, hostId: string, label: string) {
+  if (action === "agents" || action === "settings") {
+    drawer.value = false;
+    await nextTick();
+    if (action === "agents") return openConsoleTarget(hostId);
+    return openSettings(hostId === "local" ? "remote/ios#channel-ios" : "remote/ios#ios-macs");
+  }
+  const paused = action === "pause";
+  macPeersSeq += 1;
+  try {
+    await iosOp({ op: "macSetReceivePaused", hostId, paused });
+    macPeersSeq += 1;
+    if (disposed) return;
+    macReceivePaused.value = { ...macReceivePaused.value, [hostId]: paused };
+    say(t(paused ? "popup.workspace.devicePaused" : "popup.workspace.deviceResumed", { name: label }));
+  } catch (cause) {
+    if (disposed) return;
+    console.warn("Could not update inbox device", cause);
+    say(t("popup.workspace.deviceActionFailed"), "warn");
+    void refreshMacPeers();
+  }
 }
 // What the page says when one of those tools fails; the others open a window, which says for itself that it did not open.
 const ROW_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {
@@ -2621,7 +2660,8 @@ onBeforeUnmount(() => {
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
-      :mac-filters="macFilters" :mac-filter="macFilter"
+      :mac-filters="macFilters" :mac-filter="macFilter" :mac-receive-paused="macReceivePaused"
+      @device-menu-open="$event !== 'local' && refreshMacPeers()" @device-action="onDeviceAction"
       @toggle="toggleSidebar" @cancel-all="drawer = false; showCloseDialog()" @close-workspace="closeInbox" @choose="openFromList" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @row-tool="openRowTool" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event">
       <PopupHostNotice v-if="dockedNotice" workspace :kind="dockedNotice" :busy="reloadBusy" :detail="reloadFailure" @reload="requestHostReload" @dismiss="dismissHostNotice" />
     </InboxSidebar>

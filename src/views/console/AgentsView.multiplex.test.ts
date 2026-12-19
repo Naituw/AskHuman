@@ -5,6 +5,7 @@ import en from "../../i18n/en";
 import type { ConsoleHost, DesktopV7Client, DesktopV7Event, RemoteAgentView } from "../../lib/desktopV7";
 import AgentsView from "../AgentsView.vue";
 import InterjectView from "../InterjectView.vue";
+import SidebarHead from "./SidebarHead.vue";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
 
 const mocks = vi.hoisted(() => {
@@ -353,6 +354,106 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       warn.mockRestore();
     }
   });
+
+  const localSession = {
+    kind: "claude", sessionId: "s-same", title: "Local work", cwd: "/work/app", startedAt: 1, lastActivity: 2, state: "working",
+  };
+  it.each([true, false])("keeps a New Task draft through a host jump and snapshot (prior selection: %s)", async selected => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", selected ? [localSession] : []);
+    if (selected) mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    await flushPromises();
+    await w.get('[data-testid="new-task-button"]').trigger("click");
+    await flushPromises();
+    await w.get("#nt-input").setValue("Keep this draft");
+    await w.get('[data-testid="sidebar-toggle"]').trigger("click");
+    const targetHost = selected ? "mac-a" : "local";
+    mocks.emitTauri("agents-goto", { targetHost });
+    mocks.emitTauri("agents-updated", [localSession]);
+    await flushPromises();
+    expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(false);
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(targetHost);
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Keep this draft");
+    await w.get('[data-testid="new-task-close"]').trigger("click");
+    if (selected) expect(w.get(".ws-head-title").text()).toBe("Local work");
+  });
+
+  it("selects only a visible session on the target Mac under the idle filter", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    mocks.emitTauri("agents-updated", [localSession, { ...localSession, sessionId: "idle", title: "Idle work", state: "idle" }]);
+    await w.get('[data-testid="console-filter"]').trigger("click");
+    document.querySelector<HTMLButtonElement>('[data-filter="idle"]')!.click();
+    mocks.emitTauri("agents-goto", { targetHost: "local" });
+    await flushPromises();
+    expect(w.get(".sess.selected").text()).toContain("Idle work");
+    expect(w.get(".ws-head-title").text()).toBe("Idle work");
+  });
+
+  it("reveals the sidebar and selects within the host for host-only agents-goto", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [localSession]);
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    mocks.emitTauri("agents-goto", { targetHost: "local", session: "s-same" });
+    await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.findAll(".sess")).toHaveLength(3);
+
+    await w.get('[data-testid="sidebar-toggle"]').trigger("click");
+    expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(true);
+    mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
+    await flushPromises();
+    expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(false);
+    expect(w.get(".sess.selected").text()).toContain("Studio work");
+    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+
+    mocks.emitTauri("agents-goto", { targetHost: "local" });
+    await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("local");
+    expect(w.findAll(".sess")).toHaveLength(1);
+    expect(w.get(".ws-head-title").text()).toBe("Local work");
+
+    const hosts = sampleHosts();
+    hosts[1].agents = [];
+    mocks.emitV7({ event: "consoleState", hosts });
+    mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
+    await flushPromises();
+    expect(w.find(".ws-head-title").exists()).toBe(false);
+  });
+
+  it.each([
+    ["?targetHost=local", "local", "Local work"],
+    ["?targetHost=local&session=s-same", "all", "Local work"],
+    ["?targetHost=mac-a", "mac-a", "Studio work"],
+  ])(
+    "waits for the targeted snapshot on opening %s", async (search, expected, title) => {
+      const previous = window.location.href;
+      try {
+        history.replaceState(null, "", search);
+        const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+        wrappers.push(w);
+        await flushPromises();
+        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(expected);
+        const local = () => mocks.emitTauri("agents-updated", [localSession]);
+        const remote = () => mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+        const [first, second] = expected === "mac-a" ? [local, remote] : [remote, local];
+        first();
+        await flushPromises();
+        expect(w.find(".ws-head-title").exists()).toBe(false);
+        second();
+        await flushPromises();
+        expect(w.get(".ws-head-title").text()).toBe(title);
+      } finally {
+        history.replaceState(null, "", previous);
+      }
+    },
+  );
 
   it("renders All Macs view, isolates identical sessionIds, keeps paused Mac active, keeps offline Mac read-only, gates Watch generations, and reports mixed cross-Mac Away", async () => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });

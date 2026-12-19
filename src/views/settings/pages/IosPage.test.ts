@@ -104,6 +104,7 @@ describe("IosPage", () => {
     useSettingsContext.mockReturnValue({
       config,
       persist,
+      jumpElement: ref(""),
       secretsPresent,
       SECRET_PLACEHOLDER: "••••",
       clearSecret: vi.fn(),

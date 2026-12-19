@@ -8,7 +8,7 @@ import "../styles/base.css";
 import "../styles/controls.css";
 import { i18n, applyLanguage } from "../i18n";
 import { applyTheme } from "../lib/theme";
-import type { PopupInboxRequest, Question, ReloadSnapshotInput, TodoEntry } from "../lib/types";
+import type { IosOp, PopupInboxRequest, Question, ReloadSnapshotInput, TodoEntry } from "../lib/types";
 import type { SessionMark, StoredSessionMark } from "../lib/sessionMarks";
 import type { CompactList, WorkspaceAction } from "../views/popup/inboxWorkspace";
 import "./persistent-inbox.css";
@@ -33,6 +33,7 @@ document.documentElement.classList.toggle("native-review", native);
 let theme = params.has("dark") ? "dark" as const : "light" as const;
 let sequence = 0, revision = 0, scene = "";
 let pending: PopupInboxRequest[] = [], focus = "";
+let macReceivePaused: Record<string, boolean> = {};
 let list: CompactList | null = null;
 let main: App | undefined, mini: App | undefined;
 let sidebar = true, sideWidth = 250;
@@ -145,6 +146,7 @@ function seedMarks() {
 function item(session: string, text: string, questions: Question[], minutes: number, agent = "codex", project = "AskHuman", remote = "", file: boolean | typeof attachments = false): PopupInboxRequest {
   const id = "sample-" + ++sequence;
   const note = !questions.length;
+  if (remote) macReceivePaused[remote] ??= remote === "Studio";
   if (!sessions.has(session)) sessions.set(session, `019d24e7-c8be-7b0a-8343-29377aae${String(sessions.size + 1).padStart(4,"0")}`);
   return {
     requestId: id, sequence, project: (remote ? "mac:" + remote + ":" : "") + "/Projects/" + project, lang: "zh", source: agent === "claude" ? "Claude Code" : "Codex",
@@ -162,6 +164,7 @@ const question = (message: string, ...texts: string[]): Question => ({ message, 
 let tasks: TodoEntry[] = [];
 function fixtures() {
   tasks = [];
+  macReceivePaused = {};
   if (scene === "todos" || scene === "todos-long") {
     const titles = ["统一侧栏和正文的留白", "检查深色模式的按钮对比度", "补充窄屏下的附件示例"];
     if (scene === "todos-long") titles.push(
@@ -418,12 +421,14 @@ function workspace(action: WorkspaceAction) {
   }
 }
 function previewAction(command: string, data?: unknown) {
-  const args = (data ?? {}) as { requestId?: string; dir?: string | null };
+  const args = (data ?? {}) as { requestId?: string; dir?: string | null; targetHost?: string; tab?: string };
+  const device = args.targetHost === "local" ? "本机" : args.targetHost;
   const names: Record<string, string> = {
     open_history: args.requestId ? "历史记录窗口，定位到这个会话" : "历史记录窗口（已开窗保持现状，新开为全部）",
-    open_settings: "设置",
+    open_settings: args.tab === "remote/ios#ios-macs" ? "设备设置（Mac 互联）" : args.tab === "remote/ios#channel-ios" ? "设备设置（iOS 渠道）" : "设置",
     open_todos: args.dir ? "待办窗口，切到这个项目" : "待办窗口（已开窗保持现状，新开为全部待办）",
-    open_path: "项目目录", open_console_target: "Agent", open_agent_console: "Agent", focus_agent_terminal: "终端",
+    open_console_target: device ? `Agent 状态，查看「${device}」` : "Agent",
+    open_path: "项目目录", open_agent_console: "Agent", focus_agent_terminal: "终端",
     popup_open_terminal: "终端", popup_remote_todos_open: "远端待办",
   };
   const label = names[command];
@@ -475,6 +480,18 @@ function mock() {
       }
       case "popup_inbox_resize_sidebar": sideWidth = args.width || 250; return layout();
       case "popup_workspace": return workspace(args.action);
+      case "ios_op": {
+        const { op } = data as { op: IosOp };
+        if (op.op === "state") {
+          const macPeers = Object.entries(macReceivePaused).map(([hostId, receivePaused]) => ({ hostId, receivePaused }));
+          return { kind: "state", state: { macPeers } };
+        }
+        if (op.op === "macSetReceivePaused") {
+          macReceivePaused[op.hostId] = op.paused;
+          return { kind: "done", found: true };
+        }
+        return null;
+      }
       case "popup_init": return { callerCwd: request.project, interaction: request.interaction, theme, alwaysOnTop:false,
         sourceName:request.source, project:request.project, projectName:request.project.split("/").pop(), agentKind:request.agentKind,
         agentSessionId:request.agentSessionId, agentConsoleSessionId:request.agentConsoleSessionId, agentSessionTitle:request.agentSessionTitle, agentPid:1234, language:"zh",
@@ -559,7 +576,7 @@ async function start() {
     el("caption").textContent = caption;
     buttons.forEach(b => b.classList.toggle("on", b.dataset.scene === scene));
     showSize();
-    if (scene === "devices") el("caption").textContent = "示例数据 · 点待答和留言数量切换设备。点项目旁的设备名也能直接筛选。";
+    if (scene === "devices") el("caption").textContent = "示例数据 · 点数量切换设备。点项目旁的设备名打开菜单，可筛选请求、查看 Agent、暂停或恢复接收、打开设备设置。";
     mini = createApp(Mini).use(i18n);
     mini.mount(bubble);
     main = createApp(Inbox).use(i18n);
