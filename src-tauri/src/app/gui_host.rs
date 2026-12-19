@@ -1774,10 +1774,13 @@ fn available_update_action(
     lang: Lang,
     version: &str,
 ) -> (&'static str, String) {
-    let (id, key) = if mode == crate::update::UpdateApplyMode::Automatic {
-        ("apply_update", "tray.applyUpdate")
-    } else {
-        ("prepare_update", "tray.prepareManualUpdate")
+    let (id, key) = match mode {
+        crate::update::UpdateApplyMode::Automatic => ("apply_update", "tray.applyUpdate"),
+        crate::update::UpdateApplyMode::ExternallyManaged => ("view_update", "tray.viewUpdate"),
+        crate::update::UpdateApplyMode::ManualDirect
+        | crate::update::UpdateApplyMode::ManualNpm => {
+            ("prepare_update", "tray.prepareManualUpdate")
+        }
     };
     (id, i18n::tr(lang, key).replace("{v}", version))
 }
@@ -2228,7 +2231,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         }
         // Settings owns the second confirmation and preserves the exact Direct/npm next step
         // before starting the helper that will close this GUI Host.
-        "prepare_update" => open_window(
+        "prepare_update" | "view_update" => open_window(
             app,
             WindowKind::Settings,
             false,
@@ -3721,6 +3724,14 @@ mod tests {
                 "prepare_update",
                 "Prepare manual update to v1.2.0…".to_string()
             )
+        );
+        assert_eq!(
+            available_update_action(
+                crate::update::UpdateApplyMode::ExternallyManaged,
+                Lang::En,
+                "1.2.0"
+            ),
+            ("view_update", "View update v1.2.0…".to_string())
         );
         assert_eq!(
             available_update_action(crate::update::UpdateApplyMode::Automatic, Lang::En, "1.2.0").0,

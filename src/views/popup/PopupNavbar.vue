@@ -340,7 +340,9 @@ const titles = useSessionTitleTimeline({
             <p v-else class="up-notes muted">{{ t("popup.update.noNotes") }}</p>
             <p class="up-hint">
               {{
-                updateApplyMode !== "automatic"
+                updateApplyMode === "externallyManaged"
+                  ? t("popup.update.externallyManagedHint")
+                  : updateApplyMode !== "automatic"
                   ? t("popup.update.manualHint")
                   : updateStarted
                   ? t("popup.update.startedHint")
@@ -366,7 +368,9 @@ const titles = useSessionTitleTimeline({
                 @click="applyUpdateFromPopup"
               >
                 {{
-                  updateApplyMode !== "automatic"
+                  updateApplyMode === "externallyManaged"
+                    ? t("popup.update.externallyManagedButton")
+                    : updateApplyMode !== "automatic"
                     ? t("popup.update.manualButton")
                     : updating
                     ? t("popup.update.updating")

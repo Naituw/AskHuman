@@ -154,7 +154,13 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
 
   async function prepareManualUpdate() {
     const info = updateInfo.value;
-    if (!info || info.applyMode === "automatic" || updatePreparing.value) return;
+    if (
+      !info ||
+      info.applyMode === "automatic" ||
+      info.applyMode === "externallyManaged" ||
+      updatePreparing.value
+    )
+      return;
     if (!window.confirm(t("settings.about.prepareConfirm"))) return;
 
     updatePreparing.value = true;

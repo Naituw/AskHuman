@@ -502,6 +502,9 @@ export default {
       manualHint:
         "Windows automatic update is currently unavailable. View the manual steps without interrupting this answer.",
       manualButton: "View manual update steps",
+      externallyManagedHint:
+        "Managed by an external package manager (such as Nix). View update details without interrupting this answer.",
+      externallyManagedButton: "View update details",
       npmHint: "Run in your terminal: {cmd}",
       noNotes: "No release notes.",
     },

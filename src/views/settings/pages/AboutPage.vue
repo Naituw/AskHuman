@@ -63,8 +63,11 @@ function onSettingsAction(event: Event) {
     <template v-if="updateInfo.applyMode === 'automatic'">{{
       updateDone ? t("settings.about.updatedRestartHint") : t("settings.about.applyAfterAnswer")
     }}</template>
+    <template v-else-if="updateInfo.applyMode === 'externallyManaged'">{{
+      t("settings.about.externallyManagedHint")
+    }}</template>
     <template v-else>{{ t("settings.about.manualUnavailable") }}</template>
-    <template #action>
+    <template v-if="updateInfo.applyMode !== 'externallyManaged'" #action>
       <button
         v-if="updateInfo.applyMode === 'automatic' && !updateDone"
         class="btn btn-primary"
@@ -99,7 +102,7 @@ function onSettingsAction(event: Event) {
     v-if="updateInfo && updateInfo.available && updateInfo.applyMode !== 'automatic'"
     id="manual-update-steps"
     :title="t('settings.ui.about.manual')"
-    :footer="t('settings.about.prepareManualHint')"
+    :footer="updateInfo.applyMode === 'externallyManaged' ? undefined : t('settings.about.prepareManualHint')"
   >
     <SRow v-if="updateInfo.applyMode === 'manualNpm'">
       <template #title>
