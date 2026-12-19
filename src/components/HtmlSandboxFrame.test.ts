@@ -1,7 +1,10 @@
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { h, onMounted } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
+import type { HtmlTextPick, SandboxRenderEntry } from "../lib/htmlAnnotations";
 import type { HtmlFindHandle } from "../lib/htmlFind";
+import { applyTheme } from "../lib/theme";
 import HtmlSandboxFrame from "./HtmlSandboxFrame.vue";
 
 const sandbox = vi.hoisted(() => ({ nonceSeq: 0, tokenSeq: 0, docs: new Map<string, string>() }));
@@ -30,15 +33,19 @@ enableAutoUnmount(afterEach);
 
 beforeEach(() => {
   sandbox.nonceSeq = 0;
+  sandbox.tokenSeq = 0;
   sandbox.docs.clear();
   i18n.global.locale.value = "en";
+  applyTheme("light");
 });
 
-async function mountFrame(props: Record<string, unknown> = {}) {
+afterEach(() => applyTheme("system"));
+
+async function mountFrame(props: Record<string, unknown> = {}, attachTo: HTMLElement = document.body) {
   const wrapper = mount(HtmlSandboxFrame, {
     props: { source: "<p>one</p>", ...props },
     global: { plugins: [i18n] },
-    attachTo: document.body,
+    attachTo,
   });
   await flushPromises();
   const frame = wrapper.vm as unknown as HtmlFindHandle;
@@ -63,6 +70,108 @@ async function mountFrame(props: Record<string, unknown> = {}) {
   const sent = () => calls;
   return { wrapper, frame, say, sent };
 }
+
+describe("the theme of the mounted frame", () => {
+  let host: HTMLElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+  });
+
+  afterEach(() => {
+    host.remove();
+  });
+
+  it("reads the panel surface and scoped variables for the very first document", async () => {
+    host.className = "attachment-preview";
+    host.style.backgroundColor = "rgb(26, 27, 31)";
+    host.innerHTML = "<style>.attachment-preview { --accent: #41b883; --md-body: #fefefe; }</style>";
+    await mountFrame({ presentation: "seamless" }, host);
+    expect(sandbox.tokenSeq).toBe(1);
+    const doc = sandbox.docs.get("frame-1");
+    expect(doc).toContain("--background: rgb(26 27 31);");
+    expect(doc).toContain("--primary: #41b883;");
+    expect(doc).toContain("--foreground: #fefefe;");
+  });
+
+  it("publishes the dark panel surface behind a card while keeping its browser paper white", async () => {
+    applyTheme("dark");
+    host.className = "attachment-preview";
+    host.innerHTML = `<style>
+      .attachment-preview { background-color: rgb(26, 27, 31); }
+      .html-sandbox-frame { background-color: rgb(255, 255, 255); }
+    </style>`;
+    const { wrapper } = await mountFrame({ presentation: "card" }, host);
+    expect(getComputedStyle(wrapper.get("iframe").element).backgroundColor).toBe("rgb(255, 255, 255)");
+    const doc = new DOMParser().parseFromString(sandbox.docs.get("frame-1")!, "text/html");
+    const css = doc.querySelector("style[data-ah-sandbox-theme]")?.textContent;
+    expect(css).toContain("--background: rgb(26 27 31);");
+    expect(css).not.toContain("--background: rgb(255 255 255);");
+    expect(css).not.toContain("color-scheme");
+    expect(doc.querySelector('meta[name="color-scheme"]')).toBeNull();
+  });
+
+  it("uses the surrounding message's font size on initial mount", async () => {
+    host.className = "markdown-body";
+    host.style.fontSize = "15px";
+    await mountFrame({ presentation: "seamless" }, host);
+    expect(sandbox.docs.get("frame-1")).toContain("--font-size-base: 15px;");
+  });
+
+  it("rebuilds once when a theme change is reversed in the same flush", async () => {
+    const { wrapper, say, sent } = await mountFrame({ presentation: "seamless", enableAnnotator: true }, host);
+    applyTheme("dark");
+    applyTheme("light");
+    await flushPromises();
+
+    expect([...sandbox.docs.keys()]).toEqual(["frame-2"]);
+    expect(sandbox.docs.get("frame-2")).toContain("color-scheme: light;");
+    expect(wrapper.get("iframe").attributes("src")).toBe("askhuman-html://localhost/frame-2");
+    say({ type: "ah-html-ready", nonce: "nonce-2" });
+    expect(sent()).toMatchObject([
+      { type: "ah-html-set-tool", nonce: "nonce-2" },
+      { type: "ah-html-sync-annotations", nonce: "nonce-2" },
+    ]);
+  });
+
+  it("registers only the final theme when a sibling changes it during mount", async () => {
+    const sibling = {
+      setup() {
+        onMounted(() => applyTheme("dark"));
+        return () => null;
+      },
+    };
+    const wrapper = mount({
+      render: () => [h(HtmlSandboxFrame, { source: "<p>one</p>", presentation: "seamless" }), h(sibling)],
+    }, { attachTo: host, global: { plugins: [i18n] } });
+    await flushPromises();
+
+    expect(sandbox.tokenSeq).toBe(1);
+    expect(sandbox.docs.get("frame-1")).toContain("color-scheme: dark;");
+    expect(sandbox.docs.get("frame-1")).toContain('var NONCE = "nonce-1";');
+    expect(wrapper.get("iframe").attributes("src")).toBe("askhuman-html://localhost/frame-1");
+    wrapper.unmount();
+    expect(sandbox.docs.size).toBe(0);
+  });
+
+  it("resamples after prop and theme changes and releases each previous document", async () => {
+    host.className = "markdown-body";
+    const { wrapper } = await mountFrame({ presentation: "seamless" }, host);
+    host.style.fontSize = "18px";
+    await wrapper.setProps({ source: "<p>updated</p>" });
+    await flushPromises();
+    expect(sandbox.docs.get("frame-2")).toContain("--font-size-base: 18px;");
+    host.style.backgroundColor = "rgb(33, 34, 35)";
+    applyTheme("dark");
+    await flushPromises();
+    expect([...sandbox.docs.keys()]).toEqual(["frame-3"]);
+    const doc = sandbox.docs.get("frame-3");
+    expect(doc).toContain("color-scheme: dark;");
+    expect(doc).toContain("--background: rgb(33 34 35);");
+    expect(doc).toContain("<p>updated</p>");
+  });
+});
 
 describe("HtmlSandboxFrame in-page find", () => {
   it("holds a search until the document reports ready, then sends it once with the render's nonce", async () => {
@@ -303,6 +412,52 @@ describe("HTML browse selection", () => {
     type: "ah-html-selection-state", nonce: "nonce-1", hasSelection: true,
     anchorRect: { left: 120, top: 45, width: 80, height: 20 },
   };
+  const pick: HtmlTextPick = {
+    type: "pickText", quote: "two", label: "two", selector: "p",
+    bbox: { x: 10, y: 15, w: 30, h: 20 }, anchorRect: selection.anchorRect, viewport: { width: 400, height: 600 },
+  };
+
+  it("drops an unopened selection when the source changes before ready", async () => {
+    const { wrapper, say, sent } = await mountFrame({ source: "<p>two</p>", enableAnnotator: true });
+    wrapper.vm.openSelection(pick);
+    await wrapper.setProps({ source: "<p>another page</p>" });
+    await flushPromises();
+    say({ type: "ah-html-ready", nonce: "nonce-2" });
+    expect(sent().map(message => message.type)).toEqual(["ah-html-set-tool", "ah-html-sync-annotations"]);
+  });
+
+  it("keeps an unopened selection across a theme-only reload", async () => {
+    const { wrapper, say, sent } = await mountFrame({ source: "<p>two</p>", enableAnnotator: true });
+    wrapper.vm.openSelection(pick);
+    applyTheme("dark");
+    await flushPromises();
+    say({ type: "ah-html-ready", nonce: "nonce-2" });
+    expect(sent().filter(message => message.type === "ah-html-open-selection")).toEqual([
+      { type: "ah-html-open-selection", nonce: "nonce-2", pick },
+    ]);
+  });
+
+  it("sends the new tool, annotations and selection only to the replacement document once ready", async () => {
+    const { wrapper, say, sent } = await mountFrame({ enableAnnotator: true });
+    say({ type: "ah-html-ready", nonce: "nonce-1" });
+    expect(sent()).toHaveLength(2);
+    sent().length = 0;
+
+    const entries: SandboxRenderEntry[] = [{ id: "two", number: 1, kind: "text", quote: "two" }];
+    // Deliver the selection during the same update, before the post-flush document rebuild.
+    wrapper.vm.$watch(() => wrapper.props("source"), () => wrapper.vm.openSelection(pick));
+    await wrapper.setProps({ source: "<p>two</p>", entries, tool: "element" });
+    await flushPromises();
+    say({ type: "ah-html-ready", nonce: "nonce-1" });
+    expect(sent()).toEqual([]);
+
+    say({ type: "ah-html-ready", nonce: "nonce-2" });
+    expect(sent()).toMatchObject([
+      { type: "ah-html-set-tool", nonce: "nonce-2", tool: "element" },
+      { type: "ah-html-sync-annotations", nonce: "nonce-2", entries },
+      { type: "ah-html-open-selection", nonce: "nonce-2", pick },
+    ]);
+  });
 
   it("keeps the selection for copy until the host button is pressed and clears stale offers", async () => {
     const { wrapper, say, sent } = await mountFrame({ enableAnnotator: true, offerSelection: true });

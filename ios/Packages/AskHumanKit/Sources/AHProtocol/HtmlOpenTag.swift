@@ -3,7 +3,7 @@ import Foundation
 /// Finds where an HTML document's `<head>` or `<html>` tag ends, so the offline sandbox can inject
 /// its policy and theme ahead of the author's markup.
 ///
-/// This is a byte scan with the meaning of the pattern `/<name\b[^>]*>/i` the Mac sandbox uses.
+/// Scan for a whole tag name outside HTML comments so the injected head stays active.
 /// The regular-expression search it replaces takes about 175 ms per scan on a 10 MiB document,
 /// which is long enough to stall the main thread now that documents up to that size are shown.
 public enum HtmlOpenTag {
@@ -18,7 +18,20 @@ public enum HtmlOpenTag {
             let count = bytes.count
             var index = 0
             while index + needle.count < count {
-                if bytes[index] == 0x3C, matches(bytes, at: index + 1, needle: needle, count: count) {
+                guard bytes[index] == 0x3C else {
+                    index += 1
+                    continue
+                }
+                // Skip from <!-- through --> or the end of the document.
+                if index + 3 < count, bytes[index + 1] == 0x21, bytes[index + 2] == 0x2D, bytes[index + 3] == 0x2D {
+                    index += 4
+                    while index + 2 < count, bytes[index] != 0x2D || bytes[index + 1] != 0x2D || bytes[index + 2] != 0x3E {
+                        index += 1
+                    }
+                    index = min(index + 3, count)
+                    continue
+                }
+                if matches(bytes, at: index + 1, needle: needle, count: count) {
                     var close = index + 1 + needle.count
                     while close < count, bytes[close] != 0x3E { close += 1 }
                     // No `>` anywhere after this point means no later match can have one either.

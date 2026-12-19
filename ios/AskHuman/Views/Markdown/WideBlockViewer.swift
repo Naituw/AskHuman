@@ -652,6 +652,7 @@ struct SandboxedHtmlWebView: UIViewRepresentable {
     let source: String
     var look: HtmlPageLook = .paper
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
 
     private static let offlineCSP =
@@ -678,33 +679,15 @@ struct SandboxedHtmlWebView: UIViewRepresentable {
         context.coordinator.openURL = openURL
         // A themed page keeps the scheme it was published in; a page on paper follows the app's.
         let dark = look.fixedDark ?? (colorScheme == .dark)
-        let key = "\(dark ? "d" : "l"):\(look.cacheKey):\(source.hashValue):\(source.utf8.count)"
+        _ = dynamicTypeSize
+        let fontSize = Double(UIFont.preferredFont(forTextStyle: .body).pointSize)
+        let key = "\(dark ? "d" : "l"):\(look.cacheKey):\(look == .paper ? fontSize : 0):\(source.hashValue):\(source.utf8.count)"
         guard context.coordinator.loadedKey != key else { return }
         context.coordinator.loadedKey = key
-        view.loadHTMLString(Self.wrap(source, dark: dark, look: look), baseURL: nil)
-    }
-
-    static func wrap(_ source: String, dark: Bool, look: HtmlPageLook = .paper) -> String {
-        let theme = dark ? "dark" : "light"
-        let vars = dark
-            ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
-            : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
-        let css = look.css(vars: vars, padding: "16px")
-        let inject = """
-        <meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="\(offlineCSP)">
-        <meta name="referrer" content="no-referrer">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        \(look.schemeMeta)<style data-ah-sandbox-theme>\(css)</style>
-        <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>
-        """
-        if let range = source.range(of: #"<head\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
-            return String(source[..<range.upperBound]) + "\n" + inject + "\n" + String(source[range.upperBound...])
-        }
-        if let range = source.range(of: #"<html\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
-            return String(source[..<range.upperBound]) + "\n<head>\n" + inject + "\n</head>\n" + String(source[range.upperBound...])
-        }
-        return "<!doctype html>\n<html data-theme=\"\(theme)\">\n<head>\n\(inject)\n</head>\n<body>\n\(source)\n</body>\n</html>"
+        let document = HtmlPageLook.wrapDocument(
+            source, dark: dark, look: look, padding: "16px", fontSize: fontSize, csp: Self.offlineCSP
+        )
+        view.loadHTMLString(document, baseURL: nil)
     }
 
     @MainActor

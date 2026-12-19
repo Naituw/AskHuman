@@ -173,6 +173,13 @@ final class HtmlOpenTagTests: XCTestCase {
         XCTAssertEqual(head("<!doctype html>\n<html lang=en>\n<body>", "html"), "<!doctype html>\n<html lang=en>")
     }
 
+    func testSkipsOpeningTagsInsideComments() {
+        XCTAssertEqual(head("<!-- <head> --><head>"), "<!-- <head> --><head>")
+        XCTAssertNil(head("<!-- <head> --><p>x</p>"))
+        XCTAssertNil(head("<!-- <head>"))
+        XCTAssertEqual(head("<!--<html>--><html lang=en>", "html"), "<!--<html>--><html lang=en>")
+    }
+
     func testAMatchIsAWholeWord() {
         XCTAssertNil(head("<header>x</header>"))
         XCTAssertNil(head("<headless>"))

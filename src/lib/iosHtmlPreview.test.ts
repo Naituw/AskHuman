@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import markdownHtmlScript from "../../ios/AskHuman/Resources/WebMarkdown/markdownHtml.js?raw";
 import markdownItScript from "../../ios/AskHuman/Resources/WebMarkdown/markdown-it.min.js?raw";
 import renderScript from "../../ios/AskHuman/Resources/WebMarkdown/render.js?raw";
+import htmlPageLook from "../../ios/Packages/AskHumanKit/Sources/AHProtocol/HtmlPageLook.swift?raw";
 import { sandboxTokenDeclarations, type SandboxHostTokens } from "./htmlSandboxTokens";
 
 interface PageWindow extends Window {
@@ -68,7 +69,23 @@ const autoFrame = (): HTMLIFrameElement => document.querySelector(".html-preview
 
 beforeEach(() => {
   document.body.innerHTML = "";
+  document.body.style.fontSize = "";
 });
+
+// Read the Swift palette and interpolate its declaration array without requiring Swift on desktop test hosts.
+function swiftPaperTokens(dark: boolean): string {
+  const source = htmlPageLook.split("public static func tokenDeclarations")[1];
+  const values = new Map<string, string>();
+  for (const [, name, night, day] of source.matchAll(/let (\w+) = dark \? "([^"]+)" : "([^"]+)"/g)) {
+    values.set(name, dark ? night : day);
+  }
+  values.set("size", /var size = "([^"]+)"/.exec(source)![1]);
+  const [, template, separator, suffix] = /return \[([\s\S]*?)\]\.joined\(separator: "([^"]+)"\) \+ "([^"]+)"/.exec(source)!;
+  const expanded = template.replace(/\\\((\w+)\)/g, (_, name) => values.get(name) ?? "").replace(/,\s*$/, "");
+  const declarations: string[] = JSON.parse("[" + expanded + "]");
+  expect(declarations).toHaveLength(37);
+  return declarations.join(separator) + suffix;
+}
 
 describe("an auto html preview on the phone", () => {
   it("is seamless: transparent page in the message's own type and colours, a paint gutter around it", () => {
@@ -110,6 +127,12 @@ describe("an auto html preview on the phone", () => {
     expect(doc).toContain("color-scheme:dark");
     expect(doc).toContain("--background: #1c1c1e;");
     expect(doc).toContain("--viz-series-1: #0a84ff;");
+  });
+
+  it.each([false, true])("matches Swift paper's complete default declarations (dark = %s)", dark => {
+    boot(dark).AH.render(fence("html preview", "<p>hello</p>"), { dark });
+    const root = /:root\{[^}]*? (--background: [^}]+)\}/.exec(documentOf(autoFrame()))![1];
+    expect(swiftPaperTokens(dark)).toBe(root);
   });
 
   it("declares the same custom properties as the Mac popup, to the same values", () => {

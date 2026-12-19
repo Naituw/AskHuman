@@ -116,6 +116,22 @@ extension MockData {
     </html>
     """
 
+    // No fallback colours: the banner loses its fill if the reader drops the theme declarations.
+    private static let bannerStyle = """
+    .banner { position: relative; display: block; box-sizing: border-box; width: 100%; appearance: none; border: 0; font: inherit; text-align: left;
+      background: var(--primary); color: var(--primary-foreground); padding: 14px 18px; border-radius: 10px; }
+    .banner::after { content: ""; position: absolute; right: 24px; top: 50%; transform: translateY(-50%);
+      width: 20px; height: 20px; background: var(--orange); }
+    """
+
+    static let htmlTokenDocument = """
+    <!doctype html>
+    <html><head><style>\(bannerStyle)</style></head><body>
+    <button class="banner">File banner</button>
+    <p>Default document text</p>
+    </body></html>
+    """
+
     public static func htmlAnnotationsInbox(now: Date = Date()) -> [InboxItem] {
         let message = """
         ## HTML 原型评审
@@ -221,9 +237,41 @@ extension MockData {
                 selectOnly: false, single: true, annotatable: true
             )
         )
+        let tokenMessage = """
+        ```html preview
+        <style>
+        \(bannerStyle)
+        .card { background: var(--card); border: 1px solid var(--border); color: var(--foreground); margin-top: 8px; padding: 8px; }
+        </style>
+        <button class="banner">Automatic banner</button>
+        <div class="card">Message colours</div>
+        ```
+
+        ```html
+        <style>\(bannerStyle)</style>
+        <button class="banner">Manual banner</button>
+        <p>Default document text</p>
+        ```
+        """
+        let tokenFile = AssetRef(assetId: "asset-html-tokens", name: "tokens-demo.html",
+                                 size: UInt64(htmlTokenDocument.utf8.count), mime: "text/html", isImage: false)
+        let tokenReq = RequestView(
+            id: "req-html-tokens", kind: "ask", createdAt: ms(now.addingTimeInterval(-40)),
+            agent: AgentRef(kind: "cursor", label: "Cursor"),
+            project: ProjectRef(key: "proj-humaninloop", name: "HumanInLoop"),
+            sessionTitle: "HTML theme colours", source: "cursor", contentHash: "h-req-html-tokens",
+            ask: AskView(
+                isMarkdown: true, message: MessageView(text: tokenMessage, files: [tokenFile]),
+                questions: [QuestionView(text: "Are all three banners blue?", options: [
+                    OptionView(text: "Yes", recommended: true), OptionView(text: "No", recommended: false),
+                ])],
+                selectOnly: false, single: true, annotatable: true
+            )
+        )
         return items([
             (homeMacId, "Home MacBook Pro", req, true, -20),
             (homeMacId, "Home MacBook Pro", runReq, true, -30),
+            (homeMacId, "Home MacBook Pro", tokenReq, true, -40),
         ], now: now)
     }
 

@@ -71,8 +71,8 @@ final class AskHumanAnnotationUITests: XCTestCase {
         return condition()
     }
 
-    private func shot(_ name: String) {
-        let screenshot = XCUIScreen.main.screenshot()
+    private func shot(_ name: String, screenshot: XCUIScreenshot? = nil) {
+        let screenshot = screenshot ?? XCUIScreen.main.screenshot()
         if let folder = ProcessInfo.processInfo.environment["AH_UI_SHOTS"], !folder.isEmpty {
             let url = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -232,6 +232,82 @@ final class AskHumanAnnotationUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
         shot("file-saved")
+    }
+
+    // MARK: HTML theme colours
+
+    private func launchTokenPreviews() {
+        launch(scenario: "htmlAnnotations", extra: [
+            "-AHOpen", "req-html-tokens", "-AHWebMarkdown", "YES", "-AHDarkAppearance", "YES",
+        ])
+        XCTAssertTrue(barButtons("Automatic banner").firstMatch.waitForExistence(timeout: 30))
+    }
+
+    private func assertBanner(_ label: String, onPaper: Bool, shotName: String) throws {
+        let banner = barButtons(label).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 15))
+        let window = app.windows.firstMatch
+        let frame = banner.frame.offsetBy(dx: -window.frame.minX, dy: -window.frame.minY)
+        XCTAssertGreaterThan(frame.width, 150)
+        let screenshot = window.screenshot()
+        shot(shotName, screenshot: screenshot)
+        let image = screenshot.image
+        let pixels = try XCTUnwrap(image.cgImage)
+        let bounds = CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height)
+
+        // Convert window points to image pixels and read each patch as one sRGB pixel.
+        func sample(_ x: CGFloat, _ y: CGFloat) throws -> (r: Int, g: Int, b: Int) {
+            let patch = CGRect(x: x - 2, y: y - 2, width: 4, height: 4)
+                .applying(CGAffineTransform(scaleX: image.scale, y: image.scale)).integral.intersection(bounds)
+            let crop = try XCTUnwrap(pixels.cropping(to: patch))
+            let bitmap = try XCTUnwrap(CGContext(
+                data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            return (Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
+        }
+
+        // Sample the right padding and the centre of the 20px swatch inset 24px from the right.
+        let fill = try sample(frame.maxX - 12, frame.midY)
+        XCTAssertTrue(fill.b > 200 && fill.b > fill.r + 120 && fill.b > fill.g + 60, "\(label) lost --primary: \(fill)")
+        let orange = try sample(frame.maxX - 34, frame.midY)
+        // The green channel of --orange is 159 in the dark palette and 85 in the light palette.
+        XCTAssertTrue(orange.r > 220 && orange.g > 130 && orange.g < 190 && orange.b < 50,
+                      "\(label) expected dark --orange, got \(orange)")
+        let canvas = try sample(frame.midX, frame.maxY + 100)
+        if onPaper {
+            XCTAssertGreaterThan(min(canvas.r, canvas.g, canvas.b), 235, "Expected white paper, got \(canvas)")
+        } else {
+            XCTAssertLessThan(max(canvas.r, canvas.g, canvas.b), 90, "Expected the dark message surface, got \(canvas)")
+        }
+    }
+
+    func testExpandedAutomaticPreviewKeepsTheDarkThemeAndPrimaryColour() throws {
+        launchTokenPreviews()
+        barButtons("Expand").element(boundBy: 0).tap()
+        requireElement("html-tool-browse")
+        try assertBanner("Automatic banner", onPaper: false, shotName: "tokens-automatic-dark")
+    }
+
+    func testExpandedManualPreviewHasThePrimaryColourOnWhitePaper() throws {
+        launchTokenPreviews()
+        sourceSwitches("Preview HTML").firstMatch.tap()
+        XCTAssertTrue(barButtons("Manual banner").firstMatch.waitForExistence(timeout: 15))
+        barButtons("Expand").element(boundBy: 1).tap()
+        requireElement("html-tool-browse")
+        try assertBanner("Manual banner", onPaper: true, shotName: "tokens-manual-paper")
+    }
+
+    func testHtmlAttachmentHasThePrimaryColourOnWhitePaper() throws {
+        launchTokenPreviews()
+        let file = element("asset-file-asset-html-tokens")
+        if !visible(file) { app.swipeUp() }
+        requireElement("asset-file-asset-html-tokens").tap()
+        requireElement("asset-close")
+        try assertBanner("File banner", onPaper: true, shotName: "tokens-attachment-paper")
     }
 
     // MARK: the bar over an auto HTML preview

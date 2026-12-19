@@ -68,14 +68,14 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const frame = ref<HTMLIFrameElement | null>(null);
-const documentUrl = ref("");
+const documentUrl = ref<string>();
 const inlineHeight = ref(HTML_INLINE_DEFAULT_HEIGHT);
 const findEnabled = computed(() => props.enableFind ?? props.mode === "panel");
+const loadSeq = ref(0);
 
 let activeNonce = "";
 let activeToken: string | null = null;
-let loadSeq = 0;
-let disposed = false;
+let mounted = false;
 let lastLinkOpenedAt = 0;
 let annotatorReady = false;
 let pendingSelection: HtmlTextPick | undefined;
@@ -145,12 +145,7 @@ function releaseCurrentToken() {
   }
 }
 
-async function rebuildDocument() {
-  const seq = ++loadSeq;
-  releaseCurrentToken();
-  annotatorReady = false;
-  selection.clear();
-  findClient.reset();
+async function rebuildDocument(seq: number) {
   const nonce = createSandboxNonce();
   activeNonce = nonce;
   // The paper of the page that is going away says nothing about the next one; it reports its own.
@@ -165,12 +160,12 @@ async function rebuildDocument() {
     nonce,
     measureHeight: props.mode === "inline",
     presentation: props.presentation,
-    hostTokens: readHostSandboxTokens(frame.value ?? document.documentElement, theme),
+    hostTokens: readHostSandboxTokens(frame.value?.parentElement ?? frame.value, theme),
     enableAnnotator: props.enableAnnotator,
     enableFind: findEnabled.value,
   });
   const { url, token } = await registerSandboxUrl(html, htmlSandboxRegister, convertFileSrc);
-  if (disposed || seq !== loadSeq) {
+  if (!mounted || seq !== loadSeq.value) {
     if (token) void htmlSandboxRelease(token).catch(() => {});
     return;
   }
@@ -219,13 +214,26 @@ function onWindowMessage(event: MessageEvent) {
   emit("annotatorEvent", annotatorEvent);
 }
 
-watch(
-  [() => props.source, () => props.mode, () => props.presentation, () => props.enableAnnotator, findEnabled, effectiveColorScheme],
-  () => {
-    void rebuildDocument();
-  },
-  { immediate: true },
-);
+const documentDeps = [
+  () => props.source, () => props.mode, () => props.presentation, () => props.enableAnnotator, findEnabled, effectiveColorScheme,
+] as const;
+
+// Stop sending to the outgoing page before this update can deliver the next page's annotations.
+watch(documentDeps, ([source], [prevSource]) => {
+  if (!mounted) return;
+  loadSeq.value += 1;
+  annotatorReady = false;
+  activeNonce = "";
+  if (source !== prevSource) pendingSelection = undefined;
+  selection.clear();
+  findClient.reset();
+  releaseCurrentToken();
+}, { flush: "sync" });
+
+// Coalesce mount and invalidations, even if the theme changes back within the same update.
+watch(loadSeq, (seq) => {
+  void rebuildDocument(seq);
+}, { flush: "post" });
 
 watch([() => props.tool, () => props.readonly], () => {
   syncTool();
@@ -241,11 +249,12 @@ watch(
 
 onMounted(() => {
   window.addEventListener("message", onWindowMessage);
+  mounted = true;
+  loadSeq.value += 1;
 });
 
 onBeforeUnmount(() => {
-  disposed = true;
-  loadSeq += 1;
+  mounted = false;
   window.removeEventListener("message", onWindowMessage);
   selection.clear();
   findClient.dispose();

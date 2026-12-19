@@ -749,6 +749,8 @@ public enum MockData {
             """.utf8)
         case "pricing-demo.html":
             return Data(htmlAnnotationDemoDocument.utf8)
+        case "tokens-demo.html":
+            return Data(htmlTokenDocument.utf8)
         case "inline_links.rs":
             return Data(inlineLinksSampleSource.utf8)
         default:
