@@ -133,6 +133,30 @@ fn differs_for_the_phone(held: &AgentView, view: &AgentView, lean: bool, watched
     }
 }
 
+/// Log lifecycle changes, not the timestamps, steps and tool names of a running turn.
+fn delta_is_material(
+    held: &HashMap<String, AgentView>,
+    delta: &wire::AgentsDelta,
+    sent: bool,
+) -> bool {
+    !sent
+        || !delta.remove.is_empty()
+        || delta.upsert.iter().any(|view| {
+            held.get(&view.key).is_none_or(|old| {
+                old.state != view.state
+                    || old.title != view.title
+                    || old.project != view.project
+                    || old.followed != view.followed
+                    || old.last_turn_failed != view.last_turn_failed
+                    || old.last_turn_result != view.last_turn_result
+                    || old.waiting_request_id != view.waiting_request_id
+                    || old.waiting_preview != view.waiting_preview
+                    || old.pending_interject != view.pending_interject
+                    || old.can_interject != view.can_interject
+            })
+        })
+}
+
 impl Actor {
     /// One line in the daemon log about what the gateway did for a phone's lists and when the phone counted as live. A
     /// phone whose Agents list is out of step with the Mac's is diagnosed from these lines (what was sent, to whom, and
@@ -277,13 +301,26 @@ impl Actor {
             return;
         }
         rt.agents_rev += 1;
-        rt.agents_sent = next;
         let delta = wire::AgentsDelta {
             rev: rt.agents_rev,
             upsert,
             remove,
         };
+        let material = delta_is_material(&rt.agents_sent, &delta, true);
+        rt.agents_sent = next;
         let sent = self.send(phone_id, &delta);
+        if !cfg!(test)
+            && sent
+            && !material
+            && !std::env::var("ASKHUMAN_IOS_TRACE").is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                )
+            })
+        {
+            return;
+        }
         self.trace(format_args!(
             "phone {} agents.delta rev {}{}: upsert {} remove [{}]",
             short_id(phone_id),
@@ -842,5 +879,50 @@ impl Actor {
         for (phone_id, agent_key) in dealt {
             self.deliver_follow(&phone_id, &agent_key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ios::gateway::testkit::sample_agent;
+
+    #[test]
+    fn only_activity_ticks_can_skip_the_delta_log() {
+        let agent = sample_agent("claude:sample", "working");
+        let held = HashMap::from([(agent.key.clone(), agent.clone())]);
+        let mut delta = wire::AgentsDelta {
+            rev: 1,
+            upsert: vec![agent.clone()],
+            remove: vec![],
+        };
+        let tick = &mut delta.upsert[0];
+        tick.last_activity_at += 3000;
+        tick.active_elapsed_secs += 3;
+        tick.turn_steps += 1;
+        tick.current_tool = Some("Read".into());
+        assert!(!delta_is_material(&held, &delta, true));
+        assert!(delta_is_material(&held, &delta, false));
+        assert!(delta_is_material(&HashMap::new(), &delta, true));
+
+        for change in [
+            |a: &mut AgentView| a.state = "idle".into(),
+            |a: &mut AgentView| a.title = "Renamed".into(),
+            |a: &mut AgentView| a.followed = true,
+            |a: &mut AgentView| a.last_turn_failed = true,
+            |a: &mut AgentView| {
+                a.last_turn_result = crate::ios::gateway::tests_agents::turn_end(false).result
+            },
+            |a: &mut AgentView| a.project.name = "Other".into(),
+            |a: &mut AgentView| a.waiting_request_id = Some("request".into()),
+            |a: &mut AgentView| a.waiting_preview = Some("Continue?".into()),
+        ] {
+            delta.upsert[0] = agent.clone();
+            change(&mut delta.upsert[0]);
+            assert!(delta_is_material(&held, &delta, true));
+        }
+        delta.upsert.clear();
+        delta.remove.push(agent.key);
+        assert!(delta_is_material(&held, &delta, true));
     }
 }

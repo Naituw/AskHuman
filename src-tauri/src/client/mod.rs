@@ -1799,6 +1799,8 @@ fn daemon_start_error(verbose: bool, error: &Error) -> AskFinal {
     client_error(verbose, &diagnostics::start_failed(error))
 }
 
+const ASK_DISCONNECTED: &str = "askhuman: daemon IPC disconnected after submission without a reply. The question may already have been delivered. Check show_last (--show-last) before retrying.";
+
 async fn run_ask_async(task: crate::ipc::TaskRequest) -> i32 {
     let verification = task.message.development.clone();
     let result = if let Some(info) = verification.as_ref() {
@@ -1944,7 +1946,7 @@ async fn run_ask_observed(
                     }
                     Ok(Some(_)) => {}
                     Ok(None) | Err(_) => {
-                        return client_error(verbose, "askhuman: daemon connection lost");
+                        return client_error(verbose, ASK_DISCONNECTED);
                     }
                 }
             }
@@ -2092,6 +2094,14 @@ mod tests {
         let unknown = crate::daemon::lifecycle::Fingerprint::UNKNOWN;
         status.fingerprint = Some(unknown);
         assert!(!development_peer_matches(&status, unknown));
+    }
+
+    #[test]
+    fn a_disconnected_ask_warns_about_possible_delivery() {
+        let result = client_error(false, ASK_DISCONNECTED);
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.exit_code, 3);
+        assert!(ASK_DISCONNECTED.contains("delivered") && ASK_DISCONNECTED.contains("show_last"));
     }
 
     #[test]

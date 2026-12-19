@@ -333,6 +333,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.empty" => pick(lang, "No pending todos for this project", "本项目暂无待办"),
         "todo.listHeader" => pick(lang, "Pending todos ({project}):", "待办列表（{project}）:"),
         "todo.completed" => pick(lang, "Completed todo #{n}: {text}", "已完成待办 #{n}: {text}"),
+        "todo.alreadyCompleted" => pick(lang, "Todo {id} is already completed.", "待办 {id} 已完成。"),
+        "todo.completedHeader" => pick(lang, "Completed todo (id: {id})", "已完成待办（id: {id}）"),
+        "todo.completedAt" => pick(lang, "Completed at {time}", "完成时间：{time}"),
+        "todo.completedBy" => pick(lang, "Completed by {who}", "完成人：{who}"),
+        "todo.notedCompleted" => pick(lang, "Wrote a note on completed todo {id}: {text}", "已在已完成待办 {id} 上留言：{text}"),
         "todo.notPending" => pick(
             lang,
             "todo #{n} is no longer pending (already completed or removed); run `{prog} todo list` to refresh",
@@ -516,6 +521,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // —— 文件附件解析错误 ——
         "cli.fileNotFound" => pick(lang, "file not found or inaccessible: {path}", "文件不存在或无法访问: {path}"),
         "cli.notAFile" => pick(lang, "not a file: {path}", "不是文件: {path}"),
+        "cli.oversizedIosAttachment" => pick(
+            lang,
+            "Warning: {name} ({size} MiB) exceeds the iOS limit of {limit} MiB and can only be viewed on desktop.",
+            "警告：{name}（{size} MiB）超过 iOS 的 {limit} MiB 限制，仅可在桌面端查看。",
+        ),
 
         // —— 图片落盘错误 ——
         "cli.createImageDirFailed" => pick(lang, "failed to create image directory: {path}", "创建图片目录失败: {path}"),

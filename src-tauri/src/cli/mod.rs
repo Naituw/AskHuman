@@ -929,6 +929,9 @@ pub fn dispatch() {
                         exit(1);
                     }
                 };
+                for warning in file_attachment::oversized_ios_warnings(&files, lang) {
+                    eprintln!("{warning}");
+                }
                 let message = crate::models::MessagePrompt::new(parsed.message_text, files);
                 // 项目 key（git 根，回退 cwd）：whats-next 取待办 + TaskRequest 归属共用。
                 let project = crate::project::detect();

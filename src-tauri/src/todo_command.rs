@@ -21,8 +21,8 @@ use crate::agents::AgentKind;
 use crate::i18n::Lang;
 use crate::todo_attachments::{TodoAttachment, TodoAttachmentStorage};
 use crate::todos::{
-    self, Actor, AddError, AskedOption, Claim, ClaimError, CompleteError, Refusal, ThreadBody,
-    ThreadError, ThreadItem, TodoEntry, UpdateError, Waiting,
+    self, Actor, AddError, AskedOption, Claim, ClaimError, CompleteError, DoneTodoEntry, Refusal,
+    ThreadBody, ThreadError, ThreadItem, TodoEntry, UpdateError, Waiting,
 };
 
 // What a caller can ask of the queue. Plain comments, not docs: a doc comment would be copied into the
@@ -203,6 +203,9 @@ pub enum TodoOutcome {
         entry: TodoEntry,
         now_ms: u64,
     },
+    GotCompleted {
+        entry: DoneTodoEntry,
+    },
     Added {
         index: usize,
         entry: TodoEntry,
@@ -210,6 +213,8 @@ pub enum TodoOutcome {
     Updated {
         index: usize,
         entry: TodoEntry,
+        /// Number of newly appended attachments, excluding paths already present.
+        added: usize,
     },
     Claimed {
         index: usize,
@@ -227,7 +232,8 @@ pub enum TodoOutcome {
     },
     /// A note went onto the todo's thread.
     Noted {
-        index: usize,
+        /// Completed todos have no position in the queue.
+        index: Option<usize>,
         entry: TodoEntry,
         item: ThreadItem,
     },
@@ -261,8 +267,10 @@ pub enum TodoError {
     NothingToUpdate,
     /// The todo id is malformed (MCP callers must pass a full id).
     InvalidTodoId(String),
-    /// No pending todo matches the reference.
+    /// No todo matches the reference.
     TodoNotFound(String),
+    /// The action requires a pending todo, but its id points into this project's history.
+    AlreadyCompleted(String),
     /// The start of an id that fits several todos.
     AmbiguousTodo {
         prefix: String,
@@ -320,6 +328,11 @@ pub struct Store {
     clock: Option<u64>,
 }
 
+enum Found {
+    Pending(usize, TodoEntry),
+    Completed(DoneTodoEntry),
+}
+
 impl Store {
     /// The account's own queue.
     pub fn account() -> Self {
@@ -353,6 +366,47 @@ impl Store {
     fn now_ms(&self) -> u64 {
         self.clock.unwrap_or_else(todos::now_ms)
     }
+
+    fn find(&self, project: &str, reference: &TodoRef) -> Result<Found, TodoError> {
+        let file = todos::snapshot_at(&self.path);
+        let project = project.trim();
+        let pending = file
+            .projects
+            .get(project)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        match resolve(pending, reference, |e| &e.id) {
+            Ok((index, entry)) => Ok(Found::Pending(index, entry.clone())),
+            Err(TodoError::TodoNotFound(_)) if !matches!(reference, TodoRef::Index(_)) => {
+                // Keep only the newest completion per todo id so restore-and-recomplete history
+                // matches write_completed_note_at and never causes false prefix ambiguity.
+                let mut seen = std::collections::HashSet::new();
+                let latest_history: Vec<&DoneTodoEntry> = file
+                    .history
+                    .get(project)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .filter(|entry| seen.insert(entry.id.to_ascii_lowercase()))
+                    .collect();
+                let (_, &entry) = resolve(&latest_history, reference, |e| &e.id)?;
+                Ok(Found::Completed(entry.clone()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn pending(
+        &self,
+        project: &str,
+        reference: &TodoRef,
+    ) -> Result<(usize, TodoEntry), TodoError> {
+        match self.find(project, reference)? {
+            Found::Pending(index, entry) => Ok((index, entry)),
+            Found::Completed(entry) => Err(TodoError::AlreadyCompleted(entry.id)),
+        }
+    }
 }
 
 /// Runs a request against the account's queue.
@@ -384,15 +438,14 @@ pub fn execute_in(
             entries: todos::list_at(&store.path, &caller.project),
             now_ms: store.now_ms(),
         }),
-        TodoAction::Get => {
-            let entries = todos::list_at(&store.path, &caller.project);
-            let (index, entry) = resolve(&entries, required_todo(request)?)?;
-            Ok(TodoOutcome::Got {
+        TodoAction::Get => match store.find(&caller.project, required_todo(request)?)? {
+            Found::Pending(index, entry) => Ok(TodoOutcome::Got {
                 index,
-                entry: entry.clone(),
+                entry,
                 now_ms: store.now_ms(),
-            })
-        }
+            }),
+            Found::Completed(entry) => Ok(TodoOutcome::GotCompleted { entry }),
+        },
         TodoAction::Add => add(store, caller, request),
         TodoAction::Update => update(store, caller, request),
         TodoAction::Claim => claim(store, caller, request),
@@ -451,16 +504,15 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
     if request.files.is_empty() && request.remove_attachments.is_empty() {
         return Err(TodoError::NothingToUpdate);
     }
-    let entries = todos::list_at(&store.path, &caller.project);
-    let (index, entry) = resolve(&entries, reference)?;
+    let (index, entry) = store.pending(&caller.project, reference)?;
     // Changing a todo's attachments is working on it: the rules of writing on it apply (the store
     // checks again under the lock that writes). This comes first, so that an Agent learns why it may
     // not touch the todo before it learns which attachments it may not remove.
     if let Some(refusal) = entry.refusal_for(&caller.actor, store.now_ms()) {
-        return Err(refused(refusal, entry, TodoAction::Update));
+        return Err(refused(refusal, &entry, TodoAction::Update));
     }
-    let remove_ids = attachment_ids(entry, &request.remove_attachments)?;
-    authorize_removal(&caller.actor, entry, &remove_ids)?;
+    let remove_ids = attachment_ids(&entry, &request.remove_attachments)?;
+    authorize_removal(&caller.actor, &entry, &remove_ids)?;
     let updated = todos::update_attachment_ids_at(
         &store.path,
         &store.lock,
@@ -474,7 +526,7 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
     )
     .map_err(|error| match error {
         UpdateError::NotFound => TodoError::TodoNotFound(reference.describe()),
-        UpdateError::Refused(refusal) => refused(refusal, entry, TodoAction::Update),
+        UpdateError::Refused(refusal) => refused(refusal, &entry, TodoAction::Update),
         // The checks above found the attachments on the todo, so one that is gone now was removed by
         // somebody else in between.
         UpdateError::UnknownAttachment | UpdateError::Conflict => TodoError::Conflict,
@@ -485,6 +537,11 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
     keep_claim_alive(store, caller, &updated.id);
     Ok(TodoOutcome::Updated {
         index,
+        added: updated
+            .attachments
+            .iter()
+            .filter(|file| !entry.attachments.iter().any(|old| old.id == file.id))
+            .count(),
         entry: updated,
     })
 }
@@ -540,21 +597,39 @@ fn note(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOut
     if text.is_empty() {
         return Err(TodoError::MissingNote);
     }
-    let entries = todos::list_at(&store.path, &caller.project);
-    let (index, entry) = resolve(&entries, reference)?;
-    let appended = todos::write_note_at(
-        &store.path,
-        &store.lock,
-        &caller.project,
-        &entry.id,
-        &caller.actor,
-        text,
-        &request.files,
-        &caller.cwd,
-        store.now_ms(),
-    )
-    .map_err(|error| thread_error(error, entry, reference, TodoAction::Note))?;
-    keep_claim_alive(store, caller, &appended.entry.id);
+    let (index, entry) = match store.find(&caller.project, reference)? {
+        Found::Pending(index, entry) => (Some(index), entry),
+        Found::Completed(entry) => (None, entry.into()),
+    };
+    let appended = if index.is_some() {
+        todos::write_note_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &entry.id,
+            &caller.actor,
+            text,
+            &request.files,
+            &caller.cwd,
+            store.now_ms(),
+        )
+    } else {
+        todos::write_completed_note_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &entry,
+            &caller.actor,
+            text,
+            &request.files,
+            &caller.cwd,
+            store.now_ms(),
+        )
+    }
+    .map_err(|error| thread_error(error, &entry, reference, TodoAction::Note))?;
+    if index.is_some() {
+        keep_claim_alive(store, caller, &appended.entry.id);
+    }
     Ok(TodoOutcome::Noted {
         index,
         entry: appended.entry,
@@ -574,8 +649,7 @@ fn ask_later(
     if question.is_empty() {
         return Err(TodoError::MissingQuestion);
     }
-    let entries = todos::list_at(&store.path, &caller.project);
-    let (index, entry) = resolve(&entries, reference)?;
+    let (index, entry) = store.pending(&caller.project, reference)?;
     let appended = todos::ask_at(
         &store.path,
         &store.lock,
@@ -586,7 +660,7 @@ fn ask_later(
         &request.options,
         store.now_ms(),
     )
-    .map_err(|error| thread_error(error, entry, reference, TodoAction::AskLater))?;
+    .map_err(|error| thread_error(error, &entry, reference, TodoAction::AskLater))?;
     keep_claim_alive(store, caller, &appended.entry.id);
     Ok(TodoOutcome::Asked {
         index,
@@ -602,8 +676,7 @@ fn claim(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOu
     if !caller.actor.is_agent() {
         return Err(TodoError::Denied(Denial::OnlyAgentsClaim));
     }
-    let entries = todos::list_at(&store.path, &caller.project);
-    let (index, entry) = resolve(&entries, reference)?;
+    let (index, entry) = store.pending(&caller.project, reference)?;
     let now_ms = store.now_ms();
     let claimed = todos::claim_at(
         &store.path,
@@ -645,8 +718,7 @@ fn release(
     request: &TodoRequest,
 ) -> Result<TodoOutcome, TodoError> {
     let reference = required_todo(request)?;
-    let entries = todos::list_at(&store.path, &caller.project);
-    let (index, entry) = resolve(&entries, reference)?;
+    let (index, mut entry) = store.pending(&caller.project, reference)?;
     let released = todos::release_at(
         &store.path,
         &store.lock,
@@ -663,7 +735,6 @@ fn release(
         },
         todos::ReleaseError::Persist => TodoError::Persist,
     })?;
-    let mut entry = entry.clone();
     entry.claim = None;
     Ok(TodoOutcome::Released {
         index,
@@ -677,8 +748,7 @@ fn release(
 
 fn done(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOutcome, TodoError> {
     let reference = required_todo(request)?;
-    let entries = todos::list_at(&store.path, &caller.project);
-    let (index, entry) = resolve(&entries, reference)?;
+    let (index, entry) = store.pending(&caller.project, reference)?;
     // A todo marked as a reminder for the person, or one another conversation is working on, is not
     // an Agent's to complete; a person ticking one off in a terminal is not held to either.
     let entry = if caller.actor.is_agent() {
@@ -693,7 +763,7 @@ fn done(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOut
         )
         .map_err(|error| match error {
             CompleteError::NotPending => TodoError::NotPending { index },
-            CompleteError::Refused(refusal) => refused(refusal, entry, TodoAction::Done),
+            CompleteError::Refused(refusal) => refused(refusal, &entry, TodoAction::Done),
             CompleteError::Persist => TodoError::Persist,
         })?
     } else {
@@ -711,14 +781,15 @@ fn done(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOut
 }
 
 /// Finds the todo a reference names, with its 1-based position.
-fn resolve<'a>(
-    entries: &'a [TodoEntry],
+fn resolve<'a, T>(
+    entries: &'a [T],
     reference: &TodoRef,
-) -> Result<(usize, &'a TodoEntry), TodoError> {
+    id_of: fn(&T) -> &str,
+) -> Result<(usize, &'a T), TodoError> {
     match reference {
         TodoRef::Id(id) => entries
             .iter()
-            .position(|entry| entry.id.eq_ignore_ascii_case(id))
+            .rposition(|entry| id_of(entry).eq_ignore_ascii_case(id))
             .map(|position| (position + 1, &entries[position]))
             .ok_or_else(|| TodoError::TodoNotFound(reference.describe())),
         TodoRef::Index(index) => index
@@ -730,7 +801,11 @@ fn resolve<'a>(
             let matches: Vec<usize> = entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| entry.id.to_ascii_lowercase().starts_with(prefix.as_str()))
+                .filter(|(_, entry)| {
+                    id_of(entry)
+                        .to_ascii_lowercase()
+                        .starts_with(prefix.as_str())
+                })
                 .map(|(position, _)| position)
                 .collect();
             match matches.as_slice() {
@@ -740,7 +815,7 @@ fn resolve<'a>(
                     prefix: prefix.clone(),
                     matches: several
                         .iter()
-                        .map(|position| entries[*position].id.clone())
+                        .map(|position| id_of(&entries[*position]).to_string())
                         .collect(),
                 }),
             }
@@ -816,6 +891,25 @@ pub fn render_text(outcome: &TodoOutcome, viewer: &Actor) -> String {
             entry,
             now_ms,
         } => render_entry(*index, entry, viewer, *now_ms),
+        TodoOutcome::GotCompleted { entry } => {
+            // The MCP todo tool returns text blocks. Keep the completed record machine-readable.
+            let thread: Vec<_> = recent_thread(&entry.thread)
+                .iter()
+                .filter(|item| !matches!(item.body, ThreadBody::Unknown(_)))
+                .collect();
+            let files: Vec<_> = entry.attachments.iter().map(|file| serde_json::json!({
+                "id": file.id, "name": file.name, "size": file.size, "storage": file.storage,
+                "path": file.path, "available": file.available(), "removable": false,
+            })).collect();
+            serde_json::json!({
+                "status": "completed",
+                "id": entry.id, "text": entry.text,
+                "ref": crate::todo_refs::link(&entry.text, &entry.id),
+                "createdAtMs": entry.created_at_ms, "agentKind": entry.agent_kind,
+                "doneAtMs": entry.done_at_ms, "doneBy": entry.done_by, "doneHow": entry.done_how,
+                "thread": thread, "attachments": files,
+            }).to_string()
+        }
         TodoOutcome::Added { index, entry } => format!(
             "Added todo #{index} (id: {}): {}{}",
             entry.id,
@@ -876,8 +970,12 @@ It ends when you call `done` or `release`, when this conversation ends, or when 
                 ),
                 _ => String::new(),
             };
+            let target = match index {
+                Some(index) => format!("todo #{index}"),
+                None => "completed todo".to_string(),
+            };
             format!(
-                "Wrote a note on todo #{index} (id: {}); its thread now has {} item(s){files}.",
+                "Wrote a note on {target} (id: {}); its thread now has {} item(s){files}.",
                 entry.id,
                 entry.thread.len()
             )
@@ -898,6 +996,10 @@ now, use `ask` instead.",
 
 /// How many of a thread's newest items an Agent is shown at once (`MAX_ITEMS` of them can exist).
 const RENDERED_ITEMS: usize = 20;
+
+fn recent_thread(thread: &[ThreadItem]) -> &[ThreadItem] {
+    &thread[thread.len().saturating_sub(RENDERED_ITEMS)..]
+}
 
 /// Who wrote an item, for a reader of that language.
 pub fn actor_label(actor: &Actor, lang: Lang) -> String {
@@ -929,7 +1031,8 @@ fn indented(text: &str, pad: &str) -> String {
 /// A thread as lines of text, oldest first, for an Agent or the terminal. Only the newest
 /// [`RENDERED_ITEMS`] items are written out; a note says how many came before.
 pub fn thread_lines(thread: &[ThreadItem], lang: Lang) -> Vec<String> {
-    let hidden = thread.len().saturating_sub(RENDERED_ITEMS);
+    let recent = recent_thread(thread);
+    let hidden = thread.len() - recent.len();
     let mut lines = Vec::new();
     if hidden > 0 {
         lines.push(match lang {
@@ -937,7 +1040,7 @@ pub fn thread_lines(thread: &[ThreadItem], lang: Lang) -> Vec<String> {
             Lang::Zh => format!("  （更早的 {hidden} 条未显示）"),
         });
     }
-    for item in &thread[hidden..] {
+    for item in recent {
         let who = actor_label(&item.by, lang);
         let when = absolute_time(item.at_ms);
         match &item.body {
@@ -1251,6 +1354,7 @@ pub fn error_text(error: &TodoError) -> String {
             "No pending todo matches `{reference}` in this project (already completed or removed?); \
 call `todo` with action `list` to refresh."
         ),
+        TodoError::AlreadyCompleted(id) => format!("Todo {id} is already completed."),
         TodoError::AmbiguousTodo { prefix, matches } => format!(
             "`{prefix}` matches {} todos ({}); use more characters of the id.",
             matches.len(),
@@ -1442,6 +1546,7 @@ fn overview(lang: Lang) -> String {
                 "CLI",
             ));
             lines.push("A todo is named by its stable id, which `list` and `add` return. On the CLI <todo> may also be its number in `todo list`, or the first characters of its id.".into());
+            lines.push("Use an id to read or annotate a completed todo with `get` (CLI `show`) or `note`. Numbers refer only to the pending queue.".into());
         }
         Lang::Zh => {
             lines.push(
@@ -1499,6 +1604,7 @@ fn overview(lang: Lang) -> String {
                 "CLI",
             ));
             lines.push("待办用稳定 id 指代，`list` 与 `add` 会返回。CLI 里 <待办> 也可以是它在 `todo list` 中的编号，或 id 的开头几位。".into());
+            lines.push("已完成的待办可用 id 通过 `get`（CLI `show`）查看或用 `note` 留言。编号仅适用于待办队列。".into());
         }
     }
     lines.join("\n")
@@ -1682,7 +1788,7 @@ mod tests {
         let entries = vec![entry("85223750-aaaa-4bbb-8ccc-0123456789ab", "digits")];
         let reference = TodoRef::from_cli("85223750").unwrap();
         assert_eq!(
-            resolve(&entries, &reference).map(|(i, e)| (i, e.text.clone())),
+            resolve(&entries, &reference, |e| &e.id).map(|(i, e)| (i, e.text.clone())),
             Ok((1, "digits".into()))
         );
     }
@@ -1690,8 +1796,9 @@ mod tests {
     #[test]
     fn a_reference_resolves_by_id_position_or_prefix() {
         let entries = vec![entry(ID_A, "first"), entry(ID_B, "second")];
-        let by =
-            |reference: &TodoRef| resolve(&entries, reference).map(|(i, e)| (i, e.text.clone()));
+        let by = |reference: &TodoRef| {
+            resolve(&entries, reference, |e| &e.id).map(|(i, e)| (i, e.text.clone()))
+        };
         assert_eq!(by(&TodoRef::Id(ID_B.into())), Ok((2, "second".into())));
         assert_eq!(by(&TodoRef::Index(1)), Ok((1, "first".into())));
         assert_eq!(
@@ -1860,7 +1967,7 @@ mod tests {
                 &request(TodoAction::Done, None, Some(TodoRef::Id(entry.id)))
             )
             .unwrap_err(),
-            TodoError::TodoNotFound(finished.id)
+            TodoError::AlreadyCompleted(finished.id)
         );
     }
 
@@ -2044,6 +2151,7 @@ mod tests {
             render_text(
                 &TodoOutcome::Updated {
                     index: 2,
+                    added: 0,
                     entry: todo
                 },
                 &agent()
@@ -2395,6 +2503,195 @@ mod tests {
     }
 
     #[test]
+    fn completed_todos_keep_their_thread_and_accept_notes_and_files_by_id_or_prefix() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let (dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        let prefix = TodoRef::from_cli(&id[..8]).unwrap();
+        execute_in(&store, &caller, &with_text(TodoAction::Note, &id, "Before")).unwrap();
+        execute_in(&store, &caller, &by_id(TodoAction::Done, &id)).unwrap();
+        let done = todos::history_at(&store.path, &caller.project).remove(0);
+        let before = std::fs::read(&store.path).unwrap();
+        for reference in [TodoRef::from_id(&id).unwrap(), prefix.clone()] {
+            let got = execute_in(
+                &store,
+                &caller,
+                &request(TodoAction::Get, None, Some(reference)),
+            )
+            .unwrap();
+            assert!(matches!(got, TodoOutcome::GotCompleted { entry } if entry == done));
+        }
+        assert_eq!(std::fs::read(&store.path).unwrap(), before);
+
+        let other = as_actor(&caller, other_agent());
+        let noted = execute_in(&store, &other, &with_text(TodoAction::Note, &id, "After")).unwrap();
+        assert!(matches!(noted, TodoOutcome::Noted { index: None, .. }));
+        assert!(render_text(&noted, &other.actor).contains("completed todo"));
+        std::fs::write(dir.path().join("result.txt"), "results").unwrap();
+        let mut note = request(TodoAction::Note, Some("  Report  "), Some(prefix));
+        note.files.push("result.txt".into());
+        execute_in(&store, &other, &note).unwrap();
+        assert!(todos::list_at(&store.path, &caller.project).is_empty());
+        let got = execute_in(&store, &caller, &by_id(TodoAction::Get, &id)).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&render_text(&got, &caller.actor)).unwrap();
+        assert_eq!(json["status"], "completed");
+        assert_eq!(json["id"], id);
+        assert_eq!(json["doneAtMs"], done.done_at_ms);
+        assert_eq!(json["doneBy"], serde_json::json!(caller.actor));
+        assert_eq!(json["thread"][0]["body"]["text"], "Before");
+        assert_eq!(json["thread"][1]["body"]["text"], "After");
+        assert_eq!(json["thread"][2]["body"]["text"], "Report");
+        assert_eq!(
+            json["thread"][2]["body"]["files"][0]["id"],
+            json["attachments"][0]["id"]
+        );
+        assert_eq!(json["attachments"][0]["name"], "result.txt");
+        assert_eq!(json["attachments"][0]["available"], true);
+        assert_eq!(json["attachments"][0]["removable"], false);
+        assert!(todos::restore_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &id
+        ));
+        let restored = only_entry(&store, &caller);
+        assert_eq!(restored.thread.len(), 3);
+        assert_eq!(restored.thread[2].by, other.actor);
+        assert_eq!(
+            restored.attachments[0].added_by.as_ref(),
+            Some(&other.actor)
+        );
+    }
+
+    #[test]
+    fn history_prefixes_are_project_local_and_pending_matches_win() {
+        let (_dir, store, caller) = scratch();
+        {
+            let session = todos::Session::open(&store.path, &store.lock);
+            let mut file = session.read().unwrap();
+            file.projects.insert(
+                caller.project.clone(),
+                vec![entry(ID_A, "pending"), entry(ID_B, "second")],
+            );
+            assert!(session.write(file));
+        }
+        let get = |raw: &str| request(TodoAction::Get, None, Some(TodoRef::from_cli(raw).unwrap()));
+        execute_in(&store, &caller, &by_id(TodoAction::Done, ID_A)).unwrap();
+        for raw in ["1", "a1b2"] {
+            assert!(matches!(execute_in(&store, &caller, &get(raw)),
+                Ok(TodoOutcome::Got { index: 1, entry, .. }) if entry.id == ID_B));
+        }
+        execute_in(&store, &caller, &by_id(TodoAction::Done, ID_B)).unwrap();
+        for action in [TodoAction::Get, TodoAction::Note] {
+            let run = |raw: &str| {
+                execute_in(
+                    &store,
+                    &caller,
+                    &request(
+                        action,
+                        Some("ambiguous"),
+                        Some(TodoRef::from_cli(raw).unwrap()),
+                    ),
+                )
+                .unwrap_err()
+            };
+            assert_eq!(
+                run("a1b2"),
+                TodoError::AmbiguousTodo {
+                    prefix: "a1b2".into(),
+                    matches: vec![ID_B.into(), ID_A.into()]
+                }
+            );
+            assert_eq!(run("1"), TodoError::TodoNotFound("1".into()));
+        }
+        let other = Caller {
+            project: "/w/other".into(),
+            ..caller.clone()
+        };
+        assert_eq!(
+            execute_in(&store, &other, &get(ID_A)).unwrap_err(),
+            TodoError::TodoNotFound(ID_A.into())
+        );
+        assert!(todos::history_at(&store.path, &caller.project)
+            .iter()
+            .all(|e| e.thread.is_empty()));
+    }
+
+    #[test]
+    fn a_recompleted_todo_resolves_once_to_its_newest_completion() {
+        let (_dir, store, caller) = scratch();
+        // A history retaining both completions of the same restored todo, oldest first.
+        let completed = |when| DoneTodoEntry {
+            id: ID_A.into(),
+            done_at_ms: when,
+            ..Default::default()
+        };
+        {
+            let session = todos::Session::open(&store.path, &store.lock);
+            let mut file = session.read().unwrap();
+            file.history.insert(
+                caller.project.clone(),
+                vec![completed(T0), completed(T0 + 1)],
+            );
+            assert!(session.write(file));
+        }
+        for raw in [ID_A, "a1b2"] {
+            let get = request(TodoAction::Get, None, Some(TodoRef::from_cli(raw).unwrap()));
+            assert!(matches!(execute_in(&store, &caller, &get),
+                Ok(TodoOutcome::GotCompleted { entry }) if entry.done_at_ms == T0 + 1));
+        }
+        let note = request(
+            TodoAction::Note,
+            Some("latest"),
+            Some(TodoRef::from_cli("a1b2").unwrap()),
+        );
+        execute_in(&store, &caller, &note).unwrap();
+        let history = todos::history_at(&store.path, &caller.project);
+        assert_eq!(history[0].thread.len(), 1);
+        assert!(history[1].thread.is_empty());
+        assert!(todos::restore_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            ID_A
+        ));
+        let restored = todos::list_at(&store.path, &caller.project);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].thread.len(), 1);
+    }
+
+    #[test]
+    fn active_only_commands_explain_a_completed_todo() {
+        let (_dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        execute_in(&store, &caller, &by_id(TodoAction::Done, &id)).unwrap();
+        let expected = TodoError::AlreadyCompleted(id.clone());
+        let prefix = TodoRef::from_cli(&id[..8]).unwrap();
+        assert_eq!(
+            store.pending(&caller.project, &prefix).unwrap_err(),
+            expected
+        );
+        let mut attach = by_id(TodoAction::Update, &id);
+        attach.files.push("missing.txt".into());
+        let mut detach = by_id(TodoAction::Update, &id);
+        detach.remove_attachments.push(AttachmentRef::Number(1));
+        for req in [
+            request(TodoAction::Claim, None, Some(prefix)),
+            by_id(TodoAction::Release, &id),
+            by_id(TodoAction::Done, &id),
+            ask_with_options(&id, "Continue?"),
+            attach,
+            detach,
+        ] {
+            assert_eq!(execute_in(&store, &caller, &req).unwrap_err(), expected);
+        }
+        assert!(error_text(&expected).contains("already completed"));
+    }
+
+    #[test]
     fn working_on_a_todo_keeps_its_owners_claim_and_nobody_elses() {
         // Attaching a file copies it under the account's state directory: pin a sandbox so the real
         // account never sees it.
@@ -2726,7 +3023,7 @@ mod tests {
             &with_text(TodoAction::Note, &id, "  Schema is done  "),
         );
         assert!(
-            matches!(&noted, Ok(TodoOutcome::Noted { index: 1, .. })),
+            matches!(&noted, Ok(TodoOutcome::Noted { index: Some(1), .. })),
             "{noted:?}"
         );
         let asked = execute_in(&store, &caller, &ask_with_options(&id, "Release now?"));
@@ -3016,6 +3313,25 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains(&format!("note {}", RENDERED_ITEMS + 4)));
+
+        let mut completed = DoneTodoEntry {
+            id,
+            thread: many,
+            ..Default::default()
+        };
+        completed.thread[6].body = ThreadBody::Unknown(serde_json::json!({"opaque": "hidden"}));
+        let outcome = TodoOutcome::GotCompleted { entry: completed };
+        let text = render_text(&outcome, &caller.actor);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let shown = json["thread"].as_array().unwrap();
+        assert_eq!(shown.len(), RENDERED_ITEMS - 1);
+        assert_eq!(shown[0]["id"], "5");
+        assert_eq!(shown[1]["id"], "7");
+        assert_eq!(
+            shown.last().unwrap()["id"],
+            (RENDERED_ITEMS + 4).to_string()
+        );
+        assert!(!text.contains("opaque"));
     }
 
     #[test]

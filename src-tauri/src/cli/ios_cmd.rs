@@ -540,10 +540,6 @@ fn rename(args: &[String], lang: Lang) -> Result<(), String> {
 
 // ——— Mac Multiplex pairing & peer management ———
 
-fn wants_help(args: &[String]) -> bool {
-    args.iter().any(|a| a == "-h" || a == "--help")
-}
-
 fn parse_json_only_flag(args: &[String], usage: &str, lang: Lang) -> Result<bool, String> {
     let mut json = false;
     for arg in args {
@@ -560,35 +556,55 @@ fn parse_json_only_flag(args: &[String], usage: &str, lang: Lang) -> Result<bool
     Ok(json)
 }
 
-fn parse_mac_approve_args(args: &[String], lang: Lang) -> Result<(String, bool), String> {
+/// A base64url id can start with a dash. Reserve long options until the delimiter.
+fn mac_id_args(args: &[String], approve: bool, lang: Lang) -> Result<(Vec<&String>, bool), String> {
+    let mut positional = Vec::new();
+    let mut options = true;
     let mut deny = false;
-    let mut query: Option<&str> = None;
     for arg in args {
-        if arg == "--deny" {
+        if !options {
+            positional.push(arg);
+        } else if arg == "--" {
+            options = false;
+        } else if approve && arg == "--deny" {
             deny = true;
-        } else if arg.starts_with('-') {
+        } else if positional.is_empty()
+            && arg.starts_with('-')
+            && (arg.starts_with("--")
+                || arg.len() < 4
+                || !arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        {
             return Err(cfgio::t(
                 lang,
-                &format!("unknown option: {arg}\nusage: channel ios mac approve <id> [--deny]"),
-                &format!("未知选项: {arg}\n用法: channel ios mac approve <id> [--deny]"),
+                &format!("unknown option: {arg}\nUse -- before a literal id, e.g. -- {arg}"),
+                &format!("未知选项: {arg}\n如需按原样传入 id，请在前面加 --，例如 -- {arg}"),
             ));
-        } else if query.is_none() {
-            query = Some(arg.as_str());
         } else {
-            return Err(cfgio::t(
-                lang,
-                "usage: channel ios mac approve <id> [--deny]",
-                "用法: channel ios mac approve <id> [--deny]",
-            ));
+            positional.push(arg);
         }
     }
-    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+    Ok((positional, deny))
+}
+
+fn parse_mac_approve_args(args: &[String], lang: Lang) -> Result<(String, bool), String> {
+    let (positional, deny) = mac_id_args(args, true, lang)?;
+    let [query] = positional.as_slice() else {
         return Err(cfgio::t(
             lang,
-            "usage: channel ios mac approve <id> [--deny]  (pass the claim or ticket id from 'channel ios mac status')",
-            "用法: channel ios mac approve <id> [--deny]（请提供 'channel ios mac status' 中的 claim id 或票据 id）",
+            "usage: channel ios mac approve [--deny] [--] <id>  (pass the claim or ticket id from 'channel ios mac status')",
+            "用法: channel ios mac approve [--deny] [--] <id>（请提供 'channel ios mac status' 中的 claim id 或票据 id）",
         ));
     };
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(cfgio::t(
+            lang,
+            "missing claim or ticket id",
+            "缺少 claim id 或票据 id",
+        ));
+    }
     Ok((query.to_string(), deny))
 }
 
@@ -607,7 +623,7 @@ fn mac_dispatch(args: &[String], lang: Lang) -> Result<(), String> {
             | "rename"
             | "status"
             | "pending"
-    ) && wants_help(rest)
+    ) && super::help::has_help_flag(rest)
     {
         print_line(&mac_help(lang));
         return Ok(());
@@ -680,7 +696,7 @@ fn mac_invite(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_invite_cancel(args: &[String], lang: Lang) -> Result<(), String> {
-    let [query] = args else {
+    let &[query] = mac_id_args(args, false, lang)?.0.as_slice() else {
         return Err(cfgio::t(
             lang,
             "usage: channel ios mac invite-cancel <ticket-id>",
@@ -761,7 +777,7 @@ fn mac_join(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_join_cancel(args: &[String], lang: Lang) -> Result<(), String> {
-    let [query] = args else {
+    let &[query] = mac_id_args(args, false, lang)?.0.as_slice() else {
         return Err(cfgio::t(
             lang,
             "usage: channel ios mac join-cancel <ticket-id>",
@@ -861,7 +877,7 @@ fn mac_approve(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), String> {
-    let [query] = args else {
+    let &[query] = mac_id_args(args, false, lang)?.0.as_slice() else {
         return Err(cfgio::t(
             lang,
             if paused {
@@ -900,7 +916,7 @@ fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), Strin
 }
 
 fn mac_rename(args: &[String], lang: Lang) -> Result<(), String> {
-    let [query, alias] = args else {
+    let &[query, alias] = mac_id_args(args, false, lang)?.0.as_slice() else {
         return Err(cfgio::t(
             lang,
             "usage: channel ios mac rename <name-or-id> <alias>",
@@ -1001,7 +1017,8 @@ fn mac_help(lang: Lang) -> String {
   channel ios mac pause <name-or-id>       Pause passive popups from a Mac\n\
   channel ios mac resume <name-or-id>      Resume passive popups from a Mac\n\
   channel ios mac rename <name> <alias>    Set a local alias for a paired Mac\n\
-  channel ios mac status [--json]          Show active Mac invites, joins and approvals",
+  channel ios mac status [--json]          Show active Mac invites, joins and approvals\n\
+  Put -- before ids starting with --, e.g. channel ios mac approve --deny -- --abc123",
         "AskHuman channel ios mac —— 关联 Mac 配对与管理\n\
 \n\
   channel ios mac invite [--json]          生成 24h 一次性邀请码（ahmac1.…）\n\
@@ -1012,7 +1029,8 @@ fn mac_help(lang: Lang) -> String {
   channel ios mac pause <名称或id>         暂停接收某台 Mac 的远端弹窗\n\
   channel ios mac resume <名称或id>        恢复接收某台 Mac 的远端弹窗\n\
   channel ios mac rename <名称> <别名>     为关联 Mac 设置本地别名\n\
-  channel ios mac status [--json]          查看进行中的 Mac 邀请、加入与待批准请求",
+  channel ios mac status [--json]          查看进行中的 Mac 邀请、加入与待批准请求\n\
+  以 -- 开头的 id 前请加 --，例如 channel ios mac approve --deny -- --abc123",
     )
 }
 
@@ -1605,6 +1623,46 @@ mod tests {
         assert!(mac_approve(&[], Lang::En).is_err());
         assert!(mac_approve(&["".into()], Lang::En).is_err());
         assert!(mac_approve(&["--deny".into()], Lang::En).is_err());
+    }
+
+    #[test]
+    fn mac_ids_may_start_with_dashes() {
+        for (args, id, deny) in [
+            (vec!["-abc123"], "-abc123", false),
+            (vec!["--", "-abc123"], "-abc123", false),
+            (vec!["--", "--abc123"], "--abc123", false),
+            (vec!["-abc123_XYZ", "--deny"], "-abc123_XYZ", true),
+            (vec!["--deny", "--", "--abc123"], "--abc123", true),
+            (vec!["--", "--deny"], "--deny", false),
+        ] {
+            let args: Vec<_> = args.into_iter().map(String::from).collect();
+            assert_eq!(
+                parse_mac_approve_args(&args, Lang::En).unwrap(),
+                (id.into(), deny)
+            );
+        }
+        for option in ["--bogus", "-x", "-abc!"] {
+            let err = parse_mac_approve_args(&[option.into()], Lang::En).unwrap_err();
+            assert!(err.contains("Use --"));
+        }
+        let args = ["--".into(), "--help".into(), "--alias".into()];
+        assert!(!super::super::help::has_help_flag(&args));
+        assert_eq!(
+            mac_id_args(&args, false, Lang::En).unwrap().0,
+            [&args[1], &args[2]]
+        );
+        assert!(mac_id_args(&["--deny".into()], false, Lang::En).is_err());
+    }
+
+    #[test]
+    fn mac_rename_accepts_dash_prefixed_aliases_without_a_delimiter() {
+        for peer in ["peer", "-peer123"] {
+            let args = [peer.to_string(), "-alias".to_string()];
+            assert_eq!(
+                mac_id_args(&args, false, Lang::En).unwrap().0,
+                [&args[0], &args[1]]
+            );
+        }
     }
 
     #[test]

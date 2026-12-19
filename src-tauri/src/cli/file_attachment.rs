@@ -1,5 +1,6 @@
 //! `-f` 文件附件的路径解析与校验：`~` 展开、相对 CWD 解析、存在性校验、元数据采集。
 
+use crate::i18n::Lang;
 use crate::models::FileAttachment;
 use crate::paths;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,29 @@ pub fn resolve(
         out.push(resolve_one(raw, &cwd, &home, lang)?);
     }
     Ok(out)
+}
+
+pub fn oversized_ios_warnings(files: &[FileAttachment], lang: Lang) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|file| oversized_ios_warning(&file.name, file.size, lang))
+        .collect()
+}
+
+pub(super) fn oversized_ios_warning(name: &str, size: u64, lang: Lang) -> Option<String> {
+    use crate::ios::wire::MAX_ASSET_BYTES;
+    const MIB: u64 = 1024 * 1024;
+    if size <= MAX_ASSET_BYTES {
+        return None;
+    }
+    // Keep enough precision for even one byte over the limit to be visible.
+    let mib = format!("{:.6}", size as f64 / MIB as f64);
+    Some(
+        crate::i18n::tr(lang, "cli.oversizedIosAttachment")
+            .replace("{limit}", &(MAX_ASSET_BYTES / MIB).to_string())
+            .replace("{size}", mib.trim_end_matches('0').trim_end_matches('.'))
+            .replace("{name}", name),
+    )
 }
 
 fn resolve_one(
@@ -79,6 +103,33 @@ pub fn is_image_ext(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ios_warnings_only_name_files_over_the_wire_limit() {
+        use crate::ios::wire::MAX_ASSET_BYTES;
+        let file = FileAttachment {
+            name: "limit.bin".into(),
+            path: "limit.bin".into(),
+            size: MAX_ASSET_BYTES,
+            is_image: false,
+        };
+        let files = [
+            file.clone(),
+            FileAttachment {
+                name: "large.bin".into(),
+                size: MAX_ASSET_BYTES + 1,
+                ..file
+            },
+        ];
+        for (lang, desktop) in [(Lang::En, "desktop"), (Lang::Zh, "桌面端")] {
+            assert!(oversized_ios_warnings(&files[..1], lang).is_empty());
+            let warnings = oversized_ios_warnings(&files, lang);
+            assert_eq!(warnings.len(), 1);
+            for word in ["large.bin", "10.000001 MiB", "iOS", "10 MiB", desktop] {
+                assert!(warnings[0].contains(word), "{}", warnings[0]);
+            }
+        }
+    }
 
     #[test]
     fn tilde_expands_to_home() {

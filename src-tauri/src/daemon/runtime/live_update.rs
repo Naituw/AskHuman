@@ -760,13 +760,18 @@ pub(super) async fn save_ask(
     let Some(context) = entry.request().recovery.as_ref() else {
         return outcome;
     };
-    match save_outcome(context, Outcome::Ask(outcome)).await {
+    saved_ask_result(save_outcome(context, Outcome::Ask(outcome)).await)
+}
+
+fn saved_ask_result(saved: Outcome) -> RenderOutcome {
+    match saved {
         Outcome::Ask(outcome) => outcome,
-        _ => RenderOutcome {
-            stdout: String::new(),
-            stderr: None,
-            exit_code: 3,
-        },
+        Outcome::Cancelled => {
+            super::interrupted_ask("The daemon cancelled the request during recovery")
+        }
+        _ => super::interrupted_ask(
+            "The daemon recovered a different result type instead of a reply",
+        ),
     }
 }
 
@@ -1392,6 +1397,15 @@ mod replay_entries_tests {
                 Instant::now(),
             )
             .map(|hit| hit.request_id)
+    }
+
+    #[test]
+    fn a_cancelled_recovery_explains_why_the_ask_ended() {
+        let result = saved_ask_result(Outcome::Cancelled);
+        assert_eq!(result.exit_code, 3);
+        assert!(result.stdout.is_empty());
+        let reason = result.stderr.unwrap();
+        assert!(reason.contains("cancelled") && reason.contains("show_last"));
     }
 
     #[test]

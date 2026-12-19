@@ -151,9 +151,41 @@ fn run(project: &str, request: &TodoRequest, lang: Lang) -> TodoOutcome {
 
 /// [`run`] for a caller that is already known (the verbs that also need to know who is reading).
 fn run_as(caller: &Caller, request: &TodoRequest, lang: Lang) -> TodoOutcome {
-    match todo_command::execute(caller, request) {
+    let outcome = match todo_command::execute(caller, request) {
         Ok(outcome) => outcome,
         Err(error) => cli_error(lang, &error_message(&error, lang)),
+    };
+    if !request.files.is_empty() {
+        warn_about_ios_files(&outcome, lang);
+    }
+    outcome
+}
+
+fn warn_about_ios_files(outcome: &TodoOutcome, lang: Lang) {
+    let warn = |name: &str, size| {
+        if let Some(warning) = super::file_attachment::oversized_ios_warning(name, size, lang) {
+            eprintln!("{warning}");
+        }
+    };
+    match outcome {
+        TodoOutcome::Added { entry, .. } => {
+            for file in &entry.attachments {
+                warn(&file.name, file.size);
+            }
+        }
+        TodoOutcome::Updated { entry, added, .. } => {
+            for file in entry.attachments.iter().rev().take(*added) {
+                warn(&file.name, file.size);
+            }
+        }
+        TodoOutcome::Noted { item, .. } => {
+            if let crate::todos::ThreadBody::Note(note) = &item.body {
+                for file in &note.files {
+                    warn(&file.name, file.size);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -176,6 +208,9 @@ fn error_message(error: &TodoError, lang: Lang) -> String {
         TodoError::TodoNotFound(reference) => i18n::tr(lang, "todo.notFound")
             .replace("{ref}", reference)
             .replace("{prog}", &prog),
+        TodoError::AlreadyCompleted(id) => {
+            i18n::tr(lang, "todo.alreadyCompleted").replace("{id}", id)
+        }
         // A missing reference is the same mistake as a wrong one.
         TodoError::MissingTodo(_) => i18n::tr(lang, "todo.invalidIndex")
             .replace("{n}", "")
@@ -328,15 +363,21 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
     let mut request = TodoRequest::new(TodoAction::Get);
     request.todo = Some(todo_ref(args.first(), lang));
     let reader = caller(project);
-    let TodoOutcome::Got {
-        index,
-        entry,
-        now_ms,
-    } = run_as(&reader, &request, lang)
-    else {
-        cli_error(lang, "unexpected result of todo show");
-    };
-    print_todo(index, &entry, &reader.actor, now_ms, lang);
+    match run_as(&reader, &request, lang) {
+        TodoOutcome::Got {
+            index,
+            entry,
+            now_ms,
+        } => {
+            print_todo(index, &entry, &reader.actor, now_ms, lang);
+        }
+        TodoOutcome::GotCompleted { entry } => {
+            for line in completed_todo_lines(entry, lang) {
+                print_line(&line);
+            }
+        }
+        _ => cli_error(lang, "unexpected result of todo show"),
+    }
     exit(0);
 }
 
@@ -362,14 +403,38 @@ fn todo_lines(
     now_ms: u64,
     lang: Lang,
 ) -> Vec<String> {
-    let mut lines = vec![
+    let lines = vec![
         i18n::tr(lang, "todo.showHeader")
             .replace("{n}", &index.to_string())
             .replace("{id}", &entry.id),
         entry.text.clone(),
         status_line(entry, viewer, now_ms, lang),
-        ref_line(entry, lang),
     ];
+    todo_details(lines, entry, lang)
+}
+
+fn completed_todo_lines(entry: crate::todos::DoneTodoEntry, lang: Lang) -> Vec<String> {
+    let mut lines = vec![
+        i18n::tr(lang, "todo.completedHeader").replace("{id}", &entry.id),
+        entry.text.clone(),
+        i18n::tr(lang, "todo.completedAt")
+            .replace("{time}", &todo_command::absolute_time(entry.done_at_ms)),
+    ];
+    if let Some(by) = &entry.done_by {
+        lines.push(
+            i18n::tr(lang, "todo.completedBy")
+                .replace("{who}", &todo_command::actor_label(by, lang)),
+        );
+    }
+    todo_details(lines, &entry.into(), lang)
+}
+
+fn todo_details(
+    mut lines: Vec<String>,
+    entry: &crate::todos::TodoEntry,
+    lang: Lang,
+) -> Vec<String> {
+    lines.push(ref_line(entry, lang));
     if let Some(agent) = entry.agent_kind.as_deref() {
         lines.push(i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
     }
@@ -536,14 +601,14 @@ fn note(project: &str, args: &[String], lang: Lang) -> ! {
     request.todo = Some(todo_ref(Some(reference), lang));
     request.text = Some(text.clone());
     request.files = files;
-    let TodoOutcome::Noted { index, .. } = run(project, &request, lang) else {
+    let TodoOutcome::Noted { index, entry, .. } = run(project, &request, lang) else {
         cli_error(lang, "unexpected result of todo note");
     };
-    print_line(
-        &i18n::tr(lang, "todo.noted")
-            .replace("{n}", &index.to_string())
-            .replace("{text}", text.trim()),
-    );
+    let message = match index {
+        Some(index) => i18n::tr(lang, "todo.noted").replace("{n}", &index.to_string()),
+        None => i18n::tr(lang, "todo.notedCompleted").replace("{id}", &entry.id),
+    };
+    print_line(&message.replace("{text}", text.trim()));
     exit(0);
 }
 
@@ -738,7 +803,7 @@ fn detach(project: &str, args: &[String], lang: Lang) -> ! {
 }
 
 fn print_updated(outcome: TodoOutcome) -> ! {
-    let TodoOutcome::Updated { index, entry } = outcome else {
+    let TodoOutcome::Updated { index, entry, .. } = outcome else {
         eprintln!("unexpected result of todo update");
         exit(1);
     };
@@ -761,24 +826,10 @@ fn cli_error(lang: Lang, message: &str) -> ! {
 }
 
 fn rm(project: &str, args: &[String], lang: Lang) -> ! {
-    let raw = args.first().map(String::as_str).unwrap_or("");
-    let entries = crate::todos::list(project);
-    // 编号为 `todo list` 显示的 1 基序号。
-    let index = raw
-        .parse::<usize>()
-        .ok()
-        .filter(|n| (1..=entries.len()).contains(n));
-    let Some(index) = index else {
-        eprintln!(
-            "{}{}",
-            i18n::err_prefix(lang),
-            i18n::tr(lang, "todo.invalidIndex")
-                .replace("{n}", raw)
-                .replace("{prog}", &super::help::program_name())
-        );
-        exit(1);
-    };
-    let entry = &entries[index - 1];
+    let reference = todo_ref(args.first(), lang);
+    let (index, entry) = todo_command::Store::account()
+        .pending(project, &reference)
+        .unwrap_or_else(|error| cli_error(lang, &error_message(&error, lang)));
     // 并发下条目可能已被别处删除（best-effort，与 D11 一致）：仍按成功报告，最终状态一致。
     if let Err(error) = crate::todos::remove_checked(project, &entry.id) {
         cli_error(lang, &error.to_string());
@@ -1167,6 +1218,39 @@ mod tests {
         assert!(!english.contains("/somewhere/else.txt"));
         let chinese = todo_lines(1, &entry, &viewer, 5_000, Lang::Zh).join("\n");
         assert!(chinese.contains("路径：/work/huge.bin"), "{chinese}");
+
+        let completed = crate::todos::DoneTodoEntry {
+            id: entry.id.clone(),
+            text: entry.text.clone(),
+            attachments: entry.attachments.clone(),
+            done_by: Some(viewer),
+            done_at_ms: 5_000,
+            thread: vec![crate::todos::ThreadItem {
+                id: "note".into(),
+                at_ms: 6_000,
+                by: Actor::Human,
+                remote: false,
+                body: crate::todos::ThreadBody::Note(crate::todos::Note {
+                    text: "Read the report".into(),
+                    files: vec![],
+                }),
+            }],
+            ..Default::default()
+        };
+        for (lang, label) in [(Lang::En, "Completed todo"), (Lang::Zh, "已完成待办")] {
+            let shown = completed_todo_lines(completed.clone(), lang).join("\n");
+            for part in [
+                label,
+                "todo-1",
+                "cursor",
+                "Read the report",
+                "/work/huge.bin",
+                &todo_command::absolute_time(5_000),
+            ] {
+                assert!(shown.contains(part), "{shown}");
+            }
+            assert!(!shown.contains("#1"));
+        }
 
         // `list` prints the same attachments by `attachment_line` alone: no path.
         let summary = attachment_line(1, &entry.attachments[0]);

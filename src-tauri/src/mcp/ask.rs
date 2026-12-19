@@ -897,13 +897,8 @@ instead of `questions` for the end-of-task handoff (see that field). Set `no_rep
         let stdout = String::from_utf8_lossy(&output.stdout);
         let text = stdout.trim();
         if !output.status.success() || text.is_empty() {
-            let code = output.status.code().unwrap_or(3);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() {
-                format!("AskHuman produced no result (exit code {code})")
-            } else {
-                format!("AskHuman failed (exit code {code}): {}", stderr.trim())
-            };
+            let msg = ask_failure_message(output.status.code(), &stderr);
             return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
         }
 
@@ -1485,6 +1480,28 @@ pub(crate) enum CaptureError {
     Io(std::io::Error),
 }
 
+fn ask_failure_message(code: Option<i32>, stderr: &str) -> String {
+    let status = code.map_or_else(
+        || "terminated by signal".into(),
+        |code| format!("exit code {code}"),
+    );
+    let stderr = stderr.trim();
+    let interrupted = matches!(code, Some(3) | None);
+    let mut message = if !stderr.is_empty() {
+        format!("AskHuman failed ({status}): {stderr}")
+    } else if interrupted {
+        format!("AskHuman ended without a daemon reply ({status}).")
+    } else {
+        format!("AskHuman produced no result ({status})")
+    };
+    if interrupted && !stderr.contains("show_last") && !stderr.contains("--show-last") {
+        message.push_str(
+            " The question may already have been delivered. Check show_last before retrying.",
+        );
+    }
+    message
+}
+
 /// 捕获子进程输出，并把 **rmcp request CancellationToken** 与 **future drop** 都传播为子进程终止。
 ///
 /// - Token 取消（`notifications/cancelled`）：abort 持有 `Child` 的 task → `kill_on_drop` 杀进程 →
@@ -1756,6 +1773,40 @@ mod tests {
     use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
     use std::time::Duration;
+
+    #[test]
+    fn missing_ask_diagnostics_explain_interrupted_waits_only() {
+        for code in [Some(3), None] {
+            let message = ask_failure_message(code, " \n");
+            assert!(message.contains("daemon") && message.contains("show_last"));
+            assert!(message.contains("delivered"));
+        }
+        assert!(ask_failure_message(None, "").contains("signal"));
+        assert_eq!(
+            ask_failure_message(Some(1), "  startup failed\n"),
+            "AskHuman failed (exit code 1): startup failed"
+        );
+        assert_eq!(
+            ask_failure_message(Some(1), ""),
+            "AskHuman produced no result (exit code 1)"
+        );
+    }
+
+    #[test]
+    fn attachment_warnings_do_not_mask_a_lost_reply() {
+        let warning = "Warning: report.pdf (12 MiB) exceeds the iOS limit of 10 MiB.";
+        for code in [Some(3), None] {
+            let message = ask_failure_message(code, warning);
+            assert!(message.contains(warning));
+            assert!(message.ends_with(
+                "The question may already have been delivered. Check show_last before retrying."
+            ));
+            for guidance in ["Check show_last", "Check --show-last"] {
+                let existing = ask_failure_message(code, guidance);
+                assert!(existing.ends_with(guidance), "{existing}");
+            }
+        }
+    }
 
     fn contains_ref(value: &Value) -> bool {
         match value {

@@ -440,19 +440,30 @@ pub(super) async fn ask(
     verbose: bool,
     accepted: Option<&std::sync::Mutex<Option<String>>>,
 ) -> AskFinal {
-    match run(Task::Ask(Box::new(task)), accepted).await {
-        Outcome::Ask(result) => {
-            if verbose {
-                if let Some(warning) = result.stderr {
-                    eprintln!("{warning}");
-                }
-            }
-            AskFinal {
-                stdout: result.stdout,
-                exit_code: result.exit_code,
-            }
+    let result = recovered_ask_result(run(Task::Ask(Box::new(task)), accepted).await);
+    if verbose {
+        if let Some(warning) = result.stderr {
+            eprintln!("{warning}");
         }
-        _ => client_error(verbose, "askhuman: request cancelled"),
+    }
+    AskFinal {
+        stdout: result.stdout,
+        exit_code: result.exit_code,
+    }
+}
+
+fn recovered_ask_result(outcome: Outcome) -> crate::app::RenderOutcome {
+    let reason = match outcome {
+        Outcome::Ask(result) => return result,
+        Outcome::Cancelled => "The daemon cancelled the request during recovery or shutdown",
+        _ => "Recovery ended without a reply to the question",
+    };
+    crate::app::RenderOutcome {
+        stdout: String::new(),
+        stderr: Some(format!(
+            "AskHuman: {reason}. The question may already have been delivered. Check show_last (--show-last) before retrying."
+        )),
+        exit_code: 3,
     }
 }
 
@@ -556,6 +567,30 @@ pub(crate) async fn run_owned_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_final_event_warns_before_retrying_the_ask() {
+        let event = serde_json::from_value::<Event>(serde_json::json!({
+            "event": "final", "outcome": { "kind": "cancelled" }
+        }))
+        .unwrap();
+        let Event::Final { outcome } = event else {
+            panic!("expected a final event");
+        };
+        let result = recovered_ask_result(outcome);
+        assert_eq!(result.exit_code, 3);
+        assert!(result.stdout.is_empty());
+        let warning = result.stderr.unwrap();
+        for part in [
+            "cancelled",
+            "shutdown",
+            "may already have been delivered",
+            "show_last",
+            "--show-last",
+        ] {
+            assert!(warning.contains(part), "{warning}");
+        }
+    }
 
     fn status() -> crate::ipc::StatusInfo {
         serde_json::from_value(serde_json::json!({

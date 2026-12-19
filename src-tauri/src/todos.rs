@@ -416,7 +416,7 @@ fn cached_file_at(path: &Path) -> Result<Arc<TodoFile>, ReadError> {
     Ok(file)
 }
 
-fn snapshot_at(path: &Path) -> Arc<TodoFile> {
+pub(crate) fn snapshot_at(path: &Path) -> Arc<TodoFile> {
     cached_file_at(path).unwrap_or_default()
 }
 
@@ -1536,20 +1536,117 @@ pub fn history_at(path: &Path, project: &str) -> Vec<DoneTodoEntry> {
     entries
 }
 
+/// Stage files outside the lock, then append the note and its attachments in one history write.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_completed_note_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    snapshot: &TodoEntry,
+    by: &Actor,
+    text: &str,
+    raw_paths: &[String],
+    cwd: &Path,
+    now_ms: u64,
+) -> Result<thread::Appended, ThreadError> {
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(ThreadError::TooLong {
+            limit: MAX_TEXT_CHARS,
+        });
+    }
+    let check_note = |reminder_only: bool, thread_len: usize| {
+        if reminder_only && by.is_agent() {
+            return Err(ThreadError::Refused(Refusal::ReminderOnly));
+        }
+        if thread_len >= thread::MAX_ITEMS {
+            return Err(ThreadError::Full {
+                limit: thread::MAX_ITEMS,
+            });
+        }
+        Ok(())
+    };
+    check_note(snapshot.reminder_only, snapshot.thread.len())?;
+    let mut staged = crate::todo_attachments::stage_attachments(
+        &snapshot.id,
+        raw_paths,
+        &snapshot.attachments,
+        cwd,
+    )
+    .map_err(|error| ThreadError::Attachment((&error).into()))?;
+    staged.record_added_by(by.is_agent().then_some(by));
+    let _guard = lock_at(lock).ok_or(ThreadError::Persist)?;
+    let mut data = load_checked_at(path).map_err(|_| ThreadError::Persist)?;
+    let entry = data
+        .history
+        .get_mut(project.trim())
+        .and_then(|entries| {
+            entries
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.id == snapshot.id)
+        })
+        .ok_or(ThreadError::NotFound)?;
+    check_note(entry.reminder_only, entry.thread.len())?;
+    if !raw_paths.is_empty() && entry.attachments != snapshot.attachments {
+        return Err(ThreadError::Attachment(
+            crate::todo_attachments::AttachmentIssue::other(
+                "Todo attachments changed. Read the todo again before retrying.",
+            ),
+        ));
+    }
+    let files = staged
+        .attachments
+        .iter()
+        .map(|file| thread::NoteFile {
+            id: file.id.clone(),
+            name: file.name.clone(),
+            size: file.size,
+        })
+        .collect();
+    let item = ThreadItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        at_ms: now_ms,
+        by: by.clone(),
+        body: ThreadBody::Note(thread::Note {
+            text: text.to_string(),
+            files,
+        }),
+        remote: false,
+    };
+    staged
+        .commit_files()
+        .map_err(|error| ThreadError::Attachment((&error).into()))?;
+    entry.attachments.extend(staged.attachments.clone());
+    entry.thread.push(item.clone());
+    let entry = entry.clone().into();
+    if !store_at(path, data) {
+        staged.rollback_committed();
+        return Err(ThreadError::Persist);
+    }
+    Ok(thread::Appended { entry, item })
+}
+
 pub fn restore_at(path: &Path, lock: &Path, project: &str, id: &str) -> bool {
     let _guard = lock_at(lock);
     let mut data = load_at(path);
     let Some(hist) = data.history.get_mut(project.trim()) else {
         return false;
     };
-    let Some(pos) = hist.iter().position(|e| e.id == id) else {
+    let Some(pos) = hist.iter().rposition(|e| e.id == id) else {
         return false;
     };
     let done = hist.remove(pos);
     data.projects
         .entry(project.trim().to_string())
         .or_default()
-        .push(TodoEntry {
+        .push(done.into());
+    store_at(path, data);
+    true
+}
+
+impl From<DoneTodoEntry> for TodoEntry {
+    fn from(done: DoneTodoEntry) -> Self {
+        Self {
             id: done.id,
             text: done.text,
             created_at_ms: done.created_at_ms,
@@ -1559,9 +1656,8 @@ pub fn restore_at(path: &Path, lock: &Path, project: &str, id: &str) -> bool {
             claim: None,
             reminder_only: done.reminder_only,
             thread: done.thread,
-        });
-    store_at(path, data);
-    true
+        }
+    }
 }
 
 // ===== Claims (docs/specs/todo-collaboration.md D3, I4) =====
@@ -2953,6 +3049,80 @@ mod tests {
         // 手动删除不进历史。
         remove_at(&t.file(), &t.lock(), "/p", &a.id);
         assert_eq!(history_at(&t.file(), "/p").len(), 1);
+    }
+
+    #[test]
+    fn a_completed_reminder_refuses_the_agent_before_staging_files() {
+        let t = TempStore::new();
+        let todo = add_at(&t.file(), &t.lock(), "/p", "personal reminder").unwrap();
+        set_reminder_only_at(&t.file(), &t.lock(), "/p", &todo.id, true).unwrap();
+        let completed = take_at(&t.file(), &t.lock(), "/p", &[todo.id], 10).remove(0);
+        let result = write_completed_note_at(
+            &t.file(),
+            &t.lock(),
+            "/p",
+            &completed,
+            &agent("s1"),
+            "note",
+            &["missing.txt".into()],
+            &t.dir,
+            T,
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            ThreadError::Refused(Refusal::ReminderOnly)
+        );
+    }
+
+    #[test]
+    fn completed_notes_append_to_the_locked_thread_and_respect_limits() {
+        let t = TempStore::new();
+        let todo = add_at(&t.file(), &t.lock(), "/p", "report").unwrap();
+        take_at(
+            &t.file(),
+            &t.lock(),
+            "/p",
+            std::slice::from_ref(&todo.id),
+            10,
+        );
+        let append = |text: &str| {
+            write_completed_note_at(
+                &t.file(),
+                &t.lock(),
+                "/p",
+                &todo,
+                &Actor::Human,
+                text,
+                &[],
+                &t.dir,
+                T,
+            )
+        };
+        assert_eq!(
+            append(&"x".repeat(MAX_TEXT_CHARS + 1)).unwrap_err(),
+            ThreadError::TooLong {
+                limit: MAX_TEXT_CHARS
+            }
+        );
+        let first = append("first").unwrap();
+        let second = append("second").unwrap();
+        assert_eq!(second.entry.thread, [first.item, second.item.clone()]);
+        {
+            let session = Session::open(&t.file(), &t.lock());
+            let mut data = session.read().unwrap();
+            data.history.get_mut("/p").unwrap()[0]
+                .thread
+                .resize(thread::MAX_ITEMS, second.item);
+            assert!(session.write(data));
+        }
+        assert_eq!(
+            append("extra").unwrap_err(),
+            ThreadError::Full {
+                limit: thread::MAX_ITEMS
+            }
+        );
+        assert!(restore_at(&t.file(), &t.lock(), "/p", &todo.id));
+        assert_eq!(append("stale").unwrap_err(), ThreadError::NotFound);
     }
 
     #[test]

@@ -4530,69 +4530,27 @@ async fn handle_submit_recoverable(
     // guidance joins what the Agent receives, followers included.
     let outcome = outcome
         .map(|o| finish_with_directive(state, &entry, o))
-        .unwrap_or(RenderOutcome {
-            stdout: String::new(),
-            stderr: None,
-            exit_code: 3,
-        });
-    let outcome = Some(live_update::save_ask(&entry, outcome).await);
+        .unwrap_or_else(|| interrupted_ask("The daemon's reply channel closed without a result"));
+    let outcome = live_update::save_ask(&entry, outcome).await;
 
     // 先把结果分发给合流上来的调用方，再走本连接自己的收尾。
-    if let Some(o) = outcome.as_ref() {
-        entry.broadcast_outcome(o);
-        // 真实作答才进重放缓存：取消的语义是「重新问我」，重放会把 agent 卡进死循环
-        // （spec duplicate-ask-coalescing D6）。
-        if let Some(key) = session_key.as_ref() {
-            if entry.coordinator.answered() {
-                state.replay.lock().unwrap().put(
-                    key,
-                    ask_dedup::ReplayEntry {
-                        fingerprint: entry.fingerprint.clone(),
-                        outcome: o.clone(),
-                        request_id: request_id.clone(),
-                        finished_at: Instant::now(),
-                    },
-                );
-            }
+    entry.broadcast_outcome(&outcome);
+    // Replay only answers. A cancellation asks the agent to try again (duplicate-ask-coalescing D6).
+    if let Some(key) = session_key.as_ref() {
+        if entry.coordinator.answered() {
+            state.replay.lock().unwrap().put(
+                key,
+                ask_dedup::ReplayEntry {
+                    fingerprint: entry.fingerprint.clone(),
+                    outcome: outcome.clone(),
+                    request_id: request_id.clone(),
+                    finished_at: Instant::now(),
+                },
+            );
         }
     }
-    if caller_gone {
-        // 原始调用方早已离场（它的连接是死的）；结果已交给还在等的那些调用方，这里只做收尾。
-        finish_request_bookkeeping(
-            state,
-            &entry,
-            &request_id,
-            auto && probe_policy.follow_active_channel,
-        )
-        .await;
-        return;
-    }
-
-    match outcome {
-        Some(o) => {
-            if let Some(err) = &o.stderr {
-                let _ = ipc::write_msg(&mut w, &ServerMsg::Warn { text: err.clone() }).await;
-            }
-            let _ = ipc::write_msg(
-                &mut w,
-                &ServerMsg::Final {
-                    stdout: o.stdout,
-                    exit_code: o.exit_code,
-                },
-            )
-            .await;
-        }
-        None => {
-            // 渲染通道意外关闭：判异常退出码 3。
-            let _ = ipc::write_msg(
-                &mut w,
-                &ServerMsg::Final {
-                    stdout: String::new(),
-                    exit_code: 3,
-                },
-            )
-            .await;
-        }
+    if !caller_gone {
+        write_ask_outcome(&mut w, outcome).await;
     }
     // A setup check never moves the active channel: it only tried a route out.
     finish_request_bookkeeping(
@@ -4600,6 +4558,30 @@ async fn handle_submit_recoverable(
         &entry,
         &request_id,
         auto && probe_policy.follow_active_channel,
+    )
+    .await;
+}
+
+fn interrupted_ask(reason: &str) -> RenderOutcome {
+    RenderOutcome {
+        stdout: String::new(),
+        stderr: Some(format!(
+            "AskHuman: {reason}. The question may already have been delivered. Check show_last (--show-last) before retrying."
+        )),
+        exit_code: 3,
+    }
+}
+
+async fn write_ask_outcome(w: &mut Writer, outcome: RenderOutcome) {
+    if let Some(text) = outcome.stderr {
+        let _ = ipc::write_msg(w, &ServerMsg::Warn { text }).await;
+    }
+    let _ = ipc::write_msg(
+        w,
+        &ServerMsg::Final {
+            stdout: outcome.stdout,
+            exit_code: outcome.exit_code,
+        },
     )
     .await;
 }
@@ -4711,34 +4693,13 @@ async fn handle_coalesced(
         }
     };
 
-    match outcome {
-        Some(o) => {
-            if let Some(err) = &o.stderr {
-                let _ = ipc::write_msg(&mut w, &ServerMsg::Warn { text: err.clone() }).await;
-            }
-            let _ = ipc::write_msg(
-                &mut w,
-                &ServerMsg::Final {
-                    stdout: o.stdout,
-                    exit_code: o.exit_code,
-                },
-            )
-            .await;
-            if let Some(waiter) = &mut legacy {
-                waiter.delivered = true;
-            }
-        }
-        // 结果通道关闭（请求被取消）：与主路径同口径判异常退出码。
-        None => {
-            let _ = ipc::write_msg(
-                &mut w,
-                &ServerMsg::Final {
-                    stdout: String::new(),
-                    exit_code: 3,
-                },
-            )
-            .await;
-        }
+    let received = outcome.is_some();
+    let outcome = outcome.unwrap_or_else(|| {
+        interrupted_ask("The shared request ended before this coalesced caller received the reply")
+    });
+    write_ask_outcome(&mut w, outcome).await;
+    if let Some(waiter) = &mut legacy {
+        waiter.delivered = received;
     }
     entry.release_waiter();
 }
@@ -6823,6 +6784,22 @@ mod tests {
             assert_eq!(super::dispatch(&["restart".into(), flag.into()]), 0);
         }
         assert_eq!(super::dispatch(&["status".into(), "--unknown".into()]), 1);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_ask_warns_before_the_empty_final_frame() {
+        use crate::ipc::{read_msg, ServerMsg};
+        let (client, daemon) = tokio::io::duplex(1024);
+        let mut reader = tokio::io::BufReader::new(client);
+        let mut writer: super::Writer = Box::new(daemon);
+        super::write_ask_outcome(&mut writer, super::interrupted_ask("Channel closed")).await;
+        let Some(ServerMsg::Warn { text }) = read_msg(&mut reader).await.unwrap() else {
+            panic!("missing warning");
+        };
+        assert!(text.contains("Channel closed") && text.contains("show_last"));
+        assert!(text.contains("delivered"));
+        assert!(matches!(read_msg(&mut reader).await.unwrap(),
+            Some(ServerMsg::Final { stdout, exit_code: 3 }) if stdout.is_empty()));
     }
 
     fn interject_task(whats_next: bool) -> crate::ipc::TaskRequest {

@@ -292,31 +292,24 @@ impl AskServer {
         }
         let caller = Caller {
             project,
-            actor: actor.clone(),
+            actor,
             origin,
             cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         };
-        let (outcome, contents) = tokio::task::spawn_blocking(move || {
+        let (asked, result) = tokio::task::spawn_blocking(move || {
             let outcome = todo_command::execute(&caller, &request);
-            // An Agent that reads or takes a todo reads its files too (I11): what it can be handed
-            // goes in the result, where the host may not let it open the path.
-            let contents = match &outcome {
-                Ok(TodoOutcome::Got { entry, .. } | TodoOutcome::Claimed { entry, .. }) => {
-                    attachment_blocks(&entry.attachments)
-                }
-                _ => Vec::new(),
-            };
-            (outcome, contents)
+            let asked = matches!(outcome, Ok(TodoOutcome::Asked { .. }));
+            (asked, finish(outcome, &caller.actor))
         })
         .await
         .map_err(|error| McpError::internal_error(format!("{tool} task failed: {error}"), None))?;
         // The daemon is what puts a question left on a todo in front of the person (a card), so one has
         // to be running. Best effort: the question is on the thread whatever happens, and the next
         // daemon shows it.
-        if matches!(outcome, Ok(TodoOutcome::Asked { .. })) {
+        if asked {
             let _ = crate::client::ensure_running().await;
         }
-        finish(outcome, contents, &actor)
+        result
     }
 }
 
@@ -398,7 +391,6 @@ fn attachment_blocks(attachments: &[crate::todo_attachments::TodoAttachment]) ->
 
 fn finish(
     outcome: Result<TodoOutcome, TodoError>,
-    contents: Vec<ContentBlock>,
     viewer: &Actor,
 ) -> Result<CallToolResult, McpError> {
     match outcome {
@@ -406,7 +398,15 @@ fn finish(
             let mut blocks = vec![ContentBlock::text(todo_command::render_text(
                 &outcome, viewer,
             ))];
-            blocks.extend(contents);
+            // A sandboxed Agent may have no way to open the paths itself (I11).
+            let attachments = match &outcome {
+                TodoOutcome::Got { entry, .. } | TodoOutcome::Claimed { entry, .. } => {
+                    entry.attachments.as_slice()
+                }
+                TodoOutcome::GotCompleted { entry } => entry.attachments.as_slice(),
+                _ => &[],
+            };
+            blocks.extend(attachment_blocks(attachments));
             Ok(CallToolResult::success(blocks))
         }
         Err(error) if is_invalid_params(&error) => Err(invalid(&error)),
@@ -558,7 +558,7 @@ mod tests {
     #[test]
     fn well_formed_calls_that_did_not_go_through_read_as_tool_errors() {
         let viewer = Actor::Human;
-        let refused = finish(Err(TodoError::NotPending { index: 1 }), Vec::new(), &viewer).unwrap();
+        let refused = finish(Err(TodoError::NotPending { index: 1 }), &viewer).unwrap();
         assert_eq!(refused.is_error, Some(true));
         // Holding back a todo is an answer, not a mistake in the call.
         for error in [
@@ -574,7 +574,7 @@ mod tests {
         ] {
             assert!(!is_invalid_params(&error));
         }
-        let wrong = finish(Err(TodoError::MissingText), Vec::new(), &viewer).unwrap_err();
+        let wrong = finish(Err(TodoError::MissingText), &viewer).unwrap_err();
         assert_eq!(wrong.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     }
 
@@ -730,14 +730,39 @@ mod tests {
         };
         let outcome = TodoOutcome::Got {
             index: 1,
-            entry: entry.clone(),
+            entry,
             now_ms: 0,
         };
-        let with = finish(Ok(outcome), attachment_blocks(&entry.attachments), &viewer).unwrap();
+        let with = finish(Ok(outcome), &viewer).unwrap();
         let blocks = json_of(&with.content);
         assert_eq!(blocks.len(), 2, "{blocks:?}");
         assert!(blocks[0]["text"].as_str().unwrap().contains("read"));
         assert!(blocks[1]["text"].as_str().unwrap().contains("body"));
+    }
+
+    #[test]
+    fn completed_todos_inline_text_and_images_after_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let outcome = TodoOutcome::GotCompleted {
+            entry: crate::todos::DoneTodoEntry {
+                id: "t-1".into(),
+                text: "read".into(),
+                attachments: vec![
+                    stored(dir.path(), "report.txt", b"report body"),
+                    stored(dir.path(), "shot.png", b"image"),
+                ],
+                ..Default::default()
+            },
+        };
+        let result = finish(Ok(outcome), &actor_for(None, None)).unwrap();
+        let blocks = json_of(&result.content);
+        assert_eq!(blocks.len(), 4);
+        let record: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(record["status"], "completed");
+        assert!(blocks[1]["text"].as_str().unwrap().contains("report body"));
+        assert!(blocks[2]["text"].as_str().unwrap().contains("shot.png"));
+        assert_eq!(blocks[3]["type"], "image");
+        assert_eq!(blocks[3]["mimeType"], "image/png");
     }
 
     #[test]

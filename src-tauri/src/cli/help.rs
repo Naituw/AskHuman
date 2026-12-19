@@ -268,7 +268,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!("{prog} — ask a human and collect their response."));
             out.push(String::new());
             out.push("Invocation:".to_string());
-            out.push(format!("  {prog} \"<Message>\" [-f \"<file>\" ...] [-q \"<question>\" [-o \"<option>\" ...] ...]"));
+            out.push(format!(
+                "  {prog} '<Message>' [-f '<file>' ...] [-q '<question>' [-o '<option>' ...] ...]"
+            ));
             out.push(String::new());
             out.push("Arguments:".to_string());
             out.extend(ask_arg_lines(lang));
@@ -283,14 +285,15 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             );
             out.push(String::new());
             out.push("Examples:".to_string());
+            out.push("  Single-quote flag values ('...') to prevent shell expansion of backticks and $. For long Markdown or text with single quotes or backticks, use --stdin <<'EOF'.".to_string());
             out.push(format!(
-                "  {prog} -q \"Proceed with deploy?\" -o! \"Proceed\" -o \"Stop\""
+                "  {prog} -q 'Proceed with deploy?' -o! 'Proceed' -o 'Stop'"
             ));
-            out.push(format!("  {prog} \"Review this change?\" -f ./diff.patch -q \"Continue?\" -o \"Continue\" -o \"Stop\""));
-            out.push(format!("  {prog} \"A few things to confirm\" -q \"Keep logs?\" -o \"Keep\" -o \"Clear\" -q \"Enable cache?\" -o \"On\" -o \"Off\""));
+            out.push(format!("  {prog} 'Review this change?' -f ./diff.patch -q 'Continue?' -o 'Continue' -o 'Stop'"));
+            out.push(format!("  {prog} 'A few things to confirm' -q 'Keep logs?' -o 'Keep' -o 'Clear' -q 'Enable cache?' -o 'On' -o 'Off'"));
             // Heredoc must be last on the command line (put -q/-o before --stdin).
             out.push(format!(
-                "  {prog} -q \"Continue?\" -o \"Continue\" -o \"Stop\" --stdin <<'EOF'"
+                "  {prog} -q 'Continue?' -o 'Continue' -o 'Stop' --stdin <<'EOF'"
             ));
             out.push(
                 "# A long Markdown message with `backticks`, $vars and \"quotes\"".to_string(),
@@ -304,10 +307,10 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                     .to_string(),
             );
             out.push(format!(
-                "  Add when the user asks or defers a concrete task: {prog} todo add \"<task>\""
+                "  Add when the user asks or defers a concrete task: {prog} todo add '<task>'"
             ));
             out.push(format!(
-                "  Attach files only when explicitly requested: {prog} todo add -f <path> -- \"<task>\"; use todo attach/detach for existing entries."
+                "  Attach files only when explicitly requested: {prog} todo add -f <path> -- '<task>'; use todo attach/detach for existing entries."
             ));
             out.push(format!(
                 "  Before you work on a todo, claim it so no other agent takes it: {prog} todo claim <todo> (its number in `{prog} todo list`, or its id from `{prog} todo list --ids`); {prog} todo release <todo> gives it back. Leave todos another agent has claimed alone."
@@ -316,7 +319,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  Mark a todo you claimed complete with {prog} todo done <todo> once you finished the work; never claim or complete a reminder meant for the user."
             ));
             out.push(format!(
-                "  Write progress or a result on a todo with {prog} todo note <todo> \"<text>\". A question for the user that need not be answered now: {prog} todo ask-later <todo> -q \"<question>\" [-o \"<option>\"]; the todo then waits for their reply and cannot be claimed until they answer, and the answer is in {prog} todo show <todo>."
+                "  Write progress or a result on a todo with {prog} todo note <todo> '<text>'. A question for the user that need not be answered now: {prog} todo ask-later <todo> -q '<question>' [-o '<option>']; the todo then waits for their reply and cannot be claimed until they answer, and the answer is in {prog} todo show <todo>."
             ));
             out.push(format!(
                 "  To mention a todo in a message to the user, paste the `ref` that {prog} todo list --ids, show or claim prints, a link like [label](askhuman://todo/<id>): the user sees a chip that opens the todo. A link like that from the user points at a todo: read it with {prog} todo show <id from the link>."
@@ -326,7 +329,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push("End-of-task handoff (--whats-next):".to_string());
             out.push("  Explicit background-check exceptions in the applicable interaction protocol do not require this handoff.".to_string());
             out.push(format!(
-                "  {prog} --whats-next [\"<completion report>\"] [-o[!] \"<suggested task>\" ...] [-f \"<file>\" ...] [--stdin]"
+                "  {prog} --whats-next ['<completion report>'] [-o[!] '<suggested task>' ...] [-f '<file>' ...] [--stdin]"
             ));
             out.push("  Run only after the current task is fully complete, to request a separate next task.".to_string());
             out.push(
@@ -352,7 +355,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 // that cannot go with it, so they are not listed here.
                 out.push("Non-blocking message (--no-reply):".to_string());
                 out.push(format!(
-                    "  {prog} --no-reply \"<message>\" [-f \"<file>\" ...] [--stdin]"
+                    "  {prog} --no-reply '<message>' [-f '<file>' ...] [--stdin]"
                 ));
                 out.push(
                     "  Tell the user something while you keep working: a finding, an interim result, an answer to an"
@@ -382,7 +385,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!("{prog} —— 向人类发起提问并收集回应。"));
             out.push(String::new());
             out.push("调用方式:".to_string());
-            out.push(format!("  {prog} \"<Message>\" [-f \"<文件>\" ...] [-q \"<问题>\" [-o \"<选项>\" ...] ...]"));
+            out.push(format!(
+                "  {prog} '<Message>' [-f '<文件>' ...] [-q '<问题>' [-o '<选项>' ...] ...]"
+            ));
             out.push(String::new());
             out.push("参数说明:".to_string());
             out.extend(ask_arg_lines(lang));
@@ -394,14 +399,15 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push("  每题以「# Qn」分组，题与题之间用「---」分隔".to_string());
             out.push(String::new());
             out.push("使用示例:".to_string());
+            out.push("  参数值用单引号 '...' 包住，避免 shell 展开反引号和 $。长 Markdown 或含单引号、反引号的文本请用 --stdin <<'EOF'。".to_string());
+            out.push(format!("  {prog} -q '要继续部署吗？' -o! '继续' -o '停止'"));
             out.push(format!(
-                "  {prog} -q \"要继续部署吗？\" -o! \"继续\" -o \"停止\""
+                "  {prog} '看看这个改动？' -f ./diff.patch -q '要继续吗？' -o '继续' -o '停止'"
             ));
-            out.push(format!("  {prog} \"看看这个改动？\" -f ./diff.patch -q \"要继续吗？\" -o \"继续\" -o \"停止\""));
-            out.push(format!("  {prog} \"以下是几处待确认\" -q \"保留日志？\" -o \"保留\" -o \"清除\" -q \"开启缓存？\" -o \"开\" -o \"关\""));
+            out.push(format!("  {prog} '以下是几处待确认' -q '保留日志？' -o '保留' -o '清除' -q '开启缓存？' -o '开' -o '关'"));
             // heredoc 必须写在命令最后（先 -q/-o，再 --stdin）。
             out.push(format!(
-                "  {prog} -q \"要继续吗？\" -o \"继续\" -o \"停止\" --stdin <<'EOF'"
+                "  {prog} -q '要继续吗？' -o '继续' -o '停止' --stdin <<'EOF'"
             ));
             out.push("# 含 `反引号`、$VAR 与 \"引号\" 的长 Markdown 消息".to_string());
             out.push("EOF".to_string());
@@ -413,10 +419,10 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             );
             out.push("  建议写成一个可执行的句子，尽量不超过 100 个字符。".to_string());
             out.push(format!(
-                "  用户要求添加或明确延后具体任务时使用：{prog} todo add \"<任务>\""
+                "  用户要求添加或明确延后具体任务时使用：{prog} todo add '<任务>'"
             ));
             out.push(format!(
-                "  仅在用户明确要求时添加文件：{prog} todo add -f <路径> -- \"<任务>\"；已有条目用 todo attach/detach。"
+                "  仅在用户明确要求时添加文件：{prog} todo add -f <路径> -- '<任务>'；已有条目用 todo attach/detach。"
             ));
             out.push(format!(
                 "  开始处理某条待办前先认领，免得别的 Agent 重复去做：{prog} todo claim <待办>（待办可以是 `{prog} todo list` 里的编号，或 `{prog} todo list --ids` 里的 id）；不做了用 {prog} todo release <待办> 还回队列。别的 Agent 已认领的待办不要碰。"
@@ -425,7 +431,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  你认领的待办做完后，用 {prog} todo done <待办> 标记完成；给用户本人的提醒类待办不要认领，也不要代为完成。"
             ));
             out.push(format!(
-                "  在待办上写进度或结果：{prog} todo note <待办> \"<文字>\"。有问题要问用户、但不必当场等答案：{prog} todo ask-later <待办> -q \"<问题>\" [-o \"<选项>\"]；这条待办随后进入「等待人类回复」，用户回答前不能认领，答案用 {prog} todo show <待办> 查看。"
+                "  在待办上写进度或结果：{prog} todo note <待办> '<文字>'。有问题要问用户、但不必当场等答案：{prog} todo ask-later <待办> -q '<问题>' [-o '<选项>']；这条待办随后进入「等待人类回复」，用户回答前不能认领，答案用 {prog} todo show <待办> 查看。"
             ));
             out.push(format!(
                 "  在给用户的消息里提到某条待办时，把 {prog} todo list --ids / show / claim 打印的 `ref`（形如 [标签](askhuman://todo/<id>)）原样贴进去，用户会看到可点开的标签；用户发给你的这种链接指向一条待办，用 {prog} todo show <链接里的 id> 读取。"
@@ -435,7 +441,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push("任务完成后的交接（--whats-next）:".to_string());
             out.push("  当前交互协议明确豁免的后台检查不需要这项交接。".to_string());
             out.push(format!(
-                "  {prog} --whats-next [\"<完成报告>\"] [-o[!] \"<建议任务>\" ...] [-f \"<文件>\" ...] [--stdin]"
+                "  {prog} --whats-next ['<完成报告>'] [-o[!] '<建议任务>' ...] [-f '<文件>' ...] [--stdin]"
             ));
             out.push(
                 "  仅在当前任务完全完成后运行，用于领取一个独立的下一任务。当前任务内的任何"
@@ -454,7 +460,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             if notes {
                 out.push("非阻塞留言（--no-reply）:".to_string());
                 out.push(format!(
-                    "  {prog} --no-reply \"<消息>\" [-f \"<文件>\" ...] [--stdin]"
+                    "  {prog} --no-reply '<消息>' [-f '<文件>' ...] [--stdin]"
                 ));
                 out.push(
                     "  在继续工作的同时告诉用户一件事：发现、阶段性结果、对先前问题的回答。立即返回，不期待回复。"
@@ -826,16 +832,38 @@ mod tests {
     }
 
     #[test]
+    fn agent_help_quotes_shell_arguments_and_shows_the_heredoc() {
+        for lang in [Lang::En, Lang::Zh] {
+            let help = agent_help_text(lang, true);
+            for fragment in [
+                "'<Message>'",
+                "-q '",
+                "-o '",
+                "-o! '",
+                "--whats-next ['",
+                "--no-reply '",
+                "'...'",
+            ] {
+                assert!(help.contains(fragment), "missing {fragment}");
+            }
+            assert!(help.matches("--stdin <<'EOF'").count() >= 2);
+            for flag in ["-q", "-o", "-o!", "--no-reply"] {
+                assert!(!help.contains(&format!("{flag} \"")));
+            }
+        }
+    }
+
+    #[test]
     fn agent_help_teaches_notes_and_questions_that_need_no_answer_now() {
         let en = agent_help_text(Lang::En, true);
-        assert!(en.contains("todo note <todo> \"<text>\""));
-        assert!(en.contains("todo ask-later <todo> -q \"<question>\""));
+        assert!(en.contains("todo note <todo> '<text>'"));
+        assert!(en.contains("todo ask-later <todo> -q '<question>'"));
         assert!(en.contains("cannot be claimed until they answer"));
         assert!(en.contains("the answer is in "));
 
         let zh = agent_help_text(Lang::Zh, true);
-        assert!(zh.contains("todo note <待办> \"<文字>\""));
-        assert!(zh.contains("todo ask-later <待办> -q \"<问题>\""));
+        assert!(zh.contains("todo note <待办> '<文字>'"));
+        assert!(zh.contains("todo ask-later <待办> -q '<问题>'"));
         assert!(zh.contains("等待人类回复"));
         assert!(zh.contains("用户回答前不能认领"));
     }
@@ -890,7 +918,7 @@ mod tests {
         // no prohibitions and no option limits: the parser rejects the options that cannot go with --no-reply.
         let en = agent_help_text(Lang::En, true);
         assert!(en.contains("Non-blocking message (--no-reply):"));
-        assert!(en.contains("--no-reply \"<message>\" [-f \"<file>\" ...] [--stdin]"));
+        assert!(en.contains("--no-reply '<message>' [-f '<file>' ...] [--stdin]"));
         assert!(en.contains("Tell the user something while you keep working"));
         assert!(en.contains("Returns immediately; no reply is expected."));
         assert!(!en.contains("Not for asking questions"));
@@ -906,7 +934,7 @@ mod tests {
 
         let zh = agent_help_text(Lang::Zh, true);
         assert!(zh.contains("非阻塞留言（--no-reply）:"));
-        assert!(zh.contains("--no-reply \"<消息>\" [-f \"<文件>\" ...] [--stdin]"));
+        assert!(zh.contains("--no-reply '<消息>' [-f '<文件>' ...] [--stdin]"));
         assert!(zh.contains("在继续工作的同时告诉用户一件事"));
         assert!(zh.contains("立即返回，不期待回复"));
         assert!(!zh.contains("不要用于提问"));
