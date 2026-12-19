@@ -78,8 +78,7 @@ const sections = computed(() =>
 );
 
 function go(next: SettingsRoute) {
-  closeSearch();
-  navigate(next);
+  navigate(next, closeSearch);
   // Choosing a page shows its sub-pages, even if they were folded away before.
   if (next.child === "" && childrenOf(next.page, limits.value).length > 0) {
     expanded.value = { ...expanded.value, [next.page]: true };

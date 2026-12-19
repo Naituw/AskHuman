@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -14,16 +14,18 @@ import {
 } from "../lib/platform";
 import { applyLanguage } from "../i18n";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
-import TodoAttachmentList from "./todos/TodoAttachmentList.vue";
+import TodoListRow from "./todos/TodoListRow.vue";
 import TodoThreadPanel from "./todos/TodoThreadPanel.vue";
-import TodoClaimBadge from "./todos/TodoClaimBadge.vue";
 import { absoluteTimeLabel, relativeTimeLabel } from "../lib/relativeTime";
 import SyncFooter from "./todos/SyncFooter.vue";
+import type { AllProjectDraft } from "./todos/AllProjectComposer.vue";
 import AllProjectCard from "./todos/AllProjectCard.vue";
 import TodosSidebar from "./todos/TodosSidebar.vue";
 import { useSyncStatus } from "./todos/useSyncStatus";
 import type { SyncAction } from "./todos/syncState";
 import {
+  type AllGroup,
+  type AllModel,
   ALL_KEY,
   ALL_ROW_LIMIT,
   abbreviateHome,
@@ -126,9 +128,9 @@ async function createTaskFrom(e: TodoEntry): Promise<void> {
   }
 }
 
-const projects = ref<TodoProjectInfo[]>([]);
+const projects = shallowRef<TodoProjectInfo[]>([]);
 const selected = ref<string>("");
-const entries = ref<TodoEntry[]>([]);
+const entries = shallowRef<TodoEntry[]>([]);
 const selectedTodoId = ref<string | null>(null);
 
 
@@ -137,11 +139,12 @@ const selectedTodoId = ref<string | null>(null);
 const home = ref("");
 /** The "All todos" aggregate is showing instead of one project (`selected` keeps the last project). */
 const showAll = ref(false);
-const allGroups = ref<TodoGroup[]>([]);
+const allGroups = shallowRef<TodoGroup[]>([]);
 /** Collapsible "projects without todos" section in All todos: expanded by default so every project can add inline. */
 const allEmptyOpen = ref(true);
+const allDrafts = new Map<string, AllProjectDraft>();
 /** Briefly highlights a todo newly added inside All todos. */
-const justAddedId = ref<string | null>(null);
+const justAdded = shallowRef<{ projectKey: string; todoId: string } | null>(null);
 let justAddedTimer: number | undefined;
 type AllCardInstance = InstanceType<typeof AllProjectCard>;
 const activeCardRefs = new Map<string, AllCardInstance>();
@@ -157,16 +160,44 @@ function setAllCardRef(bucket: "active" | "empty", key: string, el: unknown): vo
 function allCardRef(key: string): AllCardInstance | undefined {
   return activeCardRefs.get(key) ?? emptyCardRefs.get(key);
 }
-async function onAllProjectAdded(projectKey: string, todoId: string): Promise<void> {
-  justAddedId.value = todoId;
+// The view outlives a card moving between the empty and active sections during submission.
+async function submitAllDraft(projectKey: string): Promise<void> {
+  const draft = allDrafts.get(projectKey);
+  if (!draft || draft.adding || draft.attachmentBusy || !draft.text.trim()) return;
+  const revision = draft.revision;
+  const unchanged = () => allDrafts.get(projectKey) === draft && draft.revision === revision;
+  let todoId: string;
+  draft.adding = true;
+  try {
+    const created = await todosAdd(
+      projectKey, draft.text.trim(), [...draft.files], draft.pastedImages.map(item => item.image)
+    );
+    todoId = created.id;
+  } catch (err) {
+    if (unchanged()) draft.error = String(err);
+    return;
+  } finally {
+    draft.adding = false;
+  }
+  if (disposed) return;
+  const submitted = unchanged();
+  if (submitted) {
+    draft.text = "";
+    draft.files = [];
+    draft.pastedImages = [];
+    draft.error = "";
+  }
+  justAdded.value = { projectKey, todoId };
   if (justAddedTimer !== undefined) window.clearTimeout(justAddedTimer);
   justAddedTimer = window.setTimeout(() => {
-    if (justAddedId.value === todoId) justAddedId.value = null;
+    justAdded.value = null;
     justAddedTimer = undefined;
   }, 1800);
   await reloadAll();
   await nextTick();
-  await allCardRef(projectKey)?.focusComposer();
+  if (submitted && allDrafts.get(projectKey) === draft && draft.focused) {
+    await allCardRef(projectKey)?.focusComposer();
+  }
 }
 /** How many rows of the aggregate are rendered; "show more" raises it. */
 const allRowLimit = ref(ALL_ROW_LIMIT);
@@ -182,11 +213,11 @@ const sidebarRef = ref<InstanceType<typeof TodosSidebar> | null>(null);
 
 // ===== iCloud mode (spec todo-sync §9): the synced projects merge directories of one repository =====
 /** `todo_sync_projects`; empty while sync is off, which keeps the local mode's sidebar and lists. */
-const syncProjects = ref<TodoSyncProject[]>([]);
+const syncProjects = shallowRef<TodoSyncProject[]>([]);
 /** The "projects without todos" section is unfolded (it starts folded). */
 const emptyOpen = ref(false);
 /** Where the selected project's todos came from; arrives after the list, never blocks it. */
-const details = ref<TodoSyncProjectDetails | null>(null);
+const details = shallowRef<TodoSyncProjectDetails | null>(null);
 
 const syncByKey = computed(() => {
   const map = new Map<string, TodoSyncProject>();
@@ -201,8 +232,20 @@ const selectedSync = computed(() => syncByKey.value.get(selected.value) ?? null)
 /** The selected project has no directory on this Mac: only its iCloud copy exists here. */
 const selectedCloudOnly = computed(() => isCloudKey(selected.value));
 
+const selectedProject = computed(() => projects.value.find(p => p.key === selected.value));
+// Keep an unlisted preselection navigable without inventing a history count for it.
+const sidebarProjects = computed(() => {
+  if (showAll.value || !selected.value || selectedProject.value || !loaded.value) return projects.value;
+  return [...projects.value, {
+    key: selected.value,
+    name: baseName(selected.value),
+    count: entries.value.length,
+    history: historyEntries.value?.length,
+    section: "recent",
+  }];
+});
 const sidebarModel = computed(() =>
-  buildSidebarModel(projects.value, sidebarQuery.value, home.value, {
+  buildSidebarModel(sidebarProjects.value, sidebarQuery.value, home.value, {
     sync: syncProjects.value,
     emptyOpen: emptyOpen.value,
   })
@@ -218,12 +261,43 @@ const selectedLabel = computed(
       path: abbreviateHome(selected.value, home.value),
     }
 );
-const allModel = computed(() =>
-  buildAllModel(allGroups.value, projects.value, home.value, syncProjects.value)
-);
-const allView = computed(() => limitRows(allModel.value.groups, allRowLimit.value));
-// 首次加载完成前显示 Loading（避免空态闪现误导）。
+// IPC sends fresh JSON objects even when nothing changed. Keep both unchanged items and
+// unchanged arrays stable, including when only the order of projects has changed.
+function reconcile<T extends { key: string } | { id: string }>(
+  previous: T[],
+  next: T[],
+  equal = (a: T, b: T) => JSON.stringify(a) === JSON.stringify(b)
+): T[] {
+  if (!previous.length) return next.length ? next : previous;
+  const key = (item: T) => "key" in item ? item.key : item.id;
+  const byKey = new Map(previous.map(item => [key(item), item]));
+  const items = next.map(item => {
+    const old = byKey.get(key(item));
+    return old && equal(old, item) ? old : item;
+  });
+  return items.length === previous.length && items.every((item, i) => item === previous[i])
+    ? previous : items;
+}
+
+function sameCard(a: AllGroup, b: AllGroup): boolean {
+  return a.name === b.name && a.path === b.path && a.hint === b.hint && a.scope === b.scope &&
+    a.count === b.count && (a.entries === b.entries ||
+      (a.entries.length === b.entries.length && a.entries.every((entry, i) => entry === b.entries[i])));
+}
+
+const allModel = computed<AllModel>((previous) => {
+  const next = buildAllModel(allGroups.value, projects.value, home.value, syncProjects.value);
+  if (previous) next.emptyGroups = reconcile(previous.emptyGroups, next.emptyGroups, sameCard);
+  return next;
+});
+const allView = computed<ReturnType<typeof limitRows>>((previous) => {
+  const next = limitRows(allModel.value.groups, allRowLimit.value);
+  if (previous) next.groups = reconcile(previous.groups, next.groups, sameCard);
+  return next;
+});
+
 const loaded = ref(false);
+const loadError = ref("");
 const newText = ref("");
 const newFiles = ref<string[]>([]);
 interface PastedImageDraft {
@@ -324,7 +398,7 @@ function agentLabel(kind?: string | null): string {
 }
 
 // ===== Claims and reminders (spec todo-collaboration D3, D18) =====
-/** Re-read every half minute so a claim whose lease ran out stops showing without a file change. */
+/** Advance relative times and expire claims even when the project hasn't changed. */
 const nowMs = ref(Date.now());
 let nowTimer: number | undefined;
 
@@ -402,85 +476,65 @@ function openNextWaiting(): void {
 }
 
 /** After opening on a project: show the preselected todo's thread while it is still open, else focus the add box. */
-function focusPreselection(todo?: string | null): Promise<void> {
-  if (todo && entries.value.some((entry) => entry.id === todo)) {
-    return openThreadIn(selected.value, todo);
+function focusPreselection(todo?: string | null): void {
+  if (todo && entries.value.some(entry => entry.id === todo)) {
+    openThread(todo);
+    selectTodo(todo, true);
+  } else {
+    void focusAddInput();
   }
-  return focusAddInput();
 }
 
-/** From the "All todos" aggregate: go to the project, then open the thread. */
-async function openThreadIn(key: string, id: string): Promise<void> {
-  await openProject(key, id);
-  openThread(id);
-}
-
-/** Who finished a todo, for the history row: an Agent that reported it, or a task it was started as. */
-function doneByLabel(h: TodoDoneEntry): string {
-  if (h.doneHow === "agent" && h.doneBy) {
-    return t("todosWin.doneByAgent", { agent: agentLabel(h.doneBy) });
-  }
-  if (h.doneHow === "dispatched") return t("todosWin.doneDispatched");
-  return "";
-}
-
-/** Apply a project candidate list without clobbering an existing selection. */
 function applyProjects(list: TodoProjectInfo[]): void {
-  // 预选项目不在候选中（如 daemon 刚退、agent 项目未入 workspace 索引）→ 兜底追加，保持选中稳定。
-  if (selected.value && !list.some((p) => p.key === selected.value)) {
-    list = list.concat({
-      key: selected.value,
-      name: baseName(selected.value),
-      count: 0,
-      history: 0,
-      section: "recent",
-    });
-  }
-  projects.value = list;
-  if (!selected.value) {
-    selected.value = list[0]?.key ?? "";
-  }
+  projects.value = reconcile(projects.value, list);
 }
 
-/**
- * Local fast path: todos.json + workspaces only (no daemon). The synced projects come from the sync
- * sidecar, a small local file (`[]` after one `stat` while sync is off); they are fetched together
- * with the list so the first paint already has the right grouping.
- */
-async function reloadProjectsLocal(): Promise<void> {
-  const [list, sync] = await Promise.all([
-    todosProjects(),
-    todoSyncProjects().catch(() => [] as TodoSyncProject[]),
-  ]);
-  syncProjects.value = Array.isArray(sync) ? sync : [];
-  applyProjects(list);
+// Each selection owns its requests, including a return to the same key via another view.
+let viewGeneration = 0;
+function captureView(): () => boolean {
+  const generation = viewGeneration;
+  const key = selected.value;
+  const all = showAll.value;
+  return () => generation === viewGeneration && selected.value === key && showAll.value === all;
 }
 
-/** Refresh just the synced projects (a pull can bring a new Mac or repository without a todo change). */
-async function reloadSyncProjects(): Promise<void> {
+let syncGeneration = 0;
+async function readSyncProjects() {
+  const generation = ++syncGeneration;
   try {
     const sync = await todoSyncProjects();
-    if (Array.isArray(sync)) syncProjects.value = sync;
+    return { generation, sync };
   } catch (err) {
     console.warn("todo sync projects failed", err);
   }
 }
 
-/**
- * Background enrich: merge live agent projects. Safe to call after first paint;
- * keeps current selection if still present.
- */
+function applySyncProjects(result: Awaited<ReturnType<typeof readSyncProjects>>): void {
+  if (
+    result && result.generation === syncGeneration &&
+    JSON.stringify(result.sync) !== JSON.stringify(syncProjects.value)
+  ) {
+    syncProjects.value = result.sync;
+  }
+}
+
+// Compare the local snapshot separately. Replacing the enriched list on every file event
+// would briefly remove live-only projects (including their draft composers).
+let localSignature: string | undefined;
+let localKeys = new Set<string>();
+const enrichment = ref<"needed" | "loading" | "ready" | "failed">("needed");
+let enrichmentGeneration = 0;
 async function enrichProjectsInBackground(): Promise<void> {
+  const generation = ++enrichmentGeneration;
+  enrichment.value = "loading";
   try {
     const list = await todosProjectsEnriched();
+    if (generation !== enrichmentGeneration) return;
     perfMark("todos.fe.enriched");
-    const prev = selected.value;
     applyProjects(list);
-    // Prefer keeping the user's selection when the enriched list still has it.
-    if (prev && list.some((p) => p.key === prev)) {
-      selected.value = prev;
-    }
+    enrichment.value = "ready";
   } catch (err) {
+    if (generation === enrichmentGeneration) enrichment.value = "failed";
     console.warn("todos projects enrich failed", err);
   }
 }
@@ -504,7 +558,7 @@ watch(
 watch(
   () => syncStatus.value?.lastPullOkMs ?? 0,
   () => {
-    if (syncStatus.value?.enabled || syncProjects.value.length) void reloadSyncProjects();
+    if (syncStatus.value?.enabled || syncProjects.value.length) void readSyncProjects().then(applySyncProjects);
   }
 );
 
@@ -548,7 +602,7 @@ const macsTitle = computed(() =>
 );
 
 /** Origins of the selected project's todos; keeps the previous answer until the new one arrives. */
-async function reloadDetails(): Promise<void> {
+async function reloadDetails(generation: number): Promise<void> {
   const key = selected.value;
   if (!key || !syncByKey.value.has(key)) {
     details.value = null;
@@ -556,23 +610,49 @@ async function reloadDetails(): Promise<void> {
   }
   try {
     const next = await todoSyncProjectDetails(key);
-    if (selected.value === key && next) details.value = next;
+    if (generation !== listGeneration || selected.value !== key) return;
+    if (JSON.stringify(next) !== JSON.stringify(details.value)) details.value = next;
   } catch (err) {
     console.warn("todo sync details failed", err);
   }
 }
 
+// A refresh can supersede the original selection read. Resolve the target on the
+// first accepted list for this visit, regardless of which request delivered it.
+interface OpenTarget {
+  id: string;
+  discussion: boolean;
+}
+let openTarget: OpenTarget | undefined;
+let listGeneration = 0;
 async function reloadEntries(): Promise<void> {
-  if (!selected.value) {
-    entries.value = [];
-    history.value = [];
-    return;
-  }
-  [entries.value, history.value] = await Promise.all([
-    todosList(selected.value),
-    todosHistory(selected.value),
+  const generation = ++listGeneration;
+  const key = selected.value;
+  const [next, finished] = await Promise.all([
+    todosList(key),
+    histOpen.value ? todosHistory(key) : null,
   ]);
-  void reloadDetails();
+  if (generation !== listGeneration || selected.value !== key || showAll.value) return;
+  const previous = entries.value;
+  // A restore or completion moves a row between these lists. Publish both together.
+  entries.value = reconcile(previous, next);
+  if (finished) {
+    commitHistory(key, finished);
+  } else if (historyEntries.value?.length && next.length) {
+    // History may have reopened during a pending-only read. Keep unrelated rows visible.
+    const pendingIds = new Set(next.map(entry => entry.id));
+    const remaining = historyEntries.value.filter(entry => !pendingIds.has(entry.id));
+    if (remaining.length !== historyEntries.value.length) historyEntries.value = remaining;
+  }
+  loaded.value = true;
+  const target = openTarget;
+  openTarget = undefined;
+  if (target && entries.value.some(entry => entry.id === target.id)) {
+    if (target.discussion) openThread(target.id);
+    selectTodo(target.id, true);
+  }
+  void reloadDetails(generation);
+  if (entries.value === previous) return;
   if (
     selectedTodoId.value &&
     !entries.value.some((entry) => entry.id === selectedTodoId.value)
@@ -610,32 +690,92 @@ async function reloadEntries(): Promise<void> {
 }
 
 async function reloadAllGroups(): Promise<void> {
-  allGroups.value = await todosAllPending();
-  // Drop optimistic complete state for ids that no longer exist in any queue.
+  const generation = ++listGeneration;
+  const key = selected.value;
+  const next = await todosAllPending();
+  if (generation !== listGeneration || selected.value !== key || !showAll.value) return;
+  commitAllGroups(next);
+}
+
+function commitAllGroups(next: TodoGroup[]): void {
+  const previous = allGroups.value;
+  allGroups.value = reconcile(previous, next);
+  loaded.value = true;
+  if (!pendingCompleteTimers.size || previous === allGroups.value) return;
   const live = new Set(allGroups.value.flatMap((group) => group.entries.map((e) => e.id)));
-  for (const id of [...pendingCompleteTimers.keys()]) {
+  for (const id of pendingCompleteTimers.keys()) {
     if (!live.has(id)) clearPendingComplete(id);
   }
 }
 
-async function reloadAll(): Promise<void> {
-  try {
-    // Phase 1: local lists only so the window / sidebar is interactive immediately.
-    await reloadProjectsLocal();
-    if (showAll.value) await reloadAllGroups();
-    else await reloadEntries();
-  } catch (err) {
-    console.warn("todos reload failed", err);
-  } finally {
-    // Always clear the first-load spinner, even when a command rejects or times out.
-    loaded.value = true;
+const refreshInFlight = shallowRef<Promise<void> | null>(null);
+let pendingRefresh = false;
+let refreshGeneration = 0;
+
+function reloadAll(): Promise<void> {
+  invalidateHistory();
+  ++listGeneration;
+  ++refreshGeneration;
+  if (refreshInFlight.value) {
+    pendingRefresh = true;
+    return refreshInFlight.value;
   }
-  // Phase 2: agent projects in the background (may take a few hundred ms).
-  void enrichProjectsInBackground();
+  refreshInFlight.value = drainRefreshes();
+  return refreshInFlight.value;
+}
+
+async function drainRefreshes(): Promise<void> {
+  const current = captureView();
+  do {
+    pendingRefresh = false;
+    const generation = refreshGeneration;
+    try {
+      // Publish sidebar counts and aggregate rows together, keeping the previous snapshot meanwhile.
+      const [list, sync, groups] = await Promise.all([
+        todosProjects(), readSyncProjects(), showAll.value ? todosAllPending() : null,
+      ]);
+      if (!current()) return;
+      if (generation !== refreshGeneration) continue;
+      applySyncProjects(sync);
+      const signature = JSON.stringify(list);
+      if (signature !== localSignature) {
+        const keys = new Set(list.map(project => project.key));
+        const liveOnly = projects.value.filter(p => !localKeys.has(p.key) && !keys.has(p.key));
+        applyProjects(list.concat(liveOnly));
+        localKeys = keys;
+        localSignature = signature;
+        enrichment.value = "needed";
+        ++enrichmentGeneration;
+      }
+      // The event has no revision. Equal project counts can still hide edits, reorders,
+      // new replies or a replacement in history. Only read the visible lists.
+      if (groups) commitAllGroups(groups);
+      else await reloadEntries();
+    } catch (err) {
+      if (!current()) return;
+      console.warn("todos reload failed", err);
+      if (!loaded.value) loadError.value = t("todosWin.operationFailed", { e: String(err) });
+    }
+  } while (current() && pendingRefresh);
+  if (!current()) return;
+  refreshInFlight.value = null;
+  if (enrichment.value === "needed" || enrichment.value === "failed") void enrichProjectsInBackground();
 }
 
 /** Drops everything tied to the view that is being left (dialogs, drafts of edits, optimistic completes). */
 function resetViewState(): void {
+  ++viewGeneration;
+  ++listGeneration;
+  ++historyGeneration;
+  refreshInFlight.value = null;
+  pendingRefresh = false;
+  loaded.value = false;
+  loadError.value = "";
+  dragIndex.value = null;
+  entries.value = [];
+  historyEntries.value = null;
+  historyLoading.value = false;
+  historyError.value = "";
   confirmKind.value = null;
   confirmDeleteId.value = null;
   operationError.value = "";
@@ -649,37 +789,34 @@ function resetViewState(): void {
   clearAllPendingComplete();
 }
 
-async function onSelect(): Promise<void> {
-  resetViewState();
-  await reloadEntries();
-}
-
-/** Sidebar selection: a project key or `ALL_KEY` for the aggregate. */
-async function selectKey(key: string): Promise<void> {
+/** Sidebar selection: a project key or ALL_KEY. A new view never waits on the old one's IPC. */
+async function selectKey(key: string, refreshProjects = false, target?: OpenTarget): Promise<void> {
   drawerOpen.value = false;
+  if (!refreshProjects && !loadError.value && key === (showAll.value ? ALL_KEY : selected.value)) return;
+  const refresh = refreshProjects || !!refreshInFlight.value;
+  resetViewState();
+  openTarget = target;
+  showAll.value = key === ALL_KEY;
+  if (showAll.value) allRowLimit.value = ALL_ROW_LIMIT;
+  else selected.value = key;
+
+  const current = captureView();
   try {
-    if (key === ALL_KEY) {
-      if (showAll.value) return;
-      resetViewState();
-      allRowLimit.value = ALL_ROW_LIMIT;
-      // Load first, then switch, so the aggregate never flashes empty.
-      await reloadAllGroups();
-      showAll.value = true;
-      return;
-    }
-    if (!showAll.value && key === selected.value) return;
-    showAll.value = false;
-    selected.value = key;
-    await onSelect();
+    if (refresh) await reloadAll();
+    else if (showAll.value) await reloadAllGroups();
+    else await reloadEntries();
   } catch (err) {
-    console.warn("todos select failed", err);
+    if (current()) loadError.value = t("todosWin.operationFailed", { e: String(err) });
   }
 }
 
 /** "Open project" in the aggregate: switch to the project, optionally with one todo selected. */
-async function openProject(key: string, todoId?: string): Promise<void> {
-  await selectKey(key);
-  if (todoId) selectTodo(todoId, true);
+function openProject(key: string, todoId?: string, discussion = false): void {
+  void selectKey(key, false, todoId ? { id: todoId, discussion } : undefined);
+}
+
+function openThreadIn(key: string, id: string): void {
+  openProject(key, id, true);
 }
 
 /** A synced project's directory on this Mac: the selected one, or the first if it has none. */
@@ -807,7 +944,8 @@ function syncEditInputHeight(): void {
   syncTextareaHeight(editInputRef.value, EDIT_INPUT_MIN_PX, EDIT_INPUT_MAX_PX);
 }
 
-function onEditInput(): void {
+function onEditInput(text: string): void {
+  editText.value = text;
   // Remeasure after the value is in the DOM.
   void nextTick(() => syncEditInputHeight());
 }
@@ -830,6 +968,7 @@ async function commitEdit(): Promise<void> {
     return;
   }
   editSaving.value = true;
+  const current = captureView();
   try {
     const stored = await todosUpdate(
       selected.value,
@@ -840,10 +979,11 @@ async function commitEdit(): Promise<void> {
       editExpectedAttachmentIds.value,
       []
     );
-    const rowIndex = entries.value.findIndex((entry) => entry.id === id);
-    if (rowIndex >= 0) entries.value[rowIndex] = stored;
+    if (!current()) return;
+    applyStoredEntry(stored);
     cancelEdit();
   } catch (err) {
+    if (!current()) return;
     console.warn("todo update failed", err);
     attachmentError.value = String(err);
   } finally {
@@ -918,8 +1058,11 @@ function setAttachmentBusy(id: string, busy: boolean): void {
 }
 
 function applyStoredEntry(stored: TodoEntry): void {
-  const rowIndex = entries.value.findIndex((entry) => entry.id === stored.id);
-  if (rowIndex >= 0) entries.value[rowIndex] = stored;
+  ++listGeneration;
+  historyCache.delete(selected.value);
+  entries.value = entries.value.map(entry => entry.id === stored.id ? stored : entry);
+  // Inline edits only touch pending data. An interrupted refresh still owns a full read.
+  if (refreshInFlight.value) pendingRefresh = true;
   if (editingId.value === stored.id) {
     editExpectedAttachmentIds.value = (stored.attachments ?? []).map(
       (attachment) => attachment.id
@@ -947,6 +1090,7 @@ async function updateTodoAttachments(
   }
   if (!uniquePaths.length && !removeAttachmentIds.length) return;
   setAttachmentBusy(entry.id, true);
+  const current = captureView();
   try {
     const stored = await todosUpdateAttachments(
       selected.value,
@@ -954,6 +1098,7 @@ async function updateTodoAttachments(
       uniquePaths,
       removeAttachmentIds
     );
+    if (!current()) return;
     applyStoredEntry(stored);
     const nextErrors = { ...attachmentRowErrors.value };
     delete nextErrors[entry.id];
@@ -971,10 +1116,11 @@ async function updateTodoAttachments(
 
 async function chooseTodoFiles(entry: TodoEntry): Promise<void> {
   selectedTodoId.value = entry.id;
+  const current = captureView();
   try {
     const result = await openDialog({ multiple: true, directory: false });
     const paths = Array.isArray(result) ? result : result ? [result] : [];
-    await updateTodoAttachments(entry, paths);
+    if (current()) await updateTodoAttachments(entry, paths);
   } catch (err) {
     attachmentRowErrors.value = {
       ...attachmentRowErrors.value,
@@ -1116,9 +1262,12 @@ async function onTodoPaste(event: ClipboardEvent): Promise<void> {
     return;
   }
   setAttachmentBusy(entry.id, true);
+  const current = captureView();
   try {
     const images = await imageAttachmentsFromFiles(files);
+    if (!current()) return;
     const stored = await todosAttachPastedImages(selected.value, entry.id, images);
+    if (!current()) return;
     applyStoredEntry(stored);
     const nextErrors = { ...attachmentRowErrors.value };
     delete nextErrors[entry.id];
@@ -1205,8 +1354,10 @@ async function removeEntry(id: string): Promise<void> {
 async function loadCloudHistoryCount(): Promise<void> {
   cloudHistoryCount.value = null;
   if (syncStatus.value?.enabled && selected.value) {
+    const current = captureView();
     try {
-      cloudHistoryCount.value = await todoSyncHistoryCount(selected.value);
+      const count = await todoSyncHistoryCount(selected.value);
+      if (current()) cloudHistoryCount.value = count;
     } catch {
       /* fall back to the local wording */
     }
@@ -1215,20 +1366,28 @@ async function loadCloudHistoryCount(): Promise<void> {
 
 /** Clearing asks first. */
 async function askClear(kind: "todos" | "history"): Promise<void> {
+  const current = captureView();
   await loadCloudHistoryCount();
-  confirmKind.value = kind;
+  if (current()) confirmKind.value = kind;
 }
 
 /** "Remove from iCloud": the whole project goes, everywhere, so the question carries both counts. */
+const canRemoveProject = computed(() =>
+  loaded.value && !refreshInFlight.value && !historyLoading.value && !!selectedSync.value
+);
+
 async function askRemoveProject(): Promise<void> {
+  if (!canRemoveProject.value) return;
   projectMenuOpen.value = false;
+  const current = captureView();
   await loadCloudHistoryCount();
-  confirmKind.value = "removeProject";
+  if (current() && canRemoveProject.value) confirmKind.value = "removeProject";
 }
 
 async function doConfirmedClear(): Promise<void> {
   const kind = confirmKind.value;
-  if (!selected.value || !kind) return;
+  if (!selected.value || !kind || (kind === "removeProject" && !canRemoveProject.value)) return;
+  const current = captureView();
   if (kind !== "history") clearAllPendingComplete();
   try {
     if (kind === "todos") {
@@ -1237,8 +1396,10 @@ async function doConfirmedClear(): Promise<void> {
       await todosHistoryClear(selected.value);
     } else {
       await todoSyncRemoveProject(selected.value);
-      // The project is gone: forget the selection, or `applyProjects` would keep it as a ghost row.
+      if (!current()) return;
       selected.value = "";
+      await selectKey(ALL_KEY, true);
+      return;
     }
     operationError.value = "";
     confirmKind.value = null;
@@ -1247,10 +1408,6 @@ async function doConfirmedClear(): Promise<void> {
     operationError.value = t("todosWin.operationFailed", { e: String(err) });
   }
   await reloadAll();
-  if (kind === "removeProject" && confirmKind.value === null) {
-    // Land on the aggregate, not on whichever project the reload happened to pick.
-    await selectKey(ALL_KEY);
-  }
 }
 
 // ===== 勾选完成：乐观 UI + 1s 可撤回，超时 take 进 history =====
@@ -1320,24 +1477,80 @@ async function commitComplete(id: string): Promise<void> {
     console.warn("todo complete failed", err);
     clearPendingComplete(id);
   }
-  // Reload (or todos-updated) will drop the id from completingIds once gone from the queue.
   await reloadAll();
+  clearPendingComplete(id);
 }
 
 // ===== 时间：相对显示 + 自定义即时绝对时间 tooltip =====
-const timeTipId = ref<string | null>(null);
-
 function absoluteTime(ms: number): string {
   return absoluteTimeLabel(ms);
 }
 
 function relativeTime(ms: number): string {
-  return relativeTimeLabel(ms, t, locale.value);
+  return relativeTimeLabel(ms, t, locale.value, nowMs.value);
 }
 
 // ===== 执行历史（执行出队 + GUI 勾选完成；可一键恢复回队列末尾）=====
-const history = ref<TodoDoneEntry[]>([]);
 const histOpen = ref(false);
+const historyEntries = shallowRef<TodoDoneEntry[] | null>(null);
+const historyCache = new Map<string, TodoDoneEntry[]>();
+const historyCount = computed(() => historyEntries.value?.length ?? selectedProject.value?.history);
+const showHistory = computed(() =>
+  !!historyCount.value || (loaded.value && (historyCount.value === undefined || entries.value.length > 0))
+);
+const historyLoading = ref(false);
+const historyError = ref("");
+let historyGeneration = 0;
+
+function invalidateHistory(): void {
+  ++historyGeneration;
+  historyCache.clear();
+  historyLoading.value = false;
+  // Keep the rendered rows until a fresh response replaces them.
+  if (!histOpen.value) historyEntries.value = null;
+}
+
+function commitHistory(key: string, list: TodoDoneEntry[]): void {
+  historyError.value = "";
+  historyEntries.value = reconcile(historyEntries.value ?? [], list);
+  historyCache.set(key, historyEntries.value);
+  if (selectedProject.value && selectedProject.value.history !== list.length) {
+    projects.value = projects.value.map(p => p.key === key ? { ...p, history: list.length } : p);
+  }
+}
+
+async function reloadHistory(): Promise<void> {
+  // An expanded refresh owns both lists, including a collapse and re-open mid-read.
+  const current = captureView();
+  if (refreshInFlight.value) {
+    await refreshInFlight.value;
+    if (!current()) return;
+  }
+  const key = selected.value;
+  if (!histOpen.value || showAll.value || historyLoading.value) return;
+  const cached = historyCache.get(key);
+  if (cached) {
+    historyEntries.value = cached;
+    return;
+  }
+  const generation = ++historyGeneration;
+  historyLoading.value = true;
+  historyError.value = "";
+  try {
+    const list = await todosHistory(key);
+    if (generation !== historyGeneration || selected.value !== key || showAll.value) return;
+    commitHistory(key, list);
+  } catch (err) {
+    if (generation === historyGeneration) historyError.value = t("todosWin.operationFailed", { e: String(err) });
+  } finally {
+    if (generation === historyGeneration) historyLoading.value = false;
+  }
+}
+
+function toggleHistory(): void {
+  histOpen.value = !histOpen.value;
+  if (histOpen.value) void reloadHistory();
+}
 
 async function restoreEntry(id: string): Promise<void> {
   if (!selected.value) return;
@@ -1383,8 +1596,10 @@ function onSortPointerDown(i: number, event: PointerEvent): void {
 function onSortPointerEnter(i: number): void {
   const from = dragIndex.value;
   if (from === null || from === i) return;
-  const moved = entries.value.splice(from, 1)[0];
-  entries.value.splice(i, 0, moved);
+  const reordered = entries.value.slice();
+  const [moved] = reordered.splice(from, 1);
+  reordered.splice(i, 0, moved);
+  entries.value = reordered;
   dragIndex.value = i;
 }
 
@@ -1400,6 +1615,7 @@ async function onSortPointerEnd(): Promise<void> {
     .then(async () => {
       try {
         await todosReorder(project, orderedIds);
+        historyCache.delete(project);
       } catch (err) {
         console.warn("todo reorder failed", err);
         await reloadAll();
@@ -1412,12 +1628,43 @@ async function onSortPointerEnd(): Promise<void> {
   }
 }
 
-let unlistenUpdated: UnlistenFn | null = null;
-let unlistenGoto: UnlistenFn | null = null;
-let unlistenSettings: UnlistenFn | null = null;
-let unlistenFileDrop: UnlistenFn | null = null;
-let unlistenPreviewIndex: UnlistenFn | null = null;
-let unlistenPreviewClosed: UnlistenFn | null = null;
+let disposed = false;
+const unlisteners: UnlistenFn[] = [];
+
+async function registerListener(register: () => Promise<UnlistenFn>): Promise<void> {
+  try {
+    const stop = await register();
+    if (disposed) stop();
+    else unlisteners.push(stop);
+  } catch (err) {
+    console.warn("todos listener registration failed", err);
+  }
+}
+
+// An empty local project list is provisional until live projects have been merged.
+const snapshotReady = computed(() => loaded.value && (
+  !showAll.value || projects.value.length > 0 || allGroups.value.length > 0 ||
+  enrichment.value === "ready" || enrichment.value === "failed"
+));
+
+let dataMarked = false;
+const stopFirstPaint = watch(snapshotReady, (ready, _, onCleanup) => {
+  if (!ready) return;
+  if (!dataMarked) {
+    perfMark("todos.fe.dataReady");
+    dataMarked = true;
+  }
+  // The post-render watcher sees the accepted DOM. Cancel if another selection replaces it.
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => {
+      perfMark("todos.fe.firstPaint");
+      startSyncStatus();
+      stopFirstPaint();
+    });
+  });
+  onCleanup(() => cancelAnimationFrame(frame));
+}, { flush: "post" });
+
 const fileDropTarget = ref<string | null>(null);
 const todoPreviewContext = ref<{
   todoId: string;
@@ -1485,6 +1732,7 @@ onMounted(async () => {
   } catch {
     /* 读取失败：保持兜底外观 */
   }
+  if (disposed) return;
   const params = new URLSearchParams(window.location.search);
   const preselect = params.get("project");
   if (preselect) {
@@ -1494,84 +1742,74 @@ onMounted(async () => {
     // Neutral fresh open always starts on the "All todos" overview.
     showAll.value = true;
   }
-  // 设置变更实时生效（主题/语言/提交快捷键与设置窗口同宿主进程广播）。
-  unlistenSettings = await listen<{
-    theme?: ThemeMode;
-    language?: string;
-    popupSubmitKey?: PopupSubmitKey;
-  }>("settings-updated", (e) => {
-    if (typeof e.payload.theme === "string") applyTheme(e.payload.theme);
-    if (typeof e.payload.language === "string") applyLanguage(e.payload.language);
-    applyPopupSubmitKey(e.payload.popupSubmitKey);
-  });
-  // todos.json 被任意进程改写（CLI/弹窗/出队）→ 宿主文件监听推事件 → 重载。
-  unlistenUpdated = await listen("todos-updated", () => {
-    void reloadAll();
-  });
-  // 窗口已开时再次带预选项目打开（托盘 agent「添加待办」/ Agent 卡片入口）→ 切换选中项目。
-  unlistenGoto = await listen<string | { project: string; todo: string }>(
-    "todos-goto-project",
-    async ({ payload }) => {
-      const { project, todo } = typeof payload === "string" ? { project: payload } : payload;
-      if (!project) return;
-      selected.value = project;
-      showAll.value = false;
-      drawerOpen.value = false;
-      resetViewState();
-      await reloadAll();
-      await focusPreselection(todo);
-    },
-  );
-  unlistenPreviewIndex = await listen<number>("preview-index", (event) => {
-    const context = todoPreviewContext.value;
-    if (!context) return;
-    const attachmentId = context.attachmentIds[event.payload];
-    if (!attachmentId) return;
-    todoPreviewSelection.value = { todoId: context.todoId, attachmentId };
-  });
-  unlistenPreviewClosed = await listen("preview-closed", () => {
-    todoPreviewContext.value = null;
-    todoPreviewSelection.value = null;
-  });
-  unlistenFileDrop = await getCurrentWebview().onDragDropEvent((event) => {
-    if (event.payload.type === "leave") {
+  // Subscribe before reading the first snapshot, without serializing independent registrations.
+  await Promise.all([
+    () => listen<{
+      theme?: ThemeMode;
+      language?: string;
+      popupSubmitKey?: PopupSubmitKey;
+    }>("settings-updated", (e) => {
+      if (typeof e.payload.theme === "string") applyTheme(e.payload.theme);
+      if (typeof e.payload.language === "string") applyLanguage(e.payload.language);
+      applyPopupSubmitKey(e.payload.popupSubmitKey);
+    }),
+    () => listen("todos-updated", () => {
+      void reloadAll();
+    }),
+    () => listen<string | { project: string; todo: string }>(
+      "todos-goto-project",
+      async ({ payload }) => {
+        const { project, todo } = typeof payload === "string" ? { project: payload } : payload;
+        if (!project) return;
+        const loading = selectKey(project, true);
+        const current = captureView();
+        await loading;
+        if (current() && loaded.value) focusPreselection(todo);
+      },
+    ),
+    () => listen<number>("preview-index", (event) => {
+      const context = todoPreviewContext.value;
+      if (!context) return;
+      const attachmentId = context.attachmentIds[event.payload];
+      if (!attachmentId) return;
+      todoPreviewSelection.value = { todoId: context.todoId, attachmentId };
+    }),
+    () => listen("preview-closed", () => {
+      todoPreviewContext.value = null;
+      todoPreviewSelection.value = null;
+    }),
+    () => getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "leave") {
+        fileDropTarget.value = null;
+        return;
+      }
+      const pos = event.payload.position;
+      const targetAtPoint = fileDropTargetAt(pos.x, pos.y);
+      if (event.payload.type === "enter" || event.payload.type === "over") {
+        fileDropTarget.value = targetAtPoint;
+        return;
+      }
+      const target = fileDropTarget.value ?? targetAtPoint;
       fileDropTarget.value = null;
-      return;
-    }
-    const pos = event.payload.position;
-    const targetAtPoint = fileDropTargetAt(pos.x, pos.y);
-    if (event.payload.type === "enter" || event.payload.type === "over") {
-      fileDropTarget.value = targetAtPoint;
-      return;
-    }
-    const target = fileDropTarget.value ?? targetAtPoint;
-    fileDropTarget.value = null;
-    if (target === "new") {
-      appendNewPaths(event.payload.paths);
-      return;
-    }
-    if (target?.startsWith("all-new:")) {
-      const key = target.slice("all-new:".length);
-      allCardRef(key)?.appendPaths(event.payload.paths);
-      return;
-    }
-    const entry = entries.value.find((item) => item.id === target);
-    if (entry) {
-      void updateTodoAttachments(entry, event.payload.paths);
-    }
-  });
+      if (target === "new") {
+        appendNewPaths(event.payload.paths);
+        return;
+      }
+      if (target?.startsWith("all-new:")) {
+        const key = target.slice("all-new:".length);
+        allCardRef(key)?.appendPaths(event.payload.paths);
+        return;
+      }
+      const entry = entries.value.find((item) => item.id === target);
+      if (entry) {
+        void updateTodoAttachments(entry, event.payload.paths);
+      }
+    }),
+  ].map(registerListener));
+  if (disposed) return;
+  const initialView = captureView();
   await reloadAll();
-  perfMark("todos.fe.dataReady");
-  // Two animation frames after the data landed in the DOM = the first frame that shows it.
-  await nextTick();
-  requestAnimationFrame(() =>
-    requestAnimationFrame(() => {
-      perfMark("todos.fe.firstPaint");
-      // iCloud sync state arrives after the first frame and only updates the sidebar's last line.
-      startSyncStatus();
-    })
-  );
-  if (preselect) await focusPreselection(params.get("todo"));
+  if (preselect && initialView() && loaded.value) focusPreselection(params.get("todo"));
 });
 
 onBeforeUnmount(() => {
@@ -1586,12 +1824,12 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
   window.removeEventListener("paste", onTodoPaste);
   document.removeEventListener("mouseleave", onSortPointerEnd);
-  unlistenUpdated?.();
-  unlistenGoto?.();
-  unlistenSettings?.();
-  unlistenFileDrop?.();
-  unlistenPreviewIndex?.();
-  unlistenPreviewClosed?.();
+  disposed = true;
+  ++enrichmentGeneration;
+  ++viewGeneration;
+  ++listGeneration;
+  ++historyGeneration;
+  for (const stop of unlisteners) stop();
 });
 </script>
 
@@ -1628,9 +1866,9 @@ onBeforeUnmount(() => {
         </svg>
       </button>
       <div class="td-heading" data-tauri-drag-region>
-        <template v-if="showAll && loaded">
+        <template v-if="showAll">
           <h1 class="td-project" data-tauri-drag-region>{{ t("todosWin.allTodos") }}</h1>
-          <p class="td-path" data-tauri-drag-region>
+          <p v-if="snapshotReady" class="td-path" data-tauri-drag-region>
             {{
               allModel.localOnlyCount
                 ? t("todosWin.allSummaryLocalOnly", {
@@ -1735,6 +1973,7 @@ onBeforeUnmount(() => {
               type="button"
               class="td-menu-item td-menu-danger"
               role="menuitem"
+              :disabled="!canRemoveProject"
               @click="askRemoveProject"
             >
               {{ t("todosWin.menu.removeFromCloud") }}
@@ -1745,11 +1984,12 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="td-body">
-      <div v-if="!loaded" class="empty">
-        <span class="spinner" />
+      <p v-if="!loaded && loadError" class="td-attachment-error" role="alert">{{ loadError }}</p>
+      <div v-else-if="!snapshotReady && (showAll || !projects.length)" class="td-loading" role="status">
+        <span class="spinner" :aria-label="t('common.loading')" />
       </div>
 
-      <div v-else-if="!projects.length" class="empty">
+      <div v-else-if="showAll && !projects.length && !allGroups.length" class="empty">
         <p class="empty-title">{{ t("todosWin.noProjects") }}</p>
         <p class="empty-hint">{{ t("todosWin.noProjectsHint") }}</p>
       </div>
@@ -1774,11 +2014,12 @@ onBeforeUnmount(() => {
             :is-completing="isCompleting"
             :relative-time="relativeTime"
             :file-drop-active="fileDropTarget === `all-new:${g.key}`"
-            :just-added-id="justAddedId"
+            :drafts="allDrafts"
+            :just-added-id="justAdded?.projectKey === g.key ? justAdded.todoId : null"
             @open-project="openProject"
             @complete-check="onPendingCheck"
             @open-thread="openThreadIn"
-            @added="onAllProjectAdded"
+            @submit="submitAllDraft"
           />
           <button
             v-if="allView.hidden"
@@ -1810,11 +2051,12 @@ onBeforeUnmount(() => {
                   :is-completing="isCompleting"
                   :relative-time="relativeTime"
                   :file-drop-active="fileDropTarget === `all-new:${g.key}`"
-                  :just-added-id="justAddedId"
+                  :drafts="allDrafts"
+                  :just-added-id="justAdded?.projectKey === g.key ? justAdded.todoId : null"
                   @open-project="openProject"
                   @complete-check="onPendingCheck"
                   @open-thread="openThreadIn"
-                  @added="onAllProjectAdded"
+                  @submit="submitAllDraft"
                 />
               </div>
             </div>
@@ -1829,11 +2071,12 @@ onBeforeUnmount(() => {
                 :is-completing="isCompleting"
                 :relative-time="relativeTime"
                 :file-drop-active="fileDropTarget === `all-new:${g.key}`"
-                :just-added-id="justAddedId"
+                :drafts="allDrafts"
+                :just-added-id="justAdded?.projectKey === g.key ? justAdded.todoId : null"
                 @open-project="openProject"
                 @complete-check="onPendingCheck"
                 @open-thread="openThreadIn"
-                @added="onAllProjectAdded"
+                @submit="submitAllDraft"
               />
             </template>
           </template>
@@ -1848,409 +2091,63 @@ onBeforeUnmount(() => {
         </svg>
         <span>{{ t("todosWin.cloudOnlyNote", { name: selectedLabel.name }) }}</span>
       </p>
-      <div v-if="!entries.length" class="empty" :class="{ compact: history.length }">
+      <div v-if="!loaded" class="td-loading" :class="{ compact: showHistory }" role="status">
+        <span class="spinner" :aria-label="t('common.loading')" />
+      </div>
+      <div v-else-if="!entries.length" class="empty" :class="{ compact: showHistory }">
         <p class="empty-title">{{ t("todosWin.empty") }}</p>
         <p class="empty-hint">{{ t("todosWin.emptyHint") }}</p>
       </div>
 
       <ul v-else class="td-list">
-        <li
+        <TodoListRow
           v-for="(e, i) in entries"
           :key="e.id"
-          class="td-row"
-          :class="{
-            dragging: dragIndex === i,
-            completing: isCompleting(e.id),
-            selected: selectedTodoId === e.id,
-            'file-drop-target': fileDropTarget === e.id,
-            'attachment-busy': isAttachmentBusy(e.id),
-          }"
-          :data-todo-file-drop="e.id"
-          :data-todo-row-id="e.id"
-          tabindex="0"
-          :aria-label="e.text"
-          @click="selectTodo(e.id, true)"
-          @focus="selectTodo(e.id)"
-          @pointerdown.capture="selectTodo(e.id)"
-          @pointerenter="onSortPointerEnter(i)"
-        >
-          <!-- 手柄列始终占位，与历史行复选框对齐。 -->
-          <span
-            class="td-handle-slot"
-            :class="{ active: entries.length > 1 }"
-          >
-            <span
-              v-if="entries.length > 1"
-              class="td-handle"
-              :title="t('todosWin.dragHint')"
-              @pointerdown="onSortPointerDown(i, $event)"
-            >
-              <svg viewBox="0 0 10 14" aria-hidden="true">
-                <circle cx="3" cy="3" r="1.1" fill="currentColor" />
-                <circle cx="7" cy="3" r="1.1" fill="currentColor" />
-                <circle cx="3" cy="7" r="1.1" fill="currentColor" />
-                <circle cx="7" cy="7" r="1.1" fill="currentColor" />
-                <circle cx="3" cy="11" r="1.1" fill="currentColor" />
-                <circle cx="7" cy="11" r="1.1" fill="currentColor" />
-              </svg>
-            </span>
-          </span>
-
-          <button
-            type="button"
-            class="td-check"
-            :class="{ checked: isCompleting(e.id) }"
-            :aria-label="
-              isCompleting(e.id) ? t('todosWin.undoComplete') : t('todosWin.complete')
-            "
-            :aria-pressed="isCompleting(e.id)"
-            @click.stop="onPendingCheck(e.id)"
-          >
-            <svg v-if="isCompleting(e.id)" viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="8" cy="8" r="7" fill="currentColor" />
-              <path
-                d="M5 8.2 L7.1 10.3 L11.2 5.8"
-                fill="none"
-                stroke="#fff"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <svg v-else viewBox="0 0 16 16" aria-hidden="true">
-              <circle
-                cx="8"
-                cy="8"
-                r="6.25"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.4"
-              />
-            </svg>
-          </button>
-
-          <div class="td-main">
-            <div class="td-top">
-              <textarea
-                v-if="editingId === e.id"
-                :ref="setEditInputRef"
-                v-model="editText"
-                class="td-edit"
-                rows="1"
-                :disabled="editSaving"
-                :aria-label="t('todosWin.editLabel')"
-                @click.stop
-                @keydown="onEditKeydown"
-                @input="onEditInput"
-              />
-              <span v-else class="td-text">{{ e.text }}</span>
-              <button
-                v-if="confirmDeleteId === e.id"
-                type="button"
-                class="td-del-confirm"
-                @click.stop="removeEntry(e.id)"
-              >
-                {{ t("todosWin.deleteConfirm") }}
-              </button>
-              <button
-                v-else
-                type="button"
-                class="td-del"
-                :title="t('todosWin.delete')"
-                :aria-label="t('todosWin.delete')"
-                @click.stop="removeEntry(e.id)"
-              >
-                <svg viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M3 3 L9 9 M9 3 L3 9"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                  />
-                </svg>
-              </button>
-            </div>
-            <button
-              v-if="e.waiting"
-              type="button"
-              class="td-waiting-line"
-              :title="e.waiting.question"
-              @click.stop="openThread(e.id)"
-            >
-              <span class="td-waiting-tag">
-                {{ t("todosWin.thread.waitingTag") }}<template v-if="e.waiting.open > 1"> · {{ e.waiting.open }}</template>
-              </span>
-              <span class="td-waiting-question">{{ e.waiting.question }}</span>
-            </button>
-            <TodoAttachmentList
-              :project="selected"
-              :todo-id="e.id"
-              :attachments="e.attachments ?? []"
-              removable
-              :busy="isAttachmentBusy(e.id)"
-              :confirm-remove-id="confirmedAttachmentId(e.id)"
-              :preview-selected-id="previewSelectedAttachmentId(e.id)"
-              @remove="removeTodoAttachment(e, $event)"
-              @cancel-remove="confirmAttachmentRemoval = null"
-              @preview-started="startTodoPreview(e.id, $event)"
-            />
-            <p
-              v-if="attachmentRowErrors[e.id]"
-              class="td-attachment-error td-row-attachment-error"
-              role="alert"
-            >
-              {{ attachmentRowErrors[e.id] }}
-            </p>
-            <div class="td-meta">
-              <span
-                class="td-time-anchor"
-                @mouseenter="timeTipId = `p-${e.id}`"
-                @mouseleave="timeTipId = null"
-              >
-                <span class="td-time">{{ relativeTime(e.createdAtMs) }}</span>
-                <span
-                  v-show="timeTipId === `p-${e.id}` && e.createdAtMs"
-                  class="td-time-tip"
-                  role="tooltip"
-                >
-                  {{ absoluteTime(e.createdAtMs) }}
-                </span>
-              </span>
-              <span v-if="agentLabel(e.agentKind)" class="td-source">
-                · {{ t("todosWin.createdBy", { agent: agentLabel(e.agentKind) }) }}
-              </span>
-              <template v-if="liveClaim(e)">
-                <TodoClaimBadge
-                  class="td-claim"
-                  :agent="liveClaim(e)!.agentKind"
-                  :title="
-                    t('todosWin.claimedTitle', {
-                      agent: claimAgent(liveClaim(e)!),
-                      time: absoluteTime(liveClaim(e)!.leaseUntilMs),
-                    })
-                  "
-                />
-                <button
-                  type="button"
-                  class="td-claim-release"
-                  :title="t('todosWin.releaseClaimTitle')"
-                  @click.stop="releaseClaim(e)"
-                >
-                  {{ t("todosWin.releaseClaim") }}
-                </button>
-              </template>
-              <button
-                v-if="e.reminderOnly"
-                type="button"
-                class="td-reminder-tag"
-                :title="t('todosWin.reminderOnlyOn')"
-                :aria-pressed="true"
-                @click.stop="toggleReminderOnly(e)"
-              >
-                {{ t("todosWin.reminderOnly") }}
-              </button>
-              <span
-                v-if="createdOn(e.id) !== null"
-                class="td-origin"
-                :title="t('todosWin.createdOn', { device: createdOn(e.id) })"
-              >
-                ·
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path :d="LAPTOP_PATH" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
-                {{ createdOn(e.id) }}
-              </span>
-              <span v-if="attachmentHint(e)" class="td-att-hint">{{ attachmentHint(e) }}</span>
-              <button
-                type="button"
-                class="td-copy"
-                :class="{ done: copiedId === e.id }"
-                :title="
-                  copiedId === e.id ? t('todosWin.copied') : t('todosWin.copy')
-                "
-                :aria-label="
-                  copiedId === e.id ? t('todosWin.copied') : t('todosWin.copy')
-                "
-                @click.stop="copyTodoText(e.id, editingId === e.id ? editText : e.text)"
-              >
-                <svg
-                  v-if="copiedId === e.id"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M2.5 6.2 L5 8.7 L9.5 3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <svg v-else viewBox="0 0 12 12" aria-hidden="true">
-                  <rect
-                    x="4"
-                    y="4"
-                    width="6"
-                    height="6"
-                    rx="1.2"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                  />
-                  <path
-                    d="M3 8 V3.2 A1.2 1.2 0 0 1 4.2 2 H8"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                    stroke-linecap="round"
-                  />
-                </svg>
-              </button>
-              <!-- Edit (right of copy) → becomes Save + Cancel while editing. -->
-              <template v-if="editingId === e.id">
-                <button
-                  type="button"
-                  class="td-edit-action td-edit-save"
-                  :disabled="editSaving || !editText.trim()"
-                  @click.stop="commitEdit"
-                >
-                  {{ t("todosWin.save") }}
-                </button>
-                <button
-                  type="button"
-                  class="td-edit-action td-edit-cancel"
-                  :disabled="editSaving"
-                  @click.stop="cancelEdit"
-                >
-                  {{ t("todosWin.editCancel") }}
-                </button>
-              </template>
-              <button
-                v-else
-                type="button"
-                class="td-edit-btn"
-                :title="t('todosWin.edit')"
-                :aria-label="t('todosWin.edit')"
-                :disabled="isCompleting(e.id)"
-                @click.stop="beginEdit(e)"
-              >
-                <svg viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M8.4 1.6 L10.4 3.6 L4.2 9.8 L2 10 L2.2 7.8 Z"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                    stroke-linejoin="round"
-                  />
-                  <path
-                    d="M7.3 2.7 L9.3 4.7"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                    stroke-linecap="round"
-                  />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="td-edit-btn td-attach-btn"
-                :title="t('todosWin.addAttachment')"
-                :aria-label="t('todosWin.addAttachment')"
-                :disabled="isCompleting(e.id) || isAttachmentBusy(e.id)"
-                @click.stop="chooseTodoFiles(e)"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                </svg>
-              </button>
-              <!-- Thread (spec todo-collaboration D7): opens the panel; shows how much is written there. -->
-              <button
-                type="button"
-                class="td-edit-btn td-thread-chip"
-                :class="{ has: (e.thread?.length ?? 0) > 0, open: threadTodoId === e.id }"
-                :title="t('todosWin.thread.open')"
-                :aria-label="t('todosWin.thread.open')"
-                :aria-pressed="threadTodoId === e.id"
-                @click.stop="toggleThread(e.id)"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                </svg>
-                <span v-if="e.thread?.length" class="td-thread-count">{{ e.thread.length }}</span>
-              </button>
-              <!-- Reminder only (spec todo-collaboration D18): off here, the tag above turns it off again. -->
-              <button
-                v-if="!e.reminderOnly"
-                type="button"
-                class="td-edit-btn td-remind-btn"
-                :title="t('todosWin.reminderOnlyOff')"
-                :aria-label="t('todosWin.reminderOnly')"
-                :aria-pressed="false"
-                :disabled="isCompleting(e.id)"
-                @click.stop="toggleReminderOnly(e)"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-                </svg>
-              </button>
-              <!-- 创建 Agent 任务（spec gui-agent-task-launch G12）：带该项目 + 该待办打开新建任务窗口。 -->
-              <button
-                v-if="newTaskSupported && !selectedCloudOnly"
-                type="button"
-                class="td-newtask"
-                :title="t('todosWin.newTask')"
-                :aria-label="t('todosWin.newTask')"
-                :disabled="isCompleting(e.id)"
-                @click.stop="createTaskFrom(e)"
-              >
-                <svg viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M3.2 1.8 L9.8 6 L3.2 10.2 Z"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </button>
-            </div>
-          </div>
-          <div
-            v-if="fileDropTarget === e.id"
-            class="td-file-drop-overlay"
-            aria-hidden="true"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <path d="M12 16V5M8 9l4-4 4 4" />
-              <path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
-            </svg>
-            <span>{{ t("todosWin.dropOnTodo") }}</span>
-          </div>
-        </li>
+          :entry="e"
+          :relative-time="relativeTime"
+          :project="selected"
+          :index="i"
+          :sortable="entries.length > 1"
+          :dragging="dragIndex === i"
+          :completing="isCompleting(e.id)"
+          :selected="selectedTodoId === e.id"
+          :drop-target="fileDropTarget === e.id"
+          :attachment-busy="isAttachmentBusy(e.id)"
+          :attachment-error="attachmentRowErrors[e.id]"
+          :confirm-remove-id="confirmedAttachmentId(e.id)"
+          :preview-selected-id="previewSelectedAttachmentId(e.id)"
+          :attachment-hint="attachmentHint(e)"
+          :confirm-delete="confirmDeleteId === e.id"
+          :edit-text="editingId === e.id ? editText : undefined"
+          :edit-saving="editingId === e.id && editSaving"
+          :set-edit-input-ref="setEditInputRef"
+          :claim="liveClaim(e)"
+          :origin="createdOn(e.id)"
+          :copied="copiedId === e.id"
+          :thread-open="threadTodoId === e.id"
+          :can-create-task="newTaskSupported && !selectedCloudOnly"
+          :agent-label="agentLabel"
+          @select="selectTodo"
+          @sort-start="onSortPointerDown"
+          @sort-enter="onSortPointerEnter"
+          @check="onPendingCheck"
+          @remove="removeEntry"
+          @copy="copyTodoText"
+          @edit="beginEdit"
+          @update:edit-text="onEditInput"
+          @edit-keydown="onEditKeydown"
+          @save="commitEdit"
+          @cancel="cancelEdit"
+          @attach="chooseTodoFiles"
+          @remove-attachment="removeTodoAttachment"
+          @cancel-remove="confirmAttachmentRemoval = null"
+          @preview="startTodoPreview"
+          @release="releaseClaim"
+          @toggle-reminder="toggleReminderOnly"
+          @open-thread="openThread"
+          @toggle-thread="toggleThread"
+          @create-task="createTaskFrom"
+        />
       </ul>
 
       <!-- 清空（第 18 轮定案：列表区末尾、历史区上方，紧邻其作用对象、远离新增行；
@@ -2262,12 +2159,14 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 执行历史折叠区：执行出队 + GUI 勾选完成；可一键恢复回队列末尾。 -->
-      <section v-if="history.length" class="td-hist">
+      <section v-if="showHistory" class="td-hist">
         <div class="td-hist-head">
-          <button type="button" class="td-hist-toggle" @click="histOpen = !histOpen">
+          <button type="button" class="td-hist-toggle" :aria-expanded="histOpen" @click="toggleHistory">
             <span class="td-hist-caret" :class="{ open: histOpen }">▸</span>
             <span>{{ t("todosWin.historyTitle") }}</span>
-            <span class="td-hist-count">{{ history.length }}</span>
+            <span v-if="historyCount || (histOpen && historyEntries)" class="td-hist-count">
+              {{ historyCount }}
+            </span>
           </button>
           <div class="td-hist-side">
             <span v-if="selectedSync" class="td-hist-shared">
@@ -2275,7 +2174,7 @@ onBeforeUnmount(() => {
               {{ t("todosWin.historyShared") }}
             </span>
             <button
-              v-if="histOpen"
+              v-if="histOpen && historyCount"
               type="button"
               class="td-clear"
               @click="askClear('history')"
@@ -2284,134 +2183,33 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+        <p v-if="histOpen && historyError" class="td-attachment-error" role="alert">{{ historyError }}</p>
         <ul v-if="histOpen" class="td-list td-hist-list">
-          <li v-for="h in history" :key="h.id" class="td-row td-hist-row">
-            <!-- 与待办行手柄列同宽留白，复选框上下对齐。 -->
-            <span class="td-handle-slot" />
-            <button
-              type="button"
-              class="td-check td-check-hist"
-              :aria-label="t('todosWin.restore')"
-              @click.stop="restoreEntry(h.id)"
-            >
-              <!-- 默认：实心已勾选；hover：同尺寸圆内换成恢复图标 + 蓝色 tint。 -->
-              <svg class="td-check-done" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="8" cy="8" r="7" fill="currentColor" />
-                <path
-                  d="M5 8.2 L7.1 10.3 L11.2 5.8"
-                  fill="none"
-                  stroke="#fff"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <svg class="td-check-restore" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="8" cy="8" r="7" fill="currentColor" />
-                <!-- Restore glyph inset inside the disc so it does not fill the circle. -->
-                <path
-                  d="M7 5.1 L5.4 6.8 L7 8.5 M5.4 6.8 H9.6 A2.1 2.1 0 0 1 9.6 11 H7.4"
-                  fill="none"
-                  stroke="#fff"
-                  stroke-width="1.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </button>
-            <div class="td-main">
-              <div class="td-top">
-                <span class="td-text">{{ h.text }}</span>
-              </div>
-              <TodoAttachmentList
-                :project="selected"
-                :todo-id="h.id"
-                :attachments="h.attachments ?? []"
-                :preview-selected-id="previewSelectedAttachmentId(h.id)"
-                @preview-started="startTodoPreview(h.id, $event)"
-              />
-              <div class="td-meta">
-                <span
-                  class="td-time-anchor"
-                  @mouseenter="timeTipId = `h-${h.id}`"
-                  @mouseleave="timeTipId = null"
-                >
-                  <span class="td-time">{{ relativeTime(h.doneAtMs) }}</span>
-                  <span
-                    v-show="timeTipId === `h-${h.id}` && h.doneAtMs"
-                    class="td-time-tip"
-                    role="tooltip"
-                  >
-                    {{ absoluteTime(h.doneAtMs) }}
-                  </span>
-                </span>
-                <span v-if="agentLabel(h.agentKind)" class="td-source">
-                  · {{ agentLabel(h.agentKind) }}
-                </span>
-                <span v-if="doneByLabel(h)" class="td-source">
-                  · {{ doneByLabel(h) }}
-                </span>
-                <span v-if="doneOn(h.id) !== null" class="td-origin">
-                  ·
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><path :d="LAPTOP_PATH" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
-                  {{ doneOn(h.id) }}
-                </span>
-                <button
-                  type="button"
-                  class="td-copy"
-                  :class="{ done: copiedId === h.id }"
-                  :title="
-                    copiedId === h.id ? t('todosWin.copied') : t('todosWin.copy')
-                  "
-                  :aria-label="
-                    copiedId === h.id ? t('todosWin.copied') : t('todosWin.copy')
-                  "
-                  @click.stop="copyTodoText(h.id, h.text)"
-                >
-                  <svg
-                    v-if="copiedId === h.id"
-                    viewBox="0 0 12 12"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M2.5 6.2 L5 8.7 L9.5 3.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                  <svg v-else viewBox="0 0 12 12" aria-hidden="true">
-                    <rect
-                      x="4"
-                      y="4"
-                      width="6"
-                      height="6"
-                      rx="1.2"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.2"
-                    />
-                    <path
-                      d="M3 8 V3.2 A1.2 1.2 0 0 1 4.2 2 H8"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.2"
-                      stroke-linecap="round"
-                    />
-                  </svg>
-                </button>
-              </div>
-            </div>
+          <li v-if="!historyEntries && !historyError" class="td-hist-loading" role="status">
+            <span class="spinner" /> {{ t("common.loading") }}
           </li>
+          <TodoListRow
+            v-for="h in historyEntries"
+            v-memo="[h, selected, copiedId === h.id, previewSelectedAttachmentId(h.id), doneOn(h.id)]"
+            :key="h.id"
+            :entry="h"
+            :relative-time="relativeTime"
+            :project="selected"
+            :preview-selected-id="previewSelectedAttachmentId(h.id)"
+            :origin="doneOn(h.id)"
+            :copied="copiedId === h.id"
+            :agent-label="agentLabel"
+            @restore="restoreEntry"
+            @copy="copyTodoText"
+            @preview="startTodoPreview"
+          />
         </ul>
       </section>
       </template>
     </div>
 
     <footer
-      v-if="projects.length && !showAll"
+      v-if="selected && !showAll && (projects.length || loaded)"
       class="td-footer"
       @pointerdown="selectedTodoId = null"
     >
@@ -2528,13 +2326,13 @@ onBeforeUnmount(() => {
             confirmKind === "removeProject"
               ? t("todosWin.removeProjectDesc", {
                   todos: entries.length,
-                  history: cloudHistoryCount ?? history.length,
+                  history: cloudHistoryCount ?? historyCount,
                 })
               : confirmKind === "todos"
                 ? t("todosWin.clearDesc", { n: entries.length })
                 : cloudHistoryCount !== null
                   ? t("todosWin.clearHistDescCloud", { n: cloudHistoryCount })
-                  : t("todosWin.clearHistDesc", { n: history.length })
+                  : t("todosWin.clearHistDesc", { n: historyCount })
           }}
         </p>
         <p v-if="confirmKind === 'todos' && cloudHistoryCount !== null">
@@ -2551,7 +2349,7 @@ onBeforeUnmount(() => {
           >
             {{ t("todosWin.confirmCancel") }}
           </button>
-          <button type="button" class="td-btn td-btn-danger" @click="doConfirmedClear">
+          <button type="button" class="td-btn td-btn-danger" :disabled="confirmKind === 'removeProject' && !canRemoveProject" @click="doConfirmedClear">
             {{ confirmKind === "removeProject" ? t("todosWin.removeProjectOk") : t("todosWin.clearOk") }}
           </button>
         </div>
@@ -2783,6 +2581,7 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   padding: 12px 14px;
 }
+.td-loading,
 .empty {
   display: flex;
   flex-direction: column;
@@ -2824,426 +2623,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
 }
-.td-row {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm, 8px);
-  background: var(--bg-elevated);
-  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
-}
-.td-row.file-drop-target {
-  border-color: color-mix(in srgb, #0a84ff 72%, transparent);
-  background: color-mix(in srgb, #0a84ff 7%, var(--bg-elevated));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #0a84ff 22%, transparent);
-}
-.td-row.selected {
-  border-color: color-mix(in srgb, #0a84ff 48%, transparent);
-  background: color-mix(in srgb, #0a84ff 7%, var(--bg-elevated));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #0a84ff 12%, transparent);
-  outline: none;
-}
-.td-row:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-.td-row.dragging {
-  opacity: 0.55;
-  border-style: dashed;
-  border-color: var(--control-border);
-}
-.td-row.completing .td-text {
-  text-decoration: line-through;
-  color: var(--text-secondary);
-  opacity: 0.72;
-}
-.td-row.completing .td-meta {
-  opacity: 0.55;
-}
-
-/* 手柄列固定宽度：历史行同宽留白，上下复选框对齐。 */
-.td-handle-slot {
-  flex: 0 0 14px;
-  width: 14px;
-  height: 20px;
-  margin: 1px -2px 0 -4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.td-handle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 20px;
-  color: var(--text-secondary);
-  opacity: 0.55;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-.td-handle:active {
-  cursor: grabbing;
-}
-.td-row:hover .td-handle,
-.td-row.selected .td-handle {
-  opacity: 1;
-}
-.td-handle svg {
-  width: 10px;
-  height: 14px;
-}
-
-/* 圆形复选框。 */
-.td-check {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-top: 1px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.td-check:hover {
-  color: #0a84ff;
-}
-.td-check.checked {
-  color: #0a84ff;
-}
-.td-check svg {
-  width: 16px;
-  height: 16px;
-  display: block;
-}
-.td-check-hist {
-  /* Solid checked disc, slightly muted; same 16px glyph size for both states. */
-  color: color-mix(in srgb, var(--text-secondary) 55%, transparent);
-  position: relative;
-  border-radius: 50%;
-}
-.td-check-hist .td-check-done,
-.td-check-hist .td-check-restore {
-  width: 16px;
-  height: 16px;
-}
-.td-check-hist .td-check-done {
-  display: block;
-}
-.td-check-hist .td-check-restore {
-  display: none;
-}
-/* Hover: same circle size, only icon + blue tint on the solid fill — no bg plate. */
-.td-check-hist:hover {
-  color: color-mix(in srgb, #0a84ff 72%, var(--text-secondary));
-  background: transparent;
-}
-.td-check-hist:hover .td-check-done {
-  display: none;
-}
-.td-check-hist:hover .td-check-restore {
-  display: block;
-}
-
-.td-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.td-top {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.td-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-/* Inline edit field: control look; height driven by JS (min ~2 lines, max ~6). */
-.td-edit {
-  flex: 1 1 auto;
-  min-width: 0;
-  /* Do not set CSS min-height here — it clamps scrollHeight and blocks auto-grow. */
-  max-height: 132px;
-  height: 48px; /* initial floor before first JS measure */
-  resize: none;
-  overflow-y: auto;
-  margin: -2px 0 0;
-  padding: 6px 8px;
-  border: var(--hairline) solid color-mix(in srgb, #0a84ff 50%, var(--control-border));
-  border-radius: 7px;
-  background: var(--control-bg);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  box-sizing: border-box;
-  box-shadow: var(--clickable-shadow);
-}
-.td-edit:focus,
-.td-edit:focus-visible {
-  outline: none;
-  border-color: color-mix(in srgb, #0a84ff 70%, var(--control-border));
-  box-shadow: var(--focus-ring), var(--clickable-shadow);
-}
-/* Pencil — same hover-only visibility as .td-copy (right of copy). */
-.td-edit-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  opacity: 0;
-  cursor: pointer;
-}
-.td-row:hover .td-edit-btn,
-.td-row.selected .td-edit-btn {
-  opacity: 0.75;
-}
-.td-edit-btn:hover:not(:disabled),
-.td-edit-btn:focus-visible:not(:disabled) {
-  opacity: 1;
-  color: #0a84ff;
-  background: color-mix(in srgb, #0a84ff 14%, transparent);
-}
-.td-edit-btn:disabled {
-  opacity: 0;
-  cursor: default;
-}
-.td-row:hover .td-edit-btn:disabled,
-.td-row.selected .td-edit-btn:disabled {
-  opacity: 0.3;
-}
-.td-edit-btn svg {
-  width: 12px;
-  height: 12px;
-}
-/* 创建 Agent 任务 ▶：编辑右侧，同 hover-only 交互；绿色 tint 区分「执行」语义。 */
-.td-newtask {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  opacity: 0;
-  cursor: pointer;
-}
-.td-row:hover .td-newtask,
-.td-row.selected .td-newtask {
-  opacity: 0.75;
-}
-.td-newtask:hover:not(:disabled),
-.td-newtask:focus-visible:not(:disabled) {
-  opacity: 1;
-  color: #30d158;
-  background: color-mix(in srgb, #30d158 14%, transparent);
-}
-.td-newtask:disabled {
-  opacity: 0;
-  cursor: default;
-}
-.td-row:hover .td-newtask:disabled,
-.td-row.selected .td-newtask:disabled {
-  opacity: 0.3;
-}
-.td-newtask svg {
-  width: 12px;
-  height: 12px;
-}
-/* Save / Cancel replace the edit control while a row is being edited. */
-.td-edit-action {
-  flex: 0 0 auto;
-  appearance: none;
-  height: 18px;
-  padding: 0 7px;
-  border: var(--hairline) solid var(--control-border);
-  border-radius: 5px;
-  background: var(--control-bg);
-  color: var(--text-primary);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.td-edit-action:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.td-edit-save {
-  border-color: transparent;
-  background: #0a84ff;
-  color: #fff;
-}
-.td-edit-save:hover:not(:disabled) {
-  background: #0071e3;
-}
-.td-edit-cancel:hover:not(:disabled) {
-  background: var(--control-hover-bg);
-}
-.td-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  min-height: 18px;
-  color: var(--text-muted, #8e8e93);
-  font-size: 11px;
-  line-height: 1.3;
-}
-.td-time-anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-.td-time {
-  cursor: default;
-}
-.td-time-tip {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
-  z-index: 20;
-  width: max-content;
-  max-width: min(280px, calc(100vw - 28px));
-  padding: 5px 8px;
-  border: var(--hairline) solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-overlay);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
-  color: var(--text-primary);
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 1.35;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.td-source {
-  color: var(--text-muted, #8e8e93);
-}
-/* Which Mac a todo came from / was finished on (iCloud mode). */
-.td-origin {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--text-muted, #8e8e93);
-}
-.td-origin svg {
-  width: 11px;
-  height: 11px;
-}
-.td-claim-release,
-.td-reminder-tag {
-  appearance: none;
-  height: 16px;
-  padding: 0 6px;
-  border: var(--hairline) solid var(--control-border);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.td-claim-release:hover,
-.td-claim-release:focus-visible {
-  background: var(--control-hover-bg);
-  color: var(--text-primary);
-}
-/* Reminder for the person only: amber, always visible, click to turn off. */
-.td-reminder-tag {
-  border-color: transparent;
-  background: color-mix(in srgb, #ff9f0a 16%, transparent);
-  color: #c77700;
-  font-weight: 600;
-}
-.td-reminder-tag:hover,
-.td-reminder-tag:focus-visible {
-  background: color-mix(in srgb, #ff9f0a 26%, transparent);
-}
-/* A question waits for the person: the one accent-filled pill on a row, with the question beside it. */
-.td-waiting-tag {
-  appearance: none;
-  flex: 0 0 auto;
-  height: 16px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 5px;
-  background: #0a84ff;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 16px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.td-waiting-tag:hover,
-.td-waiting-tag:focus-visible {
-  background: #0071e3;
-}
-.td-waiting-line {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.4;
-  text-align: left;
-  cursor: pointer;
-}
-.td-waiting-line .td-waiting-tag {
-  cursor: inherit;
-}
-.td-waiting-line:hover .td-waiting-question,
-.td-waiting-line:focus-visible .td-waiting-question {
-  color: var(--text-primary);
-}
-.td-waiting-question {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.td-all-row .td-waiting-tag {
-  margin-left: 6px;
-}
 /* The header's "N waiting for you": jumps to the next such todo. */
 .td-waiting-jump {
   appearance: none;
@@ -3262,116 +2641,6 @@ onBeforeUnmount(() => {
 .td-waiting-jump:hover,
 .td-waiting-jump:focus-visible {
   background: #0071e3;
-}
-/* Speech bubble + how many items the thread holds; visible without hover once there is a thread. */
-.td-thread-chip {
-  width: auto;
-  min-width: 18px;
-  gap: 3px;
-  padding: 0 3px;
-}
-.td-thread-chip.has,
-.td-thread-chip.open {
-  opacity: 0.85;
-}
-.td-thread-chip.open {
-  color: #0a84ff;
-  background: color-mix(in srgb, #0a84ff 14%, transparent);
-}
-.td-thread-count {
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-}
-.td-remind-btn:hover:not(:disabled),
-.td-remind-btn:focus-visible:not(:disabled) {
-  color: #c77700;
-  background: color-mix(in srgb, #ff9f0a 16%, transparent);
-}
-.td-att-hint {
-  padding: 0 6px;
-  border: var(--hairline) dashed var(--text-tertiary);
-  border-radius: 5px;
-  color: var(--text-secondary);
-}
-
-/* 复制正文：跟在 meta 文字后，仅行 hover 出现；成功后短暂勾号反馈。 */
-.td-copy {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  opacity: 0;
-  cursor: pointer;
-}
-.td-row:hover .td-copy,
-.td-row.selected .td-copy {
-  opacity: 0.75;
-}
-.td-copy:hover {
-  opacity: 1;
-  background: color-mix(in srgb, #0a84ff 14%, transparent);
-  color: #0a84ff;
-}
-.td-copy.done {
-  opacity: 1;
-  color: #30d158;
-}
-.td-copy svg {
-  width: 12px;
-  height: 12px;
-}
-.td-del {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-top: 1px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  opacity: 0;
-}
-.td-row:hover .td-del,
-.td-row.selected .td-del {
-  opacity: 1;
-}
-.td-del:hover {
-  background: color-mix(in srgb, #ff453a 14%, transparent);
-  color: #ff453a;
-}
-.td-del svg {
-  width: 12px;
-  height: 12px;
-}
-/* 二次确认态：✕ 变红色文字按钮，再点才真正删除。 */
-.td-del-confirm {
-  flex: 0 0 auto;
-  margin-top: 1px;
-  padding: 1px 8px;
-  border: 1px solid color-mix(in srgb, #ff453a 45%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, #ff453a 12%, transparent);
-  color: #ff453a;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.td-del-confirm:hover {
-  background: color-mix(in srgb, #ff453a 22%, transparent);
 }
 .td-footer {
   flex: 0 0 auto;
@@ -3490,6 +2759,7 @@ onBeforeUnmount(() => {
   color: #ff453a;
 }
 /* 空态与历史并存时不再全高居中。 */
+.td-loading.compact,
 .empty.compact {
   height: auto;
   padding: 28px 0 20px;
@@ -3612,16 +2882,22 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 600;
 }
+.td-hist-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.td-hist-loading .spinner {
+  width: 14px;
+  height: 14px;
+}
 .td-hist-list {
   margin-top: 8px;
 }
-.td-hist-row {
-  opacity: 0.78;
-}
-.td-hist-row .td-text {
-  color: var(--text-secondary);
-}
-.td-file-drop-overlay,
+.td-body :deep(.td-file-drop-overlay),
 .td-add-drop-overlay {
   position: absolute;
   inset: 2px;
@@ -3640,7 +2916,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
   box-shadow: 0 5px 18px color-mix(in srgb, #0a84ff 15%, transparent);
 }
-.td-file-drop-overlay svg,
+.td-body :deep(.td-file-drop-overlay svg),
 .td-add-drop-overlay svg {
   width: 18px;
   height: 18px;
@@ -3652,9 +2928,6 @@ onBeforeUnmount(() => {
   inset: -4px;
   border-radius: 9px;
   background: color-mix(in srgb, var(--control-bg) 84%, #0a84ff 16%);
-}
-.td-row-attachment-error {
-  margin-top: 2px;
 }
 .td-composer-attachments {
   display: flex;
@@ -3681,12 +2954,6 @@ onBeforeUnmount(() => {
 .td-attach-picker svg {
   width: 14px;
   height: 14px;
-}
-.td-attach-btn {
-  width: auto;
-  min-width: 24px;
-  padding: 0 4px;
-  font-size: 12px;
 }
 /* ===== 清空确认模态（与历史窗口 .overlay/.dialog 同构） ===== */
 .td-overlay {

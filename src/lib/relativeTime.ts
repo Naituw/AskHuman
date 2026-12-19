@@ -2,9 +2,18 @@
 
 export type Translate = (key: string, named?: Record<string, unknown>) => string;
 
+let fullDateTime: Intl.DateTimeFormat | undefined;
+const shortDates = new Map<string, Intl.DateTimeFormat | null>();
+
 /** The full date and time, for a tooltip. */
 export function absoluteTimeLabel(ms: number): string {
-  return ms ? new Date(ms).toLocaleString() : "";
+  if (!ms) return "";
+  // Match Date.toLocaleString()'s default date and time fields in the system locale.
+  fullDateTime ??= new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric",
+  });
+  return fullDateTime.format(ms);
 }
 
 /** How long ago `ms` was, in the largest unit that fits; a date once it is a week old. */
@@ -29,14 +38,19 @@ export function relativeTimeLabel(ms: number, t: Translate, locale: string, now 
   }
   const day = Math.floor(hr / 24);
   if (day < 7) return t("todosWin.time.daysAgo", { n: day });
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      month: "numeric",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(d);
-  } catch {
-    return d.toLocaleString();
+  let formatter = shortDates.get(locale);
+  if (formatter === undefined) {
+    try {
+      formatter = new Intl.DateTimeFormat(locale, {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      formatter = null;
+    }
+    shortDates.set(locale, formatter);
   }
+  return formatter ? formatter.format(d) : absoluteTimeLabel(ms);
 }

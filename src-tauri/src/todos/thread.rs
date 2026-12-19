@@ -16,7 +16,9 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::{load_at, lock_at, store_at, Actor, DoneTodoEntry, Refusal, TodoEntry, TodoFile};
+use super::{
+    load_at, lock_at, snapshot_at, store_at, Actor, DoneTodoEntry, Refusal, TodoEntry, TodoFile,
+};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, QuestionAnswer};
 
 /// Items one todo's thread holds. A thread this long is a conversation that belongs in an Agent's own
@@ -153,7 +155,7 @@ impl Serialize for ThreadBody {
 impl<'de> Deserialize<'de> for ThreadBody {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        Ok(match serde_json::from_value::<KnownBody>(value.clone()) {
+        Ok(match KnownBody::deserialize(&value) {
             Ok(KnownBody::Note(note)) => Self::Note(note),
             Ok(KnownBody::Question(asked)) => Self::Question(asked),
             Err(_) => Self::Unknown(value),
@@ -429,19 +431,16 @@ pub fn write_note_at(
     now_ms: u64,
 ) -> Result<Appended, ThreadError> {
     let text = clean_text(text)?;
-    let before = super::list_at(path, project)
-        .into_iter()
-        .find(|entry| entry.id == todo_id)
-        .ok_or(ThreadError::NotFound)?;
-    // Refuse before copying any file: a refused note must leave no attachment behind.
-    if let Some(refusal) = before.refusal_for(by, now_ms) {
-        return Err(ThreadError::Refused(refusal));
-    }
-    if before.thread.len() >= MAX_ITEMS {
-        return Err(ThreadError::Full { limit: MAX_ITEMS });
-    }
     let mut files = Vec::new();
     if !raw_paths.is_empty() {
+        // Refuse before copying any file. Plain notes are checked by append_at under the lock.
+        let before = super::pending_for_edit_at(path, lock, project, todo_id).map_err(on_thread)?;
+        if let Some(refusal) = before.refusal_for(by, now_ms) {
+            return Err(ThreadError::Refused(refusal));
+        }
+        if before.thread.len() >= MAX_ITEMS {
+            return Err(ThreadError::Full { limit: MAX_ITEMS });
+        }
         let updated = super::update_attachment_ids_at(
             path,
             lock,
@@ -540,6 +539,22 @@ pub fn answer_at(
     reply: &Reply,
     now_ms: u64,
 ) -> Result<Answered, ThreadError> {
+    let _guard = lock_at(lock).ok_or(ThreadError::Persist)?;
+    let data = super::load_checked_at(path).map_err(|_| ThreadError::Persist)?;
+    answer_locked(path, data, project, todo_id, item_id, by, reply, now_ms)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn answer_locked(
+    path: &Path,
+    mut data: TodoFile,
+    project: &str,
+    todo_id: &str,
+    item_id: &str,
+    by: &Actor,
+    reply: &Reply,
+    now_ms: u64,
+) -> Result<Answered, ThreadError> {
     let text = match reply.text.as_deref().map(str::trim) {
         Some("") | None => None,
         Some(text) if text.chars().count() > MAX_TEXT_CHARS => {
@@ -559,8 +574,6 @@ pub fn answer_at(
         return Err(ThreadError::NothingChosen);
     }
 
-    let _guard = lock_at(lock);
-    let mut data = load_at(path);
     let (thread, pending) =
         thread_mut(&mut data, project.trim(), todo_id).ok_or(ThreadError::NotFound)?;
     let item = thread
@@ -636,7 +649,7 @@ pub struct OpenQuestion {
 /// Every question nobody has answered on a queued todo, oldest first. A todo that has left the queue
 /// takes its questions with it: nobody is waiting on them any more.
 pub fn open_questions_at(path: &Path) -> Vec<OpenQuestion> {
-    let data = load_at(path);
+    let data = snapshot_at(path);
     let mut open = Vec::new();
     for (project, entries) in &data.projects {
         for entry in entries {
@@ -741,10 +754,6 @@ pub fn apply_card_answer_at(
     if result.action != ChannelAction::Send {
         return None;
     }
-    let Some(project) = project_for_card(&load_at(path), raised_for, &card.todo_id, &card.item_id)
-    else {
-        return Some(Err(ThreadError::NotFound));
-    };
     let given = result.answers.first();
     let has_attachments =
         given.is_some_and(|answer| !answer.images.is_empty() || !answer.files.is_empty());
@@ -771,16 +780,30 @@ pub fn apply_card_answer_at(
     if said_nothing && has_attachments {
         reply.text = Some(ATTACHMENTS_ONLY.to_string());
     }
-    let answered = answer_at(
-        path,
-        lock,
-        &project,
-        &card.todo_id,
-        &card.item_id,
-        &Actor::Human,
-        &reply,
-        now_ms,
-    );
+    // Resolve replicas and record the answer in the same transaction. Files are staged afterwards.
+    let (project, answered) = {
+        let Some(_guard) = lock_at(lock) else {
+            return Some(Err(ThreadError::Persist));
+        };
+        let Ok(data) = super::load_checked_at(path) else {
+            return Some(Err(ThreadError::Persist));
+        };
+        let Some(project) = project_for_card(&data, raised_for, &card.todo_id, &card.item_id)
+        else {
+            return Some(Err(ThreadError::NotFound));
+        };
+        let answered = answer_locked(
+            path,
+            data,
+            &project,
+            &card.todo_id,
+            &card.item_id,
+            &Actor::Human,
+            &reply,
+            now_ms,
+        );
+        (project, answered)
+    };
     if answered.is_ok() {
         if let Some(given) = given.filter(|_| has_attachments) {
             if let Err(error) = keep_attachments(path, lock, &project, &card.todo_id, given, now_ms)
@@ -1682,6 +1705,7 @@ mod tests {
             .unwrap();
         let request = card(&id, &asked.item.id);
 
+        super::super::replace_cached_contents(&fixture.path, TodoFile::default());
         let result = sent(picked("Yes", Some("after lunch")));
         let answered = apply_card_answer_at(
             &fixture.path,

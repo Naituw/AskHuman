@@ -29,7 +29,7 @@ const ENTRIES = [
 ];
 
 function mountSearch(entries: SearchEntry[] = ENTRIES) {
-  const open = vi.fn(async (_target: SearchEntry) => {});
+  const open = vi.fn(async (_target: SearchEntry, onReady: () => void) => { onReady(); });
   let search!: ReturnType<typeof useSettingsSearch>;
   const wrapper = mount(
     defineComponent({

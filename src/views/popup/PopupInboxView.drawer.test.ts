@@ -9,7 +9,12 @@ import type { InboxLayout } from "./usePopupCore";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
+  panelImport: undefined as Promise<void> | undefined,
 }));
+vi.mock("./AttachmentPreviewPanel.vue", async original => {
+  await mocks.panelImport;
+  return original<typeof import("./AttachmentPreviewPanel.vue")>();
+});
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
   let listeners = mocks.listeners.get(name);
@@ -64,6 +69,7 @@ describe("the preview as a drawer over the persistent window", () => {
   }
   async function open() {
     (shell().get('.attachments .attachment[data-attachment-index="0"]').element as HTMLElement).click();
+    await vi.dynamicImportSettled();
     await flushPromises();
   }
 
@@ -105,7 +111,20 @@ describe("the preview as a drawer over the persistent window", () => {
     expect(scrim().exists()).toBe(false);
     expect(shell().attributes("data-preview-side")).toBe("closed");
 
-    await open();
+    let release!: () => void;
+    mocks.panelImport = new Promise<void>(resolve => { release = resolve; });
+    (shell().get('.attachments .attachment[data-attachment-index="0"]').element as HTMLElement).click();
+    await flushPromises();
+    try {
+      expect(shell().attributes("data-preview-side")).toBe("closed");
+      expect(calls("popup_inbox_layout").some(call => call.preview)).toBe(false);
+      expect(scrim().exists()).toBe(false);
+      expect(shell().find(".attachment-preview").exists()).toBe(false);
+    } finally {
+      release();
+    }
+    await import("./AttachmentPreviewPanel.vue");
+    await flushPromises();
     expect(shell().attributes("data-preview-side")).toBe("overlay");
     // One column for the answer: the drawer is taken out of the grid and takes its width from the window's allocation.
     expect(shell().element.getAttribute("style")).toContain(`grid-template-columns: ${ANSWER}px;`);

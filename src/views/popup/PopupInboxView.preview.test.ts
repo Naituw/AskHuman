@@ -74,7 +74,11 @@ describe("attachment ownership in the real inbox", () => {
   const memberScope = (id: string) => wrapper.findAllComponents(PopupMember).find(w => w.props("scope").requestId === id)!.props("scope");
   const select = async (id: string) => { emit("popup-inbox-focus", id); await flushPromises(); };
   const end = async (id: string) => { emit("popup-inbox-terminal", { requestId: id, winner: "agent" }); await flushPromises(); };
-  async function open(id: string, index = 0) { pill(id, index).click(); await flushPromises(); }
+  async function open(id: string, index = 0) {
+    pill(id, index).click();
+    await flushPromises();
+    await vi.dynamicImportSettled();
+  }
   async function close() { await panel().get(".attachment-preview-actions button:last-child").trigger("click"); await flushPromises(); }
   async function paint() {
     const callbacks = [...frames.values()]; frames.clear();
@@ -168,6 +172,39 @@ describe("attachment ownership in the real inbox", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the answer visible through a failed import and opens a preview-only layout on retry", async () => {
+    const loading = deferred();
+    const fail = deferred();
+    vi.doMock("./AttachmentPreviewPanel.vue", async () => {
+      loading.resolve();
+      await fail.promise;
+      throw new Error("missing preview chunk");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    intercept = (command, args) => {
+      if (command === "popup_inbox_init") return { recovered: false, presented: true, persistent: true, requests, focusedRequestId: "n1" };
+      if (command === "popup_inbox_layout" && args.preview) return layout(true, 1);
+    };
+    await start();
+    const answer = activeShell().get(".popup-main").element;
+    pill("n2", 0).click();
+    await loading.promise;
+    await flushPromises();
+    expect(wrapper.classes()).not.toContain("preview-only");
+    expect(activeShell().get(".popup-main").element).toBe(answer);
+    expect(activeShell().find(".attachment-preview").exists()).toBe(false);
+    expect(calls("popup_inbox_layout")).toHaveLength(0);
+    fail.resolve();
+    await flushPromises();
+    vi.doUnmock("./AttachmentPreviewPanel.vue");
+    expect(log).toHaveBeenCalledWith("Attachment layout failed", expect.anything());
+    expect(calls("popup_inbox_commit")).toHaveLength(0);
+    await open("n2");
+    expect(wrapper.classes()).toContain("preview-only");
+    expect(panelName()).toBe("n2-0.pdf");
+    expect(calls("popup_inbox_commit")).toHaveLength(1);
   });
 
   it("opens only n2's panel and waits for its measured native show before commit", async () => {

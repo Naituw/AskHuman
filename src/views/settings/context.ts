@@ -265,13 +265,21 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
     () => void loadPage(nav.route.value),
   );
 
+  // A plain sidebar click also advances the generation, invalidating any previous action.
+  let lastTarget: { generation: number; target: ResolvedTarget } | undefined;
+  function retryNavigation() {
+    if (lastTarget?.generation === nav.navigation.value) return openTarget(lastTarget.target, search.closeSearch);
+    nav.navigate(nav.route.value, search.closeSearch);
+  }
+
   /** Go to a resolved place, wait for its data, then scroll to and light up its element and do its action. */
-  async function openTarget(target: ResolvedTarget): Promise<void> {
-    nav.navigate(target.route);
+  async function openTarget(target: ResolvedTarget, onReady?: () => void): Promise<void> {
+    const generation = nav.navigate(target.route, onReady);
+    lastTarget = { generation, target };
     nav.jumpElement.value = target.element;
     await loadPage(nav.route.value);
-    if (target.element) {
-      await nav.gotoSettingsTarget(target.element, undefined, target.action);
+    if (generation === nav.navigation.value) {
+      await nav.gotoSettingsTarget(target.element, undefined, target.action, generation);
     }
   }
 
@@ -279,7 +287,7 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
   async function goTo(address: string): Promise<boolean> {
     const target = resolveSettingsTarget(address);
     if (!target) return false;
-    await openTarget(target);
+    await openTarget(target, search.closeSearch);
     return true;
   }
 
@@ -320,6 +328,7 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
     runLoads,
     loadPage,
     openTarget,
+    retryNavigation,
     goTo,
   };
   provide(SettingsCtxKey, ctx);

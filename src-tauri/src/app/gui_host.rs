@@ -9,14 +9,14 @@
 //! - 二进制换新：盘上二进制变化且无窗口时 re-exec / 交 launchd（spec D11）。
 
 use crate::app::tray_menu::{Node, TrayMenu, AGENTS_MENU};
-use crate::config::{AppConfig, DaemonLifecycleMode, MenuBarIconMode, ThemeMode};
+use crate::config::{AppConfig, DaemonLifecycleMode, MenuBarIconMode, WindowEffect};
 use crate::daemon::lifecycle::{self, Fingerprint, LockGuard};
 use crate::gui_host::{HostMsg, WindowKind};
 use crate::i18n::{self, Lang};
 use crate::ipc::{self, transport, ClientMsg, ServerMsg};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::Menu;
@@ -313,23 +313,80 @@ pub(crate) fn sync_update_check_error(app: &AppHandle, error: &str) {
     refresh_on_main(app);
 }
 
+/// Local facts that require filesystem, platform or Agent CLI probes. The first complete
+/// snapshot is published as a unit so an unknown decision never appears as a setup prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TrayHostSnapshot {
+    integration_updates: Vec<String>,
+    lifecycle_any_installed: bool,
+    setup_pending: bool,
+    terminal_available: bool,
+    // Eligibility also determines which manual installation route the menu must offer.
+    update_apply_mode: crate::update::UpdateApplyMode,
+    handoff_failed: bool,
+    dark_tray: bool,
+    binary_stale: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayStatus {
+    Unknown,
+    Running,
+    Stopped,
+}
+
+enum TrayProbe {
+    Full,
+    IntegrationChanged,
+    Reconnected,
+    Binary,
+    Restart,
+}
+
+#[derive(Default)]
+struct TrayProbeBatch {
+    full: bool,
+    integration_changed: bool,
+    reconnected: bool,
+    restart: bool,
+}
+
+impl TrayProbeBatch {
+    fn collect(requests: impl Iterator<Item = TrayProbe>) -> Self {
+        let mut batch = Self::default();
+        for request in requests {
+            match request {
+                TrayProbe::Full => batch.full = true,
+                TrayProbe::IntegrationChanged => batch.integration_changed = true,
+                TrayProbe::Reconnected => batch.reconnected = true,
+                TrayProbe::Binary => {}
+                TrayProbe::Restart => batch.restart = true,
+            }
+        }
+        batch
+    }
+
+    fn needs_full_probe(&self) -> bool {
+        self.full || self.integration_changed || self.reconnected
+    }
+
+    fn notify_setup(&self, pending_changed: bool) -> bool {
+        // A previous in-flight probe may already have observed the mutation. Only reconnects
+        // rely on a difference, and a refresh from the other host must never echo by itself.
+        self.integration_changed || (self.reconnected && pending_changed)
+    }
+}
+
 pub struct HostState {
-    pub mode: Mutex<MenuBarIconMode>,
-    /// 上次已应用的守护进程生命周期模式：用于在配置变更时检测「切到保活」的跃迁，
-    /// 从而立即拉起 daemon（打开开关即视为一次触发，见 spec）。
-    pub daemon_lifecycle: Mutex<DaemonLifecycleMode>,
+    config: Mutex<Arc<AppConfig>>,
+    snapshot: Mutex<Option<TrayHostSnapshot>>,
+    tray_supported: bool,
+    probes: mpsc::Sender<TrayProbe>,
+    login_items: mpsc::Sender<LoginJob>,
     pub lang: Mutex<Lang>,
     pub data: Mutex<TrayData>,
     /// What the away-mode capsule window shows right now (`away_capsule::sync` keeps it current).
     pub capsule: Mutex<crate::app::away_capsule::CapsuleState>,
-    /// The away settings (capsule, welcome back), refreshed with every configuration change.
-    pub away_cfg: Mutex<crate::config::AwayConfig>,
-    /// Current-mode integration bundles that need reconciliation, in settings display order.
-    pub integration_updates: Mutex<Vec<String>>,
-    /// The setup wizard's Agent question is still open (`!onboarding::state::agents_decided()`):
-    /// while set, the tray offers a "Setup Guide…" entry. Recomputed where the integration facts
-    /// are (`refresh_integration_updates`) and when the wizard records a decision.
-    pub setup_pending: AtomicBool,
     /// GUI Host owns menu-triggered update feedback even while daemon is down.
     update_action: Mutex<UpdateActionState>,
     pub daemon_up: AtomicBool,
@@ -341,7 +398,6 @@ pub struct HostState {
     pub ever_open: AtomicBool,
     /// 启动宽限是否已过（覆盖「OpenWindow 始终未到达」的兜底退出）。
     pub grace_over: AtomicBool,
-    pub tray: Mutex<Option<TrayIcon>>,
     /// 持久托盘菜单（**长期持有同一个** `Menu` 对象 + 影子树）：刷新时按 `key` 做 diff，只就地改条目
     /// 文字 / 可用性，结构变化才最小增删——绝不整段重建或 `set_menu` 换对象（spec 菜单稳定性）。
     pub tray_menu: Mutex<Option<TrayMenu>>,
@@ -353,20 +409,12 @@ pub struct HostState {
     /// Agent 状态订阅的停止信号（与 agent 窗口绑定）：开窗（前端就绪）时重启、关窗时停。
     /// 长命宿主下若复用旧订阅，daemon 不会重推首帧 → 窗口首屏长时间 Loading，故每次开窗都重启。
     pub agents_sub: Mutex<Option<Arc<Notify>>>,
-    /// 启动时的二进制指纹（盘上内容变化即触发宿主换新）。
-    pub startup_fp: Fingerprint,
+    startup_fp: OnceLock<Fingerprint>,
     /// Stable on-disk launch path captured before self-update replaces the running inode.
     pub executable_path: PathBuf,
-    /// 盘上二进制已与启动时不同（由 15s 轮询维护）：有窗口挡住自动换新时，
-    /// 托盘显示「重启以完成更新」项（B2）；也作为关最后一个窗口即刻换新的提示（B1）。
-    pub binary_stale: AtomicBool,
     /// Hosted auxiliary windows currently pinned to the floating popup level so they can be
     /// restored to the normal window level once no floating popup remains.
     pinned_windows: Mutex<PinnedWindows>,
-    /// Last applied `general.alwaysOnTop` value, so `apply_config` only promotes focused hosted
-    /// windows on an actual `false -> true` toggle (not on unrelated theme/language saves).
-    always_on_top: AtomicBool,
-    new_window_design: AtomicBool,
     /// Set once the initial `start_status_subscription` probe either receives its first
     /// `TrayState` frame or observes that the daemon is unavailable.
     first_status_done: AtomicBool,
@@ -404,11 +452,61 @@ impl PinnedWindows {
 }
 
 impl HostState {
+    fn new(
+        config: &AppConfig,
+        probes: mpsc::Sender<TrayProbe>,
+        login_items: mpsc::Sender<LoginJob>,
+    ) -> Self {
+        Self {
+            config: Mutex::new(Arc::new(config.clone())),
+            snapshot: Mutex::new(None),
+            tray_supported: tray_supported(),
+            probes,
+            login_items,
+            lang: Mutex::new(Lang::resolve(&config.general.language)),
+            data: Mutex::new(TrayData::default()),
+            capsule: Mutex::new(Default::default()),
+            update_action: Mutex::new(UpdateActionState::Idle),
+            daemon_up: AtomicBool::new(false),
+            windows_open: AtomicUsize::new(0),
+            holds: AtomicUsize::new(0),
+            ever_open: AtomicBool::new(false),
+            grace_over: AtomicBool::new(false),
+            tray_menu: Mutex::new(None),
+            menu_sig: Mutex::new(None),
+            keepalive: Mutex::new(None),
+            agents_sub: Mutex::new(None),
+            startup_fp: OnceLock::new(),
+            executable_path: crate::executable::launch_path().unwrap_or_default(),
+            pinned_windows: Mutex::new(PinnedWindows::default()),
+            first_status_done: AtomicBool::new(false),
+            first_status_notify: Notify::new(),
+        }
+    }
+
+    fn tray_status(&self) -> TrayStatus {
+        if !self.first_status_done.load(Ordering::Acquire) {
+            TrayStatus::Unknown
+        } else if self.daemon_up_now() {
+            TrayStatus::Running
+        } else {
+            TrayStatus::Stopped
+        }
+    }
+
+    fn config(&self) -> Arc<AppConfig> {
+        self.config.lock().unwrap().clone()
+    }
     pub(crate) fn mode(&self) -> MenuBarIconMode {
-        *self.mode.lock().unwrap()
+        self.config().general.menu_bar_icon
     }
     pub(crate) fn away_config(&self) -> crate::config::AwayConfig {
-        self.away_cfg.lock().unwrap().clone()
+        self.config().general.away.clone()
+    }
+    fn probe(&self, request: TrayProbe) {
+        if self.probes.send(request).is_err() {
+            eprintln!("[gui-host] tray worker stopped");
+        }
     }
     pub(crate) fn daemon_up_now(&self) -> bool {
         self.daemon_up.load(Ordering::SeqCst)
@@ -438,44 +536,22 @@ pub(crate) fn tray_supported() -> bool {
 
 /// 在 Tauri setup（主线程）中初始化宿主：活动策略 + 托盘 + IPC + daemon 客户端 + 配置监听。
 pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
-    let lang = Lang::resolve(&config.general.language);
     let mode = config.general.menu_bar_icon;
-    let executable_path = crate::executable::launch_path().unwrap_or_default();
-    // The entry may already contain a newer build; startup identity is always the mapped image.
-    let startup_fp = lifecycle::current_fingerprint();
+    let (probes, requests) = mpsc::channel();
+    let (login_items, jobs) = mpsc::channel();
 
     let _ = HOST_APP.set(app.handle().clone());
-    app.manage(HostState {
-        mode: Mutex::new(mode),
-        daemon_lifecycle: Mutex::new(config.general.daemon_lifecycle),
-        lang: Mutex::new(lang),
-        data: Mutex::new(initial_tray_data()),
-        capsule: Mutex::new(Default::default()),
-        away_cfg: Mutex::new(config.general.away.clone()),
-        integration_updates: Mutex::new(detect_integration_updates()),
-        setup_pending: AtomicBool::new(!crate::onboarding::state::agents_decided()),
-        update_action: Mutex::new(UpdateActionState::Idle),
-        daemon_up: AtomicBool::new(false),
-        windows_open: AtomicUsize::new(0),
-        holds: AtomicUsize::new(0),
-        ever_open: AtomicBool::new(false),
-        grace_over: AtomicBool::new(false),
-        tray: Mutex::new(None),
-        tray_menu: Mutex::new(None),
-        menu_sig: Mutex::new(None),
-        keepalive: Mutex::new(None),
-        agents_sub: Mutex::new(None),
-        startup_fp,
-        executable_path,
-        binary_stale: AtomicBool::new(false),
-        pinned_windows: Mutex::new(PinnedWindows::default()),
-        always_on_top: AtomicBool::new(
-            config.general.always_on_top && !config.general.new_window_design,
-        ),
-        new_window_design: AtomicBool::new(config.general.new_window_design),
-        first_status_done: AtomicBool::new(false),
-        first_status_notify: Notify::new(),
-    });
+    app.manage(HostState::new(config, probes, login_items));
+
+    let handle = app.handle().clone();
+    start_ipc_listener(handle.clone());
+    start_status_subscription(handle.clone());
+    start_tray_worker(handle.clone(), requests);
+    let login_host = handle.clone();
+    start_login_worker(jobs, move |change| apply_login_item(&login_host, change));
+    if mode == MenuBarIconMode::Always {
+        queue_login_item(&handle.state::<HostState>(), LoginChange::Startup);
+    }
 
     tauri::async_runtime::spawn_blocking(|| {
         let _ = crate::integrations::inbox_launcher::reconcile_from_config();
@@ -493,20 +569,6 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
         crate::macos_dock_icon::configure_initial_policy(app, policy);
     }
 
-    // 有图标且托盘可用 → 建托盘（初始 idle 图标，随后由状态订阅刷新）。
-    if mode != MenuBarIconMode::Off && tray_supported() {
-        let _ = ensure_tray(&app.handle().clone(), true);
-    }
-    // always 模式保证登录项存在且指向当前二进制（best-effort）。新用户在做出选择前不静默写入
-    // （`docs/specs/onboarding.md` D13）：已有登录项（老用户），或用户已通过设置向导 / 显式切换
-    // 菜单栏图标做过选择，才继续维护它。
-    if mode == MenuBarIconMode::Always && crate::onboarding::state::login_item_gate_open() {
-        let _ = crate::integrations::login_item::ensure_installed();
-    }
-
-    let handle = app.handle().clone();
-    start_ipc_listener(handle.clone());
-    start_status_subscription(handle.clone());
     start_config_watch(handle.clone());
     watch_setup_changes(handle.clone());
     super::session_marks_watch::start(handle.clone());
@@ -774,29 +836,20 @@ fn icon_for(
     )
 }
 
-/// 建立（present=true）或移除（present=false）托盘图标。须在主线程调用。
-fn ensure_tray(app: &AppHandle, present: bool) -> tauri::Result<()> {
-    let Some(state) = app.try_state::<HostState>() else {
-        return Ok(());
-    };
-    if !present {
-        *state.tray.lock().unwrap() = None; // Drop → 移除托盘
-        *state.tray_menu.lock().unwrap() = None; // 菜单随托盘失效；下次重建时再新建并填充
-        *state.menu_sig.lock().unwrap() = None;
-        return Ok(());
-    }
-    if state.tray.lock().unwrap().is_some() {
-        refresh_tray(app);
-        return Ok(());
-    }
-    let dark = is_dark_tray();
+const TRAY_ID: &str = "askhuman-tray";
+
+/// Create the tray with its final icon. Only called by the main-thread renderer.
+fn create_tray(
+    app: &AppHandle,
+    icon: Option<Image<'static>>,
+) -> tauri::Result<(TrayIcon, TrayMenu)> {
     // 建一个空菜单挂上托盘并长期持有；条目交给 refresh_tray 经 diff 填充（之后只就地改 / 最小增删）。
     let menu = Menu::new(app)?;
-    let mut builder = TrayIconBuilder::with_id("askhuman-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon_as_template(icon_bytes::TEMPLATE)
         .menu(&menu)
         .show_menu_on_left_click(true);
-    if let Some(img) = decode_icon(icon_bytes::IDLE, dark) {
+    if let Some(img) = icon {
         builder = builder.icon(img);
     }
     let tray = builder.build(app)?;
@@ -810,126 +863,121 @@ fn ensure_tray(app: &AppHandle, present: bool) -> tauri::Result<()> {
             // run_on_main_thread synchronously when called from the main thread.
             tauri::async_runtime::spawn(async move {
                 let host = app.clone();
-                let _ = app.run_on_main_thread(move || {
+                if let Err(error) = app.run_on_main_thread(move || {
                     if let Some(state) = host.try_state::<HostState>() {
                         *state.menu_sig.lock().unwrap() = None;
                         refresh_tray(&host);
                     }
-                });
+                }) {
+                    eprintln!("[gui-host] dispatch menu close refresh: {error}");
+                }
             });
         })?;
     }
-    *state.tray.lock().unwrap() = Some(tray);
-    *state.tray_menu.lock().unwrap() = Some(tray_menu);
-    // 强制首刷：清掉签名缓存，确保 refresh_tray 一定填充菜单 + 摆正图标/tooltip。
-    *state.menu_sig.lock().unwrap() = None;
-    refresh_tray(app);
-    Ok(())
+    Ok((tray, tray_menu))
 }
 
-/// 按最近状态刷新图标 + 菜单 + tooltip。须在主线程调用。
-///
-/// On macOS, keep the current native menu stable while AppKit is tracking it.
+/// Render only cached facts. All native tray and menu operations run on the main thread.
 pub fn refresh_tray(app: &AppHandle) {
     let Some(state) = app.try_state::<HostState>() else {
         return;
     };
-    // The away-mode capsule follows the same data but not the tray's content signature: it has to
-    // react to a change even when the menu itself looks the same.
-    crate::app::away_capsule::sync(app);
-    let tray_guard = state.tray.lock().unwrap();
-    let Some(tray) = tray_guard.as_ref() else {
+    if state.mode() == MenuBarIconMode::Off || !state.tray_supported {
+        return;
+    }
+    // The local menu is useful even if the daemon accepts a subscription but never replies.
+    let Some(snapshot) = state.snapshot.lock().unwrap().clone() else {
         return;
     };
-    let up = state.daemon_up.load(Ordering::SeqCst);
+    let status = state.tray_status();
+    let up = status == TrayStatus::Running;
     let data = state.data.lock().unwrap().clone();
-    let integration_updates = state.integration_updates.lock().unwrap().clone();
     let update_action = state.update_action.lock().unwrap().clone();
     let lang = state.lang();
-    let dark_tray = is_dark_tray();
-    // 是否有任一家开启了生命周期追踪：未开启时隐藏 Agent 状态相关菜单项（入口 + 忙闲行）。
-    let lifecycle_on = crate::integrations::agent_lifecycle::any_installed();
-    // 盘上二进制已换新但被打开的窗口挡住自动 re-exec → 菜单出现「重启以完成更新」项（B2）。
-    let stale = state.binary_stale.load(Ordering::SeqCst);
-
-    // 内容签名：与上次相同 → 整次跳过，不触碰托盘（连 diff 都省，确保展开的菜单纹丝不动）。
-    let setup_pending = state.setup_pending.load(Ordering::SeqCst);
-    let mut sig = menu_signature(
-        up,
-        lang,
-        &data,
-        &integration_updates,
-        lifecycle_on,
-        stale,
-        &update_action,
-        dark_tray,
-        setup_pending,
-    );
-    let persistent = state.new_window_design.load(Ordering::SeqCst);
+    let persistent = state.config().general.new_window_design;
+    let mut sig = menu_signature(status, lang, &data, &snapshot, &update_action);
     if persistent {
         sig.push_str("|inbox");
     }
-    sig.push_str(if crate::daemon::handoff::failed() {
-        "|handoff-failed"
-    } else {
-        ""
-    });
     if state.menu_sig.lock().unwrap().as_deref() == Some(sig.as_str()) {
         return;
     }
-
-    if let Some(tm) = state.tray_menu.lock().unwrap().as_mut() {
-        let mut specs = build_specs(
-            up,
-            lang,
-            &data,
-            &integration_updates,
-            lifecycle_on,
-            stale,
-            &update_action,
-            setup_pending,
-        );
-        if persistent {
-            let title = match lang {
-                Lang::Zh => "打开 AskHuman",
-                Lang::En => "Open AskHuman",
-            };
-            specs.insert(0, super::tray_menu::Node::item("open_inbox", title, true));
-        }
-        if tm.is_tracking() {
-            tm.append_agents(specs);
-            // The close callback invalidates this signature before applying the full snapshot.
-            *state.menu_sig.lock().unwrap() = Some(sig);
-            return;
-        }
-        tm.apply(specs);
-    }
-
-    // 图标（set_icon / set_tooltip 不会关闭已展开菜单）。
-    if let Some(img) = icon_for(
-        up,
-        data.active_requests,
-        !integration_updates.is_empty(),
-        up && data.any_away(),
-        dark_tray,
-    ) {
-        let _ = tray.set_icon(Some(img));
-        let _ = tray.set_icon_as_template(icon_bytes::TEMPLATE);
-    }
-    let mut tip = if up {
-        i18n::tr(lang, "tray.tooltipRunning").to_string()
-    } else {
-        i18n::tr(lang, "tray.tooltipStopped").to_string()
+    let attention = !snapshot.integration_updates.is_empty();
+    let icon = || {
+        icon_for(
+            status != TrayStatus::Stopped,
+            data.active_requests,
+            attention,
+            up && data.any_away(),
+            snapshot.dark_tray,
+        )
     };
+    // Tauri owns the registered icon. Take the mutable menu out of its slot so no mutex
+    // spans native calls, including callbacks that can reenter the main loop.
+    let (tray, mut menu, creating) = if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let Some(menu) = state.tray_menu.lock().unwrap().take() else {
+            return;
+        };
+        (tray, menu, false)
+    } else {
+        match create_tray(app, icon()) {
+            Ok((tray, menu)) => (tray, menu, true),
+            Err(error) => {
+                // The builder registers the icon before the tracking observer is installed.
+                drop(app.remove_tray_by_id(TRAY_ID));
+                eprintln!("[gui-host] create tray: {error}");
+                return;
+            }
+        }
+    };
+    let mut specs = build_specs(status, lang, &data, &snapshot, &update_action);
+    if persistent {
+        let title = match lang {
+            Lang::Zh => "打开 AskHuman",
+            Lang::En => "Open AskHuman",
+        };
+        specs.insert(0, super::tray_menu::Node::item("open_inbox", title, true));
+    }
+    let tracking = menu.is_tracking();
+    if tracking {
+        menu.append_agents(specs);
+    } else {
+        menu.apply(specs);
+    }
+    *state.tray_menu.lock().unwrap() = Some(menu);
+    if tracking {
+        // The close callback invalidates this signature before applying the full snapshot.
+        *state.menu_sig.lock().unwrap() = Some(sig);
+        return;
+    }
+
+    if !creating {
+        if let Some(img) = icon() {
+            if let Err(error) = tray
+                .set_icon(Some(img))
+                .and_then(|_| tray.set_icon_as_template(icon_bytes::TEMPLATE))
+            {
+                eprintln!("[gui-host] set tray icon: {error}");
+            }
+        }
+    }
+    let mut tip = match status {
+        TrayStatus::Unknown => "AskHuman",
+        TrayStatus::Running => i18n::tr(lang, "tray.tooltipRunning"),
+        TrayStatus::Stopped => i18n::tr(lang, "tray.tooltipStopped"),
+    }
+    .to_string();
     if up && data.any_away() {
         tip.push_str(" · ");
         tip.push_str(i18n::tr(lang, "tray.awayTooltip"));
     }
-    if !integration_updates.is_empty() {
+    if attention {
         tip.push_str(" · ");
         tip.push_str(i18n::tr(lang, "tray.integrationUpdatesTooltip"));
     }
-    let _ = tray.set_tooltip(Some(&tip));
+    if let Err(error) = tray.set_tooltip(Some(&tip)) {
+        eprintln!("[gui-host] set tray tooltip: {error}");
+    }
 
     *state.menu_sig.lock().unwrap() = Some(sig);
 }
@@ -937,17 +985,12 @@ pub fn refresh_tray(app: &AppHandle) {
 /// 决定菜单/图标渲染结果的全部输入拼成的签名：与上次相同即「整次跳过」（菜单已是正确状态，连 diff 都省，
 /// 确保展开的菜单纹丝不动）；不同才进入 diff。**必须覆盖 `build_specs` 与图标/tooltip 的每个输入**，
 /// 否则真变化会被误跳过。uptime 取分钟级文案，避免秒级微变把每次推送都判为「有变化」。
-#[allow(clippy::too_many_arguments)]
 fn menu_signature(
-    up: bool,
+    status: TrayStatus,
     lang: Lang,
     data: &TrayData,
-    integration_updates: &[String],
-    lifecycle_on: bool,
-    stale: bool,
+    snapshot: &TrayHostSnapshot,
     update_action: &UpdateActionState,
-    dark_tray: bool,
-    setup_pending: bool,
 ) -> String {
     // 待答子菜单内容（id+预览+来源 Mac）也入签名：列表/预览/改名变化即触发 diff。
     let pending: String = data
@@ -1022,9 +1065,9 @@ fn menu_signature(
         .map(|g| fmt_away_for(g.since_ms, lang))
         .unwrap_or_default();
     format!(
-        "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
+        "{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}",
         lang,
-        up as u8,
+        status,
         data.version,
         fmt_uptime(data.uptime_secs),
         data.draining as u8,
@@ -1040,17 +1083,13 @@ fn menu_signature(
         } else {
             ""
         },
-        lifecycle_on as u8,
         data.pending as u8,
-        stale as u8,
         pending,
         agents,
         issues,
-        integration_updates.join(","),
+        snapshot,
         update_action,
-        dark_tray as u8,
         away,
-        setup_pending as u8,
         macs,
         data.popup_host_adopted as u8,
         data.popup_host_reloadable as u8,
@@ -1074,51 +1113,63 @@ fn detect_integration_updates() -> Vec<String> {
     .collect()
 }
 
-/// Recheck host-local Agent integration artifacts and redraw the tray only when the result changes.
-/// Called on Host startup, each daemon down-to-up transition, and successful Settings mutations.
+/// A single writer serializes slow probes and coalesces bursts of file and config changes.
+/// The worker never holds a host lock during a probe or a main-thread dispatch.
+fn start_tray_worker(app: AppHandle, requests: mpsc::Receiver<TrayProbe>) {
+    std::thread::spawn(move || {
+        let state = app.state::<HostState>();
+        // Capture the mapped image before the slower integration checks. The launch path may
+        // already point at its replacement.
+        state.startup_fp.get_or_init(lifecycle::current_fingerprint);
+        let mut next = TrayProbe::Full;
+        loop {
+            let batch = TrayProbeBatch::collect(std::iter::once(next).chain(requests.try_iter()));
+            if batch.needs_full_probe() {
+                let changed = sync_integration_updates(&app, &state);
+                if batch.notify_setup(changed) {
+                    emit_setup_status_changed(&app);
+                }
+            } else {
+                update_binary_stale(&app, &state);
+            }
+            maybe_refresh_binary(&app, &state, batch.restart);
+            let Ok(request) = requests.recv() else { break };
+            next = request;
+        }
+    });
+}
+
 pub(crate) fn refresh_integration_updates(app: &AppHandle) {
-    if app
-        .try_state::<HostState>()
-        .is_none_or(|state| sync_integration_updates(app, &state))
-    {
+    if let Some(state) = app.try_state::<HostState>() {
+        state.probe(TrayProbe::IntegrationChanged);
+    } else {
         emit_setup_status_changed(app);
     }
 }
 
-/// Return whether the wizard's Agent question changed.
+/// Publish the worker's full snapshot and report a change to the setup question.
 fn sync_integration_updates(app: &AppHandle, state: &HostState) -> bool {
-    let updates = detect_integration_updates();
-    let changed = {
-        let mut current = state.integration_updates.lock().unwrap();
-        if *current == updates {
-            false
-        } else {
-            *current = updates;
-            true
-        }
+    let mut snapshot = TrayHostSnapshot {
+        integration_updates: detect_integration_updates(),
+        lifecycle_any_installed: crate::integrations::agent_lifecycle::any_installed(),
+        setup_pending: !crate::onboarding::state::agents_decided(),
+        terminal_available: crate::integrations::agent_launch::terminal_available_for(
+            state.config().agent_tasks.terminal,
+        ),
+        update_apply_mode: crate::update::apply_mode(),
+        ..Default::default()
     };
-    // The wizard's Agent question rests on the same integration facts, so it is settled at the
-    // same junction.
-    let pending_changed = store_setup_pending(state);
-    if changed || pending_changed {
-        refresh_on_main(app);
-    }
-    pending_changed
-}
-
-/// Recompute `setup_pending` from disk; true when it changed.
-fn store_setup_pending(state: &HostState) -> bool {
-    let pending = !crate::onboarding::state::agents_decided();
-    state.setup_pending.swap(pending, Ordering::SeqCst) != pending
+    snapshot.refresh_platform(state);
+    let pending = snapshot.setup_pending;
+    let previous = state.snapshot.lock().unwrap().replace(snapshot);
+    refresh_on_main(app);
+    previous.is_none_or(|old| old.setup_pending != pending)
 }
 
 /// The wizard recorded a decision (skip / finish): settle the tray entry and tell every window.
 pub(crate) fn refresh_setup_state(app: &AppHandle) {
-    if app
-        .try_state::<HostState>()
-        .is_some_and(|state| store_setup_pending(&state))
-    {
-        refresh_on_main(app);
+    if let Some(state) = app.try_state::<HostState>() {
+        state.probe(TrayProbe::Full);
     }
     emit_setup_status_changed(app);
 }
@@ -1163,7 +1214,9 @@ fn emit_setup_status_changed(app: &AppHandle) {
 
 fn emit_local_setup_status(app: &AppHandle) {
     use tauri::Emitter;
-    let _ = app.emit("setup-status-changed", ());
+    if let Err(error) = app.emit("setup-status-changed", ()) {
+        eprintln!("[setup] notify local windows: {error}");
+    }
 }
 
 pub(super) fn watch_setup_changes(app: AppHandle) {
@@ -1175,11 +1228,7 @@ pub(super) fn watch_setup_changes(app: AppHandle) {
         );
         while changes.recv().await.is_some() {
             if gui_host {
-                let host = app.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    sync_integration_updates(&host, &host.state::<HostState>());
-                })
-                .await;
+                app.state::<HostState>().probe(TrayProbe::Full);
             }
             emit_local_setup_status(&app);
         }
@@ -1316,21 +1365,20 @@ fn parse_session_setting(name: &str) -> Option<crate::daemon::away::SessionSetti
 /// Put the everyday destinations first and keep service status next to its controls.
 /// 每个节点带稳定 `key`（可点条目的 `key` 即事件路由 id）；由 `TrayMenu::apply` diff 应用——
 /// 文字变化只 `set_text`、结构变化才最小增删，绝不整段重建（整段重建会关掉已展开菜单）。
-#[allow(clippy::too_many_arguments)] // each argument is one independent input of the menu
 fn build_specs(
-    up: bool,
+    status: TrayStatus,
     lang: Lang,
     data: &TrayData,
-    integration_updates: &[String],
-    lifecycle_on: bool,
-    stale: bool,
+    snapshot: &TrayHostSnapshot,
     update_action: &UpdateActionState,
-    setup_pending: bool,
 ) -> Vec<Node> {
+    let up = status == TrayStatus::Running;
+    let lifecycle_on = snapshot.lifecycle_any_installed;
+    let integration_updates = &snapshot.integration_updates;
     let mut nodes: Vec<Node> = Vec::new();
 
     // While the wizard's Agent question is open, offer the guide right above Settings.
-    if setup_pending {
+    if snapshot.setup_pending {
         nodes.push(Node::item(
             "open_setup",
             i18n::tr(lang, "tray.openSetup").to_string(),
@@ -1387,7 +1435,7 @@ fn build_specs(
             nodes.push(Node::submenu("st.pending_menu", title, true, children));
         }
     }
-    let new_task_available = crate::integrations::agent_launch::terminal_available();
+    let new_task_available = snapshot.terminal_available;
     let agents = if up { data.agents.as_slice() } else { &[] };
     // Reserve a stable row for the first live Agent while the macOS menu tracks the pointer.
     let overview_visible = lifecycle_on && (!agents.is_empty() || cfg!(target_os = "macos"));
@@ -1659,7 +1707,7 @@ fn build_specs(
     ));
     if data.update_available {
         let (id, text) =
-            available_update_action(crate::update::apply_mode(), lang, &data.update_latest);
+            available_update_action(snapshot.update_apply_mode, lang, &data.update_latest);
         nodes.push(Node::item(id, text, !update_busy));
     }
     if up && data.popup_host_adopted && data.popup_host_reloadable {
@@ -1670,7 +1718,7 @@ fn build_specs(
         ));
     }
     // 盘上二进制已换新但窗口开着（自动换新被挡）→ 用户可主动重启宿主完成更新（B2）。
-    if stale {
+    if snapshot.binary_stale {
         nodes.push(Node::item(
             "host_restart",
             i18n::tr(lang, "tray.restartHost").to_string(),
@@ -1685,8 +1733,11 @@ fn build_specs(
         ));
     }
 
+    if status == TrayStatus::Unknown {
+        return nodes;
+    }
     nodes.push(Node::separator("sep.daemon"));
-    if crate::daemon::handoff::failed() {
+    if snapshot.handoff_failed {
         nodes.push(Node::item(
             "st.handoff_failed",
             match lang {
@@ -2190,12 +2241,6 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             let Some(state) = app.try_state::<HostState>() else {
                 return;
             };
-            if let Err(error) = crate::update::ensure_automatic_apply_allowed() {
-                *state.update_action.lock().unwrap() =
-                    UpdateActionState::ApplyFailed(compact_update_error(&error.to_string()));
-                refresh_on_main(app);
-                return;
-            }
             {
                 let mut action = state.update_action.lock().unwrap();
                 if action.busy() {
@@ -2206,8 +2251,11 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             refresh_on_main(app);
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let updater = crate::update::select_updater();
-                match updater.apply(None).await {
+                let result = match crate::update::ensure_automatic_apply_allowed() {
+                    Ok(()) => crate::update::select_updater().apply(None).await,
+                    Err(error) => Err(error),
+                };
+                match result {
                     Ok(()) => {
                         crate::update::state::set_pending(true);
                         if let Some(state) = app.try_state::<HostState>() {
@@ -2220,7 +2268,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                         // Persisted state tells every open surface that the update is pending; the
                         // Hello fingerprint check immediately starts graceful daemon replacement.
                         crate::client::notify_update_applied().await;
-                        refresh_binary_on_main(&app);
+                        app.state::<HostState>().probe(TrayProbe::Binary);
                     }
                     Err(error) => {
                         if let Some(state) = app.try_state::<HostState>() {
@@ -2267,7 +2315,7 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         }
         // B2：用户主动重启宿主完成二进制换新（窗口开着也重启——用户已知情选择）。
         "host_restart" => {
-            restart_host(app);
+            app.state::<HostState>().probe(TrayProbe::Restart);
         }
         // Away mode for every Agent, no note (special-replies D24); a scope or a note is chosen in
         // the popup's menu instead.
@@ -2446,7 +2494,7 @@ fn schedule_unpin_hosted_windows(app: &AppHandle) {
     }
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let cfg = AppConfig::load_without_secrets();
+        let cfg = app2.state::<HostState>().config();
         unpin_hosted_windows_if_not_needed(&app2, &cfg);
     });
 }
@@ -2511,7 +2559,7 @@ pub(crate) fn open_window_as(
         // Perf harness only (`ASKHUMAN_PERF_ID` in the host's env); no-op otherwise.
         crate::perf::mark_env("todos.host.open");
     }
-    let cfg = AppConfig::load_without_secrets();
+    let cfg = app.state::<HostState>().config();
     if matches!(kind, WindowKind::Settings) && cfg.general.new_window_design {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -2653,7 +2701,7 @@ pub fn recount_windows(app: &AppHandle) {
     // B1：最后一个窗口关闭时立即检查二进制换新（不等 15s 轮询），避免长命宿主拿旧版
     // 继续服务。off 模式除外——下方 evaluate_exit 本来就会退出，re-exec 徒增一次空跑。
     if n == 0 && state.mode() != MenuBarIconMode::Off {
-        maybe_refresh_binary(app);
+        state.probe(TrayProbe::Binary);
     }
     evaluate_exit(app);
 }
@@ -2807,7 +2855,10 @@ fn start_ipc_listener(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let listener = match crate::gui_host::bind() {
             Ok(l) => l,
-            Err(_) => return,
+            Err(error) => {
+                eprintln!("[gui-host] bind IPC listener: {error}");
+                return;
+            }
         };
         loop {
             match listener.accept().await {
@@ -2838,7 +2889,7 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 if app
                     .run_on_main_thread(move || {
-                        let cfg = AppConfig::load_without_secrets();
+                        let cfg = app2.state::<HostState>().config();
                         let pin_above_popup = should_pin_above_popup(&app2, &cfg);
                         let host = Some(target.target_host.as_str());
                         let (result, label) = match target.kind {
@@ -2979,8 +3030,10 @@ fn start_status_subscription(app: AppHandle) {
     // 事件驱动重连信号：daemon metadata 出现/变化（daemon 起停）即唤醒下方循环立即重连，
     // 取代「daemon 关着时每 2s 盲连」的忙轮询。配 30s 兜底超时防漏事件。
     let state_event = Arc::new(Notify::new());
-    spawn_daemon_state_watch(state_event.clone());
+    spawn_daemon_state_watch(state_event.clone(), app.clone());
     tauri::async_runtime::spawn(async move {
+        let initial = initial_tray_data();
+        *app.state::<HostState>().data.lock().unwrap() = initial;
         loop {
             // Subscribe even in `MenuBarIconMode::Off` while the Host is alive: `TraySubscribe` is
             // non-keepalive, and hosted windows still need live `active_requests` to coordinate
@@ -3057,7 +3110,9 @@ fn start_status_subscription(app: AppHandle) {
                                 }
                                 mark_initial_status_done(&app);
                                 refresh_on_main(&app);
-                                maybe_refresh_binary(&app);
+                                if pending {
+                                    app.state::<HostState>().probe(TrayProbe::Binary);
+                                }
                             }
                             Ok(Some(_)) => {} // 忽略未知 / 其它变体（兼容）。
                             Ok(None) | Err(_) => break,
@@ -3086,7 +3141,7 @@ fn daemon_state_signal_path() -> std::path::PathBuf {
 /// Watch the cross-platform daemon metadata file. Unlike the transport endpoint, this is a real
 /// filesystem path on both Unix and Windows, and its create/remove lifecycle mirrors daemon start
 /// and stop closely enough to wake the status subscription immediately.
-fn spawn_daemon_state_watch(event: Arc<Notify>) {
+fn spawn_daemon_state_watch(event: Arc<Notify>, app: AppHandle) {
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
         use std::sync::mpsc::channel;
@@ -3121,6 +3176,7 @@ fn spawn_daemon_state_watch(event: Arc<Notify>) {
         }
         // 收到事件即唤醒订阅循环（Notify 会暂存一个许可，避免错过唤醒）。
         while rx.recv().is_ok() {
+            app.state::<HostState>().probe(TrayProbe::Binary);
             event.notify_one();
         }
     });
@@ -3130,7 +3186,7 @@ fn set_daemon_up(app: &AppHandle, up: bool) {
     let mut became_up = false;
     if let Some(state) = app.try_state::<HostState>() {
         let was_up = state.daemon_up.swap(up, Ordering::SeqCst);
-        became_up = up && !was_up;
+        became_up = up && !was_up && state.first_status_done.load(Ordering::Acquire);
         if !up {
             // Clear stale active_requests on disconnect so a subsequent reconnect cannot observe
             // the previous connection's count before the first TrayState frame arrives.
@@ -3140,10 +3196,7 @@ fn set_daemon_up(app: &AppHandle, up: bool) {
         }
     }
     if became_up {
-        let app_for_updates = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            refresh_integration_updates(&app_for_updates);
-        });
+        app.state::<HostState>().probe(TrayProbe::Reconnected);
     }
     if !up {
         schedule_unpin_hosted_windows(app);
@@ -3153,90 +3206,175 @@ fn set_daemon_up(app: &AppHandle, up: bool) {
 
 fn refresh_on_main(app: &AppHandle) {
     let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || refresh_tray(&app2));
+    if let Err(error) = app.run_on_main_thread(move || {
+        // The capsule follows live daemon data independently of menu readiness and signature.
+        crate::app::away_capsule::sync(&app2);
+        refresh_tray(&app2);
+    }) {
+        eprintln!("[gui-host] dispatch tray refresh: {error}");
+    }
 }
 
-fn refresh_binary_on_main(app: &AppHandle) {
-    let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        update_binary_stale(&app2);
-        maybe_refresh_binary(&app2);
+// ===== Configuration and login items =====
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginChange {
+    Startup,
+    Mode(MenuBarIconMode),
+}
+
+struct LoginJob {
+    change: LoginChange,
+    done: tokio::sync::oneshot::Sender<()>,
+}
+
+fn start_login_worker(
+    jobs: mpsc::Receiver<LoginJob>,
+    apply: impl Fn(LoginChange) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        for job in jobs {
+            apply(job.change);
+            if job.done.send(()).is_err() {
+                eprintln!("[gui-host] login item completion receiver dropped");
+            }
+        }
     });
 }
 
-// ===== 配置监听（模式 / 语言 / 登录项）=====
+fn queue_login_item(state: &HostState, change: LoginChange) {
+    let (done, completion) = tokio::sync::oneshot::channel();
+    // Take the hold before publishing Off. Enqueue synchronously on main so the executor
+    // cannot reorder a slow startup install and a later uninstall.
+    hold_while(async move {
+        if completion.await.is_err() {
+            eprintln!("[gui-host] login item worker stopped before completing {change:?}");
+        }
+    });
+    if state.login_items.send(LoginJob { change, done }).is_err() {
+        eprintln!("[gui-host] could not queue login item change {change:?}");
+    }
+}
+
+fn apply_login_item(app: &AppHandle, change: LoginChange) {
+    use crate::integrations::login_item;
+    let result = match change {
+        // Onboarding D13: a new installation requires an explicit choice.
+        LoginChange::Startup if !crate::onboarding::state::login_item_gate_open() => return,
+        LoginChange::Startup | LoginChange::Mode(MenuBarIconMode::Always) => {
+            login_item::ensure_installed()
+        }
+        LoginChange::Mode(MenuBarIconMode::Off | MenuBarIconMode::Active) => {
+            login_item::uninstall()
+        }
+    };
+    if let Err(error) = result {
+        eprintln!("[gui-host] login item {change:?}: {error}");
+    }
+    if matches!(change, LoginChange::Mode(_)) {
+        crate::onboarding::state::mark_background_decided();
+        emit_setup_status_changed(app);
+    }
+}
 
 fn start_config_watch(app: AppHandle) {
     std::thread::spawn(move || {
-        use notify::{RecursiveMode, Watcher};
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-        let dir = crate::paths::config_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let (tx, rx) = channel::<()>();
-        let mut watcher =
-            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(ev) = res {
-                    // Only real writes count: inotify also reports reads (as `Access` events),
-                    // which are not config changes.
-                    if crate::daemon::config_watch::is_config_change(&ev) {
-                        let _ = tx.send(());
-                    }
-                }
-            }) {
-                Ok(w) => w,
-                Err(_) => return,
-            };
-        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
-            return;
-        }
-        loop {
-            if rx.recv().is_err() {
-                break;
-            }
-            // 去抖：合并连续事件。
-            loop {
-                match rx.recv_timeout(Duration::from_millis(300)) {
-                    Ok(()) => continue,
-                    Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            let cfg = AppConfig::load_without_secrets();
-            let app2 = app.clone();
-            if app
-                .run_on_main_thread(move || apply_config(&app2, &cfg))
-                .is_err()
-            {
-                break; // app 已退出。
-            }
+        if let Err(error) = watch_host_config(&app) {
+            eprintln!("[gui-host] config watcher stopped: {error}");
         }
     });
 }
 
+fn watch_host_config(app: &AppHandle) -> anyhow::Result<()> {
+    use notify::{RecursiveMode, Watcher};
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let dir = crate::paths::config_dir();
+    std::fs::create_dir_all(&dir)?;
+    let (tx, rx) = mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        match res {
+            Ok(event) if crate::daemon::config_watch::is_config_change(&event) => {
+                // The receiver closes on host shutdown.
+                let _ = tx.send(());
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("[gui-host] config watcher: {error}"),
+        }
+    })?;
+    watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+
+    // Read once after registration to catch writes between CLI startup and watcher setup.
+    // Any writes during that read are already queued for the normal debounced pass.
+    reload_host_config(app, true)?;
+    while rx.recv().is_ok() {
+        loop {
+            match rx.recv_timeout(Duration::from_millis(300)) {
+                Ok(()) => continue,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+        reload_host_config(app, false)?;
+    }
+    Ok(())
+}
+
+fn reload_host_config(app: &AppHandle, startup: bool) -> anyhow::Result<()> {
+    let cfg = match AppConfig::try_load_without_secrets() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("[gui-host] reload config: {error}");
+            return Ok(());
+        }
+    };
+    if startup {
+        // Avoid a second cold integration scan and a redundant settings broadcast.
+        let initial = app.state::<HostState>().config();
+        if serde_json::to_value(initial.as_ref())? == serde_json::to_value(&cfg)? {
+            return Ok(());
+        }
+    }
+    let solid_bg = (cfg.general.window_effect == WindowEffect::Solid)
+        .then(|| super::background_for(super::resolved_theme(&cfg)));
+    let host = app.clone();
+    app.run_on_main_thread(move || apply_config(&host, cfg, solid_bg))?;
+    Ok(())
+}
+
 /// 应用新配置（主线程）：语言热切换、模式切换（建/移图标 + 登录项 + 活动策略）。
-fn apply_config(app: &AppHandle, cfg: &AppConfig) {
+fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window::Color>) {
     let Some(state) = app.try_state::<HostState>() else {
         return;
     };
-    // 主题跨进程热同步：弹窗导航栏 / CLI 改主题只写配置文件，宿主窗口（设置/历史/
-    // 待办/Agents/插话）靠本 watcher 跟进——原生外观 + 前端事件一起下发。
-    // 设置窗口在宿主内改主题时会再触发一次，重复应用幂等无害。
-    let theme = match cfg.general.theme {
-        ThemeMode::Light => "light",
-        ThemeMode::Dark => "dark",
-        ThemeMode::System => "system",
-    };
-    crate::commands::apply_theme_to_windows(app, theme);
+    let old = state.config();
+    let old_mode = old.general.menu_bar_icon;
+    let new_mode = cfg.general.menu_bar_icon;
+    if new_mode != old_mode {
+        queue_login_item(&state, LoginChange::Mode(new_mode));
+    }
+    let cfg = Arc::new(cfg);
+    *state.config.lock().unwrap() = cfg.clone();
+    let cfg = cfg.as_ref();
+    let theme = super::window_theme(cfg);
+    for window in app.webview_windows().into_values() {
+        if let Err(error) = window.set_theme(theme) {
+            eprintln!("[gui-host] set theme for {}: {error}", window.label());
+        }
+    }
+    if let Some(bg) = solid_bg {
+        super::refresh_solid_window_backgrounds(app, bg);
+    }
     {
         use tauri::Emitter;
-        if let Ok(general) = serde_json::to_value(&cfg.general) {
-            let _ = app.emit("settings-updated", general);
+        if let Err(error) = app.emit("settings-updated", &cfg.general) {
+            eprintln!("[gui-host] emit settings update: {error}");
         }
     }
     let persistent = cfg.general.new_window_design;
-    let prev_persistent = state.new_window_design.swap(persistent, Ordering::SeqCst);
+    let prev_persistent = old.general.new_window_design;
     let always_on_top = cfg.general.always_on_top && !persistent;
-    let prev_always_on_top = state.always_on_top.swap(always_on_top, Ordering::SeqCst);
+    let prev_always_on_top = old.general.always_on_top && !prev_persistent;
     let daemon_up = state.daemon_up.load(Ordering::SeqCst);
     let active_requests = state.data.lock().unwrap().active_requests;
     if should_promote_focused_on_config_change(
@@ -3265,56 +3403,32 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
     let new_lang = Lang::resolve(&cfg.general.language);
     // The application menu's wording and its "Open AskHuman" entry follow these two settings.
     super::app_menu::refresh(app, new_lang, persistent);
-    let new_mode = cfg.general.menu_bar_icon;
-    let old_mode = state.mode();
     *state.lang.lock().unwrap() = new_lang;
-    *state.mode.lock().unwrap() = new_mode;
-    *state.away_cfg.lock().unwrap() = cfg.general.away.clone();
 
     if new_mode != old_mode || prev_persistent != persistent {
         apply_activation_policy(app, new_mode, persistent);
-        refresh_tray(app);
     }
-    if new_mode != old_mode {
-        match new_mode {
-            MenuBarIconMode::Off => {
-                let _ = ensure_tray(app, false);
-                let _ = crate::integrations::login_item::uninstall();
-                evaluate_exit(app);
-            }
-            MenuBarIconMode::Active => {
-                let _ = crate::integrations::login_item::uninstall();
-                if tray_supported() {
-                    let _ = ensure_tray(app, true);
-                }
-            }
-            MenuBarIconMode::Always => {
-                let _ = crate::integrations::login_item::ensure_installed();
-                if tray_supported() {
-                    let _ = ensure_tray(app, true);
-                }
-            }
-        }
-        // An explicit change of the menu-bar mode is the user's choice about the background
-        // behaviour: from now on `always` may keep its login item (onboarding D13).
-        crate::onboarding::state::mark_background_decided();
-        emit_setup_status_changed(app);
+    if new_mode == MenuBarIconMode::Off && new_mode != old_mode {
+        let menu = state.tray_menu.lock().unwrap().take();
+        *state.menu_sig.lock().unwrap() = None;
+        drop(app.remove_tray_by_id(TRAY_ID));
+        drop(menu);
+        crate::app::away_capsule::sync(app);
+        evaluate_exit(app);
     }
 
     // 守护进程生命周期换挡：切到「保活」即视为一次触发——立即拉起 daemon（若未运行）。
     // 登录项（开机自启）由 daemon 自身在启动 / on_config_changed 时同步（见 daemon::sync_daemon_login_item），
     // 宿主这里只负责「立即起」，避免开了开关却看不到效果。关掉保活不强杀：让 daemon 按原空闲策略自然退出。
     let new_life = cfg.general.daemon_lifecycle;
-    let old_life = *state.daemon_lifecycle.lock().unwrap();
-    *state.daemon_lifecycle.lock().unwrap() = new_life;
+    let old_life = old.general.daemon_lifecycle;
     if new_life != old_life && new_life == DaemonLifecycleMode::KeepAlive {
         tauri::async_runtime::spawn(async {
             let _ = crate::client::ensure_running().await;
         });
     }
 
-    // 语言 / 状态变化即重建菜单。
-    refresh_tray(app);
+    state.probe(TrayProbe::Full);
 }
 
 // ===== 二进制换新（spec D11）=====
@@ -3323,43 +3437,71 @@ fn start_binary_watch(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            update_binary_stale(&app);
-            maybe_refresh_binary(&app);
+            app.state::<HostState>().probe(TrayProbe::Binary);
         }
     });
 }
 
-/// 维护「盘上二进制已换新」标记；发生翻转时重绘托盘——有窗口挡住自动换新时，
-/// 菜单会出现「重启以完成更新」项（B2），换新完成后自动消失。
-fn update_binary_stale(app: &AppHandle) {
-    let Some(state) = app.try_state::<HostState>() else {
-        return;
-    };
-    let stale = host_disk_fingerprint(&state).differs_from(&state.startup_fp);
-    if state.binary_stale.swap(stale, Ordering::SeqCst) != stale {
-        refresh_tray(app);
+impl TrayHostSnapshot {
+    fn refresh_platform(&mut self, state: &HostState) {
+        self.handoff_failed = crate::daemon::handoff::failed();
+        self.dark_tray = is_dark_tray();
+        self.binary_stale = host_disk_fingerprint(state).differs_from(
+            state
+                .startup_fp
+                .get()
+                .expect("tray worker captured startup fingerprint"),
+        );
     }
 }
 
-/// 盘上二进制内容变化且无打开窗口 → 换到新版（不打断在用窗口）。
-fn maybe_refresh_binary(app: &AppHandle) {
-    let Some(state) = app.try_state::<HostState>() else {
+/// The worker is the only snapshot writer. Release its mutex before probing or dispatching.
+fn update_binary_stale(app: &AppHandle, state: &HostState) {
+    let Some(mut snapshot) = state.snapshot.lock().unwrap().clone() else {
         return;
     };
-    if state.windows_open.load(Ordering::SeqCst) > 0 {
+    snapshot.refresh_platform(state);
+    let mut current = state.snapshot.lock().unwrap();
+    if current.as_ref() == Some(&snapshot) {
         return;
     }
-    // 以「自身盘上二进制内容是否变化」为准（pending 仅作提示）；新实例会捕获新指纹，不会循环。
-    // An unreadable binary is not a changed one (see `Fingerprint::differs_from`).
-    if !host_disk_fingerprint(&state).differs_from(&state.startup_fp) {
+    *current = Some(snapshot);
+    drop(current);
+    refresh_on_main(app);
+}
+
+fn can_restart(state: &HostState, manual: bool) -> bool {
+    state
+        .snapshot
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.binary_stale)
+        && state.holds.load(Ordering::SeqCst) == 0
+        && (manual
+            || (state.mode() != MenuBarIconMode::Off
+                && state.windows_open.load(Ordering::SeqCst) == 0
+                && !idle_exit_due(state)))
+}
+
+fn maybe_refresh_binary(app: &AppHandle, state: &HostState, manual: bool) {
+    if !can_restart(state, manual) || !crate::development::routing::replacement_compatible() {
         return;
     }
-    // A Host that is about to exit has no life to extend: re-exec'ing it would only spawn a
-    // successor that finds the same idle state and exits too (spec D16).
-    if idle_exit_due(&state) {
-        return;
+    #[cfg(target_os = "macos")]
+    let has_login_item = crate::integrations::login_item::instance_has_login_item();
+    #[cfg(not(target_os = "macos"))]
+    let has_login_item = false;
+    let host = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        // A window could have opened or the host could have become idle during the disk check.
+        let state = host.state::<HostState>();
+        if can_restart(&state, manual) {
+            restart_host(&host, &state, has_login_item);
+        }
+    }) {
+        eprintln!("[gui-host] dispatch binary replacement: {error}");
     }
-    restart_host(app);
 }
 
 fn host_disk_fingerprint(state: &HostState) -> Fingerprint {
@@ -3374,32 +3516,18 @@ fn host_disk_fingerprint(state: &HostState) -> Fingerprint {
 /// binary. That holds only when the login item (the KeepAlive plist) really exists: with
 /// `menuBarIcon = always` but no login item (a fresh install before the user chose, or a Dev
 /// instance) nothing would restart the host, so it must spawn its successor itself.
-#[cfg(any(target_os = "macos", test))]
 fn restart_via_launchd(mode: MenuBarIconMode, has_login_item: bool) -> bool {
     mode == MenuBarIconMode::Always && has_login_item
 }
 
 /// 用盘上（新）二进制重启宿主：释放单实例锁；always 且登录项在则交 launchd KeepAlive 重启，
 /// 其它自我 re-exec。
-fn restart_host(app: &AppHandle) {
-    if !crate::development::routing::replacement_compatible() {
-        return;
-    }
-    let Some(state) = app.try_state::<HostState>() else {
-        return;
-    };
-    let mode = state.mode();
+fn restart_host(app: &AppHandle, state: &HostState, has_login_item: bool) {
     let executable_path = state.executable_path.clone();
-    release_lock(); // 让新实例可抢锁。
-    #[cfg(target_os = "macos")]
-    {
-        if restart_via_launchd(
-            mode,
-            crate::integrations::login_item::instance_has_login_item(),
-        ) {
-            app.exit(0);
-            return;
-        }
+    release_lock();
+    if restart_via_launchd(state.mode(), has_login_item) {
+        app.exit(0);
+        return;
     }
     let spawned = if executable_path.as_os_str().is_empty() {
         crate::gui_host::spawn_detached()
@@ -3412,22 +3540,168 @@ fn restart_host(app: &AppHandle) {
             // Keep serving from the in-memory old image if the new disk image could not launch.
             // Reacquiring the lock prevents another Host from racing this recovery path.
             if acquire_singleton() {
-                if let Some(state) = app.try_state::<HostState>() {
-                    *state.update_action.lock().unwrap() =
-                        UpdateActionState::RestartFailed(compact_update_error(&error.to_string()));
-                }
+                *state.update_action.lock().unwrap() =
+                    UpdateActionState::RestartFailed(compact_update_error(&error.to_string()));
                 refresh_on_main(app);
             } else {
                 app.exit(0);
             }
         }
     }
-    let _ = mode;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_host() -> HostState {
+        let mut config = AppConfig::default();
+        config.general.menu_bar_icon = MenuBarIconMode::Active;
+        HostState::new(&config, mpsc::channel().0, mpsc::channel().0)
+    }
+
+    #[test]
+    fn local_setup_is_available_while_a_connected_daemon_has_not_sent_a_frame() {
+        let state = test_host();
+        state.daemon_up.store(true, Ordering::SeqCst);
+        assert_eq!(state.tray_status(), TrayStatus::Unknown);
+        let snapshot = TrayHostSnapshot {
+            setup_pending: true,
+            ..Default::default()
+        };
+        let data = TrayData::default();
+        let action = UpdateActionState::Idle;
+        let local = build_specs(state.tray_status(), Lang::En, &data, &snapshot, &action);
+        assert!(has_item(&local, "open_setup"));
+        assert!(has_item(&local, "open_settings"));
+        for key in ["st.title", "start_daemon", "restart_daemon", "stop_daemon"] {
+            assert!(!has_item(&local, key));
+        }
+        let sig = |status| menu_signature(status, Lang::En, &data, &snapshot, &action);
+        state.first_status_done.store(true, Ordering::Release);
+        assert_eq!(state.tray_status(), TrayStatus::Running);
+        assert_ne!(sig(TrayStatus::Unknown), sig(state.tray_status()));
+        state.daemon_up.store(false, Ordering::SeqCst);
+        assert_eq!(state.tray_status(), TrayStatus::Stopped);
+        assert_ne!(sig(TrayStatus::Unknown), sig(state.tray_status()));
+    }
+
+    #[test]
+    fn explicit_setup_notification_survives_an_earlier_probe_observing_the_mutation() {
+        use TrayProbe::*;
+        for requests in [[Full, IntegrationChanged], [IntegrationChanged, Full]] {
+            let batch = TrayProbeBatch::collect(requests.into_iter());
+            assert!(batch.needs_full_probe());
+            assert!(batch.notify_setup(false));
+        }
+        let remote = TrayProbeBatch::collect([Full, Binary].into_iter());
+        assert!(!remote.notify_setup(true));
+        let reconnect = TrayProbeBatch::collect([Reconnected].into_iter());
+        assert!(!reconnect.notify_setup(false));
+        assert!(reconnect.notify_setup(true));
+    }
+
+    #[test]
+    fn queued_restart_rechecks_windows_holds_and_idle_exit() {
+        let state = test_host();
+        state.daemon_up.store(true, Ordering::SeqCst);
+        state.ever_open.store(true, Ordering::SeqCst);
+        assert!(!can_restart(&state, false));
+        *state.snapshot.lock().unwrap() = Some(TrayHostSnapshot {
+            binary_stale: true,
+            ..Default::default()
+        });
+        assert!(can_restart(&state, false));
+        state.windows_open.store(1, Ordering::SeqCst);
+        assert!(!can_restart(&state, false));
+        assert!(can_restart(&state, true));
+        state.windows_open.store(0, Ordering::SeqCst);
+        state.holds.store(1, Ordering::SeqCst);
+        assert!(!can_restart(&state, false));
+        assert!(!can_restart(&state, true));
+        state.holds.store(0, Ordering::SeqCst);
+        state.daemon_up.store(false, Ordering::SeqCst);
+        assert!(!can_restart(&state, false));
+    }
+
+    #[test]
+    fn a_slow_login_install_finishes_before_the_queued_uninstall() {
+        let (sender, jobs) = mpsc::channel();
+        let (started, installing) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (applied, order) = mpsc::channel();
+        start_login_worker(jobs, move |change| {
+            if change == LoginChange::Startup {
+                started.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+            applied.send(change).unwrap();
+        });
+        let enqueue = |change| {
+            let (done, completion) = tokio::sync::oneshot::channel();
+            sender.send(LoginJob { change, done }).unwrap();
+            completion
+        };
+        let install = enqueue(LoginChange::Startup);
+        installing.recv().unwrap();
+        let off = LoginChange::Mode(MenuBarIconMode::Off);
+        let uninstall = enqueue(off);
+        assert_eq!(order.try_recv(), Err(mpsc::TryRecvError::Empty));
+        release.send(()).unwrap();
+        install.blocking_recv().unwrap();
+        uninstall.blocking_recv().unwrap();
+        assert_eq!(order.recv().unwrap(), LoginChange::Startup);
+        assert_eq!(order.recv().unwrap(), off);
+    }
+
+    #[test]
+    fn snapshot_drives_the_signature_and_the_menu_without_platform_probes() {
+        let data = TrayData {
+            update_available: true,
+            update_latest: "1.2.0".into(),
+            ..Default::default()
+        };
+        let sig = |snapshot: &TrayHostSnapshot| {
+            menu_signature(
+                TrayStatus::Stopped,
+                Lang::En,
+                &data,
+                snapshot,
+                &UpdateActionState::Idle,
+            )
+        };
+        let mut snapshot = TrayHostSnapshot::default();
+        let mut previous = sig(&snapshot);
+        let changes: [fn(&mut TrayHostSnapshot); 5] = [
+            |s| s.terminal_available = true,
+            |s| s.handoff_failed = true,
+            |s| s.update_apply_mode = crate::update::UpdateApplyMode::Automatic,
+            |s| s.lifecycle_any_installed = true,
+            |s| s.binary_stale = true,
+        ];
+        for change in changes {
+            change(&mut snapshot);
+            let next = sig(&snapshot);
+            assert_ne!(previous, next);
+            previous = next;
+        }
+        let menu = build_specs(
+            TrayStatus::Stopped,
+            Lang::En,
+            &data,
+            &snapshot,
+            &UpdateActionState::Idle,
+        );
+        for key in [
+            "open_new_task",
+            "st.handoff_failed",
+            "apply_update",
+            "open_agents",
+            "host_restart",
+        ] {
+            assert!(has_item(&menu, key), "{key}");
+        }
+    }
 
     #[test]
     fn daemon_status_watch_uses_real_metadata_file() {
@@ -3548,7 +3822,7 @@ mod tests {
     #[test]
     fn tray_agent_title_marks_fork_parent_sequence() {
         let nodes = build_specs(
-            true,
+            TrayStatus::Running,
             Lang::Zh,
             &TrayData {
                 agents_working: 1,
@@ -3570,11 +3844,11 @@ mod tests {
                 }],
                 ..Default::default()
             },
-            &[],
-            true,
-            false,
+            &TrayHostSnapshot {
+                lifecycle_any_installed: true,
+                ..Default::default()
+            },
             &UpdateActionState::Idle,
-            false,
         );
         let agent_title = nodes
             .iter()
@@ -3660,14 +3934,11 @@ mod tests {
     #[test]
     fn current_result_is_visible_and_check_remains_available() {
         let nodes = build_specs(
-            false,
+            TrayStatus::Stopped,
             Lang::En,
             &TrayData::default(),
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Current,
-            false,
         );
         assert_eq!(
             item(&nodes, "st.update_action"),
@@ -3679,18 +3950,15 @@ mod tests {
     #[test]
     fn found_result_remains_visible_after_menu_closes() {
         let nodes = build_specs(
-            false,
+            TrayStatus::Stopped,
             Lang::En,
             &TrayData {
                 update_available: true,
                 update_latest: "1.2.0".to_string(),
                 ..Default::default()
             },
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Found("1.2.0".to_string()),
-            false,
         );
         assert_eq!(
             item(&nodes, "st.update_action"),
@@ -3698,7 +3966,7 @@ mod tests {
         );
         assert_eq!(item(&nodes, "check_update"), ("Check for Updates", true));
         let (action_id, _) =
-            available_update_action(crate::update::apply_mode(), Lang::En, "1.2.0");
+            available_update_action(crate::update::UpdateApplyMode::default(), Lang::En, "1.2.0");
         assert!(item(&nodes, action_id).1);
     }
 
@@ -3710,14 +3978,11 @@ mod tests {
             ..Default::default()
         };
         let nodes = build_specs(
-            false,
+            TrayStatus::Stopped,
             Lang::En,
             &data,
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Applying,
-            false,
         );
         assert_eq!(
             item(&nodes, "st.update_action"),
@@ -3725,7 +3990,7 @@ mod tests {
         );
         assert!(!item(&nodes, "check_update").1);
         let (action_id, _) =
-            available_update_action(crate::update::apply_mode(), Lang::En, "1.2.0");
+            available_update_action(crate::update::UpdateApplyMode::default(), Lang::En, "1.2.0");
         assert!(!item(&nodes, action_id).1);
     }
 
@@ -3759,7 +4024,7 @@ mod tests {
     #[test]
     fn pending_update_explains_why_the_running_version_is_still_old() {
         let nodes = build_specs(
-            true,
+            TrayStatus::Running,
             Lang::En,
             &TrayData {
                 version: "1.1.0".to_string(),
@@ -3769,11 +4034,8 @@ mod tests {
                 pending: true,
                 ..Default::default()
             },
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Idle,
-            false,
         );
 
         assert_eq!(
@@ -3834,14 +4096,14 @@ mod tests {
     fn multiple_integration_updates_are_clickable_and_compact() {
         let updates = vec!["cursor".to_string(), "codex".to_string()];
         let nodes = build_specs(
-            false,
+            TrayStatus::Stopped,
             Lang::En,
             &TrayData::default(),
-            &updates,
-            false,
-            false,
+            &TrayHostSnapshot {
+                integration_updates: updates,
+                ..Default::default()
+            },
             &UpdateActionState::Idle,
-            false,
         );
         assert_eq!(
             item(&nodes, "integration_updates"),
@@ -3903,14 +4165,14 @@ mod tests {
 
     fn menu_for(data: &TrayData) -> Vec<Node> {
         build_specs(
-            true,
+            TrayStatus::Running,
             Lang::En,
             data,
-            &[],
-            true,
-            false,
+            &TrayHostSnapshot {
+                lifecycle_any_installed: true,
+                ..Default::default()
+            },
             &UpdateActionState::Idle,
-            false,
         )
     }
 
@@ -3969,14 +4231,11 @@ mod tests {
         );
 
         let stopped = build_specs(
-            false,
+            TrayStatus::Stopped,
             Lang::Zh,
             &TrayData::default(),
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Idle,
-            false,
         );
         assert!(stopped
             .split(|n| matches!(n, Node::Separator { .. }))
@@ -4047,16 +4306,17 @@ mod tests {
 
     fn menu_with_setup_question(lang: Lang, pending: bool) -> Vec<Node> {
         build_specs(
-            true,
+            TrayStatus::Running,
             lang,
             &TrayData {
                 ..Default::default()
             },
-            &[],
-            true,
-            false,
+            &TrayHostSnapshot {
+                lifecycle_any_installed: true,
+                setup_pending: pending,
+                ..Default::default()
+            },
             &UpdateActionState::Idle,
-            pending,
         )
     }
 
@@ -4089,15 +4349,14 @@ mod tests {
     fn menu_signature_follows_the_setup_question() {
         let signature = |pending| {
             menu_signature(
-                true,
+                TrayStatus::Running,
                 Lang::En,
                 &TrayData::default(),
-                &[],
-                false,
-                false,
+                &TrayHostSnapshot {
+                    setup_pending: pending,
+                    ..Default::default()
+                },
                 &UpdateActionState::Idle,
-                false,
-                pending,
             )
         };
         assert_ne!(signature(true), signature(false));
@@ -4255,18 +4514,14 @@ mod tests {
     fn menu_signature_follows_how_long_another_mac_has_been_away() {
         let signature = |minutes| {
             menu_signature(
-                true,
+                TrayStatus::Running,
                 Lang::En,
                 &TrayData {
                     mac_peers: vec![mac_peer("stu", "Studio", true, Some(minutes))],
                     ..Default::default()
                 },
-                &[],
-                false,
-                false,
+                &TrayHostSnapshot::default(),
                 &UpdateActionState::Idle,
-                false,
-                false,
             )
         };
         assert_eq!(signature(5), signature(5));
@@ -4445,15 +4700,14 @@ mod tests {
     fn menu_signature_follows_the_away_state() {
         let sig = |data: &TrayData| {
             menu_signature(
-                true,
+                TrayStatus::Running,
                 Lang::En,
                 data,
-                &[],
-                true,
-                false,
+                &TrayHostSnapshot {
+                    lifecycle_any_installed: true,
+                    ..Default::default()
+                },
                 &UpdateActionState::Idle,
-                false,
-                false,
             )
         };
         let plain = TrayData {
@@ -4632,26 +4886,21 @@ mod tests {
     #[test]
     fn menu_signature_changes_when_tray_appearance_flips() {
         let sig_light = menu_signature(
-            true,
+            TrayStatus::Running,
             Lang::En,
             &TrayData::default(),
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Idle,
-            false,
-            false,
         );
         let sig_dark = menu_signature(
-            true,
+            TrayStatus::Running,
             Lang::En,
             &TrayData::default(),
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot {
+                dark_tray: true,
+                ..Default::default()
+            },
             &UpdateActionState::Idle,
-            true,
-            false,
         );
         assert_ne!(sig_light, sig_dark);
     }
@@ -4705,26 +4954,18 @@ mod tests {
         };
 
         let sig_a = menu_signature(
-            true,
+            TrayStatus::Running,
             Lang::En,
             &base,
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Idle,
-            false,
-            false,
         );
         let sig_b = menu_signature(
-            true,
+            TrayStatus::Running,
             Lang::En,
             &renamed,
-            &[],
-            false,
-            false,
+            &TrayHostSnapshot::default(),
             &UpdateActionState::Idle,
-            false,
-            false,
         );
         assert_ne!(sig_a, sig_b);
 
@@ -4872,29 +5113,26 @@ mod tests {
         };
         let has_reload = |up: bool, d: &TrayData| {
             build_specs(
-                up,
+                if up {
+                    TrayStatus::Running
+                } else {
+                    TrayStatus::Stopped
+                },
                 Lang::En,
                 d,
-                &[],
-                false,
-                false,
+                &TrayHostSnapshot::default(),
                 &UpdateActionState::Idle,
-                false,
             )
             .iter()
             .any(|node| matches!(node, Node::Item { key, .. } if key == "reload_popup_host"))
         };
         let sig = |d: &TrayData| {
             menu_signature(
-                true,
+                TrayStatus::Running,
                 Lang::En,
                 d,
-                &[],
-                false,
-                false,
+                &TrayHostSnapshot::default(),
                 &UpdateActionState::Idle,
-                false,
-                false,
             )
         };
         assert!(!has_reload(true, &data));

@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import DeviceIcon from "../components/DeviceIcon.vue";
 import { applyTheme } from "../lib/theme";
 import { applyLanguage } from "../i18n";
 import {
@@ -15,17 +14,13 @@ import {
   openPath,
   openTerminalPath,
   openTodos,
-  resolveHistorySessionTitles,
-  resolveHistoryTitleTimelines,
   searchSessionTitles,
 } from "../lib/ipc";
 import type {
   AgentKind,
-  HistoryAnswer,
   HistoryEntry,
   HistoryOpenRequest,
   HistorySessionGroup,
-  HistorySessionRef,
   ProjectInfo,
   SessionTitlePeriod,
   SessionTitleSearchHit,
@@ -35,25 +30,20 @@ import {
   ALL_HISTORY_PROJECTS,
   ALL_HISTORY_SESSIONS,
   agentKindOf,
-  draftOf,
-  groupHistorySessions,
-  historySessionOf,
+  historyPartitionOf,
   historySessionToken,
+  indexHistorySessions,
   matchesHistorySession,
-  remoteOf,
-  replyIsElsewhere,
+  reconcileHistoryEntries,
   shortSessionId,
-  workspaceNameOf,
 } from "../lib/history";
 import HistoryDetail from "../components/HistoryDetail.vue";
-import MarkLabelPill from "../components/MarkLabelPill.vue";
 import SessionMarkEditor from "../components/SessionMarkEditor.vue";
 import SessionMarkMenuItems from "../components/SessionMarkMenuItems.vue";
 import { copyToClipboard } from "../lib/clipboard";
 import { useSessionMarks } from "../lib/useSessionMarks";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
-import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
 import FindBar from "./popup/FindBar.vue";
 import InboxRowMenu from "./popup/InboxRowMenu.vue";
 import SessionToolMenuItems from "./popup/SessionToolMenuItems.vue";
@@ -61,59 +51,55 @@ import { historySessionTools, type SessionTool } from "./popup/sessionTools";
 import { provideAttachmentPanel } from "./popup/attachmentPanelContext";
 import { frozenMainStyle, PREVIEW_DIVIDER_WIDTH, usePreviewDivider } from "./popup/usePreviewDivider";
 import { LIST_COLLAPSE_BELOW, provideHistoryPreview, useHistoryPreview } from "./history/useHistoryPreview";
+import HistoryListRow from "./history/HistoryListRow.vue";
+import { buildHistoryRows, dateFormatter, fileName, highlightPattern, highlightText, indexLabels, relativeTime } from "./history/historyRows";
+import { useHistoryTitles } from "./history/useHistoryTitles";
+import { useHistoryVirtualList } from "./history/useHistoryVirtualList";
 import AttachmentChips from "./history/AttachmentChips.vue";
 import AttachmentFilter from "./history/AttachmentFilter.vue";
 import PeriodChip from "./history/PeriodChip.vue";
 import { useAttachmentFilter } from "./history/useAttachmentFilter";
 import { createScopeIntent } from "./history/scopeMenuIntent";
 import {
-  aliasHitsOf,
-  currentTitleFor,
+  indexTitles,
+  searchHistory,
   inPeriod,
   otherPeriodsHints,
   sessionRowsOf,
-  titleAtEntry,
-  type TimelineMap,
 } from "./history/titleMatch";
 import { formatStamp, formerTitlesOf, periodAt, sameTitle } from "../lib/titleHistory";
-import { attachmentCountOf } from "../lib/historyAttachments";
-import { previewLine } from "../lib/previewLine";
 // The panel and its divider are styled by the popup stylesheet (the same panel as in the popup).
 import "./popup/popup.css";
 
 const { t, locale } = useI18n();
+const loadPanel = () => import("./popup/AttachmentPreviewPanel.vue");
+const AttachmentPreviewPanel = defineAsyncComponent(loadPanel);
 
 // The marks of sessions (docs/specs/session-marks.md): a chip on the avatar of each request, its label after the title. A
 // request another Mac received shows the mark that Mac last sent for its session.
 const { markOf } = useSessionMarks();
-const markOfEntry = (e: HistoryEntry) => (!e.agentSessionId ? null : markOf(agentKindOf(e), e.agentSessionId, e.remote?.hostId));
 const ALL = ALL_HISTORY_PROJECTS;
 
 const currentProject = ref("");
 const currentProjectName = ref("");
-const projects = ref<ProjectInfo[]>([]);
+const projects = shallowRef<ProjectInfo[]>([]);
 const selected = ref<string>(ALL);
 const selectedSession = ref(ALL_HISTORY_SESSIONS);
-const entries = ref<HistoryEntry[]>([]);
+const entries = shallowRef<HistoryEntry[]>([]);
 const activeId = ref<string | null>(null);
-const loading = ref(false);
+const loading = ref(true);
 const query = ref("");
-const sessionTitles = ref<Record<string, string>>({});
-// Every title each session of the window has had (docs/specs/session-title-sync.md §7.3), by session token.
-const titleTimelines = ref<TimelineMap>({});
-let titleTimelineSeq = 0;
+const sessions = computed(() => indexHistorySessions(entries.value));
+const { sessionTitles, titleTimelines, refreshTitles } = useHistoryTitles(sessions);
 // Sessions whose titles match the search, whether or not any request of theirs does.
-const titleHits = ref<SessionTitleSearchHit[]>([]);
+const titleHits = shallowRef<SessionTitleSearchHit[]>([]);
+const titleSearchPending = ref(false);
 let titleSearchSeq = 0;
 let titleSearchTimer: ReturnType<typeof setTimeout> | undefined;
 // The stretch of a session's time a title was in force, when the window was opened onto one title's requests.
 const period = ref<null | { token: string; fromMs: number; toMs: number | null }>(null);
-let sessionTitleLoadSeq = 0;
-let lastForcedTitleRefreshAt = 0;
-const FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS = 2_000;
-
 const confirmKind = ref<null | "scope" | "all">(null);
-const pendingDeleteIds = ref<string[]>([]);
+const pendingDeleteIds = shallowRef<string[]>([]);
 const pendingDeleteContext = ref<null | {
   project: string;
   session: string;
@@ -146,14 +132,6 @@ function agentLabel(kind: string): string {
   return label === `agents.kind.${kind}` ? kind : label;
 }
 
-function agentLabelOf(e: HistoryEntry): string {
-  return agentLabel(agentKindOf(e));
-}
-
-function fileName(path: string): string {
-  return path.split(/[\\/]/).pop() || path;
-}
-
 function projectName(path: string): string {
   if (!path) return t("history.unknownProject");
   return projects.value.find((project) => project.key === path)?.name || fileName(path);
@@ -165,86 +143,8 @@ function channelName(id: string): string {
   return name === key ? t("history.channel.unknown") : name;
 }
 
-/**
- * The text a search looks through. `withFormer` counts the titles the session had when the request was recorded, which the
- * title history and the request's own snapshot know; without it only the title the session has now counts. The window
- * asks both ways to tell a request found by the title it carries now from one found by a title it has since lost.
- */
-function haystackOf(e: HistoryEntry, withFormer = true): string {
-  const parts: string[] = [];
-  if (e.message.text) parts.push(e.message.text);
-  for (const f of e.message.files) parts.push(f.name);
-  for (const q of e.questions) if (q.message) parts.push(q.message);
-  const takeAnswer = (a: HistoryAnswer) => {
-    for (const s of a.selectedOptions) parts.push(s);
-    if (a.userInput) parts.push(a.userInput);
-    for (const img of a.images) parts.push(fileName(img));
-    for (const f of a.files) parts.push(fileName(f));
-  };
-  for (const a of e.answers) takeAnswer(a);
-  // A note is found by its own word, and by what the user wrote back to it.
-  if (e.async) {
-    parts.push(t("history.note"));
-    if (e.awayReport) parts.push(t("popup.note.awayCardTag"));
-    const reply = e.noteReply;
-    if (reply) {
-      parts.push(t(`history.noteRoute.${reply.delivery}`));
-      if (reply.text) parts.push(reply.text);
-      for (const f of reply.attachments) parts.push(f.name);
-      for (const note of reply.annotations) parts.push(note.note);
-    }
-  }
-  // What was typed in an abandoned ask is found by its words too: with no new question to take it, this is how it
-  // comes back (docs/specs/popup-draft-on-cancel.md D8). The word "draft" lists the entries that kept one.
-  const draft = draftOf(e);
-  if (draft) {
-    parts.push(t("history.draft"));
-    for (const a of draft.answers) takeAnswer(a);
-    for (const note of draft.annotations ?? []) parts.push(note.note);
-  }
-  if (e.project) parts.push(e.project, workspaceNameOf(e));
-  const kind = agentKindOf(e);
-  if (kind) parts.push(kind, agentLabel(kind));
-  const session = historySessionOf(e);
-  const token = historySessionToken(session);
-  if (session.type === "agent") parts.push(session.sessionId, session.agentKind);
-  if (session.type === "mcp") parts.push(session.instanceId, session.project, "mcp");
-  const currentTitle = currentTitleFor(token, sessionTitles.value, titleTimelines.value);
-  if (currentTitle) parts.push(currentTitle);
-  if (withFormer) {
-    const recordedTitle = e.sessionTitle?.trim();
-    if (recordedTitle) parts.push(recordedTitle);
-    const titleThen = titleAtEntry(titleTimelines.value, e);
-    if (titleThen) parts.push(titleThen);
-  }
-  if (e.source) parts.push(e.source);
-  parts.push(e.channel, channelName(e.channel));
-  // A request another Mac asked is found by that Mac's name, by how it ended and by who answered it.
-  const remote = remoteOf(e);
-  if (remote) {
-    parts.push(remote.hostName, t(`history.remote.outcome.${remote.outcome}`));
-    if (remote.by) parts.push(remote.by);
-  }
-  return parts.join("\n").toLowerCase();
-}
-
-/** What the first badge of a row says: the channel that answered, or, for a request another Mac asked, how it ended. */
-function badgeTextOf(e: HistoryEntry): string {
-  const remote = remoteOf(e);
-  return remote ? t(`history.remote.outcome.${remote.outcome}`) : channelName(e.channel);
-}
-
-/** The colour of that badge: a reply from elsewhere is neither one of this Mac's nor a cancellation. */
-function badgeToneOf(e: HistoryEntry): string {
-  return replyIsElsewhere(e) ? "elsewhere" : e.action;
-}
-
-const projectEntries = computed(() =>
-  selected.value === ALL
-    ? entries.value
-    : entries.value.filter((entry) => entry.project === selected.value)
-);
-const sessionGroups = computed(() => groupHistorySessions(projectEntries.value));
+const projectEntries = computed(() => sessions.value.entriesFor(selected.value));
+const sessionGroups = computed(() => sessions.value.groupsFor(selected.value));
 
 interface Opt {
   token: string;
@@ -333,24 +233,7 @@ function sessionOption(group: HistorySessionGroup): Opt {
   };
 }
 
-const sessionOptions = computed<Opt[]>(() => [
-  {
-    token: ALL_HISTORY_SESSIONS,
-    label: t("history.allSessions"),
-    compactLabel: t("history.allSessions"),
-  },
-  ...sessionGroups.value.map(sessionOption),
-]);
-
-function entriesForProject(projectToken: string): HistoryEntry[] {
-  return projectToken === ALL
-    ? entries.value
-    : entries.value.filter((entry) => entry.project === projectToken);
-}
-
-const scopeMenuSessionGroups = computed(() =>
-  groupHistorySessions(entriesForProject(scopeMenuProject.value))
-);
+const scopeMenuSessionGroups = computed(() => sessions.value.groupsFor(scopeMenuProject.value));
 const scopeMenuSessionOptions = computed<Opt[]>(() => [
   {
     token: ALL_HISTORY_SESSIONS,
@@ -377,11 +260,10 @@ const selectedProjectOption = computed(
     projectOptions.value.find((option) => option.token === selected.value) ??
     projectOptions.value[0]
 );
-const selectedSessionOption = computed(
-  () =>
-    sessionOptions.value.find((option) => option.token === selectedSession.value) ??
-    sessionOptions.value[0]
-);
+const selectedSessionOption = computed(() => {
+  const group = sessionGroups.value.find(group => group.token === selectedSession.value);
+  return group ? sessionOption(group) : { compactLabel: t("history.allSessions"), title: "" };
+});
 const scopeButtonLabel = computed(
   () => `${selectedProjectOption.value.compactLabel} · ${selectedSessionOption.value.compactLabel}`
 );
@@ -402,9 +284,9 @@ const activePeriod = computed(() =>
 );
 
 const sessionEntries = computed(() => {
-  const inSession = projectEntries.value.filter((entry) =>
-    matchesHistorySession(entry, selectedSession.value)
-  );
+  const token = selectedSession.value;
+  const inSession = token === ALL_HISTORY_SESSIONS ? projectEntries.value :
+    projectEntries.value.filter(entry => matchesHistorySession(entry, token));
   const stretch = activePeriod.value;
   return stretch
     ? inSession.filter((entry) => inPeriod(entry, stretch.fromMs, stretch.toMs))
@@ -413,16 +295,19 @@ const sessionEntries = computed(() => {
 
 // Project → session → period → keywords. The attachment conditions narrow this further and are a separate step so that
 // changing a suffix never re-runs the (comparatively expensive) keyword matching.
-const searchedEntries = computed(() => {
-  const kws = keywords.value;
-  if (!kws.length) return sessionEntries.value;
-  return sessionEntries.value.filter((entry) => {
-    const haystack = haystackOf(entry);
-    return kws.every((keyword) => haystack.includes(keyword));
-  });
-});
+const formatter = computed(() => dateFormatter(locale.value));
+const rows = computed<ReturnType<typeof buildHistoryRows>>(previous => buildHistoryRows(entries.value, previous));
+const attachmentIndex = computed(() => new Map(Array.from(rows.value, ([id, row]) => [id, row.facts])));
+const pattern = computed(() => highlightPattern(keywords.value));
+const labels = computed(() => indexLabels(rows.value, t));
+const titles = computed(() => indexTitles(entries.value, sessionTitles.value, titleTimelines.value));
+const search = computed(() => keywords.value.length
+  ? searchHistory(sessionEntries.value, keywords.value, rows.value, labels.value, titles.value)
+  : { entries: sessionEntries.value, aliases: new Map<string, string>() });
+const searchedEntries = computed(() => search.value.entries);
+const aliasHits = computed(() => search.value.aliases);
 
-const attach = useAttachmentFilter({ entries, searched: searchedEntries });
+const attach = useAttachmentFilter({ index: attachmentIndex, searched: searchedEntries });
 const {
   filter: attachFilter,
   open: attachOpen,
@@ -437,19 +322,6 @@ const isSearching = computed(
   () => keywords.value.length > 0 || attachActive.value || activePeriod.value !== null
 );
 
-// Requests found only by a title their session no longer has, with that title (docs/specs/session-title-sync.md §7.3).
-const aliasHits = computed(() =>
-  aliasHitsOf({
-    entries: filteredEntries.value,
-    keywords: keywords.value,
-    timelines: titleTimelines.value,
-    resolved: sessionTitles.value,
-    matches: (entry, withFormer) => {
-      const haystack = haystackOf(entry, withFormer);
-      return keywords.value.every((keyword) => haystack.includes(keyword));
-    },
-  })
-);
 // Sessions with more requests than the results show, because those fell under other titles.
 const otherPeriods = computed(() =>
   otherPeriodsHints({
@@ -461,12 +333,16 @@ const otherPeriods = computed(() =>
   })
 );
 // Sessions that had a matching title but show no request of their own, listed under the results.
+const includeSessions = computed(() =>
+  keywords.value.length > 0 && selectedSession.value === ALL_HISTORY_SESSIONS && !attachActive.value
+);
+const awaitingTitles = computed(() => includeSessions.value && titleSearchPending.value);
 const sessionRows = computed(() =>
-  keywords.value.length && selectedSession.value === ALL_HISTORY_SESSIONS && !attachActive.value
+  includeSessions.value
     ? sessionRowsOf({
         hits: titleHits.value,
         results: filteredEntries.value,
-        all: entries.value,
+        localCounts: sessions.value.localCounts,
         project: selected.value,
         allProjects: ALL,
       })
@@ -523,89 +399,97 @@ const scopeConfirmDesc = computed(() => {
   }
 });
 
-const activeEntry = computed(
-  () => filteredEntries.value.find((entry) => entry.id === activeId.value) ?? null
-);
+const { list, positions, range, visible, vMeasure, onScroll, scrollToIndex } = useHistoryVirtualList(filteredEntries, entries);
+const activeIndex = computed(() => activeId.value === null ? undefined : positions.value.get(activeId.value));
+const activeEntry = computed(() => activeIndex.value === undefined ? null : filteredEntries.value[activeIndex.value]);
 const activeSessionTitle = computed(() => {
   const entry = activeEntry.value;
-  if (!entry) return "";
-  return sessionTitles.value[historySessionToken(historySessionOf(entry))] ?? "";
+  return entry ? sessionTitles.value[historyPartitionOf(entry).token] ?? "" : "";
 });
+
+function selectEntry(id: string) {
+  activeId.value = id;
+  list.value?.focus({ preventScroll: true });
+}
+
+function navigateList(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || confirmKind.value) return;
+  const last = filteredEntries.value.length - 1;
+  if (last < 0) return;
+  const current = activeIndex.value ?? 0;
+  let index: number;
+  switch (event.key) {
+    case "ArrowUp": index = Math.max(0, current - 1); break;
+    case "ArrowDown": index = Math.min(last, current + 1); break;
+    case "Home": index = 0; break;
+    case "End": index = last; break;
+    default: return;
+  }
+  event.preventDefault();
+  activeId.value = filteredEntries.value[index].id;
+  scrollToIndex(index);
+}
 
 // —— 附件预览：与弹窗同一块面板；窗口向右展开，放不下时回落为窗口内分栏（spec §10）——
 // 预览跟随当前条目：换条目 / 条目被删时先收起，新条目从关闭开始。
 const detailRef = ref<HTMLElement | null>(null);
+// Vue assigns this ref only to the resolved, mounted panel. Closing or changing owners
+// while the chunk loads cancels the mount, so an old import cannot reveal a split.
+const panelRef = shallowRef<InstanceType<typeof AttachmentPreviewPanel> | null>(null);
+const panelReady = computed(() => panelRef.value !== null);
 const preview = provideHistoryPreview(
-  useHistoryPreview({ entry: activeEntry, blocked: computed(() => confirmKind.value !== null), contentRef: detailRef })
+  useHistoryPreview({ entry: activeEntry, blocked: computed(() => confirmKind.value !== null), contentRef: detailRef, panelReady })
 );
 provideAttachmentPanel(preview.panel);
 // ⌘F searches the record, or the attachment on show, whichever the reader last worked in.
 const recordFind = preview.find;
 const { previewLayout, previewOpen, previewTransition, resizePreview } = preview.attach;
+watch(previewOpen, open => {
+  if (open) void loadPanel();
+});
 const { beginDivider } = usePreviewDivider({
   mainWidth: () => previewLayout.value.mainWidth,
   resize: resizePreview,
 });
-const panelShown = computed(() => previewLayout.value.side !== "closed");
-// While the window is resized for the panel the main region keeps the width it had.
-const mainWidthNow = computed(() => {
+const mountPanel = computed(() => previewOpen.value && previewLayout.value.side !== "closed");
+const panelShown = computed(() => mountPanel.value && panelReady.value);
+// Native resize owns the main frame, including while the panel loads or has already unmounted.
+const splitLayout = computed(() => {
   const transition = previewTransition.value;
-  return transition && transition.side !== "closed" ? transition.mainWidth : previewLayout.value.mainWidth;
+  if (transition && transition.side !== "closed") return transition;
+  return previewLayout.value.side === "closed" ? null : previewLayout.value;
 });
 // With the panel inside the window the main region may be too narrow for list + detail: the list steps aside.
-const listCollapsed = computed(() => panelShown.value && mainWidthNow.value < LIST_COLLAPSE_BELOW);
-const shellStyle = computed(() => ({
-  gridTemplateColumns: panelShown.value
-    ? `${previewLayout.value.mainWidth}px ${PREVIEW_DIVIDER_WIDTH}px minmax(0, 1fr)`
-    : "minmax(0, 1fr)",
-  gridTemplateRows: "minmax(0, 1fr)",
-  gridTemplateAreas: panelShown.value ? "'main divider preview'" : "'main'",
-  // The scope button and menu size themselves from the main region, not from the window.
-  "--history-main-width": panelShown.value ? `${mainWidthNow.value}px` : "100vw",
-}));
+const listCollapsed = computed(() => !!splitLayout.value && splitLayout.value.mainWidth < LIST_COLLAPSE_BELOW);
+const shellStyle = computed(() => {
+  const layout = splitLayout.value;
+  return {
+    gridTemplateColumns: layout
+      ? `${layout.mainWidth}px ${PREVIEW_DIVIDER_WIDTH}px minmax(0, 1fr)`
+      : "minmax(0, 1fr)",
+    gridTemplateRows: "minmax(0, 1fr)",
+    gridTemplateAreas: layout ? "'main divider preview'" : "'main'",
+    "--history-main-width": layout ? `${layout.mainWidth}px` : "100vw",
+  };
+});
 const mainStyle = computed(() => frozenMainStyle(previewTransition.value));
 
-function escapeHtml(value: string): string {
-  return value.replace(
-    /[&<>"]/g,
-    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!
-  );
+function rowTitleOf(entry: HistoryEntry): string {
+  const row = rows.value.get(entry.id)!;
+  return aliasHits.value.get(entry.id) ?? (row.recorded || sessionTitles.value[row.token] || "");
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function highlightText(value: string): string {
-  const escaped = escapeHtml(value);
-  const kws = keywords.value;
-  if (!kws.length) return escaped;
-  const pattern = kws
-    .map((keyword) => escapeRegExp(escapeHtml(keyword)))
-    .sort((a, b) => b.length - a.length)
-    .join("|");
-  try {
-    return escaped.replace(new RegExp(`(${pattern})`, "gi"), "<mark>$1</mark>");
-  } catch {
-    return escaped;
-  }
-}
-
-function entrySessionTitleOf(e: HistoryEntry): string {
-  const recorded = e.sessionTitle?.trim() ?? "";
-  if (recorded) return recorded;
-  const token = historySessionToken(historySessionOf(e));
-  return sessionTitles.value[token] ?? "";
-}
-
-/** What a row's last line calls the session: the former title the search needed, else the title of the request's day. */
-function rowTitleOf(e: HistoryEntry): string {
-  return aliasHits.value.get(e.id) ?? entrySessionTitleOf(e);
-}
-
-function entryFooterTooltip(e: HistoryEntry): string {
-  return [e.project, rowTitleOf(e)].filter(Boolean).join(" · ");
-}
+const visibleRows = computed(() => visible.value.map(entry => {
+  const row = rows.value.get(entry.id)!;
+  return {
+    row,
+    agent: agentLabel(row.kind),
+    mark: markOf(row.kind, entry.agentSessionId, entry.remote?.hostId),
+    badge: entry.remote ? t(`history.remote.outcome.${entry.remote.outcome}`) : channelName(entry.channel),
+    title: rowTitleOf(entry),
+    alias: aliasHits.value.has(entry.id),
+  };
+}));
 
 /** The stretch a title was in force: when it began and when the next replaced it. */
 function titleStretchText(period: SessionTitlePeriod): string {
@@ -638,62 +522,11 @@ function sessionRowTooltip(hit: SessionTitleSearchHit): string {
   ].join("\n");
 }
 
-function highlightedSummary(entry: HistoryEntry): string {
-  return highlightText(summaryOf(entry) || t("history.noReply"));
-}
-
-function attachmentTotal(entry: HistoryEntry): number {
-  return attachmentCountOf(attach.factsOf(entry), "all");
-}
-
-function attachmentBadgeTitle(entry: HistoryEntry): string {
-  return attach.badgeTitle(attach.factsOf(entry));
-}
-
-/**
- * What a row says about the entry: its message flattened to one line and cut short (`lib/previewLine.ts`), else its
- * first question, else the name of the file an attachment-only note carries. It is not the first line: a report that
- * opens with a heading of two or four characters would say nothing.
- */
-function summaryOf(entry: HistoryEntry): string {
-  const fromMessage = previewLine(entry.message.text);
-  if (fromMessage) return fromMessage;
-  for (const question of entry.questions) {
-    const fromQuestion = previewLine(question.message);
-    if (fromQuestion) return fromQuestion;
-  }
-  return entry.async ? entry.message.files[0]?.name ?? "" : "";
-}
-
-function relativeTime(ms: number): string {
-  const now = Date.now();
-  const diff = Math.max(0, now - ms);
-  const min = Math.floor(diff / 60000);
-  if (min < 1) return t("history.time.justNow");
-  if (min < 60) return t("history.time.minutesAgo", { n: min });
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return t("history.time.hoursAgo", { n: hr });
-  const date = new Date(ms);
-  const yesterday = new Date(now - 86400000);
-  if (
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate()
-  ) {
-    return t("history.time.yesterday");
-  }
-  try {
-    return new Intl.DateTimeFormat(locale.value, { dateStyle: "short" }).format(date);
-  } catch {
-    return date.toLocaleDateString();
-  }
-}
-
 watch(filteredEntries, (list) => {
-  if (!list.some((entry) => entry.id === activeId.value)) {
-    activeId.value = list.length ? list[0].id : null;
-  }
+  if (activeIndex.value === undefined) activeId.value = list[0]?.id ?? null;
 });
+
+watch([query, selected, selectedSession, period, attachFilter], () => scrollToIndex(0));
 
 watch(sessionGroups, (groups) => {
   if (
@@ -711,88 +544,18 @@ watch(projectOptions, (options) => {
   }
 });
 
-async function refreshSessionTitles(
-  list: HistoryEntry[],
-  options: { force?: boolean; throttleMs?: number } = {}
-) {
-  const force = options.force ?? false;
-  const now = Date.now();
-  if (
-    force &&
-    options.throttleMs &&
-    now - lastForcedTitleRefreshAt < options.throttleMs
-  ) {
-    return;
-  }
-  const requests = groupHistorySessions(list)
-    .filter((group) => group.ref.type === "agent")
-    .map((group) => {
-      const ref = group.ref as Extract<HistorySessionRef, { type: "agent" }>;
-      return {
-        token: group.token,
-        agentKind: ref.agentKind,
-        sessionId: ref.sessionId,
-      };
-    });
-  if (!requests.length) {
-    if (Object.keys(sessionTitles.value).length) {
-      sessionTitles.value = {};
-    }
-    return;
-  }
-  if (force) lastForcedTitleRefreshAt = now;
-  const seq = ++sessionTitleLoadSeq;
-  try {
-    const results = await resolveHistorySessionTitles(requests, force);
-    if (seq !== sessionTitleLoadSeq) return;
-    const next: Record<string, string> = {};
-    for (const result of results) {
-      const title = result.title.trim();
-      if (title) next[result.token] = title;
-    }
-    sessionTitles.value = next;
-  } catch {
-    // Titles are a best-effort enhancement; identity and filtering remain available.
-  }
-}
-
-/** Every title the sessions of `list` have had. A request another Mac asked has no history here. */
-async function refreshTitleTimelines(list: HistoryEntry[]) {
-  const seq = ++titleTimelineSeq;
-  const requests = groupHistorySessions(list.filter((entry) => !entry.remote))
-    .filter((group) => group.ref.type === "agent")
-    .map((group) => {
-      const ref = group.ref as Extract<HistorySessionRef, { type: "agent" }>;
-      return { token: group.token, agentKind: ref.agentKind, sessionId: ref.sessionId };
-    });
-  if (!requests.length) {
-    titleTimelines.value = {};
-    return;
-  }
-  try {
-    const results = await resolveHistoryTitleTimelines(requests);
-    if (seq !== titleTimelineSeq) return;
-    const next: Record<string, SessionTitlePeriod[]> = {};
-    for (const result of results) next[result.token] = result.periods;
-    titleTimelines.value = next;
-  } catch {
-    // The title history only adds to what the window finds; the requests themselves are unaffected.
-  }
-}
-
 /** The sessions that ever had a title containing every word searched for. */
 async function searchTitleHistory() {
+  clearTimeout(titleSearchTimer);
   const seq = ++titleSearchSeq;
   const words = keywords.value;
-  if (!words.length) {
-    titleHits.value = [];
-    return;
-  }
   try {
     const hits = await searchSessionTitles(words.join(" "));
     if (seq === titleSearchSeq) titleHits.value = hits;
   } catch {
     if (seq === titleSearchSeq) titleHits.value = [];
+  } finally {
+    if (seq === titleSearchSeq) titleSearchPending.value = false;
   }
 }
 
@@ -801,8 +564,9 @@ watch(
   () => keywords.value.join(" "),
   (words) => {
     clearTimeout(titleSearchTimer);
+    titleSearchSeq++;
+    titleSearchPending.value = !!words;
     if (!words) {
-      titleSearchSeq++;
       titleHits.value = [];
       return;
     }
@@ -829,27 +593,45 @@ const periodChip = computed(() => {
 });
 
 let loadSeq = 0;
-let openInFlight = 0;
+let opening = false;
 let reloadAfterOpen = false;
-function acceptEntries(list: HistoryEntry[]) {
-  entries.value = list;
-  if (!list.some((entry) => entry.id === activeId.value)) {
-    activeId.value = filteredEntries.value[0]?.id ?? null;
-  }
-  void refreshSessionTitles(list, { force: true });
-  void refreshTitleTimelines(list);
-  if (keywords.value.length) void searchTitleHistory();
-}
+let initializing = true;
+// An edit followed by Clear still overrides a pending channel's default search.
+let queryRevision = 0;
+watch(query, () => { queryRevision++; }, { flush: "sync" });
 
-async function reload() {
+async function reload(request?: HistoryOpenRequest, initial = false) {
+  if (!request && opening) {
+    reloadAfterOpen = true;
+    return;
+  }
   const seq = ++loadSeq;
-  loading.value = true;
+  // On first open the reader may already have typed during historyInit.
+  const queryAtOpen = initial ? 0 : queryRevision;
+  const filterAtOpen = attachFilter.value;
+  opening = !!request;
   try {
-    const list = await getHistory(null, true);
-    if (seq !== loadSeq) return;
-    acceptEntries(list);
+    // A file change during an open can be the arrival of the very session being requested.
+    // Keep the request and publish only the snapshot taken after the last queued change.
+    do {
+      reloadAfterOpen = false;
+      const [nextProjects, nextEntries] = await Promise.all([getHistoryProjects(), getHistory(null, true)]);
+      if (seq !== loadSeq) return;
+      if (reloadAfterOpen) continue;
+      projects.value = nextProjects;
+      entries.value = reconcileHistoryEntries(entries.value, nextEntries);
+    } while (reloadAfterOpen);
+    if (request) {
+      if (!initial && attachFilter.value === filterAtOpen) attach.reset();
+      applyOpenRequest(request, queryRevision === queryAtOpen);
+    }
+    void refreshTitles("entries");
+    if (!request && keywords.value.length) void searchTitleHistory();
   } finally {
-    if (seq === loadSeq) loading.value = false;
+    if (seq === loadSeq) {
+      opening = false;
+      loading.value = false;
+    }
   }
 }
 
@@ -882,10 +664,7 @@ function toggleScopeMenu() {
   scopeMenuProject.value = selected.value;
   scopeMenuOpen.value = !scopeMenuOpen.value;
   if (scopeMenuOpen.value) {
-    void refreshSessionTitles(entries.value, {
-      force: true,
-      throttleMs: FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS,
-    });
+    void refreshTitles("focus");
   }
 }
 
@@ -895,6 +674,7 @@ function selectScope(projectToken: string, sessionToken: string) {
   selectedSession.value = sessionToken;
   scopeMenuOpen.value = false;
   activeId.value = filteredEntries.value[0]?.id ?? null;
+  scrollToIndex(0);
 }
 
 // One step back to everything. The window opens on the asking session, but what is wanted is often an earlier answer
@@ -911,96 +691,41 @@ function toggleCleanupMenu() {
   menuOpen.value = !menuOpen.value;
 }
 
-let openSeq = 0;
-async function applyOpenRequest(request: HistoryOpenRequest) {
-  const seq = ++openSeq;
-  openInFlight += 1;
-  const requestProject = request.project ?? currentProject.value;
-  if (request.project !== undefined && request.project !== null) {
+function applyOpenRequest(request: HistoryOpenRequest, resetQuery: boolean) {
+  if (request.project != null) {
     currentProject.value = request.project;
     currentProjectName.value = projectName(request.project);
   }
+  selected.value = request.keep || request.all ? ALL : currentProject.value;
   selectedSession.value = ALL_HISTORY_SESSIONS;
   period.value = null;
-  activeId.value = null;
-  const load = ++loadSeq;
-  loading.value = true;
-  try {
-    const allEntries = await getHistory(null, true);
-    if (seq !== openSeq || load !== loadSeq) return;
-    acceptEntries(allEntries);
-    if (request.keep) {
-      // Fresh neutral open always starts clean on all projects and sessions.
+  const target = request.keep ? null : request.target;
+  if (target?.type === "channel") {
+    selected.value = ALL;
+  } else if (target) {
+    const token = historySessionToken(target);
+    if (sessions.value.groupsFor(ALL).some(group => group.token === token)) {
       selected.value = ALL;
-      selectedSession.value = ALL_HISTORY_SESSIONS;
-      activeId.value = filteredEntries.value[0]?.id ?? null;
-      return;
-    }
-    if (request.target?.type === "channel") {
-      // "View the record" of away mode: every project, narrowed by the channel's name (the search
-      // box matches both the channel id and its label).
-      selected.value = ALL;
-      selectedSession.value = ALL_HISTORY_SESSIONS;
-      query.value = channelName(request.target.channel);
-      activeId.value = filteredEntries.value[0]?.id ?? null;
-      return;
-    }
-    if (request.target) {
-      const targetToken = historySessionToken(request.target);
-      if (allEntries.some((entry) => matchesHistorySession(entry, targetToken))) {
-        selected.value = ALL;
-        selectedSession.value = targetToken;
-        // One title's stretch of the session: only the requests sent while it was in force.
-        if (request.target.type === "agent" && typeof request.target.fromMs === "number") {
-          period.value = {
-            token: targetToken,
-            fromMs: request.target.fromMs,
-            toMs: typeof request.target.toMs === "number" ? request.target.toMs : null,
-          };
-        }
-        activeId.value = filteredEntries.value[0]?.id ?? null;
-        return;
+      selectedSession.value = token;
+      if (target.type === "agent" && typeof target.fromMs === "number") {
+        period.value = { token, fromMs: target.fromMs, toMs: target.toMs ?? null };
       }
     }
-
-    selected.value = request.all ? ALL : requestProject;
-    selectedSession.value = ALL_HISTORY_SESSIONS;
-    activeId.value = filteredEntries.value[0]?.id ?? null;
-  } finally {
-    if (seq === openSeq && load === loadSeq) loading.value = false;
-    openInFlight -= 1;
-    if (openInFlight === 0 && reloadAfterOpen) {
-      reloadAfterOpen = false;
-      void refreshAfterHistoryUpdate();
-    }
   }
+  if (resetQuery) query.value = target?.type === "channel" ? channelName(target.channel) : "";
+  activeId.value = filteredEntries.value[0]?.id ?? null;
+  scrollToIndex(0);
 }
 
-async function refreshAfterHistoryUpdate() {
-  const nextProjects = await getHistoryProjects();
-  if (openInFlight > 0) {
-    reloadAfterOpen = true;
-    return;
-  }
-  projects.value = nextProjects;
-  await reload();
-}
-
-async function handleOpenRequest(request: HistoryOpenRequest) {
+async function handleOpenRequest(request: HistoryOpenRequest, initial = false) {
   menuOpen.value = false;
   scopeMenuOpen.value = false;
-  if (deleteBusy.value) {
+  if (initializing || deleteBusy.value) {
     queuedOpenRequest = request;
     return;
   }
-  confirmKind.value = null;
-  pendingDeleteIds.value = [];
-  pendingDeleteContext.value = null;
-  pendingDeleteScopeKind.value = null;
-  deleteError.value = "";
-  query.value = "";
-  attach.reset();
-  await applyOpenRequest(request);
+  closeConfirm();
+  await reload(request, initial);
 }
 
 function askClear(kind: "scope" | "all") {
@@ -1099,8 +824,8 @@ const rowMenuMarkTarget = computed(() => {
 
 function openEntryMenu(event: MouseEvent, e: HistoryEntry) {
   event.preventDefault();
-  const session = historySessionOf(e);
-  const token = session.type === "unbound" ? null : historySessionToken(session);
+  const partition = historyPartitionOf(e);
+  const token = partition.ref.type === "unbound" ? null : partition.token;
   const canFilter =
     !!token &&
     (selectedSession.value !== token || query.value.trim() !== "" || !!period.value);
@@ -1205,11 +930,7 @@ function onWindowBlur() {
 }
 
 function onWindowFocus() {
-  void refreshSessionTitles(entries.value, {
-    force: true,
-    throttleMs: FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS,
-  });
-  void refreshTitleTimelines(entries.value);
+  void refreshTitles("focus");
   if (keywords.value.length) void searchTitleHistory();
 }
 
@@ -1227,7 +948,6 @@ async function doClear() {
     pendingDeleteContext.value = null;
     pendingDeleteScopeKind.value = null;
     showDeleteNotice(count);
-    projects.value = await getHistoryProjects();
     await reload();
   } catch (error) {
     deleteError.value = t("history.deleteFailed", { error: String(error) });
@@ -1239,47 +959,48 @@ async function doClear() {
   }
 }
 
-let unlistenUpdated: UnlistenFn | null = null;
-let unlistenTitlesUpdated: UnlistenFn | null = null;
-let unlistenSettings: UnlistenFn | null = null;
-let unlistenOpenTarget: UnlistenFn | null = null;
+const subscriptions: UnlistenFn[] = [];
+let disposed = false;
 
 onMounted(async () => {
   window.addEventListener("pointerdown", onWindowPointerDown);
   window.addEventListener("blur", onWindowBlur);
   window.addEventListener("focus", onWindowFocus);
-  const init = await historyInit();
-  applyTheme(init.theme);
-  applyLanguage(init.lang);
-  projects.value = await getHistoryProjects();
-
+  let themeChanged = false;
+  let languageChanged = false;
+  // Subscribe before taking the snapshot. An open event received during init supersedes the URL.
+  const listeners = [
+    listen("history-updated", () => {
+      if (!initializing) void reload();
+    }),
+    listen("history-titles-updated", () => {
+      void refreshTitles("change");
+      if (keywords.value.length) void searchTitleHistory();
+    }),
+    listen<HistoryOpenRequest>("history-open-target", event => void handleOpenRequest(event.payload)),
+    listen<{ theme?: ThemeMode; language?: string }>("settings-updated", ({ payload }) => {
+      if (typeof payload.theme === "string") {
+        themeChanged = true;
+        applyTheme(payload.theme);
+      }
+      if (typeof payload.language === "string") {
+        languageChanged = true;
+        applyLanguage(payload.language);
+      }
+    }),
+  ];
+  const [init] = await Promise.all([historyInit(), ...listeners.map(async subscription => {
+    const off = await subscription;
+    if (disposed) off();
+    else subscriptions.push(off);
+  })]);
+  if (disposed) return;
+  if (!themeChanged) applyTheme(init.theme);
+  if (!languageChanged) applyLanguage(init.lang);
   const params = new URLSearchParams(window.location.search);
   const urlProject = params.get("project");
   currentProject.value = urlProject ?? init.project;
-  currentProjectName.value =
-    params.get("projectName") ??
-    (urlProject !== null ? projectName(urlProject) : init.projectName);
-
-  unlistenUpdated = await listen("history-updated", () => {
-    void refreshAfterHistoryUpdate();
-  });
-  unlistenTitlesUpdated = await listen("history-titles-updated", () => {
-    void refreshSessionTitles(entries.value, { force: true });
-    void refreshTitleTimelines(entries.value);
-    if (keywords.value.length) void searchTitleHistory();
-  });
-  unlistenOpenTarget = await listen<HistoryOpenRequest>(
-    "history-open-target",
-    (event) => void handleOpenRequest(event.payload)
-  );
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: string }>(
-    "settings-updated",
-    (event) => {
-      if (typeof event.payload.theme === "string") applyTheme(event.payload.theme);
-      if (typeof event.payload.language === "string") applyLanguage(event.payload.language);
-    }
-  );
-
+  currentProjectName.value = params.get("projectName") ?? (urlProject === null ? init.projectName : "");
   let target: HistoryOpenRequest["target"] = null;
   const encodedTarget = params.get("historyTarget");
   if (encodedTarget) {
@@ -1289,12 +1010,14 @@ onMounted(async () => {
       target = null;
     }
   }
-  await handleOpenRequest({
-    all: params.get("all") === "1" || params.get("historyKeep") === "1",
-    project: currentProject.value,
+  initializing = false;
+  const queued = queuedOpenRequest;
+  queuedOpenRequest = null;
+  await handleOpenRequest(queued ?? {
+    all: params.get("all") === "1",
     target,
     keep: params.get("historyKeep") === "1",
-  });
+  }, true);
 });
 
 onBeforeUnmount(() => {
@@ -1303,10 +1026,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("focus", onWindowFocus);
   scopeIntent.dispose();
   clearTimeout(titleSearchTimer);
-  unlistenUpdated?.();
-  unlistenTitlesUpdated?.();
-  unlistenSettings?.();
-  unlistenOpenTarget?.();
+  disposed = true;
+  loadSeq++;
+  for (const off of subscriptions) off();
   if (noticeTimer) clearTimeout(noticeTimer);
 });
 </script>
@@ -1506,88 +1228,42 @@ onBeforeUnmount(() => {
 
       <div class="hist-body">
         <!-- Left list -->
-        <ul v-if="filteredEntries.length || sessionRows.length" class="entry-list">
+        <div v-if="loading" class="history-loading" role="status" aria-busy="true">
+          {{ t("common.loading") }}
+        </div>
+        <ul
+          v-else-if="filteredEntries.length || sessionRows.length"
+          ref="list"
+          class="entry-list"
+          :aria-busy="awaitingTitles || undefined"
+          tabindex="0"
+          :aria-label="t('history.title')"
+          @scroll.passive="onScroll"
+          @keydown.self="navigateList"
+        >
+          <li aria-hidden="true" :style="{ height: range.before + 'px' }"></li>
           <li
-            v-for="e in filteredEntries"
-            :key="e.id"
-            class="entry"
-            :class="{ active: e.id === activeId }"
-            @click="activeId = e.id"
-            @contextmenu="openEntryMenu($event, e)"
+            v-for="(item, index) in visibleRows"
+            :key="item.row.entry.id"
+            v-measure="item.row.entry.id"
+            :aria-posinset="range.start + index + 1"
+            :aria-setsize="filteredEntries.length"
           >
-            <BrandBadge
-              :id="resolveAgentBadgeId(agentKindOf(e))"
-              size="list"
-              class="entry-brand"
-              :title="agentLabelOf(e) || e.source || undefined"
-              :mark="markOfEntry(e)"
+            <HistoryListRow
+              :row="item.row"
+              :agent="item.agent"
+              :mark="item.mark"
+              :badge="item.badge"
+              :title="item.title"
+              :alias="item.alias"
+              :pattern="pattern"
+              :formatter="formatter"
+              :active="activeId === item.row.entry.id"
+              @select="selectEntry"
+              @menu="openEntryMenu"
             />
-            <div class="entry-body">
-              <div class="entry-top">
-                <span class="badge" :class="badgeToneOf(e)">{{ badgeTextOf(e) }}</span>
-                <span
-                  v-if="aliasHits.has(e.id)"
-                  class="alias-badge"
-                  :title="t('history.titleHistory.aliasHint')"
-                  data-testid="history-alias-badge"
-                >{{ t("history.titleHistory.alias") }}</span>
-                <span
-                  v-if="e.remote"
-                  class="host-badge"
-                  :title="t('history.remote.fromTitle', { host: e.remote.hostName })"
-                >
-                  <DeviceIcon :icon="e.remote.hostIcon" fallback="imac" />
-                  <span class="host-name">{{ e.remote.hostName }}</span>
-                </span>
-                <span v-if="agentLabelOf(e) && !hasAgentBadge(agentKindOf(e))" class="agent-badge">{{ agentLabelOf(e) }}</span>
-                <span v-if="e.async" class="note-badge" :data-away-report="e.awayReport || undefined">
-                  <svg v-if="e.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
-                  {{ t(e.awayReport ? "popup.note.awayCardTag" : "history.note") }}
-                </span>
-                <span
-                  v-if="draftOf(e)"
-                  class="draft-badge"
-                  :class="{ loaded: !!draftOf(e)!.claimedBy }"
-                  :title="`${t('history.draftNote')} · ${draftOf(e)!.claimedBy ? t('history.draftLoaded') : t('history.draftNotLoaded')}`"
-                >{{ t("history.draft") }}</span>
-                <span
-                  v-if="attachmentTotal(e)"
-                  class="entry-attach"
-                  :title="attachmentBadgeTitle(e)"
-                  :aria-label="t('history.attach.badge', { n: attachmentTotal(e) })"
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>{{ attachmentTotal(e) }}
-                </span>
-                <span class="entry-time">{{ relativeTime(e.timestampMs) }}</span>
-              </div>
-              <div class="entry-summary" v-html="highlightedSummary(e)"></div>
-              <div
-                v-if="workspaceNameOf(e) || rowTitleOf(e) || markOfEntry(e)?.label"
-                class="entry-workspace"
-                :title="entryFooterTooltip(e)"
-              >
-                <template v-if="workspaceNameOf(e)">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
-                  <span
-                    class="ws-name"
-                    :class="{ 'with-title': !!rowTitleOf(e) }"
-                    v-html="highlightText(workspaceNameOf(e))"
-                  ></span>
-                </template>
-                <span
-                  v-if="workspaceNameOf(e) && rowTitleOf(e)"
-                  class="ws-sep"
-                  aria-hidden="true"
-                >·</span>
-                <span
-                  v-if="rowTitleOf(e)"
-                  class="ws-title"
-                  v-html="highlightText(rowTitleOf(e))"
-                ></span>
-                <MarkLabelPill :mark="markOfEntry(e)" />
-              </div>
-            </div>
           </li>
+          <li aria-hidden="true" :style="{ height: range.after + 'px' }"></li>
           <!-- A session that also sent requests under other titles than the one the search found. -->
           <li
             v-for="hint in otherPeriods"
@@ -1620,7 +1296,7 @@ onBeforeUnmount(() => {
             <div class="entry-body">
               <div class="entry-top">
                 <span class="badge session-badge">{{ t("history.titleHistory.session") }}</span>
-                <span class="entry-time">{{ relativeTime(row.hit.lastActiveMs) }}</span>
+                <span class="entry-time">{{ relativeTime(row.hit.lastActiveMs, formatter, t) }}</span>
               </div>
               <div class="entry-summary">
                 <span
@@ -1628,7 +1304,7 @@ onBeforeUnmount(() => {
                   class="alias-badge"
                   :title="t('history.titleHistory.aliasHint')"
                 >{{ t("history.titleHistory.alias") }}</span>
-                <span v-html="highlightText(matchedPeriodOf(row.hit).title)"></span>
+                <span v-html="highlightText(matchedPeriodOf(row.hit).title, pattern)"></span>
               </div>
               <div class="session-range">{{ titleStretchText(matchedPeriodOf(row.hit)) }}</div>
               <div
@@ -1652,10 +1328,11 @@ onBeforeUnmount(() => {
         </ul>
         <div
           v-else-if="isSearching || selectedSession !== ALL_HISTORY_SESSIONS"
-          class="empty"
+          :class="awaitingTitles ? 'history-loading' : 'empty'"
         >
-          <p class="empty-title">{{ t("history.searchEmpty") }}</p>
-          <p class="empty-hint">
+          <span v-if="awaitingTitles" role="status" aria-busy="true">{{ t("common.loading") }}</span>
+          <p v-else class="empty-title">{{ t("history.searchEmpty") }}</p>
+          <p v-show="!awaitingTitles" class="empty-hint">
             {{ attachActive ? t("history.searchEmptyHintAttach") : t("history.searchEmptyHint") }}
           </p>
           <button v-if="attachActive" type="button" class="empty-action" @click="attach.clear">
@@ -1672,7 +1349,7 @@ onBeforeUnmount(() => {
           <div v-if="activeEntry && recordFind.findActive.value && recordFind.findScope.value === 'question'" class="detail-find">
             <FindBar
               :find="recordFind"
-              :preview-open="previewOpen"
+              :preview-open="panelShown"
               :label="t('history.find.label')"
               :question-label="t('history.find.record')"
             />
@@ -1691,7 +1368,7 @@ onBeforeUnmount(() => {
               :session-title="activeSessionTitle"
               @session-id-copied="onDetailSessionIdCopied"
             />
-            <div v-else class="select-hint">{{ t("history.selectHint") }}</div>
+            <div v-else-if="!loading" class="select-hint">{{ t("history.selectHint") }}</div>
           </div>
         </div>
       </div>
@@ -1775,7 +1452,7 @@ onBeforeUnmount(() => {
       @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
       @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
     />
-    <AttachmentPreviewPanel v-if="previewOpen && panelShown" :find="recordFind" />
+    <AttachmentPreviewPanel v-if="mountPanel" ref="panelRef" :find="recordFind" />
     <InboxRowMenu v-if="rowMenu" :x="rowMenu.x" :y="rowMenu.y" :row-actions="false" @close="rowMenu = null">
       <button
         v-if="rowMenu.filterToken"
@@ -2196,15 +1873,23 @@ onBeforeUnmount(() => {
   display: flex;
   min-height: 0;
 }
+.history-loading {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
 .entry-list {
   flex: 0 0 264px;
   margin: 0;
-  padding: 6px;
+  padding: 0 6px;
+  overflow-anchor: none;
   list-style: none;
   overflow-y: auto;
   border-right: var(--hairline) solid var(--border);
 }
-.entry {
+.entry-list :deep(.entry) {
   display: flex;
   align-items: flex-start;
   gap: 9px;
@@ -2212,38 +1897,38 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm, 8px);
   cursor: pointer;
 }
-.entry-brand {
+.entry-list :deep(.entry-brand) {
   margin-top: 1px;
 }
-.entry-body {
+.entry-list :deep(.entry-body) {
   flex: 1 1 auto;
   min-width: 0;
 }
-.entry {
+.entry-list :deep(.entry) {
   --cutout: var(--bg, #f5f5f5);
 }
-.entry:hover {
+.entry-list :deep(.entry:hover) {
   background: color-mix(in srgb, var(--text-primary) 6%, transparent);
   --cutout: color-mix(in srgb, var(--text-primary) 6%, var(--bg, #f5f5f5));
 }
-.entry.active {
+.entry-list :deep(.entry.active) {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   --cutout: color-mix(in srgb, var(--accent) 14%, var(--bg, #f5f5f5));
 }
-.entry-workspace .mark-pill {
+.entry-list :deep(.entry-workspace .mark-pill) {
   --pill-h: 15px;
   --pill-fs: 10px;
 }
-.entry-top {
+.entry-list :deep(.entry-top) {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
 }
-.entry-top:has(> .note-badge[data-away-report]) { flex-wrap: wrap; }
+.entry-list :deep(.entry-top:has(> .note-badge[data-away-report])) { flex-wrap: wrap; }
 /* The ending badge and the Mac that asked are long together; let the row wrap before a label breaks. */
-.entry-top:has(> .host-badge) { flex-wrap: wrap; row-gap: 4px; }
-.badge {
+.entry-list :deep(.entry-top:has(> .host-badge)) { flex-wrap: wrap; row-gap: 4px; }
+.entry-list :deep(.badge) {
   display: inline-flex;
   align-items: center;
   flex: none;
@@ -2255,16 +1940,16 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
-.badge.cancel {
+.entry-list :deep(.badge.cancel) {
   background: color-mix(in srgb, #ff453a 16%, transparent);
   color: #ff453a;
 }
-.badge.elsewhere {
+.entry-list :deep(.badge.elsewhere) {
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
   color: var(--text-secondary);
 }
 /* The Mac that asked a request this Mac only received. */
-.host-badge {
+.entry-list :deep(.host-badge) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2278,16 +1963,16 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
   color: var(--text-secondary);
 }
-.host-badge svg {
+.entry-list :deep(.host-badge svg) {
   flex: 0 0 auto;
   width: 11px;
   height: 11px;
 }
-.host-badge .host-name {
+.entry-list :deep(.host-badge .host-name) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.agent-badge {
+.entry-list :deep(.agent-badge) {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -2302,7 +1987,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 /* A note the Agent did not wait on (docs/specs/agent-notes.md N3), in the teal of its card. */
-.note-badge {
+.entry-list :deep(.note-badge) {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -2313,11 +1998,11 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--note) 16%, transparent);
   color: var(--note-ink);
 }
-.note-badge[data-away-report] { gap: 4px; }
-.note-badge svg { width: 11px; height: 11px; }
+.entry-list :deep(.note-badge[data-away-report]) { gap: 4px; }
+.entry-list :deep(.note-badge svg) { width: 11px; height: 11px; }
 /* An abandoned ask that kept what the user had typed (docs/specs/popup-draft-on-cancel.md D8); dimmer once a new
    question has taken it. */
-.draft-badge {
+.entry-list :deep(.draft-badge) {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -2328,11 +2013,11 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
-.draft-badge.loaded {
+.entry-list :deep(.draft-badge.loaded) {
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
   color: var(--text-secondary);
 }
-.entry-time {
+.entry-list :deep(.entry-time) {
   margin-left: auto;
   flex: 0 0 auto;
   font-size: 11px;
@@ -2341,7 +2026,7 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 /* Paperclip + attachment count, right before the time (the time keeps the right edge). */
-.entry-attach {
+.entry-list :deep(.entry-attach) {
   margin-left: auto;
   flex: 0 0 auto;
   display: inline-flex;
@@ -2351,14 +2036,14 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.entry-attach svg {
+.entry-list :deep(.entry-attach svg) {
   width: 11px;
   height: 11px;
 }
-.entry-attach + .entry-time {
+.entry-list :deep(.entry-attach + .entry-time) {
   margin-left: 0;
 }
-.entry-workspace {
+.entry-list :deep(.entry-workspace) {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2367,39 +2052,39 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   min-width: 0;
 }
-.entry-workspace svg {
+.entry-list :deep(.entry-workspace svg) {
   flex: 0 0 auto;
   width: 11px;
   height: 11px;
 }
-.entry-workspace .ws-name {
+.entry-list :deep(.entry-workspace .ws-name) {
   flex: 0 1 auto;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.entry-workspace .ws-name.with-title {
+.entry-list :deep(.entry-workspace .ws-name.with-title) {
   flex: 0 0 auto;
   max-width: 46%;
 }
-.entry-workspace .ws-sep {
+.entry-list :deep(.entry-workspace .ws-sep) {
   flex: 0 0 auto;
   opacity: 0.65;
 }
-.entry-workspace .ws-title {
+.entry-list :deep(.entry-workspace .ws-title) {
   flex: 1 1 auto;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.entry-workspace :deep(mark) {
+.entry-list :deep(.entry-workspace mark) {
   padding: 0 1px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 32%, transparent);
   color: inherit;
 }
-.entry-summary {
+.entry-list :deep(.entry-summary) {
   font-size: 13px;
   color: var(--text-primary);
   display: -webkit-box;
@@ -2407,14 +2092,14 @@ onBeforeUnmount(() => {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.entry-summary :deep(mark) {
+.entry-list :deep(.entry-summary mark) {
   padding: 0 1px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 32%, transparent);
   color: inherit;
 }
 /* The mark of a request found by a title its session has since lost. */
-.alias-badge {
+.entry-list :deep(.alias-badge) {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -2426,7 +2111,7 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
-.entry-summary .alias-badge {
+.entry-list :deep(.entry-summary .alias-badge) {
   margin-right: 6px;
   vertical-align: 1px;
 }
@@ -2461,10 +2146,10 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   box-shadow: var(--focus-ring);
 }
-.session-row {
+.entry-list .session-row {
   cursor: default;
 }
-.session-row:hover {
+.entry-list .session-row:hover {
   background: none;
 }
 .badge.session-badge {

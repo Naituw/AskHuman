@@ -32,7 +32,7 @@ pub struct Evidence {
     /// The retired popup IM tip was dismissed (`ui-state.json` `imTipDismissed`).
     pub legacy_im_tip_dismissed: bool,
     pub any_agent_integrated: bool,
-    /// The reply history holds an entry whose `agent_kind` is set.
+    /// A local Agent reply was found when neither integration nor a skip had decided this step.
     pub history_has_agent_origin: bool,
     /// Telegram, DingTalk, Feishu, Slack or the iOS App is enabled (the popup does not count).
     pub any_remote_channel_enabled: bool,
@@ -86,11 +86,15 @@ pub fn any_remote_channel_enabled(config: &AppConfig) -> bool {
 /// Read the real machine. Does not touch the keychain.
 pub fn gather() -> Evidence {
     let ui = uistate::load();
+    let integrated = any_agent_integrated();
+    let history_has_agent_origin = !integrated
+        && !ui.onboarding.is_skipped(DOMAIN_AGENTS)
+        && crate::history::has_agent_origin();
     Evidence {
         skipped: ui.onboarding.skipped,
         legacy_im_tip_dismissed: ui.im_tip_dismissed,
-        any_agent_integrated: any_agent_integrated(),
-        history_has_agent_origin: crate::history::has_agent_origin(),
+        any_agent_integrated: integrated,
+        history_has_agent_origin,
         any_remote_channel_enabled: any_remote_channel_enabled(&AppConfig::load_without_secrets()),
         login_item_present: login_item::instance_has_login_item(),
         background_decided: ui.onboarding.background_decided,
@@ -367,7 +371,15 @@ mod tests {
             "agentKind": "codex", "channel": "popup", "action": "send",
         });
         std::fs::write(crate::paths::history_file(), format!("{line}\n")).unwrap();
+        let before = crate::history::PARSES.get();
         assert!(agents_decided());
+        assert!(gather().history_has_agent_origin);
+        assert_eq!(crate::history::PARSES.get() - before, 1);
+        mark_skipped(DOMAIN_AGENTS);
+        std::fs::write(crate::paths::history_file(), format!("{line}\n\n")).unwrap();
+        assert!(agents_decided());
+        assert!(derive(&gather()).agents);
+        assert_eq!(crate::history::PARSES.get() - before, 1);
 
         // The legacy tip flag counts as "remote skipped".
         std::fs::write(

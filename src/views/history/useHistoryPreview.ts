@@ -60,6 +60,8 @@ export function useHistoryPreview(deps: {
   blocked: Readonly<Ref<boolean>>;
   /** The pane that scrolls the record: the find searches and paints inside it. */
   contentRef: Readonly<Ref<HTMLElement | null>>;
+  /** An asynchronously loaded panel can take find focus once its input can mount. */
+  panelReady?: Readonly<Ref<boolean>>;
 }) {
   // The preview follows this, not `deps.entry`: it moves to a new entry only after the panel has collapsed.
   const owner = shallowRef<HistoryEntry | null>(deps.entry.value);
@@ -145,7 +147,7 @@ export function useHistoryPreview(deps: {
     contentRef: deps.contentRef,
     record: deps.entry,
     recordId: computed(() => deps.entry.value?.id ?? null),
-    previewOpen: attach.previewOpen,
+    previewOpen: computed(() => attach.previewOpen.value && (deps.panelReady?.value ?? true)),
     previewKey: attach.previewKey,
   });
 

@@ -3,15 +3,16 @@
 // snapshot of its own; a hit that needed such a former title is marked, and a session whose other requests fell under other
 // titles says so. These are the decisions the window makes, apart from the window.
 
-import { historySessionOf, historySessionToken } from "../../lib/history";
+import { historyPartitionOf, historySessionToken } from "../../lib/history";
 import { currentTitleOf, periodAt, sameTitle } from "../../lib/titleHistory";
+import type { HistoryRow } from "./historyRows";
 import type { HistoryEntry, SessionTitlePeriod, SessionTitleSearchHit } from "../../lib/types";
 
 /** The title periods of each session of the window, by the session token of `lib/history.ts`. */
 export type TimelineMap = Readonly<Record<string, readonly SessionTitlePeriod[]>>;
 
 export function sessionTokenOf(entry: HistoryEntry): string {
-  return historySessionToken(historySessionOf(entry));
+  return historyPartitionOf(entry).token;
 }
 
 /** The session token of a session found by its titles alone. */
@@ -35,38 +36,66 @@ export function currentTitleFor(
 }
 
 /** The titles the entry's session had when the entry was recorded and no longer has: the timeline's, then the snapshot's. */
-export function formerTitlesAt(entry: HistoryEntry, timelines: TimelineMap, currentTitle: string): string[] {
+export function formerTitlesAt(
+  entry: HistoryEntry,
+  timelines: TimelineMap,
+  currentTitle: string,
+  then = titleAtEntry(timelines, entry),
+): string[] {
   // With no title to compare with, nothing can be called a former one.
   if (!currentTitle) return [];
   const former: string[] = [];
-  for (const candidate of [titleAtEntry(timelines, entry), entry.sessionTitle?.trim() ?? ""]) {
+  for (const candidate of [then, entry.sessionTitle?.trim() ?? ""]) {
     if (!candidate || sameTitle(candidate, currentTitle)) continue;
     if (!former.some((title) => sameTitle(title, candidate))) former.push(candidate);
   }
   return former;
 }
 
-/**
- * For each result that was found only because of a title its session no longer has, that title. `keywords` are lowercase;
- * `matches(entry, withFormer)` says whether the entry satisfies all of them with the former titles counted or left out.
- */
-export function aliasHitsOf(args: {
-  entries: readonly HistoryEntry[];
-  keywords: readonly string[];
-  timelines: TimelineMap;
-  resolved: Readonly<Record<string, string>>;
-  matches: (entry: HistoryEntry, withFormer: boolean) => boolean;
-}): Map<string, string> {
-  const hits = new Map<string, string>();
-  if (!args.keywords.length) return hits;
-  for (const entry of args.entries) {
-    const token = sessionTokenOf(entry);
-    const former = formerTitlesAt(entry, args.timelines, currentTitleFor(token, args.resolved, args.timelines));
-    if (!former.length || args.matches(entry, false)) continue;
-    const title = former.find((candidate) => args.keywords.some((keyword) => candidate.toLowerCase().includes(keyword)));
-    if (title) hits.set(entry.id, title);
-  }
-  return hits;
+/** The small mutable part of the search index, invalidated only by entries or title changes. */
+export function indexTitles(
+  entries: readonly HistoryEntry[],
+  resolved: Readonly<Record<string, string>>,
+  timelines: TimelineMap,
+) {
+  return new Map(entries.map(entry => {
+    const current = currentTitleFor(sessionTokenOf(entry), resolved, timelines);
+    const then = titleAtEntry(timelines, entry);
+    const snapshot = entry.sessionTitle?.trim() ?? "";
+    return [entry.id, {
+      current: current.toLowerCase(),
+      recorded: (then + "\n" + snapshot).toLowerCase(),
+      former: formerTitlesAt(entry, timelines, current, then).map(title => ({ title, lower: title.toLowerCase() })),
+    }];
+  }));
+}
+
+/** Match each word once. Only a word missing from all current fields can require a former title. */
+export function searchHistory(
+  scope: HistoryEntry[],
+  keywords: readonly string[],
+  rows: ReadonlyMap<string, HistoryRow>,
+  labels: ReadonlyMap<string, string>,
+  titles: ReturnType<typeof indexTitles>,
+) {
+  const aliases = new Map<string, string>();
+  const entries = scope.filter(({ id }) => {
+    const { body } = rows.get(id)!;
+    const label = labels.get(id)!;
+    const title = titles.get(id)!;
+    let neededRecorded = false;
+    for (const word of keywords) {
+      if (title.current.includes(word) || label.includes(word) || body.includes(word)) continue;
+      if (!title.recorded.includes(word)) return false;
+      neededRecorded = true;
+    }
+    if (neededRecorded) {
+      const alias = title.former.find(({ lower }) => keywords.some(word => lower.includes(word)));
+      if (alias) aliases.set(id, alias.title);
+    }
+    return true;
+  });
+  return { entries, aliases };
 }
 
 /** A session that has more requests than the search shows, because they fell under other titles. */
@@ -90,13 +119,15 @@ export function otherPeriodsHints(args: {
   timelines: TimelineMap;
   resolved: Readonly<Record<string, string>>;
 }): OtherPeriodsHint[] {
-  const matchedTitles = new Map<string, string[]>();
+  if (!args.aliasHits.size) return [];
+  const matchedTitles = new Map<string, Set<string>>();
   const sessions = new Map<string, HistoryEntry>();
   for (const entry of args.results) {
     const title = args.aliasHits.get(entry.id);
     if (!title) continue;
     const token = sessionTokenOf(entry);
-    matchedTitles.set(token, [...(matchedTitles.get(token) ?? []), title]);
+    if (!matchedTitles.has(token)) matchedTitles.set(token, new Set());
+    matchedTitles.get(token)!.add(title);
     if (!sessions.has(token)) sessions.set(token, entry);
   }
   if (!matchedTitles.size) return [];
@@ -108,13 +139,13 @@ export function otherPeriodsHints(args: {
     const titles = matchedTitles.get(token);
     if (!titles) continue;
     const at = titleAtEntry(args.timelines, entry) || entry.sessionTitle?.trim() || "";
-    if (at && titles.some((title) => sameTitle(title, at))) continue;
+    if (at && [...titles].some((title) => sameTitle(title, at))) continue;
     counts.set(token, (counts.get(token) ?? 0) + 1);
   }
   const hints: OtherPeriodsHint[] = [];
   for (const [token, entry] of sessions) {
     const count = counts.get(token) ?? 0;
-    const ref = historySessionOf(entry);
+    const { ref } = historyPartitionOf(entry);
     if (!count || ref.type !== "agent") continue;
     hints.push({
       token,
@@ -143,24 +174,20 @@ export interface SessionRow {
 export function sessionRowsOf(args: {
   hits: readonly SessionTitleSearchHit[];
   results: readonly HistoryEntry[];
-  all: readonly HistoryEntry[];
+  localCounts: ReadonlyMap<string, number>;
   project: string;
   allProjects: string;
   limit?: number;
 }): SessionRow[] {
-  const shown = new Set(args.results.filter((entry) => !entry.remote).map(sessionTokenOf));
-  const counts = new Map<string, number>();
-  for (const entry of args.all) {
-    if (entry.remote) continue;
-    const token = sessionTokenOf(entry);
-    counts.set(token, (counts.get(token) ?? 0) + 1);
-  }
+  if (!args.hits.length) return [];
+  const shown = new Set<string>();
+  for (const entry of args.results) if (!entry.remote) shown.add(sessionTokenOf(entry));
   const rows: SessionRow[] = [];
   for (const hit of args.hits) {
     const token = tokenOfHit(hit);
     if (!hit.matches.length || shown.has(token)) continue;
     if (args.project !== args.allProjects && hit.project !== args.project) continue;
-    rows.push({ token, hit, requests: counts.get(token) ?? 0 });
+    rows.push({ token, hit, requests: args.localCounts.get(token) ?? 0 });
     if (rows.length >= (args.limit ?? 20)) break;
   }
   return rows;

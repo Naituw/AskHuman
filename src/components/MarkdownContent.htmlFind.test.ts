@@ -6,6 +6,7 @@ import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MarkdownContent from "./MarkdownContent.vue";
 import { i18n } from "../i18n";
+import * as htmlSandbox from "../lib/htmlSandbox";
 import { HTML_SANDBOX_SCHEME } from "../lib/htmlSandbox";
 import { findHighlightableHits } from "../lib/findInDom";
 
@@ -70,6 +71,24 @@ describe("MarkdownContent inline HTML preview and find", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     document.body.innerHTML = "";
+  });
+
+  it.each([["auto", AUTO], ["manual", MANUAL]])("restores searchable source after a failed %s bridge", async (_, source) => {
+    const build = vi.spyOn(htmlSandbox, "buildSandboxedHtmlDocument");
+    if (source === AUTO) build.mockRejectedValueOnce(new Error("chunk unavailable"));
+    else build.mockImplementationOnce(() => { throw new Error("construction failed"); });
+    const wrapper = mountContent(source, true);
+    await flushPromises();
+    if (source === MANUAL) await wrapper.get(".blk-html-preview").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("iframe").exists()).toBe(false);
+    expect(wrapper.get("pre").attributes("hidden")).toBeUndefined();
+    expect(wrapper.get("pre").attributes("data-find-skip")).toBeUndefined();
+    expect(frames(wrapper)).toHaveLength(0);
+    await wrapper.get(source === AUTO ? ".html-source-toggle" : ".blk-html-preview").trigger("click");
+    await flushPromises();
+    expect(documentOf(wrapper)).toContain("data-ah-sandbox-find");
+    wrapper.unmount();
   });
 
   it("carries the find runtime, and offers the card to find, only where the page's find can reach it", async () => {

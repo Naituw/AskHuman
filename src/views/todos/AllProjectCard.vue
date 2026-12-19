@@ -1,20 +1,14 @@
 <script setup lang="ts">
 // A single project card in the "All todos" overview: header, pending rows, and an integrated
 // inline composer at the bottom so todos can be added straight into that project.
-import { computed, nextTick, ref } from "vue";
+import { nextTick, reactive, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import ComposerAttachments from "../../components/ComposerAttachments.vue";
-import { todosAdd } from "../../lib/ipc";
-import { useLocalImageUrls } from "../../lib/localImageUrls";
-import { primaryModifierPressed } from "../../lib/platform";
-import { fileToDataUrl } from "../../lib/theme";
-import type { ImageAttachment } from "../../lib/types";
-import { clipboardImageFiles } from "./todoInteraction";
+import AllProjectComposer, { type AllProjectDraft } from "./AllProjectComposer.vue";
 import type { AllGroup } from "./todoProjects";
 
 const props = defineProps<{
   group: AllGroup;
+  drafts: Map<string, AllProjectDraft>;
   submitWithBareEnter: boolean;
   submitKeyLabel: string;
   isCompleting: (id: string) => boolean;
@@ -27,7 +21,7 @@ const emit = defineEmits<{
   "open-project": [key: string, todoId?: string];
   "complete-check": [todoId: string, projectKey: string];
   "open-thread": [projectKey: string, todoId: string];
-  added: [projectKey: string, todoId: string];
+  submit: [projectKey: string];
 }>();
 
 const { t } = useI18n();
@@ -35,252 +29,35 @@ const { t } = useI18n();
 const CLOUD_PATH =
   "M4.6 12.4h6.3a2.7 2.7 0 0 0 .5-5.35A3.7 3.7 0 0 0 4.3 6.2 3.1 3.1 0 0 0 4.6 12.4z";
 const LAPTOP_PATH = "M3.4 4.2h9.2v6.1H3.4zM1.8 12.2h12.4";
-const IMAGE_FILE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?|svg)$/i;
-const INLINE_MIN_PX = 20;
-const INLINE_MAX_PX = 112;
 
-interface PastedImageDraft {
-  key: string;
-  image: ImageAttachment;
+// A card can move between active and empty sections or past the pagination boundary.
+const draft = shallowRef(props.drafts.get(props.group.key));
+const composer = ref<InstanceType<typeof AllProjectComposer> | null>(null);
+
+function activate(): void {
+  if (draft.value) return;
+  draft.value = reactive({
+    text: "", files: [], pastedImages: [], pastedSeq: 0, error: "", focused: false,
+    adding: false, attachmentBusy: false, revision: 0,
+  });
+  props.drafts.set(props.group.key, draft.value);
 }
 
-const composerRef = ref<HTMLElement | null>(null);
-const textareaRef = ref<HTMLTextAreaElement | null>(null);
-const focused = ref(false);
-const text = ref("");
-const files = ref<string[]>([]);
-const pastedImages = ref<PastedImageDraft[]>([]);
-const adding = ref(false);
-const attachmentBusy = ref(false);
-const error = ref("");
-let pastedSeq = 0;
-
-const projectOwner = computed(() => props.group.key);
-const imagePreviews = useLocalImageUrls(
-  computed(() => files.value.filter((path) => IMAGE_FILE_EXT.test(path))),
-  { owner: projectOwner }
-);
-const fileThumbs = imagePreviews.urls;
-
-const composerImages = computed(() => [
-  ...files.value.flatMap((path) => {
-    const data = fileThumbs.value[path];
-    return data
-      ? [
-          {
-            key: `file:${path}`,
-            lazy: true,
-            data,
-            filename: draftName(path),
-            source: "file" as const,
-            sourceKey: path,
-          },
-        ]
-      : [];
-  }),
-  ...pastedImages.value.map((draft) => ({
-    key: draft.key,
-    data: draft.image.data,
-    filename: draft.image.filename ?? t("todosWin.attachment"),
-    source: "pasted" as const,
-    sourceKey: draft.key,
-  })),
-]);
-
-const composerFiles = computed(() =>
-  files.value
-    .filter((path) => !fileThumbs.value[path])
-    .map((path) => ({ key: path, path, name: draftName(path) }))
-);
-
-const hasDraft = computed(
-  () =>
-    text.value.trim().length > 0 ||
-    files.value.length > 0 ||
-    pastedImages.value.length > 0 ||
-    error.value.length > 0
-);
-
-const expanded = computed(() => focused.value || hasDraft.value);
-const dropTargetId = computed(() => `all-new:${props.group.key}`);
-
-function draftName(path: string): string {
-  return path.replace(/\\/g, "/").split("/").pop() || path;
-}
-
-function syncHeight(): void {
-  const el = textareaRef.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.overflow = "hidden";
-  const content = el.scrollHeight;
-  el.style.overflow = "auto";
-  el.style.height = `${Math.min(INLINE_MAX_PX, Math.max(INLINE_MIN_PX, content))}px`;
+function deactivate(): void {
+  props.drafts.delete(props.group.key);
+  draft.value = undefined;
 }
 
 async function focusComposer(): Promise<void> {
-  focused.value = true;
+  activate();
   await nextTick();
-  const el = textareaRef.value;
-  if (!el) return;
-  el.focus();
-  el.setSelectionRange(el.value.length, el.value.length);
-  syncHeight();
+  await composer.value?.focusComposer();
 }
 
-function onBlur(event: FocusEvent): void {
-  const next = event.relatedTarget;
-  if (next instanceof Node && composerRef.value?.contains(next)) return;
-  focused.value = false;
-}
-
-function cancel(): void {
-  text.value = "";
-  files.value = [];
-  pastedImages.value = [];
-  error.value = "";
-  focused.value = false;
-  textareaRef.value?.blur();
-}
-
-function appendPaths(paths: string[]): void {
-  if (!paths.length) return;
-  let exceeded = false;
-  for (const path of paths) {
-    if (files.value.includes(path)) continue;
-    if (files.value.length + pastedImages.value.length >= 20) {
-      exceeded = true;
-      continue;
-    }
-    files.value.push(path);
-  }
-  error.value = exceeded ? t("todosWin.attachmentLimit", { n: 20 }) : "";
-  void focusComposer();
-}
-
-function removeFile(path: string): void {
-  const index = files.value.indexOf(path);
-  if (index >= 0) files.value.splice(index, 1);
-}
-
-function removeComposerImage(index: number): void {
-  const item = composerImages.value[index];
-  if (!item) return;
-  if (item.source === "file") {
-    removeFile(item.sourceKey);
-  } else {
-    const draftIndex = pastedImages.value.findIndex((draft) => draft.key === item.sourceKey);
-    if (draftIndex >= 0) pastedImages.value.splice(draftIndex, 1);
-  }
-  void focusComposer();
-}
-
-function onComposerImageError(index: number, event: Event): void {
-  const item = composerImages.value[index];
-  if (item?.source === "file") imagePreviews.fail(item.sourceKey, event);
-}
-
-function removeComposerFile(index: number): void {
-  const item = composerFiles.value[index];
-  if (item) removeFile(item.path);
-  void focusComposer();
-}
-
-async function chooseFiles(): Promise<void> {
-  try {
-    const result = await openDialog({ multiple: true, directory: false });
-    const paths = Array.isArray(result) ? result : result ? [result] : [];
-    appendPaths(paths);
-  } catch (err) {
-    error.value = String(err);
-  }
-}
-
-async function onPaste(event: ClipboardEvent): Promise<void> {
-  const clipFiles = clipboardImageFiles(event.clipboardData?.items);
-  if (!clipFiles.length) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (adding.value || attachmentBusy.value) return;
-  if (files.value.length + pastedImages.value.length + clipFiles.length > 20) {
-    error.value = t("todosWin.attachmentLimit", { n: 20 });
-    return;
-  }
-  if (clipFiles.some((file) => file.size > 10 * 1024 * 1024)) {
-    error.value = t("todosWin.pastedImageTooLarge");
-    return;
-  }
-  attachmentBusy.value = true;
-  try {
-    const pastedAt = Date.now();
-    const images = await Promise.all(
-      clipFiles.map(async (file, index) => ({
-        data: await fileToDataUrl(file),
-        mediaType: file.type || "image/png",
-        filename: file.name || `pasted-image-${pastedAt}-${index + 1}.png`,
-      }))
-    );
-    pastedImages.value.push(
-      ...images.map((image) => ({
-        key: `all-pasted-${++pastedSeq}`,
-        image,
-      }))
-    );
-    error.value = "";
-  } catch (err) {
-    error.value = t("todosWin.operationFailed", { e: String(err) });
-  } finally {
-    attachmentBusy.value = false;
-  }
-}
-
-async function submit(): Promise<void> {
-  const trimmed = text.value.trim();
-  if (!trimmed || adding.value || attachmentBusy.value) return;
-  adding.value = true;
-  try {
-    const created = await todosAdd(
-      props.group.key,
-      trimmed,
-      files.value,
-      pastedImages.value.map((draft) => draft.image)
-    );
-    text.value = "";
-    files.value = [];
-    pastedImages.value = [];
-    error.value = "";
-    await nextTick();
-    syncHeight();
-    emit("added", props.group.key, created.id);
-  } catch (err) {
-    console.warn("todo add failed", err);
-    error.value = String(err);
-  } finally {
-    adding.value = false;
-  }
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!hasDraft.value) {
-      focused.value = false;
-    }
-    textareaRef.value?.blur();
-    return;
-  }
-  if (event.key !== "Enter") return;
-  if (event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229) {
-    return;
-  }
-  const mod = primaryModifierPressed(event);
-  const anyMod = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-  const isPrimarySendMod = mod && !event.shiftKey && !event.altKey;
-  const shouldSubmit = props.submitWithBareEnter ? !anyMod : isPrimarySendMod;
-  if (!shouldSubmit) return;
-  event.preventDefault();
-  void submit();
+async function appendPaths(paths: string[]): Promise<void> {
+  activate();
+  await nextTick();
+  composer.value?.appendPaths(paths);
 }
 
 defineExpose({
@@ -366,18 +143,17 @@ defineExpose({
     </ul>
 
     <div
-      ref="composerRef"
       class="td-all-composer"
       :class="{
-        idle: !expanded,
-        active: focused,
-        'dirty-blurred': expanded && !focused,
+        idle: !draft,
+        active: draft?.focused,
+        'dirty-blurred': draft && !draft.focused,
         'file-drop-target': fileDropActive,
       }"
-      :data-todo-file-drop="dropTargetId"
+      :data-todo-file-drop="`all-new:${group.key}`"
     >
       <button
-        v-if="!expanded"
+        v-if="!draft"
         type="button"
         class="td-all-composer-trigger"
         @mousedown.prevent="focusComposer"
@@ -391,81 +167,16 @@ defineExpose({
         <span class="td-all-placeholder">{{ t("todosWin.addInlinePlaceholder") }}</span>
       </button>
 
-      <template v-else>
-        <div class="td-all-input-line">
-          <span class="td-all-plus active" aria-hidden="true">
-            <svg viewBox="0 0 16 16">
-              <path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-          </span>
-          <textarea
-            ref="textareaRef"
-            v-model="text"
-            class="td-all-textarea"
-            rows="1"
-            :placeholder="t('todosWin.addInlinePlaceholder')"
-            @focus="focused = true"
-            @blur="onBlur"
-            @input="syncHeight"
-            @keydown="onKeydown"
-            @paste="onPaste"
-          />
-        </div>
-        <div
-          v-if="composerImages.length || composerFiles.length"
-          class="td-composer-attachments td-all-attachments"
-        >
-          <ComposerAttachments
-            :images="composerImages"
-            :files="composerFiles"
-            @remove-image="removeComposerImage"
-            @remove-file="removeComposerFile"
-            @image-error="onComposerImageError"
-          />
-        </div>
-        <p v-if="error" class="td-attachment-error" role="alert">{{ error }}</p>
-        <div class="td-all-composer-actions">
-          <button
-            type="button"
-            class="td-all-btn"
-            :title="t('todosWin.addAttachment')"
-            @mousedown.prevent
-            @click="chooseFiles"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.75"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-            </svg>
-            <span>{{ t("todosWin.attachment") }}</span>
-          </button>
-          <span class="td-all-spacer" />
-          <button
-            type="button"
-            class="td-all-btn td-all-btn-ghost"
-            @mousedown.prevent
-            @click="cancel"
-          >
-            {{ t("todosWin.editCancel") }}
-          </button>
-          <button
-            type="button"
-            class="td-all-btn td-all-btn-add"
-            :disabled="!text.trim() || adding || attachmentBusy"
-            @mousedown.prevent
-            @click="submit"
-          >
-            {{ t("todosWin.add") }}
-            <kbd class="sc">{{ submitKeyLabel }}</kbd>
-          </button>
-        </div>
-      </template>
+      <AllProjectComposer
+        v-else
+        ref="composer"
+        :project="group.key"
+        :draft="draft"
+        :submit-with-bare-enter="submitWithBareEnter"
+        :submit-key-label="submitKeyLabel"
+        @submit="emit('submit', group.key)"
+        @idle="deactivate"
+      />
 
       <div v-if="fileDropActive" class="td-all-drop-overlay" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
@@ -688,10 +399,6 @@ defineExpose({
   color: var(--text-tertiary);
   transition: color 0.12s ease;
 }
-.td-all-plus.active {
-  color: var(--accent);
-  margin-top: 1px;
-}
 .td-all-plus svg {
   width: 13px;
   height: 13px;
@@ -699,119 +406,6 @@ defineExpose({
 .td-all-placeholder {
   font-size: 12.5px;
   line-height: 1.45;
-}
-.td-all-input-line {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.td-all-textarea {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-  height: 20px;
-  max-height: 112px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 12.5px;
-  line-height: 1.48;
-  resize: none;
-  outline: none;
-  overflow-y: auto;
-  box-sizing: border-box;
-}
-.td-all-textarea::placeholder {
-  color: var(--text-tertiary);
-}
-.td-all-attachments {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 6px;
-  padding-left: 26px;
-}
-.td-all-attachments :deep(.reply-files) {
-  margin-top: 0;
-}
-.td-attachment-error {
-  margin: 6px 0 0;
-  padding-left: 26px;
-  color: #ff453a;
-  font-size: 11px;
-}
-.td-all-composer-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-top: 7px;
-}
-.td-all-spacer {
-  flex: 1 1 auto;
-}
-.td-all-btn {
-  appearance: none;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: var(--hairline) solid var(--control-border);
-  border-radius: 6px;
-  background: var(--control-bg);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--clickable-shadow);
-}
-.td-all-btn:hover:not(:disabled) {
-  background: var(--control-hover-bg);
-}
-.td-all-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.td-all-btn svg {
-  width: 12px;
-  height: 12px;
-}
-.td-all-btn-ghost {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-secondary);
-  font-weight: 500;
-  padding: 0 6px;
-}
-.td-all-btn-ghost:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
-  color: var(--text-primary);
-}
-.td-all-btn-add {
-  border-color: transparent;
-  background: #0a84ff;
-  color: #fff;
-  padding: 0 10px;
-}
-.td-all-btn-add:hover:not(:disabled) {
-  background: #0071e3;
-}
-.td-all-btn .sc {
-  margin-left: 3px;
-  font-size: 10.5px;
-  line-height: 1;
-  opacity: 0.85;
-  font-family: inherit;
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: inherit;
 }
 .td-all-drop-overlay {
   position: absolute;

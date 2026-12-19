@@ -25,6 +25,7 @@ function page(updateInfo: UpdateInfo | null = null) {
     updateError: ref(""),
     updateProgress: ref(0),
     notesHtml: ref(""),
+    loadUpdateNotes: vi.fn(),
     currentNotesOpen: ref(false),
     currentNotesHtml: ref(""),
     currentNotesLoading: ref(false),

@@ -92,6 +92,29 @@ function anchor(root: HTMLElement, selector: string) {
 }
 
 describe("desktop inline wide blocks", () => {
+  it("skips sticky observers and todo queries on block-free prose, including after a replacement", async () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor() { observe(); }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const queries = vi.spyOn(Element.prototype, "querySelectorAll");
+    const scroller = document.createElement("div");
+    scroller.style.overflowY = "auto";
+    const w = await render(prose, undefined, scroller);
+    expect(observe).not.toHaveBeenCalled();
+    expect(queries).not.toHaveBeenCalledWith("a[data-todo-ref]");
+    await w.setProps({ source: tableSource });
+    await flushPromises();
+    expect(observe).toHaveBeenCalledOnce();
+    await w.setProps({ source: prose });
+    await flushPromises();
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledOnce();
+  });
+
   it("renders escaped plain-text column labels, dimensions and code metadata before hydration", () => {
     const root = document.createElement("div");
     root.innerHTML = renderMarkdown(source + '\n\n| Last |\n| --- |\n\n```a"&b\nx\n```');

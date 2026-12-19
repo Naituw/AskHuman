@@ -6,6 +6,7 @@ import type {
   HistoryEntry,
   HistorySessionGroup,
   HistorySessionRef,
+  HistorySessionTitleRequest,
   NoteReply,
   RemoteHistory,
 } from "./types";
@@ -15,6 +16,30 @@ export const DEFAULT_SOURCE_NAME = "the Loop";
 export const ALL_HISTORY_SESSIONS = "__all_history_sessions__";
 /** The project token that stands for every project in the window's scope. */
 export const ALL_HISTORY_PROJECTS = "__all__";
+
+// History arrives as JSON. Compare nested fields directly to avoid serializing large messages again.
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length && a.every((value, i) => sameValue(value, b[i]));
+  }
+  if (Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key =>
+    key in b && sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/** Preserve the detail's image URLs and derived row data across unchanged snapshots and insertions. */
+export function reconcileHistoryEntries(previous: HistoryEntry[], next: HistoryEntry[]): HistoryEntry[] {
+  if (!previous.length) return next;
+  const byId = new Map(previous.map(entry => [entry.id, entry]));
+  const entries = next.map(entry => {
+    const old = byId.get(entry.id);
+    return old && sameValue(old, entry) ? old : entry;
+  });
+  return entries.length === previous.length && entries.every((entry, i) => entry === previous[i]) ? previous : entries;
+}
 
 // Known agent-family display names (as recorded in `source` by older versions,
 // identical in zh/en) → family id. Lets legacy entries without `agentKind`
@@ -121,23 +146,31 @@ export function historySessionToken(ref: HistorySessionRef): string {
   }
 }
 
+// History snapshots are immutable. Keep the structured partition and its token together for the
+// lifetime of the entry, including when it appears in several filtered lists.
+const partitions = new WeakMap<HistoryEntry, Readonly<{ ref: HistorySessionRef; token: string }>>();
+
+export function historyPartitionOf(entry: HistoryEntry) {
+  let partition = partitions.get(entry);
+  if (!partition) {
+    const ref = historySessionOf(entry);
+    partition = { ref, token: historySessionToken(ref) };
+    partitions.set(entry, partition);
+  }
+  return partition;
+}
+
 /** Aggregate session options from entries already constrained by the project picker. */
-export function groupHistorySessions(entries: HistoryEntry[]): HistorySessionGroup[] {
+export function groupHistorySessions(entries: readonly HistoryEntry[]): HistorySessionGroup[] {
   const groups = new Map<string, HistorySessionGroup>();
   for (const entry of entries) {
-    const ref = historySessionOf(entry);
-    const token = historySessionToken(ref);
+    const { ref, token } = historyPartitionOf(entry);
     const existing = groups.get(token);
     if (existing) {
       existing.count += 1;
       existing.lastMs = Math.max(existing.lastMs, entry.timestampMs);
     } else {
-      groups.set(token, {
-        token,
-        ref,
-        count: 1,
-        lastMs: entry.timestampMs,
-      });
+      groups.set(token, { token, ref, count: 1, lastMs: entry.timestampMs });
     }
   }
   return [...groups.values()].sort(
@@ -145,11 +178,44 @@ export function groupHistorySessions(entries: HistoryEntry[]): HistorySessionGro
   );
 }
 
+/** One set of partitions serves the picker, title lookups and title-only search counts. */
+export function indexHistorySessions(entries: HistoryEntry[]) {
+  const byProject = new Map<string, HistoryEntry[]>();
+  const localCounts = new Map<string, number>();
+  for (const entry of entries) {
+    let project = byProject.get(entry.project);
+    if (!project) {
+      project = [];
+      byProject.set(entry.project, project);
+    }
+    project.push(entry);
+    if (!entry.remote) {
+      const { token } = historyPartitionOf(entry);
+      localCounts.set(token, (localCounts.get(token) ?? 0) + 1);
+    }
+  }
+  function entriesFor(project: string) {
+    return project === ALL_HISTORY_PROJECTS ? entries : byProject.get(project) ?? [];
+  }
+  const groups = new Map<string, HistorySessionGroup[]>();
+  function groupsFor(project: string) {
+    let result = groups.get(project);
+    if (!result) {
+      result = groupHistorySessions(entriesFor(project));
+      groups.set(project, result);
+    }
+    return result;
+  }
+  const requests: HistorySessionTitleRequest[] = [];
+  for (const { ref, token } of groupsFor(ALL_HISTORY_PROJECTS)) {
+    if (ref.type === "agent") requests.push({ token, agentKind: ref.agentKind, sessionId: ref.sessionId });
+  }
+  const timelineRequests = requests.filter(({ token }) => localCounts.has(token));
+  return { entriesFor, groupsFor, localCounts, requests, timelineRequests };
+}
+
 export function matchesHistorySession(entry: HistoryEntry, token: string): boolean {
-  return (
-    token === ALL_HISTORY_SESSIONS ||
-    historySessionToken(historySessionOf(entry)) === token
-  );
+  return token === ALL_HISTORY_SESSIONS || historyPartitionOf(entry).token === token;
 }
 
 /** Short stable suffix for labels; full ids remain searchable and available in tooltips. */

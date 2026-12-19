@@ -47,7 +47,10 @@ use crate::i18n::{self, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, InteractionRequest};
 use crate::slack::client::SlackClient;
 use crate::telegram::TelegramClient;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 #[cfg(target_os = "macos")]
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -988,6 +991,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_liquid_glass::init())
         .manage(state)
+        .manage(Mutex::new(FileWatchRegistry::default()))
         .manage(std::sync::Mutex::new(popup_size::SizeMemory::default()))
         .manage(std::sync::Mutex::new(popup_preview::Controller::default()))
         .manage(popup_preview::HistoryController::default())
@@ -1006,6 +1010,11 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             if matches!(event, WindowEvent::Destroyed) {
                 #[cfg(target_os = "macos")]
                 forget_applied_window_effect(window.label());
+                window
+                    .state::<Mutex<FileWatchRegistry>>()
+                    .lock()
+                    .unwrap()
+                    .unregister(window.label());
                 window
                     .app_handle()
                     .state::<crate::local_image::Registry>()
@@ -1270,7 +1279,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         init_overlay_surface(&win, window_effect, window_bg);
                         // Todos may be added from the separate manager window, CLI, MCP, or IM
                         // while this question is open. Keep the popup's project list live.
-                        watch_todos_file(win.clone());
+                        watch_file(&win, WatchedFile::Todos);
                     }
 
                     if matches!(view, View::PopupInbox) {
@@ -1547,10 +1556,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     )?;
                 }
                 View::GuiHost => {
-                    let config = AppConfig::load_without_secrets();
+                    let handle = app.handle().clone();
                     #[cfg(target_os = "linux")]
                     linux_dpi::initialize_page_scale(app)?;
-                    gui_host::setup(app, &config)?;
+                    gui_host::setup(app, &handle.state::<AppState>().config)?;
                 }
                 View::Agents => {
                     let config = AppConfig::load_without_secrets();
@@ -2521,6 +2530,7 @@ where
     M: Manager<R>,
 {
     if let Some(w) = manager.get_webview_window("history") {
+        watch_file(&w, WatchedFile::History);
         use tauri::Emitter;
         if keep {
             focus_existing_auxiliary_window(&w, pin_above_popup);
@@ -2598,73 +2608,235 @@ where
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     // 监听 history.jsonl 变更 → 通知历史窗口实时重载（写入方在别的进程，靠文件监听跨进程感知）。
-    watch_history_file(win);
+    watch_file(&win, WatchedFile::History);
     Ok(true)
 }
 
-/// Watch `history.jsonl` and `state/session-titles.json` for changes and emit `history-updated` /
-/// `history-titles-updated` to the History window. Watches parent directories so atomic temp-file
-/// renames are caught reliably.
-fn watch_history_file<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) {
-    use tauri::Emitter;
-    #[derive(Clone, Copy)]
-    enum WatchKind {
-        History,
-        Titles,
+// Each process has one resolved instance, so each kind identifies one fixed set of paths.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum WatchedFile {
+    History,
+    Todos,
+}
+
+#[derive(Debug, PartialEq)]
+enum WatchSignal {
+    Changed,
+    Titles,
+    Stop,
+}
+
+type WatchSender = Arc<mpsc::Sender<WatchSignal>>;
+
+#[derive(Default)]
+struct FileWatchRegistry {
+    subscriptions: HashMap<WatchedFile, HashSet<String>>,
+    workers: HashMap<WatchedFile, WatchSender>,
+}
+
+impl FileWatchRegistry {
+    fn subscribe(
+        &mut self,
+        file: WatchedFile,
+        label: &str,
+    ) -> Option<(WatchSender, mpsc::Receiver<WatchSignal>)> {
+        self.subscriptions
+            .entry(file)
+            .or_default()
+            .insert(label.to_owned());
+        if self.workers.contains_key(&file) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(tx);
+        self.workers.insert(file, tx.clone());
+        Some((tx, rx))
     }
-    std::thread::spawn(move || {
-        use notify::{RecursiveMode, Watcher};
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-        use std::time::Duration;
-        let dir = crate::paths::config_dir();
-        let state_dir = crate::paths::state_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::create_dir_all(&state_dir);
-        let (tx, rx) = channel::<WatchKind>();
-        let mut watcher =
-            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(ev) = res {
-                    // A read is not a change: the reload reads the file again, so counting reads
-                    // would make it re-trigger itself.
-                    if crate::daemon::config_watch::is_file_change(&ev, "history.jsonl") {
-                        let _ = tx.send(WatchKind::History);
-                    }
-                    if crate::daemon::config_watch::is_file_change(&ev, "session-titles.json") {
-                        let _ = tx.send(WatchKind::Titles);
-                    }
-                }
-            }) {
-                Ok(w) => w,
-                Err(_) => return,
+
+    fn failed(&mut self, file: WatchedFile, worker: &WatchSender) {
+        // Keep the still-open labels. An older worker may fail after a close and reopen.
+        if self
+            .workers
+            .get(&file)
+            .is_some_and(|tx| Arc::ptr_eq(tx, worker))
+        {
+            self.workers.remove(&file);
+        }
+    }
+
+    fn unregister(&mut self, label: &str) {
+        self.subscriptions.retain(|file, labels| {
+            labels.remove(label);
+            if !labels.is_empty() {
+                return true;
+            }
+            if let Some(tx) = self.workers.remove(file) {
+                // A disconnected worker already stopped, including on a startup error.
+                let _ = tx.send(WatchSignal::Stop);
+            }
+            false
+        });
+    }
+}
+
+fn watch_file<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, file: WatchedFile) {
+    let app = window.app_handle();
+    let registry = app.state::<Mutex<FileWatchRegistry>>();
+    let Some((tx, rx)) = registry.lock().unwrap().subscribe(file, window.label()) else {
+        return;
+    };
+    let app = app.clone();
+    let worker = tx.clone();
+    if let Err(error) = std::thread::Builder::new().spawn(move || {
+        use tauri::Emitter;
+        if let Err(error) = run_file_watch(file, worker.clone(), rx, |event| {
+            // The frontend uses app-wide listeners. Broadcast once per batch, regardless of
+            // how many open windows are interested.
+            if let Err(error) = app.emit(event, ()) {
+                eprintln!("[{file:?}] emit {event}: {error}");
+            }
+        }) {
+            app.state::<Mutex<FileWatchRegistry>>()
+                .lock()
+                .unwrap()
+                .failed(file, &worker);
+            eprintln!("[{file:?}] start file watcher: {error}");
+        }
+    }) {
+        registry.lock().unwrap().failed(file, &tx);
+        eprintln!("[{file:?}] spawn file watcher: {error}");
+    }
+}
+
+fn run_file_watch(
+    file: WatchedFile,
+    tx: WatchSender,
+    rx: mpsc::Receiver<WatchSignal>,
+    emit: impl Fn(&'static str),
+) -> anyhow::Result<()> {
+    use crate::daemon::config_watch::is_file_change;
+    use notify::{RecursiveMode, Watcher};
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        let event = match result {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("[{file:?}] file watcher: {error}");
+                return;
+            }
+        };
+        let signal = match file {
+            WatchedFile::History if is_file_change(&event, "history.jsonl") => WatchSignal::Changed,
+            WatchedFile::History if is_file_change(&event, "session-titles.json") => {
+                WatchSignal::Titles
+            }
+            WatchedFile::Todos if is_file_change(&event, "todos.json") => WatchSignal::Changed,
+            _ => return,
+        };
+        // The receiver closes when the last subscriber leaves.
+        let _ = tx.send(signal);
+    })?;
+    // Watch parents to catch atomic replacements. History also follows session titles.
+    let state = crate::paths::state_dir();
+    std::fs::create_dir_all(&state)?;
+    watcher.watch(&state, RecursiveMode::NonRecursive)?;
+    if file == WatchedFile::History {
+        watcher.watch(&crate::paths::config_dir(), RecursiveMode::NonRecursive)?;
+    }
+    let (delay, event) = match file {
+        WatchedFile::History => (Duration::from_millis(300), "history-updated"),
+        WatchedFile::Todos => (Duration::from_millis(200), "todos-updated"),
+    };
+    while let Ok(first) = rx.recv() {
+        let mut changed = false;
+        let mut signal = first;
+        loop {
+            match signal {
+                WatchSignal::Stop => return Ok(()),
+                WatchSignal::Changed => changed = true,
+                WatchSignal::Titles => {}
+            }
+            signal = match rx.recv_timeout(delay) {
+                Ok(signal) => signal,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             };
-        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
-            return;
         }
-        if state_dir != dir {
-            let _ = watcher.watch(&state_dir, RecursiveMode::NonRecursive);
+        // A full history reload already includes titles.
+        emit(if changed {
+            event
+        } else {
+            "history-titles-updated"
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod file_watch_tests {
+    use super::*;
+
+    #[test]
+    fn shared_watch_stops_only_after_the_last_distinct_label_and_restarts() {
+        let mut registry = FileWatchRegistry::default();
+        let (_, first) = registry.subscribe(WatchedFile::Todos, "todos").unwrap();
+        for label in ["todos", "newtask", "popup", "agents"] {
+            assert!(registry.subscribe(WatchedFile::Todos, label).is_none());
         }
-        // Debounce bursts (e.g. atomic temp-file write + rename) into one notification.
-        while let Ok(first) = rx.recv() {
-            let mut history_dirty = matches!(first, WatchKind::History);
-            let mut titles_dirty = matches!(first, WatchKind::Titles);
-            loop {
-                match rx.recv_timeout(Duration::from_millis(300)) {
-                    Ok(WatchKind::History) => history_dirty = true,
-                    Ok(WatchKind::Titles) => titles_dirty = true,
-                    Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            // Exit once the History window is closed so the watcher is dropped cleanly.
-            if history_dirty && window.emit("history-updated", ()).is_err() {
-                break;
-            }
-            if titles_dirty && !history_dirty && window.emit("history-titles-updated", ()).is_err()
-            {
-                break;
-            }
+        for label in ["todos", "todos", "popup", "newtask"] {
+            registry.unregister(label);
+            assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
         }
-    });
+        registry.unregister("agents");
+        assert_eq!(first.try_recv(), Ok(WatchSignal::Stop));
+        assert!(registry.subscriptions.is_empty());
+
+        let (_, second) = registry.subscribe(WatchedFile::Todos, "todos").unwrap();
+        assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Empty));
+        registry.unregister("todos");
+        assert_eq!(second.try_recv(), Ok(WatchSignal::Stop));
+    }
+
+    #[test]
+    fn failed_worker_can_be_replaced_without_losing_existing_subscribers() {
+        let mut registry = FileWatchRegistry::default();
+        let file = WatchedFile::Todos;
+        let (failed, _) = registry.subscribe(file, "agents").unwrap();
+        registry.failed(file, &failed);
+        assert!(registry.workers.is_empty());
+        let (_, replacement) = registry.subscribe(file, "todos").unwrap();
+        registry.unregister("todos");
+        assert_eq!(replacement.try_recv(), Err(mpsc::TryRecvError::Empty));
+        registry.unregister("agents");
+        assert_eq!(replacement.try_recv(), Ok(WatchSignal::Stop));
+    }
+
+    #[test]
+    fn late_startup_failure_cannot_remove_a_reopened_watcher() {
+        let mut registry = FileWatchRegistry::default();
+        let file = WatchedFile::History;
+        let (old, _) = registry.subscribe(file, "history").unwrap();
+        registry.unregister("history");
+        let (_, reopened) = registry.subscribe(file, "history").unwrap();
+        registry.failed(file, &old);
+        assert!(registry.subscribe(file, "history").is_none());
+        registry.unregister("history");
+        assert_eq!(reopened.try_recv(), Ok(WatchSignal::Stop));
+    }
+
+    #[test]
+    fn history_and_todos_have_independent_lifetimes() {
+        let mut registry = FileWatchRegistry::default();
+        let (_, history) = registry.subscribe(WatchedFile::History, "history").unwrap();
+        let (_, todos) = registry.subscribe(WatchedFile::Todos, "todos").unwrap();
+        registry.unregister("history");
+        assert_eq!(history.try_recv(), Ok(WatchSignal::Stop));
+        assert_eq!(todos.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let (_, reopened) = registry.subscribe(WatchedFile::History, "history").unwrap();
+        registry.unregister("history");
+        registry.unregister("todos");
+        assert_eq!(reopened.try_recv(), Ok(WatchSignal::Stop));
+        assert_eq!(todos.try_recv(), Ok(WatchSignal::Stop));
+    }
 }
 
 /// 最小化的 URL query 值百分号编码：仅保留 RFC 3986 unreserved 字符（A-Za-z0-9-._~），
@@ -2698,6 +2870,7 @@ where
 {
     let session = session.filter(|s| !s.is_empty());
     if let Some(w) = manager.get_webview_window("agents") {
+        watch_file(&w, WatchedFile::Todos);
         focus_existing_auxiliary_window(&w, pin_above_popup);
         if session.is_some() || target_host.is_some() {
             use tauri::Emitter;
@@ -2738,10 +2911,11 @@ where
     // The sidebar runs up to the top edge, so the traffic lights sit on its heading row as they do in the persistent window.
     #[cfg(target_os = "macos")]
     let builder = builder.traffic_light_position(workspace_traffic_lights());
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
+    // The embedded New Task form follows the same todo list as the standalone window.
+    watch_file(&win, WatchedFile::Todos);
     Ok(true)
 }
 
@@ -2762,6 +2936,7 @@ where
     M: Manager<R>,
 {
     if let Some(w) = manager.get_webview_window("todos") {
+        watch_file(&w, WatchedFile::Todos);
         focus_existing_auxiliary_window(&w, pin_above_popup);
         // 已开窗时带新预选项目 → 通知前端切换（与设置窗口 goto-tab 同模式）。
         if let Some(key) = project_override {
@@ -2808,62 +2983,12 @@ where
     crate::perf::mark_env("todos.win.built");
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
-    watch_todos_file(win);
+    watch_file(&win, WatchedFile::Todos);
     Ok(true)
 }
 
-/// 监听 `todos.json` 变更并向目标窗口发 `todos-updated`（待办窗口与提问 Popup 都据此重载；
-/// 写入方可能是任意进程，靠文件监听跨进程感知）。原子写（tmp + rename）换 inode，故监听
-/// **state 目录**再按文件名过滤（与 `watch_history_file` 同思路）。
-fn watch_todos_file<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) {
-    use tauri::Emitter;
-    std::thread::spawn(move || {
-        use notify::{RecursiveMode, Watcher};
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-        use std::time::Duration;
-        let dir = crate::paths::state_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let (tx, rx) = channel::<()>();
-        let mut watcher =
-            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(ev) = res {
-                    // A read is not a change: the reload reads the file again, so counting reads
-                    // would make it re-trigger itself.
-                    if crate::daemon::config_watch::is_file_change(&ev, "todos.json") {
-                        let _ = tx.send(());
-                    }
-                }
-            }) {
-                Ok(w) => w,
-                Err(_) => return,
-            };
-        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
-            return;
-        }
-        loop {
-            if rx.recv().is_err() {
-                break;
-            }
-            // 去抖：合并连续写入事件。
-            loop {
-                match rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok(()) => continue,
-                    Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            // 窗口已关闭 → emit 失败 → 退出线程，自动释放 watcher。
-            if window.emit("todos-updated", ()).is_err() {
-                break;
-            }
-        }
-    });
-}
-
-/// 创建（或聚焦已存在的）「新建 Agent 任务」窗口（spec gui-agent-task-launch）：全局唯一
-/// （label `newtask`）。`project_override` / `todo_override` 为预选项目 key 与待办 id（经 URL
-/// 参数传递）；已开窗时经 `newtask-goto` 事件更新预选。`todos.json` 变化经 `todos-updated`
-/// 事件驱动前端重载所选项目待办（复用 `watch_todos_file`）。
+/// Create or focus the single New Task window. Pass the project and todo via the URL on
+/// creation and via `newtask-goto` on reuse. The shared watcher keeps its todo list current.
 pub(crate) fn create_new_task_window<R, M>(
     manager: &M,
     config: &AppConfig,
@@ -2877,6 +3002,7 @@ where
     M: Manager<R>,
 {
     if let Some(w) = manager.get_webview_window("newtask") {
+        watch_file(&w, WatchedFile::Todos);
         focus_existing_auxiliary_window(&w, pin_above_popup);
         // 已开窗时带新预选打开 → 通知前端整体重置到新预选（与待办窗口 goto-project 同模式）。
         if project_override.is_some() || todo_override.is_some() || target_host.is_some() {
@@ -2927,7 +3053,7 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
-    watch_todos_file(win);
+    watch_file(&win, WatchedFile::Todos);
     Ok(true)
 }
 

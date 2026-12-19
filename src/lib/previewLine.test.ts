@@ -48,4 +48,39 @@ describe("previewLine", () => {
     const emoji = "😀".repeat(20);
     expect(previewLine([emoji, emoji, emoji, "end"].join("\n"), 100)).toBe(`${emoji} ${emoji} ${emoji} end`);
   });
+
+  it("bounds the work for long plain text and cuts huge Markdown at 100 Unicode scalars", () => {
+    const paragraph = "🧭".repeat(100_000);
+    expect(flattenMarkdown(paragraph, 100).length).toBeLessThan(600);
+    expect(previewLine(paragraph)).toBe("🧭".repeat(100) + "…");
+    const text = "## **" + "🧭".repeat(99) + "界" + " [more](url)".repeat(100_000) + "**";
+    expect(previewLine(text)).toBe("🧭".repeat(99) + "界…");
+    expect(previewLine("**" + "🧭".repeat(100) + "**")).toBe("🧭".repeat(100));
+  });
+
+  it("does not expose a link title containing a code span across the prefix boundary", () => {
+    const text = 'Read [docs](site "Run `foo() ' + 'a'.repeat(600) + '`") now.';
+    expect(previewLine(text)).toBe("Read docs now.");
+    expect(previewLine(text)).toBe(clipPreview(flattenMarkdown(text)));
+  });
+
+  it("keeps parity when a long line hides almost all its text or a delimiter crosses the prefix", () => {
+    const long = "🧭正文".repeat(10_000);
+    const cases = [
+      "[link](" + long + ") next",
+      "![alt](" + long + ") **after**",
+      "[long label " + long + "](url)",
+      "`*literal* " + long + "` tail",
+      "__" + long + "__",
+      "~~" + long + "~~",
+      "<br title='" + long + "'>after",
+      "abc" + " ".repeat(5_000) + "def",
+      "---".repeat(1_000) + "\nThe report",
+      "```\n**" + long + "**\n```",
+      "## Summary\r\n" + long,
+    ];
+    for (const text of cases) {
+      expect(previewLine(text)).toBe(clipPreview(flattenMarkdown(text)));
+    }
+  });
 });

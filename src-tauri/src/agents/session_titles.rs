@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -84,12 +84,18 @@ impl FileStamp {
 
 struct CachedStore {
     stamp: Option<FileStamp>,
-    entries: HashMap<String, Entry>,
+    entries: Arc<HashMap<String, Entry>>,
 }
 
-fn cache() -> &'static Mutex<Option<CachedStore>> {
-    static CACHE: OnceLock<Mutex<Option<CachedStore>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+static CACHE: Mutex<Option<CachedStore>> = Mutex::new(None);
+
+fn lock_cache(cache: &Mutex<Option<CachedStore>>) -> MutexGuard<'_, Option<CachedStore>> {
+    cache.lock().unwrap_or_else(|error| {
+        let mut guard = error.into_inner();
+        *guard = None;
+        cache.clear_poison();
+        guard
+    })
 }
 
 fn write_lock() -> &'static Mutex<()> {
@@ -190,13 +196,13 @@ fn write_persisted(path: &Path, data: &Persisted) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_entries_cached(path: &Path, now: u64) -> HashMap<String, Entry> {
+fn read_entries_cached(path: &Path, now: u64) -> Arc<HashMap<String, Entry>> {
     let stamp = file_stamp(path);
     {
-        let guard = cache().lock().unwrap();
+        let guard = lock_cache(&CACHE);
         if let Some(cached) = guard.as_ref() {
             if cached.stamp == stamp {
-                return cached.entries.clone();
+                return Arc::clone(&cached.entries);
             }
         }
     }
@@ -207,23 +213,21 @@ fn read_entries_cached(path: &Path, now: u64) -> HashMap<String, Entry> {
     } else {
         HashMap::new()
     };
-    let mut guard = cache().lock().unwrap();
+    let entries = Arc::new(entries);
+    let mut guard = lock_cache(&CACHE);
     *guard = Some(CachedStore {
         stamp,
-        entries: entries.clone(),
+        entries: Arc::clone(&entries),
     });
     entries
 }
 
-fn refresh_cache(path: &Path, entries: &BTreeMap<String, Entry>) {
+fn refresh_cache(path: &Path, entries: BTreeMap<String, Entry>) {
     let stamp = file_stamp(path);
-    let mut guard = cache().lock().unwrap();
+    let mut guard = lock_cache(&CACHE);
     *guard = Some(CachedStore {
         stamp,
-        entries: entries
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
+        entries: Arc::new(entries.into_iter().collect()),
     });
 }
 
@@ -304,7 +308,7 @@ pub fn manual_title_supersedes(
 
 /// Look up an explicit title override together with its native-title baseline.
 pub fn get_entry(kind: AgentKind, session_id: &str) -> Option<ExplicitTitle> {
-    get_entry_at(&store_path(), kind, session_id, now_ms())
+    ExplicitTitles::snapshot().get_entry(kind, session_id)
 }
 
 /// Return the current filesystem stamp of the explicit session-titles store so cross-process
@@ -334,38 +338,60 @@ pub(crate) fn entries_snapshot() -> Vec<StoredTitle> {
 
 fn entries_snapshot_at(path: &Path, now: u64) -> Vec<StoredTitle> {
     read_entries_cached(path, now)
-        .into_iter()
+        .iter()
         .filter(|(_, entry)| !entry.title.is_empty() && in_force(entry, now))
         .filter_map(|(k, entry)| {
             let (kind, session_id) = k.split_once(':')?;
             Some(StoredTitle {
                 kind: AgentKind::parse(kind)?,
                 session_id: session_id.to_string(),
-                title: entry.title,
+                title: entry.title.clone(),
                 updated_at_ms: entry.updated_at_ms,
             })
         })
         .collect()
 }
 
-fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<ExplicitTitle> {
-    if session_id.trim().is_empty() {
-        return None;
+/// One file revision and one TTL cutoff for all lookups in a batch.
+pub(crate) struct ExplicitTitles {
+    entries: Arc<HashMap<String, Entry>>,
+    now: u64,
+}
+
+impl ExplicitTitles {
+    pub(crate) fn snapshot() -> Self {
+        Self::at(&store_path(), now_ms())
     }
-    let k = key(kind, session_id);
-    let entries = read_entries_cached(path, now);
-    entries
-        .get(&k)
-        .filter(|entry| !entry.title.is_empty() && in_force(entry, now))
-        .map(|entry| ExplicitTitle {
-            title: entry.title.clone(),
-            baseline_native_title: entry
-                .baseline_native_title
-                .as_deref()
-                .and_then(normalize_native),
-            native_synced_title: entry.native_synced_title.clone(),
-            pinned: entry.pinned,
-        })
+
+    fn at(path: &Path, now: u64) -> Self {
+        Self {
+            entries: read_entries_cached(path, now),
+            now,
+        }
+    }
+
+    pub(crate) fn get_entry(&self, kind: AgentKind, session_id: &str) -> Option<ExplicitTitle> {
+        if session_id.trim().is_empty() {
+            return None;
+        }
+        self.entries
+            .get(&key(kind, session_id))
+            .filter(|entry| !entry.title.is_empty() && in_force(entry, self.now))
+            .map(|entry| ExplicitTitle {
+                title: entry.title.clone(),
+                baseline_native_title: entry
+                    .baseline_native_title
+                    .as_deref()
+                    .and_then(normalize_native),
+                native_synced_title: entry.native_synced_title.clone(),
+                pinned: entry.pinned,
+            })
+    }
+}
+
+#[cfg(test)]
+fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<ExplicitTitle> {
+    ExplicitTitles::at(path, now).get_entry(kind, session_id)
 }
 
 #[cfg(test)]
@@ -456,7 +482,7 @@ fn set_at(
     );
     prune(&mut persisted.entries, now);
     if write_persisted(path, &persisted).is_ok() {
-        refresh_cache(path, &persisted.entries);
+        refresh_cache(path, persisted.entries);
     }
     Ok(ExplicitTitle {
         title,
@@ -523,7 +549,7 @@ fn set_user_at(
     );
     prune(&mut persisted.entries, now);
     if write_persisted(path, &persisted).is_ok() {
-        refresh_cache(path, &persisted.entries);
+        refresh_cache(path, persisted.entries);
     }
     Ok(ExplicitTitle {
         title,
@@ -582,7 +608,7 @@ fn mark_native_synced_at(
     entry.baseline_native_title = baseline;
     persisted.version = VERSION;
     if write_persisted(path, &persisted).is_ok() {
-        refresh_cache(path, &persisted.entries);
+        refresh_cache(path, persisted.entries);
     }
     true
 }
@@ -625,7 +651,7 @@ fn protect_native_title(kind: AgentKind, session_id: &str, antigravity_manual: O
     );
     prune(&mut persisted.entries, now);
     if write_persisted(&path, &persisted).is_ok() {
-        refresh_cache(&path, &persisted.entries);
+        refresh_cache(&path, persisted.entries);
     }
 }
 
@@ -654,7 +680,7 @@ fn clear_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> bool {
     persisted.version = VERSION;
     prune(&mut persisted.entries, now);
     if write_persisted(path, &persisted).is_ok() {
-        refresh_cache(path, &persisted.entries);
+        refresh_cache(path, persisted.entries);
     }
     true
 }
@@ -674,6 +700,52 @@ mod tests {
         let clipped = sanitize(&long).unwrap();
         assert_eq!(clipped.chars().count(), MAX_TITLE_CHARS);
         assert!(clipped.ends_with('…'));
+    }
+
+    #[test]
+    fn poisoned_title_cache_discards_the_store_once() {
+        let cache = Mutex::new(None);
+        let store = || CachedStore {
+            stamp: None,
+            entries: Arc::default(),
+        };
+        assert!(std::panic::catch_unwind(|| {
+            let mut guard = lock_cache(&cache);
+            *guard = Some(store());
+            panic!("poison the test cache");
+        })
+        .is_err());
+        assert!(cache.is_poisoned());
+        assert!(lock_cache(&cache).is_none());
+        assert!(!cache.is_poisoned());
+        *lock_cache(&cache) = Some(store());
+        assert!(lock_cache(&cache).is_some());
+    }
+
+    #[test]
+    fn a_batch_keeps_one_revision_and_ttl_cutoff_across_lookups() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        with_test_file(&file, || {
+            set_with_baseline(AgentKind::Codex, "s1", "First", Some("Original")).unwrap();
+            set_user(AgentKind::Claude, "s1", "Pinned", None).unwrap();
+            let batch = ExplicitTitles::snapshot();
+            assert!(clear(AgentKind::Codex, "s1"));
+            assert!(get_entry(AgentKind::Codex, "s1").is_none());
+            let saved = batch.get_entry(AgentKind::Codex, " s1 ").unwrap();
+            assert_eq!(saved.title, "First");
+            assert_eq!(saved.baseline_native_title.as_deref(), Some("Original"));
+            assert!(batch.get_entry(AgentKind::Claude, "s1").unwrap().pinned);
+            let expired = ExplicitTitles {
+                entries: Arc::clone(&batch.entries),
+                now: batch.now + TTL_MS + 1,
+            };
+            assert!(expired.get_entry(AgentKind::Codex, "s1").is_none());
+            assert_eq!(
+                expired.get_entry(AgentKind::Claude, "s1").unwrap().title,
+                "Pinned"
+            );
+        });
     }
 
     #[test]

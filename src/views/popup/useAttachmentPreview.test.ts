@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listeners: new Map<string, (e: { payload: unknown }) => void>() }));
+vi.mock("./AttachmentPreviewPanel.vue", () => ({ default: {} }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, fn: (e: { payload: unknown }) => void) => {
   mocks.listeners.set(name, fn); return () => mocks.listeners.delete(name);
@@ -27,11 +28,33 @@ describe("preview resize paint handshake", () => {
     expect(state.previewLayout.value.mainWidth).toBe(620);
     state.disposePreview();
   });
+  it("keeps the standalone column closed until the panel module has loaded", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.doMock("./AttachmentPreviewPanel.vue", async () => {
+      await pending;
+      return { default: {} };
+    });
+    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { queueMicrotask(() => fn(0)); return 1; });
+    mocks.invoke.mockResolvedValue(right);
+    const state = useAttachmentPreview(computed(() => "request-1"));
+    state.showPreview(0);
+    await flush();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(state.previewTransition.value).toBeNull();
+    expect(state.previewLayout.value.side).toBe("closed");
+    release();
+    await import("./AttachmentPreviewPanel.vue");
+    await flush();
+    expect(mocks.invoke.mock.calls.map(([name]) => name)).toEqual(["popup_preview_prepare", "popup_preview_layout"]);
+    expect(state.previewLayout.value.side).toBe("right");
+    state.disposePreview();
+  });
   it("uses the same latest-position queue in independent windows", async () => {
     vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { queueMicrotask(() => fn(0)); return 1; });
     mocks.invoke.mockResolvedValue(right);
     const state = useAttachmentPreview(computed(() => "request-1"));
-    state.showPreview(0); await flush(); mocks.invoke.mockClear();
+    state.showPreview(0); await vi.dynamicImportSettled(); await flush(); mocks.invoke.mockClear();
     let release!: (layout: PreviewLayout) => void;
     mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     state.resizePreview(580, false); await flush();
@@ -78,7 +101,7 @@ describe("preview resize paint handshake", () => {
       ? Promise.resolve(right) : new Promise<PreviewLayout>(resolve => { acknowledge = resolve; }));
     const state = useAttachmentPreview(computed(() => "request-1"));
     await state.initPreviewLayout();
-    state.showPreview(0); await flush();
+    state.showPreview(0); await vi.dynamicImportSettled(); await flush();
     expect(state.previewTransition.value).toEqual(right);
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
     frames.shift()!(0); await flush();
@@ -111,7 +134,7 @@ describe("preview resize paint handshake", () => {
     let finish!: (layout: PreviewLayout) => void;
     mocks.invoke.mockImplementation(() => new Promise<PreviewLayout>(resolve => { finish = resolve; }));
     const state = useAttachmentPreview(computed(() => "request-1"));
-    state.showPreview(0); await flush(); state.disposePreview(); finish(right); await flush();
+    state.showPreview(0); await vi.dynamicImportSettled(); await flush(); state.disposePreview(); finish(right); await flush();
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
     expect(state.previewTransition.value).toBeNull();
   });

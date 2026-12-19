@@ -502,6 +502,7 @@ describe("window input on a real mixed request page", () => {
   const previewName = () => view().get(".attachment-preview-name").text();
   async function openPreview(id: string) {
     await view().get('[data-note-member="' + id + '"] .attachment, .attachments[data-note-member="' + id + '"] .attachment').trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
   }
 

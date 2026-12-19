@@ -342,6 +342,12 @@ pub(crate) fn set_with_env(
             return Err(anyhow::anyhow!("invalid environment override"));
         }
     }
+    validate_mode(target, mode)?;
+    let lock = mutation_lock::IntegrationMutationLock::acquire()?;
+    apply_locked(lock, target, mode, env)
+}
+
+fn validate_mode(target: AgentTarget, mode: Mode) -> Result<()> {
     if target == AgentTarget::Grok && mode == Mode::Cli {
         return Err(anyhow::anyhow!(
             "Grok only supports None | Mcp (no CLI mode)"
@@ -350,8 +356,15 @@ pub(crate) fn set_with_env(
     if target == AgentTarget::Pi && mode == Mode::Mcp {
         return Err(anyhow::anyhow!("Pi only supports None | Cli (no MCP mode)"));
     }
-    ensure_protocol_deliverable(target, mode)?;
-    let lock = mutation_lock::IntegrationMutationLock::acquire()?;
+    ensure_protocol_deliverable(target, mode)
+}
+
+fn apply_locked(
+    lock: mutation_lock::IntegrationMutationLock,
+    target: AgentTarget,
+    mode: Mode,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
     set_single_unlocked_with_env(target, mode, env)?;
     let extra_result = super::agent_profiles::reconcile_enabled_unlocked(target, mode, env);
     drop(lock);
@@ -569,15 +582,11 @@ fn ensure_protocol_deliverable(target: AgentTarget, mode: Mode) -> Result<()> {
 
 /// 更新当前模式的全部产物到最新（不切换模式）。None 有残留时清理，clean None 幂等 no-op。
 pub fn update(target: AgentTarget) -> Result<()> {
-    if target == AgentTarget::Antigravity {
-        let _lock = mutation_lock::IntegrationMutationLock::acquire()?;
-        let mode = mode_for_update(target)?;
-        let empty = std::collections::BTreeMap::new();
-        set_single_unlocked_with_env(target, mode, &empty)?;
-        return super::agent_profiles::reconcile_enabled_unlocked(target, mode, &empty);
-    }
-    agent_rules::validate_status(target)?;
-    set(target, current(target))
+    // A mode switch must not slip between reading the current mode and reapplying it.
+    let lock = mutation_lock::IntegrationMutationLock::acquire()?;
+    let mode = mode_for_update(target)?;
+    validate_mode(target, mode)?;
+    apply_locked(lock, target, mode, &std::collections::BTreeMap::new())
 }
 
 fn mode_for_update(target: AgentTarget) -> Result<Mode> {

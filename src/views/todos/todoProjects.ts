@@ -164,6 +164,9 @@ export function matchesQuery(label: ProjectLabel, query: string, extra = ""): bo
   return tokens.every((token) => haystack.includes(token));
 }
 
+/** An explicitly opened directory can be absent from both project snapshots. */
+type SidebarProject = Omit<TodoProjectInfo, "history"> & { history?: number };
+
 /** A project as iCloud mode sees it: directories of one repository merged into one. */
 interface MergedProject {
   /** What a click opens. */
@@ -171,7 +174,7 @@ interface MergedProject {
   /** Every key that belongs to the project (directories and the replica key). */
   keys: string[];
   count: number;
-  history: number;
+  history: number | undefined;
   scope: ProjectScope;
   /** Normalized remote; `null` for projects without one. */
   identity: string | null;
@@ -184,7 +187,7 @@ interface MergedProject {
  * projects the list does not mention with zero pending and history counts.
  */
 function mergeProjects(
-  projects: ReadonlyArray<TodoProjectInfo>,
+  projects: ReadonlyArray<SidebarProject>,
   sync: ReadonlyArray<TodoSyncProject>
 ): MergedProject[] {
   const bySyncKey = new Map<string, TodoSyncProject>();
@@ -194,7 +197,7 @@ function mergeProjects(
   }
   const merged: MergedProject[] = [];
   const byIdentity = new Map<string, MergedProject>();
-  const fromSync = (key: string, count: number, history: number, project: TodoSyncProject): MergedProject => ({
+  const fromSync = (key: string, count: number, history: number | undefined, project: TodoSyncProject): MergedProject => ({
     key,
     keys: project.cloudKey ? [...project.keys, project.cloudKey] : [...project.keys],
     count,
@@ -221,7 +224,7 @@ function mergeProjects(
     if (seen) {
       // Replicas agree once the local phase runs. Until then, take the larger counts.
       seen.count = Math.max(seen.count, info.count);
-      seen.history = Math.max(seen.history, info.history);
+      if (info.history !== undefined) seen.history = Math.max(seen.history ?? info.history, info.history);
       continue;
     }
     const entry = fromSync(info.key, info.count, info.history, project);
@@ -280,7 +283,7 @@ function section(id: SidebarSectionId, rows: SidebarRow[]): SidebarSection {
 }
 
 export function buildSidebarModel(
-  projects: ReadonlyArray<TodoProjectInfo>,
+  projects: ReadonlyArray<SidebarProject>,
   query: string,
   home?: string,
   options: SidebarOptions = {}
@@ -316,7 +319,7 @@ export function buildSidebarModel(
  * projects" or the local-only section. The rest are folded into "Projects without todos".
  */
 function buildSyncedSidebarModel(
-  projects: ReadonlyArray<TodoProjectInfo>,
+  projects: ReadonlyArray<SidebarProject>,
   query: string,
   home: string | undefined,
   options: SidebarOptions

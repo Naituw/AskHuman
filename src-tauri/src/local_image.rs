@@ -143,14 +143,25 @@ struct Asset {
     generated: Option<Arc<tempfile::NamedTempFile>>,
     byte_length: u64,
 }
+// Revocation is synchronous. Dropping the last NamedTempFile unlinks it, so transfer
+// generated files to the blocking pool after releasing the registry lock.
+fn release_generated(
+    assets: impl Iterator<Item = Asset>,
+) -> Option<tauri::async_runtime::JoinHandle<()>> {
+    let files: Vec<_> = assets.filter_map(|asset| asset.generated).collect();
+    (!files.is_empty()).then(|| tauri::async_runtime::spawn_blocking(move || drop(files)))
+}
+
 struct Scope {
     window: String,
+    remote_request: Option<String>,
     assets: HashMap<String, Asset>,
     pixels: u64,
 }
 #[derive(Clone)]
 pub struct Registry {
     scopes: Arc<Mutex<HashMap<String, Scope>>>,
+    remote_request: Option<String>,
     pub workers: Arc<tokio::sync::Semaphore>,
     generated_store: Arc<Mutex<Option<Arc<GeneratedStore>>>>,
 }
@@ -158,6 +169,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             scopes: Default::default(),
+            remote_request: None,
             workers: Arc::new(tokio::sync::Semaphore::new(1)),
             generated_store: Default::default(),
         }
@@ -173,6 +185,15 @@ pub struct Prepared {
     pub display_pixels: u64,
 }
 impl Registry {
+    /// The preview reader creates its own scope. Tag it at creation so dismissal can also
+    /// revoke it while the reader is inspecting or converting the image.
+    pub fn for_remote_request(&self, id: &str) -> Self {
+        Self {
+            remote_request: Some(id.to_owned()),
+            ..self.clone()
+        }
+    }
+
     fn generated_store(&self) -> Result<Arc<GeneratedStore>, &'static str> {
         let mut store = self.generated_store.lock().unwrap();
         if store.is_none() {
@@ -190,23 +211,45 @@ impl Registry {
             id.clone(),
             Scope {
                 window: window.to_owned(),
+                remote_request: self.remote_request.clone(),
                 assets: HashMap::new(),
                 pixels: 0,
             },
         );
         Ok(id)
     }
-    pub fn release_scope(&self, window: &str, scope: &str) {
+    pub fn release_scope(
+        &self,
+        window: &str,
+        scope: &str,
+    ) -> Option<tauri::async_runtime::JoinHandle<()>> {
         let mut scopes = self.scopes.lock().unwrap();
-        if scopes.get(scope).is_some_and(|s| s.window == window) {
-            scopes.remove(scope);
+        if scopes.get(scope)?.window != window {
+            return None;
         }
+        let removed = scopes.remove(scope)?;
+        drop(scopes);
+        release_generated(removed.assets.into_values())
     }
     pub fn release_window(&self, window: &str) {
-        self.scopes
+        self.release_scopes(|scope| scope.window == window);
+    }
+    pub fn release_remote_request(&self, id: &str) {
+        self.release_scopes(|scope| scope.remote_request.as_deref() == Some(id));
+    }
+    fn release_scopes(&self, matches: impl Fn(&Scope) -> bool) {
+        let removed: Vec<_> = self
+            .scopes
             .lock()
             .unwrap()
-            .retain(|_, scope| scope.window != window);
+            .extract_if(|_, scope| matches(scope))
+            .map(|(_, scope)| scope)
+            .collect();
+        release_generated(
+            removed
+                .into_iter()
+                .flat_map(|scope| scope.assets.into_values()),
+        );
     }
     pub fn release_asset(&self, window: &str, scope: &str, token: &str) {
         let mut scopes = self.scopes.lock().unwrap();
@@ -219,7 +262,9 @@ impl Registry {
         asset.references = asset.references.saturating_sub(1);
         if asset.references == 0 {
             scope.pixels = scope.pixels.saturating_sub(asset.info.display_pixels);
-            scope.assets.remove(token);
+            let removed = scope.assets.remove(token);
+            drop(scopes);
+            release_generated(removed.into_iter());
         }
     }
     fn active(&self, window: &str, id: &str) -> bool {
@@ -697,6 +742,33 @@ mod tests {
         );
     }
     #[test]
+    fn remote_dismissal_immediately_revokes_only_the_dismissed_requests_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("image.png");
+        png(&path, 3, 4);
+        let registry = Registry::default();
+        let load = |reader: &Registry| {
+            let scope = reader.create_scope("popup").unwrap();
+            get(&reader.prepare("popup", &scope, &path).unwrap().token)
+        };
+        let first = registry.for_remote_request("remote/first");
+        let image = load(&first);
+        let history = load(&first);
+        let other = load(&registry.for_remote_request("remote/other"));
+        let local = load(&registry);
+        registry.release_remote_request("remote/first");
+        for request in [image, history] {
+            assert_eq!(
+                registry.respond("popup", &request).status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        for request in [other, local] {
+            assert_eq!(registry.respond("popup", &request).status(), StatusCode::OK);
+        }
+    }
+
+    #[test]
     fn releases_shared_assets_only_after_the_last_reference() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("image.png");
@@ -772,8 +844,8 @@ mod tests {
             StatusCode::NOT_FOUND
         );
     }
-    #[test]
-    fn generated_pngs_serve_binary_bytes_and_delete_the_temporary_file_on_release() {
+    #[tokio::test]
+    async fn generated_pngs_serve_binary_bytes_and_delete_the_temporary_file_on_release() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source.tga");
         std::fs::write(&source, b"source").unwrap();
@@ -812,12 +884,13 @@ mod tests {
             (prepared.width, prepared.height, prepared.display_pixels),
             (10, 8, 80)
         );
-        registry.release_scope("popup", &scope);
-        assert!(!generated.exists());
+        let cleanup = registry.release_scope("popup", &scope).unwrap();
         assert_eq!(
             registry.respond("popup", &get(&prepared.token)).status(),
             StatusCode::NOT_FOUND
         );
+        cleanup.await.unwrap();
+        assert!(!generated.exists());
     }
     #[test]
     fn generated_images_reject_changed_sources_invalid_bytes_and_cancelled_scopes() {

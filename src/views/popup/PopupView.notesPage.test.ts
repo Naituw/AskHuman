@@ -539,7 +539,7 @@ describe("a session's notes as one page", () => {
     const layoutCalls = () => calls("popup_inbox_layout") as { preview: boolean }[];
     const lastLayout = () => { const all = layoutCalls(); return all[all.length - 1]; };
     const shell = (id = "n1") => document.querySelector<HTMLElement>(`[data-inbox-request="${id}"] .popup-shell`)!;
-    const settle = async () => { await flushPromises(); };
+    const settle = async () => { await flushPromises(); await vi.dynamicImportSettled(); };
     async function open(id: string, index: number) { pill(id, index).click(); await settle(); }
 
     beforeEach(() => {

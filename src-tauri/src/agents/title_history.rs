@@ -136,6 +136,56 @@ pub(crate) struct RequestMark {
 type SessionKey = (String, String);
 type Sessions = HashMap<SessionKey, Vec<TitleEvent>>;
 
+/// Owned by the request history snapshot, so changing its revision replaces every index together.
+#[derive(Default)]
+pub(crate) struct RequestIndex {
+    marks: Vec<RequestMark>,
+    sessions: HashMap<SessionKey, SessionRequests>,
+}
+
+struct SessionRequests {
+    times: Vec<i64>,
+    latest: usize,
+}
+
+impl RequestIndex {
+    pub(crate) fn new(entries: &[crate::history::HistoryEntry]) -> Self {
+        Self::from_marks(request_marks(entries))
+    }
+
+    fn from_marks(marks: Vec<RequestMark>) -> Self {
+        let mut sessions = HashMap::new();
+        for (i, mark) in marks.iter().enumerate() {
+            let requests = sessions
+                .entry((mark.kind.clone(), mark.session_id.clone()))
+                .or_insert_with(|| SessionRequests {
+                    times: Vec::new(),
+                    latest: i,
+                });
+            requests.times.push(mark.t);
+            if mark.t >= marks[requests.latest].t {
+                requests.latest = i;
+            }
+        }
+        for requests in sessions.values_mut() {
+            requests.times.sort_unstable();
+        }
+        Self { marks, sessions }
+    }
+
+    fn times(&self, key: &SessionKey) -> &[i64] {
+        self.sessions
+            .get(key)
+            .map_or(&[], |requests| &requests.times)
+    }
+
+    fn latest(&self, key: &SessionKey) -> Option<&RequestMark> {
+        self.sessions
+            .get(key)
+            .map(|requests| &self.marks[requests.latest])
+    }
+}
+
 /// Where the history lives.
 #[derive(Debug, Clone)]
 struct Store {
@@ -406,7 +456,7 @@ pub(crate) fn backfill_events(marks: &[RequestMark], explicit: &[StoredTitle]) -
 pub(crate) fn request_marks(entries: &[crate::history::HistoryEntry]) -> Vec<RequestMark> {
     entries
         .iter()
-        .filter(|entry| entry.remote.is_none())
+        .filter(|entry| crate::history::is_own(entry))
         .filter_map(|entry| {
             let kind = AgentKind::parse(entry.agent_kind.as_deref()?)?;
             let session_id = entry
@@ -558,40 +608,35 @@ pub(crate) fn periods_of(events: &[TitleEvent]) -> Vec<TitlePeriod> {
         .collect()
 }
 
-/// Fill in how many of the requests, given by time, fell into each stretch.
+/// Count requests in each half-open stretch using the session's ascending timestamps.
 fn count_requests(periods: &mut [TitlePeriod], times: &[i64]) {
     for period in periods {
-        let count = times
-            .iter()
-            .filter(|&&t| t >= period.from_ms && period.to_ms.is_none_or(|to| t < to))
-            .count();
-        period.requests = Some(count);
+        let start = times.partition_point(|&t| t < period.from_ms);
+        let end = period
+            .to_ms
+            .map_or(times.len(), |to| times.partition_point(|&t| t < to));
+        period.requests = Some(end - start);
     }
 }
 
-fn find_in(sessions: &Sessions, marks: &[RequestMark], query: &str, limit: usize) -> Vec<FindHit> {
+fn find_in(
+    sessions: &Sessions,
+    requests: &RequestIndex,
+    query: &str,
+    limit: usize,
+) -> Vec<FindHit> {
     let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if tokens.is_empty() || limit == 0 {
         return Vec::new();
     }
-    let mut requests: HashMap<SessionKey, Vec<&RequestMark>> = HashMap::new();
-    for mark in marks {
-        requests
-            .entry((mark.kind.clone(), mark.session_id.clone()))
-            .or_default()
-            .push(mark);
-    }
     let mut hits = Vec::new();
     for (key, events) in sessions {
-        let mut periods = periods_of(events);
-        let session_marks = requests.get(key).map(Vec::as_slice).unwrap_or_default();
-        let times: Vec<i64> = session_marks.iter().map(|mark| mark.t).collect();
-        count_requests(&mut periods, &times);
+        let periods = periods_of(events);
         let title_count = periods.len();
         let Some(current) = periods.last().map(|period| period.title.clone()) else {
             continue;
         };
-        let matches: Vec<TitlePeriod> = periods
+        let mut matches: Vec<TitlePeriod> = periods
             .into_iter()
             .filter(|period| {
                 let title = period.title.to_lowercase();
@@ -601,16 +646,16 @@ fn find_in(sessions: &Sessions, marks: &[RequestMark], query: &str, limit: usize
         if matches.is_empty() {
             continue;
         }
+        count_requests(&mut matches, requests.times(key));
+        let latest = requests.latest(key);
         let last_change = events.last().map_or(i64::MIN, |event| event.t);
-        let last_request = times.iter().copied().max().unwrap_or(i64::MIN);
+        let last_request = latest.map_or(i64::MIN, |mark| mark.t);
         let project = events
             .iter()
             .rev()
             .find_map(|event| event.p.clone())
             .or_else(|| {
-                session_marks
-                    .iter()
-                    .max_by_key(|mark| mark.t)
+                latest
                     .map(|mark| mark.project.trim().to_string())
                     .filter(|project| !project.is_empty())
             });
@@ -887,17 +932,25 @@ fn ensure_seeded(store: &Store) {
     ensure_seeded_in(store, now_ms(), recording_enabled, seed_events);
 }
 
+fn request_history_path() -> PathBuf {
+    #[cfg(test)]
+    return active_store().unwrap().file.with_file_name("history.jsonl");
+    #[cfg(not(test))]
+    crate::paths::history_file()
+}
+
+fn request_snapshot() -> std::sync::Arc<crate::history::HistorySnapshot> {
+    crate::history::snapshot_for_window(&request_history_path())
+}
+
 /// What the first start rebuilds the history from.
 fn seed_events() -> Vec<TitleEvent> {
-    // A store a test installed is seeded by that test, never from the real account's records.
+    // Never seed a test store with explicit titles from the real account.
     #[cfg(test)]
-    if TEST_STORE.with(|slot| slot.borrow().is_some()) {
-        return Vec::new();
-    }
-    backfill_events(
-        &request_marks(&crate::history::load(None, true)),
-        &super::session_titles::entries_snapshot(),
-    )
+    let explicit = Vec::new();
+    #[cfg(not(test))]
+    let explicit = super::session_titles::entries_snapshot();
+    backfill_events(&request_snapshot().requests.marks, &explicit)
 }
 
 /// File `title` as the title of the session now, made by `src`.
@@ -1038,10 +1091,13 @@ pub(crate) fn resolve_list_title_recorded(
 
 /// Forget every recorded title (see [`clear_in`]).
 pub(crate) fn clear_all() -> io::Result<usize> {
-    match active_store() {
-        Some(store) => clear_in(&store, now_ms()),
-        None => Ok(0),
-    }
+    let Some(store) = active_store() else {
+        return Ok(0);
+    };
+    let removed = clear_in(&store, now_ms())?;
+    // The request index lives in the immutable history snapshot. Drop it with the title periods.
+    crate::history::invalidate_snapshot(&request_history_path());
+    Ok(removed)
 }
 
 // ===== Reading =====
@@ -1080,14 +1136,8 @@ pub(crate) fn timeline(kind: &str, session_id: &str) -> Vec<TitlePeriod> {
     if periods.is_empty() {
         return periods;
     }
-    let kind = normalize_kind(kind);
-    let session_id = session_id.trim();
-    let times: Vec<i64> = request_marks(&crate::history::load(None, true))
-        .into_iter()
-        .filter(|mark| mark.kind == kind && mark.session_id == session_id)
-        .map(|mark| mark.t)
-        .collect();
-    count_requests(&mut periods, &times);
+    let key = (normalize_kind(kind), session_id.trim().to_string());
+    count_requests(&mut periods, request_snapshot().requests.times(&key));
     periods
 }
 
@@ -1098,10 +1148,10 @@ pub(crate) fn find(query: &str, limit: usize) -> Vec<FindHit> {
         return Vec::new();
     };
     ensure_seeded(&store);
-    let marks = request_marks(&crate::history::load(None, true));
+    let history = request_snapshot();
     let mut state = lock_state();
     let snapshot = fresh(&mut state, &store);
-    find_in(&snapshot.sessions, &marks, query, limit)
+    find_in(&snapshot.sessions, &history.requests, query, limit)
 }
 
 #[cfg(test)]
@@ -1915,11 +1965,11 @@ mod tests {
             ),
             event(2_000, "s2", "Hopper notes", TitleSource::Auto),
         ]);
-        let marks = vec![
+        let marks = RequestIndex::from_marks(vec![
             mark(1_500, "s1", "/work/app"),
             mark(1_600, "s1", "/work/app"),
             mark(1_000_000, "s1", "/work/app"),
-        ];
+        ]);
         let hits = find_in(&sessions, &marks, "hopper MANAGED", 10);
         assert_eq!(hits.len(), 1);
         let hit = &hits[0];
@@ -1940,8 +1990,9 @@ mod tests {
             event(1_000, "s1", "Alpha work", TitleSource::Auto),
             event(900_000, "s1", "Beta work", TitleSource::Auto),
         ]);
-        assert!(find_in(&sessions, &[], "alpha beta", 10).is_empty());
-        assert_eq!(find_in(&sessions, &[], "work", 10).len(), 1);
+        let requests = RequestIndex::default();
+        assert!(find_in(&sessions, &requests, "alpha beta", 10).is_empty());
+        assert_eq!(find_in(&sessions, &requests, "work", 10).len(), 1);
     }
 
     #[test]
@@ -1951,7 +2002,7 @@ mod tests {
             event(3_000, "b", "Topic two", TitleSource::Auto),
             event(2_000, "c", "Topic three", TitleSource::Auto),
         ]);
-        let marks = vec![mark(9_000, "a", "")];
+        let marks = RequestIndex::from_marks(vec![mark(9_000, "a", "")]);
         let ids: Vec<String> = find_in(&sessions, &marks, "topic", 10)
             .into_iter()
             .map(|hit| hit.session_id)
@@ -2086,6 +2137,53 @@ mod tests {
                 named("Renamed by hand", TitleSource::Manual),
             ]
         );
+    }
+
+    #[test]
+    fn seed_timeline_and_search_share_requests_until_history_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let first = serde_json::json!({
+            "id": "a", "timestampMs": 100, "action": "send", "project": "/first",
+            "agentKind": "Codex", "agentSessionId": " s1 ", "sessionTitle": "Review"
+        });
+        let other = serde_json::json!({
+            "id": "b", "timestampMs": 200, "action": "send",
+            "agentKind": "codex", "agentSessionId": "s1", "sessionTitle": "Remote",
+            "remote": {"hostId": "other", "hostName": "Other Mac", "outcome": "answered"}
+        });
+        fs::write(&path, format!("{first}\n{other}\n")).unwrap();
+        with_test_store(dir.path(), true, || {
+            let before = crate::history::PARSES.get();
+            let history = crate::history::snapshot_for_window(&path);
+            assert_eq!(history.entries.len(), 2);
+            let periods = timeline("CODEX", " s1 ");
+            assert_eq!(periods.len(), 1);
+            assert_eq!(periods[0].requests, Some(1));
+            assert_eq!(find("review", 5)[0].matches, periods);
+            assert!(find("remote", 5).is_empty());
+            assert_eq!(crate::history::PARSES.get() - before, 1);
+
+            let later = serde_json::json!({
+                "id": "c", "timestampMs": 300, "action": "cancel",
+                "agentKind": "codex", "agentSessionId": "s1"
+            });
+            fs::write(&path, format!("{first}\n{other}\n{later}\n")).unwrap();
+            let hits = find("review", 5);
+            assert_eq!(hits[0].last_active_ms, 300);
+            assert_eq!(hits[0].matches[0].requests, Some(2));
+            assert_eq!(timeline("codex", "s1"), hits[0].matches);
+            assert_ne!(request_snapshot().revision, history.revision);
+            assert_eq!(crate::history::PARSES.get() - before, 2);
+
+            let before_clear = request_snapshot();
+            assert_eq!(clear_all().unwrap(), 1);
+            assert!(timeline("codex", "s1").is_empty());
+            assert!(find("review", 5).is_empty());
+            let after_clear = request_snapshot();
+            assert!(!std::sync::Arc::ptr_eq(&before_clear, &after_clear));
+            assert_eq!(before_clear.revision, after_clear.revision);
+        });
     }
 
     #[test]

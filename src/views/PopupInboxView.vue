@@ -7,6 +7,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useI18n } from "vue-i18n";
 import { pendingLocalePromise } from "../i18n";
 import PopupMember from "./popup/PopupMember.vue";
+import { attachmentPanelReady, preloadAttachmentPanel } from "./popup/useAttachmentPreview";
 import PopupRegions from "./popup/PopupRegions.vue";
 import PopupHostNotice, { type HostNoticeKind } from "./popup/PopupHostNotice.vue";
 import type { PopupMemberEntry } from "./popup/context";
@@ -995,6 +996,18 @@ async function requestPreview(id: string, open: boolean, extent?: number, finish
   }
   const stillCurrent = () => visitKeyOf(id) === key && presentedVisit() === key && view.value === "expanded"
     && !terminals.has(id) && previewIntents.get(key) === intent;
+  // Keep the current surface and native frame until the panel and its CSS are ready.
+  // Loading outside the layout queue also lets a close or another visit proceed immediately.
+  if (open && !resize && !attachmentPanelReady()) {
+    try {
+      await preloadAttachmentPanel();
+    } catch (error) {
+      if (previewIntents.get(key) !== intent) throw "preview geometry changed";
+      previewIntents.delete(key);
+      releasePreview(id);
+      throw error;
+    }
+  }
   let result: InboxLayout | undefined;
   await enqueue(async () => {
     if (!stillCurrent()) return;
@@ -1094,7 +1107,7 @@ function scopeFor(id: string): PopupScope {
   return scope;
 }
 function previewWanted() {
-  return previewOwnerOf(presentedVisit()) !== null;
+  return previewOwnerOf(presentedVisit()) !== null && attachmentPanelReady();
 }
 // What a layout transaction changes about the window form: the small window's size, how the change is animated, and
 // what to do the moment native starts it (the page's cross-fade starts with the window, not ahead of it).

@@ -80,6 +80,36 @@ describe("the route", () => {
 });
 
 describe("gotoSettingsTarget", () => {
+  it("waits for the destination mount before choosing a fallback or running an action", async () => {
+    const { api } = mountRoute();
+    api.navigate({ page: "agents", child: "pi" });
+    api.beginPageMount();
+    const fallback = addTarget("integration-pi");
+    const jump = api.gotoSettingsTarget("lifecycle-pi", "integration-pi", "open");
+    api.pageMounted("overview");
+    await nextTick();
+    expect(api.settingsTargetHighlight.value).toBe("");
+    const row = addTarget("lifecycle-pi");
+    const action = vi.fn();
+    row.el.addEventListener(SETTINGS_ACTION_EVENT, action);
+    api.pageMounted("agents/pi");
+    await jump;
+    expect(row.scrollIntoView).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledOnce();
+    expect(fallback.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("drops a pending jump when navigation supersedes its mount", async () => {
+    const { api } = mountRoute();
+    api.beginPageMount();
+    const jump = api.gotoSettingsTarget("old-target");
+    api.navigate({ page: "labs", child: "" });
+    api.beginPageMount();
+    api.pageMounted("labs");
+    await jump;
+    expect(api.settingsTargetHighlight.value).toBe("");
+  });
+
   it("scrolls to the element and lights it up", async () => {
     const { api } = mountRoute();
     const row = addTarget("lifecycle-claude");

@@ -45,6 +45,7 @@ describe("native preview keys on a default-module note page", () => {
     owner.interaction.request.message.files = [{ path: "/tmp/n2.pdf", name: "n2.pdf", size: 24, isImage: false }];
     await rig.mountInbox(noteToSend("n1", 1), owner);
     await page().get('[data-note-member="n2"] .attachment').trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
     expect(rig.inbox.get('.inbox-request:not([inert="true"])').attributes("data-inbox-request")).toBe("n1");
     expect(page().get(".attachment-preview-name").text()).toBe("n2.pdf");

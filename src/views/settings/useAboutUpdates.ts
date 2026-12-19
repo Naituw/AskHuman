@@ -12,11 +12,6 @@ import {
   updateGetVersionNotes,
   updatePrepare,
 } from "../../lib/ipc";
-import {
-  renderMarkdown,
-  markdownReady,
-  handleCodeCopyClick,
-} from "../../lib/markdown";
 import type { UpdateInfo } from "../../lib/types";
 
 export function useAboutUpdates(embedded?: { address: string; restart: () => void }) {
@@ -45,6 +40,31 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
     return `${t(`settings.about.${prefixKey}`)}: ${String(e)}`;
   }
 
+  let handleCodeCopyClick: typeof import("../../lib/markdown").handleCodeCopyClick | undefined;
+  async function renderNotes(notes: string) {
+    if (!notes.trim()) return "";
+    const markdown = await import("../../lib/markdown");
+    await markdown.markdownReady;
+    handleCodeCopyClick = markdown.handleCodeCopyClick;
+    return markdown.renderMarkdown(notes, {
+      copyLabel: t("common.copyCode"),
+      copiedLabel: t("common.copied"),
+    });
+  }
+
+  // Only the mounted About page asks for notes. The sidebar and Overview need just the badge.
+  async function loadUpdateNotes(info: UpdateInfo | null) {
+    if (!info?.available || notesHtml.value) return;
+    try {
+      const notes = await updateGetNotes(true);
+      if (info !== updateInfo.value) return;
+      const html = await renderNotes(notes);
+      if (info === updateInfo.value) notesHtml.value = html;
+    } catch {
+      // The update remains available even when its notes cannot be read.
+    }
+  }
+
   async function toggleCurrentNotes() {
     currentNotesOpen.value = !currentNotesOpen.value;
     if (!currentNotesOpen.value || currentNotesLoaded.value || !appVersion.value) {
@@ -53,14 +73,7 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
     currentNotesLoading.value = true;
     currentNotesError.value = "";
     try {
-      const notes = await updateGetVersionNotes(appVersion.value);
-      await markdownReady; // one-shot render below (not reactive) — wait for the real renderer
-      currentNotesHtml.value = notes.trim()
-        ? renderMarkdown(notes, {
-            copyLabel: t("common.copyCode"),
-            copiedLabel: t("common.copied"),
-          })
-        : "";
+      currentNotesHtml.value = await renderNotes(await updateGetVersionNotes(appVersion.value));
       currentNotesLoaded.value = true;
     } catch (e) {
       currentNotesError.value = updateErrText(e, "notesFailed");
@@ -74,6 +87,7 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
     updateError.value = "";
     try {
       const info = await updateCheck(manual);
+      notesHtml.value = "";
       updateInfo.value = info;
       manualCommandCopied.value = false;
       if (
@@ -84,21 +98,6 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
         document
           .getElementById("manual-update")
           ?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-      notesHtml.value = "";
-      if (info.available) {
-        try {
-          const notes = await updateGetNotes(true);
-          await markdownReady; // one-shot render below (not reactive) — wait for the real renderer
-          notesHtml.value = notes.trim()
-            ? renderMarkdown(notes, {
-                copyLabel: t("common.copyCode"),
-                copiedLabel: t("common.copied"),
-              })
-            : "";
-        } catch {
-          notesHtml.value = "";
-        }
       }
     } catch (e) {
       updateError.value = updateErrText(e, "checkFailed");
@@ -189,7 +188,7 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
 
   // 渲染后的更新日志里的链接：用系统默认浏览器打开，避免在设置 webview 内跳转。
   function onNotesClick(e: MouseEvent) {
-    if (handleCodeCopyClick(e)) return;
+    if (handleCodeCopyClick?.(e)) return;
     const anchor = (e.target as HTMLElement | null)?.closest?.("a") as
       | HTMLAnchorElement
       | null;
@@ -255,6 +254,7 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
     updateError,
     updateProgress,
     notesHtml,
+    loadUpdateNotes,
     currentNotesOpen,
     currentNotesHtml,
     currentNotesLoading,

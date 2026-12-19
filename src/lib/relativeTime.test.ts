@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { absoluteTimeLabel, relativeTimeLabel } from "./relativeTime";
 
 const t = (key: string, named?: Record<string, unknown>) => (named ? `${key}:${named.n}` : key);
@@ -33,6 +33,34 @@ describe("relativeTimeLabel", () => {
     expect(label).not.toContain("todosWin");
   });
 
+  it("keeps the original local date format and constructs it once per locale", () => {
+    const dates = [now - 7 * DAY, now - 30 * DAY];
+    const locales = ["en-GB", "zh-CN"];
+    const expected = locales.map(locale => {
+      const formatter = new Intl.DateTimeFormat(locale, {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+      return dates.map(ms => formatter.format(ms));
+    });
+    const Original = Intl.DateTimeFormat;
+    const constructor = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale, options) {
+      return new Original(locale, options);
+    });
+    try {
+      for (const index of [0, 1, 0]) {
+        expect(dates.map(ms => relativeTimeLabel(ms, t, locales[index], now))).toEqual(expected[index]);
+      }
+      expect(constructor).toHaveBeenCalledTimes(2);
+    } finally {
+      constructor.mockRestore();
+    }
+  });
+
+  it("falls back to the full local time for an invalid locale", () => {
+    const ms = now - 10 * DAY;
+    expect(relativeTimeLabel(ms, t, "not_a_locale", now)).toBe(new Date(ms).toLocaleString());
+  });
+
   it("never reports a time in the future as negative", () => {
     expect(relativeTimeLabel(now + 5 * MINUTE, t, "en", now)).toBe("todosWin.time.justNow");
   });
@@ -42,5 +70,12 @@ describe("absoluteTimeLabel", () => {
   it("is empty for an unset time and the full local date and time otherwise", () => {
     expect(absoluteTimeLabel(0)).toBe("");
     expect(absoluteTimeLabel(now)).toBe(new Date(now).toLocaleString());
+    const constructor = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      expect(absoluteTimeLabel(now - DAY)).toBe(new Date(now - DAY).toLocaleString());
+      expect(constructor).not.toHaveBeenCalled();
+    } finally {
+      constructor.mockRestore();
+    }
   });
 });

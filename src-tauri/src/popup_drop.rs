@@ -102,10 +102,15 @@ fn read_dropped_image(path: &str, home: &Path) -> Result<String, DropReadError> 
 }
 
 /// Read a dropped picture into a data URL, like `read_image_data_url`, but a failure says why and where the file was.
-/// Still one synchronous whole-file read.
 #[tauri::command]
-pub fn popup_drop_read_image(path: String) -> Result<String, DropReadError> {
-    read_dropped_image(&path, &crate::paths::home())
+pub async fn popup_drop_read_image(path: String) -> Result<String, DropReadError> {
+    tokio::task::spawn_blocking(move || read_dropped_image(&path, &crate::paths::home()))
+        .await
+        .map_err(|e| DropReadError {
+            reason: ReadFailure::Other,
+            place: Place::Other,
+            message: e.to_string(),
+        })?
 }
 
 /// What a drag event is.
@@ -310,18 +315,24 @@ fn build_line(entry: &DropLogEntry, timestamp_ms: u64, pid: u32, home: &Path) ->
 
 /// Append one drag event to `daemon.log` (best-effort; a failure here must never reach the user's drop).
 #[tauri::command]
-pub fn popup_drop_log(entry: DropLogEntry) {
+pub async fn popup_drop_log(entry: DropLogEntry) {
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
-    if let Some(line) = build_line(
-        &entry,
-        timestamp_ms,
-        std::process::id(),
-        &crate::paths::home(),
-    ) {
-        crate::daemon::lifecycle::append_log_line(&line);
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        if let Some(line) = build_line(
+            &entry,
+            timestamp_ms,
+            std::process::id(),
+            &crate::paths::home(),
+        ) {
+            crate::daemon::lifecycle::append_log_line(&line);
+        }
+    })
+    .await
+    {
+        eprintln!("[askhuman] popup_drop_log worker failed: {e}");
     }
 }
 
@@ -390,13 +401,21 @@ mod tests {
         assert_eq!(failure_of(error.kind()), ReadFailure::PermissionDenied);
     }
 
-    #[test]
-    fn reads_a_picture_into_a_data_url() {
+    #[tokio::test]
+    async fn reads_a_picture_into_a_data_url() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("shot.png");
         std::fs::write(&file, b"png").unwrap();
-        let url = read_dropped_image(file.to_str().unwrap(), dir.path()).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let url = popup_drop_read_image(path.clone()).await.unwrap();
         assert_eq!(url, "data:image/png;base64,cG5n");
+        std::fs::remove_file(&file).unwrap();
+        let expected = read_dropped_image(&path, &crate::paths::home()).unwrap_err();
+        let actual = popup_drop_read_image(path).await.unwrap_err();
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
 
     #[test]

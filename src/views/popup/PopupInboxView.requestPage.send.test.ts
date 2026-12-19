@@ -828,6 +828,7 @@ describe("mixed page sends from the real footer", () => {
     await arrive(q);
     await qField().setValue("answer to Q");
     await pane("q").get(".attachment").trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
     expect(pane("q").find(".attachment-preview-native").exists()).toBe(true);
 

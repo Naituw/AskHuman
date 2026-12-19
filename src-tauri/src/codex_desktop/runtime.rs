@@ -269,48 +269,64 @@ fn has_name_column(conn: &rusqlite::Connection) -> Result<bool, String> {
     Ok(columns.iter().any(|c| c == "name"))
 }
 
-fn title_expression(conn: &rusqlite::Connection) -> Result<&'static str, String> {
-    Ok(if has_name_column(conn)? {
-        "COALESCE(NULLIF(TRIM(name),''),title,'')"
-    } else {
-        "COALESCE(title,'')"
-    })
+/// One read-only connection and schema check per batch of exact thread lookups.
+pub(crate) struct ThreadTitles {
+    conn: rusqlite::Connection,
+    has_name: bool,
+}
+
+impl Config {
+    pub(crate) fn thread_titles(&self) -> Option<ThreadTitles> {
+        let home = data_home(self);
+        if !home.is_absolute() {
+            return None;
+        }
+        let conn = thread_database(&home).ok()?;
+        let has_name = has_name_column(&conn).ok()?;
+        Some(ThreadTitles { conn, has_name })
+    }
+}
+
+impl ThreadTitles {
+    fn lookup(&self, sql: &str, session_id: &str) -> Option<String> {
+        let mut statement = self.conn.prepare_cached(sql).ok()?;
+        let title: Option<String> = statement.query_row([session_id], |row| row.get(0)).ok()?;
+        let title = title.as_deref()?.trim();
+        (!title.is_empty()).then(|| title.to_string())
+    }
+
+    pub(crate) fn title(&self, session_id: &str) -> Option<String> {
+        let sql = if self.has_name {
+            "SELECT COALESCE(NULLIF(TRIM(name),''),title) FROM threads WHERE id=?1"
+        } else {
+            "SELECT title FROM threads WHERE id=?1"
+        };
+        self.lookup(sql, session_id)
+    }
+
+    /// Desktop stores both generated and manual names here. The title can be the first request.
+    pub(crate) fn manual_title(&self, session_id: &str) -> Option<String> {
+        if !self.has_name {
+            return None;
+        }
+        self.lookup("SELECT name FROM threads WHERE id=?1", session_id)
+    }
 }
 
 /// Read the persisted name for an exact session without discovery limits or a live app connection.
 pub(super) fn session_title(config: &Config, session_id: &str) -> Option<String> {
-    let home = data_home(config);
-    if !home.is_absolute() || session_id.trim().is_empty() {
+    if session_id.trim().is_empty() {
         return None;
     }
-    let conn = thread_database(&home).ok()?;
-    let title = title_expression(&conn).ok()?;
-    let sql = format!("SELECT {title} FROM threads WHERE id=?1");
-    let title: String = conn.query_row(&sql, [session_id], |row| row.get(0)).ok()?;
-    let title = title.trim();
-    (!title.is_empty()).then(|| title.to_string())
+    config.thread_titles()?.title(session_id)
 }
 
-/// Read the named title column (`threads.name`) for an exact Codex session.
-/// Desktop stores both generated and manual names there. Ignore `threads.title`, which can
-/// hold a copy of the first request.
+/// Read only the named title column (`threads.name`) for an exact Codex session.
 pub(super) fn session_manual_title(config: &Config, session_id: &str) -> Option<String> {
-    let home = data_home(config);
-    if !home.is_absolute() || session_id.trim().is_empty() {
+    if session_id.trim().is_empty() {
         return None;
     }
-    let conn = thread_database(&home).ok()?;
-    if !has_name_column(&conn).ok()? {
-        return None;
-    }
-    let name: Option<String> = conn
-        .query_row(
-            "SELECT NULLIF(TRIM(name),'') FROM threads WHERE id=?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .ok()?;
-    name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    config.thread_titles()?.manual_title(session_id)
 }
 
 /// The persisted selection for this thread, independent of the global defaults.
@@ -2273,6 +2289,30 @@ sys.exit(1 if FAULT == 'exit' else 0)
         assert_eq!(ids, vec!["created", "app"]);
         drop(db);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn thread_title_batch_reuses_the_open_database_for_exact_lookups() {
+        let home = tempfile::tempdir().unwrap();
+        let config = Config {
+            codex_home: home.path().to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        let db = rusqlite::Connection::open(home.path().join("state_1.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT);
+             INSERT INTO threads VALUES ('a', ' Named ', 'First'), ('b', ' ', 'Second');",
+        )
+        .unwrap();
+        let titles = config.thread_titles().unwrap();
+        assert_eq!(titles.title("a").as_deref(), Some("Named"));
+        assert_eq!(titles.manual_title("a").as_deref(), Some("Named"));
+        assert_eq!(titles.title("b").as_deref(), Some("Second"));
+        assert_eq!(titles.manual_title("b"), None);
+        assert_eq!(titles.title("missing"), None);
+        db.execute("UPDATE threads SET name='Changed' WHERE id='a'", [])
+            .unwrap();
+        assert_eq!(titles.title("a").as_deref(), Some("Changed"));
     }
 
     #[test]

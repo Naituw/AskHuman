@@ -90,7 +90,7 @@ function readStamp() {
 }
 
 function outputDigest() {
-  if (!existsSync(resolve(distDir, "index.html"))) return null;
+  if (!existsSync(resolve(distDir, "index.html")) || !existsSync(resolve(distDir, "secondary.html"))) return null;
   return digestFiles(collectFiles(distDir));
 }
 
@@ -145,7 +145,7 @@ if (output) {
 }
 
 if (!output) {
-  console.error("错误: 前端构建成功但 dist/index.html 不存在");
+  console.error("错误: 前端构建成功但缺少 dist/index.html 或 dist/secondary.html");
   process.exit(1);
 }
 

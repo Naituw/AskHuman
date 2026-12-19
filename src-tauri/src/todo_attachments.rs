@@ -876,6 +876,48 @@ mod tests {
     }
 
     #[test]
+    fn history_thumbnail_lookups_share_one_parse_and_check_ownership() {
+        use crate::todos;
+
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(sandbox.path());
+        image::RgbaImage::new(4, 4)
+            .save(sandbox.path().join("photo.png"))
+            .unwrap();
+        let entry =
+            todos::add_with_attachments("/p", "photo", None, &["photo.png".into()], sandbox.path())
+                .unwrap();
+        let path = todos::todos_file();
+        todos::take_at(
+            &path,
+            &todos::todos_lock(),
+            "/p",
+            std::slice::from_ref(&entry.id),
+            1,
+        );
+
+        // A new revision forces the first lookup to load the file, including the history.
+        let json = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{json}\n")).unwrap();
+        let before = todos::parse_count(&path);
+        let attachment = &entry.attachments[0];
+        let thumbnail = |project: &str| {
+            tauri::async_runtime::block_on(crate::commands::todo_attachment_thumbnail(
+                project.into(),
+                entry.id.clone(),
+                attachment.id.clone(),
+            ))
+        };
+        let url = thumbnail("/p").unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+        assert_eq!(thumbnail("/p"), Some(url));
+        assert!(thumbnail("/other").is_none());
+        assert!(read_thumbnail_data_url(&uuid::Uuid::new_v4().to_string(), attachment).is_none());
+        assert_eq!(todos::parse_count(&path) - before, 1);
+    }
+
+    #[test]
     fn stages_managed_reference_duplicate_and_thumbnail_files() {
         let temp = tempfile::tempdir().unwrap();
         let storage = temp.path().join("storage");

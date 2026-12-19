@@ -85,9 +85,7 @@ pub async fn todo_sync_now() -> Result<Status, String> {
 /// The window opened or got focus: pull if the last pull is stale. Returns at once.
 #[tauri::command]
 pub fn todo_sync_touch() {
-    if service::is_enabled() {
-        std::thread::spawn(service::refresh_if_stale);
-    }
+    tauri::async_runtime::spawn_blocking(service::refresh_if_stale);
 }
 
 /// "Clear iCloud data": delete the cloud zone. Every Mac pauses until its user decides.
@@ -130,11 +128,15 @@ pub async fn todo_sync_repair() -> Result<super::installer::Registration, String
 
 /// Open System Settings at Login Items (where the user approves the helper).
 #[tauri::command]
-pub fn todo_sync_open_login_items() {
+pub async fn todo_sync_open_login_items() {
     #[cfg(target_os = "macos")]
-    {
+    if let Err(e) = tokio::task::spawn_blocking(|| {
         let _ = std::process::Command::new("open")
             .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
             .spawn();
+    })
+    .await
+    {
+        eprintln!("[askhuman] todo_sync_open_login_items worker failed: {e}");
     }
 }

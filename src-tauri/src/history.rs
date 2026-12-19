@@ -6,13 +6,14 @@
 //! file just renders a placeholder). Mutating ops hold a cross-process file lock. Rewrites use an
 //! atomic temp-file rename, while full deletion removes the store. Reads tolerate malformed lines.
 
+use crate::agents::title_history::RequestIndex;
 use crate::models::{ChannelAction, FileAttachment, MessagePrompt, Question};
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 /// One question's recorded answer (paths only, no base64).
@@ -256,10 +257,13 @@ pub fn snapshot_session_title(
 
 /// Append one entry (only when `limit > 0`) then trim to the most recent `limit`. When `limit == 0`
 /// no new entry is recorded, but existing entries are still trimmed to the limit (i.e. cleared) on
-/// the same schedule as a positive limit. Best-effort: errors are ignored.
+/// the same schedule as a positive limit. Best-effort: errors do not affect the reply.
 pub fn record(entry: HistoryEntry, limit: u32) {
-    let _guard = lock();
-    record_at(&paths::history_file(), entry, limit);
+    if let Err(error) =
+        lock_strict().and_then(|_guard| record_at(&paths::history_file(), entry, limit))
+    {
+        eprintln!("Could not record history: {error}");
+    }
 }
 
 /// Load entries (optionally filtered to one project), most recent first.
@@ -360,7 +364,7 @@ pub fn entry_by_id(id: &str) -> Option<HistoryEntry> {
 }
 
 fn entry_by_id_at(path: &Path, id: &str) -> Option<HistoryEntry> {
-    read_all_at(path).into_iter().find(|entry| entry.id == id)
+    snapshot_for_window(path).entry(id).cloned()
 }
 
 /// Keep what the user had typed on the cancel entry of an abandoned ask (spec
@@ -368,7 +372,9 @@ fn entry_by_id_at(path: &Path, id: &str) -> Option<HistoryEntry> {
 /// no such entry (history off, trimmed away), a reply that was sent, or a draft already there leave
 /// the store untouched. Best-effort like recording; returns whether the draft was stored.
 pub fn attach_draft(id: &str, draft: HistoryDraft) -> bool {
-    let _guard = lock();
+    let Ok(_guard) = lock_strict() else {
+        return false;
+    };
     attach_draft_at(&paths::history_file(), id, draft)
 }
 
@@ -383,7 +389,7 @@ pub fn accepts_draft(id: &str) -> bool {
 /// and mark it loaded by `request_id` (spec `popup-draft-on-cancel` D6). A draft is loaded at most
 /// once; asking again with the request id that already took it hands the same draft out again.
 pub fn claim_draft(session_key: &str, fingerprint: &str, request_id: &str) -> Option<HistoryDraft> {
-    let _guard = lock();
+    let _guard = lock_strict().ok()?;
     claim_draft_at(&paths::history_file(), session_key, fingerprint, request_id)
 }
 
@@ -420,7 +426,7 @@ pub fn projects() -> Vec<ProjectInfo> {
 
 /// Total number of entries.
 pub fn count() -> usize {
-    read_all_at(&paths::history_file()).len()
+    count_at(&paths::history_file())
 }
 
 /// Message attachments recorded for one entry. `None` means the entry does not exist; an entry
@@ -428,15 +434,18 @@ pub fn count() -> usize {
 /// decide which files a window may read, so it sits on the command hot path: the parsed index is
 /// reused until the file's fingerprint changes and a repeat call costs one `stat`.
 pub fn attachment_files(id: &str) -> Option<Vec<FileAttachment>> {
-    static INDEX: Mutex<AttachmentIndex> = Mutex::new(AttachmentIndex::new());
-    INDEX.lock().ok()?.lookup(&paths::history_file(), id)
+    attachment_files_at(&paths::history_file(), id)
 }
 
 /// Trim to the most recent `limit` entries (`limit == 0` clears all). Returns the remaining entry
 /// count.
 pub fn trim(limit: u32) -> usize {
-    let _guard = lock();
-    trim_at(&paths::history_file(), limit)
+    lock_strict()
+        .and_then(|_guard| trim_at(&paths::history_file(), limit))
+        .unwrap_or_else(|error| {
+            eprintln!("Could not trim history: {error}");
+            0
+        })
 }
 
 /// Delete the exact entry ids selected by the history UI. Unlike best-effort recording, this is a
@@ -458,20 +467,19 @@ pub fn clear_all() -> io::Result<usize> {
     Ok(removed)
 }
 
-// ===== Core logic (path-parameterized, lock-free; unit-testable) =====
+// ===== Core logic (writers run under the caller's file lock) =====
 
-fn record_at(path: &Path, entry: HistoryEntry, limit: u32) {
-    let mut entries = read_all_at(path);
+fn record_at(path: &Path, entry: HistoryEntry, limit: u32) -> io::Result<()> {
+    let mut lines = read_for_update(path)?;
     // limit == 0 stops recording new entries, but existing ones are still trimmed to the limit
     // (i.e. cleared) on the same schedule as a positive limit. Skip touching disk when there is
     // nothing to add and nothing to clear.
-    if limit > 0 && !entries.iter().any(|saved| saved.id == entry.id) {
-        entries.push(entry);
-    } else if entries.is_empty() {
-        return;
+    if limit > 0 && !lines.iter().flatten().any(|saved| saved.id == entry.id) {
+        lines.push(Ok(entry));
+    } else if lines.is_empty() {
+        return Ok(());
     }
-    trim_vec(&mut entries, limit as usize);
-    let _ = write_all_at(path, &entries);
+    write_lines_at(path, &lines, limit as usize).map(|_| ())
 }
 
 /// The one rule for who may take a draft: the cancel entry of the abandoned ask, once.
@@ -480,10 +488,7 @@ fn takes_draft(entry: &HistoryEntry) -> bool {
 }
 
 fn accepts_draft_at(path: &Path, id: &str) -> bool {
-    read_all_strict_at(path)
-        .ok()
-        .and_then(|entries| entries.into_iter().find(|entry| entry.id == id))
-        .is_some_and(|entry| takes_draft(&entry))
+    snapshot_for_window(path).entry(id).is_some_and(takes_draft)
 }
 
 fn attach_draft_at(path: &Path, id: &str, draft: HistoryDraft) -> bool {
@@ -491,17 +496,17 @@ fn attach_draft_at(path: &Path, id: &str, draft: HistoryDraft) -> bool {
         return false;
     }
     // A read that fails must not turn into a rewrite of whatever could be read.
-    let Ok(mut entries) = read_all_strict_at(path) else {
+    let Ok(mut lines) = read_for_update(path) else {
         return false;
     };
-    let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
+    let Some(entry) = lines.iter_mut().flatten().find(|entry| entry.id == id) else {
         return false;
     };
     if !takes_draft(entry) {
         return false;
     }
     entry.draft = Some(draft);
-    write_all_at(path, &entries).is_ok()
+    write_lines_at(path, &lines, usize::MAX).is_ok()
 }
 
 fn claim_draft_at(
@@ -510,22 +515,23 @@ fn claim_draft_at(
     fingerprint: &str,
     request_id: &str,
 ) -> Option<HistoryDraft> {
-    let mut entries = read_all_strict_at(path).ok()?;
+    let mut lines = read_for_update(path).ok()?;
     let belongs = |draft: &HistoryDraft| {
         draft.key.as_ref().is_some_and(|key| {
             key.session_key.as_deref() == Some(session_key) && key.fingerprint == fingerprint
         })
     };
     // Entries are in append order: the newest one comes last.
-    if let Some(draft) = entries
+    if let Some(draft) = lines
         .iter()
+        .flatten()
         .rev()
         .filter_map(|entry| entry.draft.as_ref())
         .find(|draft| belongs(draft) && draft.claimed_by.as_deref() == Some(request_id))
     {
         return Some(draft.clone());
     }
-    let entry = entries.iter_mut().rev().find(|entry| {
+    let entry = lines.iter_mut().flatten().rev().find(|entry| {
         entry.id != request_id
             && entry
                 .draft
@@ -535,7 +541,7 @@ fn claim_draft_at(
     let draft = entry.draft.as_mut()?;
     draft.claimed_by = Some(request_id.to_string());
     let claimed = draft.clone();
-    write_all_at(path, &entries).ok()?;
+    write_lines_at(path, &lines, usize::MAX).ok()?;
     Some(claimed)
 }
 
@@ -547,23 +553,29 @@ pub(crate) fn is_own(entry: &HistoryEntry) -> bool {
 }
 
 fn has_agent_origin_at(path: &Path) -> bool {
-    read_all_at(path).iter().any(|entry| {
-        is_own(entry)
-            && entry
-                .agent_kind
-                .as_deref()
-                .is_some_and(|kind| !kind.trim().is_empty())
-    })
+    snapshot_for_window(path).has_own_agent_origin
+}
+
+fn count_at(path: &Path) -> usize {
+    snapshot_for_window(path).entries.len()
+}
+
+fn attachment_files_at(path: &Path, id: &str) -> Option<Vec<FileAttachment>> {
+    snapshot_for_window(path).attachments.get(id).cloned()
 }
 
 fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
-    let mut entries = read_all_at(path);
-    if !all {
-        let key = project.unwrap_or("");
-        entries.retain(|e| e.project == key);
+    let snapshot = snapshot_for_window(path);
+    if all {
+        return snapshot.entries.clone();
     }
-    entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_ms));
-    entries
+    let key = project.unwrap_or("");
+    snapshot
+        .entries
+        .iter()
+        .filter(|entry| entry.project == key)
+        .cloned()
+        .collect()
 }
 
 fn recent_sends_at(
@@ -571,28 +583,13 @@ fn recent_sends_at(
     n: usize,
     predicate: impl Fn(&HistoryEntry) -> bool,
 ) -> RecentSends {
-    let mut matching: Vec<HistoryEntry> = read_all_at(path)
-        .into_iter()
-        .filter(|entry| {
-            is_own(entry)
-                && !entry.r#async
-                && entry.action == ChannelAction::Send
-                && predicate(entry)
-        })
-        .collect();
-    matching.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp_ms));
-    let total = matching.len();
-    if n == 0 {
-        return RecentSends {
-            entries: Vec::new(),
-            total,
-        };
-    }
-    matching.truncate(n);
-    RecentSends {
-        entries: matching,
-        total,
-    }
+    let snapshot = snapshot_for_window(path);
+    let mut matching = snapshot.entries.iter().filter(|entry| {
+        is_own(entry) && !entry.r#async && entry.action == ChannelAction::Send && predicate(entry)
+    });
+    let entries: Vec<_> = matching.by_ref().take(n).cloned().collect();
+    let total = entries.len() + matching.count();
+    RecentSends { entries, total }
 }
 
 fn recent_sends_for_session_at(
@@ -656,17 +653,18 @@ fn sends_before_at(
         Some(id) => (entry.timestamp_ms, entry.id.as_str()) < (before_ms, id),
         None => entry.timestamp_ms < before_ms,
     };
-    let mut matching: Vec<HistoryEntry> = read_all_at(path)
-        .into_iter()
+    let snapshot = snapshot_for_window(path);
+    let mut matching: Vec<_> = snapshot
+        .entries
+        .iter()
         .filter(|entry| {
             is_own(entry) && entry.action == ChannelAction::Send && predicate(entry) && older(entry)
         })
         .collect();
     matching.sort_by(|a, b| (b.timestamp_ms, b.id.as_str()).cmp(&(a.timestamp_ms, a.id.as_str())));
     let more = matching.len() > limit;
-    matching.truncate(limit);
     SendsPage {
-        entries: matching,
+        entries: matching.into_iter().take(limit).cloned().collect(),
         more,
     }
 }
@@ -680,8 +678,9 @@ fn count_sends_after_at(
     after_ms: i64,
     predicate: impl Fn(&HistoryEntry) -> bool,
 ) -> usize {
-    read_all_at(path)
-        .into_iter()
+    snapshot_for_window(path)
+        .entries
+        .iter()
         .filter(|entry| {
             is_own(entry)
                 && !entry.r#async
@@ -693,11 +692,14 @@ fn count_sends_after_at(
 }
 
 fn projects_at(path: &Path) -> Vec<ProjectInfo> {
-    let entries = read_all_at(path);
+    snapshot_for_window(path).projects.clone()
+}
+
+fn summarize_projects(entries: &[HistoryEntry]) -> Vec<ProjectInfo> {
     let mut map: HashMap<String, (usize, i64)> = HashMap::new();
     // The Mac that asked a remote project, from its newest entry: two Macs may both have an `app`.
     let mut hosts: HashMap<String, (i64, String)> = HashMap::new();
-    for e in &entries {
+    for e in entries {
         let slot = map.entry(e.project.clone()).or_insert((0, 0));
         slot.0 += 1;
         if e.timestamp_ms > slot.1 {
@@ -734,11 +736,8 @@ fn projects_at(path: &Path) -> Vec<ProjectInfo> {
     out
 }
 
-fn trim_at(path: &Path, limit: u32) -> usize {
-    let mut entries = read_all_at(path);
-    trim_vec(&mut entries, limit as usize);
-    let _ = write_all_at(path, &entries);
-    entries.len()
+fn trim_at(path: &Path, limit: u32) -> io::Result<usize> {
+    write_lines_at(path, &read_for_update(path)?, limit as usize)
 }
 
 fn delete_ids_at(path: &Path, ids: &[String]) -> io::Result<usize> {
@@ -768,34 +767,18 @@ fn delete_ids_at(path: &Path, ids: &[String]) -> io::Result<usize> {
 }
 
 fn clear_all_at(path: &Path) -> io::Result<usize> {
-    let count = read_all_strict_at(path)?.len();
+    let count = parse_lines(&read_text_strict_at(path)?).flatten().count();
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(count),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Ok(()) => {
+            note_write(path);
+            Ok(count)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            invalidate_snapshot(path);
+            Ok(0)
+        }
         Err(error) => Err(error),
     }
-}
-
-/// Keep only the most recent `limit` entries (entries are in append order: oldest first);
-/// `limit == 0` drops them all.
-fn trim_vec(entries: &mut Vec<HistoryEntry>, limit: usize) {
-    if entries.len() > limit {
-        let drop = entries.len() - limit;
-        entries.drain(0..drop);
-    }
-}
-
-fn read_all_at(path: &Path) -> Vec<HistoryEntry> {
-    read_all_strict_at(path).unwrap_or_default()
-}
-
-fn read_all_strict_at(path: &Path) -> io::Result<Vec<HistoryEntry>> {
-    let text = read_text_strict_at(path)?;
-    Ok(text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<HistoryEntry>(l).ok())
-        .collect())
 }
 
 fn read_text_strict_at(path: &Path) -> io::Result<String> {
@@ -806,69 +789,200 @@ fn read_text_strict_at(path: &Path) -> io::Result<String> {
     })
 }
 
-/// What identifies one version of the history file. Writers replace it by rename, so the inode
-/// (where the platform has one) catches rewrites that keep both length and mtime.
-type Fingerprint = (u64, Option<SystemTime>, u64);
+fn parse_lines(text: &str) -> impl Iterator<Item = Result<HistoryEntry, &str>> {
+    #[cfg(test)]
+    PARSES.set(PARSES.get() + 1);
+    text.split_inclusive('\n')
+        .map(|line| serde_json::from_str(line).map_err(|_| line))
+}
 
-fn fingerprint(path: &Path) -> Option<Fingerprint> {
-    let meta = std::fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    let inode = {
-        use std::os::unix::fs::MetadataExt;
-        meta.ino()
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Writers always read the locked file in append order. Keep unrecognized lines verbatim.
+type HistoryLine = Result<HistoryEntry, String>;
+
+fn read_for_update(path: &Path) -> io::Result<Vec<HistoryLine>> {
+    Ok(parse_lines(&read_text_strict_at(path)?)
+        .map(|line| line.map_err(str::to_owned))
+        .collect())
+}
+
+fn write_lines_at(path: &Path, lines: &[HistoryLine], limit: usize) -> io::Result<usize> {
+    let count = lines.iter().flatten().count();
+    let mut skip = count.saturating_sub(limit);
+    let mut bytes = Vec::new();
+    for line in lines {
+        match line {
+            Err(raw) => bytes.extend_from_slice(raw.as_bytes()),
+            Ok(_) if skip > 0 => skip -= 1,
+            Ok(entry) => {
+                // An incomplete last line must not swallow a newly appended entry.
+                if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                    bytes.push(b'\n');
+                }
+                serde_json::to_writer(&mut bytes, entry)?;
+                bytes.push(b'\n');
+            }
+        }
+    }
+    write_bytes_at(path, &bytes)?;
+    Ok(count.min(limit))
+}
+
+/// The local generation distinguishes writes even when the filesystem repeats its metadata.
+fn fingerprint(meta: &std::fs::Metadata, generation: u64) -> io::Result<String> {
+    let nanos = match meta.modified()?.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
     };
-    #[cfg(not(unix))]
-    let inode = 0;
-    Some((meta.len(), meta.modified().ok(), inode))
+    let revision = format!("{}:{nanos}:{generation}", meta.len());
+    #[cfg(unix)]
+    let revision = {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{revision}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    };
+    Ok(revision)
 }
 
-/// Entry id -> message attachments, rebuilt only when the history file changes.
-struct AttachmentIndex {
-    source: Option<(PathBuf, Option<Fingerprint>)>,
-    entries: Option<HashMap<String, Vec<FileAttachment>>>,
+/// All read-only views of a single history revision. Readers can keep the Arc across writes.
+#[derive(Default)]
+pub(crate) struct HistorySnapshot {
+    pub(crate) revision: String,
+    pub(crate) entries: Vec<HistoryEntry>,
+    pub(crate) projects: Vec<ProjectInfo>,
+    pub(crate) requests: RequestIndex,
+    has_own_agent_origin: bool,
+    id_index: HashMap<String, usize>,
+    attachments: HashMap<String, Vec<FileAttachment>>,
 }
 
-impl AttachmentIndex {
-    const fn new() -> Self {
+impl HistorySnapshot {
+    fn parse(revision: String, text: &str) -> Self {
+        let entries: Vec<_> = parse_lines(text).flatten().collect();
+        let projects = summarize_projects(&entries);
+        let has_own_agent_origin = entries.iter().any(|entry| {
+            is_own(entry)
+                && entry
+                    .agent_kind
+                    .as_deref()
+                    .is_some_and(|kind| !kind.trim().is_empty())
+        });
+
+        // For duplicate ids the original lookup used the first line, attachment ownership the last.
+        let mut attachments = HashMap::with_capacity(entries.len());
+        let mut ordered: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                let mut files = entry.message.files.clone();
+                if let Some(reply) = &entry.note_reply {
+                    files.extend_from_slice(&reply.attachments);
+                }
+                let first = attachments.insert(entry.id.clone(), files).is_none();
+                (first, entry)
+            })
+            .collect();
+        ordered.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.timestamp_ms));
+        let mut id_index = HashMap::with_capacity(ordered.len());
+        let entries: Vec<_> = ordered
+            .into_iter()
+            .enumerate()
+            .map(|(i, (first, entry))| {
+                if first {
+                    id_index.insert(entry.id.clone(), i);
+                }
+                entry
+            })
+            .collect();
         Self {
-            source: None,
-            entries: None,
+            revision,
+            requests: RequestIndex::new(&entries),
+            entries,
+            projects,
+            has_own_agent_origin,
+            id_index,
+            attachments,
         }
     }
 
-    fn lookup(&mut self, path: &Path, id: &str) -> Option<Vec<FileAttachment>> {
-        // Fingerprint first, then read: a write in between only makes the next lookup rebuild.
-        let print = fingerprint(path);
-        let fresh = matches!(&self.source, Some((cached, cached_print))
-            if cached == path && *cached_print == print);
-        if !fresh {
-            self.entries = Some(
-                read_all_at(path)
-                    .into_iter()
-                    .map(|entry| {
-                        let mut files = entry.message.files;
-                        if let Some(reply) = entry.note_reply {
-                            files.extend(reply.attachments);
-                        }
-                        (entry.id, files)
-                    })
-                    .collect(),
-            );
-            self.source = Some((path.to_path_buf(), print));
-        }
-        self.entries.as_ref()?.get(id).cloned()
+    fn entry(&self, id: &str) -> Option<&HistoryEntry> {
+        self.id_index.get(id).map(|&i| &self.entries[i])
     }
 }
 
-fn write_all_at(path: &Path, entries: &[HistoryEntry]) -> std::io::Result<()> {
-    let mut buf = String::new();
-    for e in entries {
-        if let Ok(line) = serde_json::to_string(e) {
-            buf.push_str(&line);
-            buf.push('\n');
+// Each process has one resolved history path. Tests also read isolated stores in parallel.
+#[derive(Default)]
+struct SnapshotCache {
+    snapshots: HashMap<PathBuf, Arc<HistorySnapshot>>,
+    generations: HashMap<PathBuf, u64>,
+}
+
+impl SnapshotCache {
+    fn generation(&self, path: &Path) -> u64 {
+        self.generations.get(path).copied().unwrap_or_default()
+    }
+}
+
+static CACHE: LazyLock<Mutex<SnapshotCache>> = LazyLock::new(Mutex::default);
+
+fn lock_cache(cache: &Mutex<SnapshotCache>) -> MutexGuard<'_, SnapshotCache> {
+    cache.lock().unwrap_or_else(|error| {
+        let mut guard = error.into_inner();
+        guard.snapshots.clear();
+        cache.clear_poison();
+        guard
+    })
+}
+
+pub(crate) fn invalidate_snapshot(path: &Path) {
+    lock_cache(&CACHE).snapshots.remove(path);
+}
+
+fn note_write(path: &Path) {
+    let mut cache = lock_cache(&CACHE);
+    *cache.generations.entry(path.to_path_buf()).or_default() += 1;
+    cache.snapshots.remove(path);
+}
+
+/// A single stat on a hit. Serialize cold reads so simultaneous consumers share the parse too.
+pub(crate) fn snapshot_for_window(path: &Path) -> Arc<HistorySnapshot> {
+    let mut cache = lock_cache(&CACHE);
+    read_snapshot(path, &mut cache).unwrap_or_else(|error| {
+        cache.snapshots.remove(path);
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("Could not read history: {error}");
+        }
+        Arc::new(HistorySnapshot {
+            revision: format!("missing:{}", cache.generation(path)),
+            ..HistorySnapshot::default()
+        })
+    })
+}
+
+fn read_snapshot(path: &Path, cache: &mut SnapshotCache) -> io::Result<Arc<HistorySnapshot>> {
+    let generation = cache.generation(path);
+    if let Some(snapshot) = cache.snapshots.get(path) {
+        if fingerprint(&path.metadata()?, generation)? == snapshot.revision {
+            return Ok(Arc::clone(snapshot));
         }
     }
-    write_bytes_at(path, buf.as_bytes())
+    // Take the revision from the open file so a concurrent rename cannot label new data as old.
+    let file = std::fs::File::open(path)?;
+    let revision = fingerprint(&file.metadata()?, generation)?;
+    let text = io::read_to_string(file)?;
+    let snapshot = Arc::new(HistorySnapshot::parse(revision, &text));
+    cache
+        .snapshots
+        .insert(path.to_path_buf(), Arc::clone(&snapshot));
+    Ok(snapshot)
 }
 
 fn write_bytes_at(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -879,6 +993,7 @@ fn write_bytes_at(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(&tmp, bytes)?;
     harden(&tmp);
     std::fs::rename(&tmp, path)?;
+    note_write(path);
     harden(path);
     Ok(())
 }
@@ -899,10 +1014,6 @@ fn harden(_path: &Path) {}
 // ===== Cross-process write lock =====
 
 /// Acquire an exclusive (blocking) advisory lock for the duration of a write. Released on drop.
-fn lock() -> Option<crate::file_lock::FileLock> {
-    lock_strict().ok()
-}
-
 fn lock_strict() -> io::Result<crate::file_lock::FileLock> {
     crate::file_lock::FileLock::exclusive(&paths::history_lock())
 }
@@ -911,6 +1022,18 @@ fn lock_strict() -> io::Result<crate::file_lock::FileLock> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn record_at(path: &Path, entry: HistoryEntry, limit: u32) {
+        super::record_at(path, entry, limit).unwrap();
+    }
+
+    fn read_all_at(path: &Path) -> Vec<HistoryEntry> {
+        read_for_update(path)
+            .unwrap()
+            .into_iter()
+            .flatten()
+            .collect()
+    }
 
     fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
         HistoryEntry {
@@ -1020,7 +1143,7 @@ mod tests {
         );
         assert_eq!(count_sends_after_at(&path, 0, |_| true), 1);
         assert_eq!(
-            AttachmentIndex::new().lookup(&path, "note").unwrap()[0].path,
+            attachment_files_at(&path, "note").unwrap()[0].path,
             "/tmp/reply.txt"
         );
     }
@@ -1239,7 +1362,7 @@ mod tests {
             draft_of(Some("sid:a"), "f", "x")
         ));
         record_at(&path, entry("later", "/p", 3), 200);
-        assert_eq!(trim_at(&path, 200), 3);
+        assert_eq!(trim_at(&path, 200).unwrap(), 3);
 
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -1349,7 +1472,7 @@ mod tests {
             assert!(attach_draft_at(&path, id, draft_of(Some("sid:a"), "f", id)));
         }
 
-        assert_eq!(trim_at(&path, 2), 2);
+        assert_eq!(trim_at(&path, 2).unwrap(), 2);
         assert!(stored_draft(&path, "a").is_none());
         assert_eq!(delete_ids_at(&path, &["b".to_string()]).unwrap(), 1);
         assert!(stored_draft(&path, "b").is_none());
@@ -1381,6 +1504,132 @@ mod tests {
     }
 
     #[test]
+    fn read_views_share_one_parse_and_keep_timestamp_ties_in_file_order() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut first = in_session(entry("a", "/p", 10), "codex", "s1");
+        first.message.files = vec![attachment("/tmp/report.md")];
+        record_at(&path, first.clone(), 10);
+        record_at(&path, entry("b", "/q", 20), 10);
+        record_at(&path, entry("c", "/p", 20), 10);
+        let before = PARSES.get();
+        for _ in 0..2 {
+            let projects = projects_at(&path);
+            assert_eq!(projects.iter().find(|p| p.key == "/p").unwrap().count, 2);
+            let entries = load_at(&path, None, true);
+            assert_eq!(
+                entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                ["b", "c", "a"]
+            );
+            assert_eq!(load_at(&path, Some("/p"), false)[0].id, "c");
+            assert_eq!(count_at(&path), 3);
+            assert_eq!(entry_by_id_at(&path, "a").unwrap().timestamp_ms, 10);
+            assert!(has_agent_origin_at(&path));
+            assert_eq!(
+                attachment_files_at(&path, "a").unwrap(),
+                first.message.files
+            );
+            assert_eq!(recent_sends_for_project_at(&path, "/p", 1).total, 2);
+            assert_eq!(count_sends_after_at(&path, 10, |_| true), 2);
+        }
+        assert_eq!(PARSES.get() - before, 1);
+    }
+
+    #[test]
+    fn poisoned_history_cache_rebuilds_once_and_keeps_the_write_generation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, entry("a", "/p", 10), 10);
+        let cache = Mutex::new(SnapshotCache::default());
+        lock_cache(&cache).generations.insert(path.clone(), 7);
+        let read = || read_snapshot(&path, &mut lock_cache(&cache)).unwrap();
+        let before = read();
+        assert!(std::panic::catch_unwind(|| {
+            let _guard = lock_cache(&cache);
+            panic!("poison the test cache");
+        })
+        .is_err());
+        assert!(cache.is_poisoned());
+        let recovered = read();
+        assert!(!cache.is_poisoned());
+        assert!(!Arc::ptr_eq(&before, &recovered));
+        assert_eq!(before.revision, recovered.revision);
+        assert_eq!(recovered.entries[0].id, "a");
+        assert!(Arc::ptr_eq(&recovered, &read()));
+    }
+
+    #[test]
+    fn local_writes_change_the_revision_even_with_identical_metadata() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let bytes = serde_json::to_vec(&entry("a", "/p", 10)).unwrap();
+        write_bytes_at(&path, &bytes).unwrap();
+        let original = snapshot_for_window(&path);
+        let frozen = path.metadata().unwrap();
+        let generation = lock_cache(&CACHE).generation(&path);
+        assert_eq!(original.revision, fingerprint(&frozen, generation).unwrap());
+
+        write_bytes_at(&path, &bytes).unwrap();
+        let next = lock_cache(&CACHE).generation(&path);
+        assert_eq!(next, generation + 1);
+        assert_ne!(original.revision, fingerprint(&frozen, next).unwrap());
+        assert_eq!(
+            snapshot_for_window(&path).revision,
+            fingerprint(&path.metadata().unwrap(), next).unwrap()
+        );
+        clear_all_at(&path).unwrap();
+        assert_eq!(lock_cache(&CACHE).generation(&path), next + 1);
+    }
+
+    #[test]
+    fn writes_replace_the_snapshot_and_read_fresh_disk_state() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, entry("original", "/p", 30), 10);
+        let original = snapshot_for_window(&path);
+        assert!(Arc::ptr_eq(&original, &snapshot_for_window(&path)));
+
+        let external = serde_json::to_string(&entry("external", "/q", 10)).unwrap();
+        std::fs::write(&path, format!("bad line\r\n{external}\n")).unwrap();
+        let updated = snapshot_for_window(&path);
+        assert_ne!(updated.revision, original.revision);
+        assert_eq!(updated.entries[0].id, "external");
+        assert_eq!(original.entries[0].id, "original");
+
+        // Another writer adds a line after the last cached read.
+        let later = serde_json::to_string(&entry("later", "/q", 20)).unwrap();
+        std::fs::write(&path, format!("bad line\r\n{external}\n{later}\n")).unwrap();
+        record_at(&path, entry("local", "/p", 5), 10);
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        let local = snapshot_for_window(&path);
+        assert_ne!(local.revision, updated.revision);
+        assert_eq!(local.entries.len(), 3);
+        assert!(local.entry("later").is_some());
+        assert_eq!(trim_at(&path, 1).unwrap(), 1);
+        assert_eq!(load_at(&path, None, true)[0].id, "local");
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("bad line\r\n"));
+        assert_eq!(clear_all_at(&path).unwrap(), 1);
+        assert_eq!(count_at(&path), 0);
+        assert!(projects_at(&path).is_empty());
+    }
+
+    #[test]
+    fn failed_reads_never_rewrite_a_store_from_the_cache() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, entry("original", "/p", 30), 10);
+        assert_eq!(count_at(&path), 1);
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(super::record_at(&path, entry("new", "/p", 40), 10).is_err());
+        assert!(trim_at(&path, 0).is_err());
+        assert!(delete_ids_at(&path, &["original".to_string()]).is_err());
+        assert!(clear_all_at(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
+    }
+
+    #[test]
     fn agent_origin_needs_a_non_blank_agent_kind() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
@@ -1397,6 +1646,17 @@ mod tests {
         );
         let mut real = entry("real", "/p", 3);
         real.agent_kind = Some("codex".to_string());
+        let mut remote = real.clone();
+        remote.id = "remote".into();
+        remote.remote = Some(RemoteRecord {
+            host_id: "other".into(),
+            host_name: "Other Mac".into(),
+            host_icon: None,
+            outcome: RemoteOutcome::Answered,
+            by: None,
+        });
+        record_at(&path, remote, 200);
+        assert!(!has_agent_origin_at(&path));
         record_at(&path, real, 200);
         assert!(has_agent_origin_at(&path));
     }
@@ -1753,10 +2013,10 @@ mod tests {
             record_at(&path, entry(&format!("e{i}"), "/p", i), 200);
         }
         // Trimming to a positive limit keeps the most recent N.
-        assert_eq!(trim_at(&path, 2), 2);
+        assert_eq!(trim_at(&path, 2).unwrap(), 2);
         assert_eq!(read_all_at(&path).len(), 2);
         // Trimming to 0 clears everything.
-        assert_eq!(trim_at(&path, 0), 0);
+        assert_eq!(trim_at(&path, 0).unwrap(), 0);
         assert_eq!(read_all_at(&path).len(), 0);
     }
 
@@ -1773,23 +2033,25 @@ mod tests {
     fn attachment_index_follows_the_history_file() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        let mut index = AttachmentIndex::new();
-        // A missing file has no entries, and that answer is cached without error.
-        assert_eq!(index.lookup(&path, "a"), None);
+        // A missing file has no entries.
+        assert_eq!(attachment_files_at(&path, "a"), None);
 
         let mut with_files = entry("a", "/p", 1);
         with_files.message.files = vec![attachment("/tmp/one.md"), attachment("/tmp/two.png")];
         record_at(&path, with_files.clone(), 200);
         record_at(&path, entry("plain", "/p", 2), 200);
-        assert_eq!(index.lookup(&path, "a"), Some(with_files.message.files));
+        assert_eq!(
+            attachment_files_at(&path, "a"),
+            Some(with_files.message.files)
+        );
         // An entry without attachments exists; an unknown id does not.
-        assert_eq!(index.lookup(&path, "plain"), Some(Vec::new()));
-        assert_eq!(index.lookup(&path, "missing"), None);
+        assert_eq!(attachment_files_at(&path, "plain"), Some(Vec::new()));
+        assert_eq!(attachment_files_at(&path, "missing"), None);
 
         // The cache is refreshed when the file changes.
         assert_eq!(delete_ids_at(&path, &["a".to_string()]).unwrap(), 1);
-        assert_eq!(index.lookup(&path, "a"), None);
-        assert_eq!(index.lookup(&path, "plain"), Some(Vec::new()));
+        assert_eq!(attachment_files_at(&path, "a"), None);
+        assert_eq!(attachment_files_at(&path, "plain"), Some(Vec::new()));
     }
 
     #[cfg(unix)]
@@ -1798,19 +2060,20 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
         record_at(&path, entry("a", "/p", 1), 200);
-        let mut index = AttachmentIndex::new();
-        assert!(index.lookup(&path, "a").is_some());
+        assert!(attachment_files_at(&path, "a").is_some());
         // Same byte length and (on a coarse clock) the same mtime; only the rename's inode differs.
         let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
-        write_all_at(&path, &[entry("b", "/p", 1)]).unwrap();
+        let replacement = dir.path().join("replacement.jsonl");
+        record_at(&replacement, entry("b", "/p", 1), 200);
+        std::fs::rename(replacement, &path).unwrap();
         std::fs::File::options()
             .write(true)
             .open(&path)
             .unwrap()
             .set_modified(stamp)
             .unwrap();
-        assert_eq!(index.lookup(&path, "a"), None);
-        assert!(index.lookup(&path, "b").is_some());
+        assert_eq!(attachment_files_at(&path, "a"), None);
+        assert!(attachment_files_at(&path, "b").is_some());
     }
 
     #[test]
@@ -1820,10 +2083,9 @@ mod tests {
         let second = dir.path().join("second.jsonl");
         record_at(&first, entry("only-first", "/p", 1), 200);
         record_at(&second, entry("only-second", "/p", 1), 200);
-        let mut index = AttachmentIndex::new();
-        assert!(index.lookup(&first, "only-first").is_some());
-        assert_eq!(index.lookup(&second, "only-first"), None);
-        assert!(index.lookup(&second, "only-second").is_some());
+        assert!(attachment_files_at(&first, "only-first").is_some());
+        assert_eq!(attachment_files_at(&second, "only-first"), None);
+        assert!(attachment_files_at(&second, "only-second").is_some());
     }
 
     #[test]

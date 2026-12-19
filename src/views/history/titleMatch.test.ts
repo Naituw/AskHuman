@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { indexHistorySessions } from "../../lib/history";
+import { buildHistoryRows } from "./historyRows";
 import type { HistoryEntry, SessionTitlePeriod, SessionTitleSearchHit } from "../../lib/types";
 import {
-  aliasHitsOf,
+  indexTitles,
+  searchHistory,
   currentTitleFor,
   formerTitlesAt,
   inPeriod,
@@ -86,49 +89,27 @@ describe("formerTitlesAt", () => {
   });
 });
 
-describe("aliasHitsOf", () => {
-  const keywords = ["hopper"];
-  // Looks through the current title alone, or also through the title of the request's day.
-  const matches = (current: string) => (e: HistoryEntry, withFormer: boolean) =>
-    [current, withFormer ? titleAtEntry(timelines, e) : ""].some((text) => text.toLowerCase().includes("hopper"));
+describe("searchHistory", () => {
+  const old = entry({ id: "old", timestampMs: 150, sessionTitle: "Unrelated draft" });
+  const entries = [old, entry({ id: "new", timestampMs: 250 })];
+  const rows = buildHistoryRows(entries);
+  const labels = new Map(entries.map(e => [e.id, "translated"]));
+  function search(keywords: string[], current = "Ship it") {
+    return searchHistory(entries, keywords, rows, labels, indexTitles(entries, { [S1]: current }, timelines));
+  }
 
-  it("marks a request found only through a title its session has since lost", () => {
-    const hits = aliasHitsOf({
-      entries: [entry({ id: "old", timestampMs: 150 })],
-      keywords,
-      timelines,
-      resolved: {},
-      matches: matches("Ship it"),
-    });
-    expect([...hits]).toEqual([["old", "Hopper analysis"]]);
+  it("requires all words and marks the former title that contributed to the match", () => {
+    const result = search(["hopper", "body", "translated", "ship"]);
+    expect(result.entries).toEqual([old]);
+    expect([...result.aliases]).toEqual([["old", "Hopper analysis"]]);
+    expect(search(["draft", "body"]).aliases.get("old")).toBe("Unrelated draft");
+    expect(search(["hopper", "missing"]).entries).toEqual([]);
   });
 
-  it("does not mark a request the current title finds as well", () => {
-    const hits = aliasHitsOf({
-      entries: [entry({ id: "old", timestampMs: 150 })],
-      keywords,
-      timelines,
-      resolved: { [S1]: "Hopper wrap-up" },
-      matches: matches("Hopper wrap-up"),
-    });
-    expect(hits.size).toBe(0);
-  });
-
-  it("marks nothing without words to search for", () => {
-    const hits = aliasHitsOf({
-      entries: [entry({ id: "old", timestampMs: 150 })],
-      keywords: [],
-      timelines,
-      resolved: {},
-      matches: () => true,
-    });
-    expect(hits.size).toBe(0);
-  });
-
-  it("names the former title that holds a searched word when the request had several", () => {
-    const e = entry({ id: "old", timestampMs: 150, sessionTitle: "Unrelated draft" });
-    const hits = aliasHitsOf({ entries: [e], keywords, timelines, resolved: {}, matches: matches("Ship it") });
-    expect(hits.get("old")).toBe("Hopper analysis");
+  it("does not mark matches already explained by current fields, or an empty query", () => {
+    expect(search(["hopper"], "Hopper wrap-up").aliases.size).toBe(0);
+    expect(search(["body"]).aliases.size).toBe(0);
+    expect(search([]).aliases.size).toBe(0);
   });
 });
 
@@ -180,11 +161,13 @@ describe("sessionRowsOf", () => {
     entry({ id: "r", agentSessionId: "s9", remote: REMOTE }),
   ];
 
+  const { localCounts } = indexHistorySessions(all);
+
   it("lists the sessions that matched by title but show no request among the results, with their request counts", () => {
     const rows = sessionRowsOf({
       hits: [hit("s1"), hit("s2"), hit("s3")],
       results: [all[2]],
-      all,
+      localCounts,
       project: "all",
       allProjects: "all",
     });
@@ -199,7 +182,7 @@ describe("sessionRowsOf", () => {
     const rows = sessionRowsOf({
       hits: [hit("s1", "/work/HumanInLoop"), hit("s3", "/work/Other"), hit("s4")],
       results: [],
-      all,
+      localCounts,
       project: "/work/HumanInLoop",
       allProjects: "all",
     });
@@ -210,7 +193,7 @@ describe("sessionRowsOf", () => {
     const rows = sessionRowsOf({
       hits: [hit("s9"), hit("s1"), hit("s2")],
       results: [],
-      all,
+      localCounts,
       project: "all",
       allProjects: "all",
       limit: 2,
@@ -223,7 +206,7 @@ describe("sessionRowsOf", () => {
 
   it("skips a hit that carries no matching stretch", () => {
     const empty = { ...hit("s1"), matches: [] };
-    expect(sessionRowsOf({ hits: [empty], results: [], all, project: "all", allProjects: "all" })).toEqual([]);
+    expect(sessionRowsOf({ hits: [empty], results: [], localCounts, project: "all", allProjects: "all" })).toEqual([]);
   });
 });
 

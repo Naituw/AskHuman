@@ -99,12 +99,14 @@ impl LifecyclePreferences {
 /// 某家族要注册的事件：(配置文件里的事件键, 归一化 lifecycle 事件)。
 /// Codex 额外需要 snake_case 标签用于信任键/身份（见 `codex_label`）。
 pub(crate) fn events(kind: AgentKind) -> &'static [(&'static str, &'static str)] {
-    #[cfg(test)]
-    let version = Some((u64::MAX, 0, 0));
     #[cfg(not(test))]
+    use super::agent_launch::{codex_version, grok_version};
+    #[cfg(test)]
+    use tests::{probe_version as codex_version, probe_version as grok_version};
+
     let version = match kind {
-        AgentKind::Codex => super::agent_launch::codex_version(),
-        AgentKind::Grok => super::agent_launch::grok_version(),
+        AgentKind::Codex => codex_version(),
+        AgentKind::Grok => grok_version(),
         _ => None,
     };
     events_for_version(kind, version)
@@ -280,20 +282,8 @@ pub(crate) fn status_for_mode(kind: AgentKind, mode: super::agent_mode::Mode) ->
 /// 是否有任意一家 agent 已开启生命周期追踪（即至少一家装了本功能的 lifecycle hook）。
 /// 用于「未开启任何追踪」时隐藏 Agent 状态相关入口（托盘菜单等）。
 pub fn any_installed() -> bool {
-    if !supported() {
-        return false;
-    }
-    [
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Cursor,
-        AgentKind::Grok,
-        AgentKind::Pi,
-        AgentKind::Antigravity,
-        AgentKind::Dsh,
-    ]
-    .iter()
-    .any(|k| disk_status(*k).installed)
+    // Presence depends only on markers. Checking completeness also probes the installed CLI.
+    AgentKind::ALL.into_iter().any(tracking_installed)
 }
 
 /// Whether lifecycle tracking is installed. A shared Stop handler counts only when it carries the
@@ -696,7 +686,8 @@ fn json_presence_with_stop(
     let hooks = root.get("hooks");
     let mut any = false;
     let mut complete = true;
-    for (event_key, lc) in events(kind) {
+    let expected = events(kind);
+    for (event_key, lc) in expected {
         let want = hook_command(exe, kind, event_key, lc, stop_confirm);
         let want_windows = (kind == AgentKind::Codex)
             .then(|| windows_hook_command(exe, kind, event_key, lc, stop_confirm));
@@ -737,7 +728,7 @@ fn json_presence_with_stop(
         }
     }
     for key in newer_events(kind) {
-        if !events(kind).iter().any(|(event, _)| event == key)
+        if !expected.iter().any(|(event, _)| event == key)
             && root["hooks"][key]
                 .as_array()
                 .is_some_and(|arr| arr.iter().any(|entry| elem_tracks_lifecycle(entry, shape)))
@@ -1212,6 +1203,53 @@ mod tests {
     use super::*;
 
     const EXE: &str = "/opt/AskHuman";
+
+    thread_local! {
+        static VERSION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // Substitute only the CLI calls so the production lookup decisions run in tests too.
+    pub(super) fn probe_version() -> Option<(u64, u64, u64)> {
+        VERSION_PROBES.set(VERSION_PROBES.get() + 1);
+        Some((u64::MAX, 0, 0))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn any_installed_skips_both_cli_version_probes() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "any_installed_skips_both_cli_version_probes",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let codex = paths::codex_hooks_json();
+        let grok = paths::grok_hooks_json();
+        for path in [&codex, &grok] {
+            assert!(path.starts_with(&home));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                path,
+                r#"{"hooks":{"Stop":[{"hooks":[{"command":"__stop-hook confirm"}]}]}}"#,
+            )
+            .unwrap();
+        }
+        assert!(!any_installed());
+        std::fs::write(
+            &grok,
+            r#"{"hooks":{"StopCancelled":[{"hooks":[{"command":"__agent-hook grok turn-end"}]}]}}"#,
+        )
+        .unwrap();
+        assert!(any_installed());
+        assert_eq!(VERSION_PROBES.get(), 0);
+
+        // Full inspection of these same files must take both version-dependent branches.
+        assert!(!disk_status(AgentKind::Codex).installed);
+        assert!(disk_status(AgentKind::Grok).installed);
+        assert_eq!(VERSION_PROBES.get(), 2);
+    }
 
     fn to_value(text: &str) -> Value {
         jsonc_parser::parse_to_serde_value(text, &ParseOptions::default()).unwrap()

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AskHuman</title>
+    <!-- Keep the first frame in sync with index.html. -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #f0f0f2;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background: #1e1e1e;
+        }
+      }
+      html.flight-window, html.flight-window body, html.flight-window #app {
+        background: transparent !important;
+        pointer-events: none;
+        overflow: hidden;
+      }
+      html.material-translucent {
+        background: transparent !important;
+      }
+      html.material-translucent body {
+        background: rgba(255, 255, 255, 0.3);
+      }
+      @media (prefers-color-scheme: dark) {
+        html.material-translucent body {
+          background: rgba(0, 0, 0, 0.3);
+        }
+      }
+    </style>
+    <script>
+      // Set popup scroll boundaries, macOS layout and material classes before the first frame.
+      try {
+        var root = document.documentElement;
+        var params = new URLSearchParams(location.search);
+        var view = params.get("view") || "popup";
+        if (view === "popup" || view === "popup-inbox") {
+          root.classList.add("popup-window");
+        }
+        if (view === "popup-flight") root.classList.add("flight-window");
+        if (view === "popup-mini") root.classList.add("mini-window");
+        if (/Mac/.test(navigator.userAgent)) {
+          var effect = params.get("effect");
+          root.classList.add("macos");
+          root.classList.add(
+            effect === "solid" ? "material-solid" : "material-translucent",
+          );
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/secondary.ts"></script>
+  </body>
+</html>

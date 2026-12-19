@@ -310,6 +310,7 @@ describe("drop and chooser on a real mixed request page", () => {
     await mount();
     await pane().get('[data-note-member="n1"] .attachment').trigger("click");
     await flushPromises();
+    await vi.dynamicImportSettled();
     await editNote();
     await drag("drop", pane().get(".attachment-preview").element);
     expect(files()).toEqual([]);

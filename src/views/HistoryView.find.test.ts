@@ -89,9 +89,10 @@ async function mountHistory() {
   await flushPromises();
   return wrapper;
 }
-function publish(layout: { revision: number; side: "closed" | "right" | "inside"; mainWidth: number }) {
+async function publish(layout: { revision: number; side: "closed" | "right" | "inside"; mainWidth: number }) {
   mocks.listeners.get("history-preview-layout")!({ payload: { mainHeight: 620, ...layout } });
-  return nextTick();
+  await nextTick();
+  await vi.dynamicImportSettled();
 }
 function click(target: Element) {
   target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));

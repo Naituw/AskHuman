@@ -7,7 +7,9 @@ import { i18n } from "../../i18n";
 import type { UpdateInfo } from "../../lib/types";
 import { useAboutUpdates } from "./useAboutUpdates";
 
-const ipc = vi.hoisted(() => ({ updateCheck: vi.fn(), getAppVersion: vi.fn(), updatePrepare: vi.fn() }));
+const ipc = vi.hoisted(() => ({
+  updateCheck: vi.fn(), getAppVersion: vi.fn(), updatePrepare: vi.fn(), updateGetNotes: vi.fn(),
+}));
 
 vi.mock("../../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/ipc")>()),
@@ -59,6 +61,18 @@ beforeEach(() => {
 });
 
 describe("checkUpdate", () => {
+  it("checks the badge without fetching release notes until About requests them", async () => {
+    ipc.updateCheck.mockResolvedValue({ ...info("1.1.0"), available: true });
+    ipc.updateGetNotes.mockResolvedValue("**New**");
+    const page = about();
+    await page.checkUpdate(false);
+    expect(page.updateInfo.value?.available).toBe(true);
+    expect(ipc.updateGetNotes).not.toHaveBeenCalled();
+    await page.loadUpdateNotes(page.updateInfo.value);
+    expect(ipc.updateGetNotes).toHaveBeenCalledWith(true);
+    expect(page.notesHtml.value).toContain("<strong>New</strong>");
+  });
+
   it("runs the check it is asked for when none is running", async () => {
     ipc.updateCheck.mockResolvedValue(info("1.0.1"));
     const page = about();

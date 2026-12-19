@@ -26,6 +26,7 @@ if (script === "typecheck") process.exit(process.env.FAIL_TYPECHECK ? 1 : 0);
 if (script !== "build") process.exit(99);
 mkdirSync("dist", { recursive: true });
 writeFileSync("dist/index.html", "bundle");
+if (!process.env.SKIP_SECONDARY) writeFileSync("dist/secondary.html", "secondary");
 `, { mode: 0o755 });
   if (process.platform === "win32") {
     writeFileSync(`${stub}.cmd`, '@echo off\r\n"%NODE_EXE%" "%~dp0pnpm" %*\r\n');
@@ -34,7 +35,7 @@ writeFileSync("dist/index.html", "bundle");
   const target = join(root, "target");
   const stamp = join(target, "frontend-build-cache.json");
   const write = (path, content) => writeFileSync(join(root, path), content);
-  const run = (expected, { fail = false, args = [] } = {}) => {
+  const run = (expected, { fail = false, skipSecondary = false, args = [] } = {}) => {
     const result = spawnSync(process.execPath, [join(root, "scripts", script), ...args], {
       cwd: root,
       encoding: "utf8",
@@ -44,15 +45,21 @@ writeFileSync("dist/index.html", "bundle");
         NODE_EXE: process.execPath,
         CARGO_TARGET_DIR: target,
         FAIL_TYPECHECK: fail ? "1" : "",
+        SKIP_SECONDARY: skipSecondary ? "1" : "",
       },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, fail ? 1 : 0, result.stderr);
+    assert.equal(result.status, fail || skipSecondary ? 1 : 0, result.stderr);
+    if (skipSecondary) assert.match(result.stderr, /dist\/secondary\.html/);
     assert.deepEqual(result.stdout.match(/^pnpm:.*$/gm) ?? [], expected ? [`pnpm:${expected}`] : []);
   };
 
   write("src/app.ts", "production");
   write("src/app.test.ts", "original test");
+  run("build", { skipSecondary: true });
+  run("build");
+  run(null);
+  rmSync(join(root, "dist/secondary.html"));
   run("build");
   run(null);
 

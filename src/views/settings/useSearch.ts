@@ -10,7 +10,7 @@ export const MAX_SEARCH_RESULTS = 12;
 
 export function useSettingsSearch(deps: {
   entries: ComputedRef<SearchEntry[]>;
-  open: (target: SearchEntry) => Promise<void>;
+  open: (target: SearchEntry, onReady: () => void) => Promise<void>;
 }) {
   // The field is always on screen; "active" means it has something typed or has the focus, which
   // is when the results replace the page.
@@ -48,8 +48,8 @@ export function useSettingsSearch(deps: {
   });
 
   async function gotoSearchResult(entry: SearchEntry) {
-    closeSearch();
-    await deps.open(entry);
+    // Reveal the destination and remove the results in the same render.
+    await deps.open(entry, closeSearch);
   }
 
   /** ↑↓ move the pick (and keep the field's caret where it is), Enter opens it, Esc clears and then leaves. */

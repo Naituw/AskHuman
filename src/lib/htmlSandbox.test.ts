@@ -23,6 +23,7 @@ import {
 } from "./htmlSandbox";
 import { readHostSandboxTokens } from "./htmlSandboxTokens";
 import { buildFindBootstrap } from "./htmlFind";
+import { buildAnnotatorBootstrap } from "./htmlAnnotations";
 
 /** The lines of the theme stylesheet a sandbox document carries (one rule per line). */
 function themeCssOf(doc: string): string[] {
@@ -61,7 +62,7 @@ describe("htmlSandbox", () => {
     expect(doc).toContain("ah-html-height");
   });
 
-  it("injects the find runtime only on request, ahead of author scripts and behind the bridge", () => {
+  it("injects the find runtime only on request, ahead of author scripts and behind the bridge", async () => {
     const options = {
       source: "<!doctype html><html><head><script>alert(1)</script></head><body><p>Hi</p></body></html>",
       theme: "light" as const,
@@ -72,7 +73,7 @@ describe("htmlSandbox", () => {
     expect(plain).not.toContain("data-ah-sandbox-find");
     expect(plain).not.toContain("ah-html-find");
 
-    const doc = buildSandboxedHtmlDocument({ ...options, enableFind: true });
+    const doc = await buildSandboxedHtmlDocument({ ...options, enableFind: true });
     const bridgeIdx = doc.indexOf("data-ah-sandbox-bridge");
     const findIdx = doc.indexOf("data-ah-sandbox-find");
     expect(findIdx).toBeGreaterThan(bridgeIdx);
@@ -81,6 +82,19 @@ describe("htmlSandbox", () => {
     const start = doc.indexOf(bootstrap);
     expect(start).toBeGreaterThan(findIdx);
     expect(doc.slice(start + bootstrap.length, start + bootstrap.length + "</script>".length)).toBe("</script>");
+  });
+
+  it("registers both deferred scripts in order and with the original nonce and selection mode", async () => {
+    const doc = buildSandboxedHtmlDocument({
+      source: "<p>preview</p>", theme: "dark", nonce: "fresh", measureHeight: true,
+      enableAnnotator: "selection", enableFind: true,
+    });
+    let registered = "";
+    await registerSandboxUrl(doc, async html => { registered = html; return "token"; }, token => token);
+    expect(registered).toContain(
+      `<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap("fresh", true)}</script>\n` +
+      `<script data-ah-sandbox-find>${buildFindBootstrap("fresh", "dark")}</script>`,
+    );
   });
 
   it("wraps bare HTML fragments into a complete themed document", () => {

@@ -1,0 +1,9 @@
+@import "../../ios/AskHuman/Resources/WebMarkdown/link-icons.css";
+
+/* The file-type icon that link-icons.css puts on the caption of an html block is dropped: the caption already says what
+   this is, and the row stays in one colour. Three classes outrank that rule without `!important`. */
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span:first-child::before {
+  content: none;
+  padding: 0;
+  background: none;
+}

@@ -53,16 +53,31 @@ function plainLine(line: string): string {
   return code.length ? text.replace(/`(\d+)`/g, (_, index) => code[Number(index)]) : text;
 }
 
+function flattenLine(line: string, fenced: boolean, needed: number): string {
+  // Test the raw prefix: stripping a link can itself hide an unmatched code delimiter.
+  // Fenced text and plain paragraphs can stop early. Inline syntax and possible table or
+  // thematic dividers need the complete line to decide which characters survive.
+  const budget = Math.max(512, needed * 2);
+  if (line.length > budget) {
+    const prefix = line.slice(0, budget);
+    if (fenced || (!/[\[\]()`*_~<!&]/.test(prefix) && /[^\s|:-]/.test(prefix))) {
+      const text = (fenced ? prefix : plainLine(prefix)).trim().replace(/\s+/g, " ");
+      if (text.length > needed + 1) return text;
+    }
+  }
+  if (!fenced && NOISE_LINES.some(pattern => pattern.test(line))) return "";
+  return (fenced ? line : plainLine(line)).trim().replace(/\s+/g, " ");
+}
+
 /**
  * Flatten Markdown to one plain line: the words of every line, without the marks around them, joined by a space.
- * `stopAfter` bounds the work, not the result: once more than `stopAfter` characters are collected the rest of the
- * text is not read, so the result is cut at a line, and its first `stopAfter` characters are those of the whole.
+ * `stopAfter` bounds the work, not the result. The first `stopAfter` characters are those of the whole.
  */
 export function flattenMarkdown(raw: string, stopAfter = Number.POSITIVE_INFINITY): string {
   const parts: string[] = [];
   let length = 0;
   let fence = "";
-  for (const source of raw.split(/\r\n?|\n/)) {
+  for (const [source] of raw.matchAll(/[^\r\n]+/g)) {
     const line = source.trim();
     if (!line) continue;
     const marker = /^(?:`{3,}|~{3,})/.exec(line)?.[0];
@@ -74,8 +89,7 @@ export function flattenMarkdown(raw: string, stopAfter = Number.POSITIVE_INFINIT
       fence = "";
       continue;
     }
-    if (!fence && NOISE_LINES.some(pattern => pattern.test(line))) continue;
-    const text = (fence ? line : plainLine(line)).trim().replace(/\s+/g, " ");
+    const text = flattenLine(line, !!fence, stopAfter * 2 - length);
     if (!text) continue;
     length += text.length + (parts.length ? 1 : 0);
     parts.push(text);

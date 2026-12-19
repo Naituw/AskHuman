@@ -1,5 +1,4 @@
-@import "../../ios/AskHuman/Resources/WebMarkdown/link-icons.css";
-
+/* Markdown renderers bring their own markdown-link-icons.css. */
 /* 通用控件：按钮、文本框、复选项、缩略图、Markdown 正文 */
 
 /* macOS 透明标题栏（毛玻璃统一外观）：tab 直接放进标题栏行，
@@ -648,13 +647,6 @@ button.markdown-image-error { cursor: pointer; }
 }
 .html-preview-block.is-seamless > .blk-bar .blk-actions {
   margin-right: -6px;
-}
-/* The file-type icon that link-icons.css puts on the caption of an html block is dropped: the caption already says what
-   this is, and the row stays in one colour. Three classes outrank that rule without `!important`. */
-.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span:first-child::before {
-  content: none;
-  padding: 0;
-  background: none;
 }
 .html-preview-status {
   padding: 8px 12px;

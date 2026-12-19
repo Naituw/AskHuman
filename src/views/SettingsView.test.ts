@@ -13,6 +13,11 @@ const state = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 const ipc = vi.hoisted(() => ({ getSettings: vi.fn(), saveSettings: vi.fn() }));
+const lazy = vi.hoisted(() => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  return { pending, finish, scroll: vi.fn() };
+});
 
 vi.mock("../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/ipc")>()),
@@ -55,6 +60,16 @@ vi.mock("./settings/pages/OverviewPage.vue", () => ({
   },
 }));
 vi.mock("./settings/pages/GeneralPage.vue", () => ({ default: { template: '<div class="general-stub" />' } }));
+vi.mock("./settings/pages/AwayPage.vue", async () => {
+  await lazy.pending;
+  return { default: { template: '<div class="away-stub" />' } };
+});
+vi.mock("./settings/pages/LabsPage.vue", () => ({
+  default: {
+    template: '<div id="labs-master" />',
+    mounted(this: { $el: HTMLElement }) { this.$el.scrollIntoView = lazy.scroll; },
+  },
+}));
 vi.mock("./settings/SettingsSidebar.vue", () => ({ default: { template: "<nav />" } }));
 vi.mock("./settings/SettingsOverlays.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("./settings/SettingsSearchResults.vue", () => ({ default: { template: '<div class="results-stub" />' } }));
@@ -151,6 +166,35 @@ it("leaves embedded Settings only after saving a switch to Classic", async () =>
 });
 
 describe("the bar over the page", () => {
+  it("keeps the old page until the requested module arrives and ignores superseded loads", async () => {
+    const w = await mountWindow();
+    const scroll = w.get(".sx-scroll").element as HTMLElement;
+    scroll.scrollTo = vi.fn() as never;
+    const overview = w.get(".overview-stub").element;
+    state.ctx.navigate({ page: "away", child: "" });
+    await nextTick();
+    expect(w.get(".overview-stub").element).toBe(overview);
+    expect(scroll.scrollTo).not.toHaveBeenCalled();
+
+    state.ctx.navigate({ page: "general", child: "" });
+    await flushPromises();
+    expect(w.find(".general-stub").exists()).toBe(true);
+    lazy.finish();
+    await vi.dynamicImportSettled();
+    expect(w.find(".away-stub").exists()).toBe(false);
+    expect(w.get(".sx-scroll").element).toBe(scroll);
+    expect(w.get('[data-testid="bar-title"]').text()).toBe("General");
+  });
+
+  it("scrolls a deep link after the actual lazy page mounts", async () => {
+    const w = await mountWindow();
+    (w.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn() as never;
+    state.ctx.navigate({ page: "labs", child: "" });
+    await state.ctx.gotoSettingsTarget("labs-master");
+    expect(lazy.scroll).toHaveBeenCalledTimes(1);
+    expect(state.ctx.settingsTargetHighlight.value).toBe("labs-master");
+  });
+
   it("is plain while the page's own head is in view, and marked once the page has moved under it", async () => {
     await mountWindow();
     expect(bar().classes()).not.toContain("scrolled");
@@ -184,7 +228,8 @@ describe("the bar over the page", () => {
     expect(bar().classes()).toContain("scrolled");
 
     state.ctx.navigate({ page: "general", child: "" });
-    await nextTick();
+    await vi.dynamicImportSettled();
+    await flushPromises();
 
     expect(scrollToTop).toHaveBeenCalledWith({ top: 0 });
     expect(bar().classes()).not.toContain("scrolled");
@@ -296,7 +341,8 @@ describe("the floating tip of an \"i\"", () => {
     expect(tipBubble().classes()).toContain("on");
 
     state.ctx.navigate({ page: "general", child: "" });
-    await nextTick();
+    await vi.dynamicImportSettled();
+    await flushPromises();
     expect(tipBubble().classes()).not.toContain("on");
   });
 

@@ -2,7 +2,7 @@
 // hit, deep link, "fix it" shortcut, the `?tab=` of a new window) assigns to the one `route` here, so
 // the limits of the window live in a single place: a place it may not show resolves to the nearest
 // one it may, and becomes reachable again if the restriction lifts.
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref, type WritableComputedRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref, type WritableComputedRef } from "vue";
 import { supportsAgentTasks } from "../../lib/platform";
 import {
   limitRoute,
@@ -25,21 +25,31 @@ export function useSettingsRoute(
   initial: SettingsRoute = initialRoute(),
   onNavigate?: () => void,
 ) {
-  const requested = ref<SettingsRoute>(initial);
+  // A second click on the same page supersedes an outstanding jump too.
+  const requested = shallowRef({ route: initial, generation: 0 });
+  const navigation = computed(() => requested.value.generation);
+  let reveal: (() => void) | undefined;
   const limits = computed<NavLimits>(() => ({
     everydayIntegrationsReadOnly: everydayIntegrationsReadOnly.value,
     supportsAgentTasks,
   }));
   const route: WritableComputedRef<SettingsRoute> = computed({
-    get: () => limitRoute(requested.value, limits.value),
+    get: () => limitRoute(requested.value.route, limits.value),
     set: (next) => {
-      requested.value = next;
+      requested.value = { route: next, generation: navigation.value + 1 };
     },
   });
 
-  function navigate(next: SettingsRoute) {
+  function navigate(next: SettingsRoute, onReady?: () => void) {
+    reveal = () => { onReady?.(); onNavigate?.(); };
     route.value = next;
-    onNavigate?.();
+    return navigation.value;
+  }
+
+  function pageLoaded() {
+    const ready = reveal;
+    reveal = undefined;
+    ready?.();
   }
 
   /**
@@ -60,19 +70,41 @@ export function useSettingsRoute(
   const settingsTargetHighlight = ref("");
   let settingsTargetTimer: number | undefined;
 
+  // A dynamic import can finish before Vue has mounted its component. The window
+  // signals the real page's mount, and releases any jump superseded by a new page.
+  let pageReady: Promise<boolean> | undefined;
+  let finishMount: ((mounted: boolean) => void) | undefined;
+  function beginPageMount() {
+    finishMount?.(false);
+    pageReady = new Promise<boolean>(resolve => { finishMount = resolve; });
+  }
+  function pageLoadFailed() {
+    reveal = undefined;
+    finishMount?.(false);
+  }
+  function pageMounted(address: string) {
+    if (address === routeAddress(route.value)) finishMount?.(true);
+  }
+
   /**
    * Scroll to an element of the page now showing (the route must already be switched) and light it
    * up briefly. `fallback` is where to go when the element does not exist, e.g. only an integrated
    * Agent has a lifecycle row, so any other Agent falls back to its integration group. `action`
    * (`place#element#action`) is handed to the element's owner once the jump is done.
    */
-  async function gotoSettingsTarget(target: string, fallback?: string, action?: string) {
+  async function gotoSettingsTarget(target: string, fallback?: string, action?: string, generation = navigation.value) {
+    if (generation !== navigation.value) return;
+    const mount = pageReady;
+    if (mount && !(await mount)) return;
+    if (!target) return;
     await nextTick();
+    if (generation !== navigation.value || mount !== pageReady) return;
     const id = fallback && !document.getElementById(target) ? fallback : target;
     const el = document.getElementById(id);
     if (el) {
       revealSettingsTarget(el);
       await nextTick();
+      if (generation !== navigation.value || mount !== pageReady) return;
     }
     settingsTargetHighlight.value = id;
     el?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -85,10 +117,13 @@ export function useSettingsRoute(
   }
 
   onBeforeUnmount(() => {
+    pageLoadFailed();
+    pageReady = Promise.resolve(false);
     if (settingsTargetTimer) window.clearTimeout(settingsTargetTimer);
   });
 
-  return { route, limits, navigate, jumpElement, settingsTargetHighlight, gotoSettingsTarget };
+  return { route, limits, navigate, navigation, jumpElement, settingsTargetHighlight, gotoSettingsTarget,
+    beginPageMount, pageLoaded, pageMounted, pageLoadFailed };
 }
 
 export type SettingsNav = ReturnType<typeof useSettingsRoute>;

@@ -9,6 +9,14 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+async fn blocking_command<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// 弹窗初始化负载：请求内容 + 主题 + 是否置顶（前端据此套用样式、初始化导航栏）。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1946,7 +1954,10 @@ pub async fn todos_projects() -> Vec<TodoProjectInfo> {
 #[tauri::command]
 pub async fn todos_projects_enriched() -> Vec<TodoProjectInfo> {
     let agents = crate::client::agents_snapshot_if_running().await;
-    build_todo_project_list(agents.as_ref())
+    tokio::task::spawn_blocking(move || build_todo_project_list(agents.as_ref()))
+        .await
+        .inspect_err(|e| eprintln!("[askhuman] todos_projects_enriched worker failed: {e}"))
+        .unwrap_or_default()
 }
 
 /// 打开（或聚焦）项目待办窗口（spec todo-whats-next D9）：经统一宿主路由（全局单窗）。
@@ -1963,17 +1974,18 @@ pub fn open_todos(
         route_open_window_as_left(app, crate::gui_host::WindowKind::Todos);
         return Ok(());
     }
-    let project = dir
-        .filter(|d| !d.trim().is_empty())
-        .map(|d| crate::project::detect_from(std::path::Path::new(&d)))
-        .filter(|k| !k.is_empty());
-    route_open_window(
+    route_open_window_as(
         app,
         crate::gui_host::WindowKind::Todos,
         false,
-        project,
+        move || {
+            dir.filter(|d| !d.trim().is_empty())
+                .map(|d| crate::project::detect_from(std::path::Path::new(&d)))
+                .filter(|k| !k.is_empty())
+        },
         None,
         todo,
+        false,
     );
     Ok(())
 }
@@ -2380,7 +2392,7 @@ pub async fn local_image_prepare(
 
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。
 #[tauri::command]
-pub fn open_path(
+pub async fn open_path(
     window: tauri::Window,
     path: String,
     request_id: Option<String>,
@@ -2392,7 +2404,7 @@ pub fn open_path(
             request_id.as_deref(),
         )?;
     }
-    open_with_system(&path)
+    blocking_command(move || open_with_system(&path)).await
 }
 
 #[tauri::command]
@@ -2810,7 +2822,13 @@ pub async fn popup_preview_read(
         .state::<crate::local_image::Registry>()
         .inner()
         .clone();
-    let read_registry = registry.clone();
+    let read_registry = if remote {
+        registry.for_remote_request(crate::app::attachment_owner::underlying_request_id(
+            &request_id,
+        ))
+    } else {
+        registry.clone()
+    };
     let read_owner = owner.clone();
     let content = tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
@@ -3412,8 +3430,31 @@ fn classify_open_target(raw: &str) -> Result<OpenTarget, String> {
 fn shell_execute_open(target: &str) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{S_FALSE, S_OK};
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    struct ShellApartment;
+    impl Drop for ShellApartment {
+        fn drop(&mut self) {
+            // SAFETY: Both successful initialization results require one same-thread release.
+            unsafe { CoUninitialize() };
+        }
+    }
+    // SAFETY: The reserved pointer is null. Leave an incompatible existing apartment untouched.
+    let status = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let _apartment = match status {
+        S_OK | S_FALSE => Some(ShellApartment),
+        _ => None,
+    };
 
     let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
     let file: Vec<u16> = OsStr::new(target).encode_wide().chain(Some(0)).collect();
@@ -3580,17 +3621,21 @@ pub struct HistoryInit {
 }
 
 #[tauri::command]
-pub fn history_init(state: State<AppState>) -> HistoryInit {
-    // 主题/语言现读配置（GUI Host 常驻，进程级快照会滞后）；项目仍取本进程状态。
-    let config = AppConfig::load_without_secrets();
-    HistoryInit {
-        theme: theme_str(config.general.theme),
-        lang: crate::i18n::Lang::resolve(&config.general.language)
-            .code()
-            .to_string(),
-        project: state.project.clone(),
-        project_name: crate::project::display_name(&state.project),
-    }
+pub async fn history_init(state: State<'_, AppState>) -> Result<HistoryInit, String> {
+    let project = state.project.clone();
+    tokio::task::spawn_blocking(move || {
+        let config = AppConfig::load_without_secrets();
+        HistoryInit {
+            theme: theme_str(config.general.theme),
+            lang: crate::i18n::Lang::resolve(&config.general.language)
+                .code()
+                .to_string(),
+            project_name: crate::project::display_name(&project),
+            project,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Agent status window initialization payload (lifecycle tracking spec D13).
@@ -3606,17 +3651,22 @@ pub struct AgentsInit {
 }
 
 #[tauri::command]
-pub fn agents_init() -> AgentsInit {
-    // 现读配置而非 `AppState.config`（同 `todos_init`，避免常驻宿主的过期快照）。
-    let config = AppConfig::load_without_secrets();
-    AgentsInit {
-        theme: theme_str(config.general.theme),
-        lang: crate::i18n::Lang::resolve(&config.general.language)
-            .code()
-            .to_string(),
-        popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-        new_task_supported: crate::integrations::agent_launch::terminal_available(),
-    }
+pub async fn agents_init() -> Result<AgentsInit, String> {
+    tokio::task::spawn_blocking(move || {
+        let config = AppConfig::load_without_secrets();
+        AgentsInit {
+            theme: theme_str(config.general.theme),
+            lang: crate::i18n::Lang::resolve(&config.general.language)
+                .code()
+                .to_string(),
+            popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
+            new_task_supported: crate::integrations::agent_launch::terminal_available_for(
+                config.agent_tasks.terminal,
+            ),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// 由 Agent 状态窗口前端在 `agents-updated` 监听就绪后调用，启动到 daemon 的快照订阅
@@ -3637,7 +3687,7 @@ pub(crate) fn route_open_window(
     target: Option<crate::gui_host::InterjectTarget>,
     todo: Option<String>,
 ) {
-    route_open_window_as(app, kind, all, project, target, todo, false);
+    route_open_window_as(app, kind, all, move || project, target, todo, false);
 }
 
 /// Open the History or Todos window as its reader left it: a new window restores its own memory
@@ -3649,7 +3699,7 @@ pub(crate) fn route_open_window_as_left(app: AppHandle, kind: crate::gui_host::W
         app,
         kind,
         matches!(kind, crate::gui_host::WindowKind::History),
-        None,
+        || None,
         None,
         None,
         true,
@@ -3660,13 +3710,14 @@ fn route_open_window_as(
     app: AppHandle,
     kind: crate::gui_host::WindowKind,
     all: bool,
-    project: Option<String>,
+    project: impl FnOnce() -> Option<String> + Send + 'static,
     target: Option<crate::gui_host::InterjectTarget>,
     todo: Option<String>,
     keep: bool,
 ) {
     use crate::gui_host::WindowKind;
     std::thread::spawn(move || {
+        let project = project();
         let sent = if keep {
             crate::gui_host::host_open_as_left(kind)
         } else {
@@ -3675,9 +3726,9 @@ fn route_open_window_as(
         if sent.is_ok() {
             return;
         }
+        let cfg = AppConfig::load_without_secrets();
         let fallback = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let cfg = AppConfig::load_without_secrets();
             // 兜底在弹窗进程内建窗：沿用进程内置顶判定（有弹窗且置顶 → 浮于其上）。
             let pin = crate::app::popup_pin(&fallback, &cfg);
             let _ = match kind {
@@ -4077,6 +4128,7 @@ struct CachedHistoryTitle {
 #[derive(Debug, Default)]
 struct HistoryTitleCache {
     explicit_stamp: Option<crate::agents::session_titles::FileStamp>,
+    stamp_checked_at: Option<Instant>,
     entries: HashMap<HistoryTitleKey, CachedHistoryTitle>,
 }
 
@@ -4096,16 +4148,11 @@ fn resolve_history_session_titles_with(
     now: Instant,
     force: bool,
     explicit_stamp: Option<crate::agents::session_titles::FileStamp>,
-    cache: &mut HistoryTitleCache,
+    cache: &std::sync::Mutex<HistoryTitleCache>,
     mut resolver: impl FnMut(crate::agents::AgentKind, &str) -> Option<String>,
 ) -> Vec<HistorySessionTitleResult> {
-    if cache.explicit_stamp != explicit_stamp {
-        cache.entries.clear();
-        cache.explicit_stamp = explicit_stamp;
-    }
-    let mut output = Vec::new();
+    let mut wanted = Vec::new();
     let mut seen_tokens = HashSet::new();
-    let mut refreshed_in_batch = HashSet::new();
     for request in requests.into_iter().take(HISTORY_TITLE_BATCH_MAX) {
         let token = request.token.trim();
         let session_id = request.session_id.trim();
@@ -4119,41 +4166,75 @@ fn resolve_history_session_titles_with(
             kind,
             session_id: session_id.to_string(),
         };
-        let use_cache = !force || refreshed_in_batch.contains(&key);
-        let cached = if use_cache {
-            cache.entries.get(&key).filter(|entry| {
-                let ttl = if entry.title.is_some() {
-                    HISTORY_TITLE_HIT_TTL
-                } else {
-                    HISTORY_TITLE_MISS_TTL
-                };
-                now.saturating_duration_since(entry.checked_at) <= ttl
-            })
-        } else {
-            None
-        };
-        let title = match cached {
-            Some(entry) => entry.title.clone(),
-            None => {
-                let resolved = resolver(kind, session_id)
-                    .map(|title| title.trim().to_string())
-                    .filter(|title| !title.is_empty());
-                cache.entries.insert(
-                    key.clone(),
-                    CachedHistoryTitle {
-                        title: resolved.clone(),
-                        checked_at: now,
-                    },
-                );
-                refreshed_in_batch.insert(key);
-                resolved
+        wanted.push((token.to_string(), key));
+    }
+
+    let mut titles = HashMap::new();
+    {
+        let mut cache = cache.lock().unwrap();
+        // A batch can read the stamp first but reach the cache after a newer reader.
+        if cache.stamp_checked_at.is_none_or(|last| now >= last) {
+            cache.stamp_checked_at = Some(now);
+            if cache.explicit_stamp != explicit_stamp {
+                cache.entries.clear();
+                cache.explicit_stamp = explicit_stamp.clone();
             }
-        };
+        }
+        if !force {
+            for (_, key) in &wanted {
+                if let Some(entry) = cache.entries.get(key) {
+                    let ttl = if entry.title.is_some() {
+                        HISTORY_TITLE_HIT_TTL
+                    } else {
+                        HISTORY_TITLE_MISS_TTL
+                    };
+                    if now.saturating_duration_since(entry.checked_at) <= ttl {
+                        titles.insert(key.clone(), entry.title.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Native lookups and transcript reads can take seconds. Share even a miss within this batch.
+    let mut fresh = Vec::new();
+    let mut output = Vec::new();
+    for (token, key) in wanted {
+        let title = titles.entry(key).or_insert_with_key(|key| {
+            let title = resolver(key.kind, &key.session_id)
+                .map(|title| title.trim().to_string())
+                .filter(|title| !title.is_empty());
+            fresh.push((key.clone(), title.clone()));
+            title
+        });
         if let Some(title) = title {
             output.push(HistorySessionTitleResult {
-                token: token.to_string(),
-                title,
+                token,
+                title: title.clone(),
             });
+        }
+    }
+    if fresh.is_empty() {
+        return output;
+    }
+    // A later batch may have invalidated the file stamp or refreshed the same session meanwhile.
+    let mut cache = cache.lock().unwrap();
+    if cache.explicit_stamp != explicit_stamp {
+        return output;
+    }
+    for (key, title) in fresh {
+        if cache
+            .entries
+            .get(&key)
+            .is_none_or(|entry| entry.checked_at <= now)
+        {
+            cache.entries.insert(
+                key,
+                CachedHistoryTitle {
+                    title,
+                    checked_at: now,
+                },
+            );
         }
     }
     while cache.entries.len() > HISTORY_TITLE_CACHE_MAX {
@@ -4179,14 +4260,14 @@ pub async fn resolve_history_session_titles(
     let force = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let codex_config = crate::config::AppConfig::load_without_secrets().codex_desktop;
+        let now = Instant::now();
         let explicit_stamp = crate::agents::session_titles::current_stamp();
-        let mut cache = history_title_cache().lock().unwrap();
         resolve_history_session_titles_with(
             requests,
-            Instant::now(),
+            now,
             force,
             explicit_stamp,
-            &mut cache,
+            history_title_cache(),
             |kind, session_id| {
                 crate::agents::title::resolve_title_with_codex_config(
                     kind,
@@ -4197,6 +4278,7 @@ pub async fn resolve_history_session_titles(
         )
     })
     .await
+    .inspect_err(|e| eprintln!("[askhuman] resolve_history_session_titles worker failed: {e}"))
     .unwrap_or_default()
 }
 
@@ -4422,18 +4504,48 @@ pub async fn save_settings(
     secret_actions: SecretActions,
     changed_preferences: Option<Vec<String>>,
 ) -> Result<(), String> {
-    crate::development::routing::require_config_writes()?;
-    // The menu holds a handful of one-line replies: what the settings page sent is cut to that.
-    if let Some(list) = config.general.quick_replies.as_deref() {
-        config.general.quick_replies = Some(crate::config::sanitize_quick_replies(list));
-    }
-    let cursor_runtime_needed = crate::cursor_desktop::configured(&config.cursor_desktop)
-        || crate::cursor_desktop::configured(&AppConfig::load_without_secrets().cursor_desktop);
+    let (config, cursor_runtime_needed) = blocking_command(move || {
+        crate::development::routing::require_config_writes()?;
+        // The menu holds a handful of one-line replies: what the settings page sent is cut to that.
+        if let Some(list) = config.general.quick_replies.as_deref() {
+            config.general.quick_replies = Some(crate::config::sanitize_quick_replies(list));
+        }
+        let cursor_runtime_needed = crate::cursor_desktop::configured(&config.cursor_desktop)
+            || crate::cursor_desktop::configured(&AppConfig::load_without_secrets().cursor_desktop);
+        Ok((config, cursor_runtime_needed))
+    })
+    .await?;
     if cursor_runtime_needed {
         crate::client::ensure_running()
             .await
             .map_err(|error| error.to_string())?;
     }
+    let (general, agent_tasks_enabled) =
+        blocking_command(move || save_settings_sync(config, secret_actions, changed_preferences))
+            .await?;
+    if agent_tasks_enabled {
+        crate::client::ensure_running()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    // Notify open popups only after the daemon is ready.
+    let _ = app.emit("settings-updated", &general);
+    // A language change also updates native window titles.
+    let lang = crate::i18n::Lang::resolve(&general.language);
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.set_title(crate::i18n::tr(lang, "title.settings"));
+    }
+    // On Windows / Linux the popup title also carries the Agent session title, so rebuild it
+    // instead of resetting it to the plain app name.
+    crate::app::popup_title::refresh(&app, lang).await;
+    Ok(())
+}
+
+fn save_settings_sync(
+    mut config: AppConfig,
+    secret_actions: SecretActions,
+    changed_preferences: Option<Vec<String>>,
+) -> Result<(crate::config::GeneralConfig, bool), String> {
     if config.agent_tasks.enabled {
         config.general.daemon_lifecycle = crate::config::DaemonLifecycleMode::KeepAlive;
         if !crate::dev_instance::is_dev_instance_context() {
@@ -4521,22 +4633,7 @@ pub async fn save_settings(
     if cursor_bg_changed {
         crate::cursor_desktop::sync_protection_artifacts();
     }
-    if config.agent_tasks.enabled {
-        crate::client::ensure_running()
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    // 广播 general 配置，令同进程内已打开的弹窗实时生效（如语音语言/快捷键）。
-    let _ = app.emit("settings-updated", &config.general);
-    // 界面语言可能变化：实时更新已打开窗口的原生标题（弹窗标题在 macOS 多隐藏，settings 可见）。
-    let lang = crate::i18n::Lang::resolve(&config.general.language);
-    if let Some(w) = app.get_webview_window("settings") {
-        let _ = w.set_title(crate::i18n::tr(lang, "title.settings"));
-    }
-    // On Windows / Linux the popup title also carries the Agent session title, so rebuild it
-    // instead of resetting it to the plain app name.
-    crate::app::popup_title::refresh(&app, lang);
-    Ok(())
+    Ok((config.general, config.agent_tasks.enabled))
 }
 
 /// 权限授权管理面板（spec codex-permission-remember §6.3）：设置前端唯一入口，全部操作
@@ -4549,35 +4646,42 @@ pub async fn permission_rules_panel(
 }
 
 #[tauri::command]
-pub fn agent_task_workspaces(refresh: Option<bool>) -> Vec<crate::agents::workspaces::Workspace> {
-    if refresh.unwrap_or(false) {
-        let _ = crate::agents::workspaces::refresh();
+pub async fn agent_task_workspaces(
+    refresh: Option<bool>,
+) -> Vec<crate::agents::workspaces::Workspace> {
+    tokio::task::spawn_blocking(move || {
+        if refresh.unwrap_or(false) {
+            // Settings also needs hidden entries, which refresh omits from its return value.
+            let _ = crate::agents::workspaces::refresh();
+        }
         crate::agents::workspaces::list()
-    } else {
-        crate::agents::workspaces::list()
-    }
+    })
+    .await
+    .inspect_err(|e| eprintln!("[askhuman] agent_task_workspaces worker failed: {e}"))
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn agent_task_workspace_add(
+pub async fn agent_task_workspace_add(
     path: String,
 ) -> Result<crate::agents::workspaces::Workspace, String> {
-    crate::agents::workspaces::add(std::path::Path::new(&path), false)
+    blocking_command(move || crate::agents::workspaces::add(std::path::Path::new(&path), false))
+        .await
 }
 
 #[tauri::command]
-pub fn agent_task_workspace_pin(path: String, pinned: bool) -> Result<(), String> {
-    crate::agents::workspaces::set_pinned(&path, pinned)
+pub async fn agent_task_workspace_pin(path: String, pinned: bool) -> Result<(), String> {
+    blocking_command(move || crate::agents::workspaces::set_pinned(&path, pinned)).await
 }
 
 #[tauri::command]
-pub fn agent_task_workspace_hide(path: String, hidden: bool) -> Result<(), String> {
-    crate::agents::workspaces::set_hidden(&path, hidden)
+pub async fn agent_task_workspace_hide(path: String, hidden: bool) -> Result<(), String> {
+    blocking_command(move || crate::agents::workspaces::set_hidden(&path, hidden)).await
 }
 
 #[tauri::command]
-pub fn agent_task_workspace_forget(path: String) -> Result<(), String> {
-    crate::agents::workspaces::forget(&path)
+pub async fn agent_task_workspace_forget(path: String) -> Result<(), String> {
+    blocking_command(move || crate::agents::workspaces::forget(&path)).await
 }
 
 /// The plan Cursor's own data reports, shown read-only beside the Max plan setting.
@@ -4620,16 +4724,24 @@ pub struct AgentTaskTerminalStatus {
 }
 
 #[tauri::command]
-pub fn agent_task_terminal_status() -> AgentTaskTerminalStatus {
-    AgentTaskTerminalStatus {
+pub async fn agent_task_terminal_status() -> AgentTaskTerminalStatus {
+    tokio::task::spawn_blocking(|| AgentTaskTerminalStatus {
         rex_available: crate::integrations::rex::is_available(),
-    }
+    })
+    .await
+    .inspect_err(|e| eprintln!("[askhuman] agent_task_terminal_status worker failed: {e}"))
+    .unwrap_or(AgentTaskTerminalStatus {
+        rex_available: false,
+    })
 }
 
 /// Open a harmless platform terminal self-check. It never resolves or starts an Agent binary.
 #[tauri::command]
-pub fn agent_task_test_terminal() -> Result<(), String> {
-    crate::integrations::agent_launch::test_terminal().map_err(|error| error.to_string())
+pub async fn agent_task_test_terminal() -> Result<(), String> {
+    blocking_command(move || {
+        crate::integrations::agent_launch::test_terminal().map_err(|error| error.to_string())
+    })
+    .await
 }
 
 // ===== 「新建 Agent 任务」窗口（spec gui-agent-task-launch）=====
@@ -4647,22 +4759,25 @@ pub struct NewTaskInit {
 }
 
 #[tauri::command]
-pub fn new_task_init() -> NewTaskInit {
-    // 现读配置（同 `todos_init`，避免常驻宿主的过期快照）。
-    let config = AppConfig::load_without_secrets();
-    let permission_prompt = match config.agent_tasks.permission_prompt {
-        crate::config::AgentTaskPermission::Ask => "ask",
-        crate::config::AgentTaskPermission::AgentDefault => "agent-default",
-        crate::config::AgentTaskPermission::Yolo => "yolo",
-    };
-    NewTaskInit {
-        theme: theme_str(config.general.theme),
-        lang: crate::i18n::Lang::resolve(&config.general.language)
-            .code()
-            .to_string(),
-        popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-        permission_prompt: permission_prompt.to_string(),
-    }
+pub async fn new_task_init() -> Result<NewTaskInit, String> {
+    tokio::task::spawn_blocking(move || {
+        let config = AppConfig::load_without_secrets();
+        let permission_prompt = match config.agent_tasks.permission_prompt {
+            crate::config::AgentTaskPermission::Ask => "ask",
+            crate::config::AgentTaskPermission::AgentDefault => "agent-default",
+            crate::config::AgentTaskPermission::Yolo => "yolo",
+        };
+        NewTaskInit {
+            theme: theme_str(config.general.theme),
+            lang: crate::i18n::Lang::resolve(&config.general.language)
+                .code()
+                .to_string(),
+            popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
+            permission_prompt: permission_prompt.to_string(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// 新建任务窗口的项目下拉候选。
@@ -4740,24 +4855,34 @@ pub async fn new_task_options(
 
 /// 项目候选（本地快路径）：workspace 索引 + 待办项目，供首屏即时填充。
 #[tauri::command]
-pub fn new_task_projects() -> Vec<NewTaskProject> {
-    build_new_task_projects(crate::agents::workspaces::list(), todo_project_keys())
+pub async fn new_task_projects() -> Vec<NewTaskProject> {
+    tokio::task::spawn_blocking(move || {
+        build_new_task_projects(crate::agents::workspaces::list(), todo_project_keys())
+    })
+    .await
+    .inspect_err(|e| eprintln!("[askhuman] new_task_projects worker failed: {e}"))
+    .unwrap_or_default()
 }
 
 /// 项目候选（含五家有界冷扫描合并，与 IM `/new` 的 `workspaces::refresh()` 同源）。
 /// 前端首屏后后台调用，完成后无感刷新下拉。
 #[tauri::command]
 pub async fn new_task_projects_refreshed() -> Vec<NewTaskProject> {
-    let workspaces = tokio::task::spawn_blocking(crate::agents::workspaces::refresh)
-        .await
-        .unwrap_or_default();
-    build_new_task_projects(workspaces, todo_project_keys())
+    tokio::task::spawn_blocking(|| {
+        build_new_task_projects(crate::agents::workspaces::refresh(), todo_project_keys())
+    })
+    .await
+    .inspect_err(|e| eprintln!("[askhuman] new_task_projects_refreshed worker failed: {e}"))
+    .unwrap_or_default()
 }
 
 /// 目录 → 项目 key（git 根，回退自身）。新建任务窗口按所选 workspace 读取所属项目待办。
 #[tauri::command]
-pub fn project_key_of(dir: String) -> String {
-    crate::project::detect_from(std::path::Path::new(&dir))
+pub async fn project_key_of(dir: String) -> String {
+    tokio::task::spawn_blocking(move || crate::project::detect_from(std::path::Path::new(&dir)))
+        .await
+        .inspect_err(|e| eprintln!("[askhuman] project_key_of worker failed: {e}"))
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -5239,7 +5364,11 @@ fn fallback_secret(provided: &str, pick: impl FnOnce(&AppConfig) -> String) -> S
 /// 返回参考提示词正文：`variant = "mcp"` → MCP 版；其余（含缺省）→ CLI 版。
 /// 供手动集成卡按 CLI/MCP 切换展示。
 #[tauri::command]
-pub fn get_prompt(variant: Option<String>, agent: Option<String>) -> Result<String, String> {
+pub async fn get_prompt(variant: Option<String>, agent: Option<String>) -> Result<String, String> {
+    blocking_command(move || get_prompt_sync(variant, agent)).await
+}
+
+fn get_prompt_sync(variant: Option<String>, agent: Option<String>) -> Result<String, String> {
     let kind = agent
         .as_deref()
         .map(|name| {
@@ -5366,7 +5495,16 @@ pub fn collaboration_style_apply_integrations() -> Result<(), String> {
 
 /// Merge a scoped preference into the latest config before updating the affected carriers.
 #[tauri::command]
-pub fn save_collaboration_style(
+pub async fn save_collaboration_style(
+    agent: Option<String>,
+    style: Option<crate::config::CollaborationStyle>,
+    custom_text: Option<String>,
+    retry: Option<bool>,
+) -> Result<CollaborationStyleSaved, String> {
+    blocking_command(move || save_collaboration_style_sync(agent, style, custom_text, retry)).await
+}
+
+fn save_collaboration_style_sync(
     agent: Option<String>,
     style: Option<crate::config::CollaborationStyle>,
     custom_text: Option<String>,
@@ -5469,7 +5607,14 @@ pub fn refresh_session_title_instructions(
 /// Save the session title settings, then refresh the instructions of the Agents whose title rule
 /// they changed. `retry` refreshes every integrated Agent again after an earlier failure.
 #[tauri::command]
-pub fn save_session_title_settings(
+pub async fn save_session_title_settings(
+    settings: crate::config::SessionTitleConfig,
+    retry: Option<bool>,
+) -> Result<SessionTitleSaved, String> {
+    blocking_command(move || save_session_title_settings_sync(settings, retry)).await
+}
+
+fn save_session_title_settings_sync(
     settings: crate::config::SessionTitleConfig,
     retry: Option<bool>,
 ) -> Result<SessionTitleSaved, String> {
@@ -5509,17 +5654,20 @@ pub fn save_session_title_settings(
 /// Forget every recorded session title change (the title history) and return how many changes
 /// that was. The switch that stops new records is `sessionTitle.recordHistory`.
 #[tauri::command]
-pub fn clear_session_title_history() -> Result<usize, String> {
-    crate::agents::title_history::clear_all().map_err(|error| error.to_string())
+pub async fn clear_session_title_history() -> Result<usize, String> {
+    blocking_command(move || {
+        crate::agents::title_history::clear_all().map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Submit a local probe without a CLI caller or a stdout reply.
 #[tauri::command]
-pub fn open_test_popup() {
-    let task = crate::onboarding::probe::settings_preview(
-        &uuid::Uuid::new_v4().to_string(),
-        crate::i18n::Lang::current(),
-    );
+pub async fn open_test_popup() {
+    let lang = tokio::task::spawn_blocking(crate::i18n::Lang::current)
+        .await
+        .unwrap_or(crate::i18n::Lang::En);
+    let task = crate::onboarding::probe::settings_preview(&uuid::Uuid::new_v4().to_string(), lang);
     tauri::async_runtime::spawn(async move {
         let accepted = std::sync::Mutex::new(None);
         let _ = crate::client::internal_ask(task, &accepted).await;
@@ -5537,11 +5685,17 @@ pub struct PopupSoundSupport {
 }
 
 #[tauri::command]
-pub fn popup_sound_support() -> PopupSoundSupport {
-    PopupSoundSupport {
+pub async fn popup_sound_support() -> PopupSoundSupport {
+    tokio::task::spawn_blocking(|| PopupSoundSupport {
         kind: crate::sound::support().to_string(),
         names: crate::sound::names(),
-    }
+    })
+    .await
+    .inspect_err(|e| eprintln!("[askhuman] popup_sound_support worker failed: {e}"))
+    .unwrap_or_else(|_| PopupSoundSupport {
+        kind: "none".into(),
+        names: Vec::new(),
+    })
 }
 
 /// Settings preview action. Empty string does not play anything.
@@ -5665,17 +5819,23 @@ fn parse_agent(agent: &str) -> Result<AgentTarget, String> {
 }
 
 #[tauri::command]
-pub fn agent_rule_reveal(agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    agent_rules::reveal(a);
-    Ok(())
+pub async fn agent_rule_reveal(agent: String) -> Result<(), String> {
+    blocking_command(move || {
+        let a = parse_agent(&agent)?;
+        agent_rules::reveal(a);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_rule_open(agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    agent_rules::open(a);
-    Ok(())
+pub async fn agent_rule_open(agent: String) -> Result<(), String> {
+    blocking_command(move || {
+        let a = parse_agent(&agent)?;
+        agent_rules::open(a);
+        Ok(())
+    })
+    .await
 }
 
 // ===== Agent 三态模式（CLI | MCP | 未集成） =====
@@ -5819,6 +5979,18 @@ fn agent_mode_status_sync(agent: &str) -> Result<AgentModeStatus, String> {
     })
 }
 
+async fn integration_command<T: Send + 'static>(
+    app: AppHandle,
+    change: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking_command(move || {
+        let result = change(&app)?;
+        crate::app::gui_host::refresh_integration_updates(&app);
+        Ok(result)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn agent_profile_add(
     app: tauri::AppHandle,
@@ -5828,7 +6000,7 @@ pub async fn agent_profile_add(
     source: Option<String>,
     enabled: Option<bool>,
 ) -> Result<agent_profiles::ExtraProfileStatus, String> {
-    let status = tokio::task::spawn_blocking(move || {
+    integration_command(app, move |_| {
         let target = parse_agent(&agent)?;
         let src = match source.as_deref() {
             Some("discovered") => agent_profiles::ProfileSource::Discovered,
@@ -5844,9 +6016,6 @@ pub async fn agent_profile_add(
         .map_err(|e| format!("{e:#}"))
     })
     .await
-    .map_err(|e| e.to_string())??;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(status)
 }
 
 #[tauri::command]
@@ -5857,15 +6026,12 @@ pub async fn agent_profile_set_enabled(
     enabled: bool,
     detach: Option<bool>,
 ) -> Result<agent_profiles::ExtraProfileStatus, String> {
-    let status = tokio::task::spawn_blocking(move || {
+    integration_command(app, move |_| {
         let target = parse_agent(&agent)?;
         agent_profiles::set_enabled(target, &id, enabled, detach.unwrap_or(false))
             .map_err(|e| format!("{e:#}"))
     })
     .await
-    .map_err(|e| e.to_string())??;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(status)
 }
 
 #[tauri::command]
@@ -5875,14 +6041,11 @@ pub async fn agent_profile_remove(
     id: String,
     detach: Option<bool>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    integration_command(app, move |_| {
         let target = parse_agent(&agent)?;
         agent_profiles::remove(target, &id, detach.unwrap_or(false)).map_err(|e| format!("{e:#}"))
     })
     .await
-    .map_err(|e| e.to_string())??;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(())
 }
 
 #[tauri::command]
@@ -5891,66 +6054,79 @@ pub async fn agent_profile_sync(
     agent: String,
     id: String,
 ) -> Result<agent_profiles::ExtraProfileStatus, String> {
-    let status = tokio::task::spawn_blocking(move || {
+    integration_command(app, move |_| {
         let target = parse_agent(&agent)?;
         agent_profiles::sync_one(target, &id).map_err(|e| format!("{e:#}"))
     })
     .await
-    .map_err(|e| e.to_string())??;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(status)
 }
 
 #[tauri::command]
-pub fn agent_profile_dismiss_discovered(agent: String, root: String) -> Result<(), String> {
-    let target = parse_agent(&agent)?;
-    agent_profiles::dismiss_discovered(target, std::path::Path::new(&root))
-        .map_err(|e| format!("{e:#}"))
+pub async fn agent_profile_dismiss_discovered(agent: String, root: String) -> Result<(), String> {
+    blocking_command(move || {
+        let target = parse_agent(&agent)?;
+        agent_profiles::dismiss_discovered(target, std::path::Path::new(&root))
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_profile_reveal(agent: String, id: String) -> Result<(), String> {
-    let target = parse_agent(&agent)?;
-    agent_profiles::reveal(target, &id).map_err(|e| format!("{e:#}"))
+pub async fn agent_profile_reveal(agent: String, id: String) -> Result<(), String> {
+    blocking_command(move || {
+        let target = parse_agent(&agent)?;
+        agent_profiles::reveal(target, &id).map_err(|e| format!("{e:#}"))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_permission_set(
+pub async fn agent_permission_set(
     app: tauri::AppHandle,
     agent: String,
     enabled: bool,
 ) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    agent_permission::set_enabled(a, enabled).map_err(|e| e.to_string())?;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(())
+    integration_command(app, move |_| {
+        let a = parse_agent(&agent)?;
+        agent_permission::set_enabled(a, enabled).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_stop_set(agent: String, enabled: bool) -> Result<(), String> {
-    let _ = parse_agent(&agent)?;
-    let kind =
-        crate::agents::AgentKind::parse(&agent).ok_or_else(|| "unknown agent".to_string())?;
-    agent_stop::set_enabled(kind, enabled).map_err(|error| error.to_string())
+pub async fn agent_stop_set(agent: String, enabled: bool) -> Result<(), String> {
+    blocking_command(move || {
+        let _ = parse_agent(&agent)?;
+        let kind =
+            crate::agents::AgentKind::parse(&agent).ok_or_else(|| "unknown agent".to_string())?;
+        agent_stop::set_enabled(kind, enabled).map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Allow (`true`) or silence (`false`) delegated runs of an agent. A pure preference: no
 /// integration artifact changes, and only runs that start afterwards are affected.
 #[tauri::command]
-pub fn agent_delegated_set(agent: String, enabled: bool) -> Result<(), String> {
-    let _ = parse_agent(&agent)?;
-    let kind =
-        crate::agents::AgentKind::parse(&agent).ok_or_else(|| "unknown agent".to_string())?;
-    agent_delegated::set_allowed(kind, enabled).map_err(|error| error.to_string())
+pub async fn agent_delegated_set(agent: String, enabled: bool) -> Result<(), String> {
+    blocking_command(move || {
+        let _ = parse_agent(&agent)?;
+        let kind =
+            crate::agents::AgentKind::parse(&agent).ok_or_else(|| "unknown agent".to_string())?;
+        agent_delegated::set_allowed(kind, enabled).map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// 一键切换到目标模式（"none"|"cli"|"mcp"）：自动卸旧装新。
 #[tauri::command]
-pub fn agent_ask_question_set(agent: String, enabled: bool) -> Result<(), String> {
-    let _ = parse_agent(&agent)?;
-    let kind =
-        crate::agents::AgentKind::parse(&agent).ok_or_else(|| "unknown agent".to_string())?;
-    agent_ask_question::set_enabled(kind, enabled).map_err(|error| error.to_string())
+pub async fn agent_ask_question_set(agent: String, enabled: bool) -> Result<(), String> {
+    blocking_command(move || {
+        let _ = parse_agent(&agent)?;
+        let kind =
+            crate::agents::AgentKind::parse(&agent).ok_or_else(|| "unknown agent".to_string())?;
+        agent_ask_question::set_enabled(kind, enabled).map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -5959,7 +6135,7 @@ pub async fn agent_mode_set(
     agent: String,
     mode: String,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    integration_command(app, move |_| {
         let a = parse_agent(&agent)?;
         let m = agent_mode::Mode::parse(&mode).ok_or_else(|| {
             crate::i18n::tr(crate::i18n::Lang::current(), "cmd.unknownMode").to_string()
@@ -5967,71 +6143,87 @@ pub async fn agent_mode_set(
         agent_mode::set(a, m).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|error| error.to_string())??;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(())
 }
 
 /// 把当前模式的全部产物刷新到最新（不切换模式）。
 #[tauri::command]
-pub fn agent_mode_update(app: tauri::AppHandle, agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    agent_mode::update(a).map_err(|e| e.to_string())?;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(())
+pub async fn agent_mode_update(app: tauri::AppHandle, agent: String) -> Result<(), String> {
+    integration_command(app, move |_| {
+        let a = parse_agent(&agent)?;
+        agent_mode::update(a).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// 把当前模式下的单个产物（"rule" | "hook" | "mcp"）刷新到最新（不切换模式、不动其它产物）。
 #[tauri::command]
-pub fn agent_mode_update_artifact(
+pub async fn agent_mode_update_artifact(
     app: tauri::AppHandle,
     agent: String,
     artifact: String,
 ) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    let art = agent_mode::Artifact::parse(&artifact).ok_or_else(|| {
-        crate::i18n::tr(crate::i18n::Lang::current(), "cmd.unknownArtifact").to_string()
-    })?;
-    agent_mode::update_artifact(a, art).map_err(|e| e.to_string())?;
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(())
+    integration_command(app, move |_| {
+        let a = parse_agent(&agent)?;
+        let art = agent_mode::Artifact::parse(&artifact).ok_or_else(|| {
+            crate::i18n::tr(crate::i18n::Lang::current(), "cmd.unknownArtifact").to_string()
+        })?;
+        agent_mode::update_artifact(a, art).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn mcp_config_reveal(agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    mcp_config::reveal(a);
-    Ok(())
+pub async fn mcp_config_reveal(agent: String) -> Result<(), String> {
+    blocking_command(move || {
+        let a = parse_agent(&agent)?;
+        mcp_config::reveal(a);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn mcp_config_open(agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    mcp_config::open(a);
-    Ok(())
+pub async fn mcp_config_open(agent: String) -> Result<(), String> {
+    blocking_command(move || {
+        let a = parse_agent(&agent)?;
+        mcp_config::open(a);
+        Ok(())
+    })
+    .await
 }
 
 /// 当前可执行文件绝对路径，供手动集成卡的 MCP 配置示例直接填入 `command`（与自动集成写入一致）。
 #[tauri::command]
-pub fn mcp_command_path() -> Result<String, String> {
-    let lang = crate::i18n::Lang::current();
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| crate::i18n::tr(lang, "cmd.locateExeFailed").replace("{e}", &e.to_string()))
+pub async fn mcp_command_path() -> Result<String, String> {
+    blocking_command(move || {
+        let lang = crate::i18n::Lang::current();
+        std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .map_err(|e| {
+                crate::i18n::tr(lang, "cmd.locateExeFailed").replace("{e}", &e.to_string())
+            })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_hook_reveal(agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    agent_mode::timeout_hook_reveal(a);
-    Ok(())
+pub async fn agent_hook_reveal(agent: String) -> Result<(), String> {
+    blocking_command(move || {
+        let a = parse_agent(&agent)?;
+        agent_mode::timeout_hook_reveal(a);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_hook_open(agent: String) -> Result<(), String> {
-    let a = parse_agent(&agent)?;
-    agent_mode::timeout_hook_open(a);
-    Ok(())
+pub async fn agent_hook_open(agent: String) -> Result<(), String> {
+    blocking_command(move || {
+        let a = parse_agent(&agent)?;
+        agent_mode::timeout_hook_open(a);
+        Ok(())
+    })
+    .await
 }
 
 // ===== Agent lifecycle tracking hooks =====
@@ -6046,28 +6238,38 @@ fn parse_agent_kind(agent: &str) -> Result<AgentKind, String> {
 }
 
 #[tauri::command]
-pub fn agent_lifecycle_install(app: AppHandle, agent: String) -> Result<String, String> {
-    let k = parse_agent_kind(&agent)?;
-    let msg = agent_lifecycle::install(k).map_err(|e| e.to_string())?;
-    refresh_host_tray(&app);
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(msg)
+pub async fn agent_lifecycle_install(app: AppHandle, agent: String) -> Result<String, String> {
+    integration_command(app, move |app| {
+        let k = parse_agent_kind(&agent)?;
+        let msg = agent_lifecycle::install(k).map_err(|e| e.to_string())?;
+        refresh_host_tray(app);
+        Ok(msg)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn agent_lifecycle_uninstall(app: AppHandle, agent: String) -> Result<String, String> {
-    let k = parse_agent_kind(&agent)?;
-    let msg = agent_lifecycle::uninstall(k).map_err(|e| e.to_string())?;
-    refresh_host_tray(&app);
-    crate::app::gui_host::refresh_integration_updates(&app);
-    Ok(msg)
+pub async fn agent_lifecycle_uninstall(app: AppHandle, agent: String) -> Result<String, String> {
+    integration_command(app, move |app| {
+        let k = parse_agent_kind(&agent)?;
+        let msg = agent_lifecycle::uninstall(k).map_err(|e| e.to_string())?;
+        refresh_host_tray(app);
+        Ok(msg)
+    })
+    .await
 }
 
 /// Focus an Agent's registered terminal surface. macOS resolves an exact TTY from `pid`; Windows
 /// resolves the exact AskHuman-created Windows Terminal window from `launch_id`.
 #[tauri::command]
-pub fn focus_agent_terminal(pid: Option<u32>, launch_id: Option<String>) -> Result<(), String> {
-    crate::integrations::terminal_focus::focus_agent_terminal(pid, launch_id.as_deref())
+pub async fn focus_agent_terminal(
+    pid: Option<u32>,
+    launch_id: Option<String>,
+) -> Result<(), String> {
+    blocking_command(move || {
+        crate::integrations::terminal_focus::focus_agent_terminal(pid, launch_id.as_deref())
+    })
+    .await
 }
 
 /// Mark an agent idle after a missed hook. The daemon publishes the updated snapshot.
@@ -7479,8 +7681,11 @@ pub async fn update_apply(app: AppHandle) -> Result<(), String> {
 /// Spawn the public `update prepare` helper. The helper waits for active requests before shutting
 /// down the daemon and GUI Host; this command returns once that helper is safely detached.
 #[tauri::command]
-pub fn update_prepare() -> Result<(), String> {
-    crate::update::spawn_manual_prepare().map_err(|error| error.to_string())
+pub async fn update_prepare() -> Result<(), String> {
+    blocking_command(move || {
+        crate::update::spawn_manual_prepare().map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Stop proactively prompting for one version (spec D9). Settings still lists it and a manual
@@ -7494,16 +7699,21 @@ pub async fn update_dismiss(version: String) {
 
 /// 设置内更新后「重启设置页面」：用新二进制重开设置进程，再退出当前设置窗。
 #[tauri::command]
-pub fn restart_settings(app: AppHandle) -> Result<(), String> {
-    use std::process::{Command, Stdio};
-    let lang = crate::i18n::Lang::current();
-    let exe = crate::executable::launch_path()
-        .map_err(|e| crate::i18n::tr(lang, "cmd.locateExeFailed").replace("{e}", &e.to_string()))?;
-    Command::new(exe)
-        .arg("--settings")
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| crate::i18n::tr(lang, "cmd.openFailed").replace("{e}", &e.to_string()))?;
+pub async fn restart_settings(app: AppHandle) -> Result<(), String> {
+    blocking_command(|| {
+        use std::process::{Command, Stdio};
+        let lang = crate::i18n::Lang::current();
+        let exe = crate::executable::launch_path().map_err(|e| {
+            crate::i18n::tr(lang, "cmd.locateExeFailed").replace("{e}", &e.to_string())
+        })?;
+        Command::new(exe)
+            .arg("--settings")
+            .stdin(Stdio::null())
+            .spawn()
+            .map_err(|e| crate::i18n::tr(lang, "cmd.openFailed").replace("{e}", &e.to_string()))?;
+        Ok(())
+    })
+    .await?;
     app.exit(0);
     Ok(())
 }
@@ -7683,6 +7893,43 @@ mod agent_event_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refreshed_settings_keeps_hidden_workspaces_out_of_the_task_picker() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "refreshed_settings_keeps_hidden_workspaces_out_of_the_task_picker",
+            );
+        }
+        let dir = testutil::throwaway_home().join("project");
+        std::fs::create_dir(&dir).unwrap();
+        let workspace = agent_task_workspace_add(dir.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let path = workspace.path;
+        agent_task_workspace_pin(path.clone(), true).await.unwrap();
+        agent_task_workspace_hide(path.clone(), true).await.unwrap();
+        let settings = agent_task_workspaces(Some(true)).await;
+        assert!(settings
+            .iter()
+            .any(|item| item.path == path && item.pinned && item.hidden));
+        assert!(new_task_projects()
+            .await
+            .iter()
+            .all(|item| item.path != path));
+        assert!(new_task_projects_refreshed()
+            .await
+            .iter()
+            .all(|item| item.path != path));
+        agent_task_workspace_forget(path.clone()).await.unwrap();
+        assert_eq!(
+            agent_task_workspace_pin(path, true).await.unwrap_err(),
+            "workspace not found"
+        );
+    }
 
     #[test]
     fn unrelated_settings_save_preserves_a_cli_window_design_change() {
@@ -8180,7 +8427,7 @@ mod tests {
         // Other switches must not turn the displayed default into a permanent preference.
         let mut settings = SessionTitleConfig::default().for_display();
         settings.record_history = false;
-        let saved = save_session_title_settings(settings, None).unwrap();
+        let saved = save_session_title_settings_sync(settings, None).unwrap();
         assert!(saved.results.is_empty());
         assert_eq!(saved.session_title.enabled, Some(false));
         assert_eq!(
@@ -8192,7 +8439,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let saved = save_session_title_settings(on, None).unwrap();
+        let saved = save_session_title_settings_sync(on, None).unwrap();
         assert_eq!(applied(&saved), ["cursor", "grok"]);
         assert!(has_rule(&cursor_file) && has_rule(&grok_file));
         assert_eq!(
@@ -8205,7 +8452,7 @@ mod tests {
             enabled: Some(false),
             ..SessionTitleConfig::default()
         };
-        let saved = save_session_title_settings(off, None).unwrap();
+        let saved = save_session_title_settings_sync(off, None).unwrap();
         assert_eq!(saved.session_title.enabled, Some(false));
         assert_eq!(applied(&saved), ["cursor", "grok"]);
         assert!(!has_rule(&cursor_file) && !has_rule(&grok_file));
@@ -8221,7 +8468,7 @@ mod tests {
             ..Default::default()
         };
         one_off.per_agent.cursor = false;
-        let saved = save_session_title_settings(one_off, None).unwrap();
+        let saved = save_session_title_settings_sync(one_off, None).unwrap();
         assert_eq!(applied(&saved), ["grok"]);
         assert!(!has_rule(&cursor_file));
         assert!(has_rule(&grok_file));
@@ -8230,13 +8477,13 @@ mod tests {
         let mut quiet = AppConfig::load_without_secrets().session_title;
         quiet.sync_terminal = false;
         quiet.record_history = false;
-        let saved = save_session_title_settings(quiet, None).unwrap();
+        let saved = save_session_title_settings_sync(quiet, None).unwrap();
         assert!(saved.results.is_empty());
         let stored = AppConfig::load_without_secrets().session_title;
         assert!(!stored.sync_terminal && !stored.record_history && stored.sync_native);
 
         // Retry refreshes every integrated Agent again.
-        let retried = save_session_title_settings(stored, Some(true)).unwrap();
+        let retried = save_session_title_settings_sync(stored, Some(true)).unwrap();
         assert_eq!(applied(&retried), ["cursor", "grok"]);
     }
 
@@ -8294,7 +8541,7 @@ mod tests {
         let cursor_before = std::fs::read(&cursor_file).unwrap();
         let grok_before = std::fs::read(&grok_file).unwrap();
         let protocol_before = crate::prompts::codex_protocol(true, false).needle;
-        let codex = save_collaboration_style(
+        let codex = save_collaboration_style_sync(
             Some("codex".to_string()),
             Some(CollaborationStyle::Custom),
             Some("codex only".to_string()),
@@ -8311,7 +8558,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&codex_before).contains("codex only"));
         assert!(crate::integrations::codex_protocol::has_legacy_block());
 
-        let saved = save_collaboration_style(
+        let saved = save_collaboration_style_sync(
             None,
             Some(CollaborationStyle::Custom),
             Some("default B".to_string()),
@@ -8330,7 +8577,7 @@ mod tests {
         assert!(std::fs::read_to_string(&grok_file)
             .unwrap()
             .contains("default B"));
-        save_collaboration_style(Some("codex".to_string()), None, None, None).unwrap();
+        save_collaboration_style_sync(Some("codex".to_string()), None, None, None).unwrap();
         let config = AppConfig::load_without_secrets();
         assert_eq!(
             config.general.agent_collaboration_styles["codex"]
@@ -8346,7 +8593,7 @@ mod tests {
             .into_iter()
             .map(|agent| {
                 std::thread::spawn(move || {
-                    save_collaboration_style(
+                    save_collaboration_style_sync(
                         Some(agent.to_string()),
                         Some(CollaborationStyle::Custom),
                         Some(format!("{agent} text")),
@@ -8373,17 +8620,17 @@ mod tests {
             Some("pi text")
         );
         let before = std::fs::read(crate::paths::config_file()).unwrap();
-        assert!(save_collaboration_style(
+        assert!(save_collaboration_style_sync(
             Some("unknown".to_string()),
             Some(CollaborationStyle::Aligned),
             None,
             None
         )
         .is_err());
-        assert!(save_collaboration_style(None, None, None, None).is_err());
+        assert!(save_collaboration_style_sync(None, None, None, None).is_err());
         assert_eq!(std::fs::read(crate::paths::config_file()).unwrap(), before);
 
-        save_collaboration_style(
+        save_collaboration_style_sync(
             Some("codex".to_string()),
             Some(CollaborationStyle::Custom),
             Some(String::new()),
@@ -8393,7 +8640,7 @@ mod tests {
         assert!(std::fs::read_to_string(&codex_file)
             .unwrap()
             .contains(crate::prompts::default_aligned_collaboration_text()));
-        save_collaboration_style(
+        save_collaboration_style_sync(
             Some("grok".to_string()),
             Some(CollaborationStyle::Custom),
             Some("grok only".to_string()),
@@ -8401,21 +8648,21 @@ mod tests {
         )
         .unwrap();
         assert!(
-            get_prompt(Some("mcp".to_string()), Some("grok".to_string()))
+            get_prompt_sync(Some("mcp".to_string()), Some("grok".to_string()))
                 .unwrap()
                 .contains("grok only")
         );
         assert!(
-            get_prompt(Some("mcp".to_string()), Some("codex".to_string()))
+            get_prompt_sync(Some("mcp".to_string()), Some("codex".to_string()))
                 .unwrap()
                 .contains(crate::prompts::default_aligned_collaboration_text())
         );
-        save_collaboration_style(Some("grok".to_string()), None, None, None).unwrap();
+        save_collaboration_style_sync(Some("grok".to_string()), None, None, None).unwrap();
 
         // One failed carrier must not prevent the remaining targets from updating.
         std::fs::remove_file(&cursor_file).unwrap();
         std::fs::create_dir(&cursor_file).unwrap();
-        let partial = save_collaboration_style(
+        let partial = save_collaboration_style_sync(
             None,
             Some(CollaborationStyle::Custom),
             Some("default C".to_string()),
@@ -8435,10 +8682,11 @@ mod tests {
             .contains("default C"));
         std::fs::remove_dir(&cursor_file).unwrap();
         let retry =
-            save_collaboration_style(Some("cursor".to_string()), None, None, Some(true)).unwrap();
+            save_collaboration_style_sync(Some("cursor".to_string()), None, None, Some(true))
+                .unwrap();
         assert!(retry.results[0].applied);
-        save_collaboration_style(None, Some(CollaborationStyle::Aligned), None, None).unwrap();
-        let draft_only = save_collaboration_style(
+        save_collaboration_style_sync(None, Some(CollaborationStyle::Aligned), None, None).unwrap();
+        let draft_only = save_collaboration_style_sync(
             None,
             Some(CollaborationStyle::Aligned),
             Some("future draft".to_string()),
@@ -8762,7 +9010,7 @@ mod tests {
     #[test]
     fn history_title_batch_validates_deduplicates_and_caches() {
         let now = Instant::now();
-        let mut cache = HistoryTitleCache::default();
+        let cache = std::sync::Mutex::new(HistoryTitleCache::default());
         let mut calls = 0;
         let output = resolve_history_session_titles_with(
             vec![
@@ -8775,7 +9023,7 @@ mod tests {
             now,
             false,
             None,
-            &mut cache,
+            &cache,
             |_, _| {
                 calls += 1;
                 Some("  Session title  ".to_string())
@@ -8801,10 +9049,40 @@ mod tests {
             now + Duration::from_secs(1),
             false,
             None,
-            &mut cache,
+            &cache,
             |_, _| panic!("fresh cache entry should be reused"),
         );
         assert_eq!(cached[0].title, "Session title");
+    }
+
+    #[test]
+    fn history_title_resolver_runs_unlocked_and_cannot_overwrite_a_newer_refresh() {
+        let now = Instant::now();
+        let cache = std::sync::Mutex::new(HistoryTitleCache::default());
+        let batch = || vec![title_request("a", "codex", "s")];
+        let first =
+            resolve_history_session_titles_with(batch(), now, false, None, &cache, |_, _| {
+                assert!(cache.try_lock().is_ok());
+                resolve_history_session_titles_with(
+                    batch(),
+                    now + Duration::from_secs(1),
+                    true,
+                    None,
+                    &cache,
+                    |_, _| Some("New".into()),
+                );
+                Some("Old".into())
+            });
+        assert_eq!(first[0].title, "Old");
+        let cached = resolve_history_session_titles_with(
+            batch(),
+            now + Duration::from_secs(2),
+            false,
+            None,
+            &cache,
+            |_, _| panic!("newer refresh should still be cached"),
+        );
+        assert_eq!(cached[0].title, "New");
     }
 
     #[test]
@@ -8812,14 +9090,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("session-titles.json");
         let now = Instant::now();
-        let mut cache = HistoryTitleCache::default();
+        let cache = std::sync::Mutex::new(HistoryTitleCache::default());
 
         let initial = resolve_history_session_titles_with(
             vec![title_request("a", "codex", "s1")],
             now,
             false,
             None,
-            &mut cache,
+            &cache,
             |_, _| Some("Old title".into()),
         );
         assert_eq!(initial[0].title, "Old title");
@@ -8834,7 +9112,7 @@ mod tests {
             now + Duration::from_secs(1),
             true,
             None,
-            &mut cache,
+            &cache,
             |_, _| {
                 force_calls += 1;
                 Some("Renamed natively".into())
@@ -8856,10 +9134,22 @@ mod tests {
             now + Duration::from_secs(2),
             false,
             stamp_after,
-            &mut cache,
+            &cache,
             |_, _| Some("Explicit override".into()),
         );
         assert_eq!(after_stamp[0].title, "Explicit override");
+
+        // A slow batch that saw the earlier missing file must not invalidate this newer stamp.
+        let late = resolve_history_session_titles_with(
+            vec![title_request("late", "codex", "s1")],
+            now + Duration::from_secs(1),
+            false,
+            None,
+            &cache,
+            |_, _| panic!("older stamp cleared the refreshed entry"),
+        );
+        assert_eq!(late[0].title, "Explicit override");
+        assert!(cache.lock().unwrap().explicit_stamp.is_some());
     }
 
     #[test]
@@ -8905,13 +9195,13 @@ mod tests {
     #[test]
     fn missing_history_title_is_retried_after_short_ttl() {
         let now = Instant::now();
-        let mut cache = HistoryTitleCache::default();
+        let cache = std::sync::Mutex::new(HistoryTitleCache::default());
         let missing = resolve_history_session_titles_with(
             vec![title_request("a", "cursor", "s")],
             now,
             false,
             None,
-            &mut cache,
+            &cache,
             |_, _| None,
         );
         assert!(missing.is_empty());
@@ -8921,7 +9211,7 @@ mod tests {
             now + HISTORY_TITLE_MISS_TTL + Duration::from_secs(1),
             false,
             None,
-            &mut cache,
+            &cache,
             |_, _| Some("Now available".into()),
         );
         assert_eq!(found[0].title, "Now available");
@@ -9046,9 +9336,14 @@ pub async fn antigravity_desktop(
 }
 
 #[tauri::command]
-pub fn cursor_desktop_status() -> crate::cursor_desktop::Status {
-    let config = AppConfig::load_without_secrets();
-    crate::cursor_desktop::status(&config.cursor_desktop)
+pub async fn cursor_desktop_status() -> crate::cursor_desktop::Status {
+    tokio::task::spawn_blocking(move || {
+        let config = AppConfig::load_without_secrets();
+        crate::cursor_desktop::status(&config.cursor_desktop)
+    })
+    .await
+    .inspect_err(|e| eprintln!("[askhuman] cursor_desktop_status worker failed: {e}"))
+    .unwrap_or_default()
 }
 
 /// Materialize composer files before assigning a stable native send operation.

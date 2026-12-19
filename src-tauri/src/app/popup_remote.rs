@@ -282,34 +282,16 @@ impl Inbox {
         result
     }
 
-    pub(super) fn clear_remote_assets_for(&self, id: &str) {
-        let mut cache = self.remote_assets.lock().unwrap();
-        let mut dirs = std::collections::HashSet::new();
-        cache.retain(|(req_id, _, _), path| {
-            if req_id == id {
-                let _ = std::fs::remove_file(&*path);
-                if let Some(parent) = path.parent() {
-                    dirs.insert(parent.to_path_buf());
-                }
-                false
-            } else {
-                true
-            }
-        });
-        drop(cache);
-        let mut history_cache = self.remote_history_assets.lock().unwrap();
-        history_cache.retain(|(req_id, _), path| {
-            if req_id == id {
-                let _ = std::fs::remove_file(&*path);
-                if let Some(parent) = path.parent() {
-                    dirs.insert(parent.to_path_buf());
-                }
-                false
-            } else {
-                true
-            }
-        });
-        drop(history_cache);
+    pub(super) fn clear_remote_assets_for(&self, id: &str) -> tauri::async_runtime::JoinHandle<()> {
+        // Revoke both caches before the terminal event. Both writers use the same request subtree.
+        self.remote_assets
+            .lock()
+            .unwrap()
+            .retain(|(req_id, _, _), _| req_id != id);
+        self.remote_history_assets
+            .lock()
+            .unwrap()
+            .retain(|(req_id, _), _| req_id != id);
         self.remote_history_asset_meta
             .lock()
             .unwrap()
@@ -318,11 +300,10 @@ impl Inbox {
             .lock()
             .unwrap()
             .retain(|(req_id, _), _| req_id != id);
-        for dir in dirs {
-            let _ = std::fs::remove_dir_all(dir);
-        }
         let req_dir = self.remote_request_dir(id);
-        let _ = std::fs::remove_dir_all(req_dir);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(req_dir);
+        })
     }
 
     pub(super) fn clear_all_remote_assets(&self) {
@@ -819,6 +800,19 @@ impl Inbox {
 
     /// Dismiss a remote popup card locally on this Mac without cancelling the Origin request.
     pub fn remote_dismiss(&self, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+        use tauri::Manager;
+        self.begin_remote_dismiss(app.state::<crate::local_image::Registry>().inner(), id)?;
+        // Mark locally won with cancelled feedback so the inbox runs its local exit transition
+        // without showing an "ended elsewhere" chip.
+        self.finish_local_dismiss(app, id.to_owned());
+        Ok(())
+    }
+
+    fn begin_remote_dismiss(
+        &self,
+        registry: &crate::local_image::Registry,
+        id: &str,
+    ) -> Result<(), String> {
         let request = self
             .request(id)?
             .remote_ref()
@@ -826,9 +820,8 @@ impl Inbox {
         let _ = self.send(ClientMsg::DesktopV7(Box::new(DesktopOp::PopupClosed {
             request,
         })));
-        // Mark locally won with cancelled feedback so the inbox runs its local exit transition
-        // without showing an "ended elsewhere" chip.
-        self.finish_local_dismiss(app, id.to_owned());
+        // Issued image URLs must stop working before terminal cleanup queues directory deletion.
+        registry.release_remote_request(id);
         Ok(())
     }
 
@@ -1529,7 +1522,10 @@ mod tests {
         let cached = inbox.cached_remote_preview_file("remote/r-att", 0).unwrap();
         assert_eq!(cached.path, file.path);
 
-        inbox.clear_remote_assets_for("remote/r-att");
+        let cleanup = inbox.clear_remote_assets_for("remote/r-att");
+        assert!(inbox.cached_remote_preview_file("remote/r-att", 0).is_err());
+        cleanup.await.unwrap();
+        assert!(!inbox.remote_request_dir("remote/r-att").exists());
         assert!(!Path::new(&file.path).exists());
     }
 
@@ -1596,7 +1592,11 @@ mod tests {
 
         let registry = crate::local_image::Registry::default();
         let crate::attachment_preview::Content::Image { url: token, .. } =
-            crate::attachment_preview::load_url(&file.path, &registry, "popup")
+            crate::attachment_preview::load_url(
+                &file.path,
+                &registry.for_remote_request("remote/r-img"),
+                "popup",
+            )
         else {
             panic!("expected image preview content");
         };
@@ -1636,14 +1636,19 @@ mod tests {
         assert_eq!(reused.path, file.path);
         assert!(rx.try_recv().is_err());
 
-        // Terminal cleanup still removes the temporary file and revokes serving it.
-        inbox.clear_remote_assets_for("remote/r-img");
-        assert!(!Path::new(&file.path).exists());
-        assert!(inbox.cached_remote_preview_file("remote/r-img", 0).is_err());
+        // Revocation must work even when the deletion worker has not started yet.
+        inbox
+            .begin_remote_dismiss(&registry, "remote/r-img")
+            .unwrap();
+        assert!(Path::new(&file.path).is_file());
         assert_eq!(
             registry.respond("popup", &image_req).status(),
             tauri::http::StatusCode::NOT_FOUND
         );
+        let cleanup = inbox.clear_remote_assets_for("remote/r-img");
+        assert!(inbox.cached_remote_preview_file("remote/r-img", 0).is_err());
+        cleanup.await.unwrap();
+        assert!(!Path::new(&file.path).exists());
     }
 
     #[tokio::test]
@@ -1866,11 +1871,12 @@ mod tests {
             .is_err());
 
         // Cleanup removes the cached file and metadata.
-        inbox.clear_remote_assets_for("remote/r-hist");
-        assert!(!Path::new(&file.path).exists());
+        let cleanup = inbox.clear_remote_assets_for("remote/r-hist");
         assert!(inbox
             .cached_remote_history_preview_file("remote/r-hist", "hp:ex-1:m:0")
             .is_err());
+        cleanup.await.unwrap();
+        assert!(!Path::new(&file.path).exists());
     }
 
     #[test]

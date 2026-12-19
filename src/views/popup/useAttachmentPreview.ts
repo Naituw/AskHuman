@@ -4,6 +4,21 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ReadingState } from "./useAttachmentContent";
 import type { InlineBlockPayload } from "../../lib/wideBlocks";
 
+// Share the first chunk load across popup members and mount the resolved component
+// in the same patch as its geometry. A failed import can be requested again.
+export const loadedPanel = shallowRef<typeof import("./AttachmentPreviewPanel.vue").default>();
+let panelModule: Promise<typeof import("./AttachmentPreviewPanel.vue")> | undefined;
+export function preloadAttachmentPanel() {
+  return panelModule ??= import("./AttachmentPreviewPanel.vue").then(module => {
+    loadedPanel.value = module.default;
+    return module;
+  }).catch(error => {
+    panelModule = undefined;
+    throw error;
+  });
+}
+export const attachmentPanelReady = () => !!loadedPanel.value;
+
 /** A block of the message shown in the panel: a table, code, a diagram or an HTML page. */
 export interface BlockPreviewItem { block: InlineBlockPayload; mode: boolean; reading: ReadingState; opener?: HTMLButtonElement }
 /** A todo the message refers to, shown with its thread. The panel reads it by id; nothing about it is kept here. */
@@ -68,6 +83,16 @@ export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Re
     }
     queue = queue.catch(() => {}).then(async () => {
       if (disposed || (active && !active.value)) return;
+      if (open && layoutEvent === POPUP_LAYOUT_EVENT && !attachmentPanelReady()) {
+        try {
+          await preloadAttachmentPanel();
+        } catch (error) {
+          if (intent.version === version) stopPreview(true);
+          throw error;
+        }
+        if (intent.version !== version || !previewOpen.value || intent.requestId !== requestId.value
+          || disposed || (active && !active.value)) return;
+      }
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           if (mainExtent === undefined) {

@@ -8,13 +8,15 @@
 use super::cloudkeys;
 use super::helper_client::{self, HelperClient, Reach};
 use super::identity::{FsResolver, IdentityResolver};
-use super::model::{PauseReason, St};
+use super::model::{PauseReason, St, State};
 use super::store;
 use super::tick::{self, Env, Failpoints, Opts, TickError, TickReport};
+use crate::todos::{lock_cache, FileFingerprint};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// whats-next pulls only when the last complete pull is older than this (spec T11).
@@ -920,10 +922,62 @@ pub fn projects() -> Vec<SyncProject> {
     projects_with(&production_env())
 }
 
+struct CachedProjects {
+    fingerprint: FileFingerprint,
+    rows: Vec<SyncProject>,
+}
+
+static PROJECTS: LazyLock<Mutex<HashMap<PathBuf, CachedProjects>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+thread_local! {
+    static PROJECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn projects_with(env: &Env) -> Vec<SyncProject> {
+    let mut rows = cached_projects(env);
+    // The fallback name comes from the configuration, which can change independently of state.json.
+    for project in &mut rows {
+        if let Some(mac) = project.macs.first_mut() {
+            if mac.this_mac && mac.name.is_empty() {
+                mac.name.clone_from(&env.device_name);
+            }
+        }
+    }
+    rows
+}
+
+/// Only the display projection is shared. Every atomic sidecar replacement changes its fingerprint.
+fn cached_projects(env: &Env) -> Vec<SyncProject> {
+    let path = store::state_file(&env.dir);
+    let mut cache = lock_cache(&PROJECTS);
+    let fingerprint = FileFingerprint::of(&path);
+    if let Some(cached) = cache.get(&path) {
+        if Some(&cached.fingerprint) == fingerprint.as_ref() {
+            return cached.rows.clone();
+        }
+    }
+    cache.remove(&path);
+    #[cfg(test)]
+    PROJECT_READS.set(PROJECT_READS.get() + 1);
     let Ok(Some(state)) = tick::peek(env) else {
         return Vec::new();
     };
+    let rows = project_rows(&state);
+    if let Some(fingerprint) = fingerprint {
+        cache.insert(
+            path,
+            CachedProjects {
+                fingerprint,
+                rows: rows.clone(),
+            },
+        );
+    }
+    rows
+}
+
+fn project_rows(state: &State) -> Vec<SyncProject> {
     let mut by_identity: BTreeMap<String, SyncProject> = BTreeMap::new();
     for (key, link) in &state.links {
         let Some(identity) = link.p.as_deref() else {
@@ -943,17 +997,12 @@ pub fn projects_with(env: &Env) -> Vec<SyncProject> {
             project.keys.push(key.clone());
         }
     }
-    let this_name = if state.device_name.is_empty() {
-        env.device_name.clone()
-    } else {
-        state.device_name.clone()
-    };
     let this_last_sync = state.last_pull_ok_ms.max(state.last_push_ok_ms);
     for project in by_identity.values_mut() {
         project.keys.sort();
         if !project.keys.is_empty() {
             project.macs.push(DeviceRow {
-                name: this_name.clone(),
+                name: state.device_name.clone(),
                 last_sync_ms: this_last_sync,
                 this_mac: true,
             });
@@ -1213,6 +1262,37 @@ mod tests {
 
     fn cleanup(env: &Env) {
         let _ = std::fs::remove_dir_all(env.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn projects_read_once_per_sidecar_revision_and_use_the_current_fallback_name() {
+        let mut env = temp_env("projects");
+        let mut state = State::new("device".into(), String::new(), 1);
+        state.links.insert(
+            "/work/app".into(),
+            crate::todo_sync::model::Link {
+                p: Some("github.com/acme/app".into()),
+                ..Default::default()
+            },
+        );
+        store::save(&env.dir, &state).unwrap();
+        let before = PROJECT_READS.get();
+        let first = projects_with(&env);
+        assert_eq!(first[0].keys, ["/work/app"]);
+        assert_eq!(first[0].macs[0].name, "Test Mac");
+        assert_eq!(projects_with(&env), first);
+        env.device_name = "Renamed".into();
+        assert_eq!(projects_with(&env)[0].macs[0].name, "Renamed");
+        assert_eq!(PROJECT_READS.get() - before, 1);
+
+        state.device_name = "Saved".into();
+        store::save(&env.dir, &state).unwrap();
+        assert_eq!(projects_with(&env)[0].macs[0].name, "Saved");
+        assert_eq!(projects_with(&env)[0].macs[0].name, "Saved");
+        assert_eq!(PROJECT_READS.get() - before, 2);
+        std::fs::remove_file(store::state_file(&env.dir)).unwrap();
+        assert!(projects_with(&env).is_empty());
+        cleanup(&env);
     }
 
     #[test]

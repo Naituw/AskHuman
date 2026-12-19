@@ -1,13 +1,15 @@
 //! Project-scoped todo queue (spec `docs/specs/todo-whats-next.md` D1).
 //!
-//! `~/.askhuman/state/todos.json` is the single source of truth: every process reads and
-//! writes the file directly (no daemon-resident state — todos have no hot path). Mutations
+//! `~/.askhuman/state/todos.json` is the single source of truth. Each process shares an immutable
+//! snapshot between unlocked reads while the file fingerprint stays the same. Mutations
 //! take an exclusive advisory lock (`todos.lock`, same pattern as the history write lock;
 //! best-effort no-op off Unix) around the read-modify-write, and the file itself is written
 //! atomically (tmp + rename). Empty project keys are pruned on write.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -269,6 +271,13 @@ pub(crate) struct TodoFile {
 }
 
 impl TodoFile {
+    fn pending_entry(&self, project: &str, id: &str) -> Option<&TodoEntry> {
+        self.projects
+            .get(project.trim())?
+            .iter()
+            .find(|entry| entry.id == id)
+    }
+
     /// Drop empty queues / histories, exactly like [`store_at`] does on write.
     pub(crate) fn pruned(mut self) -> TodoFile {
         self.projects.retain(|_, entries| !entries.is_empty());
@@ -292,11 +301,128 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn load_at(path: &Path) -> TodoFile {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return TodoFile::default();
+/// The inode identifies replacements and Unix ctime catches in-place edits that restore mtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileFingerprint {
+    len: u64,
+    modified_ns: u128,
+    changed_ns: i128,
+    dev: u64,
+    ino: u64,
+}
+
+impl FileFingerprint {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        Self::from_metadata(&std::fs::metadata(path).ok()?)
+    }
+
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        let (dev, ino, changed_ns) = {
+            use std::os::unix::fs::MetadataExt;
+            let changed_ns =
+                i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+            (meta.dev(), meta.ino(), changed_ns)
+        };
+        #[cfg(not(unix))]
+        let (dev, ino, changed_ns) = (
+            0,
+            0,
+            meta.created()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos() as i128,
+        );
+        Some(Self {
+            len: meta.len(),
+            modified_ns: meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos(),
+            changed_ns,
+            dev,
+            ino,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StoreRevision(FileFingerprint, u64);
+
+impl std::fmt::Display for StoreRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(stamp, generation) = self;
+        write!(
+            f,
+            "{}-{}-{}-{}-{}-{generation}",
+            stamp.len, stamp.modified_ns, stamp.changed_ns, stamp.dev, stamp.ino
+        )
+    }
+}
+
+struct TodoStoreSnapshot {
+    revision: StoreRevision,
+    file: Arc<TodoFile>,
+}
+
+#[derive(Default)]
+struct StoreCache {
+    generation: u64,
+    snapshot: Option<TodoStoreSnapshot>,
+}
+
+static STORES: LazyLock<Mutex<HashMap<PathBuf, StoreCache>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A poisoned cache can be discarded and rebuilt from the authoritative store.
+pub(crate) fn lock_cache<T>(
+    cache: &Mutex<HashMap<PathBuf, T>>,
+) -> MutexGuard<'_, HashMap<PathBuf, T>> {
+    cache.lock().unwrap_or_else(|error| {
+        let mut guard = error.into_inner();
+        guard.clear();
+        cache.clear_poison();
+        guard
+    })
+}
+
+/// Serialize cache fills so concurrent requests for one revision share a single parse.
+/// Take the fingerprint before reading, so an intervening rename always misses on the next read.
+fn cached_file_at(path: &Path) -> Result<Arc<TodoFile>, ReadError> {
+    let mut stores = lock_cache(&STORES);
+    let store = match stores.get_mut(path) {
+        Some(store) => store,
+        None => stores.entry(path.to_owned()).or_default(),
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    let Some(fingerprint) = FileFingerprint::of(path) else {
+        store.snapshot = None;
+        return load_checked_at(path).map(Arc::new);
+    };
+    let revision = StoreRevision(fingerprint, store.generation);
+    if let Some(snapshot) = &store.snapshot {
+        if snapshot.revision == revision {
+            return Ok(Arc::clone(&snapshot.file));
+        }
+    }
+    store.snapshot = None;
+    let file = Arc::new(load_checked_at(path)?);
+    store.snapshot = Some(TodoStoreSnapshot {
+        revision,
+        file: Arc::clone(&file),
+    });
+    Ok(file)
+}
+
+fn snapshot_at(path: &Path) -> Arc<TodoFile> {
+    cached_file_at(path).unwrap_or_default()
+}
+
+/// Always read from disk for locked mutations and read-back verification.
+fn load_at(path: &Path) -> TodoFile {
+    load_checked_at(path).unwrap_or_default()
 }
 
 /// Atomic write; prunes projects with no entries.
@@ -315,10 +441,26 @@ fn store_at(path: &Path, mut data: TodoFile) -> bool {
         }
     }
     let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-    if std::fs::write(&tmp, json.as_bytes()).is_err() {
+    let Ok(mut file) = std::fs::File::create(&tmp) else {
+        return false;
+    };
+    if file.write_all(json.as_bytes()).is_err() {
         return false;
     }
+    // Rename changes ctime. Stamp our open file after the rename, while publication is serialized
+    // with readers, so another writer's replacement cannot be paired with our data.
+    let mut stores = lock_cache(&STORES);
     if std::fs::rename(&tmp, path).is_ok() {
+        let store = stores.entry(path.to_owned()).or_default();
+        store.generation += 1;
+        let fingerprint = file
+            .metadata()
+            .ok()
+            .and_then(|meta| FileFingerprint::from_metadata(&meta));
+        store.snapshot = fingerprint.map(|stamp| TodoStoreSnapshot {
+            revision: StoreRevision(stamp, store.generation),
+            file: Arc::new(data),
+        });
         true
     } else {
         let _ = std::fs::remove_file(&tmp);
@@ -356,14 +498,44 @@ impl std::fmt::Display for ReadError {
     }
 }
 
-/// A missing or blank file is an empty store; anything else that does not parse is an error.
-fn load_checked_at(path: &Path) -> Result<TodoFile, ReadError> {
+#[cfg(test)]
+static PARSES: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn parse_count(path: &Path) -> usize {
+    lock_cache(&PARSES).get(path).copied().unwrap_or_default()
+}
+
+/// Simulate a cache hit whose contents disagree with the authoritative file.
+#[cfg(test)]
+fn replace_cached_contents(path: &Path, file: TodoFile) {
+    let mut stores = lock_cache(&STORES);
+    let store = stores.get_mut(path).unwrap();
+    store.snapshot.as_mut().unwrap().file = Arc::new(file);
+}
+
+/// Only a successfully parsed file supplies the references needed for orphan cleanup.
+fn read_store_at(path: &Path) -> Result<Option<TodoFile>, ReadError> {
     match std::fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => Ok(TodoFile::default()),
-        Ok(text) => serde_json::from_str(&text).map_err(|e| ReadError::Corrupt(e.to_string())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TodoFile::default()),
+        Ok(text) if text.trim().is_empty() => Ok(None),
+        Ok(text) => {
+            #[cfg(test)]
+            {
+                *lock_cache(&PARSES).entry(path.to_owned()).or_default() += 1;
+            }
+            serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| ReadError::Corrupt(e.to_string()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ReadError::Unreadable(e)),
     }
+}
+
+/// A missing or blank file is an empty store; anything else that does not parse is an error.
+fn load_checked_at(path: &Path) -> Result<TodoFile, ReadError> {
+    Ok(read_store_at(path)?.unwrap_or_default())
 }
 
 /// `todos.lock` held for as long as the session lives (best effort, like every mutator).
@@ -392,7 +564,7 @@ impl Session {
 
 /// Unlocked, checked read for display paths.
 pub(crate) fn read_checked_at(path: &Path) -> Result<TodoFile, ReadError> {
-    load_checked_at(path)
+    cached_file_at(path).map(Arc::unwrap_or_clone)
 }
 
 /// Normalize a project key/text pair for storage; `None` when unusable.
@@ -411,12 +583,12 @@ pub fn list(project: &str) -> Vec<TodoEntry> {
 
 /// Full snapshot: project key → entries (GUI window / project selector).
 pub fn all() -> HashMap<String, Vec<TodoEntry>> {
-    snapshot().projects
+    snapshot_at(&todos_file()).projects.clone()
 }
 
 /// Read pending todos and execution history together from the local store.
 pub(crate) fn snapshot() -> TodoFile {
-    load_at(&todos_file())
+    Arc::unwrap_or_clone(snapshot_at(&todos_file()))
 }
 
 /// A todo found by its id alone. A reference in a message names a todo, not the project directory it
@@ -524,11 +696,26 @@ impl TodoFile {
 /// The todo a reference names, wherever it sits on this Mac; the copy of the project `near` (the one
 /// whose message names it) comes first.
 pub fn locate_near(id: &str, near: Option<&str>) -> Option<Located> {
-    snapshot().locate_near(id, near)
+    snapshot_at(&todos_file()).locate_near(id, near)
 }
 
 pub fn cleanup_attachment_orphans() {
-    let data = load_at(&todos_file());
+    // Keep the lock through deletion so a writer cannot add a reference during the sweep.
+    let _guard = match crate::file_lock::FileLock::exclusive(&todos_lock()) {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("askhuman: skipping todo attachment cleanup: cannot lock store: {error}");
+            return;
+        }
+    };
+    let data = match read_store_at(&todos_file()) {
+        Ok(Some(data)) => data,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("askhuman: skipping todo attachment cleanup: {error}");
+            return;
+        }
+    };
     let mut referenced = std::collections::HashSet::new();
     for attachment in data
         .projects
@@ -626,6 +813,21 @@ pub fn add_with_attachments(
     )
 }
 
+/// Take a fresh preflight under the lock, then release it before staging files.
+fn pending_for_edit_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    id: &str,
+) -> Result<TodoEntry, UpdateError> {
+    let _guard = lock_at(lock).ok_or(UpdateError::Persist)?;
+    load_checked_at(path)
+        .map_err(|_| UpdateError::Persist)?
+        .pending_entry(project, id)
+        .cloned()
+        .ok_or(UpdateError::NotFound)
+}
+
 /// Atomically save GUI text and attachment edits with optimistic concurrency checks.
 #[allow(clippy::too_many_arguments)]
 pub fn update_with_attachments(
@@ -638,11 +840,13 @@ pub fn update_with_attachments(
     add_paths: &[String],
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
+    let (path, lock) = (todos_file(), todos_lock());
+    let current = pending_for_edit_at(&path, &lock, project, id)?;
     update_with_attachments_at(
-        &todos_file(),
-        &todos_lock(),
+        &path,
+        &lock,
         project,
-        id,
+        &current,
         expected_text,
         expected_attachment_ids,
         text,
@@ -691,10 +895,7 @@ pub fn update_attachment_ids_at(
     now_ms: u64,
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
-    let current = list_at(path, project)
-        .into_iter()
-        .find(|entry| entry.id == id)
-        .ok_or(UpdateError::NotFound)?;
+    let current = pending_for_edit_at(path, lock, project, id)?;
     let remove: std::collections::HashSet<&str> =
         remove_attachment_ids.iter().map(String::as_str).collect();
     if remove.iter().any(|id| {
@@ -720,7 +921,7 @@ pub fn update_attachment_ids_at(
         path,
         lock,
         project,
-        id,
+        &current,
         &current.text,
         &expected_ids,
         &current.text,
@@ -734,7 +935,12 @@ pub fn update_attachment_ids_at(
 
 /// 1-based list index of `id` in the project's pending queue, if present.
 pub fn index_of(project: &str, id: &str) -> Option<usize> {
-    list(project).iter().position(|e| e.id == id).map(|i| i + 1)
+    snapshot_at(&todos_file())
+        .projects
+        .get(project.trim())?
+        .iter()
+        .position(|e| e.id == id)
+        .map(|i| i + 1)
 }
 
 /// Remove one entry by id. Returns whether it existed.
@@ -807,24 +1013,20 @@ pub fn prepare_delivery_consistent(
     const MAX_ATTEMPTS: usize = 3;
 
     for _ in 0..MAX_ATTEMPTS {
-        let snapshot = list(project)
-            .into_iter()
-            .find(|entry| entry.id == todo_id)
-            .map(|entry| entry.attachments);
-        let delivery = crate::todo_attachments::prepare_delivery(
-            todo_id,
-            expected,
-            snapshot.as_deref(),
-            request_id,
-        );
+        let file = load_at(&todos_file());
+        let snapshot = file
+            .pending_entry(project, todo_id)
+            .map(|entry| entry.attachments.as_slice());
+        let delivery =
+            crate::todo_attachments::prepare_delivery(todo_id, expected, snapshot, request_id);
 
         let _guard = lock_at(&todos_lock());
-        let latest = load_at(&todos_file())
-            .projects
-            .get(project.trim())
-            .and_then(|entries| entries.iter().find(|entry| entry.id == todo_id))
-            .map(|entry| entry.attachments.clone());
-        if latest.as_ref() == snapshot.as_ref() {
+        let latest = load_at(&todos_file());
+        if latest
+            .pending_entry(project, todo_id)
+            .map(|entry| entry.attachments.as_slice())
+            == snapshot
+        {
             return delivery;
         }
         drop(_guard);
@@ -848,7 +1050,7 @@ pub fn prepare_delivery_consistent(
 // ===== Path-parameterized implementations (unit-testable without touching the real home) =====
 
 pub fn list_at(path: &Path, project: &str) -> Vec<TodoEntry> {
-    load_at(path)
+    snapshot_at(path)
         .projects
         .get(project.trim())
         .cloned()
@@ -910,8 +1112,8 @@ pub fn add_with_attachments_at(
         staged.rollback_committed();
         return Err(AddError::Persist);
     }
-    // Defense in depth: never claim success unless the entry is readable back.
-    if !list_at(path, &project).iter().any(|e| e.id == entry.id) {
+    // Verify the bytes on disk independently of the snapshot published by store_at.
+    if load_at(path).pending_entry(&project, &entry.id).is_none() {
         return Err(AddError::Persist);
     }
     Ok(entry)
@@ -922,7 +1124,7 @@ fn update_with_attachments_at(
     path: &Path,
     lock: &Path,
     project: &str,
-    id: &str,
+    snapshot: &TodoEntry,
     expected_text: &str,
     expected_attachment_ids: &[String],
     text: &str,
@@ -932,25 +1134,24 @@ fn update_with_attachments_at(
     now_ms: u64,
     cwd: &Path,
 ) -> Result<TodoEntry, UpdateError> {
-    let text = text.trim().to_string();
+    let id = snapshot.id.as_str();
+    let text = text.trim();
     if text.is_empty() {
         return Err(UpdateError::EmptyText);
     }
-
-    let snapshot = list_at(path, project)
-        .into_iter()
-        .find(|entry| entry.id == id)
-        .ok_or(UpdateError::NotFound)?;
     // Refuse before copying any file; the check is repeated under the lock that writes.
     if let Some(refusal) = added_by.and_then(|actor| snapshot.refusal_for(actor, now_ms)) {
         return Err(UpdateError::Refused(refusal));
     }
-    let snapshot_ids: Vec<String> = snapshot
-        .attachments
-        .iter()
-        .map(|attachment| attachment.id.clone())
-        .collect();
-    if snapshot.text != expected_text || snapshot_ids != expected_attachment_ids {
+    let matches_edit = |entry: &TodoEntry| {
+        entry.text == expected_text
+            && entry
+                .attachments
+                .iter()
+                .map(|attachment| &attachment.id)
+                .eq(expected_attachment_ids)
+    };
+    if !matches_edit(snapshot) {
         return Err(UpdateError::Conflict);
     }
     let keep: std::collections::HashSet<&str> =
@@ -969,18 +1170,12 @@ fn update_with_attachments_at(
         .filter(|attachment| keep.contains(attachment.id.as_str()))
         .cloned()
         .collect();
-    let removed: Vec<crate::todo_attachments::TodoAttachment> = snapshot
-        .attachments
-        .iter()
-        .filter(|attachment| !keep.contains(attachment.id.as_str()))
-        .cloned()
-        .collect();
     let mut staged = crate::todo_attachments::stage_attachments(id, add_paths, &kept, cwd)
         .map_err(|error| UpdateError::Attachment((&error).into()))?;
     staged.record_added_by(added_by);
 
-    let _guard = lock_at(lock);
-    let mut data = load_at(path);
+    let _guard = lock_at(lock).ok_or(UpdateError::Persist)?;
+    let mut data = load_checked_at(path).map_err(|_| UpdateError::Persist)?;
     let entry = data
         .projects
         .get_mut(project.trim())
@@ -989,20 +1184,28 @@ fn update_with_attachments_at(
     if let Some(refusal) = added_by.and_then(|actor| entry.refusal_for(actor, now_ms)) {
         return Err(UpdateError::Refused(refusal));
     }
-    let current_ids: Vec<String> = entry
-        .attachments
-        .iter()
-        .map(|attachment| attachment.id.clone())
-        .collect();
-    if entry.text != expected_text || current_ids != expected_attachment_ids {
+    if !matches_edit(entry) {
         return Err(UpdateError::Conflict);
+    }
+    if let Some(actor) = added_by {
+        let removed_ids: Vec<_> = expected_attachment_ids
+            .iter()
+            .filter(|id| !keep.contains(id.as_str()))
+            .cloned()
+            .collect();
+        crate::todo_command::authorize_removal(actor, entry, &removed_ids)
+            .map_err(|_| UpdateError::Conflict)?;
     }
 
     staged
         .commit_files()
         .map_err(|error| UpdateError::Attachment((&error).into()))?;
-    entry.text = text;
-    entry.attachments = kept;
+    entry.text = text.to_string();
+    // IDs can stay the same while metadata changes. Retain and clean up the locked versions.
+    let removed: Vec<_> = entry
+        .attachments
+        .extract_if(.., |attachment| !keep.contains(attachment.id.as_str()))
+        .collect();
     entry.attachments.extend(staged.attachments.clone());
     let updated = entry.clone();
     if !store_at(path, data) {
@@ -1324,7 +1527,7 @@ fn take_impl<E>(
 }
 
 pub fn history_at(path: &Path, project: &str) -> Vec<DoneTodoEntry> {
-    let mut entries = load_at(path)
+    let mut entries = snapshot_at(path)
         .history
         .get(project.trim())
         .cloned()
@@ -1501,17 +1704,9 @@ pub fn release_at(
 
 /// Let go of every claim `matches` picks (a conversation ended, say). Returns how many.
 pub fn release_claims_where(path: &Path, lock: &Path, matches: impl Fn(&Claim) -> bool) -> usize {
-    // The daemon asks every few seconds and there is usually nothing to let go of: look before taking
-    // the lock and writing.
-    if !load_at(path)
-        .projects
-        .values()
-        .flatten()
-        .any(|entry| entry.claim.as_ref().is_some_and(&matches))
-    {
+    let Some(_guard) = lock_at(lock) else {
         return 0;
-    }
-    let _guard = lock_at(lock);
+    };
     let mut data = load_at(path);
     let mut released = 0;
     for entry in data.projects.values_mut().flatten() {
@@ -1536,21 +1731,14 @@ pub fn renew_claims_where(
     now_ms: u64,
     lease_ms: u64,
 ) -> usize {
-    // Most calls renew nothing: look before taking the lock and writing.
     let due = |claim: &Claim| {
         claim.is_live(now_ms)
             && matches(claim)
             && claim.lease_until_ms.saturating_sub(now_ms) < lease_ms / 2
     };
-    if !load_at(path)
-        .projects
-        .values()
-        .flatten()
-        .any(|entry| entry.claim.as_ref().is_some_and(due))
-    {
+    let Some(_guard) = lock_at(lock) else {
         return 0;
-    }
-    let _guard = lock_at(lock);
+    };
     let mut data = load_at(path);
     let mut renewed = 0;
     for claim in data
@@ -1767,6 +1955,255 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn unlocked_readers_share_one_parse_and_keep_disconnected_projects() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let path = todos_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"projects":{"/p":[{"id":"a","text":"pending"}],
+                            "/disconnected":[{"id":"b","text":"local"}]},
+                "history":{"/p":[{"id":"c","text":"first"},{"id":"d","text":"last"}]}}"#,
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert_eq!(list_at(&path, "/p")[0].id, "a"));
+            scope.spawn(|| assert_eq!(history_at(&path, "/p")[0].id, "d"));
+        });
+        for _ in 0..2 {
+            assert_eq!(list_at(&path, "/p")[0].id, "a");
+            assert_eq!(history_at(&path, "/p")[0].id, "d");
+            let mut owned = snapshot();
+            assert_eq!(owned.history["/p"][0].id, "c");
+            owned.projects.clear();
+            assert_eq!(all()["/disconnected"][0].id, "b");
+            assert_eq!(locate_near("b", None).unwrap().project(), "/disconnected");
+            assert!(open_questions_at(&path).is_empty());
+        }
+        assert_eq!(parse_count(&path), 1);
+    }
+
+    #[test]
+    fn local_commits_publish_immediately_but_writers_and_sync_read_the_disk() {
+        let t = TempStore::new();
+        let path = t.file();
+        let entry = add_at(&path, &t.lock(), "/p", "one").unwrap();
+        let first = snapshot_at(&path);
+        assert_eq!(first.projects["/p"][0].text, "one");
+        assert_eq!(parse_count(&path), 1, "add read-back");
+
+        set_text_at(&path, &t.lock(), "/p", &entry.id, "two").unwrap();
+        assert_eq!(list_at(&path, "/p")[0].text, "two");
+        assert_eq!(first.projects["/p"][0].text, "one");
+        assert_eq!(parse_count(&path), 2, "fresh locked mutation");
+
+        {
+            let session = Session::open(&path, &t.lock());
+            let mut file = session.read().unwrap();
+            assert_eq!(parse_count(&path), 3, "fresh sync read");
+            file.projects.get_mut("/p").unwrap()[0].text = "new".into();
+            assert!(session.write(file));
+        }
+        assert_eq!(list_at(&path, "/p")[0].text, "new");
+        assert_eq!(parse_count(&path), 3);
+    }
+
+    #[test]
+    fn a_poisoned_cache_is_discarded_once_and_can_be_repopulated() {
+        let cache = Mutex::new(HashMap::from([(PathBuf::from("file"), 1)]));
+        let panic = std::panic::catch_unwind(|| {
+            let _guard = lock_cache(&cache);
+            panic!("interrupted cache fill");
+        });
+        assert!(panic.is_err() && cache.is_poisoned());
+        assert!(lock_cache(&cache).is_empty());
+        assert!(!cache.is_poisoned());
+        lock_cache(&cache).insert(PathBuf::from("file"), 2);
+        assert_eq!(lock_cache(&cache)[Path::new("file")], 2);
+    }
+
+    #[test]
+    fn a_change_in_ctime_or_generation_alone_invalidates_the_revision() {
+        let t = TempStore::new();
+        let path = t.file();
+        std::fs::write(&path, r#"{"projects":{"/p":[{"id":"a","text":"disk"}]}}"#).unwrap();
+        assert_eq!(list_at(&path, "/p")[0].text, "disk");
+        let fingerprint = FileFingerprint::of(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&path).unwrap();
+            assert_eq!(
+                fingerprint.changed_ns,
+                i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())
+            );
+        }
+        // Model a one-nanosecond difference without depending on the filesystem clock resolution.
+        let older = FileFingerprint {
+            changed_ns: fingerprint.changed_ns - 1,
+            ..fingerprint
+        };
+        let current = StoreRevision(fingerprint, 0);
+        for stale in [StoreRevision(older, 0), StoreRevision(fingerprint, 1)] {
+            assert_ne!(stale.to_string(), current.to_string());
+            {
+                let mut cache = lock_cache(&STORES);
+                cache
+                    .get_mut(&path)
+                    .unwrap()
+                    .snapshot
+                    .as_mut()
+                    .unwrap()
+                    .revision = stale;
+            }
+            replace_cached_contents(&path, TodoFile::default());
+            assert_eq!(list_at(&path, "/p")[0].text, "disk");
+        }
+        assert_eq!(parse_count(&path), 3);
+    }
+
+    #[test]
+    fn claim_maintenance_and_attachment_preflight_ignore_a_stale_snapshot() {
+        let t = TempStore::new();
+        let path = t.file();
+        let todo = claimed_todo(&t, "disk", &agent("s1"));
+        replace_cached_contents(&path, TodoFile::default());
+        assert!(list_at(&path, "/p").is_empty());
+        assert_eq!(
+            renew_claims_where(
+                &path,
+                &t.lock(),
+                |_| true,
+                T + DEFAULT_LEASE_MS - 1,
+                DEFAULT_LEASE_MS
+            ),
+            1
+        );
+        replace_cached_contents(&path, TodoFile::default());
+        assert_eq!(release_claims_where(&path, &t.lock(), |_| true), 1);
+        replace_cached_contents(&path, TodoFile::default());
+        let updated =
+            update_attachment_ids_at(&path, &t.lock(), "/p", &todo.id, &[], &[], None, T, &t.dir)
+                .unwrap();
+        assert_eq!(updated.text, "disk");
+        assert!(updated.claim.is_none());
+    }
+
+    #[test]
+    fn cleanup_requires_a_readable_locked_store_and_uses_its_references() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(sandbox.path());
+        let path = todos_file();
+        let lock = todos_lock();
+        image::RgbaImage::new(4, 4)
+            .save(sandbox.path().join("photo.png"))
+            .unwrap();
+        let todo = add_with_attachments("/p", "photo", None, &["photo.png".into()], sandbox.path())
+            .unwrap();
+        take_at(&path, &lock, "/p", &[todo.id], 1);
+        let attachment = &todo.attachments[0];
+        let managed = Path::new(&attachment.path);
+        let thumb = Path::new(attachment.thumbnail_path.as_ref().unwrap());
+        let orphan = managed.with_file_name("orphan.txt");
+        std::fs::write(&orphan, "old").unwrap();
+        for file in [managed, thumb, &orphan] {
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        }
+
+        replace_cached_contents(&path, TodoFile::default());
+        assert!(history_at(&path, "/p").is_empty());
+        cleanup_attachment_orphans();
+        assert!(managed.exists() && thumb.exists());
+        assert!(!orphan.exists());
+
+        for invalid in ["{broken", "  "] {
+            std::fs::write(&path, invalid).unwrap();
+            cleanup_attachment_orphans();
+            assert!(managed.exists() && thumb.exists());
+        }
+        std::fs::remove_file(&path).unwrap();
+        cleanup_attachment_orphans();
+        assert!(managed.exists() && thumb.exists());
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        cleanup_attachment_orphans();
+        assert!(managed.exists() && thumb.exists());
+    }
+
+    #[test]
+    fn an_edit_keeps_the_attachment_metadata_read_at_commit() {
+        let _env = crate::development::testkit::process_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(sandbox.path());
+        std::fs::write(sandbox.path().join("file.txt"), "data").unwrap();
+        let mut preflight =
+            add_with_attachments("/p", "task", None, &["file.txt".into()], sandbox.path()).unwrap();
+        let attachment = preflight.attachments[0].clone();
+        let ids = [attachment.id.clone()];
+        preflight.attachments[0].name = "stale.txt".into();
+        let updated = update_with_attachments_at(
+            &todos_file(),
+            &todos_lock(),
+            "/p",
+            &preflight,
+            "task",
+            &ids,
+            "edited",
+            &ids,
+            &[],
+            None,
+            T,
+            sandbox.path(),
+        )
+        .unwrap();
+        assert_eq!(updated.attachments, [attachment]);
+    }
+
+    #[test]
+    fn external_edits_replacements_and_removal_invalidate_the_snapshot() {
+        let t = TempStore::new();
+        let path = t.file();
+        let write = |path: &Path, text: &str, seconds| {
+            let json = serde_json::json!({"projects": {"/p": [{"id": "a", "text": text}]}});
+            std::fs::write(path, json.to_string()).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        write(&path, "one", 100);
+        assert_eq!(list_at(&path, "/p")[0].text, "one");
+        write(&path, "two", 200);
+        assert_eq!(list_at(&path, "/p")[0].text, "two");
+        #[cfg(unix)]
+        {
+            // Same length and mtime, different inode.
+            let replacement = path.with_extension("tmp");
+            write(&replacement, "new", 200);
+            std::fs::rename(replacement, &path).unwrap();
+            assert_eq!(list_at(&path, "/p")[0].text, "new");
+        }
+        std::fs::write(&path, "broken").unwrap();
+        assert!(list_at(&path, "/p").is_empty());
+        assert!(matches!(read_checked_at(&path), Err(ReadError::Corrupt(_))));
+        write(&path, "back", 300);
+        assert_eq!(list_at(&path, "/p")[0].text, "back");
+        std::fs::remove_file(&path).unwrap();
+        assert!(list_at(&path, "/p").is_empty());
     }
 
     #[test]

@@ -68,7 +68,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const frame = ref<HTMLIFrameElement | null>(null);
-const documentUrl = ref<string>();
+const documentUrl = ref<string | null>();
 const inlineHeight = ref(HTML_INLINE_DEFAULT_HEIGHT);
 const findEnabled = computed(() => props.enableFind ?? props.mode === "panel");
 const loadSeq = ref(0);
@@ -126,7 +126,7 @@ function focusAnnotation(id: string) {
 const findClient = createHtmlFindClient({
   target: () => frame.value?.contentWindow ?? null,
   nonce: () => activeNonce,
-  enabled: () => findEnabled.value,
+  enabled: () => findEnabled.value && !!activeNonce,
   onKey: (key) => emit("findKey", key),
 });
 const { find, findGo, findClear, findSelection } = findClient;
@@ -154,7 +154,7 @@ async function rebuildDocument(seq: number) {
     inlineHeight.value = HTML_INLINE_DEFAULT_HEIGHT;
   }
   const theme = effectiveColorScheme.value;
-  const html = buildSandboxedHtmlDocument({
+  const html = () => buildSandboxedHtmlDocument({
     source: props.source,
     theme,
     nonce,
@@ -167,6 +167,13 @@ async function rebuildDocument(seq: number) {
   const { url, token } = await registerSandboxUrl(html, htmlSandboxRegister, convertFileSrc);
   if (!mounted || seq !== loadSeq.value) {
     if (token) void htmlSandboxRelease(token).catch(() => {});
+    return;
+  }
+  if (!url) {
+    activeNonce = "";
+    pendingSelection = undefined;
+    findClient.findClear();
+    documentUrl.value = null;
     return;
   }
   activeToken = token;
@@ -263,7 +270,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <pre v-if="documentUrl === null">{{ source }}</pre>
   <iframe
+    v-else
     ref="frame"
     class="html-sandbox-frame"
     :class="[mode === 'inline' ? 'is-inline' : 'is-panel', { 'is-seamless': presentation === 'seamless' }]"

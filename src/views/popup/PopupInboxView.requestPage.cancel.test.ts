@@ -761,6 +761,7 @@ describe("canceling a real mixed request page", () => {
       await seed(q);
       await qField().setValue("keep my answer");
       await visible().get(".attachment").trigger("click");
+      await vi.dynamicImportSettled();
       await flushPromises();
       expect(previews().slice(-1)[0]).toMatchObject({ requestId: "q", index: 0 });
       await clickCancel();

@@ -60,9 +60,10 @@ async function mountHistory() {
   await flushPromises(); await flushPromises();
   return wrapper;
 }
-function publish(layout: { revision: number; side: "closed" | "right" | "inside"; mainWidth: number }) {
+async function publish(layout: { revision: number; side: "closed" | "right" | "inside"; mainWidth: number }) {
   mocks.listeners.get("history-preview-layout")!({ payload: { mainHeight: 620, ...layout } });
-  return nextTick();
+  await nextTick();
+  await vi.dynamicImportSettled();
 }
 function click(target: Element, detail = 1) {
   target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
@@ -101,6 +102,7 @@ describe("history window attachment panel", () => {
 
     click(view.get(".attachment").element);
     await flushPromises();
+    await vi.dynamicImportSettled();
     expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_layout", expect.objectContaining({ requestId: "history:e1", open: true }));
     // The geometry the window's controller answers with is what the page lays out by (here the mock's 600).
     expect(view.get(".history-shell").attributes("style")).toContain("grid-template-columns: 600px 6px minmax(0, 1fr)");

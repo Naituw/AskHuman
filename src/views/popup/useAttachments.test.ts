@@ -48,7 +48,7 @@ function key(el: HTMLElement, value: string, extra: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...extra });
   el.dispatchEvent(event); return event;
 }
-async function settle() { for (let i=0; i<30; i++) await Promise.resolve(); }
+async function settle() { await vi.dynamicImportSettled(); }
 function focusInsidePreview() {
   const panel = document.createElement("div"); panel.className = "attachment-preview";
   const close = document.createElement("button"); panel.appendChild(close); document.body.appendChild(panel); close.focus();

@@ -4,7 +4,7 @@
 // provides them, the pages inject what they need), and where the window is lives in one route
 // (settings/nav.ts) that the sidebar, search, deep links and in-page links all assign to. The bar over
 // the page (SettingsBar) and the one floating tip belong to the window rather than to any page.
-import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { applyLanguage, widenLocaleToFull } from "../i18n";
 import { getSettings } from "../lib/ipc";
@@ -12,21 +12,8 @@ import { isMac } from "../lib/platform";
 import { applyTheme } from "../lib/theme";
 import type { ThemeMode, UiLanguage } from "../lib/types";
 import { createSettingsContext } from "./settings/context";
-import { routeAddress } from "./settings/nav";
+import { resolveSettingsTarget, routeAddress, type SettingsRoute } from "./settings/nav";
 import { mountLoads } from "./settings/pageData";
-import AboutPage from "./settings/pages/AboutPage.vue";
-import AgentPage from "./settings/pages/AgentPage.vue";
-import AgentsHubPage from "./settings/pages/AgentsHubPage.vue";
-import AwayPage from "./settings/pages/AwayPage.vue";
-import GeneralPage from "./settings/pages/GeneralPage.vue";
-import PreferenceSyncPage from "./settings/pages/PreferenceSyncPage.vue";
-import ImChannelPage from "./settings/pages/ImChannelPage.vue";
-import IosPage from "./settings/pages/IosPage.vue";
-import LabsPage from "./settings/pages/LabsPage.vue";
-import OverviewPage from "./settings/pages/OverviewPage.vue";
-import PopupPage from "./settings/pages/PopupPage.vue";
-import RemoteHubPage from "./settings/pages/RemoteHubPage.vue";
-import TasksPage from "./settings/pages/TasksPage.vue";
 import SettingsBar from "./settings/SettingsBar.vue";
 import SettingsOverlays from "./settings/SettingsOverlays.vue";
 import SettingsSearchResults from "./settings/SettingsSearchResults.vue";
@@ -46,14 +33,13 @@ const ctx = createSettingsContext(initial && {
   onNavigate: () => { detail.value = true; },
   restart: () => emit("restart"),
 });
-const { config, route, limits, everydayIntegrationsReadOnly, secretsPresent, searchActive, searchQuery, savedTick } = ctx;
+const { config, route: requestedRoute, limits, everydayIntegrationsReadOnly, secretsPresent, searchActive, searchQuery, savedTick } = ctx;
 
 const showResults = computed(() => searchActive.value && searchQuery.value.trim() !== "");
 
 let ready = false;
 let disposed = false;
 function followTarget(address: string) {
-  ctx.closeSearch();
   void ctx.goTo(address);
 }
 watch(() => props.embedded, target => {
@@ -63,30 +49,100 @@ watch(searchActive, active => {
   if (initial && active) detail.value = false;
 });
 
-const page = computed<Component>(() => {
-  const { page, child } = route.value;
+function lazyPage(load: () => Promise<{ default: Component }>) {
+  // Use the resolved component directly, so the first render cannot be an async placeholder.
+  // The module loader shares successful imports without retaining a rejected promise here.
+  return async () => (await load()).default;
+}
+
+const pages = {
+  AboutPage: lazyPage(() => import("./settings/pages/AboutPage.vue")),
+  AgentPage: lazyPage(() => import("./settings/pages/AgentPage.vue")),
+  AgentsHubPage: lazyPage(() => import("./settings/pages/AgentsHubPage.vue")),
+  AwayPage: lazyPage(() => import("./settings/pages/AwayPage.vue")),
+  GeneralPage: lazyPage(() => import("./settings/pages/GeneralPage.vue")),
+  PreferenceSyncPage: lazyPage(() => import("./settings/pages/PreferenceSyncPage.vue")),
+  ImChannelPage: lazyPage(() => import("./settings/pages/ImChannelPage.vue")),
+  IosPage: lazyPage(() => import("./settings/pages/IosPage.vue")),
+  LabsPage: lazyPage(() => import("./settings/pages/LabsPage.vue")),
+  OverviewPage: lazyPage(() => import("./settings/pages/OverviewPage.vue")),
+  PopupPage: lazyPage(() => import("./settings/pages/PopupPage.vue")),
+  RemoteHubPage: lazyPage(() => import("./settings/pages/RemoteHubPage.vue")),
+  TasksPage: lazyPage(() => import("./settings/pages/TasksPage.vue")),
+};
+
+function pageFor({ page, child }: SettingsRoute) {
   switch (page) {
     case "overview":
-      return OverviewPage;
+      return pages.OverviewPage;
     case "general":
-      return child ? PreferenceSyncPage : GeneralPage;
+      return child ? pages.PreferenceSyncPage : pages.GeneralPage;
     case "popup":
-      return PopupPage;
+      return pages.PopupPage;
     case "away":
-      return AwayPage;
+      return pages.AwayPage;
     case "agents":
-      return child ? AgentPage : AgentsHubPage;
+      return child ? pages.AgentPage : pages.AgentsHubPage;
     case "remote":
-      if (!child) return RemoteHubPage;
-      if (child === "ios") return IosPage;
-      if (child === "tasks") return TasksPage;
-      return ImChannelPage;
+      if (!child) return pages.RemoteHubPage;
+      if (child === "ios") return pages.IosPage;
+      if (child === "tasks") return pages.TasksPage;
+      return pages.ImChannelPage;
     case "labs":
-      return LabsPage;
+      return pages.LabsPage;
     case "about":
-      return AboutPage;
+      return pages.AboutPage;
   }
+}
+
+// Domain loads follow the requested route immediately. The sidebar, bar and mounted page
+// keep their old route together until the new chunk (including its CSS) is ready. In
+// particular an Agent or channel page must never read another page's child id.
+const route = shallowRef(requestedRoute.value);
+ctx.route = computed({ get: () => route.value, set: next => { requestedRoute.value = next; } });
+const page = shallowRef<Component>();
+const pageFailed = ref(false);
+let mountedAddress = "";
+function onPageMounted() {
+  mountedAddress = routeAddress(route.value);
+  ctx.pageMounted(mountedAddress);
+}
+watch(showResults, searching => {
+  if (searching) mountedAddress = "";
 });
+
+// Start the initial chunk alongside getSettings. Limits learned from the config can
+// supersede that first request before the window has ever shown a page.
+const openingNavigation = ctx.navigation.value;
+const initialTarget = resolveSettingsTarget(initial?.address ?? new URLSearchParams(window.location.search).get("tab") ?? "");
+function retryPage() {
+  if (ctx.navigation.value === openingNavigation && initialTarget) return ctx.openTarget(initialTarget, ctx.closeSearch);
+  return ctx.retryNavigation();
+}
+
+watch([ctx.navigation, () => routeAddress(requestedRoute.value)], async ([generation, address], _, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
+  const next = requestedRoute.value;
+  ctx.beginPageMount();
+  pageFailed.value = false;
+  if (!config.value) page.value = undefined;
+  let component: Component;
+  try {
+    component = await pageFor(next)();
+  } catch (error) {
+    if (!current) return;
+    ctx.pageLoadFailed();
+    pageFailed.value = true;
+    if (initial && !page.value) emit("loadFailed", String(error));
+    return;
+  }
+  if (!current || generation !== ctx.navigation.value) return;
+  page.value = component;
+  route.value = next;
+  ctx.pageLoaded();
+  if (address === mountedAddress) ctx.pageMounted(address);
+}, { immediate: true, flush: "sync" });
 
 // The "i" of a row explains itself in one bubble drawn over the page.
 const mainEl = ref<HTMLElement | null>(null);
@@ -193,19 +249,26 @@ onMounted(async () => {
   }
   // The page being opened, plus the window's own status (the sidebar's update count and the overview
   // are built from it) which starts in the background whatever page opens.
-  const opening = ctx.runLoads(mountLoads(route.value, limits.value));
+  const opening = ctx.runLoads(mountLoads(requestedRoute.value, limits.value));
   // An address with an element (and an action) in the URL: wait for the page's data, then go.
-  const raw = initial?.address ?? new URLSearchParams(window.location.search).get("tab") ?? "";
-  if (raw.includes("#")) await opening;
+  if (initialTarget?.element) await opening;
   if (disposed) return;
   ready = true;
   if (props.embedded && props.embedded !== initial) followTarget(props.embedded.address);
-  else if (raw.includes("#")) await ctx.goTo(raw);
+  else if (initialTarget?.element && openingNavigation === ctx.navigation.value) {
+    // The initial route is already loading. Wait for its mount without starting a second import.
+    ctx.jumpElement.value = initialTarget.element;
+    await ctx.gotoSettingsTarget(initialTarget.element, undefined, initialTarget.action, openingNavigation);
+  }
 });
 </script>
 
 <template>
-  <div v-if="config" class="sx" :class="{ 'sx-embedded': embedded, 'sx-detail': embedded && detail, 'sx-searching': embedded && showResults }">
+  <div v-if="pageFailed" role="alert">
+    {{ $t("popup.settingsPanel.loadError") }}
+    <button type="button" @click="retryPage">{{ $t("popup.settingsPanel.retry") }}</button>
+  </div>
+  <div v-if="config && page" class="sx" :class="{ 'sx-embedded': embedded, 'sx-detail': embedded && detail, 'sx-searching': embedded && showResults }">
     <SettingsSidebar />
     <main
       ref="mainEl"
@@ -221,7 +284,7 @@ onMounted(async () => {
         <div class="sx-page">
           <SetupBanner />
           <SettingsSearchResults v-if="showResults" />
-          <component :is="page" v-else :key="routeAddress(route)" />
+          <component :is="page" v-else :key="routeAddress(route)" @vue:mounted="onPageMounted" />
         </div>
       </div>
       <div ref="tipEl" class="sx-tip" :class="{ on: tip.on }" :style="{ left: `${tip.left}px`, top: `${tip.top}px` }" role="tooltip" aria-hidden="true">

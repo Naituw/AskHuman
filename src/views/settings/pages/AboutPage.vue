@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // About and updates: the version, whether a newer one exists, applying it (automatically where
 // the platform allows, by hand where it does not), and the release notes.
+import { defineAsyncComponent, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import RenderedMarkdown from "../../../components/RenderedMarkdown.vue";
 import BrandBadge from "../../setup/BrandBadge.vue";
 import { useSettingsContext } from "../context";
 import SCallout from "../shell/SCallout.vue";
@@ -10,6 +10,7 @@ import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
 import SRow from "../shell/SRow.vue";
 
+const RenderedMarkdown = defineAsyncComponent(() => import("../../../components/RenderedMarkdown.vue"));
 const { t } = useI18n();
 const {
   appVersion,
@@ -22,6 +23,7 @@ const {
   updateError,
   updateProgress,
   notesHtml,
+  loadUpdateNotes,
   currentNotesOpen,
   currentNotesHtml,
   currentNotesLoading,
@@ -35,6 +37,8 @@ const {
   onNotesClick,
   restartSettingsNow,
 } = useSettingsContext();
+
+watch(updateInfo, loadUpdateNotes, { immediate: true });
 
 // A link that ends in `#check` (`about#about-version#check`, from the application menu's "Check for
 // Updates…") does what a click on "Check" does, which is a manual check that asks for a fresh answer.

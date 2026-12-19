@@ -352,6 +352,7 @@ describe("the navbar shortcuts of a remote popup", () => {
 
       // Synced chip opens the side panel under the mapped local synced project key (not origin path).
       syncedChip.element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await vi.dynamicImportSettled();
       await flushPromises();
       expect(calls("todos_get_ref")).toEqual([{ id: "td-synced", project: syncedKey }]);
       expect(wrapper.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(false);

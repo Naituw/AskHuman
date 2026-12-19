@@ -148,7 +148,15 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
             let _ = window.emit("popup-preview-copy-path", target);
         }
         "open" => {
-            let _ = crate::commands::open_path(window, file.path, Some(request_id.to_string()));
+            let request_id = request_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                if crate::commands::open_path(window.clone(), file.path, Some(request_id))
+                    .await
+                    .is_err()
+                {
+                    let _ = window.emit("popup-preview-action-failed", target);
+                }
+            });
         }
         "reveal" => {
             let path = file.path.clone();

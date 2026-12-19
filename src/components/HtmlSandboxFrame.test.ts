@@ -3,6 +3,7 @@ import { h, onMounted } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
 import type { HtmlTextPick, SandboxRenderEntry } from "../lib/htmlAnnotations";
+import * as htmlSandbox from "../lib/htmlSandbox";
 import type { HtmlFindHandle } from "../lib/htmlFind";
 import { applyTheme } from "../lib/theme";
 import HtmlSandboxFrame from "./HtmlSandboxFrame.vue";
@@ -174,6 +175,26 @@ describe("the theme of the mounted frame", () => {
 });
 
 describe("HtmlSandboxFrame in-page find", () => {
+  it("falls back to source and settles find when a bridge fails, then accepts a new document", async () => {
+    const { wrapper, frame, say, sent } = await mountFrame();
+    const pending = frame.find("foo", false, true, 0);
+    const build = vi.spyOn(htmlSandbox, "buildSandboxedHtmlDocument").mockRejectedValueOnce(new Error("chunk unavailable"));
+    await wrapper.setProps({ source: "<p>two</p>" });
+    await flushPromises();
+    build.mockRestore();
+    expect(wrapper.get("pre").text()).toBe("<p>two</p>");
+    expect(wrapper.find("iframe").exists()).toBe(false);
+    await expect(pending).resolves.toBeNull();
+    await expect(frame.find("two", false, true, 0)).resolves.toBeNull();
+    await wrapper.setProps({ source: "<p>three</p>" });
+    await flushPromises();
+    say({ type: "ah-html-find-ready", nonce: "nonce-3" });
+    expect(sent()).toHaveLength(0);
+    const fresh = frame.find("three", false, true, 0);
+    say({ type: "ah-html-find-result", nonce: "nonce-3", seq: sent()[0].seq, total: 1, current: 0 });
+    await expect(fresh).resolves.toEqual({ total: 1, current: 0 });
+  });
+
   it("holds a search until the document reports ready, then sends it once with the render's nonce", async () => {
     const { frame, say, sent } = await mountFrame();
     const pending = frame.find("foo", false, true, 0);

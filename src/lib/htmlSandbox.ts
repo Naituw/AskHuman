@@ -26,8 +26,6 @@
  *   shortcut keys with it (see `htmlFind.ts`).
  */
 
-import { buildAnnotatorBootstrap } from "./htmlAnnotations";
-import { buildFindBootstrap } from "./htmlFind";
 import { sandboxTokenDeclarations, type SandboxHostTokens } from "./htmlSandboxTokens";
 
 export const HTML_PREVIEW_MAX_BYTES = 256 * 1024;
@@ -332,23 +330,32 @@ function headInjection(options: SandboxBuildOptions): string {
   const scrollCap = seamless && options.measureHeight ? SEAMLESS_HEIGHT_LIMITS.max : null;
   // A seamless page has no paper, so it has no canvas to report.
   const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight, scrollCap, !seamless)}</script>`;
-  const annotator = options.enableAnnotator
-    ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce, options.enableAnnotator === "selection")}</script>`
-    : "";
-  const find = options.enableFind
-    ? `\n<script data-ah-sandbox-find>${buildFindBootstrap(options.nonce, options.theme)}</script>`
-    : "";
-  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}${themeStyle}\n${bridge}${annotator}${find}`;
+  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}${themeStyle}\n${bridge}`;
 }
 
 /**
  * Wrap raw HTML (either a full document or a fragment) with our offline CSP, theme tokens, and
  * bridge script placed ahead of any author markup or scripts.
  */
-export function buildSandboxedHtmlDocument(options: SandboxBuildOptions): string {
-  const source = options.source;
+export function buildSandboxedHtmlDocument(options: SandboxBuildOptions & { enableAnnotator?: false; enableFind?: false }): string;
+export function buildSandboxedHtmlDocument(options: SandboxBuildOptions): string | Promise<string>;
+export function buildSandboxedHtmlDocument(options: SandboxBuildOptions): string | Promise<string> {
   const injected = headInjection(options);
+  if (!options.enableAnnotator && !options.enableFind) return wrapDocument(options, injected);
+  return Promise.all([
+    options.enableAnnotator && import("./htmlAnnotations").then(m => m.buildAnnotatorBootstrap),
+    options.enableFind && import("./htmlFind").then(m => m.buildFindBootstrap),
+  ]).then(([annotate, find]) => {
+    const annotations = annotate
+      ? `\n<script data-ah-sandbox-annotator>${annotate(options.nonce, options.enableAnnotator === "selection")}</script>`
+      : "";
+    const search = find ? `\n<script data-ah-sandbox-find>${find(options.nonce, options.theme)}</script>` : "";
+    return wrapDocument(options, injected + annotations + search);
+  });
+}
 
+function wrapDocument(options: SandboxBuildOptions, injected: string): string {
+  const source = options.source;
   const headOpen = /<head\b[^>]*>/i.exec(source);
   if (headOpen) {
     const insertAt = headOpen.index + headOpen[0].length;
@@ -394,10 +401,17 @@ export function createSandboxDocumentUrl(documentHtml: string): string {
  * `script-src 'self'`). Falls back to a base64 `data:` URL outside Tauri (e.g. unit tests).
  */
 export async function registerSandboxUrl(
-  documentHtml: string,
+  document: string | Promise<string> | (() => string | Promise<string>),
   register: (html: string) => Promise<string>,
   toUrl: (token: string, scheme: string) => string,
 ): Promise<{ url: string; token: string | null }> {
+  let documentHtml: string;
+  try {
+    documentHtml = await (typeof document === "function" ? document() : document);
+  } catch {
+    // No wrapped document exists. The caller shows source and detaches its find client.
+    return { url: "", token: null };
+  }
   try {
     const token = await register(documentHtml);
     if (typeof token === "string" && token.trim()) {

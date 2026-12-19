@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import "../styles/markdown-link-icons.css";
 import {
   computed,
   nextTick,
@@ -149,7 +150,8 @@ function localLinkAt(event: Event): string | null {
 const KNOWN_TODO_STATES = new Set<TodoRefState>(["pending", "claimed", "waiting", "done", "gone"]);
 
 function todoRefAnchors(): HTMLAnchorElement[] {
-  return root.value ? Array.from(root.value.querySelectorAll<HTMLAnchorElement>("a[data-todo-ref]")) : [];
+  if (!root.value || !html.value.includes("data-todo-ref=")) return [];
+  return Array.from(root.value.querySelectorAll<HTMLAnchorElement>("a[data-todo-ref]"));
 }
 
 function setTodoRefClickable(anchor: HTMLAnchorElement, id: string, clickable: boolean): void {
@@ -185,21 +187,23 @@ let releaseTodoRefs: (() => void) | null = null;
 function watchTodoRefsInDom(): void {
   releaseTodoRefs?.();
   releaseTodoRefs = null;
+  const anchors = todoRefAnchors();
+  if (!anchors.length) return;
   if (canOpenTodo.value) {
-    const ids = todoRefAnchors().map((anchor) => anchor.getAttribute("data-todo-ref") ?? "").filter(Boolean);
+    const ids = anchors.map((anchor) => anchor.getAttribute("data-todo-ref") ?? "").filter(Boolean);
     if (ids.length) releaseTodoRefs = watchTodoRefs(ids);
   }
-  applyTodoRefs();
+  applyTodoRefs(anchors);
 }
 
 /** The state is drawn beside the label by CSS from `data-todo-state`; it is never part of the text. */
-function applyTodoRefs(): void {
+function applyTodoRefs(anchors = todoRefAnchors()): void {
   const states = todoRefStates.value;
   const remoteRefs = panel?.remoteTodoRefs?.value;
   const open = panel?.activeTodoId?.value ?? null;
   const interactiveHost = canOpenTodo.value;
   const remoteHost = isRemote.value;
-  for (const anchor of todoRefAnchors()) {
+  for (const anchor of anchors) {
     const id = anchor.getAttribute("data-todo-ref") ?? "";
     if (!interactiveHost) {
       setTodoRefClickable(anchor, id, false);
@@ -400,7 +404,7 @@ function installHtmlPreview(
     nonce = createSandboxNonce();
     const searchable = findable();
     const theme = effectiveColorScheme.value;
-    const doc = buildSandboxedHtmlDocument({
+    const doc = () => buildSandboxedHtmlDocument({
       source,
       theme,
       nonce,
@@ -423,6 +427,16 @@ function installHtmlPreview(
     void registerSandboxUrl(doc, htmlSandboxRegister, convertFileSrc).then(({ url, token }) => {
       if (cleanedUp || iframe !== el) {
         if (token) void htmlSandboxRelease(token).catch(() => {});
+        return;
+      }
+      if (!url) {
+        window.removeEventListener("message", onMessage);
+        find?.dispose();
+        find = null;
+        el.remove();
+        iframe = null;
+        showingSource = true;
+        syncMode();
         return;
       }
       registeredToken = token;
@@ -667,7 +681,7 @@ function toggleStandaloneManualHtmlPreview(
   const selection = inlineTextAction(wrapper, source);
   const searchable = findable();
   const theme = effectiveColorScheme.value;
-  const doc = buildSandboxedHtmlDocument({
+  const doc = () => buildSandboxedHtmlDocument({
     source,
     theme,
     nonce,
@@ -699,6 +713,13 @@ function toggleStandaloneManualHtmlPreview(
       if (token) void htmlSandboxRelease(token).catch(() => {});
       return;
     }
+    if (!url) {
+      const height = rootHeight();
+      cleanup();
+      syncButton(false);
+      announceUpdate(rootHeight() - height);
+      return;
+    }
     registeredToken = token;
     iframe.src = url;
   });
@@ -723,7 +744,8 @@ function toggleStandaloneManualHtmlPreview(
     }
   };
   window.addEventListener("message", onMessage);
-  embedCleanups.push(() => {
+  const cleanup = () => {
+    if (disposed) return;
     disposed = true;
     window.removeEventListener("message", onMessage);
     if (registeredToken) {
@@ -736,7 +758,8 @@ function toggleStandaloneManualHtmlPreview(
     pre.hidden = false;
     pre.removeAttribute("data-find-skip");
     wrapper.classList.remove("is-html-previewing");
-  });
+  };
+  embedCleanups.push(cleanup);
   announceUpdate(rootHeight() - before);
 }
 
@@ -746,6 +769,7 @@ let domMutatedSinceHtml = false;
 async function hydrateMermaid(forceReset = false): Promise<void> {
   const token = ++generation;
   wideBlockCleanup?.();
+  wideBlockCleanup = undefined;
   imageCleanup?.();
   imageCleanup = null;
   clearEmbedEffects();
@@ -761,18 +785,20 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
     element.innerHTML = currentHtml;
   }
   lastHydratedHtml = currentHtml;
-  Array.from(element.querySelectorAll<HTMLElement>("[data-html-preview]")).forEach((node, idx) => {
-    node.dataset.htmlBlockIndex = String(idx);
-  });
-  wideBlockCleanup = enhanceWideBlocks(element, {
-    t,
-    segment,
-    activateBlock: panel?.activateBlock,
-    announceUpdate,
-    onPreviewHtml: toggleStandaloneManualHtmlPreview,
-  });
-  hydrateHtmlPreviews(element);
-  applyActiveBlock();
+  if (currentHtml.includes("<pre") || currentHtml.includes("<table")) {
+    element.querySelectorAll<HTMLElement>("[data-html-preview]").forEach((node, idx) => {
+      node.dataset.htmlBlockIndex = String(idx);
+    });
+    wideBlockCleanup = enhanceWideBlocks(element, {
+      t,
+      segment,
+      activateBlock: panel?.activateBlock,
+      announceUpdate,
+      onPreviewHtml: toggleStandaloneManualHtmlPreview,
+    });
+    hydrateHtmlPreviews(element);
+    applyActiveBlock();
+  }
   if (!isRemote.value) imageCleanup = hydrateImages(element, {
     t, panel: !!panel, changed: () => announceUpdate(rootHeight() - lastAnnouncedHeight),
   });

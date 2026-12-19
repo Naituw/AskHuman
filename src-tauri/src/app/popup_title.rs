@@ -9,7 +9,8 @@
 //! a settings change, are decided here so there is a single owner and the language reset in
 //! `save_settings` cannot wipe the session title.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
 
@@ -20,11 +21,9 @@ const MAX_CHARS: usize = 120;
 
 /// The session title of the popup that is on screen. The shared popup window is reused across
 /// requests, so this is a single slot rather than per-request state.
-static SESSION_TITLE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-
-fn slot() -> &'static Mutex<Option<String>> {
-    SESSION_TITLE.get_or_init(|| Mutex::new(None))
-}
+static SESSION_TITLE: Mutex<Option<String>> = Mutex::new(None);
+// The only window accepted here is "popup". A language refresh supersedes its pending reads too.
+static POPUP_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Characters that must never reach a native title: control characters and the bidirectional
 /// overrides that could reorder the ` — AskHuman` suffix.
@@ -61,34 +60,53 @@ pub fn compose(app_title: &str, session: Option<&str>) -> String {
     }
 }
 
-fn current_title(lang: Lang) -> String {
-    let session = slot().lock().ok().and_then(|s| s.clone());
-    crate::development::window_title(&compose(i18n::tr(lang, "title.popup"), session.as_deref()))
+async fn apply_title(window: tauri::Window, generation: u64, lang: Lang) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app = window.app_handle().clone();
+    app.run_on_main_thread(move || {
+        if POPUP_GENERATION.load(Ordering::Relaxed) != generation {
+            let _ = tx.send(Ok(()));
+            return;
+        }
+        let session = SESSION_TITLE.lock().ok().and_then(|title| title.clone());
+        let title = compose(i18n::tr(lang, "title.popup"), session.as_deref());
+        let result = window.set_title(&crate::development::window_title(&title));
+        let _ = tx.send(result.map_err(|e| e.to_string()));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())?
 }
 
 /// Report the Agent session title of the popup that is on screen; `None` or a blank title means it
 /// has none. Only the popup window may call this.
 #[tauri::command]
-pub fn popup_set_session_title(window: tauri::Window, title: Option<String>) -> Result<(), String> {
+pub async fn popup_set_session_title(
+    window: tauri::Window,
+    title: Option<String>,
+) -> Result<(), String> {
     if window.label() != "popup" {
         return Err("only the popup window can set its session title".into());
     }
     let next = title.as_deref().and_then(normalize);
-    *slot()
-        .lock()
-        .map_err(|_| "popup title state is unavailable".to_string())? = next;
-    // Always apply, even when the stored title did not change: the window may have been recreated
-    // with the plain title while this process kept running, and re-setting the same text is free.
-    window
-        .set_title(&current_title(Lang::current()))
-        .map_err(|e| e.to_string())
+    let generation = {
+        let mut session = SESSION_TITLE
+            .lock()
+            .map_err(|_| "popup title state is unavailable".to_string())?;
+        *session = next;
+        POPUP_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+    };
+    let lang = tokio::task::spawn_blocking(Lang::current)
+        .await
+        .map_err(|e| e.to_string())?;
+    apply_title(window, generation, lang).await
 }
 
 /// Set the popup window's title again while keeping the session title; used after a settings
 /// change may have switched the interface language.
-pub fn refresh(app: &AppHandle, lang: Lang) {
+pub async fn refresh(app: &AppHandle, lang: Lang) {
     if let Some(window) = app.get_webview_window("popup") {
-        let _ = window.set_title(&current_title(lang));
+        let generation = POPUP_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = apply_title(window.as_ref().window(), generation, lang).await;
     }
 }
 
