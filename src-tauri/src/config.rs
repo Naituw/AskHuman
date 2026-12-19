@@ -1,6 +1,7 @@
 //! 应用配置：`~/.askhuman/config.json` 读写、默认值、容错解码。
 //! 读取时若新位置缺失则回退旧 `~/.humaninloop/config.json`（向后兼容）。
 
+use crate::agents::AgentKind;
 use crate::paths;
 use crate::secrets;
 use serde::{Deserialize, Serialize};
@@ -715,6 +716,13 @@ pub enum RexSessionMode {
 pub struct AgentTasksConfig {
     pub enabled: bool,
     pub permission_prompt: AgentTaskPermission,
+    /// Per-Agent custom CLI launch commands (machine-local; never synced across Macs).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_launch_commands",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub launch_commands: BTreeMap<AgentKind, String>,
     /// Preferred terminal for CLI Agent launches and popup "open in terminal".
     pub terminal: AgentTaskTerminal,
     /// How Rex sessions and tabs are managed when `terminal == Rex`.
@@ -723,11 +731,35 @@ pub struct AgentTasksConfig {
     pub cursor_max: CursorMaxConfig,
 }
 
+fn deserialize_launch_commands<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<AgentKind, String>, D::Error> {
+    let commands = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(commands
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let kind = AgentKind::parse(&key)?;
+            let command = value.as_str()?.to_owned();
+            Some((kind, command))
+        })
+        .collect())
+}
+
+impl AgentTasksConfig {
+    pub fn launch_command(&self, kind: AgentKind) -> Option<&str> {
+        self.launch_commands
+            .get(&kind)
+            .map(|command| command.trim())
+            .filter(|command| !command.is_empty())
+    }
+}
+
 impl Default for AgentTasksConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             permission_prompt: AgentTaskPermission::Ask,
+            launch_commands: BTreeMap::new(),
             terminal: AgentTaskTerminal::System,
             rex_session_mode: RexSessionMode::ByWorkspace,
             cursor_max: CursorMaxConfig::default(),
@@ -1140,6 +1172,22 @@ fn harden_to(path: &Path, mode: u32) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn launch_commands_ignore_unknown_agents_without_resetting_config() {
+        let config: AppConfig = serde_json::from_value(serde_json::json!({
+            "agentTasks": {
+                "enabled": true,
+                "launchCommands": {"pi": "pi --flag", "cursor-agent": null, "agy": 123, "codex": null}
+            }
+        }))
+        .unwrap();
+        assert!(config.agent_tasks.enabled);
+        assert_eq!(
+            config.agent_tasks.launch_commands,
+            BTreeMap::from([(AgentKind::Pi, "pi --flag".into())])
+        );
+    }
 
     #[test]
     fn popup_mode_defaults_for_old_config_and_roundtrips_independent() {

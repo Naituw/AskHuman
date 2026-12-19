@@ -143,7 +143,7 @@ pub fn directory_for(kind: AgentKind) -> Option<PathBuf> {
 }
 
 pub fn support(kind: AgentKind) -> Support {
-    let installed = crate::integrations::agent_launch::readiness(kind).executable;
+    let installed = crate::integrations::agent_launch::catalog_executable(kind);
     let reason = match kind {
         AgentKind::Cursor => Some("this Cursor adapter cannot isolate all global MCP and Hook sources; ordinary Dev verification remains available".to_string()),
         AgentKind::Antigravity => Some("Antigravity has no verified isolated native-session launcher; ordinary Dev verification remains available on supported platforms".to_string()),

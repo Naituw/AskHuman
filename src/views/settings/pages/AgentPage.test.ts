@@ -19,12 +19,21 @@ import AgentPage from "./AgentPage.vue";
 const useSettingsContext = vi.hoisted(() => vi.fn());
 
 vi.mock("../context", () => ({ useSettingsContext }));
-vi.mock("../CursorDesktopSettings.vue", () => ({ default: { template: '<div class="cursor-desktop-settings-stub" />' } }));
+vi.mock("../CursorDesktopSettings.vue", () => ({ default: { template: '<div class="cursor-desktop-settings-stub"><slot name="launch" /></div>' } }));
 vi.mock("../CursorMaxCard.vue", () => ({ default: { template: '<div class="cursor-max-stub" />' } }));
-vi.mock("../CodexDesktopSettings.vue", () => ({ default: { template: '<div class="codex-desktop-settings-stub" />' } }));
+vi.mock("../CodexDesktopSettings.vue", () => ({ default: { template: '<div class="codex-desktop-settings-stub"><slot name="launch" /></div>' } }));
 vi.mock("../PermissionRulesCard.vue", () => ({ default: { template: '<div class="permission-rules-stub" />' } }));
 vi.mock("../AntigravityDesktopSettings.vue", () => ({
-  default: { template: '<div class="antigravity-desktop-settings-stub" />' },
+  default: { template: '<div class="antigravity-desktop-settings-stub"><slot name="launch" /></div>' },
+}));
+vi.mock("../DshHostSettings.vue", () => ({
+  default: { template: '<div class="dsh-host-settings-stub"><slot name="launch" /></div>' },
+}));
+vi.mock("../AgentLaunchCommandRow.vue", () => ({
+  default: {
+    props: ["agent", "preferDesktop"],
+    template: '<div class="launch-command-row-stub" :data-agent="agent" :data-prefer-desktop="String(Boolean(preferDesktop))" />',
+  },
 }));
 vi.mock("../AgentProfilesSection.vue", () => ({ default: { template: '<div class="agent-profiles-section-stub" />' } }));
 
@@ -1044,6 +1053,30 @@ describe("AgentPage", () => {
     it("hands the manual integration to the page's own Agent", () => {
       const { context } = mountAgent("claude", modeStatus());
       expect(context.setPromptAgent).toHaveBeenCalledWith("claude");
+    });
+
+    it("renders the CLI launch command row for every Agent whenever tasks are supported", () => {
+      // Integrated dual-route Agent embeds the row inside its launch slot and reports desktop preference.
+      const agyMac = mountAgent("antigravity", modeStatus({ mode: "mcp" }));
+      const agyMacRow = agyMac.wrapper.get(".antigravity-desktop-settings-stub .launch-command-row-stub");
+      expect(agyMacRow.attributes("data-agent")).toBe("antigravity");
+      expect(agyMacRow.attributes("data-prefer-desktop")).toBe("true");
+
+      // Non-integrated dual-route Agent still exposes its own launch group so custom paths can be configured anytime.
+      const agyNone = mountAgent("antigravity", modeStatus({ mode: "none" }));
+      expect(agyNone.wrapper.get("#antigravity-launch .launch-command-row-stub").attributes("data-agent")).toBe("antigravity");
+
+      // CLI-only Agent renders a standalone launch group.
+      const claude = mountAgent("claude", modeStatus({ mode: "none" }));
+      expect(claude.wrapper.get("#claude-launch .launch-command-row-stub").attributes("data-agent")).toBe("claude");
+
+      // Unsupported platform (Linux) hides the CLI launch command row.
+      const unsupported = mountAgent("claude", modeStatus(), {
+        change: (context) => {
+          context.supportsAgentTasks.value = false;
+        },
+      });
+      expect(unsupported.wrapper.find(".launch-command-row-stub").exists()).toBe(false);
     });
 
     it("keeps what manual integration lacks behind the \"i\" of its title, not in a footer", () => {

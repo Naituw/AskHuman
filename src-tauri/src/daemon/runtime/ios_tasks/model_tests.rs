@@ -13,6 +13,10 @@ fn readiness(kind: AgentKind, ready: bool, executable: Option<&str>) -> AgentRea
         label: kind.label().to_string(),
         command: kind.as_str().to_string(),
         executable: executable.map(str::to_string),
+        custom_command_active: false,
+        custom_command_via_powershell: false,
+        custom_command_env_keys: Vec::new(),
+        custom_command_error: None,
         version: None,
         binary_ready: executable.is_some(),
         launch_supported: agent_launch::launch_supported(kind),
@@ -136,11 +140,128 @@ fn probes_of(readiness: Vec<AgentReadiness>, target: Option<LaunchTarget>) -> Ag
             antigravity,
             dsh,
         },
-        codex_runtime: target.and(runtime()),
     }
 }
 
+fn catalog_sources(probes: &AgentProbes) -> Vec<CatalogSource> {
+    catalog_routes(probes)
+        .into_iter()
+        .filter_map(|(kind, target)| {
+            let native = probes
+                .readiness
+                .iter()
+                .find(|item| item.kind == kind && !item.custom_command_active)?
+                .executable
+                .as_deref();
+            source::catalog_source(kind, target, native, runtime().as_ref())
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------- what the phone is offered
+
+#[cfg(unix)]
+#[test]
+fn custom_launch_without_a_native_cli_keeps_default_tasks_available_on_both_pickers() {
+    check_custom_pi_pickers(
+        "custom_launch_without_a_native_cli_keeps_default_tasks_available_on_both_pickers",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_wrapper_shadowing_the_native_cli_is_never_probed_by_readiness_fork_or_catalogs() {
+    check_custom_pi_pickers(
+        "pi_wrapper_shadowing_the_native_cli_is_never_probed_by_readiness_fork_or_catalogs",
+        true,
+    );
+}
+
+#[cfg(unix)]
+fn check_custom_pi_pickers(test: &str, shadows_native: bool) {
+    use crate::agents::task_options;
+    use crate::integrations::{agent_mode, agent_rules::AgentTarget};
+    use crate::onboarding::testutil;
+    use std::os::unix::fs::PermissionsExt;
+
+    if !testutil::in_child() {
+        return testutil::run_in_child(module_path!(), test);
+    }
+    let home = testutil::throwaway_home();
+    let shell = home.join("shell");
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nPATH=\"$HOME/bin:/usr/bin:/bin\" exec /bin/sh -c \"$2\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::env::set_var("SHELL", &shell);
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    let name = if shadows_native { "pi" } else { "my-pi" };
+    let wrapper = home.join("bin").join(name);
+    std::fs::write(&wrapper, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let kind = AgentKind::Pi;
+    let mut cfg = AppConfig::default();
+    cfg.agent_tasks
+        .launch_commands
+        .insert(kind, format!("~/bin/{name} --profile local"));
+    cfg.save_to(&crate::paths::config_file()).unwrap();
+    agent_mode::set(AgentTarget::Pi, agent_mode::Mode::Cli).unwrap();
+    let ready = agent_launch::readiness(kind);
+    assert!(ready.custom_command_active && ready.ready, "{ready:?}");
+    let (lookup, _) = agent_launch::lookup_with_login_path("pi");
+    if shadows_native {
+        assert_eq!(
+            lookup,
+            agent_launch::EnvLookup::Found(wrapper.to_string_lossy().into_owned())
+        );
+    } else {
+        assert_eq!(lookup, agent_launch::EnvLookup::Missing);
+    }
+    assert!(agent_launch::catalog_executable(kind).is_none());
+    assert!(agent_launch::fork_readiness(kind).ready);
+    let probes = probes_of(vec![ready], None);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let desktop = task_options::options(kind).await.unwrap();
+            assert!(!desktop.listed && desktop.models.is_empty());
+            let choice = task_options::validate(
+                kind,
+                LaunchTarget::Terminal,
+                home.to_str().unwrap(),
+                ModelChoice::default(),
+            )
+            .await
+            .unwrap();
+            let catalogs = fetch_catalogs(catalog_routes(&probes)).await;
+            let phone = agent_options(&probes, "ask", Lang::En, &catalogs);
+            assert!(phone[0].ready && phone[0].models.is_none());
+            let choice = resolve_pick(kind, None, &choice).await.unwrap();
+            assert!(choice.is_default());
+            let record = agent_launch::create_record_with_choice(
+                agent_launch::LaunchSource {
+                    channel: "ios".into(),
+                    target: String::new(),
+                },
+                &home,
+                kind,
+                LaunchPermission::AgentDefault,
+                "hello",
+                &[],
+                &[],
+                &choice,
+            )
+            .unwrap();
+            assert_eq!(record.executable, wrapper.to_string_lossy());
+            assert_eq!(record.prefix_args, ["--profile", "local"]);
+            assert!(!wrapper.with_extension("ran").exists());
+        });
+}
 
 #[test]
 fn only_an_agent_that_would_run_in_a_terminal_offers_a_mark() {
@@ -197,23 +318,44 @@ fn a_list_is_only_asked_for_agents_that_can_start() {
 
 #[test]
 fn a_list_is_read_from_the_executable_the_launch_would_use() {
-    let source = catalog_source(AgentKind::Pi, Some("/bin/pi"), None).unwrap();
+    let source =
+        source::catalog_source(AgentKind::Pi, LaunchTarget::Terminal, Some("/bin/pi"), None)
+            .unwrap();
     assert_eq!(source.executable, "/bin/pi");
     assert_eq!(source.codex_home, None);
-    assert!(catalog_source(AgentKind::Pi, None, None).is_none());
+    assert!(source::catalog_source(AgentKind::Pi, LaunchTarget::Terminal, None, None).is_none());
     // Codex goes through the runtime of its launch route, not through its terminal command.
-    let source = catalog_source(AgentKind::Codex, Some("/bin/codex"), runtime().as_ref()).unwrap();
+    let source = source::catalog_source(
+        AgentKind::Codex,
+        LaunchTarget::Desktop,
+        Some("/bin/codex"),
+        runtime().as_ref(),
+    )
+    .unwrap();
     assert_eq!(source.executable, "/app/codex");
     assert_eq!(source.codex_home, Some(PathBuf::from("/data/codex")));
-    assert!(catalog_source(AgentKind::Codex, Some("/bin/codex"), None).is_none());
+    assert!(source::catalog_source(
+        AgentKind::Codex,
+        LaunchTarget::Desktop,
+        Some("/bin/codex"),
+        None
+    )
+    .is_none());
 }
 
 #[test]
 fn antigravitys_list_comes_from_agy_when_there_is_one_and_from_the_aliases_when_not() {
-    let with_agy = catalog_source(AgentKind::Antigravity, Some("/bin/agy"), None).unwrap();
+    let with_agy = source::catalog_source(
+        AgentKind::Antigravity,
+        LaunchTarget::Desktop,
+        Some("/bin/agy"),
+        None,
+    )
+    .unwrap();
     assert_eq!(with_agy.executable, "/bin/agy");
     // The App route needs no `agy`: an empty executable stands for the documented aliases.
-    let without = catalog_source(AgentKind::Antigravity, None, None).unwrap();
+    let without =
+        source::catalog_source(AgentKind::Antigravity, LaunchTarget::Desktop, None, None).unwrap();
     assert_eq!(without.executable, "");
     assert_eq!(without.kind, AgentKind::Antigravity);
     assert_ne!(with_agy.cache_key(), without.cache_key());
@@ -283,8 +425,15 @@ fn an_antigravity_that_cannot_start_says_why_from_its_own_routes() {
 
 #[test]
 fn deepseek_harness_lists_models_through_a_host_and_needs_no_executable() {
-    let with_cli = catalog_source(AgentKind::Dsh, Some("/bin/dsh"), None).unwrap();
-    let without = catalog_source(AgentKind::Dsh, None, None).unwrap();
+    let with_cli = source::catalog_source(
+        AgentKind::Dsh,
+        LaunchTarget::Desktop,
+        Some("/bin/dsh"),
+        None,
+    )
+    .unwrap();
+    let without =
+        source::catalog_source(AgentKind::Dsh, LaunchTarget::Desktop, None, None).unwrap();
     // Nothing is run for the list, so the CLI makes no difference to where it is read from.
     assert_eq!(without.executable, "");
     assert_eq!(with_cli.executable, "");

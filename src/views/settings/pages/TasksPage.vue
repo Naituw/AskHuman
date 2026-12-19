@@ -26,7 +26,6 @@ import SSwitch from "../shell/SSwitch.vue";
 const { t } = useI18n();
 const ctx = useSettingsContext();
 const {
-  isMac,
   isWindows,
   limits,
   goTo,
@@ -131,13 +130,15 @@ const ISSUE_TEXT: Record<ReadinessIssue, string> = {
 /** The Agents whose new-task options are on their own pages, as links from here. */
 const launchAgents = computed(() => {
   if (limits.value.everydayIntegrationsReadOnly) return [];
-  const agents = [
+  return [
     { id: "cursor", name: "Cursor" },
+    { id: "claude", name: "Claude Code" },
     { id: "codex", name: "Codex" },
+    { id: "grok", name: "Grok" },
     { id: "antigravity", name: "Antigravity" },
+    { id: "pi", name: "Pi" },
     { id: "dsh", name: "DeepSeek Harness" },
   ];
-  return agents.filter((agent) => agent.id !== "codex" || unref(isMac));
 });
 </script>
 
@@ -268,7 +269,7 @@ const launchAgents = computed(() => {
                 type="button"
                 class="readiness-fix"
                 :aria-label="`${row.item.label}: ${t(ISSUE_TEXT[cond])}`"
-                :title="`${t(ISSUE_TEXT[cond])} · ${cond === 'binary' ? t('settings.agentTasks.openInstallDocs') : t('settings.agentTasks.goToSetting')}`"
+                :title="`${t(ISSUE_TEXT[cond])} · ${t('settings.agentTasks.goToSetting')}`"
                 :data-testid="`readiness-issue-${row.item.kind}-${cond}`"
                 @click="openReadinessIssue(row.item.kind, cond)"
               >

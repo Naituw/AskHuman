@@ -19,6 +19,7 @@ use super::parse::{
 };
 use super::AgentCatalog;
 use crate::agents::AgentKind;
+use crate::codex_desktop::LaunchTarget;
 
 /// How long a listing command may run.
 pub const LISTING_TIMEOUT: Duration = Duration::from_secs(8);
@@ -50,6 +51,60 @@ impl CatalogSource {
                 .unwrap_or_default()
         )
     }
+}
+
+/// Both task pickers and their validators use native probes only. The launch path may be
+/// a wrapper that starts a session even when asked for help or a model list.
+pub fn for_route(kind: AgentKind, target: LaunchTarget) -> Option<CatalogSource> {
+    let native = match (kind, target) {
+        (AgentKind::Dsh, _) | (AgentKind::Codex, LaunchTarget::Desktop) => None,
+        _ => crate::integrations::agent_launch::catalog_executable(kind),
+    };
+    let runtime = (kind == AgentKind::Codex)
+        .then(|| crate::codex_desktop::catalog_runtime(target, native.as_deref()))
+        .flatten();
+    catalog_source(kind, target, native.as_deref(), runtime.as_ref())
+}
+
+pub(crate) fn catalog_source(
+    kind: AgentKind,
+    target: LaunchTarget,
+    executable: Option<&str>,
+    codex_runtime: Option<&(PathBuf, PathBuf)>,
+) -> Option<CatalogSource> {
+    if kind == AgentKind::Codex {
+        let (executable, home) = codex_runtime?;
+        return Some(CatalogSource {
+            kind,
+            executable: executable.to_string_lossy().into_owned(),
+            codex_home: Some(home.clone()),
+        });
+    }
+    if kind == AgentKind::Dsh {
+        // A DeepSeek Harness lists its models itself, over the host link: no executable is run,
+        // so the CLI makes no difference to where the list is read from (the same source the
+        // New Task window uses, so both share one cached list).
+        return Some(CatalogSource {
+            kind,
+            executable: String::new(),
+            codex_home: None,
+        });
+    }
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) && target == LaunchTarget::Desktop
+    {
+        // The App route does not need the CLI binary: Antigravity offers its documented aliases,
+        // and Cursor 3.33+ Molten reads `ListModels` from `agent-host-daemon` when CLI is absent.
+        return Some(CatalogSource {
+            kind,
+            executable: executable.unwrap_or_default().to_string(),
+            codex_home: None,
+        });
+    }
+    Some(CatalogSource {
+        kind,
+        executable: executable?.to_string(),
+        codex_home: None,
+    })
 }
 
 /// The configuration files that say what "Default" is.

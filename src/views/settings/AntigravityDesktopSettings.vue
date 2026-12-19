@@ -304,6 +304,7 @@ onBeforeUnmount(() => {
     <SRow v-if="launchError">
       <template #desc><span class="sx-sub-err" role="alert">{{ launchError }}</span></template>
     </SRow>
+    <slot name="launch" />
   </SGroup>
 
   <SGroup id="antigravity-desktop" :title="t('settings.ui.agent.only', { agent: 'Antigravity' })">

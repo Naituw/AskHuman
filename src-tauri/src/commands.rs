@@ -4819,6 +4819,42 @@ pub async fn agent_task_readiness(
     .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn agent_launch_command_inspect(
+    kind: String,
+    command: String,
+) -> Result<crate::integrations::launch_command::LaunchCommandInspectResult, String> {
+    parse_agent_kind(&kind)?;
+    blocking_command(move || Ok(crate::integrations::launch_command::inspect(&command))).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchCommandTestResult {
+    pub executable: String,
+    pub terminal: String,
+}
+
+#[tauri::command]
+pub async fn agent_launch_command_test(
+    kind: String,
+    command: Option<String>,
+) -> Result<LaunchCommandTestResult, String> {
+    use crate::integrations::agent_launch;
+    let kind = parse_agent_kind(&kind)?;
+    blocking_command(move || {
+        let record = agent_launch::create_test_record(kind, command.as_deref())
+            .map_err(|error| error.to_string())?;
+        let terminal =
+            agent_launch::open_terminal_named(&record).map_err(|error| error.to_string())?;
+        Ok(LaunchCommandTestResult {
+            executable: record.executable,
+            terminal: terminal.into(),
+        })
+    })
+    .await
+}
+
 /// Status of optional terminal backends shown in Settings → Remote control → Agent tasks.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

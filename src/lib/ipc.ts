@@ -21,6 +21,8 @@ import type {
   AgentTaskReadiness,
   AgentTaskTerminalStatus,
   AgentTaskWorkspace,
+  LaunchCommandInspectResult,
+  LaunchCommandTestResult,
   AgentMode,
   AgentModeStatus,
   HistoryEntry,
@@ -351,6 +353,13 @@ export const agentTaskTerminalStatus = () =>
   invoke<AgentTaskTerminalStatus>("agent_task_terminal_status");
 export const agentTaskTestTerminal = () =>
   invoke<void>("agent_task_test_terminal");
+export const agentLaunchCommandInspect = (kind: AgentKind, command: string) =>
+  invoke<LaunchCommandInspectResult>("agent_launch_command_inspect", { kind, command });
+export const agentLaunchCommandTest = (kind: AgentKind, command?: string) =>
+  invoke<LaunchCommandTestResult>("agent_launch_command_test", {
+    kind,
+    ...(command !== undefined ? { command } : {}),
+  });
 /** The plan Cursor's own local data reports (read-only, beside the Max plan setting). */
 export const agentTaskCursorPlan = () =>
   invoke<"legacy" | "token-based" | "unknown">("agent_task_cursor_plan");

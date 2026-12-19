@@ -88,7 +88,7 @@ fn group_for(command: &str) -> Group {
         )
     {
         Group::History
-    } else if command.ends_with("_test")
+    } else if (command.ends_with("_test") && command != "agent_launch_command_test")
         || command.starts_with("ios_")
         || command.contains("_detect_")
         || matches!(
@@ -276,6 +276,8 @@ fn integration(invoke: Invoke<Wry>) -> bool {
         crate::commands::agent_task_workspace_hide,
         crate::commands::agent_task_workspace_forget,
         crate::commands::agent_task_readiness,
+        crate::commands::agent_launch_command_inspect,
+        crate::commands::agent_launch_command_test,
         crate::commands::agent_task_cursor_plan,
         crate::commands::agent_task_terminal_status,
         crate::commands::agent_task_test_terminal,

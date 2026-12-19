@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::cursor_max::{Hints, Target};
 use super::model_catalog::cache::{CatalogCache, CATALOG_TTL, FAILURE_RETRY};
-use super::model_catalog::source::{self, CatalogSource};
+use super::model_catalog::source;
 use super::model_catalog::{resolve_choice, AgentCatalog, ModelChoice};
 use super::AgentKind;
 use crate::codex_desktop::LaunchTarget;
@@ -48,44 +48,6 @@ pub struct TaskDefault {
 fn cache() -> &'static Arc<CatalogCache> {
     static CACHE: OnceLock<Arc<CatalogCache>> = OnceLock::new();
     CACHE.get_or_init(|| CatalogCache::new(CATALOG_TTL, FAILURE_RETRY))
-}
-
-/// Resolve the executable from the launch route, including an App-only Codex installation.
-fn catalog_source(kind: AgentKind, target: LaunchTarget) -> Option<CatalogSource> {
-    let readiness = crate::integrations::agent_launch::readiness(kind);
-    if kind == AgentKind::Codex {
-        let (executable, home) =
-            crate::codex_desktop::catalog_runtime(target, readiness.executable.as_deref())?;
-        return Some(CatalogSource {
-            kind,
-            executable: executable.to_string_lossy().into_owned(),
-            codex_home: Some(home),
-        });
-    }
-    if kind == AgentKind::Dsh {
-        // A DeepSeek Harness lists its models itself, over the host link: no executable is run,
-        // and the terminal route has nothing to list from until a host is connected.
-        return Some(CatalogSource {
-            kind,
-            executable: String::new(),
-            codex_home: None,
-        });
-    }
-    if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) && target == LaunchTarget::Desktop
-    {
-        // The App route does not need the CLI binary: Antigravity offers its documented aliases,
-        // and Cursor 3.33+ Molten reads `ListModels` directly from `agent-host-daemon`.
-        return Some(CatalogSource {
-            kind,
-            executable: readiness.executable.unwrap_or_default(),
-            codex_home: None,
-        });
-    }
-    Some(CatalogSource {
-        kind,
-        executable: readiness.executable?,
-        codex_home: None,
-    })
 }
 
 fn build(
@@ -133,7 +95,7 @@ fn build(
 pub async fn options(kind: AgentKind) -> Result<TaskOptions, String> {
     let (source, hints, target) = tokio::task::spawn_blocking(move || {
         let route = crate::codex_desktop::resolve_launch(kind, None, None).ok();
-        let source = route.and_then(|target| catalog_source(kind, target));
+        let source = route.and_then(|target| source::for_route(kind, target));
         let hints = (kind == AgentKind::Cursor).then(Hints::load).flatten();
         let target = if route == Some(LaunchTarget::Desktop) {
             Target::Desktop
@@ -169,7 +131,7 @@ pub async fn validate(
     if wanted.is_default() {
         return Ok(wanted);
     }
-    let source = tokio::task::spawn_blocking(move || catalog_source(kind, target))
+    let source = tokio::task::spawn_blocking(move || source::for_route(kind, target))
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| {

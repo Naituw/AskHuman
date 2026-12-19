@@ -400,6 +400,25 @@ fn render_text(
             yn(item.integration_ready),
             route,
         ));
+        if item.custom_command_active {
+            out.push_str("    custom=");
+            if item.custom_command_via_powershell {
+                out.push_str("PowerShell -File ");
+            }
+            out.push_str(
+                item.executable
+                    .as_deref()
+                    .or(item.custom_command_error.as_deref())
+                    .unwrap_or_default(),
+            );
+            if !item.custom_command_env_keys.is_empty() {
+                out.push_str(&format!(
+                    " env=[{}]",
+                    item.custom_command_env_keys.join(", ")
+                ));
+            }
+            out.push('\n');
+        }
     }
 
     let cursor = crate::cursor_desktop::status(&cfg.cursor_desktop);

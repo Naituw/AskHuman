@@ -1437,12 +1437,7 @@ pub(super) fn register_pending_launch_watch(
             kind: record.kind,
             cwd: record.cwd.clone(),
             task_sha256: record.task_sha256.clone(),
-            source_session_id: match &record.launch_mode {
-                crate::integrations::agent_launch::LaunchMode::New => None,
-                crate::integrations::agent_launch::LaunchMode::Fork { source_session_id } => {
-                    Some(source_session_id.clone())
-                }
-            },
+            source_session_id: record.launch_mode.source_session_id(),
             created_at: now_secs(),
         });
     let state = state.clone();

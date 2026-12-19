@@ -100,8 +100,6 @@ struct AgentProbes {
     /// Where a task started now would run, for the families with a route besides the CLI: Codex's
     /// App, Cursor's Agents window, Antigravity's App and a connected DeepSeek Harness.
     statuses: LaunchStatuses,
-    /// The Codex executable and data directory a task started now would run on.
-    codex_runtime: Option<(PathBuf, PathBuf)>,
 }
 
 fn probe_agents() -> AgentProbes {
@@ -109,17 +107,9 @@ fn probe_agents() -> AgentProbes {
     // stays "not ready" with a reason the user cannot act on.
     let readiness = agent_launch::launchable_readiness();
     let statuses = LaunchStatuses::read();
-    let terminal_codex = readiness
-        .iter()
-        .find(|item| item.kind == AgentKind::Codex)
-        .and_then(|item| item.executable.clone());
-    let codex_runtime = statuses.codex.target.and_then(|target| {
-        crate::codex_desktop::catalog_runtime(target, terminal_codex.as_deref())
-    });
     AgentProbes {
         readiness,
         statuses,
-        codex_runtime,
     }
 }
 
@@ -129,60 +119,12 @@ fn is_ready(item: &AgentReadiness, probes: &AgentProbes) -> bool {
     agent_start::startable(item, &probes.statuses)
 }
 
-/// Where the model list of `kind` is read from: the executable the launch would use. Codex is
-/// asked through the runtime of its launch route.
-fn catalog_source(
-    kind: AgentKind,
-    executable: Option<&str>,
-    codex_runtime: Option<&(PathBuf, PathBuf)>,
-) -> Option<CatalogSource> {
-    if kind == AgentKind::Codex {
-        let (executable, home) = codex_runtime?;
-        return Some(CatalogSource {
-            kind,
-            executable: executable.to_string_lossy().into_owned(),
-            codex_home: Some(home.clone()),
-        });
-    }
-    if kind == AgentKind::Dsh {
-        // A DeepSeek Harness lists its models itself, over the host link: no executable is run,
-        // so the CLI makes no difference to where the list is read from (the same source the
-        // New Task window uses, so both share one cached list).
-        return Some(CatalogSource {
-            kind,
-            executable: String::new(),
-            codex_home: None,
-        });
-    }
-    if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) {
-        // The App route does not need the CLI binary: Antigravity offers its documented aliases,
-        // and Cursor 3.33+ Molten reads `ListModels` from `agent-host-daemon` when CLI is absent.
-        return Some(CatalogSource {
-            kind,
-            executable: executable.unwrap_or_default().to_string(),
-            codex_home: None,
-        });
-    }
-    Some(CatalogSource {
-        kind,
-        executable: executable?.to_string(),
-        codex_home: None,
-    })
-}
-
-/// The model lists to ask for: one per Agent that can be started.
-fn catalog_sources(probes: &AgentProbes) -> Vec<CatalogSource> {
+/// Only ask for catalogs along routes that can start a task.
+fn catalog_routes(probes: &AgentProbes) -> Vec<(AgentKind, LaunchTarget)> {
     probes
         .readiness
         .iter()
-        .filter(|item| is_ready(item, probes))
-        .filter_map(|item| {
-            catalog_source(
-                item.kind,
-                item.executable.as_deref(),
-                probes.codex_runtime.as_ref(),
-            )
-        })
+        .filter_map(|item| Some((item.kind, agent_start::route(item, &probes.statuses)?)))
         .collect()
 }
 
@@ -191,23 +133,33 @@ fn catalog_cache() -> &'static Arc<CatalogCache> {
     CACHE.get_or_init(|| CatalogCache::new(CATALOG_TTL, FAILURE_RETRY))
 }
 
-/// The cached model lists of `sources`, each Agent asked at the same time. An Agent whose list is
+/// The cached model lists of `routes`, each Agent asked at the same time. An Agent whose list is
 /// not there in time (or never will be) is missing from the result.
-async fn fetch_catalogs(sources: Vec<CatalogSource>) -> HashMap<AgentKind, Arc<AgentCatalog>> {
+async fn fetch_catalogs(
+    routes: Vec<(AgentKind, LaunchTarget)>,
+) -> HashMap<AgentKind, Arc<AgentCatalog>> {
     let cache = catalog_cache();
-    let fetched = futures_util::future::join_all(sources.into_iter().map(|source| async move {
-        let kind = source.kind;
-        let key = source.cache_key();
-        let loader = source.clone();
-        let catalog = cache
-            .get(&key, OPTIONS_CATALOG_WAIT, move || source::load(&loader))
-            .await
-            // The list may be half an hour old; what "Default" means is read from the
-            // configuration as it is now.
-            .map(|catalog| Arc::new(source::refresh_default(&source, &catalog)));
-        (kind, catalog)
-    }))
-    .await;
+    let fetched =
+        futures_util::future::join_all(routes.into_iter().map(|(kind, target)| async move {
+            // With a custom launch, the native CLI lookup can still be cold. It shares
+            // the phone's catalog budget with the model listing.
+            let deadline = tokio::time::Instant::now() + OPTIONS_CATALOG_WAIT;
+            let lookup = tokio::task::spawn_blocking(move || source::for_route(kind, target));
+            let Ok(Ok(Some(source))) = tokio::time::timeout_at(deadline, lookup).await else {
+                return (kind, None);
+            };
+            let key = source.cache_key();
+            let loader = source.clone();
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let catalog = cache
+                .get(&key, remaining, move || source::load(&loader))
+                .await
+                // The list may be half an hour old; what "Default" means is read from the
+                // configuration as it is now.
+                .map(|catalog| Arc::new(source::refresh_default(&source, &catalog)));
+            (kind, catalog)
+        }))
+        .await;
     fetched
         .into_iter()
         .filter_map(|(kind, catalog)| Some((kind, catalog?)))
@@ -387,14 +339,13 @@ pub(super) async fn choices(state: &Arc<ServerState>) -> TaskChoices {
     let probes = probes.unwrap_or_else(|_| AgentProbes {
         readiness: Vec::new(),
         statuses: LaunchStatuses::read(),
-        codex_runtime: None,
     });
     if workspaces.is_empty() {
         return TaskChoices::blocked(mode, "noWorkspace");
     }
     // Only Agents that can be started get a model list; the lists come from the cache and are
     // asked for side by side, so the wait is spent once whatever the number of Agents.
-    let catalogs = fetch_catalogs(catalog_sources(&probes)).await;
+    let catalogs = fetch_catalogs(catalog_routes(&probes)).await;
     let mut agents = agent_options(&probes, mode, Lang::current(), &catalogs);
     if agents
         .iter()
@@ -672,14 +623,7 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         }
         let route = codex_desktop::resolve_launch(kind, None, None).map_err(|_| "agentNotReady")?;
         let source = want_source
-            .then(|| {
-                let executable = readiness.executable.as_deref();
-                let runtime = (kind == AgentKind::Codex)
-                    .then(|| codex_desktop::catalog_runtime(route, executable))
-                    .flatten();
-                // Cursor's model list comes from the CLI for both routes.
-                catalog_source(kind, executable, runtime.as_ref())
-            })
+            .then(|| source::for_route(kind, route))
             .flatten();
         Ok((route, source))
     })

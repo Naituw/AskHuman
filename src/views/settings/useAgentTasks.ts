@@ -241,11 +241,15 @@ export function useAgentTasks(
   }
 
   async function openReadinessIssue(kind: AgentKind, issue: ReadinessIssue) {
-    if (issue === "binary") {
+    if (issue === "binary" && core.everydayIntegrationsReadOnly.value) {
       await openPath(AGENT_INSTALL_DOCS[kind]);
       return;
     }
     nav.navigate({ page: "agents", child: kind });
+    if (issue === "binary") {
+      await nav.gotoSettingsTarget(`cli-command-${kind}`, `${kind}-launch`);
+      return;
+    }
     // The lifecycle row exists only in an integrated Agent's page; for any other Agent the person
     // lands on its integration group, where the integration mode is switched on first.
     await nav.gotoSettingsTarget(
@@ -279,9 +283,14 @@ export function useAgentTasks(
     }
   }
 
+  function agentReadiness(kind: AgentKind): AgentTaskReadiness | null {
+    return readiness.value.find((item) => item.kind === kind) ?? null;
+  }
+
   return {
     taskWorkspaces,
     taskReadiness,
+    agentReadiness,
     rexAvailable,
     taskSettingsBusy,
     taskSettingsMessage,
@@ -290,6 +299,7 @@ export function useAgentTasks(
     refreshAgentTaskSettings,
     ensureAgentTaskSettings,
     invalidateAgentReadiness,
+    ensureAgentReadiness,
     ensurePiReadiness,
     ensureCodexReadiness,
     agentTasksConfirmOpen,

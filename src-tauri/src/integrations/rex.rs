@@ -333,7 +333,7 @@ pub(crate) fn clean_tab_label(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// Derive a short Tab title for a `LaunchRecord` without including the Agent family name.
+/// Use the task or fork title, or identify the Agent being tested.
 pub(crate) fn tab_label_for_record(record: &LaunchRecord) -> String {
     let project = workspace_project_name(Path::new(&record.cwd));
     match &record.launch_mode {
@@ -350,6 +350,7 @@ pub(crate) fn tab_label_for_record(record: &LaunchRecord) -> String {
             }
         }
         LaunchMode::New => clean_tab_label(&record.task, &project),
+        LaunchMode::Test => format!("Test · {}", record.kind.label()),
     }
 }
 

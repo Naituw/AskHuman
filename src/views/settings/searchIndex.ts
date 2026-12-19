@@ -222,6 +222,15 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
       t("settings.integration.modeMcp"),
       t("settings.integration.modeNone"),
     ]);
+    if (limits.supportsAgentTasks) {
+      add(route, `cli-command-${id}`, `${name} · ${t("settings.agentTasks.launchCommand.title")}`, [
+        t("settings.agentTasks.launchCommand.tip"),
+        "launch command",
+        "custom command",
+        "启动命令",
+        "自定义命令",
+      ]);
+    }
     const facts = deps.agentFacts(id);
     if (!facts) continue;
     add(route, `collaboration-${id}`, t("settings.integration.collabAgentTitle", { agent: name }), [

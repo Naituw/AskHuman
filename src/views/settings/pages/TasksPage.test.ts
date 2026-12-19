@@ -192,7 +192,7 @@ describe("TasksPage: Agent readiness", () => {
     expect(binary.attributes("aria-label")).toBe("Pi: CLI unavailable");
     expect(lifecycle.attributes("aria-label")).toBe("Codex: Lifecycle tracking not ready");
     expect(integration.attributes("aria-label")).toBe("Codex: Integration unavailable");
-    expect(binary.attributes("title")).toBe("CLI unavailable · Open official installation guide");
+    expect(binary.attributes("title")).toBe("CLI unavailable · Go to the corresponding setting");
     expect(lifecycle.attributes("title")).toBe(
       "Lifecycle tracking not ready · Go to the corresponding setting",
     );
@@ -667,30 +667,35 @@ describe("TasksPage: the switch and the rest of the page", () => {
   });
 
   describe("how each Agent starts", () => {
-    it("links to the Agents whose new-task options are on their own pages", async () => {
+    it("links every Agent to its own new-task launch section", async () => {
       const { wrapper, api } = mountPage();
       await flushPromises();
 
       const group = wrapper.get("#task-launch");
       expect(group.findAll(".sx-row").map((row) => row.text())).toEqual([
         "Cursor",
+        "Claude Code",
         "Codex",
+        "Grok",
         "Antigravity",
+        "Pi",
         "DeepSeek Harness",
       ]);
       await wrapper.get('[data-testid="task-launch-cursor"]').trigger("click");
       expect(api.goTo).toHaveBeenLastCalledWith("agents/cursor#cursor-launch");
+      await wrapper.get('[data-testid="task-launch-claude"]').trigger("click");
+      expect(api.goTo).toHaveBeenLastCalledWith("agents/claude#claude-launch");
       await wrapper.get('[data-testid="task-launch-antigravity"]').trigger("click");
       expect(api.goTo).toHaveBeenLastCalledWith("agents/antigravity#antigravity-launch");
       await wrapper.get('[data-testid="task-launch-dsh"]').trigger("click");
       expect(api.goTo).toHaveBeenLastCalledWith("agents/dsh#dsh-launch");
     });
 
-    it("leaves Codex out where it has no desktop app, and everything out in a read-only build", async () => {
-      const off = mountPage(AGENTS, { mac: false });
+    it("keeps all Agents on non-Mac platforms (for CLI launch commands) and hides the list in read-only builds", async () => {
+      const nonMac = mountPage(AGENTS, { mac: false });
       await flushPromises();
-      expect(off.wrapper.find('[data-testid="task-launch-codex"]').exists()).toBe(false);
-      expect(off.wrapper.find('[data-testid="task-launch-cursor"]').exists()).toBe(true);
+      expect(nonMac.wrapper.find('[data-testid="task-launch-codex"]').exists()).toBe(true);
+      expect(nonMac.wrapper.find('[data-testid="task-launch-cursor"]').exists()).toBe(true);
 
       const readOnly = mountPage(AGENTS, { readOnly: true });
       await flushPromises();

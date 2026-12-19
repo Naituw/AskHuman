@@ -3,9 +3,10 @@
 //! IM data is stored in a private one-time record. AppleScript and the login shell only receive
 //! the absolute AskHuman executable plus an opaque UUID token.
 
+use super::launch_command::{self, CommandPlatform, LaunchCommandError, ResolvedLaunchCommand};
 use crate::agents::model_catalog::ModelChoice;
 use crate::agents::AgentKind;
-use crate::config::AgentTaskPermission;
+use crate::config::{AgentTaskPermission, AppConfig};
 use crate::integrations::agent_rules::{self, AgentTarget};
 use crate::integrations::mcp_config;
 use crate::integrations::{agent_lifecycle, agent_mode};
@@ -13,16 +14,16 @@ use crate::paths;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 #[cfg(test)]
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -80,9 +81,19 @@ pub enum LaunchPermission {
 pub enum LaunchMode {
     #[default]
     New,
+    Test,
     Fork {
         source_session_id: String,
     },
+}
+
+impl LaunchMode {
+    pub(crate) fn source_session_id(&self) -> Option<String> {
+        match self {
+            Self::New | Self::Test => None,
+            Self::Fork { source_session_id } => Some(source_session_id.clone()),
+        }
+    }
 }
 
 impl TryFrom<AgentTaskPermission> for LaunchPermission {
@@ -123,6 +134,14 @@ pub struct LaunchRecord {
     pub kind: AgentKind,
     pub permission: LaunchPermission,
     pub executable: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefix_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_launch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub powershell_executable: Option<String>,
     pub askhuman_executable: String,
     #[serde(default)]
     pub launch_mode: LaunchMode,
@@ -195,6 +214,89 @@ impl std::fmt::Display for MaxRequired {
 impl std::error::Error for MaxRequired {}
 
 impl LaunchRecord {
+    fn new(
+        source: LaunchSource,
+        cwd: &Path,
+        kind: AgentKind,
+        permission: LaunchPermission,
+        task: &str,
+        launch_mode: LaunchMode,
+        executable: String,
+    ) -> Result<Self> {
+        let created_at = epoch_secs();
+        Ok(Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            created_at,
+            expires_at: created_at + RECORD_TTL_SECS,
+            source,
+            task: task.into(),
+            task_sha256: sha256(task.as_bytes()),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            payload_sha256: String::new(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            kind,
+            permission,
+            executable,
+            prefix_args: Vec::new(),
+            launch_env: BTreeMap::new(),
+            custom_launch: false,
+            powershell_executable: None,
+            askhuman_executable: crate::development::routing::program_path()
+                .context("failed to resolve AskHuman executable")?
+                .to_string_lossy()
+                .into_owned(),
+            launch_mode,
+            model: None,
+            effort: None,
+            speed: None,
+            allow_max: None,
+        })
+    }
+
+    fn requires_v2(&self) -> bool {
+        self.custom_launch
+            || self.powershell_executable.is_some()
+            || !self.prefix_args.is_empty()
+            || !self.launch_env.is_empty()
+            || self.launch_mode == LaunchMode::Test
+    }
+
+    fn payload_sha256(&self) -> String {
+        let choice = self.choice();
+        let hash = if self.requires_v2() {
+            let payload = serde_json::to_vec(&(
+                "launch-v2",
+                &self.task,
+                &self.files,
+                &self.warnings,
+                &self.launch_mode,
+                &choice,
+                self.allow_max,
+                &self.executable,
+                &self.prefix_args,
+                &self.launch_env,
+                self.custom_launch,
+                &self.kind,
+                &self.permission,
+                &self.cwd,
+                &self.powershell_executable,
+            ))
+            .expect("launch payload serializes");
+            sha256(&payload)
+        } else {
+            payload_sha256(
+                &self.task,
+                &self.files,
+                &self.warnings,
+                &self.launch_mode,
+                &choice,
+                self.allow_max,
+            )
+        };
+        bind_development_hash(hash, &self.source)
+    }
+
     // Keep the canonical path for claim validation. Only the terminal and child need
     // the drive-letter spelling that cmd.exe accepts as its working directory.
     #[cfg(windows)]
@@ -226,6 +328,10 @@ pub struct AgentReadiness {
     pub label: String,
     pub command: String,
     pub executable: Option<String>,
+    pub custom_command_active: bool,
+    pub custom_command_via_powershell: bool,
+    pub custom_command_env_keys: Vec<String>,
+    pub custom_command_error: Option<String>,
     pub version: Option<String>,
     pub binary_ready: bool,
     pub lifecycle_ready: bool,
@@ -279,7 +385,7 @@ struct BinaryProbe {
 }
 
 struct ProbeCache {
-    values: HashMap<AgentKind, (Instant, BinaryProbe)>,
+    values: HashMap<AgentKind, CommandEntry<BinaryProbe>>,
     /// The latest probe per Agent that produced a usable executable. It outlives `values` so a
     /// later lookup that does not complete can fall back to it (see `recover`).
     last_good: HashMap<AgentKind, BinaryProbe>,
@@ -321,7 +427,7 @@ pub fn readiness(kind: AgentKind) -> AgentReadiness {
 }
 
 pub(crate) fn catalog_executable(kind: AgentKind) -> Option<String> {
-    binary_probe(kind, false)
+    native_binary_probe(kind, false)
         .lookup
         .executable()
         .map(str::to_owned)
@@ -345,28 +451,124 @@ pub fn readiness_fresh(kind: AgentKind) -> AgentReadiness {
     readiness_with(kind, true)
 }
 
+// Keep only the latest command per Agent so edits also evict previous environment values.
+struct CommandCache<T> {
+    entries: Mutex<HashMap<AgentKind, CommandEntry<T>>>,
+}
+
+struct CommandEntry<T> {
+    command: Option<String>,
+    at: Instant,
+    value: T,
+}
+
+impl<T: Clone> CommandCache<T> {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::default(),
+        }
+    }
+
+    fn forget_custom(&self, kind: AgentKind) {
+        let mut entries = self.entries.lock().unwrap();
+        if entries
+            .get(&kind)
+            .is_some_and(|entry| entry.command.is_some())
+        {
+            entries.remove(&kind);
+        }
+    }
+
+    fn probe(
+        &self,
+        kind: AgentKind,
+        command: Option<&str>,
+        force: bool,
+        probe: impl FnOnce() -> T,
+    ) -> T {
+        if !force {
+            if let Some(hit) = self.entries.lock().unwrap().get(&kind) {
+                if hit.command.as_deref() == command && hit.at.elapsed() < PROBE_CACHE_TTL {
+                    return hit.value.clone();
+                }
+            }
+        }
+        let value = probe();
+        self.entries.lock().unwrap().insert(
+            kind,
+            CommandEntry {
+                command: command.map(str::to_owned),
+                at: Instant::now(),
+                value: value.clone(),
+            },
+        );
+        value
+    }
+}
+
+type CustomProbe = Result<ResolvedLaunchCommand, LaunchCommandError>;
+
+static CUSTOM_PROBES: LazyLock<CommandCache<CustomProbe>> = LazyLock::new(CommandCache::new);
+static FORK_PROBES: LazyLock<CommandCache<ForkReadiness>> = LazyLock::new(CommandCache::new);
+
+fn custom_probe(kind: AgentKind, raw: Option<&str>, force: bool) -> Option<CustomProbe> {
+    let Some(raw) = raw else {
+        CUSTOM_PROBES.forget_custom(kind);
+        FORK_PROBES.forget_custom(kind);
+        return None;
+    };
+    Some(CUSTOM_PROBES.probe(kind, Some(raw), force, || {
+        launch_command::resolve_custom_command(raw)?.ok_or(LaunchCommandError::MissingExecutable)
+    }))
+}
+
 fn readiness_with(kind: AgentKind, force: bool) -> AgentReadiness {
-    let command = command_name(kind).to_string();
-    let probe = binary_probe(kind, force);
-    let executable = probe.lookup.executable().map(str::to_string);
+    let cfg = AppConfig::load_without_secrets();
+    readiness_for(kind, cfg.agent_tasks.launch_command(kind), force).0
+}
+
+/// Resolve once so a launch freezes the same command whose readiness was checked.
+fn readiness_for(
+    kind: AgentKind,
+    raw: Option<&str>,
+    force: bool,
+) -> (AgentReadiness, Option<ResolvedLaunchCommand>) {
+    let mut diagnostics = Vec::new();
+    let mut custom_command_error = None;
+    let mut custom = None;
+    let (executable, pi_version, codex_version) =
+        if let Some(result) = custom_probe(kind, raw, force) {
+            match result {
+                Ok(resolved) => custom = Some(resolved),
+                Err(error) => {
+                    custom_command_error = Some(error.to_string());
+                    diagnostics.push(format!("{} custom launch command: {error}", kind.label()));
+                }
+            }
+            (
+                custom.as_ref().map(|cmd| cmd.executable.clone()),
+                None,
+                None,
+            )
+        } else {
+            let probe = native_probe_excluding(kind, force, None);
+            diagnostics.extend(binary_diagnostic(kind, &probe.lookup, probe.pi_version));
+            (
+                probe.lookup.executable().map(str::to_owned),
+                probe.pi_version,
+                probe.codex_version,
+            )
+        };
+    let binary_ready = executable.is_some()
+        && (custom.is_some()
+            || kind != AgentKind::Pi
+            || pi_version.is_some_and(pi_version_supported));
     let lifecycle = agent_lifecycle::status(kind);
     let target = target(kind);
     let mode = agent_mode::current(target);
     let integration_ready = !integration_unavailable(target, mode);
-    let pi_version = (kind == AgentKind::Pi)
-        .then_some(probe.pi_version)
-        .flatten();
-    let codex_version = (kind == AgentKind::Codex)
-        .then_some(probe.codex_version)
-        .flatten();
-    let version_ready = kind != AgentKind::Pi || pi_version.is_some_and(pi_version_supported);
-    let binary_ready = executable.is_some() && version_ready;
     let lifecycle_ready =
         lifecycle.supported && lifecycle.enabled && lifecycle.installed && !lifecycle.outdated;
-    let mut diagnostics = Vec::new();
-    if !binary_ready {
-        diagnostics.extend(binary_diagnostic(kind, &probe.lookup, pi_version));
-    }
     if !lifecycle_ready {
         diagnostics.push(format!(
             "{} lifecycle tracking is missing or outdated",
@@ -379,11 +581,18 @@ fn readiness_with(kind: AgentKind, force: bool) -> AgentReadiness {
             kind.label()
         ));
     }
-    AgentReadiness {
+    let status = AgentReadiness {
         kind,
         label: kind.label().to_string(),
-        command,
+        command: command_name(kind).to_string(),
         executable,
+        custom_command_active: raw.is_some(),
+        custom_command_via_powershell: custom.as_ref().is_some_and(|cmd| cmd.via_powershell),
+        custom_command_env_keys: custom
+            .as_ref()
+            .map(|cmd| cmd.env.keys().cloned().collect())
+            .unwrap_or_default(),
+        custom_command_error,
         version: pi_version
             .or(codex_version)
             .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}")),
@@ -398,7 +607,8 @@ fn readiness_with(kind: AgentKind, force: bool) -> AgentReadiness {
             .then(|| super::codex_protocol::MINIMUM_VERSION.to_string()),
         protocol_supported: kind != AgentKind::Codex
             || super::codex_protocol::version_supported(codex_version),
-    }
+    };
+    (status, custom)
 }
 
 /// Why the Agent's CLI itself is not usable, or `None` when the binary side is fine. A lookup that
@@ -437,7 +647,7 @@ fn binary_diagnostic(
 /// `None` when Codex is not installed or its version cannot be read; callers treat that as
 /// "supported" so a probing failure never blocks the integration.
 pub fn codex_version() -> Option<(u64, u64, u64)> {
-    binary_probe(AgentKind::Codex, false).codex_version
+    native_binary_probe(AgentKind::Codex, false).codex_version
 }
 
 /// Cache the Grok feature probe without invoking Cursor or loading any agent session.
@@ -446,7 +656,7 @@ pub fn codex_version() -> Option<(u64, u64, u64)> {
 pub fn grok_version() -> Option<(u64, u64, u64)> {
     type VersionCache = Option<(String, Instant, Option<(u64, u64, u64)>)>;
     static CACHE: OnceLock<Mutex<VersionCache>> = OnceLock::new();
-    let probe = binary_probe(AgentKind::Grok, false);
+    let probe = native_binary_probe(AgentKind::Grok, false);
     let executable = probe.lookup.executable()?;
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
     if let Some((path, at, version)) = cache.as_ref() {
@@ -459,9 +669,23 @@ pub fn grok_version() -> Option<(u64, u64, u64)> {
     version
 }
 
-fn binary_probe(kind: AgentKind, force: bool) -> BinaryProbe {
+fn active_custom_executable(kind: AgentKind, force: bool) -> Option<String> {
+    let cfg = AppConfig::load_without_secrets();
+    custom_probe(kind, cfg.agent_tasks.launch_command(kind), force)?
+        .ok()
+        .map(|cmd| cmd.executable)
+}
+
+fn native_binary_probe(kind: AgentKind, force: bool) -> BinaryProbe {
+    let custom = active_custom_executable(kind, force);
+    native_probe_excluding(kind, force, custom.as_deref())
+}
+
+// A wrapper can have the native name on PATH. Key the probe by the excluded canonical
+// path too, so enabling or clearing an override takes effect even on a warm cache.
+fn native_probe_excluding(kind: AgentKind, force: bool, custom: Option<&str>) -> BinaryProbe {
     if !force {
-        if let Some(hit) = cached_probe(kind) {
+        if let Some(hit) = cached_probe(kind, custom) {
             return hit;
         }
     }
@@ -475,23 +699,37 @@ fn binary_probe(kind: AgentKind, force: bool) -> BinaryProbe {
     };
     let _guard = gate.lock().unwrap();
     if !force {
-        if let Some(hit) = cached_probe(kind) {
+        if let Some(hit) = cached_probe(kind, custom) {
             return hit;
         }
     }
-    let value = recover(kind, binary_probe_uncached(kind));
-    probe_cache()
-        .lock()
-        .unwrap()
-        .values
-        .insert(kind, (Instant::now(), value.clone()));
+    let shadowed =
+        |path: &str| custom.is_some_and(|wrapper| crate::path_identity::equivalent(path, wrapper));
+    let mut value = recover(kind, binary_probe_uncached(kind, shadowed));
+    // A failed lookup can recover an earlier executable. Apply the same exclusion to it.
+    if value.lookup.executable().is_some_and(shadowed) {
+        value = BinaryProbe {
+            lookup: Lookup::not_found(),
+            pi_version: None,
+            codex_version: None,
+        };
+    }
+    probe_cache().lock().unwrap().values.insert(
+        kind,
+        CommandEntry {
+            command: custom.map(str::to_owned),
+            at: Instant::now(),
+            value: value.clone(),
+        },
+    );
     value
 }
 
-fn cached_probe(kind: AgentKind) -> Option<BinaryProbe> {
+fn cached_probe(kind: AgentKind, custom: Option<&str>) -> Option<BinaryProbe> {
     let cache = probe_cache().lock().unwrap();
-    let (at, value) = cache.values.get(&kind)?;
-    (at.elapsed() < probe_ttl(kind, value)).then(|| value.clone())
+    let entry = cache.values.get(&kind)?;
+    (entry.command.as_deref() == custom && entry.at.elapsed() < probe_ttl(kind, &entry.value))
+        .then(|| entry.value.clone())
 }
 
 /// How long `probe` may be reused. An answer that does not settle anything (the lookup did not
@@ -550,7 +788,7 @@ fn recover(kind: AgentKind, fresh: BinaryProbe) -> BinaryProbe {
     }
 }
 
-fn binary_probe_uncached(kind: AgentKind) -> BinaryProbe {
+fn binary_probe_uncached(kind: AgentKind, shadowed: impl Fn(&str) -> bool) -> BinaryProbe {
     #[cfg(test)]
     {
         let harness = binary_probe_test_harness();
@@ -566,7 +804,10 @@ fn binary_probe_uncached(kind: AgentKind) -> BinaryProbe {
             }
         }
     }
-    let lookup = lookup_executable(command_name(kind));
+    let lookup = match lookup_executable(command_name(kind)) {
+        Lookup::Found(path) if shadowed(&path) => Lookup::not_found(),
+        lookup => lookup,
+    };
     let pi_version = (kind == AgentKind::Pi)
         .then(|| lookup.executable().and_then(detect_version))
         .flatten();
@@ -710,50 +951,30 @@ fn readiness_of(kinds: Vec<AgentKind>, force: bool) -> Vec<AgentReadiness> {
     })
 }
 
-/// Native fork capability is probed against the exact executable that will be stored in the
-/// launch record. Cursor Agent CLI has no supported fork surface in V1.
+/// A custom command can carry native fork arguments, but must never be run to discover them.
 pub fn fork_readiness(kind: AgentKind) -> ForkReadiness {
-    const CACHE_TTL: Duration = Duration::from_secs(60);
-    static CACHE: OnceLock<
-        Mutex<std::collections::HashMap<AgentKind, (std::time::Instant, ForkReadiness)>>,
-    > = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Some((at, value)) = cache.lock().unwrap().get(&kind) {
-        if at.elapsed() < CACHE_TTL {
-            return value.clone();
-        }
-    }
-    let value = fork_readiness_uncached(kind);
-    cache
-        .lock()
-        .unwrap()
-        .insert(kind, (std::time::Instant::now(), value.clone()));
-    value
+    let cfg = AppConfig::load_without_secrets();
+    fork_readiness_for(kind, cfg.agent_tasks.launch_command(kind))
 }
 
-fn fork_readiness_uncached(kind: AgentKind) -> ForkReadiness {
-    if kind == AgentKind::Antigravity {
+fn fork_unsupported_reason(kind: AgentKind) -> Option<&'static str> {
+    match kind {
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Pi => None,
+        AgentKind::Antigravity => Some("Antigravity has no native session fork"),
+        AgentKind::Cursor => Some("Cursor Agent CLI does not support native session fork"),
+        AgentKind::Dsh => Some("DeepSeek Harness has no command-line session fork"),
+    }
+}
+
+fn fork_readiness_for(kind: AgentKind, raw: Option<&str>) -> ForkReadiness {
+    if let Some(reason) = fork_unsupported_reason(kind) {
         return ForkReadiness {
             kind,
             ready: false,
-            diagnostics: vec!["Antigravity has no native session fork".into()],
+            diagnostics: vec![reason.into()],
         };
     }
-    if kind == AgentKind::Cursor {
-        return ForkReadiness {
-            kind,
-            ready: false,
-            diagnostics: vec!["Cursor Agent CLI does not support native session fork".into()],
-        };
-    }
-    if kind == AgentKind::Dsh {
-        return ForkReadiness {
-            kind,
-            ready: false,
-            diagnostics: vec!["DeepSeek Harness has no command-line session fork".into()],
-        };
-    }
-    let base = readiness(kind);
+    let (base, _) = readiness_for(kind, raw, false);
     if !base.ready {
         return ForkReadiness {
             kind,
@@ -761,23 +982,40 @@ fn fork_readiness_uncached(kind: AgentKind) -> ForkReadiness {
             diagnostics: base.diagnostics,
         };
     }
-    let Some(executable) = base.executable else {
-        return ForkReadiness {
-            kind,
-            ready: false,
-            diagnostics: vec!["Agent executable is unavailable".into()],
+    // Cache only the capability probe. A refreshed or disabled integration takes effect
+    // immediately even while the native help text is still cached.
+    FORK_PROBES.probe(kind, raw, false, || {
+        let executable = if base.custom_command_active {
+            native_probe_excluding(kind, false, base.executable.as_deref())
+                .lookup
+                .executable()
+                .map(str::to_owned)
+        } else {
+            base.executable
         };
-    };
+        match executable {
+            Some(executable) => native_fork_readiness(kind, &executable),
+            // The custom command is ready, and there is no native CLI to ask.
+            None => ForkReadiness {
+                kind,
+                ready: true,
+                diagnostics: Vec::new(),
+            },
+        }
+    })
+}
+
+fn native_fork_readiness(kind: AgentKind, executable: &str) -> ForkReadiness {
     let probe = match kind {
         AgentKind::Claude | AgentKind::Grok => {
-            probe_help(&executable, &["--help"]).is_some_and(|text| text.contains("--fork-session"))
+            probe_help(executable, &["--help"]).is_some_and(|text| text.contains("--fork-session"))
         }
-        AgentKind::Codex => probe_help(&executable, &["fork", "--help"]).is_some_and(|text| {
+        AgentKind::Codex => probe_help(executable, &["fork", "--help"]).is_some_and(|text| {
             text.contains("SESSION_ID") && text.to_ascii_lowercase().contains("fork")
         }),
         AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh => false,
         AgentKind::Pi => {
-            probe_help(&executable, &["--help"]).is_some_and(|text| text.contains("--fork"))
+            probe_help(executable, &["--help"]).is_some_and(|text| text.contains("--fork"))
         }
     };
     ForkReadiness {
@@ -1140,6 +1378,7 @@ fn create_record_internal(
     let limit = match launch_mode {
         LaunchMode::New => MAX_LAUNCH_PROMPT_CHARS,
         LaunchMode::Fork { .. } => MAX_TASK_CHARS,
+        LaunchMode::Test => unreachable!("test launches have no task"),
     };
     if task.chars().count() > limit {
         return Err(anyhow!("task exceeds {limit} characters"));
@@ -1163,7 +1402,13 @@ fn create_record_internal(
     // Before the (slow) readiness probe and before anything is written: a model that cannot run
     // without Max is refused here, for every entry point alike.
     let allow_max_record = decide_max(kind, &launch_mode, choice, allow_max)?;
-    let status = readiness(kind);
+    let cfg = AppConfig::load_without_secrets();
+    let raw = if source.channel == crate::development::session::SOURCE_CHANNEL {
+        None
+    } else {
+        cfg.agent_tasks.launch_command(kind)
+    };
+    let (status, custom) = readiness_for(kind, raw, false);
     if !status.ready {
         return Err(anyhow!(status.diagnostics.join("; ")));
     }
@@ -1171,49 +1416,27 @@ fn create_record_internal(
         .executable
         .ok_or_else(|| anyhow!("Agent executable unavailable"))?;
     if matches!(launch_mode, LaunchMode::Fork { .. }) {
-        let fork = fork_readiness(kind);
+        let fork = fork_readiness_for(kind, raw);
         if !fork.ready {
             return Err(anyhow!(fork.diagnostics.join("; ")));
         }
     }
-    let askhuman_executable = crate::development::routing::program_path()
-        .context("failed to resolve AskHuman executable")?
-        .to_string_lossy()
-        .to_string();
-    let created_at = epoch_secs();
-    let payload_hash = bind_development_hash(
-        payload_sha256(
-            task,
-            files,
-            warnings,
-            &launch_mode,
-            choice,
-            allow_max_record,
-        ),
-        &source,
-    );
-    let record = LaunchRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        created_at,
-        expires_at: created_at + RECORD_TTL_SECS,
+    let mut record = LaunchRecord::new(
         source,
-        task: task.to_string(),
-        task_sha256: sha256(task.as_bytes()),
-        files: files.to_vec(),
-        warnings: warnings.to_vec(),
-        payload_sha256: payload_hash,
-        cwd: cwd.to_string_lossy().to_string(),
+        &cwd,
         kind,
         permission,
-        executable,
-        askhuman_executable,
+        task,
         launch_mode,
-        model: choice.model.clone(),
-        effort: choice.effort.clone(),
-        speed: choice.speed,
-        allow_max: allow_max_record,
-    };
-    write_private_record(&record)?;
+        executable,
+    )?;
+    record.files = files.to_vec();
+    record.warnings = warnings.to_vec();
+    record.model = choice.model.clone();
+    record.effort = choice.effort.clone();
+    record.speed = choice.speed;
+    record.allow_max = allow_max_record;
+    let record = write_private_record(record, custom)?;
     if kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
         // `dsh web` takes no prompt: the task is written down for the host that is about to
         // start, and the daemon creates it there once the host has connected.
@@ -1295,53 +1518,82 @@ pub(crate) fn create_development_record(
         channel: crate::development::session::SOURCE_CHANNEL.into(),
         target: profile.id.clone(),
     };
-    let payload_hash = bind_development_hash(
-        payload_sha256(task, &[], &[], &mode, &ModelChoice::default(), None),
-        &source,
-    );
-    let now = epoch_secs();
-    let record = LaunchRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        created_at: now,
-        expires_at: now + RECORD_TTL_SECS,
+    let record = LaunchRecord::new(
         source,
-        task: task.into(),
-        task_sha256: sha256(task.as_bytes()),
-        files: Vec::new(),
-        warnings: Vec::new(),
-        payload_sha256: payload_hash,
-        cwd: profile.worktree.to_string_lossy().to_string(),
-        kind: profile.kind,
+        &profile.worktree,
+        profile.kind,
         permission,
-        executable: profile.executable.clone(),
-        askhuman_executable: crate::development::routing::program_path()?
-            .to_string_lossy()
-            .to_string(),
-        launch_mode: mode,
-        model: None,
-        effort: None,
-        speed: None,
-        allow_max: None,
+        task,
+        mode,
+        profile.executable.clone(),
+    )?;
+    write_private_record(record, None)
+}
+
+/// Start the CLI alone, even before tracking or integration has been configured.
+pub fn create_test_record(
+    kind: AgentKind,
+    raw_command_override: Option<&str>,
+) -> Result<LaunchRecord> {
+    let cfg;
+    let raw = match raw_command_override {
+        Some(raw) => raw,
+        None => {
+            cfg = AppConfig::load_without_secrets();
+            cfg.agent_tasks.launch_command(kind).unwrap_or_default()
+        }
     };
-    write_private_record(&record)?;
-    Ok(record)
+    // An explicitly cleared editor tests the native CLI even while the saved command
+    // still points at a wrapper. This is a launch, so no version probe is needed.
+    let custom = if raw.trim().is_empty() {
+        None
+    } else {
+        launch_command::resolve_custom_command(raw)?
+    };
+    let executable = match &custom {
+        Some(cmd) => cmd.executable.clone(),
+        None => lookup_executable(command_name(kind))
+            .executable()
+            .map(str::to_owned)
+            .ok_or_else(|| LaunchCommandError::ExecutableNotFound(command_name(kind).into()))?,
+    };
+    let cwd = match dirs::home_dir() {
+        Some(home) => home,
+        None => std::env::current_dir()?,
+    }
+    .canonicalize()
+    .context("failed to resolve test working directory")?;
+    let record = LaunchRecord::new(
+        LaunchSource {
+            channel: "gui-test".into(),
+            target: String::new(),
+        },
+        &cwd,
+        kind,
+        LaunchPermission::AgentDefault,
+        "",
+        LaunchMode::Test,
+        executable,
+    )?;
+    write_private_record(record, custom)
 }
 
 /// Open a new terminal window/tab for an existing launch record (Terminal.app or Rex on macOS).
 /// This never starts an Agent in the current process; the one-time helper in the new terminal
 /// claims the record first.
-#[cfg(target_os = "macos")]
 pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
+    open_terminal_named(record).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
     let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
     if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
         // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
         // focus the new tab and bring Rex to the front.
-        let focus = record.source.channel == "gui";
-        return crate::integrations::rex::open_task_terminal(
-            record,
-            agent_tasks.rex_session_mode,
-            focus,
-        );
+        let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
+        crate::integrations::rex::open_task_terminal(record, agent_tasks.rex_session_mode, focus)?;
+        return Ok("Rex");
     }
     let command = terminal_helper_command(&record.askhuman_executable, &record.id);
     // `do script <command>` can inject before a newly created login shell has finished enabling
@@ -1359,7 +1611,9 @@ tell application "Terminal"
   do script (item 1 of argv) in launchTab
 end tell
 end run"#;
-    let title = if record.source.channel == crate::development::session::SOURCE_CHANNEL {
+    let title = if record.launch_mode == LaunchMode::Test {
+        "Test · AskHuman"
+    } else if record.source.channel == crate::development::session::SOURCE_CHANNEL {
         "Dev · AskHuman"
     } else {
         "AskHuman"
@@ -1374,7 +1628,7 @@ end run"#;
     if !status.success() {
         return Err(anyhow!("Terminal.app rejected the launch request"));
     }
-    Ok(())
+    Ok("Terminal.app")
 }
 
 /// Open a uniquely named Windows Terminal window when `wt.exe` is available, or fall back to a
@@ -1382,11 +1636,13 @@ end run"#;
 /// Terminal (such as Windows 10 or LTSC). Only the trusted AskHuman executable and opaque launch
 /// token are passed.
 #[cfg(target_os = "windows")]
-pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
+pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
     if let Some(terminal) = resolve_windows_terminal() {
-        return open_terminal_with_wt(&terminal, record);
+        open_terminal_with_wt(&terminal, record)?;
+        return Ok("Windows Terminal");
     }
-    open_terminal_in_console(record)
+    open_terminal_in_console(record)?;
+    Ok("Windows Console")
 }
 
 #[cfg(target_os = "windows")]
@@ -1444,7 +1700,7 @@ fn terminal_helper_command(askhuman_executable: &str, launch_id: &str) -> String
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn open_terminal(_record: &LaunchRecord) -> Result<()> {
+pub fn open_terminal_named(_record: &LaunchRecord) -> Result<&'static str> {
     Err(anyhow!("IM Agent launch is unsupported on this platform"))
 }
 
@@ -1519,6 +1775,27 @@ pub fn run_helper(args: &[String]) -> Result<()> {
         .first()
         .ok_or_else(|| anyhow!("missing launch token"))?;
     let record = claim_record(token)?;
+    let result = run_claimed(
+        &record,
+        token,
+        #[cfg(windows)]
+        args.get(1).is_some_and(|arg| arg == "--console-host"),
+    );
+    #[cfg(windows)]
+    if record.launch_mode == LaunchMode::Test {
+        if let Err(error) = &result {
+            eprintln!("AskHuman: {error:#}\nPress Enter to close...");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+    result
+}
+
+fn run_claimed(
+    record: &LaunchRecord,
+    token: &str,
+    #[cfg(windows)] console_host: bool,
+) -> Result<()> {
     let development = if record.source.channel == crate::development::session::SOURCE_CHANNEL {
         Some(
             crate::development::session::restore_for_launch(&record.source.target)
@@ -1527,11 +1804,10 @@ pub fn run_helper(args: &[String]) -> Result<()> {
     } else {
         None
     };
-    validate_claim(&record, token)?;
-    enforce_max(&record)?;
+    let powershell = validate_claim(record, token)?;
+    enforce_max(record)?;
     #[cfg(windows)]
     {
-        let console_host = args.get(1).is_some_and(|arg| arg == "--console-host");
         let action =
             if super::terminal_focus::register_windows_terminal_window(&record.id, console_host)
                 .is_ok()
@@ -1544,7 +1820,7 @@ pub fn run_helper(args: &[String]) -> Result<()> {
     }
     #[cfg(not(windows))]
     std::env::set_current_dir(&record.cwd).context("failed to enter workspace")?;
-    let mut command = assemble_command(&record, development.as_ref())?;
+    let mut command = assemble_command(record, development.as_ref(), powershell.as_deref())?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1553,11 +1829,8 @@ pub fn run_helper(args: &[String]) -> Result<()> {
     #[cfg(windows)]
     {
         let status = command.status().context("failed to start Agent")?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(anyhow!("Agent exited with {status}"))
-        }
+        anyhow::ensure!(status.success(), "Agent exited with {status}");
+        Ok(())
     }
     #[cfg(not(any(unix, windows)))]
     Err(anyhow!("Agent launch is unsupported on this platform"))
@@ -1645,7 +1918,17 @@ fn check_windows_batch_cwd(cwd: &Path, executable: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_private_record(record: &LaunchRecord) -> Result<()> {
+fn write_private_record(
+    mut record: LaunchRecord,
+    custom: Option<ResolvedLaunchCommand>,
+) -> Result<LaunchRecord> {
+    if let Some(custom) = custom {
+        record.prefix_args = custom.prefix_args;
+        record.launch_env = custom.env;
+        record.powershell_executable = custom.powershell_executable;
+        record.custom_launch = true;
+    }
+    record.payload_sha256 = record.payload_sha256();
     #[cfg(windows)]
     check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable))?;
     let dir = paths::agent_launch_dir();
@@ -1653,10 +1936,10 @@ fn write_private_record(record: &LaunchRecord) -> Result<()> {
     harden(&dir, 0o700);
     let path = record_path(&record.id);
     let tmp = dir.join(format!(".{}.tmp", record.id));
-    fs::write(&tmp, serde_json::to_vec(record)?)?;
+    fs::write(&tmp, serde_json::to_vec(&record)?)?;
     harden(&tmp, 0o600);
     fs::rename(tmp, path)?;
-    Ok(())
+    Ok(record)
 }
 
 fn claim_record(token: &str) -> Result<LaunchRecord> {
@@ -1669,7 +1952,36 @@ fn claim_record(token: &str) -> Result<LaunchRecord> {
     serde_json::from_slice(&bytes).context("invalid launch record")
 }
 
-fn validate_claim(record: &LaunchRecord, token: &str) -> Result<()> {
+fn verified_powershell(
+    record: &LaunchRecord,
+    executable: &Path,
+    platform: CommandPlatform,
+) -> Result<Option<PathBuf>> {
+    if platform != CommandPlatform::Windows
+        || !record.custom_launch
+        || !launch_command::is_windows_ps1(executable)
+    {
+        anyhow::ensure!(
+            record.powershell_executable.is_none(),
+            "unexpected PowerShell host"
+        );
+        return Ok(None);
+    }
+    let frozen = record
+        .powershell_executable
+        .as_deref()
+        .ok_or(LaunchCommandError::PowerShellUnavailable)?;
+    let host = fs::canonicalize(frozen).context("PowerShell host is unavailable")?;
+    anyhow::ensure!(
+        is_windows_launchable(&host)
+            && crate::path_identity::equivalent(&host.to_string_lossy(), frozen),
+        "PowerShell host changed after launch was requested"
+    );
+    Ok(Some(host))
+}
+
+/// Return the verified PowerShell host, if this invocation needs one.
+fn validate_claim(record: &LaunchRecord, token: &str) -> Result<Option<PathBuf>> {
     if record.id != token || epoch_secs() > record.expires_at {
         return Err(anyhow!("launch record expired or mismatched"));
     }
@@ -1677,6 +1989,22 @@ fn validate_claim(record: &LaunchRecord, token: &str) -> Result<()> {
         return Err(anyhow!("launch record task hash mismatch"));
     }
     let choice = record.choice();
+    if record.launch_mode == LaunchMode::Test {
+        if !record.task.is_empty()
+            || !record.files.is_empty()
+            || !record.warnings.is_empty()
+            || record.permission != LaunchPermission::AgentDefault
+            || !choice.is_default()
+            || record.allow_max.is_some()
+        {
+            return Err(anyhow!("invalid test launch record"));
+        }
+    } else if record.task.trim().is_empty() {
+        return Err(anyhow!("task must not be empty"));
+    }
+    for key in record.launch_env.keys() {
+        launch_command::check_env_key(key)?;
+    }
     if choice.speed.is_some() && record.payload_sha256.is_empty() {
         return Err(anyhow!("launch record speed requires a payload hash"));
     }
@@ -1685,28 +2013,17 @@ fn validate_claim(record: &LaunchRecord, token: &str) -> Result<()> {
     {
         return Err(anyhow!("launch record carries an invalid Max decision"));
     }
-    if !record.payload_sha256.is_empty() {
-        let expected = bind_development_hash(
-            payload_sha256(
-                &record.task,
-                &record.files,
-                &record.warnings,
-                &record.launch_mode,
-                &choice,
-                record.allow_max,
-            ),
-            &record.source,
-        );
-        let legacy = legacy_payload_sha256(&record.task, &record.files, &record.warnings);
-        // The pre-launch-mode hash only ever described a plain new task; it must not vouch for a
-        // record that also names a model or a Max decision.
-        if record.payload_sha256 != expected
-            && !(record.launch_mode == LaunchMode::New
+    if record.requires_v2() || !record.payload_sha256.is_empty() {
+        let matches_legacy = || {
+            !record.requires_v2()
+                && record.launch_mode == LaunchMode::New
                 && record.source.channel != crate::development::session::SOURCE_CHANNEL
                 && choice.is_default()
                 && record.allow_max.is_none()
-                && record.payload_sha256 == legacy)
-        {
+                && record.payload_sha256
+                    == legacy_payload_sha256(&record.task, &record.files, &record.warnings)
+        };
+        if record.payload_sha256 != record.payload_sha256() && !matches_legacy() {
             return Err(anyhow!("launch record payload hash mismatch"));
         }
     }
@@ -1724,9 +2041,19 @@ fn validate_claim(record: &LaunchRecord, token: &str) -> Result<()> {
         {
             return Err(anyhow!("source session transcript is unavailable"));
         }
-        let fork = fork_readiness(record.kind);
-        if !fork.ready {
-            return Err(anyhow!(fork.diagnostics.join("; ")));
+        if record.custom_launch {
+            if let Some(reason) = fork_unsupported_reason(record.kind) {
+                return Err(anyhow!(reason));
+            }
+        } else {
+            let fork = if record.source.channel == crate::development::session::SOURCE_CHANNEL {
+                fork_readiness_for(record.kind, None)
+            } else {
+                fork_readiness(record.kind)
+            };
+            if !fork.ready {
+                return Err(anyhow!(fork.diagnostics.join("; ")));
+            }
         }
     }
     let cwd = fs::canonicalize(&record.cwd).context("workspace is no longer available")?;
@@ -1735,8 +2062,14 @@ fn validate_claim(record: &LaunchRecord, token: &str) -> Result<()> {
     }
     let executable =
         fs::canonicalize(&record.executable).context("Agent executable is unavailable")?;
+    let powershell = verified_powershell(record, &executable, CommandPlatform::current())?;
+    let launchable = if powershell.is_some() {
+        executable.is_file()
+    } else {
+        is_executable(&executable)
+    };
     if !crate::path_identity::equivalent(&executable.to_string_lossy(), &record.executable)
-        || !is_executable(&executable)
+        || !launchable
     {
         return Err(anyhow!(
             "Agent executable changed after launch was requested"
@@ -1748,7 +2081,7 @@ fn validate_claim(record: &LaunchRecord, token: &str) -> Result<()> {
             "AskHuman executable changed after launch was requested"
         ));
     }
-    Ok(())
+    Ok(powershell)
 }
 
 fn payload_sha256(
@@ -1816,16 +2149,39 @@ fn validate_source_session_id(session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Only the verified host may precede the frozen script path. Apply launch overrides before
+/// restoring AskHuman's own environment, even on Windows where names are case-insensitive.
+fn assemble_invocation_spec(record: &LaunchRecord, powershell: Option<&Path>) -> Command {
+    let mut command = if let Some(host) = powershell {
+        let mut command = Command::new(host);
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &record.executable,
+        ]);
+        command
+    } else {
+        Command::new(&record.executable)
+    };
+    #[cfg(windows)]
+    command.current_dir(record.windows_cwd());
+    command.envs(&record.launch_env);
+    command.env_remove(crate::development::routing::TARGET_ENV);
+    command.env(LAUNCH_ID_ENV, &record.id);
+    command.args(&record.prefix_args);
+    command
+}
+
 /// Build the invocation without starting it. Profile options must precede the prompt delimiter.
 fn assemble_command(
     record: &LaunchRecord,
     development: Option<&crate::development::session::Profile>,
+    powershell: Option<&Path>,
 ) -> Result<Command> {
-    let mut command = Command::new(&record.executable);
-    #[cfg(windows)]
-    command.current_dir(record.windows_cwd());
-    command.env_remove(crate::development::routing::TARGET_ENV);
-    command.env(LAUNCH_ID_ENV, &record.id);
+    let mut command = assemble_invocation_spec(record, powershell);
     if let Some(profile) = development {
         if profile.kind != record.kind || profile.executable != record.executable {
             return Err(anyhow!(
@@ -1847,7 +2203,7 @@ fn assemble_command(
         && record.permission == LaunchPermission::Yolo
         && args.first().map(String::as_str) == Some("--yolo")
     {
-        args[0] = cursor_effective_yolo_flag(&record.executable).into();
+        args[0] = cursor_effective_yolo_flag(record).into();
     }
     command.args(args);
     Ok(command)
@@ -1904,12 +2260,13 @@ fn agent_args(
         // `dsh web` takes neither a prompt nor a permission flag: the host starts bare and the
         // task is created on it once it is up. It has no command-line fork.
         return match mode {
-            LaunchMode::New => vec!["web".into()],
+            LaunchMode::New | LaunchMode::Test => vec!["web".into()],
             LaunchMode::Fork { .. } => Vec::new(),
         };
     }
     let mut args = Vec::new();
     match mode {
+        LaunchMode::Test => return args,
         LaunchMode::New => {
             if permission == LaunchPermission::Yolo {
                 args.push(yolo_flag(kind).into());
@@ -2177,6 +2534,10 @@ pub(crate) fn task_with_attachment_separator(
     output
 }
 
+pub(super) fn lookup_program(name: &str) -> Option<PathBuf> {
+    lookup_executable(name).executable().map(PathBuf::from)
+}
+
 /// Where the user's own shell says the Agent command lives. Unix asks the interactive login shell
 /// (so the rc runs exactly as in a Terminal window); Windows resolves it from the system PATH.
 fn lookup_executable(name: &str) -> Lookup {
@@ -2218,7 +2579,7 @@ pub(crate) fn lookup_with_login_path(name: &'static str) -> (EnvLookup, String) 
     #[cfg(unix)]
     {
         let shell = login_shell();
-        match run_login_shell(&shell, &lookup_script(name), RESOLVE_TIMEOUT) {
+        match run_login_shell(&shell, &lookup_script(&shell, name), RESOLVE_TIMEOUT) {
             Ok(run) => {
                 let path = marked_line(&run.markers, PATH_MARKER).unwrap_or_default();
                 let lookup = match interpret_lookup(&shell, RESOLVE_TIMEOUT, &run) {
@@ -2353,19 +2714,22 @@ fn run_login_shell(shell: &str, script: &str, timeout: Duration) -> std::io::Res
 /// window finds an Agent and this process does not, that PATH is where the difference shows.
 #[cfg(unix)]
 fn lookup_in_login_shell(shell: &str, name: &str, timeout: Duration) -> Lookup {
-    let (lookup, login_path, elapsed) = match run_login_shell(shell, &lookup_script(name), timeout)
-    {
-        Ok(run) => (
-            interpret_lookup(shell, timeout, &run),
-            marked_line(&run.markers, PATH_MARKER).unwrap_or_default(),
-            Some(run.elapsed),
-        ),
-        Err(error) => (
-            Lookup::Failed(format!("could not start the login shell {shell}: {error}")),
-            String::new(),
-            None,
-        ),
-    };
+    if name.chars().any(char::is_control) {
+        return Lookup::not_found();
+    }
+    let (lookup, login_path, elapsed) =
+        match run_login_shell(shell, &lookup_script(shell, name), timeout) {
+            Ok(run) => (
+                interpret_lookup(shell, timeout, &run),
+                marked_line(&run.markers, PATH_MARKER).unwrap_or_default(),
+                Some(run.elapsed),
+            ),
+            Err(error) => (
+                Lookup::Failed(format!("could not start the login shell {shell}: {error}")),
+                String::new(),
+                None,
+            ),
+        };
     if lookup.executable().is_none() {
         note_lookup_miss(name, shell, &lookup, &login_path, elapsed);
     }
@@ -2373,15 +2737,25 @@ fn lookup_in_login_shell(shell: &str, name: &str, timeout: Duration) -> Lookup {
 }
 
 /// The command line the login shell runs: print the PATH it came up with, then ask where `name`
-/// lives. `name` is one of the fixed command names of [`command_name`], never user input.
+/// lives. A custom program name is always one quoted operand.
 ///
 /// A command that is not there ends the shell with status 1 whichever shell it is. Left to
 /// itself, `command -v` fails with 1 in bash and zsh but with 127 in dash, and [`interpret_lookup`]
 /// reads 127 as a broken shell rather than as a missing command.
 #[cfg(unix)]
-fn lookup_script(name: &str) -> String {
+fn lookup_script(shell: &str, name: &str) -> String {
+    let lookup = if Path::new(shell)
+        .file_name()
+        .is_some_and(|file| file == "fish")
+    {
+        // Fish uses a list for PATH and recognises escaped backslashes inside single quotes.
+        let name = shell_quote(&name.replace('\\', "\\\\"));
+        format!("set -l p (command -s -- {name}); or exit 1")
+    } else {
+        format!("p=$(command -v -- {}) || exit 1", shell_quote(name))
+    };
     format!(
-        "printf '\\n{PATH_MARKER}%s\\n' \"$PATH\"; p=$(command -v {name}) || exit 1; printf '\\n{BIN_MARKER}%s\\n' \"$p\""
+        "printf '\\n{PATH_MARKER}%s\\n' \"$PATH\"; {lookup}; printf '\\n{BIN_MARKER}%s\\n' \"$p\""
     )
 }
 
@@ -2531,20 +2905,25 @@ pub(crate) fn resolve_windows_terminal() -> Option<String> {
 
 #[cfg(windows)]
 pub(crate) fn resolve_windows_shell() -> Option<PathBuf> {
-    let pwsh = where_windows_executable("pwsh.exe").map(PathBuf::from);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let pwsh = launch_command::windows_host_on_path("pwsh.exe", &path);
     let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
     let comspec = std::env::var_os("ComSpec").map(PathBuf::from);
     select_windows_directory_shell_in(pwsh.as_deref(), system_root.as_deref(), comspec.as_deref())
-        .or_else(|| where_windows_executable("powershell.exe").map(PathBuf::from))
-        .or_else(|| where_windows_executable("cmd.exe").map(PathBuf::from))
+        .or_else(|| launch_command::windows_host_on_path("powershell.exe", &path))
+        .or_else(|| launch_command::windows_host_on_path("cmd.exe", &path))
 }
 
 #[cfg(windows)]
 fn resolve_windows_cmd() -> Option<PathBuf> {
     let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
     let comspec = std::env::var_os("ComSpec").map(PathBuf::from);
-    select_windows_cmd_in(system_root.as_deref(), comspec.as_deref())
-        .or_else(|| where_windows_executable("cmd.exe").map(PathBuf::from))
+    select_windows_cmd_in(system_root.as_deref(), comspec.as_deref()).or_else(|| {
+        launch_command::windows_host_on_path(
+            "cmd.exe",
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )
+    })
 }
 
 /// Prefer PowerShell 7 (`pwsh.exe`), then built-in Windows PowerShell 5.1, then `cmd.exe`.
@@ -2554,20 +2933,8 @@ fn select_windows_directory_shell_in(
     system_root: Option<&Path>,
     comspec: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(path) = pwsh.filter(|path| is_windows_launchable(path)) {
-        return Some(path.to_path_buf());
-    }
-    if let Some(root) = system_root {
-        let powershell = root
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
-        if is_windows_launchable(&powershell) {
-            return Some(powershell);
-        }
-    }
-    select_windows_cmd_in(system_root, comspec)
+    launch_command::select_windows_powershell_in(pwsh, system_root)
+        .or_else(|| select_windows_cmd_in(system_root, comspec))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -2773,36 +3140,12 @@ fn windows_scrubbed_environment() -> std::io::Result<Vec<u16>> {
 
 #[cfg(windows)]
 fn resolve_windows_executable(name: &str) -> Option<String> {
-    if let Some(found) = where_windows_executable(name) {
-        return Some(found);
+    if let Some(found) = launch_command::where_windows_executable(name) {
+        return Some(found.to_string_lossy().into_owned());
     }
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     windows_known_executable_in(name, local_app_data.as_deref())
         .and_then(|path| fs::canonicalize(path).ok())
-        .filter(|path| is_windows_launchable(path))
-        .map(|path| path.to_string_lossy().to_string())
-}
-
-#[cfg(windows)]
-fn where_windows_executable(name: &str) -> Option<String> {
-    let output = Command::new("where.exe")
-        .arg(name)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        // npm installs both an extensionless POSIX shim and a `.cmd` launcher. `where.exe`
-        // returns the POSIX shim first, but CreateProcess rejects it with ERROR_BAD_EXE_FORMAT.
-        .filter(|path| is_windows_launchable(path))
-        .find_map(|path| fs::canonicalize(path).ok())
         .filter(|path| is_windows_launchable(path))
         .map(|path| path.to_string_lossy().to_string())
 }
@@ -2868,10 +3211,23 @@ fn select_cursor_yolo_flag_from_help(help_text: Option<&str>) -> &'static str {
 /// Cursor 3.33+ (`grokBuildBrand`) may symlink `cursor-agent` to `Grok Build TUI` (`agent-host`),
 /// whose auto-approve flag is `--always-approve` rather than `--yolo`. Cache the `--help` probe
 /// per executable path so repeated launches do not re-probe.
-fn cursor_effective_yolo_flag(executable: &str) -> &'static str {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
+fn cursor_effective_yolo_flag(record: &LaunchRecord) -> &'static str {
+    if record.custom_launch {
+        return catalog_executable(AgentKind::Cursor)
+            .as_deref()
+            .filter(|path| !crate::path_identity::equivalent(path, &record.executable))
+            .map(cursor_yolo_flag_for)
+            .unwrap_or("--yolo");
+    }
+    if active_custom_executable(AgentKind::Cursor, false)
+        .is_some_and(|path| crate::path_identity::equivalent(&path, &record.executable))
+    {
+        return "--yolo";
+    }
+    cursor_yolo_flag_for(&record.executable)
+}
 
+fn cursor_yolo_flag_for(executable: &str) -> &'static str {
     static CACHE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Mutex::default);
     if let Some(&cached) = cache.lock().unwrap().get(executable) {
@@ -2933,14 +3289,12 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file() && fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
 
-// Only the Windows build calls this; it stays target-independent so its tests run everywhere.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn is_windows_launchable(path: &Path) -> bool {
+pub(super) fn is_windows_launchable(path: &Path) -> bool {
     path.is_file()
         && path
             .extension()
@@ -2954,12 +3308,12 @@ fn is_windows_launchable(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     is_windows_launchable(path)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
@@ -3173,7 +3527,7 @@ mod tests {
         assert!(launchable.contains(&AgentKind::Antigravity));
         assert_eq!(launchable.len(), AgentKind::ALL.len());
         // Starting a task does not make a fork possible, on either route.
-        let fork = fork_readiness_uncached(AgentKind::Antigravity);
+        let fork = fork_readiness_for(AgentKind::Antigravity, None);
         assert_eq!(
             select_cursor_yolo_flag_from_help(Some("Options:\n  --yolo  Auto approve")),
             "--yolo"
@@ -3555,11 +3909,11 @@ mod tests {
                 pi_version: Some((0, 82, 0)),
                 codex_version: None,
             });
-            let first = binary_probe(AgentKind::Pi, false);
-            let second = binary_probe(AgentKind::Pi, false);
+            let first = native_binary_probe(AgentKind::Pi, false);
+            let second = native_binary_probe(AgentKind::Pi, false);
             assert_eq!(first, second);
             assert_eq!(binary_probe_test_count(), 1);
-            let _forced = binary_probe(AgentKind::Pi, true);
+            let _forced = native_binary_probe(AgentKind::Pi, true);
             assert_eq!(binary_probe_test_count(), 2);
         });
     }
@@ -3575,11 +3929,11 @@ mod tests {
             std::thread::scope(|scope| {
                 let first = scope.spawn(|| {
                     participate_in_binary_probe_test();
-                    binary_probe(AgentKind::Grok, false)
+                    native_binary_probe(AgentKind::Grok, false)
                 });
                 let second = scope.spawn(|| {
                     participate_in_binary_probe_test();
-                    binary_probe(AgentKind::Grok, false)
+                    native_binary_probe(AgentKind::Grok, false)
                 });
                 first.join().unwrap();
                 second.join().unwrap();
@@ -3679,22 +4033,22 @@ mod tests {
             let found = probe(Lookup::Found(path.to_string_lossy().to_string()));
 
             set_binary_probe_test_override(found.clone());
-            assert_eq!(binary_probe(AgentKind::Cursor, true), found);
+            assert_eq!(native_binary_probe(AgentKind::Cursor, true), found);
 
             // The shell is late next time: the CLI is evidently still installed.
             set_binary_probe_test_override(probe(Lookup::Failed("late".into())));
-            assert_eq!(binary_probe(AgentKind::Cursor, true), found);
+            assert_eq!(native_binary_probe(AgentKind::Cursor, true), found);
 
             // A shell that ran to completion and found nothing is the answer, and the earlier
             // path is forgotten with it.
             set_binary_probe_test_override(probe(Lookup::not_found()));
             assert_eq!(
-                binary_probe(AgentKind::Cursor, true).lookup,
+                native_binary_probe(AgentKind::Cursor, true).lookup,
                 Lookup::not_found()
             );
             set_binary_probe_test_override(probe(Lookup::Failed("late".into())));
             assert_eq!(
-                binary_probe(AgentKind::Cursor, true).lookup,
+                native_binary_probe(AgentKind::Cursor, true).lookup,
                 Lookup::Failed("late".into())
             );
         });
@@ -3711,12 +4065,12 @@ mod tests {
             set_binary_probe_test_override(probe(Lookup::Found(
                 path.to_string_lossy().to_string(),
             )));
-            binary_probe(AgentKind::Cursor, true);
+            native_binary_probe(AgentKind::Cursor, true);
             fs::remove_file(&path).unwrap();
 
             set_binary_probe_test_override(probe(Lookup::Failed("late".into())));
             assert_eq!(
-                binary_probe(AgentKind::Cursor, true).lookup,
+                native_binary_probe(AgentKind::Cursor, true).lookup,
                 Lookup::Failed("late".into())
             );
         });
@@ -3731,15 +4085,15 @@ mod tests {
                 ..probe(Lookup::Found("/x/pi".into()))
             };
             set_binary_probe_test_override(with_version.clone());
-            assert_eq!(binary_probe(AgentKind::Pi, true), with_version);
+            assert_eq!(native_binary_probe(AgentKind::Pi, true), with_version);
 
             // `pi --version` timed out this time, for the same executable.
             set_binary_probe_test_override(probe(Lookup::Found("/x/pi".into())));
-            assert_eq!(binary_probe(AgentKind::Pi, true), with_version);
+            assert_eq!(native_binary_probe(AgentKind::Pi, true), with_version);
 
             // A different executable has not been read yet, so nothing is carried over.
             set_binary_probe_test_override(probe(Lookup::Found("/y/pi".into())));
-            assert_eq!(binary_probe(AgentKind::Pi, true).pi_version, None);
+            assert_eq!(native_binary_probe(AgentKind::Pi, true).pi_version, None);
         });
     }
 
@@ -3799,7 +4153,7 @@ mod tests {
         for shell in shells {
             let run = |name: &str| {
                 Command::new(shell)
-                    .args(["-c", &lookup_script(name)])
+                    .args(["-c", &lookup_script(shell, name)])
                     .env("PATH", &search)
                     .output()
                     .unwrap()
@@ -3824,7 +4178,19 @@ mod tests {
             assert_eq!(missing.status.code(), Some(1), "{shell}");
             assert!(printed.contains(PATH_MARKER), "{shell}: {printed}");
             assert!(!printed.contains(BIN_MARKER), "{shell}: {printed}");
+
+            // One literal operand even when the user quoted shell syntax in Settings.
+            let unusual = "a'b; printf unexpected; $(printf unsafe)";
+            let path = executable_file(dir.path(), unusual);
+            let found = run(unusual);
+            assert!(found.status.success(), "{shell}");
+            assert!(String::from_utf8_lossy(&found.stdout)
+                .contains(&format!("{BIN_MARKER}{}", path.display())));
         }
+        assert_eq!(
+            lookup_in_login_shell("/no-such-shell", "bad\tname", Duration::ZERO),
+            Lookup::not_found()
+        );
     }
 
     #[test]
@@ -3987,6 +4353,10 @@ mod tests {
         });
         let record: LaunchRecord = serde_json::from_value(value).unwrap();
         assert_eq!(record.launch_mode, LaunchMode::New);
+        assert!(
+            !record.custom_launch && record.launch_env.is_empty() && record.prefix_args.is_empty()
+        );
+        assert!(!record.requires_v2());
     }
 
     #[test]
@@ -4046,7 +4416,7 @@ mod tests {
         let expected = Path::new(record.cwd.strip_prefix(r"\\?\").unwrap());
         assert_eq!(record.windows_cwd(), expected);
         check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable)).unwrap();
-        let mut command = assemble_command(&record, None).unwrap();
+        let mut command = assemble_command(&record, None, None).unwrap();
         assert_eq!(command.get_current_dir(), Some(expected));
         let output = command.env("EXPECTED_CWD", expected).output().unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -4210,6 +4580,10 @@ mod tests {
             cwd: fs::canonicalize(dir).unwrap().to_string_lossy().into(),
             kind,
             permission: LaunchPermission::AgentDefault,
+            prefix_args: Vec::new(),
+            launch_env: BTreeMap::new(),
+            custom_launch: false,
+            powershell_executable: None,
             executable: fs::canonicalize(&executable)
                 .unwrap()
                 .to_string_lossy()
@@ -4221,6 +4595,137 @@ mod tests {
             speed: choice.speed,
             allow_max: None,
         }
+    }
+
+    #[test]
+    fn custom_launch_v2_rejects_tampering_missing_hashes_and_reserved_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = stub_record(dir.path(), AgentKind::Codex, &ModelChoice::default());
+        let v1 = record.payload_sha256.clone();
+        record.custom_launch = true;
+        record.prefix_args = vec!["--profile".into(), "dev".into()];
+        record.launch_env.insert("NAME".into(), "value".into());
+        record.payload_sha256 = record.payload_sha256();
+        validate_claim(&record, &record.id).unwrap();
+        let edits: [fn(&mut LaunchRecord); 9] = [
+            |r| r.kind = AgentKind::Claude,
+            |r| r.permission = LaunchPermission::Yolo,
+            |r| r.cwd.push('x'),
+            |r| r.powershell_executable = Some("other.exe".into()),
+            |r| r.executable.push('x'),
+            |r| r.prefix_args.reverse(),
+            |r| r.launch_env.clear(),
+            |r| r.custom_launch = false,
+            |r| r.payload_sha256.clear(),
+        ];
+        for edit in edits {
+            let mut modified = record.clone();
+            edit(&mut modified);
+            assert!(validate_claim(&modified, &modified.id)
+                .unwrap_err()
+                .to_string()
+                .contains("hash"));
+        }
+        for hash in [v1, legacy_payload_sha256(&record.task, &[], &[])] {
+            record.payload_sha256 = hash;
+            assert!(validate_claim(&record, &record.id).is_err());
+        }
+        record
+            .launch_env
+            .insert(LAUNCH_ID_ENV.to_ascii_lowercase(), "override".into());
+        record.payload_sha256 = record.payload_sha256();
+        assert!(validate_claim(&record, &record.id)
+            .unwrap_err()
+            .downcast_ref::<LaunchCommandError>()
+            .is_some());
+    }
+
+    #[test]
+    fn custom_launch_powershell_argv_and_environment_preserve_the_launch_boundary() {
+        use crate::development::routing::TARGET_ENV;
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = stub_record(dir.path(), AgentKind::Codex, &ModelChoice::default());
+        record.custom_launch = true;
+        record.executable = r"C:\Program Files\agent.PS1".into();
+        record.prefix_args = vec!["--profile".into(), "two words".into()];
+        record.launch_env = BTreeMap::from([
+            ("EXAMPLE".into(), "a b".into()),
+            (LAUNCH_ID_ENV.into(), "override".into()),
+            (TARGET_ENV.into(), "override".into()),
+        ]);
+        let host = dir.path().join("pwsh.exe");
+        fs::write(&host, "").unwrap();
+        let host = host.canonicalize().unwrap();
+        let verify = |record: &LaunchRecord| {
+            verified_powershell(
+                record,
+                Path::new(&record.executable),
+                CommandPlatform::Windows,
+            )
+        };
+        assert!(verify(&record).is_err());
+        record.powershell_executable = Some(host.to_string_lossy().into_owned());
+        let verified = verify(&record).unwrap();
+        let cmd = assemble_command(&record, None, verified.as_deref()).unwrap();
+        fs::remove_file(&host).unwrap();
+        assert!(verify(&record).is_err());
+        assert_eq!(cmd.get_program(), host);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &record.executable,
+                "--profile",
+                "two words",
+                "--",
+                &record.task,
+            ]
+        );
+        let env: BTreeMap<_, _> = cmd
+            .get_envs()
+            .map(|(key, value)| (key.to_str().unwrap(), value.map(|v| v.to_str().unwrap())))
+            .collect();
+        assert_eq!(env["EXAMPLE"], Some("a b"));
+        assert_eq!(env[TARGET_ENV], None);
+        assert_eq!(env[LAUNCH_ID_ENV], Some(record.id.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_launch_cursor_flag_uses_native_help_and_leaves_prefix_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = stub_record(dir.path(), AgentKind::Cursor, &ModelChoice::default());
+        record.custom_launch = true;
+        record.prefix_args = vec!["--yolo".into(), "value".into()];
+        record.permission = LaunchPermission::Yolo;
+        fs::write(&record.executable, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+        let check = |flag: &str| {
+            let cmd = assemble_command(&record, None, None).unwrap();
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                ["--yolo", "value", flag, &record.task]
+            );
+            assert!(!dir.path().join("never-run-agent.ran").exists());
+        };
+        with_no_agent_installed(|| check("--yolo"));
+        with_binary_probe_test_state(|| {
+            participate_in_binary_probe_test();
+            set_binary_probe_test_override(probe(Lookup::Found(record.executable.clone())));
+            check("--yolo");
+        });
+        with_binary_probe_test_state(|| {
+            participate_in_binary_probe_test();
+            let native = executable_file(dir.path(), "fake-cursor");
+            fs::write(&native, "#!/bin/sh\necho --always-approve\n").unwrap();
+            set_binary_probe_test_override(probe(Lookup::Found(
+                native.to_string_lossy().into_owned(),
+            )));
+            check("--always-approve");
+        });
     }
 
     #[cfg(unix)]
@@ -4260,7 +4765,7 @@ mod tests {
             None,
         );
         validate_claim(&record, &record.id).unwrap();
-        let command = assemble_command(&record, None).unwrap();
+        let command = assemble_command(&record, None, None).unwrap();
         assert_eq!(
             command.get_args().last(),
             Some(std::ffi::OsStr::new(&record.task))
@@ -4284,7 +4789,7 @@ mod tests {
         );
         validate_claim(&record, &record.id).unwrap();
 
-        let command = assemble_command(&record, None).unwrap();
+        let command = assemble_command(&record, None, None).unwrap();
         assert_eq!(command.get_program(), record.executable.as_str());
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(
@@ -4306,7 +4811,7 @@ mod tests {
         let plain = stub_record(dir.path(), AgentKind::Claude, &ModelChoice::default());
         validate_claim(&plain, &plain.id).unwrap();
         assert_eq!(
-            assemble_command(&plain, None)
+            assemble_command(&plain, None, None)
                 .unwrap()
                 .get_args()
                 .collect::<Vec<_>>(),
@@ -4326,7 +4831,7 @@ mod tests {
         record.permission = LaunchPermission::Yolo;
         validate_claim(&record, &record.id).unwrap();
 
-        let command = assemble_command(&record, None).unwrap();
+        let command = assemble_command(&record, None, None).unwrap();
         assert_eq!(command.get_program(), record.executable.as_str());
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
@@ -4398,7 +4903,7 @@ mod tests {
                 },
                 prepared: true,
             };
-            let command = assemble_command(&record, Some(&profile)).unwrap();
+            let command = assemble_command(&record, Some(&profile), None).unwrap();
             let args: Vec<_> = command.get_args().collect();
             assert_eq!(command.get_current_dir(), Some(neutral.as_path()));
             if kind == AgentKind::Grok {
@@ -4872,5 +5377,262 @@ mod speed_tests {
         let hash = |pick| payload_sha256("task", &[], &[], &LaunchMode::New, pick, None);
         assert_ne!(hash(&standard), old);
         assert_ne!(hash(&standard), hash(&fast));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod custom_launch_tests {
+    use super::*;
+    use crate::onboarding::testutil;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn wrapper(dir: &Path) -> String {
+        let path = dir.join("my cli");
+        fs::write(&path, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path.canonicalize().unwrap().to_string_lossy().into_owned()
+    }
+
+    fn args(command: &Command) -> Vec<&str> {
+        command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn native_cache_and_lookup_recovery_respect_new_wrapper_exclusions() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "native_cache_and_lookup_recovery_respect_new_wrapper_exclusions",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let path = wrapper(&home);
+        let kind = AgentKind::Codex;
+        let mut cfg = AppConfig::default();
+        cfg.agent_tasks
+            .launch_commands
+            .insert(kind, format!("'{path}' --flag"));
+        with_binary_probe_test_state(|| {
+            participate_in_binary_probe_test();
+            let native = BinaryProbe {
+                lookup: Lookup::Found(path.clone()),
+                pi_version: None,
+                codex_version: Some((1, 0, 0)),
+            };
+            set_binary_probe_test_override(native.clone());
+            assert_eq!(codex_version(), Some((1, 0, 0)));
+            cfg.save_to(&paths::config_file()).unwrap();
+            set_binary_probe_test_override(BinaryProbe {
+                lookup: Lookup::Failed("timeout".into()),
+                pi_version: None,
+                codex_version: None,
+            });
+            assert_eq!(codex_version(), None);
+            assert!(catalog_executable(kind).is_none());
+            AppConfig::default().save_to(&paths::config_file()).unwrap();
+            set_binary_probe_test_override(native);
+            assert_eq!(catalog_executable(kind), Some(path));
+        });
+    }
+
+    #[test]
+    fn resetting_a_custom_command_forgets_the_old_symlink_target() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "resetting_a_custom_command_forgets_the_old_symlink_target",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let first = wrapper(&home);
+        let other_dir = home.join("other");
+        fs::create_dir(&other_dir).unwrap();
+        let second = wrapper(&other_dir);
+        let link = home.join("pi-link");
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let kind = AgentKind::Pi;
+        let mut cfg = AppConfig::default();
+        cfg.agent_tasks
+            .launch_commands
+            .insert(kind, "A=local ~/pi-link".into());
+        with_no_agent_installed(|| {
+            cfg.save_to(&paths::config_file()).unwrap();
+            assert_eq!(readiness(kind).executable, Some(first));
+            AppConfig::default().save_to(&paths::config_file()).unwrap();
+            assert!(!readiness(kind).custom_command_active);
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&second, &link).unwrap();
+            cfg.save_to(&paths::config_file()).unwrap();
+            assert_eq!(readiness(kind).executable, Some(second));
+        });
+    }
+
+    #[test]
+    fn a_custom_command_is_frozen_and_rechecked_without_running_the_wrapper() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "a_custom_command_is_frozen_and_rechecked_without_running_the_wrapper",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let path = wrapper(&home);
+        let mut cfg = AppConfig::default();
+        let kind = AgentKind::Pi;
+        let save = |cfg: &mut AppConfig, raw: &str| {
+            cfg.agent_tasks.launch_commands.insert(kind, raw.into());
+            cfg.save_to(&paths::config_file()).unwrap();
+        };
+        let raw = format!(" A=hidden '{}' 'one two' ", path);
+        save(&mut cfg, &raw);
+        with_no_agent_installed(|| {
+            agent_mode::set(AgentTarget::Pi, agent_mode::Mode::Cli).unwrap();
+            let status = readiness(kind);
+            assert!(
+                status.ready && status.binary_ready && status.custom_command_active,
+                "{status:?}"
+            );
+            assert_eq!(status.custom_command_env_keys, ["A"]);
+            assert!(!serde_json::to_string(&status).unwrap().contains("hidden"));
+            assert!(catalog_executable(kind).is_none());
+            assert!(fork_readiness(kind).ready);
+            fs::create_dir_all(paths::pi_sessions_dir()).unwrap();
+            let transcript = paths::pi_sessions_dir().join("sample.jsonl");
+            fs::write(&transcript, r#"{"type":"session","id":"sample"}"#).unwrap();
+            let fork = create_fork_record(
+                LaunchSource {
+                    channel: "gui".into(),
+                    target: String::new(),
+                },
+                &home,
+                kind,
+                LaunchPermission::AgentDefault,
+                "sample",
+                "continue",
+            )
+            .unwrap();
+            let record = create_record(
+                LaunchSource {
+                    channel: "gui".into(),
+                    target: String::new(),
+                },
+                &home,
+                kind,
+                LaunchPermission::AgentDefault,
+                "hello",
+            )
+            .unwrap();
+            save(&mut cfg, "B=other /missing/askhuman-test-cli");
+            let failed = readiness(kind);
+            assert!(!failed.binary_ready && failed.custom_command_active);
+            assert!(failed.diagnostics[0].contains(failed.custom_command_error.as_deref().unwrap()));
+            assert!(!fork_readiness(kind).ready);
+            let fork = claim_record(&fork.id).unwrap();
+            validate_claim(&fork, &fork.id).unwrap();
+            fs::remove_file(transcript).unwrap();
+            assert!(validate_claim(&fork, &fork.id).is_err());
+            let claimed = claim_record(&record.id).unwrap();
+            assert!(claimed.custom_launch);
+            assert_eq!(claimed.executable, path);
+            let host = validate_claim(&claimed, &record.id).unwrap();
+            let command = assemble_command(&claimed, None, host.as_deref()).unwrap();
+            assert_eq!(args(&command), ["one two", "hello"]);
+            assert_eq!(claimed.launch_env["A"], "hidden");
+            assert!(!home.join("my cli.ran").exists());
+
+            save(&mut cfg, &raw);
+            assert!(readiness(kind).binary_ready);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(readiness(kind).binary_ready);
+            assert!(fork_readiness(kind).ready);
+            assert!(!readiness_fresh(kind).binary_ready);
+            assert!(!fork_readiness(kind).ready);
+            save(&mut cfg, " ");
+            assert!(!readiness(kind).custom_command_active);
+        });
+    }
+
+    #[test]
+    fn test_launch_uses_the_override_or_saved_command_without_integration_or_staging() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "test_launch_uses_the_override_or_saved_command_without_integration_or_staging",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let path = wrapper(&home);
+        let mut cfg = AppConfig::default();
+        cfg.agent_tasks
+            .launch_commands
+            .insert(AgentKind::Dsh, format!("'{}' --saved", path));
+        cfg.save_to(&paths::config_file()).unwrap();
+        let saved = create_test_record(AgentKind::Dsh, None).unwrap();
+        assert_eq!(saved.cwd, home.to_string_lossy());
+        assert_eq!(saved.source.channel, "gui-test");
+        assert!(saved.task.is_empty() && saved.choice().is_default());
+        assert_eq!(saved.launch_mode, LaunchMode::Test);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["launchMode"]["type"],
+            "test"
+        );
+        assert_eq!(
+            crate::integrations::rex::tab_label_for_record(&saved),
+            "Test · DeepSeek Harness"
+        );
+        assert!(!paths::dsh_launches_dir().exists());
+        assert_eq!(
+            fs::metadata(record_path(&saved.id))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let claimed = claim_record(&saved.id).unwrap();
+        validate_claim(&claimed, &saved.id).unwrap();
+        assert_eq!(
+            args(&assemble_command(&claimed, None, None).unwrap()),
+            ["--saved", "web"]
+        );
+        for kind in AgentKind::ALL {
+            let record = create_test_record(kind, Some(&format!("'{}' --draft", path))).unwrap();
+            let cmd = assemble_command(&record, None, None).unwrap();
+            if kind == AgentKind::Dsh {
+                assert_eq!(args(&cmd), ["--draft", "web"]);
+            } else {
+                assert_eq!(args(&cmd), ["--draft"]);
+            }
+        }
+        let shell = home.join("shell");
+        fs::write(
+            &shell,
+            "#!/bin/sh\nPATH=\"$HOME/bin:/usr/bin:/bin\" exec /bin/sh -c \"$2\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        std::env::set_var("SHELL", &shell);
+        assert!(create_test_record(AgentKind::Dsh, Some(" "))
+            .unwrap_err()
+            .to_string()
+            .contains("dsh"));
+        fs::create_dir_all(home.join("bin")).unwrap();
+        std::os::unix::fs::symlink(&path, home.join("bin/dsh")).unwrap();
+        for raw in ["", "  \t", "\n"] {
+            let native = create_test_record(AgentKind::Dsh, Some(raw)).unwrap();
+            assert!(!native.custom_launch && native.prefix_args.is_empty());
+            assert_eq!(native.executable, path);
+            validate_claim(&native, &native.id).unwrap();
+            let mut bad = native.clone();
+            bad.payload_sha256.clear();
+            assert!(validate_claim(&bad, &bad.id).is_err());
+            bad = native;
+            bad.permission = LaunchPermission::Yolo;
+            assert!(validate_claim(&bad, &bad.id).is_err());
+        }
+        assert!(!home.join("my cli.ran").exists());
     }
 }

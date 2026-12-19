@@ -17,7 +17,7 @@ use std::ffi::OsString;
 
 /// The retired names. The first chose an instance's data directory; the second kept the keychain
 /// untouched. Their replacements are `--instance isolated --home <dir>`, which implies both.
-const RETIRED: [&str; 2] = ["ASKHUMAN_HOME", "ASKHUMAN_NO_KEYCHAIN"];
+pub(crate) const RETIRED: [&str; 2] = ["ASKHUMAN_HOME", "ASKHUMAN_NO_KEYCHAIN"];
 
 /// The retired variables `lookup` reports as set to a non-empty value, in a stable order.
 fn present(lookup: impl Fn(&str) -> Option<OsString>) -> Vec<&'static str> {

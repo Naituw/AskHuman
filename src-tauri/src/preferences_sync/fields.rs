@@ -62,6 +62,34 @@ pub const STYLE: &str = "general.collaborationStyle";
 pub const TITLE: &str = "sessionTitle.enabled";
 pub const REPLIES: &str = "general.quickReplies";
 
+#[test]
+fn launch_commands_stay_local_even_with_all_optional_fields_enabled() {
+    let mut cfg = AppConfig::default();
+    assert!(json!(cfg)["agentTasks"].get("launchCommands").is_none());
+    cfg.agent_tasks
+        .launch_commands
+        .insert(AgentKind::Pi, "  A=local my-pi  ".into());
+    cfg.agent_tasks
+        .launch_commands
+        .insert(AgentKind::Codex, "  ".into());
+    let config = json!(cfg);
+    assert_eq!(
+        config["agentTasks"]["launchCommands"]["pi"],
+        "  A=local my-pi  "
+    );
+    let cfg: AppConfig = serde_json::from_value(config.clone()).unwrap();
+    assert_eq!(
+        cfg.agent_tasks.launch_command(AgentKind::Pi),
+        Some("A=local my-pi")
+    );
+    assert_eq!(cfg.agent_tasks.launch_command(AgentKind::Codex), None);
+    let optional = OPTIONAL.iter().map(|k| k.to_string()).collect();
+    for key in keys(&optional) {
+        assert!(!key.contains("launchCommands"));
+        assert!(!get(&config, &key).to_string().contains("my-pi"));
+    }
+}
+
 pub fn keys(optional: &BTreeSet<String>) -> Vec<String> {
     let mut keys: Vec<_> = STANDARD.iter().map(|s| s.to_string()).collect();
     for &key in OPTIONAL {

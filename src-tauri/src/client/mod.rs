@@ -988,12 +988,7 @@ pub async fn activate_popup_slot() {
 /// Register a GUI-created launch with an already-running daemon. Fork sources necessarily came
 /// from that daemon, so failure simply means lineage correlation will be unavailable.
 pub async fn register_launch(record: &crate::integrations::agent_launch::LaunchRecord) {
-    let source_session_id = match &record.launch_mode {
-        crate::integrations::agent_launch::LaunchMode::New => None,
-        crate::integrations::agent_launch::LaunchMode::Fork { source_session_id } => {
-            Some(source_session_id.clone())
-        }
-    };
+    let source_session_id = record.launch_mode.source_session_id();
     if let Ok((_reader, mut writer)) = connect_split().await {
         let _ = ipc::write_msg(
             &mut writer,

@@ -121,5 +121,6 @@ onBeforeUnmount(() => {
     <SRow v-if="error">
       <template #desc><span class="sx-sub-err" role="alert">{{ error }}</span></template>
     </SRow>
+    <slot name="launch" />
   </SGroup>
 </template>

@@ -2,7 +2,7 @@
 // One Agent's page: how it is integrated (CLI, MCP or not at all), what AskHuman installed for it and
 // which capabilities are on, how a new task of it starts, what only this Agent has, and how it
 // collaborates. Everything the Agent's folded card used to hold, laid out in groups.
-import { computed } from "vue";
+import { computed, unref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentId, AgentMode } from "../../../lib/types";
 import BrandBadge from "../../setup/BrandBadge.vue";
@@ -10,6 +10,7 @@ import { agentTags, hasDetails, type AgentCardInput } from "../agentCard";
 import { nativeTitleNote } from "../sessionTitleNative";
 import AgentArtifactRow from "../AgentArtifactRow.vue";
 import AgentCapabilityRow from "../AgentCapabilityRow.vue";
+import AgentLaunchCommandRow from "../AgentLaunchCommandRow.vue";
 import AgentProfilesSection from "../AgentProfilesSection.vue";
 import AntigravityDesktopSettings from "../AntigravityDesktopSettings.vue";
 import CodexDesktopSettings from "../CodexDesktopSettings.vue";
@@ -88,6 +89,22 @@ const cardInput = computed<AgentCardInput>(() => ({
 const tags = computed(() => agentTags(cardInput.value));
 /** An integrated Agent has the rows AskHuman installed; one that is not has only its mode switch. */
 const integrated = computed(() => hasDetails(cardInput.value));
+const onMac = computed(() => Boolean(unref(isMac)));
+const tasksSupported = computed(() => Boolean(unref(supportsAgentTasks)));
+const preferDesktopRoute = computed(() => {
+  switch (id.value) {
+    case "antigravity":
+      return onMac.value && (config.value.antigravityDesktop?.launchPreference ?? "desktop") === "desktop";
+    case "codex":
+      return onMac.value && (config.value.codexDesktop?.launchPreference ?? "desktop") === "desktop";
+    case "cursor":
+      return onMac.value && (config.value.cursorDesktop?.launchPreference ?? "terminal") === "desktop";
+    case "dsh":
+      return (config.value.dshHost?.launchPreference ?? "desktop") === "desktop";
+    default:
+      return false;
+  }
+});
 
 const modeOptions = computed(() => {
   const agent = meta.value;
@@ -457,13 +474,54 @@ const piVersionMessage = computed(() =>
 
     <!-- How a new task of this Agent starts, and what only this Agent has. -->
     <template v-if="meta.id === 'cursor'">
-      <CursorDesktopSettings v-if="integrated" />
-      <CursorMaxCard v-if="supportsAgentTasks" />
+      <CursorDesktopSettings v-if="integrated">
+        <template v-if="tasksSupported" #launch>
+          <AgentLaunchCommandRow agent="cursor" :prefer-desktop="preferDesktopRoute" />
+        </template>
+      </CursorDesktopSettings>
+      <SGroup v-else-if="tasksSupported" id="cursor-launch" :title="t('settings.ui.agent.tasks')">
+        <AgentLaunchCommandRow agent="cursor" />
+      </SGroup>
+      <CursorMaxCard v-if="tasksSupported" />
     </template>
-    <CodexDesktopSettings v-if="meta.id === 'codex' && integrated && isMac" />
-    <PermissionRulesCard v-if="meta.id === 'codex'" />
-    <AntigravityDesktopSettings v-if="meta.id === 'antigravity' && integrated" />
-    <DshHostSettings v-if="meta.id === 'dsh' && integrated" />
+    <template v-else-if="meta.id === 'codex'">
+      <CodexDesktopSettings v-if="integrated && onMac">
+        <template v-if="tasksSupported" #launch>
+          <AgentLaunchCommandRow agent="codex" :prefer-desktop="preferDesktopRoute" />
+        </template>
+      </CodexDesktopSettings>
+      <SGroup v-else-if="tasksSupported" id="codex-launch" :title="t('settings.ui.agent.tasks')">
+        <AgentLaunchCommandRow agent="codex" />
+      </SGroup>
+      <PermissionRulesCard />
+    </template>
+    <template v-else-if="meta.id === 'antigravity'">
+      <AntigravityDesktopSettings v-if="integrated">
+        <template v-if="tasksSupported" #launch>
+          <AgentLaunchCommandRow agent="antigravity" :prefer-desktop="preferDesktopRoute" />
+        </template>
+      </AntigravityDesktopSettings>
+      <SGroup v-else-if="tasksSupported" id="antigravity-launch" :title="t('settings.ui.agent.tasks')">
+        <AgentLaunchCommandRow agent="antigravity" />
+      </SGroup>
+    </template>
+    <template v-else-if="meta.id === 'dsh'">
+      <DshHostSettings v-if="integrated">
+        <template v-if="tasksSupported" #launch>
+          <AgentLaunchCommandRow agent="dsh" :prefer-desktop="preferDesktopRoute" />
+        </template>
+      </DshHostSettings>
+      <SGroup v-else-if="tasksSupported" id="dsh-launch" :title="t('settings.ui.agent.tasks')">
+        <AgentLaunchCommandRow agent="dsh" />
+      </SGroup>
+    </template>
+    <SGroup
+      v-else-if="tasksSupported"
+      :id="`${meta.id}-launch`"
+      :title="t('settings.ui.agent.tasks')"
+    >
+      <AgentLaunchCommandRow :agent="meta.id" />
+    </SGroup>
 
     <ManualPromptGroup :agent="meta.id" />
   </template>

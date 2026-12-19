@@ -53,7 +53,7 @@ pub mod workspaces;
 use serde::{Deserialize, Serialize};
 
 /// 被追踪的 Agent 家族。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,

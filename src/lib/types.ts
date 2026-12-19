@@ -1813,6 +1813,26 @@ export interface AgentTasksConfig {
   terminal?: AgentTaskTerminal;
   rexSessionMode?: RexSessionMode;
   cursorMax: CursorMaxConfig;
+  /** Per-Agent custom CLI launch commands (machine-local; never synced across Macs). */
+  launchCommands?: Partial<Record<AgentKind, string>>;
+}
+
+export interface LaunchCommandInspectResult {
+  empty: boolean;
+  valid: boolean;
+  executable: string | null;
+  viaPowershell: boolean;
+  prefixArgs: string[];
+  /** Environment variable names only; values are never echoed back. */
+  envKeys: string[];
+  error: string | null;
+  errorCode: string | null;
+  errorDetail?: string | null;
+}
+
+export interface LaunchCommandTestResult {
+  executable: string;
+  terminal: string;
 }
 
 export interface AgentTaskWorkspace {
@@ -1853,6 +1873,14 @@ export interface AgentTaskReadiness {
   protocolMinimumVersion?: string | null;
   /** `false` only for a Codex older than `protocolMinimumVersion`; informational. */
   protocolSupported?: boolean;
+  /** True when this Agent's CLI readiness was evaluated from a configured custom launch command. */
+  customCommandActive?: boolean;
+  /** True when the custom launch command runs a Windows `.ps1` script via PowerShell `-File`. */
+  customCommandViaPowershell?: boolean;
+  /** Leading environment variable names configured on the custom launch command (never values). */
+  customCommandEnvKeys?: string[];
+  /** Parse or resolution failure for the configured custom launch command, if any. */
+  customCommandError?: string | null;
 }
 
 export interface AppConfig {

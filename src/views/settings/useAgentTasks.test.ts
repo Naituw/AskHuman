@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import type { AppConfig } from "../../lib/types";
 import type { SettingsCore } from "./context";
-import { AGENT_INSTALL_DOCS, useAgentTasks } from "./useAgentTasks";
+import { useAgentTasks } from "./useAgentTasks";
 
 const ipc = vi.hoisted(() => ({
   agentTaskReadiness: vi.fn(),
@@ -49,14 +49,14 @@ describe("useAgentTasks: readiness links", () => {
     ipc.openPath.mockClear();
   });
 
-  it("opens the Agent's official install guide for a missing CLI, without leaving the page", async () => {
+  it("goes to the CLI launch command row on the Agent's page for a missing CLI", async () => {
     const { api, nav } = mountComposable();
 
     await api.openReadinessIssue("claude", "binary");
 
-    expect(ipc.openPath).toHaveBeenCalledWith(AGENT_INSTALL_DOCS.claude);
-    expect(nav.navigate).not.toHaveBeenCalled();
-    expect(nav.gotoSettingsTarget).not.toHaveBeenCalled();
+    expect(ipc.openPath).not.toHaveBeenCalled();
+    expect(nav.navigate).toHaveBeenCalledWith({ page: "agents", child: "claude" });
+    expect(nav.gotoSettingsTarget).toHaveBeenCalledWith("cli-command-claude", "claude-launch");
   });
 
   it("goes to the lifecycle row on the Agent's page, falling back to its integration group", async () => {
