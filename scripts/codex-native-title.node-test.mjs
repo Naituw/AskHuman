@@ -14,8 +14,10 @@ const BUNDLE_ROOTS = ["webview/assets/", ".vite/build/"];
 const GATE = /didStart\(\)\{[\s\S]{0,1200}?\.threadStartKind!=null/;
 // The function that owns the gate takes its dependencies as one destructured parameter. Object keys survive
 // minification, so the test binds the gate's free variables by key instead of by a minified name.
-const GATE_DEPENDENCIES = /\{manager:[^{}]*onInitialTitleRequested:[^{}]*\}/g;
-const GATE_DEPENDENCY_KEYS = ["manager", "conversationId", "operation", "origin", "onInitialTitleRequested"];
+// Older App releases destructure `onInitialTitleRequested` directly; newer ones destructure `events`
+// and bind a local wrapper calling `events.emitInitialTitleRequested`.
+const GATE_DEPENDENCIES = /\{manager:[^{}]*(?:onInitialTitleRequested|events):[^{}]*\}/g;
+const BASE_DEPENDENCY_KEYS = ["manager", "conversationId", "operation", "origin"];
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 
 function readGateBundles(app) {
@@ -63,10 +65,26 @@ test("the installed Codex first-turn gate requests native titles for unnamed def
   const input = [{ type: "text", text: "Fix the attachment button", text_elements: [] }];
   for (const { name, source } of bundles) {
     const at = GATE.exec(source).index;
-    const dependencies = [...source.slice(Math.max(0, at - 65536), at).matchAll(GATE_DEPENDENCIES)].at(-1)?.[0];
+    const beforeGate = source.slice(Math.max(0, at - 65536), at);
+    const depMatch = [...beforeGate.matchAll(GATE_DEPENDENCIES)].at(-1);
+    const dependencies = depMatch?.[0];
     assert.ok(dependencies, `${name}: review the native first-title gate's captured dependency contract`);
-    for (const key of GATE_DEPENDENCY_KEYS) {
+    for (const key of BASE_DEPENDENCY_KEYS) {
       assert.match(dependencies, new RegExp(`[{,]${key}:`), `${name}: the first-title gate no longer receives \`${key}\``);
+    }
+    let callbackBinding = "";
+    if (!/[{,]onInitialTitleRequested:/.test(dependencies)) {
+      const eventsVar = /[{,]events:([$\w]+)/.exec(dependencies)?.[1];
+      assert.ok(eventsVar, `${name}: the first-title gate receives neither \`onInitialTitleRequested\` nor \`events\``);
+      const afterDep = beforeGate.slice(depMatch.index + dependencies.length);
+      const escapedEventsVar = eventsVar.replaceAll("$", "\\$");
+      const callbackPattern = new RegExp(
+        `([$\\w]+)\\s*=\\s*\\(?([$\\w]+)\\)?\\s*=>\\s*${escapedEventsVar}\\.emitInitialTitleRequested\\(\\2\\)`,
+        "g",
+      );
+      const callbackVar = [...afterDep.matchAll(callbackPattern)].at(-1)?.[1];
+      assert.ok(callbackVar, `${name}: the first-title gate no longer binds \`${eventsVar}.emitInitialTitleRequested\``);
+      callbackBinding = `const ${callbackVar} = event => ${eventsVar}.emitInitialTitleRequested(event);`;
     }
     // The gate is a method of the object its function returns; parse it out of the text that follows.
     const fragment = ts.createSourceFile("native-title.js", `({${source.slice(at, at + 8192)}`, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -78,7 +96,7 @@ test("the installed Codex first-turn gate requests native titles for unnamed def
     };
     visit(fragment);
     assert.ok(hook, `${name}: the first-title gate is no longer a method`);
-    const factory = vm.runInNewContext(`(function(${dependencies}) { return { ${hook.getText(fragment)} }; })`);
+    const factory = vm.runInNewContext(`(function(${dependencies}) { ${callbackBinding} return { ${hook.getText(fragment)} }; })`);
     for (const [title, kind, role, origin, expected] of [
       [null, "default", "owner", "direct", 1],
       ["Task description used as a name", "default", "owner", "direct", 0],
@@ -103,6 +121,7 @@ test("the installed Codex first-turn gate requests native titles for unnamed def
         operation,
         origin,
         onInitialTitleRequested: event => calls.push(event),
+        events: { emitInitialTitleRequested: event => calls.push(event) },
         storage: {},
       });
       didStart.call(null);
