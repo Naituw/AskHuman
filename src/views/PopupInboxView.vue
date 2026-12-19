@@ -1673,18 +1673,33 @@ async function add(show: PopupInboxRequest, arrival = true) {
   arrival &&= liveDelivery(show);
   const previousRow = active.value === null ? undefined : pageController.rowFor(active.value);
   const existing = requests.value.findIndex(r => r.requestId === show.requestId);
-  const fresh = existing < 0 || earlyArrivals.delete(show.requestId);
+  const early = earlyArrivals.delete(show.requestId);
+  const fresh = existing < 0 || early;
   const leavingEmpty = fresh && existing < 0 && persistent.value && !loadingInitialSnapshot.value
     && requests.value.length === 0 && arrival && workspaceExpanded.value && !reducedMotion();
   if (existing >= 0) {
     const prev = requests.value[existing];
-    if (prev.origin?.kind === "remote" && prev.origin.bodyState !== "ready"
-        && show.origin?.kind === "remote" && show.origin.bodyState === "ready") {
-      scopes.delete(show.requestId);
+    const staleRemote = prev.origin?.kind === "remote" && show.origin?.kind === "remote"
+      && (prev.origin.bodyState === "ready" ? show.origin.bodyState !== "ready"
+        : prev.origin.bodyState !== "loading" && show.origin.bodyState === "loading");
+    if (early || staleRemote) {
+      // Early arrivals were already appended; preserve newer body-state or title updates that landed while queued.
+      const title = sessionTitles.get(show.requestId) ?? prev.agentSessionTitle ?? show.agentSessionTitle;
+      if (title && title !== prev.agentSessionTitle) requests.value[existing] = { ...prev, agentSessionTitle: title };
+      show = requests.value[existing];
+    } else {
+      if (prev.origin?.kind === "remote" && prev.origin.bodyState !== "ready"
+          && show.origin?.kind === "remote" && show.origin.bodyState === "ready") {
+        scopes.delete(show.requestId);
+      }
+      const updated = withSessionTitle(show);
+      requests.value[existing] = { ...updated, agentSessionTitle: updated.agentSessionTitle ?? prev.agentSessionTitle };
+      show = requests.value[existing];
     }
-    requests.value[existing] = { ...show, agentSessionTitle: sessionTitles.get(show.requestId)
-      ?? show.agentSessionTitle ?? prev.agentSessionTitle };
-  } else append(show);
+  } else {
+    append(show);
+    show = requests.value.find(r => r.requestId === show.requestId) ?? show;
+  }
   if (leavingEmpty && (renderedSidebar.value || drawer.value)) {
     setListEmptyPhase("out", listEmptyTransition.exit);
     startArrivingFromEmpty(show.project);

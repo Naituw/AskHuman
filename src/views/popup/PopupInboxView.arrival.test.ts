@@ -406,6 +406,81 @@ describe("inbox arrival lifecycle", () => {
     expect(view.find(".workspace-empty").exists()).toBe(false);
     expect(view.get('[data-inbox-request="b"]').attributes("data-answer-phase")).toBe("in");
   });
+
+  it("keeps a remote newcomer's ready body when it arrives during a single-row exit", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    const remoteOrigin = {
+      kind: "remote" as const, hostId: "mac-b", hostName: "Studio",
+      originRequestId: "b", originProjectKey: "/work/app", displayProject: "app", popupKind: "ask",
+    };
+    const loadingRemote: PopupInboxRequest = {
+      ...request("b", 2),
+      interaction: {
+        type: "ask",
+        request: {
+          id: "b", isMarkdown: true, selectOnly: false, single: false, outputFormat: "json",
+          message: { text: "Loading stub", files: [] },
+          questions: [{ message: "Loading stub question", predefinedOptions: [] }],
+        },
+      },
+      origin: { ...remoteOrigin, bodyState: "loading" },
+    };
+    const readyRemote: PopupInboxRequest = {
+      ...loadingRemote,
+      interaction: {
+        type: "ask",
+        request: {
+          id: "b", isMarkdown: true, selectOnly: false, single: false, outputFormat: "json",
+          message: { text: "Full remote body", files: [] },
+          questions: [{ message: "Full remote question", predefinedOptions: [] }],
+        },
+      },
+      origin: { ...remoteOrigin, bodyState: "ready" },
+    };
+    const rowOrigin = () => view.getComponent(InboxSidebar).props("projects")
+      .flatMap(g => g.rows).find(r => r.representativeId === "b")?.face.origin;
+
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "sent" });
+    await emit("popup-inbox-show", loadingRemote);
+    await emit("popup-body-state", { requestId: "b", status: "ready", show: readyRemote });
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+
+    expect(rowOrigin()).toMatchObject({ kind: "remote", bodyState: "ready" });
+    expect(view.get('[data-inbox-row="b"]').text()).toContain("Full remote question");
+    expect(view.get('[data-inbox-row="b"]').text()).not.toContain("Loading stub question");
+    expect(view.find('[data-editor="b"]').exists()).toBe(true);
+
+    // A stale loading re-delivery must not regress an already-ready remote request.
+    await emit("popup-inbox-show", loadingRemote);
+    expect(rowOrigin()).toMatchObject({ kind: "remote", bodyState: "ready" });
+    expect(view.get('[data-inbox-row="b"]').text()).toContain("Full remote question");
+  });
+
+  it("preserves a failed remote body state on an early arrival during a single-row exit", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    const remoteOrigin = {
+      kind: "remote" as const, hostId: "mac-b", hostName: "Studio",
+      originRequestId: "b", originProjectKey: "/work/app", displayProject: "app", popupKind: "ask",
+    };
+    const loadingRemote: PopupInboxRequest = {
+      ...request("b", 2),
+      origin: { ...remoteOrigin, bodyState: "loading" },
+    };
+    const rowOrigin = () => view.getComponent(InboxSidebar).props("projects")
+      .flatMap(g => g.rows).find(r => r.representativeId === "b")?.face.origin;
+
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "sent" });
+    await emit("popup-inbox-show", loadingRemote);
+    await emit("popup-inbox-show", loadingRemote);
+    await emit("popup-body-state", { requestId: "b", status: "failed" });
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+
+    expect(rowOrigin()).toMatchObject({ kind: "remote", bodyState: "failed" });
+  });
   it("skips the empty transition and full-screen flight with reduced motion", async () => {
     reduced = true;
     snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
