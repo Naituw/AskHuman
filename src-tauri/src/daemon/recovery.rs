@@ -1110,6 +1110,16 @@ impl Store {
     pub fn prune(&self, now: i64) -> Result<()> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
+        // Older versions left consumers behind on replacement. Remove them before marking
+        // finished calls delivered so their requests can expire in this pass.
+        transaction.execute(
+            "DELETE FROM metadata WHERE key GLOB 'consumer/*' AND NOT EXISTS(
+                SELECT 1 FROM metadata o
+                WHERE o.key GLOB 'owned/*'
+                  AND 'consumer/' || json_extract(o.payload, '$.call.id') = metadata.key
+            )",
+            [],
+        )?;
         transaction.execute("UPDATE calls SET delivered=1 WHERE daemon_owned=1 AND delivered=0 AND NOT EXISTS(SELECT 1 FROM metadata m WHERE m.key='consumer/'||calls.id) AND EXISTS(SELECT 1 FROM requests r WHERE r.id=calls.request_id AND r.outcome IS NOT NULL)", [])?;
         let ids: Vec<String> = {
             let mut statement = transaction.prepare(

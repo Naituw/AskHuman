@@ -46,6 +46,15 @@ fn write(connection: &Connection, key: &str, record: &OwnedCall) -> Result<()> {
     Ok(())
 }
 
+fn retire(connection: &Connection, call_id: &str) -> Result<()> {
+    connection.execute("UPDATE calls SET delivered=1 WHERE id=?1", [call_id])?;
+    connection.execute(
+        "DELETE FROM metadata WHERE key=?1",
+        [format!("consumer/{call_id}")],
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn recover_owned_effects(&self) -> Result<()> {
         let records = self.owned_records("")?;
@@ -79,6 +88,7 @@ impl Store {
             {
                 return Ok(saved);
             }
+            retire(&transaction, &saved.call.id)?;
         }
         let mut call = Call::new();
         call.daemon_owned = true;
@@ -220,12 +230,11 @@ impl Store {
         if saved.effect != OwnedEffect::Waiting || call.decided || call.outcome.is_none() {
             return Ok(());
         }
-        let previous = saved.call.id.clone();
+        retire(&transaction, &saved.call.id)?;
         saved.call = Call::new();
         saved.call.daemon_owned = true;
         saved.touched_ms = chrono::Utc::now().timestamp_millis();
         write(&transaction, key, &saved)?;
-        transaction.execute("UPDATE calls SET delivered=1 WHERE id=?1", [previous])?;
         transaction.commit()?;
         Ok(())
     }
@@ -286,7 +295,7 @@ mod tests {
         ))
     }
 
-    fn accept(store: &Store, owned: &OwnedCall) {
+    fn accept_pending(store: &Store, owned: &OwnedCall) {
         let request = Request {
             id: owned.call.id.clone(),
             task: owned.task.clone().unwrap(),
@@ -294,10 +303,16 @@ mod tests {
             created_at_ms: 1,
         };
         store.accept(&request, &owned.call, "native task").unwrap();
-        store.decide(&request.id, &json!({"answer":"yes"})).unwrap();
+    }
+
+    fn accept(store: &Store, owned: &OwnedCall) {
+        accept_pending(store, owned);
+        store
+            .decide(&owned.call.id, &json!({"answer":"yes"}))
+            .unwrap();
         store
             .finish(
-                &request.id,
+                &owned.call.id,
                 &Outcome::Ask(crate::app::RenderOutcome {
                     stdout: "yes".into(),
                     stderr: None,
@@ -305,6 +320,31 @@ mod tests {
                 }),
             )
             .unwrap();
+    }
+
+    fn consumer(store: &Store, call: &Call) -> Option<OwnedEffect> {
+        store.metadata(&format!("consumer/{}", call.id)).unwrap()
+    }
+
+    fn finished_at(store: &Store, call: &Call) -> i64 {
+        store
+            .request(&call.id)
+            .unwrap()
+            .unwrap()
+            .finished_at_ms
+            .unwrap() as i64
+    }
+
+    fn assert_retired(store: &Store, call: &Call) {
+        assert!(store.resume(call, None).unwrap().unwrap().delivered);
+        assert!(consumer(store, call).is_none());
+        assert!(!store.is_owned_call(&call.id).unwrap());
+        let finished = finished_at(store, call);
+        store.prune(finished + 300_000).unwrap();
+        assert!(store.resume(call, None).unwrap().is_some());
+        store.prune(finished + 300_001).unwrap();
+        assert!(store.resume(call, None).unwrap().is_none());
+        assert!(store.request(&call.id).unwrap().is_none());
     }
 
     #[test]
@@ -366,16 +406,10 @@ mod tests {
         let first = store
             .owned("todo-question/todo/item", &task("kept"), None)
             .unwrap();
-        let request = Request {
-            id: first.call.id.clone(),
-            task: first.task.clone().unwrap(),
-            show: None,
-            created_at_ms: 1,
-        };
-        store.accept(&request, &first.call, "task").unwrap();
+        accept_pending(&store, &first);
         store
             .finish(
-                &request.id,
+                &first.call.id,
                 &Outcome::Ask(crate::app::RenderOutcome {
                     stdout: String::new(),
                     stderr: Some("could not be shown".into()),
@@ -394,7 +428,8 @@ mod tests {
             .unwrap();
         assert_ne!(renewed.call.id, first.call.id);
         assert!(store.is_owned_call(&renewed.call.id).unwrap());
-        assert!(!store.is_owned_call(&first.call.id).unwrap());
+        assert_retired(&store, &first.call);
+        assert!(consumer(&store, &renewed.call) == Some(OwnedEffect::Waiting));
     }
 
     #[test]
@@ -452,17 +487,78 @@ mod tests {
         let first = store
             .owned("codex/request", &task("question"), None)
             .unwrap();
-        let request = Request {
-            id: first.call.id.clone(),
-            task: first.task.unwrap(),
-            show: None,
-            created_at_ms: 1,
-        };
-        store.accept(&request, &first.call, "task").unwrap();
+        accept_pending(&store, &first);
         store.cancel_call(&first.call).unwrap();
         let returned = store
             .owned("codex/request", &task("question"), None)
             .unwrap();
         assert_ne!(returned.call.id, first.call.id);
+        assert_retired(&store, &first.call);
+    }
+
+    #[test]
+    fn replacing_a_cancelled_outcome_retires_the_uncancelled_waiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+        let first = store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
+        accept_pending(&store, &first);
+        store.finish(&first.call.id, &Outcome::Cancelled).unwrap();
+        store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
+        assert_retired(&store, &first.call);
+    }
+
+    #[test]
+    fn replacing_a_cancelled_owner_retires_the_call_before_cancellation_is_consumed() {
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _pinned = crate::development::testkit::pin_isolated_target(dir.path());
+        let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+        let first = store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
+        accept_pending(&store, &first);
+        store.cancel_owned("codex/request").unwrap();
+        store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
+        assert_eq!(
+            store.consume_cancellations().unwrap(),
+            std::slice::from_ref(&first.call.id)
+        );
+        assert_retired(&store, &first.call);
+    }
+
+    #[test]
+    fn prune_removes_a_superseded_consumer_and_its_finished_request_in_one_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+        let key = "codex/request";
+        let first = store.owned(key, &task("question"), None).unwrap();
+        accept_pending(&store, &first);
+        store.finish(&first.call.id, &Outcome::Cancelled).unwrap();
+
+        // Older versions overwrote the owner without retiring the previous consumer.
+        let mut current = first.clone();
+        current.call = Call::new();
+        current.call.daemon_owned = true;
+        write(&store.connection.lock().unwrap(), key, &current).unwrap();
+        accept(&store, &current);
+        assert!(store.claim_owned(key).unwrap());
+        assert!(consumer(&store, &first.call).is_some());
+        assert!(!store.resume(&first.call, None).unwrap().unwrap().delivered);
+
+        store
+            .prune(finished_at(&store, &current.call) + 300_001)
+            .unwrap();
+        assert!(consumer(&store, &first.call).is_none());
+        assert!(store.resume(&first.call, None).unwrap().is_none());
+        assert!(store.request(&first.call.id).unwrap().is_none());
+        assert!(store.is_owned_call(&current.call.id).unwrap());
+        assert!(consumer(&store, &current.call) == Some(OwnedEffect::Submitting));
+        assert!(store.pending_daemon_results().unwrap());
     }
 }
