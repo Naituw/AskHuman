@@ -24,7 +24,7 @@ use super::link::{Abilities, CheckIn, Down, Outcome, Up, LINK_VERSION};
 use crate::ipc::{self, ClientMsg, MessageReader, ServerMsg};
 use serde::Deserialize;
 use std::time::Duration;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 /// The exit code that asks the plugin to start the bridge again from the file on disk.
@@ -289,33 +289,37 @@ pub fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         let (frames_in, plugin) = mpsc::unbounded_channel();
         let (to_plugin, frames_out) = mpsc::unbounded_channel();
-        // The reader ends the process when the plugin closes its end; the writer ends it when
-        // nobody reads what it writes.
-        tokio::spawn(read_frames(
-            tokio::io::BufReader::new(tokio::io::stdin()),
-            frames_in,
-        ));
-        let writing = tokio::spawn(write_frames(tokio::io::stdout(), frames_out));
-        tokio::select! {
+        // A blocked stdin read on Tokio's blocking pool would keep runtime shutdown waiting
+        // for EOF. This dedicated child can leave a detached reader behind on process exit.
+        std::thread::spawn(move || {
+            read_frames(std::io::stdin().lock(), frames_in);
+        });
+        let mut writing = tokio::spawn(write_frames(tokio::io::stdout(), frames_out));
+        let code = tokio::select! {
             code = serve(plugin, to_plugin, connect_daemon) => code,
-            _ = writing => 0,
+            _ = &mut writing => 0,
             _ = shutdown() => 0,
+        };
+        if code == EXIT_RESTART {
+            // serve dropped the last sender. Flush the refusal with a bound in case stdout is stalled.
+            let _ = tokio::time::timeout(Duration::from_secs(1), writing).await;
         }
-    })
+        code
+    });
+    // Bound teardown so a stalled stdout write on Tokio's blocking pool never hangs exit.
+    runtime.shutdown_timeout(Duration::from_millis(50));
+    code
 }
 
 /// The plugin's lines, as frames. Ends when the stream does, which closes the channel.
-pub async fn read_frames<R: AsyncBufRead + Unpin>(
-    mut input: R,
-    frames: mpsc::UnboundedSender<FromPlugin>,
-) {
+pub fn read_frames<R: std::io::BufRead>(mut input: R, frames: mpsc::UnboundedSender<FromPlugin>) {
     let mut line = String::new();
     loop {
         line.clear();
-        match input.read_line(&mut line).await {
+        match input.read_line(&mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
@@ -381,6 +385,172 @@ async fn shutdown() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+    use crate::development::{routing::TARGET_ENV, testkit};
+    #[cfg(unix)]
+    use crate::onboarding::testutil;
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, BufReader};
+    use tokio::time::timeout;
+
+    const BRIDGE_CHILD_ENV: &str = "ASKHUMAN_TEST_DSH_BRIDGE_CHILD";
+
+    #[test]
+    #[ignore = "entry point for the bridge subprocess tests"]
+    fn bridge_child() {
+        if std::env::var_os(BRIDGE_CHILD_ENV).is_none() {
+            return;
+        }
+        #[cfg(unix)]
+        testutil::throwaway_home();
+        std::process::exit(crate::dsh_host::bridge_main(&[]));
+    }
+
+    enum Stop {
+        #[cfg(unix)]
+        Signal(libc::c_int),
+        Restart,
+        Eof,
+    }
+
+    async fn check_exit(_test_name: &str, stop: Stop) {
+        // On Unix run the fake daemon in its own isolated process too, since bind removes
+        // any existing socket at the target path.
+        #[cfg(unix)]
+        let home = {
+            if !testutil::in_child() {
+                return testutil::run_in_child(module_path!(), _test_name);
+            }
+            testutil::throwaway_home()
+        };
+        #[cfg(not(unix))]
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(not(unix))]
+        let home = root.path().to_path_buf();
+        let state = home.join("state");
+        let listener = {
+            #[cfg(not(unix))]
+            let _lock = testkit::process_env_lock();
+            #[cfg(not(unix))]
+            let _target = testkit::pin_isolated_target(&state);
+            ipc::transport::bind().unwrap()
+        };
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "dsh_host::bridge::process_tests::bridge_child",
+                "--ignored",
+                "--quiet",
+                "--nocapture",
+            ])
+            .env("HOME", &home)
+            .env(BRIDGE_CHILD_ENV, "1")
+            .env(TARGET_ENV, testkit::isolated_target_json(&state))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        // Wait for the bridge to consume a line and connect before testing shutdown.
+        let connected = timeout(Duration::from_secs(5), async {
+            let stdin = child.stdin.as_mut().unwrap();
+            ipc::write_msg(stdin, &serde_json::json!({"type": "hello", "id": "h"}))
+                .await
+                .unwrap();
+            let mut peer = BufReader::new(listener.accept().await.unwrap().0);
+            assert!(matches!(
+                ipc::read_msg(&mut peer).await.unwrap(),
+                Some(ClientMsg::DshHost {
+                    frame: Up::CheckIn(_)
+                })
+            ));
+            peer
+        })
+        .await;
+        let Ok(mut peer) = connected else {
+            child.kill().await.unwrap();
+            panic!("the bridge did not check in");
+        };
+
+        let expected = match stop {
+            #[cfg(unix)]
+            Stop::Signal(signal) => {
+                let pid = child.id().unwrap() as libc::pid_t;
+                assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+                0
+            }
+            Stop::Restart => {
+                let frame = Down::Refused {
+                    reason: "older".into(),
+                    restart: true,
+                };
+                ipc::write_msg(peer.get_mut(), &ServerMsg::DshHost { frame })
+                    .await
+                    .unwrap();
+                EXIT_RESTART
+            }
+            Stop::Eof => {
+                drop(child.stdin.take());
+                0
+            }
+        };
+        // Child::wait closes stdin unless we retain the pipe ourselves.
+        let _keep_stdin_open = child.stdin.take();
+        let Ok(status) = timeout(Duration::from_secs(2), child.wait()).await else {
+            child.kill().await.unwrap();
+            panic!("the bridge did not exit within two seconds");
+        };
+        assert_eq!(status.unwrap().code(), Some(expected));
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        if expected == EXIT_RESTART {
+            let mut stdout = String::new();
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut stdout)
+                .await
+                .unwrap();
+            // The test harness prints a banner before the bridge's first line.
+            assert!(stdout.ends_with('\n'), "{stdout:?}");
+            let line = stdout.lines().last().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(line).unwrap(),
+                serde_json::json!({"type": "refused", "reason": "older", "restart": true})
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sigterm_exits_with_stdin_open() {
+        check_exit("sigterm_exits_with_stdin_open", Stop::Signal(libc::SIGTERM)).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sigint_exits_with_stdin_open() {
+        check_exit("sigint_exits_with_stdin_open", Stop::Signal(libc::SIGINT)).await;
+    }
+
+    #[tokio::test]
+    async fn restart_flushes_the_refusal_and_exits_with_stdin_open() {
+        check_exit(
+            "restart_flushes_the_refusal_and_exits_with_stdin_open",
+            Stop::Restart,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn closing_stdin_exits_cleanly() {
+        check_exit("closing_stdin_exits_cleanly", Stop::Eof).await;
     }
 }
 
@@ -518,7 +688,7 @@ mod tests {
     async fn the_plugins_lines_become_frames_and_noise_is_skipped() {
         let (frames, mut received) = mpsc::unbounded_channel();
         let input = "\n{\"type\":\"hello\",\"id\":\"h\"}\nnot json\n{\"type\":\"done\",\"commandId\":\"c\",\"outcome\":{\"ok\":false}}\n";
-        read_frames(BufReader::new(input.as_bytes()), frames).await;
+        read_frames(std::io::Cursor::new(input), frames);
         assert!(matches!(received.recv().await, Some(FromPlugin::Hello(_))));
         assert!(matches!(
             received.recv().await,
