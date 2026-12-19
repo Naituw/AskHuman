@@ -522,8 +522,10 @@ pub async fn popup_inbox_idle(app: AppHandle) -> Result<(), String> {
     if inbox.end_round(&app) || !inbox.begin_idle(&app) {
         return Ok(());
     }
-    if let Some(window) = app.get_webview_window("popup") {
-        crate::app::popup_inbox_geometry::reset(&window.as_ref().window()).await?;
+    if !inbox.persistent() {
+        if let Some(window) = app.get_webview_window("popup") {
+            crate::app::popup_inbox_geometry::reset(&window.as_ref().window()).await?;
+        }
     }
     inbox.settle_mode(&app);
     inbox.announce_idle();

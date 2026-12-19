@@ -29,6 +29,7 @@ mod platform {
             changed: extern "C" fn(i32),
             minimized: extern "C" fn(i32),
             screens_changed: extern "C" fn(),
+            activated: extern "C" fn(i32),
         ) -> i32;
     }
 
@@ -116,8 +117,13 @@ mod platform {
         let _ = APP.set(window.app_handle().clone());
         // SAFETY: called on the main thread with the live popup's NSWindow.
         let active = unsafe {
-            ah_popup_activation_observe(window.ns_window()?, changed, minimized, screens_changed)
-                != 0
+            ah_popup_activation_observe(
+                window.ns_window()?,
+                changed,
+                minimized,
+                screens_changed,
+                crate::app::inbox_zorder::record_activated_pid,
+            ) != 0
         };
         APP_ACTIVE.store(active, Ordering::SeqCst);
         Ok(active)

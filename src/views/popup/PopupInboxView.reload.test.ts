@@ -327,6 +327,21 @@ describe("Popup Host explicit lossless reload", () => {
     expect(wrapper.find(".host-notice").exists()).toBe(false);
   });
 
+  it("keeps pending work tucked on the next ask after a mini-window reload", async () => {
+    await mountWith({
+      persistent: true, raiseOnAsk: false, recovered: false, reloaded: true, requests: [request("a")],
+      reloadView: {
+        activeRequestId: "a", visited: ["a"], secondary: [], view: "expanded",
+        workspace: { open: false, minimized: false, mini: true },
+      },
+    });
+    emit("popup-inbox-show", request("b"));
+    await flushPromises();
+    const update = mock.invoke.mock.calls.find(([name, args]) => name === "popup_workspace" && args.action.arrival === "b");
+    expect(update?.[1].action).toMatchObject({ kind: "update", expanded: false, delivery: "normal" });
+    expect(update?.[1].action).not.toHaveProperty("reopenInPlace");
+  });
+
   it("reveals the workspace on a cross-mode Classic -> Workspace reload even without focus", async () => {
     await mountWith({
       persistent: true,

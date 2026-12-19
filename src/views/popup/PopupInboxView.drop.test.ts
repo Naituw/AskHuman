@@ -246,6 +246,8 @@ describe("files dragged over the window", () => {
     it("exposes the target without focus and springs back on an abandoned drag", async () => {
       persistent = true;
       await start();
+      emit("popup-inbox-close", null);
+      await flushPromises();
       emit("popup-mini-hover", "b");
       await flushPromises();
       expect(actions()).toContainEqual({ kind: "peek" });

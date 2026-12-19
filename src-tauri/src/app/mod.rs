@@ -10,6 +10,7 @@ pub mod gui_host;
 mod inbox_flight;
 mod inbox_mini_geometry;
 pub mod inbox_window;
+mod inbox_zorder;
 mod invoke;
 pub mod linked_files;
 #[cfg(target_os = "linux")]
@@ -1048,7 +1049,12 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                     }
                     WindowEvent::Resized(size) => persist_popup_size(window, *size),
-                    WindowEvent::Moved(_) => popup_preview::moved(window),
+                    WindowEvent::Moved(_) => {
+                        popup_preview::moved(window);
+                        if let Err(e) = inbox_window::main_moved(window) {
+                            stderr_redirect::eprintln_real(&format!("Failed to read inbox position: {e}"));
+                        }
+                    }
                     WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
                         persist_popup_size(window, *new_inner_size);
                         popup_preview::moved(window);
@@ -1068,6 +1074,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
                     WindowEvent::Destroyed => {
                         popup_size::flush_pending_geometry();
+                        inbox_window::flush_main_position();
                         if window
                             .app_handle()
                             .try_state::<popup_inbox::Inbox>()
@@ -1261,8 +1268,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         } else {
                             builder = builder
                                 .inner_size(initial_size.0, initial_size.1)
-                                .min_inner_size(minimum.0, minimum.1)
-                                .center();
+                                .min_inner_size(minimum.0, minimum.1);
+                            if !persistent {
+                                builder = builder.center();
+                            }
                         }
                         if persistent {
                             builder = builder.min_inner_size(320., 260.).title("AskHuman");
@@ -1271,6 +1280,9 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                         let win =
                             apply_surface(builder, window_bg, effective_window_effect).build()?;
+                        if persistent && reload_window.is_none() {
+                            inbox_window::restore_main_position(&win)?;
+                        }
                         #[cfg(target_os = "macos")]
                         if let Ok(ns_window) = win.ns_window() {
                             // SAFETY: Tauri setup runs on the main thread and win owns the NSWindow.
@@ -1590,6 +1602,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         }
         if matches!(&event, RunEvent::Exit) {
             popup_size::flush_pending_geometry();
+            inbox_window::flush_main_position();
         }
         if matches!(&event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
             && session_exit::is_ending()

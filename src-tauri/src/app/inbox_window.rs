@@ -1,5 +1,7 @@
 //! The workspace and its compact notification share one Popup Host and one request ledger.
-use super::{inbox_flight, popup_inbox::Inbox};
+use super::{
+    away_capsule::Area, inbox_flight, inbox_mini_geometry::Screen, inbox_zorder, popup_inbox::Inbox,
+};
 use crate::config::InboxMiniStyle;
 use crate::ipc::ClientMsg;
 use serde::{Deserialize, Serialize};
@@ -33,7 +35,7 @@ pub struct Mini {
     placed: Mutex<Option<Spot>>,
 }
 
-/// A position of the small window in the unit this platform places it in: logical points on macOS,
+/// A window position in the unit this platform places it in: logical points on macOS,
 /// where one desktop space serves displays of every scale (`inbox_mini_geometry`), and physical
 /// pixels elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +70,17 @@ fn points_file() -> std::path::PathBuf {
 }
 
 fn read_spot(path: &std::path::Path) -> Option<Spot> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    match std::fs::read(path).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)) {
+        Ok(spot) => Some(spot),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            super::stderr_redirect::eprintln_real(&format!(
+                "Failed to read {}: {e}",
+                path.display()
+            ));
+            None
+        }
+    }
 }
 
 /// Where the user left the window, as saved.
@@ -91,55 +103,141 @@ fn saved(app: &AppHandle) -> Option<Spot> {
     }
 }
 
-fn remember(spot: Spot) {
+fn remember_mini(spot: Spot) {
     #[cfg(target_os = "macos")]
     let file = points_file();
     #[cfg(not(target_os = "macos"))]
     let file = position_file();
-    let _ = std::fs::create_dir_all(crate::paths::state_dir());
-    if let Ok(bytes) = serde_json::to_vec(&spot) {
-        let _ = std::fs::write(file, bytes);
+    write_spot(file, spot);
+}
+
+fn write_spot(file: std::path::PathBuf, spot: Spot) {
+    let save = || -> std::io::Result<()> {
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut temp, &spot)?;
+        temp.persist(&file)?;
+        Ok(())
+    };
+    if let Err(e) = save() {
+        super::stderr_redirect::eprintln_real(&format!("Failed to save {}: {e}", file.display()));
     }
 }
 
 /// The top-left corner of a window, in the unit of `Spot`. On macOS tao reports the frame origin
 /// multiplied by the window's own scale, so dividing by that same scale gives back the points
 /// AppKit holds, on any display.
-fn spot_of(window: &WebviewWindow) -> Option<Spot> {
-    let position = window.outer_position().ok()?;
+fn spot_of(window: &tauri::Window) -> tauri::Result<Spot> {
+    let position = window.outer_position()?;
     #[cfg(target_os = "macos")]
     {
-        let points = position.to_logical::<f64>(window.scale_factor().ok()?);
-        Some(Spot {
+        let points = position.to_logical::<f64>(window.scale_factor()?);
+        Ok(Spot {
             x: points.x.round() as i32,
             y: points.y.round() as i32,
         })
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Some(Spot {
+        Ok(Spot {
             x: position.x,
             y: position.y,
         })
     }
 }
 
-fn position(app: &AppHandle) -> Option<Spot> {
+fn position(app: &AppHandle) -> tauri::Result<Option<Spot>> {
     if let Some(mini) = app.get_webview_window(LABEL) {
-        let current = spot_of(&mini)?;
+        let current = spot_of(&mini.as_ref().window())?;
         let state = app.state::<Mini>();
         let mut placed = state.placed.lock().unwrap();
-        if placed.is_none() || !mini.is_visible().unwrap_or(false) {
-            return saved(app);
+        if placed.is_none() || !mini.is_visible()? {
+            return Ok(saved(app));
         }
         if placed.is_some_and(|p| p != current) {
             // Save a drag at the next transition, without writing during every mouse move.
-            remember(current);
+            remember_mini(current);
             *placed = Some(current);
         }
-        return Some(current);
+        return Ok(Some(current));
     }
-    saved(app)
+    Ok(saved(app))
+}
+
+fn main_position_file() -> std::path::PathBuf {
+    crate::paths::state_dir().join(if cfg!(target_os = "macos") {
+        "inbox-window-points.json"
+    } else {
+        "inbox-window-pos.json"
+    })
+}
+
+// Moves during a drag stay in memory. A close, destruction or host exit commits the last one.
+static PENDING_POSITION: Mutex<Option<Spot>> = Mutex::new(None);
+
+pub(super) fn main_moved(window: &tauri::Window) -> tauri::Result<()> {
+    if window.try_state::<Inbox>().is_some_and(|i| i.persistent())
+        && window.is_visible()?
+        && !window.is_minimized()?
+    {
+        let spot = spot_of(window)?;
+        *PENDING_POSITION.lock().unwrap() = Some(spot);
+    }
+    Ok(())
+}
+
+pub(super) fn flush_main_position() {
+    let pending = PENDING_POSITION.lock().unwrap().take();
+    if let Some(spot) = pending {
+        write_spot(main_position_file(), spot);
+    }
+}
+
+fn screen(m: &tauri::Monitor) -> Screen {
+    let work = m.work_area();
+    // Only AppKit needs conversion. Elsewhere both the spot and monitor use physical pixels.
+    let scale = if cfg!(target_os = "macos") {
+        m.scale_factor()
+    } else {
+        1.0
+    };
+    Screen::in_points(*m.position(), *m.size(), work.position, work.size, scale)
+}
+
+fn clamp_main(spot: Spot, work: Area, width: i32, height: i32) -> Spot {
+    Spot {
+        x: spot.x.clamp(work.x, work.x + (work.w - width).max(0)),
+        y: spot.y.clamp(work.y, work.y + (work.h - height).max(0)),
+    }
+}
+
+pub(super) fn restore_main_position(main: &WebviewWindow) -> tauri::Result<()> {
+    let Some(spot) = read_spot(&main_position_file()) else {
+        return main.center();
+    };
+    #[cfg(target_os = "linux")]
+    if !super::popup_preview::can_position(&main.as_ref().window()) {
+        return Ok(());
+    }
+    let monitor = main
+        .available_monitors()?
+        .into_iter()
+        .find(|m| screen(m).frame.contains(spot.x, spot.y))
+        .or(main.primary_monitor()?);
+    let Some(monitor) = monitor else {
+        return Ok(());
+    };
+    let size = main.outer_size()?.to_logical::<f64>(main.scale_factor()?);
+    #[cfg(target_os = "macos")]
+    let size = size.cast::<i32>();
+    #[cfg(not(target_os = "macos"))]
+    let size = size.to_physical::<i32>(monitor.scale_factor());
+    let Spot { x, y } = clamp_main(spot, screen(&monitor).work, size.width, size.height);
+    #[cfg(target_os = "macos")]
+    return main.set_position(tauri::LogicalPosition::new(x, y));
+    #[cfg(not(target_os = "macos"))]
+    main.set_position(PhysicalPosition::new(x, y))
 }
 
 #[derive(Serialize)]
@@ -211,6 +309,8 @@ pub enum Action {
         arrival: Option<String>,
         #[serde(default)]
         delivery: Delivery,
+        #[serde(default, rename = "reopenInPlace")]
+        reopen_in_place: bool,
         expanded: bool,
         animate: bool,
     },
@@ -271,7 +371,9 @@ fn hide(app: &AppHandle) {
     state.closing.store(false, Ordering::SeqCst);
     state.requested.store(false, Ordering::SeqCst);
     if let Some(mini) = app.get_webview_window(LABEL) {
-        let _ = position(app);
+        if let Err(e) = position(app) {
+            super::stderr_redirect::eprintln_real(&format!("Failed to read mini position: {e}"));
+        }
         let _ = mini.hide();
         let _ = mini.emit_to(LABEL, "popup-mini-hidden", ());
     }
@@ -464,29 +566,19 @@ fn place(
     previous: Option<Spot>,
     rows: usize,
 ) -> tauri::Result<()> {
-    use super::inbox_mini_geometry::{fit, pick, spot, Screen};
+    use super::inbox_mini_geometry::{fit, pick, spot};
     use tauri::{LogicalPosition, LogicalSize};
-    let in_points = |m: &tauri::Monitor| {
-        let work = m.work_area();
-        Screen::in_points(
-            *m.position(),
-            *m.size(),
-            work.position,
-            work.size,
-            m.scale_factor(),
-        )
-    };
     let Some(primary) = app.primary_monitor()? else {
         return Ok(());
     };
-    let screens: Vec<Screen> = app.available_monitors()?.iter().map(&in_points).collect();
+    let screens: Vec<Screen> = app.available_monitors()?.iter().map(screen).collect();
     // tao multiplies the pointer's points by the main display's scale, whichever display it is on.
     let pointer = app.cursor_position().ok().map(|at| {
         let scale = primary.scale_factor();
         ((at.x / scale).round() as i32, (at.y / scale).round() as i32)
     });
     let remembered = previous.map(|p| (p.x, p.y));
-    let screen = pick(&screens, in_points(&primary), remembered, pointer);
+    let screen = pick(&screens, screen(&primary), remembered, pointer);
     let style = *app.state::<Mini>().style.lock().unwrap();
     let size = fit(
         screen.work,
@@ -505,7 +597,7 @@ fn place(
         mini.set_size(LogicalSize::new(f64::from(size.0), f64::from(size.1)))?;
     }
     let target = Spot { x, y };
-    if spot_of(mini) != Some(target) || !mini.is_visible()? {
+    if spot_of(&mini.as_ref().window())? != target || !mini.is_visible()? {
         mini.set_position(LogicalPosition::new(f64::from(x), f64::from(y)))?;
         *app.state::<Mini>().placed.lock().unwrap() = Some(target);
     }
@@ -601,9 +693,15 @@ async fn display(app: &AppHandle, mini: &WebviewWindow, main: &WebviewWindow) ->
         return Ok(());
     };
     let closing = state.closing.swap(false, Ordering::SeqCst);
-    let previous = position(app).or_else(|| if closing { spot_of(main) } else { None });
+    let mut previous = position(app)?;
+    if closing && previous.is_none() {
+        previous = Some(spot_of(&main.as_ref().window())?);
+    }
     place(app, mini, previous, rows)?;
     if closing {
+        // The native collapse already orders the main window out when the animation starts.
+        #[cfg(not(target_os = "linux"))]
+        inbox_zorder::capture(main).await?;
         #[cfg(target_os = "macos")]
         if !mini.is_visible()? && state.requested.load(Ordering::SeqCst) {
             animate(main, mini, true).await?;
@@ -675,12 +773,30 @@ async fn open(
         }
         super::popup_transition::front(main).await?;
     }
-    inbox.set_inbox_visible(true);
+    record_open(inbox, true);
+    Ok(())
+}
+
+fn record_open(inbox: &Inbox, visible: bool) {
+    inbox_zorder::clear();
+    inbox.set_inbox_visible(visible);
     // An empty FocusRequest only records workspace_open in the daemon.
     let _ = inbox.send(ClientMsg::FocusRequest {
         request_id: String::new(),
         settings_tab: None,
     });
+}
+
+async fn reopen_in_place(
+    app: &AppHandle,
+    main: &WebviewWindow,
+    inbox: &Inbox,
+) -> Result<(), String> {
+    prepare_main(app, main).map_err(|e| e.to_string())?;
+    inbox_zorder::reopen(main)
+        .await
+        .map_err(|e| e.to_string())?;
+    record_open(inbox, true);
     Ok(())
 }
 
@@ -691,11 +807,15 @@ async fn restore(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
             .get_webview_window(LABEL)
             .filter(|w| w.is_visible().unwrap_or(false))
         {
-            let _ = position(app);
+            position(app)?;
             animate(main, &mini, false).await?;
         }
     }
     return_to_main(app, main)?;
+    prepare_main(app, main)
+}
+
+fn prepare_main(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     crate::macos_dock_icon::set_activation_policy(app, tauri::ActivationPolicy::Regular);
     main.set_always_on_top(app.state::<Inbox>().inbox_pinned())
@@ -870,11 +990,7 @@ pub async fn popup_workspace(
                 if minimized {
                     main.minimize().map_err(|e| e.to_string())?;
                 }
-                inbox.set_inbox_visible(!minimized);
-                let _ = inbox.send(ClientMsg::FocusRequest {
-                    request_id: String::new(),
-                    settings_tab: None,
-                });
+                record_open(&inbox, !minimized);
             }
             if mini && (!open || minimized) {
                 request_list(app)
@@ -899,7 +1015,16 @@ pub async fn popup_workspace(
             }
         }
         Action::Close => {
+            let _guard = mini.transition.lock().await;
+            main_moved(&main.as_ref().window()).map_err(|e| e.to_string())?;
+            flush_main_position();
             if !inbox.pending() {
+                #[cfg(not(target_os = "linux"))]
+                if main.is_visible().unwrap_or(false) {
+                    inbox_zorder::capture(&main)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
                 inbox.idle(app);
                 return Ok(None);
             }
@@ -911,6 +1036,7 @@ pub async fn popup_workspace(
             mut list,
             arrival,
             delivery,
+            reopen_in_place: reopen,
             expanded,
             animate,
         } => {
@@ -931,8 +1057,13 @@ pub async fn popup_workspace(
                     return Ok(None);
                 }
                 open(app, &main, &inbox, false).await?;
+            } else if reopen {
+                if !arrival.as_ref().is_some_and(|id| inbox.request(id).is_ok()) {
+                    return Ok(None);
+                }
+                reopen_in_place(app, &main, &inbox).await?;
             }
-            let to_main = raise || (expanded && !main.is_minimized().unwrap_or(false));
+            let to_main = raise || reopen || (expanded && !main.is_minimized().unwrap_or(false));
             let visible = mini.requested.load(Ordering::SeqCst);
             #[cfg(target_os = "macos")]
             {
@@ -1022,6 +1153,54 @@ pub async fn popup_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_opt_into_reopening_and_older_pages_default_to_false() {
+        let mut update = serde_json::json!({
+            "kind": "update", "list": {"pending": 1, "notes": 0, "rows": []},
+            "expanded": false, "animate": false,
+        });
+        let reopen = |update| {
+            let Action::Update {
+                reopen_in_place, ..
+            } = serde_json::from_value(update).unwrap()
+            else {
+                panic!("expected an update")
+            };
+            reopen_in_place
+        };
+        assert!(!reopen(update.clone()));
+        update["reopenInPlace"] = true.into();
+        assert!(reopen(update));
+    }
+
+    #[test]
+    fn a_later_close_replaces_the_saved_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state/inbox-window-points.json");
+        assert_eq!(read_spot(&file), None);
+        for spot in [Spot { x: -800, y: 40 }, Spot { x: 420, y: 200 }] {
+            write_spot(file.clone(), spot);
+            assert_eq!(read_spot(&file), Some(spot));
+        }
+    }
+
+    #[test]
+    fn main_position_keeps_negative_origins_and_clamps_to_the_work_area() {
+        let work = Area {
+            x: -1600,
+            y: 32,
+            w: 1600,
+            h: 900,
+        };
+        let spot = Spot { x: -1300, y: 204 };
+        assert_eq!(clamp_main(spot, work, 800, 600), spot);
+        assert_eq!(
+            clamp_main(Spot { x: 3000, y: 1000 }, work, 800, 600),
+            Spot { x: -800, y: 332 }
+        );
+        assert_eq!(clamp_main(spot, work, 2000, 1200), Spot { x: -1600, y: 32 });
+    }
 
     #[cfg(unix)]
     #[test]

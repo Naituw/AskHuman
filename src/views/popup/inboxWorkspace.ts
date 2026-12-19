@@ -86,5 +86,5 @@ export type WorkspaceAction =
   | { kind: "flightReady" }
   | { kind: "flightEnded"; id: string; landed: boolean }
   | { kind: "select"; id: string }
-  | { kind: "update"; list: CompactList; expanded: boolean; animate: boolean; arrival: string | null; delivery?: Delivery };
+  | { kind: "update"; list: CompactList; expanded: boolean; animate: boolean; arrival: string | null; delivery?: Delivery; reopenInPlace?: boolean };
 export const workspace = (action: WorkspaceAction) => invoke<MiniSnapshot | null>("popup_workspace", { action });

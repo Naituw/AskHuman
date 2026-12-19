@@ -73,6 +73,7 @@ const systemNotifications = ref(false);
 provide(workspaceKey, persistent);
 const mainOpen = ref(false);
 const minimized = ref(false);
+const tucked = ref(false);
 const drawer = ref(false);
 const sidebar = ref(false);
 const sidebarWidth = ref(0);
@@ -509,12 +510,15 @@ const filterDots = computed(() => {
 const listUnread = computed(() => visibleProjects.value.some(group => group.rows.some(r => r.unread)) || filterDots.value.size > 0);
 const previewOnly = computed(() => persistent.value && !!allocation.value?.previewWidth && allocation.value.mainWidth <= 1);
 let updatingList: Promise<unknown> = Promise.resolve();
-function updateCompact(arrival: string | null = null, delivery?: Delivery) {
+function updateCompact(arrival: string | null = null, delivery?: Delivery, reopenInPlace = false) {
   const list = compact.value;
   if (!list) return;
   updatingList = updatingList.catch(() => {}).then(() => {
     if (disposed || !persistent.value) return;
-    return workspace({ kind: "update", list, arrival, delivery, expanded: workspaceExpanded.value, animate: !reducedMotion() });
+    return workspace({
+      kind: "update", list, arrival, delivery, expanded: workspaceExpanded.value, animate: !reducedMotion(),
+      ...(reopenInPlace ? { reopenInPlace: true } : {}),
+    });
   });
   return updatingList;
 }
@@ -541,6 +545,7 @@ function setWorkspace(enabled: boolean) {
   pin.value = enabled ? false : null;
   sidebar.value = enabled && localStorage.getItem("askhuman.inbox.sidebar") !== "hidden";
   mainOpen.value = false;
+  tucked.value = false;
   drawer.value = false;
   sidebarWidth.value = 0;
   allocation.value = null;
@@ -558,6 +563,7 @@ function toggleSidebar() {
 function markWorkspaceOpen() {
   mainOpen.value = true;
   minimized.value = false;
+  tucked.value = false;
 }
 async function revealWorkspace() {
   miniPeek = null;
@@ -612,6 +618,8 @@ async function closeWorkspace() {
   rememberFocus();
   pageController.stopSpeech();
   miniPeek = null;
+  const hasPending = requests.value.some(r => !terminals.has(r.requestId));
+  tucked.value = hasPending;
   await updateCompact();
   await workspace({ kind: "close" });
   mainOpen.value = false;
@@ -1657,6 +1665,13 @@ async function notifyWorkspace(show: PopupInboxRequest) {
       return;
     }
   }
+  if (!mainOpen.value && !minimized.value && !tucked.value) {
+    if (!allocation.value) await geometry();
+    if (disposed || terminals.has(id)) return;
+    await updateCompact(id, quiet ? "quiet" : "normal", true);
+    if (!disposed && !terminals.has(id)) markWorkspaceOpen();
+    return;
+  }
   await updateCompact(id, quiet ? "quiet" : "normal");
 }
 
@@ -1848,6 +1863,7 @@ async function handleHostReload(handoffId: string) {
   }
 }
 async function finishRound() {
+  tucked.value = false;
   clearArrivingFromEmpty();
   if (listEmptyPhase.value === "out") clearListEmptyPhase();
   miniPeek = null;
@@ -2856,6 +2872,7 @@ onMounted(async () => {
         await revealWorkspace();
       } else if (rv?.workspace) {
         minimized.value = rv.workspace.minimized;
+        tucked.value = !rv.workspace.open && !rv.workspace.minimized && snapshot.requests.length > 0;
         await updateCompact();
         await workspace({ kind: "resume", open: rv.workspace.open, minimized: minimized.value, mini: !!rv.workspace.mini });
       } else if (fresh.length) {

@@ -46,9 +46,11 @@ function rect(left: number, top: number, width: number, height: number) {
 describe("inbox arrival lifecycle", () => {
   let wrapper: VueWrapper | undefined, now: number, frameId: number, mainWidth: number, hidden: boolean, reduced: boolean;
   let snapshot: PopupInboxSnapshot;
+  let initiallyActive: boolean;
   const frames = new Map<number, FrameRequestCallback>();
   beforeEach(() => {
     platform.mac = false;
+    initiallyActive = true;
     vi.clearAllMocks(); mocks.handlers.clear(); frames.clear();
     now = 0; frameId = 0; mainWidth = 560; hidden = false; reduced = false;
     snapshot = { requests: [request("a", 1)], recovered: false, presented: true };
@@ -76,6 +78,7 @@ describe("inbox arrival lifecycle", () => {
     });
     mocks.invoke.mockImplementation(async (command: string, args?: { sidebar?: boolean }) => {
       if (command === "popup_inbox_init") return snapshot;
+      if (command === "popup_app_active") return initiallyActive;
       if (command === "inbox_notification_status") return { supported: true, status: "notDetermined" };
       if (command === "popup_inbox_layout" || command === "popup_inbox_finish") return { revision: 1, mainWidth, mainHeight: 620,
         sidebarWidth: command === "popup_inbox_finish" ? 240 : args?.sidebar ? 240 : 0, previewWidth: 0, limited: false,
@@ -510,9 +513,9 @@ describe("inbox arrival lifecycle", () => {
     expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 280, y: 310 }] });
   });
   it("tracks a non-activating notification fallback without requesting focus", async () => {
+    initiallyActive = false;
     snapshot = { persistent: true, requests: [request("a", 1)], recovered: false };
     const view = await open();
-    await emit("popup-app-active", false);
     await emit("popup-inbox-raised");
     await emit("popup-inbox-show", request("b", 2));
     expect(actions()).toContainEqual(expect.objectContaining({ arrival: "b", expanded: true }));
@@ -521,10 +524,59 @@ describe("inbox arrival lifecycle", () => {
     expect(mocks.focus).not.toHaveBeenCalled();
   });
 
-  it("prepares a hidden request without marking it read or stealing focus, then reveals that row", async () => {
+  describe("closing the persistent workspace", () => {
+    async function closeWith(requests: PopupInboxRequest[], raiseOnAsk: boolean) {
+      snapshot = { persistent: true, recovered: false, requests, raiseOnAsk, focusedRequestId: requests[0]?.requestId ?? "" };
+      await open();
+      await emit("popup-inbox-close");
+      expect(actions()).toContainEqual({ kind: "close" });
+    }
+    const arrival = (id: string) => actions().find(a => a.arrival === id);
+
+    it("reopens an empty workspace in place only for the first ask", async () => {
+      await closeWith([], false);
+      await emit("popup-inbox-show", request("a", 1));
+      expect(arrival("a")).toMatchObject({ kind: "update", delivery: "normal", reopenInPlace: true });
+      await emit("popup-inbox-show", request("b", 2));
+      expect(arrival("b")).toMatchObject({ expanded: true, delivery: "normal" });
+      expect(arrival("b")).not.toHaveProperty("reopenInPlace");
+    });
+
+    it.each([false, true])("quietly reopens an empty workspace for a note (raise %s)", async raiseOnAsk => {
+      await closeWith([], raiseOnAsk);
+      await emit("popup-inbox-show", noteRequest("n", 1));
+      expect(arrival("n")).toMatchObject({ kind: "update", delivery: "quiet", reopenInPlace: true });
+    });
+
+    it("keeps pending work tucked when another ask arrives without auto-raise", async () => {
+      await closeWith([request("a", 1)], false);
+      await emit("popup-inbox-show", request("b", 2));
+      expect(arrival("b")).toMatchObject({ expanded: false, delivery: "normal" });
+      expect(arrival("b")).not.toHaveProperty("reopenInPlace");
+    });
+
+    it("raises a tucked workspace for an ask and keeps it expanded for the next note", async () => {
+      await closeWith([request("a", 1)], true);
+      await emit("popup-inbox-show", request("b", 2));
+      expect(arrival("b")).toMatchObject({ delivery: "raise" });
+      expect(arrival("b")).not.toHaveProperty("reopenInPlace");
+      await emit("popup-inbox-show", noteRequest("n", 3));
+      expect(arrival("n")).toMatchObject({ expanded: true, delivery: "quiet" });
+    });
+
+    it("reopens in place after the last tucked request finishes remotely", async () => {
+      await closeWith([request("a", 1)], false);
+      await emit("popup-inbox-terminal", { requestId: "a", winner: "phone" });
+      await emit("popup-inbox-show", request("b", 2));
+      expect(arrival("b")).toMatchObject({ delivery: "normal", reopenInPlace: true });
+    });
+  });
+
+  it("opens in place without marking the request read or stealing focus, then reveals that row", async () => {
+    initiallyActive = false;
     snapshot = { persistent: true, requests: [request("a", 1)], recovered: false };
     const view = await open();
-    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", expanded: false }));
+    expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", expanded: false, reopenInPlace: true }));
     expect(actions().some(a => a.kind === "reveal")).toBe(false);
     expect(view.get(".inbox-row").classes()).toContain("unread");
     expect(mocks.invoke.mock.calls.some(([name]) => name === "popup_show_window")).toBe(true);
@@ -564,7 +616,12 @@ describe("inbox arrival lifecycle", () => {
     const view = await open();
     await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
     expect(view.get(".workspace-toggle").text()).toBe("1");
-    expect(actions().filter(a => a.arrival).map(a => [a.arrival, a.delivery])).toEqual([["n", "quiet"], ["q", "normal"]]);
+    const arrivals = actions().filter(a => a.arrival);
+    expect(arrivals).toMatchObject([
+      { arrival: "n", delivery: "quiet", expanded: false, reopenInPlace: true },
+      { arrival: "q", delivery: "normal", expanded: true },
+    ]);
+    expect(arrivals[1]).not.toHaveProperty("reopenInPlace");
     expect(actions().some(a => a.kind === "reveal")).toBe(false);
     wrapper?.unmount();
     mocks.invoke.mockClear();
@@ -635,6 +692,7 @@ describe("inbox arrival lifecycle", () => {
     snapshot = { persistent: true, raiseOnAsk: true, requests: [request("a", 1), request("b", 2), note], recovered: false };
     const view = await open();
     expect(actions().filter(a => a.delivery === "raise").map(a => a.arrival)).toEqual(["b"]);
+    expect(actions().filter(a => a.arrival && a.arrival !== "b").every(a => a.expanded)).toBe(true);
     expect(actions().filter(a => a.arrival).map(a => a.arrival).sort()).toEqual(["a", "b", "n"]);
     expect(view.get('[data-inbox-row="b"]').classes()).toContain("selected");
     expect(finishes()).toEqual([false]);

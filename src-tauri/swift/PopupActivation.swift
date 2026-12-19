@@ -8,9 +8,17 @@ typealias PopupActivationChanged = @convention(c) (Int32) -> Void
 private final class PopupActivationObserver {
     private let center = NotificationCenter.default
     private var observers: [NSObjectProtocol] = []
+    private let activation: NSObjectProtocol
 
     init(window: NSWindow, changed: @escaping PopupActivationChanged, minimized: @escaping PopupActivationChanged,
-         screensChanged: @escaping @convention(c) () -> Void) {
+         screensChanged: @escaping @convention(c) () -> Void, activated: @escaping PopupActivationChanged) {
+        activation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            activated(app.processIdentifier)
+        }
         observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in screensChanged() })
         observers.append(center.addObserver(forName: NSWindow.willMiniaturizeNotification, object: window, queue: .main) { _ in minimized(1) })
         observers.append(center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { _ in minimized(0) })
@@ -18,6 +26,7 @@ private final class PopupActivationObserver {
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in changed(0) })
     }
     deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(activation)
         for observer in observers { center.removeObserver(observer) }
     }
 }
@@ -26,13 +35,55 @@ private var popupActivationObserver: PopupActivationObserver?
 // Main thread only. Starts reporting (once) and returns whether the process is the active application right now.
 @_cdecl("ah_popup_activation_observe")
 func observePopupActivation(_ native: UnsafeRawPointer, _ changed: @escaping PopupActivationChanged, _ minimized: @escaping PopupActivationChanged,
-                            _ screensChanged: @escaping @convention(c) () -> Void) -> Int32 {
+                            _ screensChanged: @escaping @convention(c) () -> Void, _ activated: @escaping PopupActivationChanged) -> Int32 {
     let window = Unmanaged<NSWindow>.fromOpaque(native).takeUnretainedValue()
     if popupActivationObserver == nil {
-        popupActivationObserver = PopupActivationObserver(window: window, changed: changed, minimized: minimized, screensChanged: screensChanged)
+        popupActivationObserver = PopupActivationObserver(window: window, changed: changed, minimized: minimized,
+                                                          screensChanged: screensChanged, activated: activated)
     }
     minimized(window.isMiniaturized ? 1 : 0)
     return NSApplication.shared.isActive ? 1 : 0
+}
+
+@_cdecl("ah_inbox_frontmost_pid")
+func inboxFrontmostPID() -> Int32 {
+    NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+}
+
+// Quartz lists windows front to back. While hidden, the inbox has no entry, so use its native window level.
+@_cdecl("ah_inbox_stack")
+func inboxStack(_ number: Int64, _ layer: UnsafeMutablePointer<Int32>, _ context: UnsafeMutableRawPointer,
+                _ append: @convention(c) (UnsafeMutableRawPointer, Int64, Int32) -> Void) -> Bool {
+    guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                  kCGNullWindowID) as? [[String: Any]] else { return false }
+    let own = windows.first { $0[kCGWindowNumber as String] as? Int64 == number }
+    if let current = own?[kCGWindowLayer as String] as? Int32 {
+        layer.pointee = current
+    }
+    for window in windows {
+        guard window[kCGWindowLayer as String] as? Int32 == layer.pointee,
+              let id = window[kCGWindowNumber as String] as? Int64,
+              let pid = window[kCGWindowOwnerPID as String] as? Int32 else { continue }
+        if id != number {
+            guard let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  let width = bounds["Width"], let height = bounds["Height"],
+                  width >= 50, height >= 50 else { continue }
+        }
+        append(context, id, pid)
+    }
+    return true
+}
+
+@_cdecl("ah_inbox_order")
+func inboxOrder(_ native: UnsafeRawPointer, _ above: Bool, _ relativeTo: Int64) {
+    let window = Unmanaged<NSWindow>.fromOpaque(native).takeUnretainedValue()
+    if relativeTo != 0 {
+        window.order(above ? .above : .below, relativeTo: Int(relativeTo))
+    } else if above {
+        window.orderFrontRegardless()
+    } else {
+        window.orderBack(nil)
+    }
 }
 
 // A non-key WebView can miss pointer exit after AppKit tracks a window drag.
