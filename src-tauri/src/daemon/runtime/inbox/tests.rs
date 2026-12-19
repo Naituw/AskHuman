@@ -2066,6 +2066,8 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
                 crate::development::routing::TARGET_ENV,
                 crate::development::testkit::isolated_target_json(&state),
             )
+            // Linux CI is headless; `open_inbox` refuses to run without DISPLAY.
+            .env("DISPLAY", ":0")
             .output()
             .unwrap();
         assert!(
@@ -2075,6 +2077,11 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
             String::from_utf8_lossy(&output.stderr)
         );
         return;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        std::env::set_var("DISPLAY", ":0");
     }
 
     let directory = tempfile::tempdir().unwrap();
