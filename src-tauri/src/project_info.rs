@@ -165,14 +165,14 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
         }
         let shell = crate::integrations::agent_launch::resolve_windows_shell()
             .ok_or_else(|| "no supported terminal is available".to_string())?;
-        return crate::integrations::agent_launch::spawn_windows_console(
+        crate::integrations::agent_launch::spawn_windows_console(
             &shell,
             &[],
             Some(path),
             None,
             true,
         )
-        .map_err(|_| "terminal could not open this directory".to_string());
+        .map_err(|_| "terminal could not open this directory".to_string())
     }
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
