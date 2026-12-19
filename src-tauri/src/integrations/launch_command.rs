@@ -650,7 +650,10 @@ mod tests {
         let fallback = bin.join("powershell.exe");
         let builtin = dir
             .path()
-            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
         let pwsh = bin.join("pwsh.exe");
         let path = std::env::join_paths([&bin]).unwrap();
         let resolve = || resolve_windows_powershell_in(&path, Some(dir.path()));
@@ -671,7 +674,10 @@ mod tests {
         let pwsh = dir.path().join("pwsh.exe");
         let builtin = dir
             .path()
-            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
         let resolve = |path: &Path| {
             resolve_in(
                 parse(&format!("\"{}\" --first", path.display()), Windows),
