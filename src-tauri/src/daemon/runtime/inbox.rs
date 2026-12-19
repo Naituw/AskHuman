@@ -937,13 +937,24 @@ pub(super) async fn open_inbox(state: &Arc<ServerState>, settings_tab: Option<St
     if !has_display()
         || state.draining.load(Ordering::SeqCst)
         || state.closing.load(Ordering::SeqCst)
-        || (settings_tab.is_some() && !state.config_snapshot().general.new_window_design)
     {
         return false;
     }
+    let new_window_design = state.config_snapshot().general.new_window_design;
     let (launch, receipt) = {
         let mut host = state.popup_inbox.lock().unwrap();
-        if settings_tab.is_some() && (host.adopted() || host.is_reloading()) {
+        // While embedded Settings is already open, keep reusing it even after newWindowDesign
+        // was toggled off inside it, so external Settings triggers do not open a second window.
+        let reuse_open_settings = host.settings_open && host.sender().is_some();
+        if settings_tab.is_some()
+            && ((!new_window_design && !reuse_open_settings)
+                || host.adopted()
+                || host.is_reloading())
+        {
+            return false;
+        }
+        if settings_tab.is_none() && !new_window_design && host.effective_persistent() != Some(true)
+        {
             return false;
         }
         let launch = host.launch(Instant::now());
@@ -1032,6 +1043,7 @@ pub(super) async fn handle_popup_host_supported<R, W>(
 
 pub(super) async fn request_popup_reload(state: &Arc<ServerState>, force: bool) -> ReloadOutcome {
     prune_inbox(state);
+    refresh_inbox_config_if_disk_changed(state);
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     let start = state
         .popup_inbox
@@ -1401,6 +1413,9 @@ pub(super) async fn handle_popup_host_v7<R, W>(
                 generation: requested,
             } if requested == generation => {
                 prune_inbox(state);
+                // Refresh from disk when Settings just toggled newWindowDesign so macOS retires
+                // a mismatched-chrome host immediately instead of waiting on FSEvents.
+                refresh_inbox_config_if_disk_changed(state);
                 let (warm, chrome_changed) = {
                     let config = state.config.lock().unwrap();
                     (

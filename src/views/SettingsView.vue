@@ -26,7 +26,7 @@ import "./settings/shell/pages.css";
 
 const props = defineProps<{ embedded?: { address: string } }>();
 const detail = defineModel<boolean>("detail");
-const emit = defineEmits<{ restart: []; leave: []; loadFailed: [error: string] }>();
+const emit = defineEmits<{ restart: []; loadFailed: [error: string] }>();
 const initial = props.embedded;
 const ctx = createSettingsContext(initial && {
   address: initial.address,
@@ -180,7 +180,6 @@ const dragRegion = isMac ? "" : null;
 // Nothing in this window has a save button: each change is saved as it is made, and the bar says so
 // for a moment.
 const savedShown = ref(false);
-let wasPersistent = false;
 defineExpose({
   savedShown,
   saveError: ctx.saveError,
@@ -191,11 +190,6 @@ defineExpose({
 });
 let savedTimer: number | undefined;
 watch(savedTick, () => {
-  if (initial && config.value && !ctx.windowDesignEdited.value) {
-    const persistent = config.value.general.newWindowDesign;
-    if (wasPersistent && !persistent) emit("leave");
-    wasPersistent = persistent;
-  }
   savedShown.value = true;
   window.clearTimeout(savedTimer);
   savedTimer = window.setTimeout(() => {
@@ -242,7 +236,6 @@ onMounted(async () => {
   if (disposed) return;
   // Before `config`, so the first render already knows whether the Agents page exists.
   everydayIntegrationsReadOnly.value = payload.everydayIntegrationsReadOnly === true;
-  wasPersistent = payload.config.general.newWindowDesign;
   config.value = payload.config;
   applyTheme(payload.config.general.theme);
   applyLanguage(payload.config.general.language);
@@ -252,9 +245,7 @@ onMounted(async () => {
   if (disposed) { unlistenPreferences(); return; }
   unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage; newWindowDesign?: boolean }>("settings-updated", (e) => {
     const { newWindowDesign } = e.payload;
-    if (typeof newWindowDesign === "boolean" && ctx.acceptWindowDesign(newWindowDesign)) {
-      wasPersistent = newWindowDesign;
-    }
+    if (typeof newWindowDesign === "boolean") ctx.acceptWindowDesign(newWindowDesign);
     if (e.payload.language) {
       if (!initial) applyLanguage(e.payload.language);
       ctx.acceptPreferences({ "general.language": e.payload.language });

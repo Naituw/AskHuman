@@ -1214,6 +1214,9 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                             popup_ipc
                                 .as_ref()
                                 .and_then(|ipc| ipc.reload_handoff.as_ref())
+                                // Only reuse the retiring frame when staying in the same window
+                                // design; cross-mode reloads adopt the target design's own size.
+                                .filter(|h| h.view.workspace.is_some() == persistent)
                                 .and_then(|h| h.window.as_ref())
                                 .filter(|g| g.is_valid())
                                 .cloned()

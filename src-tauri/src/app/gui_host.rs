@@ -2560,26 +2560,39 @@ pub(crate) fn open_window_as(
         crate::perf::mark_env("todos.host.open");
     }
     let cfg = app.state::<HostState>().config();
-    if matches!(kind, WindowKind::Settings) && cfg.general.new_window_design {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if crate::client::open_inbox_settings(param.as_deref())
-                .await
-                .is_err()
-            {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let pin = should_pin_above_popup(&handle, &cfg);
-                    match crate::app::create_settings_window(&handle, &cfg, pin, param.as_deref()) {
-                        Ok(created) => {
-                            finish_hosted_window_open(&handle, &cfg, "settings", created, pin)
+    if matches!(kind, WindowKind::Settings) && app.get_webview_window("settings").is_none() {
+        let ensure_daemon = cfg.general.new_window_design;
+        // Also check a running daemon when newWindowDesign is off, so an already-open embedded
+        // Settings panel is reused instead of spawning a second standalone Settings window.
+        let try_inbox = ensure_daemon || app.state::<HostState>().daemon_up.load(Ordering::SeqCst);
+        if try_inbox {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let routed = if ensure_daemon {
+                    crate::client::open_inbox_settings(param.as_deref()).await
+                } else {
+                    crate::client::open_inbox_settings_if_running(param.as_deref()).await
+                };
+                if routed.is_err() {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let pin = should_pin_above_popup(&handle, &cfg);
+                        match crate::app::create_settings_window(
+                            &handle,
+                            &cfg,
+                            pin,
+                            param.as_deref(),
+                        ) {
+                            Ok(created) => {
+                                finish_hosted_window_open(&handle, &cfg, "settings", created, pin)
+                            }
+                            Err(_) => recount_windows(&handle),
                         }
-                        Err(_) => recount_windows(&handle),
-                    }
-                });
-            }
-        });
-        return;
+                    });
+                }
+            });
+            return;
+        }
     }
     // The popup lives in a separate helper process; infer floating-popup presence from daemon
     // state so an auxiliary window opened/focused from it can order above the popup.
@@ -3010,6 +3023,24 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                 let probe = serde_json::json!({"type":"ping", "systemFixture":crate::development::routing::fixture().ok().flatten()});
                 let _ = ipc::write_msg(&mut w, &probe).await;
             }
+            HostMsg::ReloadConfig => {
+                let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
+                let app2 = app.clone();
+                let _ = tokio::task::spawn_blocking(move || reload_config_now(&app2)).await;
+            }
+            HostMsg::CloseSettings => {
+                let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
+                let app2 = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(window) = app2.get_webview_window("settings") {
+                        let _ = window.close();
+                    }
+                });
+            }
+            HostMsg::OpenTestPopup => {
+                let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
+                crate::commands::spawn_test_popup();
+            }
             HostMsg::Shutdown => {
                 // Confirm that the shutdown frame was consumed before the client starts checking
                 // for pipe disappearance. This removes a named-pipe close race on Windows.
@@ -3320,7 +3351,15 @@ fn watch_host_config(app: &AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn reload_host_config(app: &AppHandle, startup: bool) -> anyhow::Result<()> {
+/// Immediately reload `config.json` on GUI Host when disk changed, bypassing FSEvents latency.
+pub(crate) fn reload_config_now(app: &AppHandle) {
+    if app.try_state::<HostState>().is_none() {
+        return;
+    }
+    let _ = reload_host_config(app, true);
+}
+
+fn reload_host_config(app: &AppHandle, skip_if_unchanged: bool) -> anyhow::Result<()> {
     let cfg = match AppConfig::try_load_without_secrets() {
         Ok(config) => config,
         Err(error) => {
@@ -3328,8 +3367,8 @@ fn reload_host_config(app: &AppHandle, startup: bool) -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    if startup {
-        // Avoid a second cold integration scan and a redundant settings broadcast.
+    if skip_if_unchanged {
+        // Avoid redundant tray/menu refreshes and settings broadcasts when disk matches memory.
         let initial = app.state::<HostState>().config();
         if serde_json::to_value(initial.as_ref())? == serde_json::to_value(&cfg)? {
             return Ok(());

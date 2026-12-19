@@ -485,6 +485,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         tg_router: Default::default(),
         sl_router: Default::default(),
         config: Mutex::new(config),
+        config_file_stamp: Mutex::new(read_config_file_stamp()),
         update: Mutex::new(Default::default()),
         agents: Arc::new(AgentRegistry::new()),
         agent_controls: crate::agents::control::ControlStore::load(),
@@ -2319,4 +2320,86 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
     on_config_changed(&state).await;
     assert!(!state.config_snapshot().experimental.agent_notes);
     assert!(messages.try_recv().is_err());
+}
+
+/// Turning off `newWindowDesign` inside embedded Settings keeps that panel open until dismissed;
+/// another Settings trigger must reuse it instead of letting the GUI host open a second window.
+#[tokio::test]
+async fn open_inbox_reuses_open_embedded_settings_after_classic_switch() {
+    const CHILD: &str = "ASKHUMAN_TEST_OPEN_INBOX_REUSE_SETTINGS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let state = home.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "daemon::server_impl::inbox::tests::open_inbox_reuses_open_embedded_settings_after_classic_switch",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", &home)
+            .env(
+                crate::development::routing::TARGET_ENV,
+                crate::development::testkit::isolated_target_json(&state),
+            )
+            .env("DISPLAY", ":0")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = test_state(directory.path());
+    state.draining.store(false, Ordering::SeqCst);
+    let mut config = state.config_snapshot();
+    config.general.new_window_design = false;
+    std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
+    config.save_to(&crate::paths::config_file()).unwrap();
+    state.config.lock().unwrap().general.new_window_design = false;
+
+    let mut messages = {
+        let mut host = state.popup_inbox.lock().unwrap();
+        let lease = host.start().unwrap();
+        let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        host.connect(&lease.token, sender).unwrap();
+        assert!(matches!(
+            messages.try_recv().unwrap(),
+            ServerMsg::PopupHostAccepted { .. }
+        ));
+        host.workspace_open = true;
+        host.settings_open = true;
+        messages
+    };
+
+    assert!(open_inbox(&state, Some("remote".into())).await);
+    assert!(matches!(
+        messages.try_recv().unwrap(),
+        ServerMsg::FocusPopup { request_id, settings_tab: Some(tab) }
+            if request_id.is_empty() && tab == "remote"
+    ));
+
+    // Once embedded Settings closes, Classic mode falls back to the standalone Settings window
+    // and rejects stale tray open_inbox requests.
+    state.popup_inbox.lock().unwrap().settings_open = false;
+    assert!(!open_inbox(&state, Some("popup".into())).await);
+    assert!(!open_inbox(&state, None).await);
+    assert!(messages.try_recv().is_err());
+
+    // Saving a toggle to disk updates the daemon on the next stamp check without waiting for FSEvents.
+    config.general.new_window_design = true;
+    config.save_to(&crate::paths::config_file()).unwrap();
+    refresh_inbox_config_if_disk_changed(&state);
+    assert!(state.config_snapshot().general.new_window_design);
+    assert!(matches!(
+        messages.try_recv().unwrap(),
+        ServerMsg::ConfigChanged { ref general } if general["newWindowDesign"] == true
+    ));
 }

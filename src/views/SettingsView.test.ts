@@ -115,18 +115,17 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-it("accepts a CLI opt-out without leaving embedded Settings on the next unrelated save", async () => {
-  const view = await mountWindow({ address: "overview" });
+it("accepts a CLI opt-out without writing newWindowDesign back on the next unrelated save", async () => {
+  await mountWindow({ address: "overview" });
   state.listeners.get("settings-updated")!({ payload: { newWindowDesign: false } });
   expect(state.ctx.config.value.general.newWindowDesign).toBe(false);
   state.ctx.config.value.general.alwaysOnTop = false;
   await state.ctx.persist();
   expect(ipc.saveSettings.mock.calls[0][2]).not.toContain("general.newWindowDesign");
-  expect(view.emitted("leave")).toBeUndefined();
 });
 
 it.each([false, true])("keeps the final toggle when the first save echoes, starting at %s", async initial => {
-  const view = await mountWindow({ address: "overview" });
+  await mountWindow({ address: "overview" });
   const update = (newWindowDesign: boolean) => state.listeners.get("settings-updated")!({ payload: { newWindowDesign } });
   update(initial);
   const general = state.ctx.config.value.general;
@@ -153,22 +152,22 @@ it.each([false, true])("keeps the final toggle when the first save echoes, start
   finish();
   await second;
   expect(general.newWindowDesign).toBe(initial);
-  expect(view.emitted("leave")).toBeUndefined();
   update(!initial);
   expect(general.newWindowDesign).toBe(!initial);
 });
 
-it("leaves embedded Settings only after saving a switch to Classic", async () => {
-  const view = await mountWindow({ address: "overview" });
-  await state.ctx.persist();
-  expect(view.emitted("leave")).toBeUndefined();
+it("keeps embedded Settings open after saving a switch to Classic", async () => {
+  const view = await mountWindow({ address: "popup" });
   state.ctx.config.value.general.newWindowDesign = false;
-  await nextTick();
+  await state.ctx.persist();
+  expect(ipc.saveSettings.mock.calls[0][2]).toContain("general.newWindowDesign");
   expect(view.emitted("leave")).toBeUndefined();
+  expect(view.find(".sx-embedded").exists()).toBe(true);
+  // Toggling back on before leaving Settings writes the updated preference cleanly.
+  state.ctx.config.value.general.newWindowDesign = true;
   await state.ctx.persist();
-  expect(view.emitted("leave")).toHaveLength(1);
-  await state.ctx.persist();
-  expect(view.emitted("leave")).toHaveLength(1);
+  expect(ipc.saveSettings.mock.calls[1][2]).toContain("general.newWindowDesign");
+  expect(view.emitted("leave")).toBeUndefined();
 });
 
 describe("the bar over the page", () => {

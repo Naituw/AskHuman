@@ -903,6 +903,7 @@ export interface PopupInboxSnapshot {
   systemNotifications?: boolean;
   settingsTab?: string;
   persistent?: boolean;
+  preferredPersistent?: boolean;
   restoreFocus?: boolean;
   updating?: boolean;
   outdated?: boolean;

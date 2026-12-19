@@ -951,8 +951,8 @@
 
 | 范围 | 当前行为 |
 | --- | --- |
-| 入口与回退 | [提问窗口](../../src/views/settings/pages/PopupPage.vue)的 `popup#persistent-inbox` 是唯一开关。旧的 `labs#persistent-inbox` 和 `experimental#persistent-inbox` 跳到此处，保留操作后缀。独立设置和向导完成页在开启时提供「打开 AskHuman」。内嵌设置省去该按钮，关闭新设计并保存成功后退出设置 |
-| 何时切换 | `general.newWindowDesign` 表示已保存的偏好。宿主在待处理请求清空、内嵌设置关闭后切换。前端根据 `snapshot.persistent` 与 `popup-inbox-mode` 渲染当前窗口，切换前保留输入和附件 |
+| 入口与回退 | [提问窗口](../../src/views/settings/pages/PopupPage.vue)的 `popup#persistent-inbox`（独立「窗口设计」分区）是唯一开关。旧的 `labs#persistent-inbox` 和 `experimental#persistent-inbox` 跳到此处，保留操作后缀。独立设置和向导完成页在开启时提供「打开 AskHuman」。内嵌设置省去该按钮，关闭新设计后保留当前设置页不关闭，等用户关闭设置时再按新偏好切回经典模式 |
+| 何时切换 | `general.newWindowDesign` 表示已保存的偏好。空闲时立即切换；有待处理请求时不打断当前作答，并在当前窗口显示可主动触发的无损换新条（保留草稿与选择），用户可点「换新」立即切换，或等本轮处理完且内嵌设置关闭后自动切换 |
 | 提醒选项 | 仅新设计显示。`experimental.inboxMiniStyle` 可选 `list`、`card`（默认）、`line`。`experimental.inboxRaiseOnAsk` 默认关。`experimental.inboxSystemNotifications` 默认开，仅 macOS 显示授权状态和操作。切回经典弹窗时隐藏并保留三项选择 |
 | 置顶与声音 | 经典弹窗使用 `general.alwaysOnTop` 和 macOS 的 `general.appearAnimation`。仅 macOS 常驻窗口宿主显示「窗口 → 置顶显示」。`state/uistate.json` 的 `inboxAlwaysOnTop` 默认关，与尺寸共用 `uistate.lock` 原子写入，不推进尺寸版本。关闭应用提示音后，后台通知声音仍受 macOS 通知设置控制 |
 | 本机投递与尺寸 | `channels.popup.enabled` 控制本机投递。新设计即使关闭本机投递也能手动打开并调整默认大小。宽度指不含侧栏的作答区，宽、高步进下限分别为 420、480 |

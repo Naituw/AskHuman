@@ -83,7 +83,7 @@ onBeforeUnmount(() => dialog.value?.close());
           <button type="button" :disabled="busy" @click="retry">{{ t("popup.settingsPanel.retry") }}</button>
         </div>
         <SettingsView v-if="!loadError" ref="form" v-model:detail="detail" :embedded="target"
-          @load-failed="loadError = $event" @restart="emit('restart')" @leave="emit('close')" />
+          @load-failed="loadError = $event" @restart="emit('restart')" />
       </div>
     </div>
   </dialog>

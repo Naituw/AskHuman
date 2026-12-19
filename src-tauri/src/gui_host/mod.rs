@@ -146,6 +146,12 @@ pub enum HostMsg {
     },
     /// 探活（保留；当前 `host_open` 不依赖回包）。
     Ping,
+    /// Reload `config.json` immediately after Settings writes it in another process.
+    ReloadConfig,
+    /// Close an open standalone Settings window when embedded Settings takes over.
+    CloseSettings,
+    /// Launch a local Settings test popup from GUI Host so it outlives a retiring popup host.
+    OpenTestPopup,
     /// 请求宿主退出（mode→off 时可由设置/守护进程触发）。
     Shutdown,
 }
@@ -170,7 +176,10 @@ pub fn interject_label(session_id: &str) -> String {
 pub use platform_impl::{
     bind, host_open, host_open_as_left, host_open_history, spawn_detached, spawn_detached_from,
 };
-pub use platform_impl::{open_target, shutdown_if_running};
+pub use platform_impl::{
+    close_settings_if_running, open_target, open_test_popup, reload_config_if_running,
+    shutdown_if_running,
+};
 
 mod platform_impl {
     use super::{HistoryOpenTarget, HostMsg, InterjectTarget, WindowKind};
@@ -211,18 +220,29 @@ mod platform_impl {
 
     /// Ask an existing GUI Host to exit without starting one when none is running.
     pub async fn shutdown_if_running() -> bool {
+        send_if_running(&HostMsg::Shutdown).await
+    }
+
+    /// Ask an existing GUI Host to reload `config.json` immediately without spawning one.
+    pub async fn reload_config_if_running() -> bool {
+        send_if_running(&HostMsg::ReloadConfig).await
+    }
+
+    /// Ask an existing GUI Host to close its standalone Settings window without spawning one.
+    pub async fn close_settings_if_running() -> bool {
+        send_if_running(&HostMsg::CloseSettings).await
+    }
+
+    async fn send_if_running(msg: &HostMsg) -> bool {
         let Ok(stream) = connect().await else {
             return false;
         };
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
-        if ipc::write_msg(&mut writer, &HostMsg::Shutdown)
-            .await
-            .is_err()
-        {
+        if ipc::write_msg(&mut writer, msg).await.is_err() {
             return false;
         }
-        // New Hosts acknowledge before scheduling exit. Old Hosts close the stream without an
+        // New Hosts acknowledge before acting. Old Hosts close the stream without an
         // acknowledgement; keep the send backward-compatible and bound the wait either way.
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
@@ -230,6 +250,20 @@ mod platform_impl {
         )
         .await;
         true
+    }
+
+    /// Ask GUI Host (starting it if needed) to launch a Settings test popup.
+    pub async fn open_test_popup() -> std::io::Result<()> {
+        let stream = connect_or_start().await?;
+        let (reader, mut writer) = stream.into_split();
+        ipc::write_msg(&mut writer, &HostMsg::OpenTestPopup).await?;
+        let mut reader = BufReader::new(reader);
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            ipc::read_msg::<_, HostMsg>(&mut reader),
+        )
+        .await;
+        Ok(())
     }
 
     /// 后台拉起宿主进程（`AskHuman --gui-host`，detach 新会话脱离调用方终端）。

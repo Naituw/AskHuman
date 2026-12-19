@@ -10,7 +10,7 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-export type HostNoticeKind = "updating" | "reloading" | "outdated" | "recovered" | "pending" | "reloaded" | "reloadFailed";
+export type HostNoticeKind = "updating" | "reloading" | "outdated" | "modeSwitch" | "recovered" | "pending" | "reloaded" | "reloadFailed";
 
 const props = defineProps<{ kind: HostNoticeKind; busy?: boolean; workspace?: boolean; detail?: string | null }>();
 const emit = defineEmits<{ reload: []; dismiss: [] }>();
@@ -27,16 +27,25 @@ const SENTENCE = {
   recovered: "popup.inbox.recovered",
 } as const;
 
-const sentence = computed(() => props.kind === "reloadFailed" && props.detail ? props.detail : t(SENTENCE[props.kind]));
+const sentence = computed(() => {
+  if (props.kind === "reloadFailed" && props.detail) return props.detail;
+  if (props.kind === "modeSwitch") {
+    return t(props.workspace ? "popup.inbox.switchClassicReady" : "popup.inbox.switchNewReady");
+  }
+  return t(SENTENCE[props.kind]);
+});
 const headline = computed(() => {
   if (props.workspace && props.kind === "reloading") return t("popup.inbox.notice.reloadingWindow");
   if (props.workspace && props.kind === "outdated") return t("popup.inbox.notice.updateReady");
+  if (props.kind === "modeSwitch") {
+    return t(props.workspace ? "popup.inbox.notice.switchClassicReady" : "popup.inbox.notice.switchNewReady");
+  }
   return t(`popup.inbox.notice.${props.kind}`);
 });
 const note = computed(() => (props.kind === "updating" || props.kind === "recovered" ? t(`popup.inbox.notice.${props.kind}Note`) : ""));
 // Updating and reloading are in progress and offer nothing to press; the other two can be acted on or put away.
 const inProgress = computed(() => props.kind === "updating" || props.kind === "reloading");
-const actionable = computed(() => props.kind === "outdated" || props.kind === "reloadFailed");
+const actionable = computed(() => props.kind === "outdated" || props.kind === "modeSwitch" || props.kind === "reloadFailed");
 const dismissible = computed(() => actionable.value || props.kind === "recovered");
 </script>
 
@@ -59,7 +68,7 @@ const dismissible = computed(() => actionable.value || props.kind === "recovered
       <i v-else class="hn-dot" aria-hidden="true" data-tauri-drag-region></i>
       <span class="hn-text" aria-hidden="true" data-tauri-drag-region>
         <b class="hn-head" data-tauri-drag-region>{{ headline }}</b>
-        <span v-if="workspace && kind === 'outdated'" class="hn-note">{{ t("popup.inbox.notice.keepDrafts") }}</span>
+        <span v-if="workspace && (kind === 'outdated' || kind === 'modeSwitch')" class="hn-note">{{ t("popup.inbox.notice.keepDrafts") }}</span>
         <span v-else-if="note" class="hn-note" data-tauri-drag-region>{{ workspace ? "" : " · " }}{{ note }}</span>
       </span>
       <span class="hn-sr">{{ sentence }}</span>
@@ -70,7 +79,7 @@ const dismissible = computed(() => actionable.value || props.kind === "recovered
         data-testid="host-notice-reload"
         :disabled="busy"
         @click="emit('reload')"
-      >{{ t(kind === "reloadFailed" ? "popup.inbox.notice.retry" : workspace ? "popup.inbox.notice.reload" : "popup.inbox.reloadNow") }}</button>
+      >{{ t(kind === "reloadFailed" ? "popup.inbox.notice.retry" : kind === "modeSwitch" || workspace ? "popup.inbox.notice.reload" : "popup.inbox.reloadNow") }}</button>
       <button
         v-if="dismissible"
         type="button"

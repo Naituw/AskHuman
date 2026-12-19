@@ -4627,6 +4627,17 @@ pub async fn save_settings(
     }
     // Notify open popups only after the daemon is ready.
     let _ = app.emit("settings-updated", &general);
+    // Sync GUI Host and running daemon immediately instead of waiting for OS file-watcher latency.
+    if app.try_state::<crate::app::gui_host::HostState>().is_some() {
+        let host = app.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::app::gui_host::reload_config_now(&host))
+            .await;
+    } else {
+        tauri::async_runtime::spawn(async {
+            let _ = crate::gui_host::reload_config_if_running().await;
+        });
+    }
+    tauri::async_runtime::spawn(crate::client::notify_config_changed_if_running());
     // A language change also updates native window titles.
     let lang = crate::i18n::Lang::resolve(&general.language);
     if let Some(w) = app.get_webview_window("settings") {
@@ -5806,17 +5817,56 @@ pub async fn clear_session_title_history() -> Result<usize, String> {
     .await
 }
 
-/// Submit a local probe without a CLI caller or a stdout reply.
-#[tauri::command]
-pub async fn open_test_popup() {
-    let lang = tokio::task::spawn_blocking(crate::i18n::Lang::current)
-        .await
-        .unwrap_or(crate::i18n::Lang::En);
-    let task = crate::onboarding::probe::settings_preview(&uuid::Uuid::new_v4().to_string(), lang);
+/// Spawn a local settings test popup in the current process.
+pub(crate) fn spawn_test_popup() {
     tauri::async_runtime::spawn(async move {
+        let lang = tokio::task::spawn_blocking(crate::i18n::Lang::current)
+            .await
+            .unwrap_or(crate::i18n::Lang::En);
+        let task =
+            crate::onboarding::probe::settings_preview(&uuid::Uuid::new_v4().to_string(), lang);
         let accepted = std::sync::Mutex::new(None);
         let _ = crate::client::internal_ask(task, &accepted).await;
     });
+}
+
+/// Submit a local probe without a CLI caller or a stdout reply.
+#[tauri::command]
+pub async fn open_test_popup(app: AppHandle) {
+    let settle_rx = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .and_then(|inbox| {
+            let disk_new = crate::config::AppConfig::load_without_secrets()
+                .general
+                .new_window_design;
+            if !disk_new {
+                inbox.settle_settings_for_classic_test(&app)
+            } else {
+                None
+            }
+        });
+    if let Some(rx) = settle_rx {
+        let keep_warm = tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+        if keep_warm {
+            spawn_test_popup();
+        } else {
+            // This persistent host is retiring for Classic macOS chrome: hand the probe off to
+            // GUI Host so the test ask socket survives this process exiting.
+            if crate::gui_host::open_test_popup().await.is_err() {
+                spawn_test_popup();
+                return;
+            }
+            if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
+                inbox.finish_deferred_exit(&app);
+            }
+        }
+        return;
+    }
+    spawn_test_popup();
 }
 
 /// Popup sound platform support for settings UI rendering.
@@ -5883,6 +5933,10 @@ pub fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> 
         .filter(|inbox| inbox.persistent())
     {
         inbox.open_settings(&app, tab.unwrap_or_default());
+        // Close any leftover standalone Settings window so two Settings panels never coexist.
+        tauri::async_runtime::spawn(async {
+            let _ = crate::gui_host::close_settings_if_running().await;
+        });
         return Ok(());
     }
     // Route to the unified Host; fall back to an in-process window if Host startup fails.

@@ -14,7 +14,7 @@ function notice(kind: HostNoticeKind, options: { locale?: "en" | "zh"; busy?: bo
   });
 }
 
-const KINDS = ["updating", "reloading", "outdated", "recovered"] as const;
+const KINDS = ["updating", "reloading", "outdated", "modeSwitch", "recovered"] as const;
 
 describe("what the capsule says", () => {
   it.each(["en", "zh"] as const)("keeps the full installation and reload details available in %s", async locale => {
@@ -36,6 +36,7 @@ describe("what the capsule says", () => {
       updating: en.popup.inbox.updating,
       reloading: en.popup.inbox.reloading,
       outdated: en.popup.inbox.hostOutdated,
+      modeSwitch: en.popup.inbox.switchNewReady,
       recovered: en.popup.inbox.recovered,
     };
     for (const kind of KINDS) {
@@ -53,7 +54,20 @@ describe("what the capsule says", () => {
     expect(notice("updating").get(".hn-text").text()).toBe(`${en.popup.inbox.notice.updating} · ${en.popup.inbox.notice.updatingNote}`);
     expect(notice("recovered").get(".hn-text").text()).toBe(`${en.popup.inbox.notice.recovered} · ${en.popup.inbox.notice.recoveredNote}`);
     expect(notice("outdated").get(".hn-text").text()).toBe(en.popup.inbox.notice.outdated);
+    expect(notice("modeSwitch").get(".hn-text").text()).toBe(en.popup.inbox.notice.switchNewReady);
     expect(notice("reloading").get(".hn-text").text()).toBe(en.popup.inbox.notice.reloading);
+  });
+
+  it.each(["en", "zh"] as const)("switches mode-change wording between Classic and Workspace in %s", async locale => {
+    const copy = locale === "en" ? en : zh;
+    const w = notice("modeSwitch", { locale });
+    expect(w.get(".hn-head").text()).toBe(copy.popup.inbox.notice.switchNewReady);
+    expect(w.get(".hn-sr").text()).toBe(copy.popup.inbox.switchNewReady);
+    expect(w.get('[data-testid="host-notice-reload"]').text()).toBe(copy.popup.inbox.notice.reload);
+    await w.setProps({ workspace: true });
+    expect(w.get(".hn-head").text()).toBe(copy.popup.inbox.notice.switchClassicReady);
+    expect(w.get(".hn-sr").text()).toBe(copy.popup.inbox.switchClassicReady);
+    expect(w.get(".hn-note").text()).toBe(copy.popup.inbox.notice.keepDrafts);
   });
 
   it("is worded in both interface languages", () => {
@@ -76,6 +90,7 @@ describe("what can be done with it", () => {
   it("offers reload and dismiss only on the outdated one, dismiss alone on the reopened one, and nothing while in progress", () => {
     const buttons = (kind: HostNoticeKind) => notice(kind).findAll("button").map(button => button.attributes("data-testid"));
     expect(buttons("outdated")).toEqual(["host-notice-reload", "host-notice-dismiss"]);
+    expect(buttons("modeSwitch")).toEqual(["host-notice-reload", "host-notice-dismiss"]);
     expect(buttons("recovered")).toEqual(["host-notice-dismiss"]);
     expect(buttons("updating")).toEqual([]);
     expect(buttons("reloading")).toEqual([]);

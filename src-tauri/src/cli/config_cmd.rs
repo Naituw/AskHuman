@@ -155,6 +155,9 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     sync_new_window_launcher(prev_new_window_design, cfg.general.new_window_design)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
+    if cfg.general.new_window_design != prev_new_window_design {
+        notify_window_design_changed();
+    }
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
@@ -244,6 +247,9 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     sync_new_window_launcher(prev_new_window_design, cfg.general.new_window_design)?;
     cfg.save().map_err(|e| e.to_string())?;
     drop(lock);
+    if cfg.general.new_window_design != prev_new_window_design {
+        notify_window_design_changed();
+    }
     if cfg.cursor_desktop.suppress_background_completion_follow_up != prev_cursor_bg {
         crate::cursor_desktop::sync_protection_artifacts();
     }
@@ -264,6 +270,16 @@ fn sync_new_window_launcher(previous: bool, next: bool) -> Result<(), String> {
         crate::integrations::inbox_launcher::sync(next).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Nudge a running daemon and GUI Host after a CLI window-design edit without spawning either.
+fn notify_window_design_changed() {
+    cfgio::block_on(async {
+        let _ = tokio::join!(
+            crate::client::notify_config_changed_if_running(),
+            crate::gui_host::reload_config_if_running(),
+        );
+    });
 }
 
 /// 从 `--from-env <VAR>` / `--from-file <path>` / `--from-stdin` 决定密钥来源；

@@ -315,6 +315,8 @@ export default {
     inbox: {
       updating: "正在更新 AskHuman，输入已保留，提交会自动继续。",
       hostOutdated: "已安装新版本，重新加载弹窗以生效（将保留当前草稿）。",
+      switchNewReady: "已开启新窗口设计，换新以切换（将保留当前草稿）。",
+      switchClassicReady: "已切回经典弹窗，换新以生效（将保留当前草稿）。",
       reloadNow: "重新加载",
       reloading: "正在保留草稿并重新加载弹窗…",
       reloaded: "弹窗已重新加载，当前草稿已保留。",
@@ -326,6 +328,8 @@ export default {
         updating: "正在更新 AskHuman", updatingNote: "输入已保留",
         reloading: "正在保留草稿并重新加载…",
         outdated: "新版本已就绪",
+        switchNewReady: "新窗口已就绪",
+        switchClassicReady: "经典弹窗已就绪",
         recovered: "窗口已重新打开", recoveredNote: "请检查未提交的内容",
       },
       sending: "发送中…", submitting: "提交中…",

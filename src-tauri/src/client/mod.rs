@@ -216,6 +216,11 @@ pub(crate) async fn open_inbox_target(request_id: &str) -> Result<(), String> {
 /// the standalone window instead (including a peer without settings routing).
 pub(crate) async fn open_inbox_settings(tab: Option<&str>) -> std::io::Result<()> {
     ensure_running().await?;
+    open_inbox_settings_if_running(tab).await
+}
+
+/// Route Settings to an already-running daemon's open embedded panel without spawning the daemon.
+pub(crate) async fn open_inbox_settings_if_running(tab: Option<&str>) -> std::io::Result<()> {
     let (mut reader, mut writer) = connect_split().await?;
     ipc::write_msg(
         &mut writer,
@@ -238,6 +243,24 @@ pub(crate) async fn open_inbox_settings(tab: Option<&str>) -> std::io::Result<()
         Some(ServerMsg::Accepted { .. }) => Ok(()),
         _ => Err(Error::other("workspace settings unavailable")),
     }
+}
+
+/// Nudge an already-running daemon to check `config.json` immediately without spawning one.
+pub(crate) async fn notify_config_changed_if_running() {
+    let Ok((mut reader, mut writer)) = connect_split().await else {
+        return;
+    };
+    if ipc::write_msg(&mut writer, &ClientMsg::Status)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        ipc::read_msg::<_, ServerMsg>(&mut reader),
+    )
+    .await;
 }
 
 /// Result of trying to acquire the cross-process daemon spawn serialization lock.

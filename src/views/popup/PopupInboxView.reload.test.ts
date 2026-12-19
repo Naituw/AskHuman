@@ -290,4 +290,59 @@ describe("Popup Host explicit lossless reload", () => {
     expect(wrapper.find(".inbox-notice").text()).toContain(en.popup.inbox.reloaded);
     expect(wrapper.find(".host-notice").exists()).toBe(false);
   });
+
+  it("shows a proactive reload notice in Classic when newWindowDesign turns on, and reloads on click", async () => {
+    await mountWith({ persistent: false, preferredPersistent: false, recovered: false, requests: [request("a")] });
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
+
+    emit("popup-inbox-preferred-mode", true);
+    await flushPromises();
+    expect(wrapper.find('.host-notice[data-kind="modeSwitch"]').exists()).toBe(true);
+    expect(wrapper.get(".host-notice").text()).toContain(en.popup.inbox.switchNewReady);
+
+    // Reverting the setting hides the banner cleanly.
+    emit("popup-inbox-preferred-mode", false);
+    await flushPromises();
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
+
+    // Re-enabling shows it again, and clicking Reload invokes lossless popup_inbox_reload.
+    emit("popup-inbox-preferred-mode", true);
+    await flushPromises();
+    await wrapper.get('[data-testid="host-notice-reload"]').trigger("click");
+    await flushPromises();
+    expect(mock.invoke).toHaveBeenCalledWith("popup_inbox_reload");
+  });
+
+  it("shows a proactive reload notice in Workspace when switching back to Classic with pending requests", async () => {
+    await mountWith({ persistent: true, preferredPersistent: true, recovered: false, requests: [request("a")] });
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
+
+    emit("popup-inbox-preferred-mode", false);
+    await flushPromises();
+    expect(wrapper.find('.workspace-bottom [data-kind="modeSwitch"]').exists()).toBe(true);
+    expect(wrapper.get(".workspace-bottom .host-notice").text()).toContain(en.popup.inbox.switchClassicReady);
+
+    await wrapper.get('[data-testid="host-notice-dismiss"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
+  });
+
+  it("reveals the workspace on a cross-mode Classic -> Workspace reload even without focus", async () => {
+    await mountWith({
+      persistent: true,
+      preferredPersistent: true,
+      recovered: false,
+      reloaded: true,
+      restoreFocus: false,
+      reloadView: {
+        activeRequestId: "a",
+        visited: ["a"],
+        secondary: [],
+        view: "expanded",
+      },
+      requests: [request("a")],
+    });
+    expect(mock.invoke).toHaveBeenCalledWith("popup_workspace", { action: { kind: "reveal" } });
+    expect(wrapper.get('.workspace-bottom [data-kind="reloaded"] .hn-sr').text()).toBe(en.popup.inbox.reloaded);
+  });
 });

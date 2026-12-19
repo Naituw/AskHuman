@@ -122,6 +122,11 @@ const recovered = ref(false);
 const updating = ref(false);
 const hostOutdated = ref(false);
 const outdatedDismissed = ref(false);
+const preferredPersistent = ref<boolean | null>(null);
+const modeSwitchDismissed = ref(false);
+const modeSwitchPending = computed(() =>
+  preferredPersistent.value !== null && preferredPersistent.value !== persistent.value && requests.value.length > 0,
+);
 const settings = ref<InstanceType<typeof InboxSettings>>();
 const settingsTarget = ref<{ address: string } | null>(null);
 const settingsArrivals = ref(new Set<string>());
@@ -143,14 +148,22 @@ const hostNotice = computed<HostNoticeKind | null>(() => {
   if (persistent.value && reloadFailure.value !== null) return "reloadFailed";
   if (persistent.value && showReloaded.value) return "reloaded";
   if (hostOutdated.value && !outdatedDismissed.value) return "outdated";
+  if (modeSwitchPending.value && !modeSwitchDismissed.value) return "modeSwitch";
   if (recovered.value) return "recovered";
-  if (persistent.value && !hostOutdated.value && updatePending.value) return "pending";
+  if (persistent.value && !hostOutdated.value && !modeSwitchPending.value && updatePending.value) return "pending";
   return null;
 });
 const dockedNotice = computed(() => persistent.value && (renderedSidebar.value || drawer.value) ? hostNotice.value : null);
 const briefKind = computed(() => {
   const kind = hostNotice.value;
-  return kind === "outdated" || kind === "pending" || kind === "reloadFailed" ? kind : null;
+  return kind === "outdated" || kind === "modeSwitch" || kind === "pending" || kind === "reloadFailed" ? kind : null;
+});
+const briefTitle = computed(() => {
+  if (!briefKind.value) return undefined;
+  if (briefKind.value === "modeSwitch") {
+    return t(persistent.value ? "popup.inbox.notice.switchClassicReady" : "popup.inbox.notice.switchNewReady");
+  }
+  return t(`popup.inbox.notice.${briefKind.value}`);
 });
 const showBriefUpdate = ref(false);
 // Opening and closing the drawer must not restart the transient prompt.
@@ -169,6 +182,7 @@ const bodyNotice = computed(() => {
 function dismissHostNotice() {
   if (persistent.value && briefKind.value && !dockedNotice.value) showBriefUpdate.value = false;
   else if (hostNotice.value === "outdated") outdatedDismissed.value = true;
+  else if (hostNotice.value === "modeSwitch") modeSwitchDismissed.value = true;
   else if (hostNotice.value === "reloadFailed") reloadFailure.value = null;
   else if (hostNotice.value === "recovered") recovered.value = false;
 }
@@ -523,6 +537,7 @@ function setWorkspace(enabled: boolean) {
   clearListEmptyPhase();
   clearArrivingFromEmpty();
   persistent.value = enabled;
+  if (!enabled) settingsTarget.value = null;
   pin.value = enabled ? false : null;
   sidebar.value = enabled && localStorage.getItem("askhuman.inbox.sidebar") !== "hidden";
   mainOpen.value = false;
@@ -1843,7 +1858,7 @@ async function finishRound() {
   groupOrder.value = [];
   drawer.value = false;
   reloadFailure.value = null; showReloaded.value = false;
-  recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
+  recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; modeSwitchDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = persistent.value ? false : null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
   secondary.value.clear(); silentTerminals.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
@@ -2699,6 +2714,11 @@ onMounted(async () => {
       else void enqueue(() => showSettings(payload));
     }),
     listen<boolean>("popup-inbox-mode", event => { setWorkspace(event.payload); }),
+    listen<boolean>("popup-inbox-preferred-mode", event => {
+      const next = !!event.payload;
+      preferredPersistent.value = next;
+      if (next !== persistent.value) modeSwitchDismissed.value = false;
+    }),
     listen<string>("popup-mini-hover", ({ payload }) => {
       if (!persistent.value) return;
       if (!payload) { springBackMini(); return; }
@@ -2762,10 +2782,12 @@ onMounted(async () => {
   raiseOnAsk.value = snapshot.raiseOnAsk ?? false;
   systemNotifications.value = snapshot.systemNotifications ?? false;
   pinPreference = snapshot.pinPreference ?? false;
+  preferredPersistent.value = snapshot.preferredPersistent ?? !!snapshot.persistent;
   if (snapshot.persistent) {
     setWorkspace(true);
     if (!settingsTarget.value && snapshot.settingsTab != null) beginSettings(snapshot.settingsTab);
-    mainOpen.value = snapshot.focusedRequestId != null || !!snapshot.restoreFocus || !!snapshot.reloadView?.workspace?.open;
+    const crossModeReload = !!snapshot.reloaded && !snapshot.reloadView?.workspace && snapshot.requests.length > 0;
+    mainOpen.value = snapshot.focusedRequestId != null || !!snapshot.restoreFocus || !!snapshot.reloadView?.workspace?.open || crossModeReload;
   }
   updating.value = snapshot.updating ?? false;
   hostOutdated.value = snapshot.outdated ?? false;
@@ -2791,7 +2813,8 @@ onMounted(async () => {
     const preferredFocus = snapshot.focusedRequestId
       ?? (rv?.activeRequestId && liveIds.has(rv.activeRequestId) ? rv.activeRequestId : null)
       ?? (rv?.lastBrowsed && liveIds.has(rv.lastBrowsed) ? rv.lastBrowsed : null);
-    const reveal = () => settingsTarget.value || snapshot.focusedRequestId != null || snapshot.restoreFocus;
+    const reveal = () => settingsTarget.value || snapshot.focusedRequestId != null || snapshot.restoreFocus
+      || (persistent.value && !!snapshot.reloaded && !rv?.workspace && snapshot.requests.length > 0);
     const newestAsk = persistent.value && !reveal() && !rv?.workspace && canRaise()
       ? fresh.filter(r => !quietNote(r)).sort(compareInboxRequests).pop() : undefined;
     // Install the whole list before selecting, so the first commit already has the final sidebar and preview.
@@ -2894,7 +2917,7 @@ onBeforeUnmount(() => {
     <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
     <main class="inbox-body" :data-tauri-drag-region="persistent ? '' : undefined" :inert="drawer || blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
       <button v-if="persistent && !renderedSidebar && !previewOnly" class="workspace-toggle" :class="{ unread: listUnread, 'update-ready': !!briefKind }"
-        :title="briefKind ? t('popup.inbox.notice.' + briefKind) : undefined"
+        :title="briefTitle"
         :aria-label="t('popup.workspace.toggle')" @click="toggleSidebar">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg><span>{{ enteringEmpty ? 0 : projection.byRowKey.size }}</span>
       </button>

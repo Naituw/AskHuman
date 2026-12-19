@@ -314,6 +314,8 @@ export default {
     inbox: {
       updating: "Updating AskHuman. Your input stays here, and submissions resume automatically.",
       hostOutdated: "A new version is installed. Reload the popup to apply (drafts are preserved).",
+      switchNewReady: "New window design is enabled. Reload to switch now (drafts are preserved).",
+      switchClassicReady: "Classic popup is selected. Reload to switch now (drafts are preserved).",
       reloadNow: "Reload",
       reloading: "Reloading popup and preserving drafts…",
       reloaded: "Popup reloaded. Your drafts were preserved.",
@@ -325,6 +327,8 @@ export default {
         updating: "Updating AskHuman", updatingNote: "Input kept",
         reloading: "Reloading, keeping drafts…",
         outdated: "New version ready",
+        switchNewReady: "New window ready",
+        switchClassicReady: "Classic popup ready",
         recovered: "Window reopened", recoveredNote: "Check unsubmitted input",
       },
       sending: "Sending…", submitting: "Submitting…",

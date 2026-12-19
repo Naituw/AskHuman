@@ -100,6 +100,8 @@ struct Inner {
     cycle: u64,
     arrival: u64,
     drafts: HashMap<String, PendingDraft>,
+    /// Waiter resolved once the daemon acknowledges idle settlement for a Classic test popup.
+    idle_ack: Option<oneshot::Sender<bool>>,
 }
 fn quiet_note(request: &ShowPayload) -> bool {
     request
@@ -271,6 +273,7 @@ impl Drop for Inbox {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     persistent: bool,
+    preferred_persistent: bool,
     pin_preference: bool,
     raise_on_ask: bool,
     system_notifications: bool,
@@ -355,6 +358,7 @@ impl Inbox {
             .map(|h| h.view.clone());
         Snapshot {
             persistent: state.persistent,
+            preferred_persistent: state.preferred_persistent,
             raise_on_ask: state.raise_on_ask,
             system_notifications: state.system_notifications,
             pin_preference: state.pin_preference,
@@ -579,9 +583,30 @@ impl Inbox {
             state.settings_open = false;
             let _ = self.publish_rows(&state, None);
         }
-        if self.settle_mode(app) && !self.persistent() {
-            self.idle(app);
-        }
+        // Flush already wrote config.json; read disk here so closing Settings right after
+        // toggling off newWindowDesign settles immediately without waiting for the watcher.
+        self.apply_disk_persistent(app);
+    }
+    /// Dismiss embedded Settings and settle to Classic before firing a test popup.
+    /// Returns `Some(rx)` resolving to `keep_warm` once the daemon acknowledges idle settlement.
+    pub fn settle_settings_for_classic_test(
+        &self,
+        app: &AppHandle,
+    ) -> Option<oneshot::Receiver<bool>> {
+        let rx = {
+            let mut state = self.inner.lock().unwrap();
+            if !state.persistent || !state.settings_open || !state.requests.is_empty() {
+                return None;
+            }
+            let (tx, rx) = oneshot::channel();
+            state.idle_ack = Some(tx);
+            rx
+        };
+        self.settings_closed(app);
+        Some(rx)
+    }
+    pub fn finish_deferred_exit(&self, app: &AppHandle) {
+        self.exit(app);
     }
     pub fn settings_open(&self) -> bool {
         self.inner.lock().unwrap().settings_open
@@ -622,6 +647,7 @@ impl Inbox {
             .general
             .new_window_design;
         self.inner.lock().unwrap().preferred_persistent = next;
+        let _ = app.emit("popup-inbox-preferred-mode", next);
         if self.settle_mode(app) && !next {
             self.idle(app);
         }
@@ -646,10 +672,12 @@ impl Inbox {
             let _ = window.set_always_on_top(pin_state.unwrap_or(config.general.always_on_top));
             if persistent {
                 #[cfg(target_os = "macos")]
-                crate::macos_dock_icon::set_activation_policy(
-                    app,
-                    tauri::ActivationPolicy::Regular,
-                );
+                if window.is_visible().unwrap_or(false) {
+                    crate::macos_dock_icon::set_activation_policy(
+                        app,
+                        tauri::ActivationPolicy::Regular,
+                    );
+                }
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(320., 260.)));
                 // Resize a visible window inside the next layout transaction so the resize
                 // event cannot be remembered as a change to the classic answer width.
@@ -1306,8 +1334,18 @@ impl Inbox {
             }
             ServerMsg::PopupHostIdleAck {
                 generation,
-                keep_warm: false,
-            } if generation == self.generation => self.exit(app),
+                keep_warm,
+            } if generation == self.generation => {
+                if let Some(waiter) = self.inner.lock().unwrap().idle_ack.take() {
+                    let _ = waiter.send(keep_warm);
+                    if !keep_warm {
+                        return;
+                    }
+                }
+                if !keep_warm {
+                    self.exit(app);
+                }
+            }
             ServerMsg::PopupHostShutdown => self.exit(app),
             ServerMsg::UpdateState {
                 available,
@@ -1329,6 +1367,7 @@ impl Inbox {
                     .and_then(serde_json::Value::as_bool)
                 {
                     self.inner.lock().unwrap().preferred_persistent = next;
+                    let _ = app.emit("popup-inbox-preferred-mode", next);
                     if self.settle_mode(app) && !next {
                         self.idle(app);
                     }

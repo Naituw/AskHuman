@@ -390,6 +390,29 @@ fn prepare_recovery_for_replacement() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConfigFileStamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn read_config_file_stamp() -> Option<ConfigFileStamp> {
+    let meta = std::fs::metadata(crate::paths::config_file()).ok()?;
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    Some(ConfigFileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ino,
+    })
+}
+
 struct ServerState {
     startup_fp: lifecycle::Fingerprint,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
@@ -433,6 +456,8 @@ struct ServerState {
     sl_router: conn_slot::ConnSlot<SlRouter>,
     /// 最近一次已知配置快照（config watch 据此比对差异，决定哪些 Router 需失效，A12）。
     config: Mutex<AppConfig>,
+    /// Metadata stamp of `config.json` at the last load, for fast FSEvents-lag bypass on inbox mode.
+    config_file_stamp: Mutex<Option<ConfigFileStamp>>,
     /// 版本自更新快照（后台检查 / 指纹监听维护，握手与广播据此告知弹窗）。
     update: Mutex<UpdateSnapshot>,
     /// Agent lifecycle registry (lifecycle tracking spec D3).
@@ -554,6 +579,7 @@ fn test_state_with_native(
         tg_router: Default::default(),
         sl_router: Default::default(),
         config: Mutex::new(config),
+        config_file_stamp: Mutex::new(read_config_file_stamp()),
         update: Mutex::new(Default::default()),
         agents: Arc::new(AgentRegistry::new()),
         agent_controls: crate::agents::control::ControlStore::new(directory.join("controls")),
@@ -1323,6 +1349,7 @@ async fn serve(
         config: Mutex::new(crate::development::channel_safety::runtime_config(
             AppConfig::load(),
         )),
+        config_file_stamp: Mutex::new(read_config_file_stamp()),
         update: Mutex::new(init_update_snapshot()),
         agents,
         agent_controls: crate::agents::control::ControlStore::load(),
@@ -2396,6 +2423,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 }
             }
             ClientMsg::Status => {
+                refresh_inbox_config_if_disk_changed(state);
                 let (popup_host_adopted, popup_host_reloadable) = {
                     let host = state.popup_inbox.lock().unwrap();
                     (host.adopted(), host.reloadable())
@@ -3351,6 +3379,7 @@ async fn handle_submit_confirm_recoverable(
     }
 
     let popup_ok = if popup_enabled {
+        refresh_inbox_config_if_disk_changed(state);
         if dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false) {
             true
         } else {
@@ -4265,10 +4294,11 @@ async fn handle_submit_recoverable(
     // 按接收请求时的 Daemon 配置快照决定是否投放 Popup。配置禁用或无显示
     // 环境时必须完全跳过 Helper，让 IM 成为唯一作答渠道。
     let popup_enabled = probe_policy.popup && {
-        // A preview can follow a delivery or mode change before the config watcher runs.
+        // A preview or fresh Ask can follow a mode switch before the OS file watcher delivers it.
         let config = if entry.probe == Some(crate::onboarding::probe::ProbeTarget::Popup) {
             refresh_inbox_config_from_disk(state)
         } else {
+            refresh_inbox_config_if_disk_changed(state);
             state.config_snapshot()
         };
         development_popup_enabled(
@@ -6411,9 +6441,25 @@ fn sync_warm_host(state: &Arc<ServerState>, rebuild: bool) {
     }
 }
 
+/// Fast path for hot callers: check `config.json` metadata (~2us) and refresh inbox preferences
+/// immediately when Settings or CLI wrote a newer file before FSEvents delivered the watch event.
+fn refresh_inbox_config_if_disk_changed(state: &Arc<ServerState>) {
+    let Some(disk_stamp) = read_config_file_stamp() else {
+        return;
+    };
+    if *state.config_file_stamp.lock().unwrap() == Some(disk_stamp) {
+        return;
+    }
+    let _ = refresh_inbox_config_from_disk(state);
+}
+
 /// Leave credentials and unrelated preferences to the full config watcher.
 fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
+    let stamp = read_config_file_stamp();
     let disk = AppConfig::load_without_secrets();
+    if stamp.is_some() {
+        *state.config_file_stamp.lock().unwrap() = stamp;
+    }
     let (general, inbox_changed) = {
         let mut config = state.config.lock().unwrap();
         let inbox_changed = inbox_chrome_changed(&config, &disk);
@@ -6439,7 +6485,11 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
 
 /// Debounced `config.json` change handler: reload config and synchronize only changed domains.
 async fn on_config_changed(state: &Arc<ServerState>) {
+    let stamp = read_config_file_stamp();
     let new = crate::development::channel_safety::runtime_config(AppConfig::load());
+    if stamp.is_some() {
+        *state.config_file_stamp.lock().unwrap() = stamp;
+    }
     // Publish before invalidating: a request that reads the configuration after the routers were
     // invalidated must see the new credentials, never connect with the old ones.
     let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
