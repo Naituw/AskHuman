@@ -1,5 +1,8 @@
 export type CompletionFeedback = "sent" | "submitted" | "cancelled";
 
+export type ListEmptyPhase = "in" | "out";
+export const listEmptyTransition = { enter: 286, exit: 140, arrive: 200 } as const;
+
 export const answerTransition = { exit: 126, enter: 174, queue: 300 } as const;
 
 /** The state of one answer transition, as the page and the Sidebar rows read it. */
@@ -10,6 +13,7 @@ export interface InboxMotion {
   phase: "waiting" | "out" | "prepare" | "in";
   incoming: string | null;
   reduced: boolean;
+  batch?: boolean;
   rowHeight: number;
   group: string | null;
   groupHeight: number;

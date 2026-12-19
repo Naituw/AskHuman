@@ -34,7 +34,7 @@ import InboxNotificationHint from "./popup/InboxNotificationHint.vue";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
-import { answerTransition, transitionClock, type CompletionFeedback, type InboxMotion } from "./popup/inboxTransition";
+import { answerTransition, listEmptyTransition, transitionClock, type CompletionFeedback, type InboxMotion, type ListEmptyPhase } from "./popup/inboxTransition";
 import { formAnimation, measureMini, type FormAnimation, type FormChange } from "./popup/inboxMini";
 import { acceptsFiles, DRAG, type DropReport } from "./popup/inboxDrop";
 import { addedCount, createDragLog, describeIgnored, describeResult, NOTICE_MS, resultLog, type DropWords } from "./popup/dropFeedback";
@@ -65,6 +65,7 @@ const rootStyle = computed(() => {
 });
 const requests = ref<PopupInboxRequest[]>([]);
 const sessionTitles = new Map<string, string>();
+const pendingBodyStates = new Map<string, { status: string; show?: PopupInboxRequest | null }>();
 const groupOrder = ref<string[]>([]);
 const persistent = ref(false);
 const raiseOnAsk = ref(false);
@@ -519,6 +520,8 @@ function readCurrentPage() {
 watchEffect(() => { if (persistent.value) readCurrentPage(); }, { flush: "post" });
 
 function setWorkspace(enabled: boolean) {
+  clearListEmptyPhase();
+  clearArrivingFromEmpty();
   persistent.value = enabled;
   pin.value = enabled ? false : null;
   sidebar.value = enabled && localStorage.getItem("askhuman.inbox.sidebar") !== "hidden";
@@ -680,7 +683,45 @@ const currentSnapshot = computed(() => {
 function later(fn: () => void, ms: number) {
   const timer = setTimeout(() => { timers.delete(timer); if (!disposed) fn(); }, ms);
   timers.add(timer);
+  return timer;
 }
+const listEmptyPhase = ref<ListEmptyPhase | null>(null);
+const arrivingGroup = ref<string | null>(null);
+let listEmptyTimer: ReturnType<typeof setTimeout> | undefined;
+let arrivingTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearListEmptyPhase() {
+  if (listEmptyTimer !== undefined) {
+    clearTimeout(listEmptyTimer);
+    timers.delete(listEmptyTimer);
+    listEmptyTimer = undefined;
+  }
+  listEmptyPhase.value = null;
+}
+function setListEmptyPhase(phase: ListEmptyPhase, ms: number) {
+  clearListEmptyPhase();
+  listEmptyPhase.value = phase;
+  listEmptyTimer = later(clearListEmptyPhase, ms);
+}
+function clearArrivingFromEmpty() {
+  if (arrivingTimer !== undefined) {
+    clearTimeout(arrivingTimer);
+    timers.delete(arrivingTimer);
+    arrivingTimer = undefined;
+  }
+  arrivingGroup.value = null;
+}
+function startArrivingFromEmpty(group: string) {
+  clearArrivingFromEmpty();
+  arrivingGroup.value = group;
+  arrivingTimer = later(clearArrivingFromEmpty, listEmptyTransition.arrive);
+}
+watch([renderedSidebar, drawer], ([rendered, open]) => {
+  if (!rendered && !open) {
+    clearListEmptyPhase();
+    clearArrivingFromEmpty();
+  }
+});
 function unreadArrival(id: string) {
   return (!visited.value.has(id) || shownArrivals.has(id)) && !terminals.has(id) && requests.value.some(request => request.requestId === id);
 }
@@ -1560,6 +1601,12 @@ async function applyDeferredPin() {
   pin.value = true;
 }
 function withSessionTitle(show: PopupInboxRequest) {
+  const pendingBody = pendingBodyStates.get(show.requestId);
+  if (pendingBody) {
+    pendingBodyStates.delete(show.requestId);
+    if (pendingBody.show && pendingBody.status === "ready") show = pendingBody.show;
+    else if (show.origin?.kind === "remote") show = { ...show, origin: { ...show.origin, bodyState: pendingBody.status } };
+  }
   return { ...show, agentSessionTitle: sessionTitles.get(show.requestId) ?? show.agentSessionTitle };
 }
 function insertInitial(pending: readonly PopupInboxRequest[]) {
@@ -1627,6 +1674,8 @@ async function add(show: PopupInboxRequest, arrival = true) {
   const previousRow = active.value === null ? undefined : pageController.rowFor(active.value);
   const existing = requests.value.findIndex(r => r.requestId === show.requestId);
   const fresh = existing < 0 || earlyArrivals.delete(show.requestId);
+  const leavingEmpty = fresh && existing < 0 && persistent.value && !loadingInitialSnapshot.value
+    && requests.value.length === 0 && arrival && workspaceExpanded.value && !reducedMotion();
   if (existing >= 0) {
     const prev = requests.value[existing];
     if (prev.origin?.kind === "remote" && prev.origin.bodyState !== "ready"
@@ -1636,6 +1685,12 @@ async function add(show: PopupInboxRequest, arrival = true) {
     requests.value[existing] = { ...show, agentSessionTitle: sessionTitles.get(show.requestId)
       ?? show.agentSessionTitle ?? prev.agentSessionTitle };
   } else append(show);
+  if (leavingEmpty && (renderedSidebar.value || drawer.value)) {
+    setListEmptyPhase("out", listEmptyTransition.exit);
+    startArrivingFromEmpty(show.project);
+  } else if (fresh && existing < 0 && listEmptyPhase.value === "in") {
+    clearListEmptyPhase();
+  }
   const declaration = reconcilePresentation({ kind: "add", id: show.requestId, previousRow, fresh });
   if (declaration && await declaration === supersededActivation) return;
   if (!fresh) return;
@@ -1665,6 +1720,7 @@ function removeLocal(id: string) {
   deferredArrivals.delete(id);
   cancelArrival(id);
   sessionTitles.delete(id);
+  pendingBodyStates.delete(id);
   const key = visitKeys.value.get(id);
   if (key !== undefined && previewOwnerOf(key) === id) previewIntents.delete(key);
   requests.value = requests.value.filter(r => r.requestId !== id);
@@ -1762,6 +1818,8 @@ async function handleHostReload(handoffId: string) {
   }
 }
 async function finishRound() {
+  clearArrivingFromEmpty();
+  if (listEmptyPhase.value === "out") clearListEmptyPhase();
   miniPeek = null;
   layoutInvalidated = false;
   pendingArrivals.clear(); shownArrivals.clear(); arriving.value.clear(); arrivalNotice.value?.clear(); hostPresented = false;
@@ -1856,6 +1914,8 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     if (!next && !animateEmpty) { await finishWithoutSuccessor(); return; }
     if (next) await prepareRow(next, timer);
     if (disposed) return;
+    clearListEmptyPhase();
+    clearArrivingFromEmpty();
     motion.value!.phase = reduced ? "prepare" : "out";
     await nextTick();
     root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(id)}"] .content`)?.getBoundingClientRect();
@@ -1902,6 +1962,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       // Keep the leaving row mounted for its full collapse, just as when switching to another answer.
       motion.value!.incoming = null;
       motion.value!.phase = "in";
+      if (renderedSidebar.value || drawer.value) setListEmptyPhase("in", listEmptyTransition.enter);
     }
     await collapse;
     if (disposed) return;
@@ -2294,12 +2355,37 @@ function acknowledgeRow(id: string) {
   const isActiveRow = active.value !== null && members.includes(active.value);
   dismissSnapshot(requests.value.filter(r => members.includes(r.requestId)), isActiveRow);
 }
+async function clearAllToEmpty(ids: ReadonlySet<string>) {
+  const from = active.value!;
+  swap.value = null;
+  const timer = transitionClock(); clock = timer;
+  clearListEmptyPhase();
+  clearArrivingFromEmpty();
+  advancing.value = true;
+  motion.value = { from, fromVisit: visitKeyOf(from)!, completion: "cancelled", phase: "out", incoming: null,
+    incomingVisit: undefined, reduced: false, rowHeight: 0, group: null, groupHeight: 0, batch: true };
+  try {
+    await nextTick();
+    if (disposed || timer.cancelled) return;
+    const collapse = timer.wait(answerTransition.queue);
+    if (!await timer.wait(answerTransition.exit)) return;
+    motion.value.phase = "in";
+    if (renderedSidebar.value || drawer.value) setListEmptyPhase("in", listEmptyTransition.enter);
+    if (!await collapse || disposed) return;
+    ids.forEach(removeLocal);
+    if (!requests.value.length) await finishRound();
+  } finally {
+    timer.cancel(); if (clock === timer) clock = null;
+    motion.value = null; advancing.value = false;
+  }
+}
 function dismissSnapshot(items: PopupInboxRequest[], animateCurrent = false) {
   if (cancelBusy.value) return;
   if (animateCurrent && active.value && items.some(item => item.requestId === active.value)) {
     const next = nextInboxRequest(ordered.value, active.value, terminals);
     if (next) for (const member of rowMembers(next)) preparedIds.value.add(member);
   }
+  const dismissedIds = new Set(items.map(item => item.requestId));
   const crossHost = items.some(item => item.origin?.kind === "remote");
   const localItems = crossHost ? items.filter(item => item.origin?.kind !== "remote") : items;
   const remoteItems = crossHost ? items.filter(item => item.origin?.kind === "remote") : [];
@@ -2359,6 +2445,16 @@ function dismissSnapshot(items: PopupInboxRequest[], animateCurrent = false) {
     try {
       const read: string[] = [];
       await runHost(localItems, read, localFailures, !crossHost);
+      const bulkEmpty = persistent.value && workspaceExpanded.value && !reducedMotion() && !crossHost
+        && !localFailures.length && !animateCurrent && active.value !== null && items.length > 0
+        && requests.value.every(r => dismissedIds.has(r.requestId));
+      if (bulkEmpty) {
+        modal.value = null;
+        cancelBusy.value = false;
+        dismissedIds.forEach(id => terminals.add(id));
+        await clearAllToEmpty(dismissedIds);
+        return;
+      }
       if (!localFailures.length) modal.value = null;
       activeRead = await finishRead(read);
       if (localFailures.length) {
@@ -2515,7 +2611,11 @@ onMounted(async () => {
       const { requestId, status, show } = event.payload;
       if (terminals.has(requestId)) return;
       const index = requests.value.findIndex(r => r.requestId === requestId);
-      if (index < 0) return;
+      if (index < 0) {
+        pendingBodyStates.set(requestId, { status, show });
+        return;
+      }
+      pendingBodyStates.delete(requestId);
       if (show && status === "ready") {
         if (requests.value[index].origin?.kind === "remote" && requests.value[index].origin.bodyState !== "ready") {
           scopes.delete(requestId);
@@ -2533,7 +2633,7 @@ onMounted(async () => {
     }),
     listen<PopupInboxRequest>("popup-inbox-show", event => {
       const show = event.payload;
-      if (motion.value && !enteringEmpty.value && !terminals.has(show.requestId) && !requests.value.some(r => r.requestId === show.requestId)) {
+      if (motion.value && !enteringEmpty.value && !motion.value.batch && !terminals.has(show.requestId) && !requests.value.some(r => r.requestId === show.requestId)) {
         append(show); earlyArrivals.add(show.requestId);
         if (!persistent.value) arriving.value.add(show.requestId);
       }
@@ -2552,7 +2652,7 @@ onMounted(async () => {
         void enqueue(finishPage);
       }
       if (terminals.has(requestId)) return;
-      terminals.add(requestId); settleReady(requestId); cancelArrival(requestId);
+      terminals.add(requestId); pendingBodyStates.delete(requestId); settleReady(requestId); cancelArrival(requestId);
       if (motion.value?.incoming === requestId) {
         motion.value.incoming = null; motion.value.incomingVisit = undefined; motion.value.phase = "prepare";
       }
@@ -2767,6 +2867,7 @@ onBeforeUnmount(() => {
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
     <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
+      :list-empty-phase="listEmptyPhase" :arriving-group="arrivingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter" :mac-receive-paused="macReceivePaused"
       @device-menu-open="$event !== 'local' && refreshMacPeers()" @device-action="onDeviceAction"
@@ -2780,7 +2881,7 @@ onBeforeUnmount(() => {
       <button v-if="persistent && !renderedSidebar && !previewOnly" class="workspace-toggle" :class="{ unread: listUnread, 'update-ready': !!briefKind }"
         :title="briefKind ? t('popup.inbox.notice.' + briefKind) : undefined"
         :aria-label="t('popup.workspace.toggle')" @click="toggleSidebar">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg><span>{{ projection.byRowKey.size }}</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg><span>{{ enteringEmpty ? 0 : projection.byRowKey.size }}</span>
       </button>
       <Transition name="host-notice" :css="!persistent">
         <PopupHostNotice v-if="bodyNotice" :workspace="persistent" :kind="bodyNotice" :busy="reloadBusy" :detail="reloadFailure" @reload="requestHostReload" @dismiss="dismissHostNotice" />

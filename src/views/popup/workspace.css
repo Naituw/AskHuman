@@ -132,20 +132,51 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .workspace-empty > svg { fill: none; stroke: currentColor; color: var(--accent); width: 44px; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .workspace-empty h2 { color: var(--text-primary); font-size: 17px; font-weight: 600; margin: 12px 0 5px; }
 .workspace-empty p { margin: 0; }
-/* The list's note while nothing waits. The column holds nothing else then, so it is laid out as one to put the note in the middle,
-   a little above the exact middle, level with the page's own mark beside it. It fades in once the last row has folded away (D100). */
-.inbox-workspace .inbox-navigation:has(> .workspace-list-empty) { display:flex; flex-direction:column; }
+.inbox-workspace .sb-lift { position:relative; }
 .workspace-list-empty {
-  margin:auto; padding:0 18px 44px; color:var(--text-secondary); font-size:12px; line-height:1.6; text-align:center;
-  white-space:pre-line; text-wrap:balance; animation:workspace-list-empty-in 174ms cubic-bezier(0,0,.2,1) both;
+  position:absolute; inset:var(--ws-list-head) 0 calc(var(--ws-list-bottom) + 16px) 0; z-index:0;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  padding:0 18px 44px; color:var(--text-secondary); font-size:12px; line-height:1.6; text-align:center;
+  white-space:pre-line; text-wrap:balance; pointer-events:none;
 }
 .workspace-list-empty svg {
   display:block; flex:none; width:26px; height:26px; margin:0 auto 10px; opacity:.5;
   fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round;
 }
 .workspace-list-empty p { margin:0; }
-@keyframes workspace-list-empty-in { from { opacity:0; } }
-@media (prefers-reduced-motion:reduce) { .workspace-list-empty { animation:none; } }
+.workspace-list-empty[data-empty-phase="in"] svg { animation:workspace-list-empty-icon-in 250ms cubic-bezier(.18,.89,.32,1) both; }
+.workspace-list-empty[data-empty-phase="in"] p { animation:workspace-list-empty-text-in 250ms cubic-bezier(.18,.89,.32,1) 36ms both; }
+.workspace-list-empty[data-empty-phase="out"] { animation:workspace-list-empty-out 140ms cubic-bezier(.4,0,1,1) both; }
+.inbox-workspace .inbox-group-batch-clear { animation:workspace-list-batch-clear 180ms cubic-bezier(.4,0,1,1) both; }
+.inbox-workspace .inbox-group-arrive { animation:workspace-list-arrive-fade 200ms cubic-bezier(0,0,.2,1) both; }
+/* Keep the avatar stationary for the native badge flight target. */
+.inbox-workspace .inbox-group-arrive :is(h2, .inbox-row-content) { animation:workspace-list-arrive-shift 200ms cubic-bezier(.22,1,.36,1) both; }
+@keyframes workspace-list-empty-icon-in {
+  from { opacity:0; transform:translateY(11px) scale(.92); }
+  to { opacity:.5; transform:translateY(0) scale(1); }
+}
+@keyframes workspace-list-empty-text-in {
+  from { opacity:0; transform:translateY(10px); }
+  to { opacity:1; transform:translateY(0); }
+}
+@keyframes workspace-list-empty-out {
+  from { opacity:1; transform:translateY(0) scale(1); }
+  to { opacity:0; transform:translateY(6px) scale(.96); }
+}
+@keyframes workspace-list-batch-clear {
+  from { opacity:1; transform:translateY(0); }
+  to { opacity:0; transform:translateY(-10px); }
+}
+@keyframes workspace-list-arrive-fade { from { opacity:0; } to { opacity:1; } }
+@keyframes workspace-list-arrive-shift { from { transform:translateY(-4px); } to { transform:translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-list-empty[data-empty-phase="in"] svg,
+  .workspace-list-empty[data-empty-phase="in"] p,
+  .workspace-list-empty[data-empty-phase="out"],
+  .inbox-workspace .inbox-group-batch-clear,
+  .inbox-workspace .inbox-group-arrive,
+  .inbox-workspace .inbox-group-arrive :is(h2, .inbox-row-content) { animation:none; }
+}
 .workspace-toggle { position: absolute; top: 11px; left: 10px; font-size: 11px; height: 28px; z-index: 10; }
 .macos .workspace-toggle { left: 76px; }
 .macos .inbox-workspace .inbox-drag-shield { height:var(--ws-heading); }
@@ -173,7 +204,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   background:none; box-shadow:none; border-radius:0;
 }
 .inbox-workspace .workspace-bottom .hn-head { font-weight:500; }
-.inbox-workspace .workspace-bottom :is([data-kind="outdated"],[data-kind="updating"]) .hn-note { display:none; }
+.inbox-workspace .workspace-bottom :is([data-kind="outdated"],[data-kind="modeSwitch"],[data-kind="updating"]) .hn-note { display:none; }
 .inbox-workspace .host-notice .hn-spin { width:14px; height:14px; margin-inline:1px; }
 .inbox-workspace .host-notice .hn-refresh {
   flex:none; width:16px; height:16px; stroke:var(--text-secondary); fill:none;

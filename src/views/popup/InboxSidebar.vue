@@ -23,7 +23,7 @@ import { useSessionMarks } from "../../lib/useSessionMarks";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { pageCounts, type PageRow, type ProjectRows } from "./requestPageProjection";
 import { rowSessionTools, type SessionTool } from "./sessionTools";
-import type { InboxMotion } from "./inboxTransition";
+import type { InboxMotion, ListEmptyPhase } from "./inboxTransition";
 
 export interface MacFilterOption {
   id: string;
@@ -35,6 +35,8 @@ export type DeviceAction = "agents" | "pause" | "resume" | "settings";
 
 const props = defineProps<{
   persistent?: boolean;
+  listEmptyPhase?: ListEmptyPhase | null;
+  arrivingGroup?: string | null;
   filterDots?: Set<string>;
   projects: readonly ProjectRows[];
   selectedId: string | null;
@@ -126,8 +128,10 @@ function chooseDeviceAction(action: DeviceAction | "filter") {
   if (action === "filter") emit("filterMac", hostId);
   else emit("deviceAction", action, hostId, label);
 }
-const summary = computed(() => pageCounts(props.projects));
+const summary = computed(() => props.listEmptyPhase === "in" ? { pending: 0, notes: 0 } : pageCounts(props.projects));
 const hasRequests = computed(() => props.projects.length > 0 || !!scope.value);
+const showListEmpty = computed(() => Boolean(props.persistent) && !scope.value
+  && (!hasRequests.value || props.listEmptyPhase === "in" || props.listEmptyPhase === "out"));
 // The counts stand under the wordmark on a Mac. Elsewhere the system's title already names the window, so they lead the row
 // of the window controls and the header has no wordmark row (D133).
 const countsProps = computed(() => ({
@@ -320,8 +324,17 @@ function onNavigationMouseDown(event: MouseEvent) {
           <span class="inbox-mac-pill-count">{{ pill.count }}</span>
         </button>
       </div>
+      <div v-if="showListEmpty" class="workspace-list-empty" :data-empty-phase="listEmptyPhase ?? undefined"
+        :aria-hidden="listEmptyPhase === 'out' ? 'true' : undefined" data-tauri-drag-region="deep">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.6 5h12.8a1 1 0 0 1 .95.68L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6l1.65-7.32A1 1 0 0 1 5.6 5Z"/></svg>
+        <p>{{ t("popup.workspace.listEmpty") }}</p>
+      </div>
       <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')" @mousedown.self.left="onNavigationMouseDown">
-        <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
+        <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{
+          'inbox-group-collapse': collapsingGroup === group.path,
+          'inbox-group-batch-clear': Boolean(motion?.batch && motion.phase !== 'waiting' && !motion.reduced),
+          'inbox-group-arrive': Boolean(persistent && arrivingGroup === group.path),
+        }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
           <h2 :title="group.hostName ? `${group.hostName} · ${group.displayProject || projectName(group.path)}` : group.path">
             <template v-if="persistent">
               <b>{{ group.displayProject || projectName(group.path) }}</b>
@@ -339,7 +352,7 @@ function onNavigationMouseDown(event: MouseEvent) {
               <span>{{ group.rows.length }}</span>
             </template>
           </h2>
-          <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
+          <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': !motion?.batch && motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
             <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
               <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
               <span class="inbox-avatar-slot" :class="{ 'has-meta': showRowMeta(row) }">
@@ -415,12 +428,6 @@ function onNavigationMouseDown(event: MouseEvent) {
         <div v-if="persistent && !projects.length && hasRequests" class="workspace-filtered">
           <p>{{ t("popup.workspace.filtered") }}</p>
           <button class="btn" @click="emit('filterMac','all')">{{ t("popup.workspace.all") }}</button>
-        </div>
-        <!-- Nothing waits and no filter hides anything: say what the list is for, so the column is not left bare. It is no
-             stand-in for a request, and the right-hand page already says "all handled", so it describes the list instead. -->
-        <div v-if="persistent && !hasRequests" class="workspace-list-empty" data-tauri-drag-region="deep">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.6 5h12.8a1 1 0 0 1 .95.68L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6l1.65-7.32A1 1 0 0 1 5.6 5Z"/></svg>
-          <p>{{ t("popup.workspace.listEmpty") }}</p>
         </div>
       </nav>
       <div v-if="persistent" class="workspace-bottom">
@@ -546,8 +553,10 @@ function onNavigationMouseDown(event: MouseEvent) {
 .inbox-entry { position: relative; }
 .inbox-entry-collapse { overflow: hidden; animation: inbox-entry-complete 300ms cubic-bezier(.2, 0, .2, 1) both; }
 .inbox-group-collapse { overflow: hidden; animation: inbox-group-complete 300ms cubic-bezier(.2, 0, .2, 1) both; }
+.inbox-group-collapse > h2 { animation: inbox-group-heading-complete 300ms cubic-bezier(.2, 0, .2, 1) both; }
 @keyframes inbox-entry-complete { from { height: var(--completion-row-height); opacity: 1; } to { height: 0; opacity: 0; } }
-@keyframes inbox-group-complete { from { height: var(--completion-group-height); opacity: 1; } to { height: 0; opacity: 0; } }
+@keyframes inbox-group-complete { from { height: var(--completion-group-height); } to { height: 0; } }
+@keyframes inbox-group-heading-complete { to { opacity: 0; } }
 .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .18); --inbox-cutout: var(--bg, #f5f5f5); position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 8px; border: 0; border-radius: 8px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
 .theme-dark .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .252); }
 @media (prefers-color-scheme: dark) { :root:not(.theme-light) .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .252); } }

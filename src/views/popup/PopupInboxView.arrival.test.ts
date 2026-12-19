@@ -27,6 +27,7 @@ vi.mock("./PopupRegions.vue", () => ({ default: fakePopupRegions(scope =>
   h("div", { class: "popup-main" }, [h("textarea", { "data-editor": scope.requestId })])
 ) }));
 import { fakePopupMember, fakePopupRegions } from "./PopupInboxView.testkit";
+import InboxSidebar from "./InboxSidebar.vue";
 import PopupInboxView from "../PopupInboxView.vue";
 
 function request(id: string, sequence: number): PopupInboxRequest {
@@ -200,6 +201,18 @@ describe("inbox arrival lifecycle", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("inbox_notification_request_permission");
   });
 
+  it("keeps the empty list static on cold open and after reopening the sidebar", async () => {
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBeUndefined();
+    await view.get(".workspace-chrome > button:last-of-type").trigger("click");
+    await flushPromises();
+    expect(view.find(".inbox-sidebar").exists()).toBe(false);
+    await view.get(".workspace-toggle").trigger("click");
+    await flushPromises();
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBeUndefined();
+  });
+
   it("opens the empty workspace, keeps its tools after a round and never submits on close", async () => {
     snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
     const view = await open();
@@ -216,7 +229,15 @@ describe("inbox arrival lifecycle", () => {
     expect(view.findAll(".workspace-tools button")).toHaveLength(4);
     await emit("popup-inbox-show", request("a", 1));
     expect(view.find(".inbox-sidebar").exists()).toBe(true);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("out");
+    expect(view.get(".inbox-group").classes()).toContain("inbox-group-arrive");
+    await vi.advanceTimersByTimeAsync(139);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("out");
+    await vi.advanceTimersByTimeAsync(1);
     expect(view.find(".workspace-list-empty").exists()).toBe(false);
+    expect(view.get(".inbox-group").classes()).toContain("inbox-group-arrive");
+    await vi.advanceTimersByTimeAsync(60);
+    expect(view.get(".inbox-group").classes()).not.toContain("inbox-group-arrive");
     expect(view.find(".flag-archive").exists()).toBe(false);
     await emit("popup-inbox-close");
     expect(actions()).toContainEqual({ kind: "close" });
@@ -224,7 +245,7 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-focus", "");
     await emit("popup-inbox-terminal", { requestId: "a", winner: "phone" });
     expect(view.find(".workspace-empty").exists()).toBe(true);
-    expect(view.find(".workspace-list-empty").exists()).toBe(true);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBeUndefined();
     expect(view.findAll(".workspace-tools button")).toHaveLength(4);
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(2);
   });
@@ -255,15 +276,101 @@ describe("inbox arrival lifecycle", () => {
     await flushPromises();
     expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBe("in");
     expect(view.get(".inbox-entry").classes()).toContain("inbox-entry-collapse");
-    // The list's note waits for the row to fold away.
-    expect(view.find(".workspace-list-empty").exists()).toBe(false);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("in");
+    expect(view.get(".workspace-counts").text()).toBe("Asks 0");
     await vi.advanceTimersByTimeAsync(174);
     await flushPromises();
     expect(view.find(".inbox-request").exists()).toBe(false);
     expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
     expect(view.find(".inbox-row").exists()).toBe(false);
-    expect(view.find(".workspace-list-empty").exists()).toBe(true);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("in");
+    await vi.advanceTimersByTimeAsync(111);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("in");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBeUndefined();
   });
+
+  it("zeros the collapsed list count when the empty page enters", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "submitted" });
+    await vi.advanceTimersByTimeAsync(125);
+    expect(view.get(".workspace-toggle").text()).toBe("1");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.get(".workspace-toggle").text()).toBe("0");
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBe("in");
+  });
+
+  async function cancelAll() {
+    snapshot = { persistent: true, requests: [request("a", 1), request("b", 2)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    view.getComponent(InboxSidebar).vm.$emit("cancelAll");
+    await nextTick();
+    await view.get(".inbox-cancel").trigger("click");
+    await flushPromises();
+    return view;
+  }
+
+  it("clears all local rows together and lets the list hint finish after removal", async () => {
+    const view = await cancelAll();
+    expect(view.get(".inbox-group-batch-clear").findAll(".inbox-row")).toHaveLength(2);
+    expect(view.find(".workspace-list-empty").exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(126);
+    expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBe("in");
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("in");
+    expect(view.get(".workspace-counts").text()).toBe("Asks 0");
+    expect(view.findAll(".inbox-row")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(174);
+    expect(view.find(".inbox-row").exists()).toBe(false);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("in");
+    await vi.advanceTimersByTimeAsync(112);
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBeUndefined();
+  });
+
+  it("queues a newcomer behind a batch clear, preserves its body update, and ignores late cancellations", async () => {
+    const view = await cancelAll();
+    const remoteOrigin = {
+      kind: "remote" as const, hostId: "mac-b", hostName: "Studio",
+      originRequestId: "c", originProjectKey: "/work/app", displayProject: "app", popupKind: "ask",
+    };
+    const baseRemote: PopupInboxRequest = {
+      ...request("c", 3),
+      origin: { ...remoteOrigin, bodyState: "loading" },
+    };
+    const readyRemote: PopupInboxRequest = {
+      ...baseRemote,
+      interaction: {
+        type: "ask",
+        request: {
+          id: "c", isMarkdown: true, selectOnly: false, single: false, outputFormat: "json",
+          message: { text: "Loaded remote body", files: [] },
+          questions: [{ message: "Loaded remote question", predefinedOptions: [] }],
+        },
+      },
+      origin: { ...remoteOrigin, bodyState: "ready" },
+    };
+    await emit("popup-inbox-show", baseRemote);
+    await emit("popup-body-state", { requestId: "c", status: "ready", show: readyRemote });
+    expect(view.find('[data-inbox-row="c"]').exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "cancelled" });
+    expect(view.get(".inbox-group-arrive .inbox-row").attributes("data-inbox-row")).toBe("c");
+    expect(view.get('[data-inbox-row="c"]').text()).toContain("Loaded remote question");
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBe("out");
+    expect(view.find('[data-editor="c"]').exists()).toBe(true);
+  });
+
+  it("scopes the empty-to-row arrival fade to the initial project group during bursts", async () => {
+    snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
+    const view = await open();
+    await emit("popup-inbox-show", request("a", 1));
+    await vi.advanceTimersByTimeAsync(150);
+    await emit("popup-inbox-show", { ...request("b", 2), project: "/work/other" });
+    expect(view.findAll(".inbox-group-arrive")).toHaveLength(1);
+    expect(view.get(".inbox-group-arrive .inbox-row").attributes("data-inbox-row")).toBe("a");
+  });
+
   it("animates a local cancellation into the successor and empty workspace in persistent mode", async () => {
     snapshot = { persistent: true, requests: [request("a", 1), request("b", 2)], recovered: false, focusedRequestId: "a" };
     const view = await open();
@@ -304,8 +411,11 @@ describe("inbox arrival lifecycle", () => {
     snapshot = { persistent: true, requests: [], recovered: false, focusedRequestId: "" };
     const view = await open();
     await emit("popup-inbox-show", request("a", 1));
+    expect(view.find(".inbox-group-arrive").exists()).toBe(false);
+    expect(view.find(".workspace-list-empty").exists()).toBe(false);
     expect(actions().find(a => a.arrival)?.animate).toBe(false);
     await emit("popup-inbox-terminal", { requestId: "a", winner: "popup", completion: "sent" });
+    expect(view.get(".workspace-list-empty").attributes("data-empty-phase")).toBeUndefined();
     expect(view.find(".inbox-request").exists()).toBe(false);
     expect(view.get(".workspace-empty").attributes("data-answer-phase")).toBeUndefined();
   });
