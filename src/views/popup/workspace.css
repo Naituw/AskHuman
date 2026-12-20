@@ -717,7 +717,7 @@ button.workspace-counts:active { background:var(--ws-selected); }
   left:12px; right:auto; bottom:calc(100% - 4px); max-width:calc(100% - 24px);
   max-height:min(420px,calc(100vh - 108px)); border-radius:12px;
 }
-.inbox-workspace .footer .qr-anchor ~ button, .inbox-workspace .note-footer > button { order:2; }
+.inbox-workspace .footer > .spacer ~ .btn { order:2; }
 /* Keep both directions and the send target in fixed positions across questions. */
 .inbox-workspace .popup-main .footer.workspace-navigation {
   --nav-width:36px; --submit-width:88px; --action-gap:9px;
