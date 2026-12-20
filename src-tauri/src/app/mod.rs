@@ -947,6 +947,15 @@ pub fn run_gui_helper(_endpoint: String, token: String, warm: bool) -> ! {
 /// 统一启动入口：`generate_context!` 每个二进制只能展开一次，故所有窗口共用此路径。
 /// 成功路径在内部进入事件循环并退出进程（不返回）；构建失败返回 `Err` 供调用方兜底。
 fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    if matches!(view, View::Popup | View::PopupInbox) {
+        unsafe extern "C" {
+            fn ah_preserve_popup_quotes();
+        }
+        // SAFETY: The linked Swift function takes no arguments. Run before WebKit initializes.
+        unsafe { ah_preserve_popup_quotes() };
+    }
+
     let theme = window_theme(&state.config);
     let popup_theme = state.config.general.theme;
     let raise_on_ask = state.config.experimental.inbox_raise_on_ask;
