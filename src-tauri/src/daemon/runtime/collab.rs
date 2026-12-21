@@ -88,6 +88,22 @@ impl VerifiedCaller {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+fn same_executable(peer_exe: &str, daemon_exe: &str) -> bool {
+    if crate::path_identity::equivalent(peer_exe, daemon_exe) {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(peer_exe),
+        std::fs::canonicalize(daemon_exe),
+    ) {
+        (Ok(left), Ok(right)) => {
+            crate::path_identity::equivalent(&left.to_string_lossy(), &right.to_string_lossy())
+        }
+        _ => false,
+    }
+}
+
 fn verify(state: &ServerState, c: &CollabCaller) -> Option<VerifiedCaller> {
     if c.pid == 0 {
         return None;
@@ -95,7 +111,7 @@ fn verify(state: &ServerState, c: &CollabCaller) -> Option<VerifiedCaller> {
     let process = detect::inspect_process(c.pid)?;
     // The CLI and the MCP server are roles of the same executable as this daemon.
     #[cfg(any(target_os = "macos", windows))]
-    if !crate::path_identity::equivalent(process.executable.as_deref()?, &state.exe_path) {
+    if !same_executable(process.executable.as_deref()?, &state.exe_path) {
         return None;
     }
     use detect::CollabAncestry;
@@ -3627,5 +3643,25 @@ mod supervision_tests {
         handle.await.unwrap();
         assert_closed(&state, &request_id, "replied");
         assert_eq!(state.interject.pending_count(SID), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_executable_matches_symlink_aliases_and_rejects_other_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_bin = dir.path().join("AskHuman");
+        let other_bin = dir.path().join("other");
+        let link_bin = dir.path().join("AskHuman-link");
+        std::fs::write(&real_bin, b"real").unwrap();
+        std::fs::write(&other_bin, b"other").unwrap();
+        std::os::unix::fs::symlink(&real_bin, &link_bin).unwrap();
+
+        let real_str = real_bin.to_string_lossy().into_owned();
+        let link_str = link_bin.to_string_lossy().into_owned();
+        let other_str = other_bin.to_string_lossy().into_owned();
+        assert!(same_executable(&real_str, &link_str));
+        assert!(same_executable(&link_str, &real_str));
+        assert!(!same_executable(&other_str, &real_str));
+        assert!(!same_executable(&other_str, &link_str));
     }
 }
