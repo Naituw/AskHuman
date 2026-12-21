@@ -149,6 +149,8 @@ export interface InboxLayout {
   collapsed?: boolean;
   /** The Sidebar width the layout has, or would get if one appeared (a single request has none yet). */
   sidebarPreferred?: number;
+  /** Native declined a responsive reuse attempt because the live window needs a real layout transaction. */
+  needsPin?: boolean;
 }
 /**
  * What a request lends the window's drop controller (useInboxDrop). The controller owns the native drag events of the

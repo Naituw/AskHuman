@@ -549,6 +549,7 @@ function setWorkspace(enabled: boolean) {
   drawer.value = false;
   sidebarWidth.value = 0;
   allocation.value = null;
+  lastLayoutRequest = null;
 }
 function toggleSidebar() {
   if (drawer.value) { drawer.value = false; return; }
@@ -1191,22 +1192,25 @@ interface Form {
   started?: () => void;
   avoidInWindowPreview?: boolean;
 }
+let lastLayoutRequest: { sidebar: boolean; preview: boolean; collapsed: boolean } | null = null;
+async function pinCurrentCanvas(current: InboxLayout): Promise<InboxLayout | null> {
+  if (!current.canvas || frozenCanvas.value) return null;
+  // Pin the currently used widths before native expands the offscreen viewport. The
+  // main canvas origin remains identical in both layouts, including the handoff frame.
+  const main = root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`);
+  const body = root.value?.querySelector<HTMLElement>(".inbox-body");
+  allocation.value = { ...current,
+    ...usedWidths(current, { body: body?.getBoundingClientRect().width, main: main?.getBoundingClientRect().width }),
+    canvas: { ...current.canvas, frozen: true } };
+  await nextTick();
+  // Force the pin to be applied before the native command changes WebKit's viewport.
+  body?.getBoundingClientRect();
+  return current;
+}
 async function geometry(arrival = false, form: Form = {}) {
   let prepared: InboxLayout | undefined;
+  let pinnedFrom: InboxLayout | null = null;
   try {
-    const current = allocation.value;
-    if (current?.canvas && !frozenCanvas.value) {
-      // Pin the currently used widths before native expands the offscreen viewport. The
-      // main canvas origin remains identical in both layouts, including the handoff frame.
-      const main = root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`);
-      const body = root.value?.querySelector<HTMLElement>(".inbox-body");
-      allocation.value = { ...current,
-        ...usedWidths(current, { body: body?.getBoundingClientRect().width, main: main?.getBoundingClientRect().width }),
-        canvas: { ...current.canvas, frozen: true } };
-      await nextTick();
-      // Force the pin to be applied before the native command changes WebKit's viewport.
-      body?.getBoundingClientRect();
-    }
     const claim = claimReadyRepresentative();
     if (claim) await claim;
     const representative = active.value;
@@ -1214,16 +1218,41 @@ async function geometry(arrival = false, form: Form = {}) {
     const wantsPreview = previewWanted();
     const initialOwner = previewOwnerOf(visit);
     const avoidInWindow = persistent.value && !!form.avoidInWindowPreview && wantsPreview;
-    prepared = await invoke<InboxLayout>("popup_inbox_layout", {
+    const wantSidebar = sidebar.value || view.value === "collapsed";
+    const wantCollapsed = view.value === "collapsed";
+    const current = allocation.value;
+    const canTryReuse = Boolean(
+      current?.canvas &&
+      !frozenCanvas.value &&
+      !layoutInvalidated &&
+      !wantCollapsed &&
+      !form.collapsed &&
+      !form.animation &&
+      (!avoidInWindow || (current.previewWidth > 0 && !current.overlay)) &&
+      lastLayoutRequest &&
+      lastLayoutRequest.sidebar === wantSidebar &&
+      lastLayoutRequest.preview === wantsPreview &&
+      !lastLayoutRequest.collapsed,
+    );
+    const layoutArgs = {
       // The small window is always a list column, even for a single request that has no Sidebar when expanded.
-      sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: wantsPreview, mainExtent: null,
+      sidebar: wantSidebar, sidebarWidth: null, preview: wantsPreview, mainExtent: null,
       // The page states the window form every time; native treats a missing size as the expanded window.
-      ...(view.value === "collapsed" ? { collapsed: form.collapsed ?? { width: mini.value.width, height: mini.value.height } } : {}),
+      ...(wantCollapsed ? { collapsed: form.collapsed ?? { width: mini.value.width, height: mini.value.height } } : {}),
       // Native holds a window change back while the primary button is down (an edge drag in progress). Files dragged over the
       // window hold it on purpose, so a change they set off must not wait for the button to come up.
       ...(drop.dragging.value || carrying ? { dragging: true } : {}),
       ...(avoidInWindow ? { avoidInWindowPreview: true } : {}),
-    });
+    };
+    if (!canTryReuse && current) pinnedFrom = await pinCurrentCanvas(current);
+    prepared = await invoke<InboxLayout>("popup_inbox_layout", canTryReuse ? { ...layoutArgs, reuseOnly: true } : layoutArgs);
+    if (prepared.needsPin) {
+      // Native found a live frame/screen difference and installed no pending transaction; pin before retrying.
+      prepared = undefined;
+      const latest = allocation.value ?? current;
+      if (latest) pinnedFrom = await pinCurrentCanvas(latest);
+      prepared = await invoke<InboxLayout>("popup_inbox_layout", layoutArgs);
+    }
     let expectedWants = wantsPreview;
     if (avoidInWindow && prepared.previewWidth <= 0
       && representative === active.value && visit === presentedVisit() && previewOwnerOf(visit) === initialOwner) {
@@ -1252,10 +1281,15 @@ async function geometry(arrival = false, form: Form = {}) {
     }
     const finished = await invoke<InboxLayout | undefined>("popup_inbox_finish", { revision: prepared.revision, arrival });
     if (finished) allocation.value = finished;
+    lastLayoutRequest = { sidebar: wantSidebar, preview: expectedWants, collapsed: wantCollapsed };
     layoutInvalidated = false;
   } catch (e) {
     if (String(e) === "preview geometry changed") layoutInvalidated = true;
-    if (prepared) await invoke("popup_inbox_finish", { revision: prepared.revision, arrival: false }).catch(() => {});
+    if (prepared) {
+      await invoke("popup_inbox_finish", { revision: prepared.revision, arrival: false }).catch(() => {});
+    } else if (pinnedFrom && allocation.value?.revision === pinnedFrom.revision && allocation.value.canvas?.frozen) {
+      allocation.value = pinnedFrom;
+    }
     throw e;
   }
   if (deferredArrivals.size) {
