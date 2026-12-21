@@ -12,6 +12,9 @@ import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import { isMac } from "../../lib/platform";
+import AgentStatusPopover from "./AgentStatusPopover.vue";
+import type { PopupAgentStatusSummary } from "./agentStatusModel";
+import type { AgentDurationAnchors } from "./usePopupAgentStatus";
 import InboxCounts from "./InboxCounts.vue";
 import InboxFadeText from "./InboxFadeText.vue";
 import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
@@ -35,6 +38,9 @@ export type DeviceAction = "agents" | "pause" | "resume" | "settings";
 
 const props = defineProps<{
   persistent?: boolean;
+  agentStatus?: PopupAgentStatusSummary | null;
+  agentNowMs?: number;
+  agentAnchors?: AgentDurationAnchors;
   listEmptyPhase?: ListEmptyPhase | null;
   arrivingGroup?: string | null;
   filterDots?: Set<string>;
@@ -57,6 +63,9 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   toggle: [];
+  openAgent: [hostId: string, sessionId: string];
+  openAgentsWindow: [];
+  agentPopoverToggle: [open: boolean];
   tool: [tool: typeof tools[number]];
   closeWorkspace: [];
   cancelAll: [];
@@ -146,8 +155,9 @@ function onMenuFocus(event: FocusEvent) {
 // WebKit can keep the old :hover fill across app switches. Only movement or a press in this visit counts.
 const pointed = ref<"menu" | "toggle" | null>(null);
 function clearPointed() { pointed.value = null; }
-onMounted(() => window.addEventListener("blur", clearPointed));
-onBeforeUnmount(() => window.removeEventListener("blur", clearPointed));
+function onWindowBlur() { clearPointed(); cancelAgentTimer(); }
+onMounted(() => window.addEventListener("blur", onWindowBlur));
+onBeforeUnmount(() => window.removeEventListener("blur", onWindowBlur));
 function titleButton(id: "menu" | "toggle") {
   return {
     class: { "is-pointed": pointed.value === id },
@@ -164,6 +174,56 @@ function toggleActions(event: MouseEvent) {
   actions.value = actions.value ? null : { anchor, x: right, y: bottom + 4 };
 }
 const tools = ["agents", "todos", "history", "settings"] as const;
+const runningAgentCount = computed(() => props.agentStatus?.runningCount ?? 0);
+const agentAnchor = ref<HTMLElement | null>(null);
+const agentPopoverOpen = ref(false);
+const agentAutoFocus = ref(false);
+let agentTimer: number | undefined;
+
+function cancelAgentTimer() {
+  window.clearTimeout(agentTimer);
+}
+function closeAgentPopover(restoreFocus = false) {
+  cancelAgentTimer();
+  if (agentPopoverOpen.value) {
+    agentPopoverOpen.value = false;
+    emit("agentPopoverToggle", false);
+  }
+  if (restoreFocus) agentAnchor.value?.focus();
+}
+function enterAgent(event: PointerEvent | KeyboardEvent) {
+  if (props.blocked || !props.agentStatus || ("pointerType" in event && event.pointerType === "touch")) return;
+  cancelAgentTimer();
+  const keyboard = event instanceof KeyboardEvent;
+  if (keyboard) event.preventDefault();
+  agentAnchor.value = event.currentTarget as HTMLElement;
+  if (agentPopoverOpen.value) {
+    if (keyboard) agentAutoFocus.value = true;
+    return;
+  }
+  function open() {
+    agentAutoFocus.value = keyboard;
+    agentPopoverOpen.value = true;
+    emit("agentPopoverToggle", true);
+  }
+  if (keyboard) open();
+  else agentTimer = window.setTimeout(open, 150);
+}
+function leaveAgent(event?: PointerEvent) {
+  if (event?.pointerType === "touch") return;
+  cancelAgentTimer();
+  if (agentPopoverOpen.value) agentTimer = window.setTimeout(closeAgentPopover, 200);
+}
+function clickTool(tool: typeof tools[number]) {
+  closeAgentPopover();
+  emit("tool", tool);
+}
+watch(() => props.blocked || !props.persistent || !props.agentStatus, blocked => {
+  if (blocked) closeAgentPopover();
+});
+onBeforeUnmount(closeAgentPopover);
+defineExpose({ agentPopoverOpen, closeAgentPopover });
+
 const toolIcons = {
   agents: "M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4",
   todos: "M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9",
@@ -433,13 +493,25 @@ function onNavigationMouseDown(event: MouseEvent) {
       <div v-if="persistent" class="workspace-bottom">
         <slot />
         <div class="workspace-tools" :lang="locale" :aria-label="t('popup.workspace.tools')" @pointerdown.capture="emit('remember')">
-          <button v-for="tool in tools" :key="tool" type="button" @click="emit('tool', tool)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons[tool]" /></svg>
+          <button v-for="tool in tools" :key="tool" type="button" @click="clickTool(tool)"
+            :aria-haspopup="tool === 'agents' ? 'dialog' : undefined"
+            :aria-expanded="tool === 'agents' ? agentPopoverOpen : undefined"
+            :aria-label="tool === 'agents' && runningAgentCount ? t('popup.workspace.agentStatus.ariaButtonCount', { n: runningAgentCount }) : undefined"
+            @pointerenter="tool === 'agents' && enterAgent($event)" @pointerleave="tool === 'agents' && leaveAgent($event)"
+            @keydown.up.down="tool === 'agents' && enterAgent($event)">
+            <span class="ws-tool-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons[tool]" /></svg>
+              <span v-if="tool === 'agents' && runningAgentCount > 0" class="ws-agent-badge" aria-hidden="true">{{ runningAgentCount > 99 ? '99+' : runningAgentCount }}</span>
+            </span>
             {{ t("popup.workspace." + tool) }}
           </button>
         </div>
       </div>
     </div>
+    <AgentStatusPopover v-if="persistent && agentPopoverOpen && agentAnchor && props.agentStatus"
+      :anchor="agentAnchor" :summary="props.agentStatus" :now-ms="agentNowMs ?? Date.now()" :anchors="agentAnchors" :auto-focus="agentAutoFocus"
+      @pointer-enter="cancelAgentTimer" @pointer-leave="leaveAgent" @close="closeAgentPopover"
+      @open-agent="(hostId, sessionId) => emit('openAgent', hostId, sessionId)" @open-window="emit('openAgentsWindow')" />
     <InboxRowMenu v-if="deviceMenu" :key="deviceMenu.groupPath" :anchor="deviceMenu.anchor" :x="deviceMenu.x" :y="deviceMenu.y"
       menu-class="ws-menu device-group-menu" persistent modal :row-actions="false" :auto-focus-item="deviceMenu.viaKeyboard"
       @close="deviceMenu = null">

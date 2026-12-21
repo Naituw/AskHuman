@@ -3349,7 +3349,7 @@ async fn handle_submit_confirm_recoverable(
         state.registry.remove_confirm(&request_id);
         return;
     }
-    broadcast_tray_state(state);
+    broadcast_agents_state(state);
 
     // 缓存快照（密钥已解析）：零钥匙串、零磁盘读，见 `config_snapshot`。
     let config = state.config_snapshot();
@@ -3459,7 +3459,7 @@ async fn handle_submit_confirm_recoverable(
             update_popup_focus(state, |focus| focus.terminal(&request_id));
             entry.cancel.notify_waiters();
             state.registry.remove_confirm(&request_id);
-            broadcast_tray_state(state);
+            broadcast_agents_state(state);
             return;
         }
     };
@@ -3535,7 +3535,7 @@ async fn handle_submit_confirm_recoverable(
     update_popup_focus(state, |focus| focus.terminal(&request_id));
     entry.cancel.notify_waiters();
     state.registry.remove_confirm(&request_id);
-    broadcast_tray_state(state);
+    broadcast_agents_state(state);
     for channel in ["feishu", "telegram", "slack", "dingding"] {
         if entry.has_delivery(channel) {
             for subscription in state

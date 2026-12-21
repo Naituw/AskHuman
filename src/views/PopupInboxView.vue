@@ -11,6 +11,7 @@ import { attachmentPanelReady, preloadAttachmentPanel } from "./popup/useAttachm
 import PopupRegions from "./popup/PopupRegions.vue";
 import PopupHostNotice, { type HostNoticeKind } from "./popup/PopupHostNotice.vue";
 import type { PopupMemberEntry } from "./popup/context";
+import { usePopupAgentStatus } from "./popup/usePopupAgentStatus";
 import InboxSidebar, { type DeviceAction, type MacFilterOption } from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
@@ -73,6 +74,12 @@ const systemNotifications = ref(false);
 provide(workspaceKey, persistent);
 const mainOpen = ref(false);
 const minimized = ref(false);
+const agentStatusActive = computed(() => persistent.value && mainOpen.value && !minimized.value);
+const agentStatus = usePopupAgentStatus(agentStatusActive);
+const inboxSidebar = ref<InstanceType<typeof InboxSidebar> | null>(null);
+watch(agentStatusActive, active => {
+  if (!active) inboxSidebar.value?.closeAgentPopover();
+});
 const tucked = ref(false);
 const drawer = ref(false);
 const sidebar = ref(false);
@@ -625,6 +632,16 @@ async function closeWorkspace() {
   await workspace({ kind: "close" });
   mainOpen.value = false;
   drawer.value = false;
+}
+async function openAgentFromPopover(hostId: string, sessionId: string) {
+  drawer.value = false;
+  await nextTick();
+  return openConsoleTarget(hostId, sessionId);
+}
+async function openAgentsWindowNeutral() {
+  drawer.value = false;
+  await nextTick();
+  return openConsoleTarget();
 }
 async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "settings") {
   const id = active.value;
@@ -2573,6 +2590,7 @@ function dismissSnapshot(items: PopupInboxRequest[], animateCurrent = false) {
   }
 }
 function keydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && inboxSidebar.value?.agentPopoverOpen) return;
   if (settingsTarget.value) {
     if (!event.isComposing && primaryModifierPressed(event) && event.key.toLowerCase() === "w") {
       event.preventDefault();
@@ -2955,7 +2973,10 @@ onBeforeUnmount(() => {
     @scroll.capture="($event.target as Element).classList.contains('inbox-navigation') && retargetWorkspace()"
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
-    <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
+    <InboxSidebar v-if="renderedSidebar || drawer" ref="inboxSidebar"
+      :agent-status="persistent ? agentStatus.summary.value : null" :agent-now-ms="agentStatus.nowMs.value" :agent-anchors="agentStatus.anchors.value"
+      @agent-popover-toggle="agentStatus.setClockRunning" @open-agent="openAgentFromPopover" @open-agents-window="openAgentsWindowNeutral"
+      :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :list-empty-phase="listEmptyPhase" :arriving-group="arrivingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter" :mac-receive-paused="macReceivePaused"

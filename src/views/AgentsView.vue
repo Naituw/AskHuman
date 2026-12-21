@@ -1193,11 +1193,24 @@ const { subscribe, followAppearance } = useWindowListeners();
 let ticker: number | undefined;
 // Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
 let pendingSelect: string | null = null;
+let pendingLocate = false;
+const locateRequest = ref<{ key: string; seq: number } | null>(null);
+let locateSeq = 0;
+
+function requestLocate(key: string) {
+  locateRequest.value = { key, seq: ++locateSeq };
+}
+
 function selectTargetOrDefault() {
   if (pendingSelect) {
-    if (allAgents.value.some(a => recordSelectionKey(a) === pendingSelect)) {
+    const found = allAgents.value.find(a => recordSelectionKey(a) === pendingSelect);
+    if (found) {
+      if (!inHostFilter(found)) hostFilter.value = found.hostId && found.hostId !== "local" ? found.hostId : "all";
+      if (!passFilter(found)) filter.value = "all";
       selectSession(pendingSelect);
+      if (pendingLocate) requestLocate(pendingSelect);
       pendingSelect = null;
+      pendingLocate = false;
     }
   } else if (!selectedId.value && paneMode.value === "detail") {
     const first = allAgents.value.filter(a => inHostFilter(a) && passFilter(a)).sort(compareSessions)[0];
@@ -1208,9 +1221,13 @@ function selectTargetOrDefault() {
 function gotoAgents(targetHost?: string | null, session?: string | null) {
   if (session) {
     if (targetHost && targetHost !== "local") hostFilter.value = targetHost;
+    else if (hostFilter.value !== "all" && hostFilter.value !== "local") hostFilter.value = "all";
+    sidebarOpen.value = true;
     pendingSelect = sessionSelectionKey(targetHost ?? "local", session);
+    pendingLocate = true;
   } else if (targetHost) {
     pendingSelect = null;
+    pendingLocate = false;
     hostFilter.value = targetHost;
     sidebarOpen.value = true;
     if (paneMode.value !== "detail") return;
@@ -1480,6 +1497,7 @@ onBeforeUnmount(() => {
       <template v-else>
         <Sidebar
           :groups="groups"
+          :locate-request="locateRequest"
           :recent="recent"
           :selected-id="paneMode === 'newtask' ? null : selectedId"
           :new-task-supported="newTaskSupported"

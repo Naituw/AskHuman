@@ -3134,7 +3134,7 @@ export function usePopupCore(scope?: PopupScope) {
     // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.value.handleFindKeydown(e)) return;
     if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-        && (e.target as Element | null)?.closest?.(".markdown-body button, .ng-reply button, .footer button, .confirm-overlay button, .inbox-sidebar button, .inbox-row-menu")) return;
+        && (e.target as Element | null)?.closest?.(".markdown-body button, .ng-reply button, .footer button, .confirm-overlay button, .inbox-sidebar button, .inbox-row-menu, .asp-popover")) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
         e.preventDefault();
