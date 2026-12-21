@@ -28,9 +28,10 @@ const label = (key: string) => t(`settings.agentCollaboration.${key}`);
 async function save(change: Partial<AgentCollaborationConfig>) {
   if (!config.value || !settings.value || pending.value) return;
   error.value = "";
-  pending.value = { ...settings.value, ...change };
+  const previous = settings.value;
+  pending.value = { ...previous, ...change };
   try {
-    const saved = await saveAgentCollaborationSettings(pending.value);
+    const saved = await saveAgentCollaborationSettings(pending.value, previous);
     config.value.agentCollaboration = saved;
   } catch (reason) {
     error.value = String(reason);

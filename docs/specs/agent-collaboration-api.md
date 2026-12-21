@@ -1,6 +1,6 @@
 # 设计规格：Agent 协作、创建与动态托管接口（Agent Collaboration API）
 
-> 状态：**已定稿并实施中（2026-12-21 · D1–D13 全部锁定，分支 `feat/agent-collaboration`）**
+> 状态：**Phase 1–4 已完成实现，正在最终全量验证（2026-12-21 · D1–D13 全部落盘，分支 `feat/agent-collaboration`）**
 > 关联待办：`0521a4d3-fae1-47b5-8f58-7a2d8e06ac15`（统一插话底座上线后，设计并开放 AskHuman CLI 允许 Agent 显式带身份向其他 Agent 发消息；经多轮对齐已扩展为完整的 Agent 间通信、子 Agent 创建、终端就地放置、进度观测与动态监督托管底座）
 > 关联既有文档：[`docs/specs/unified-agent-messaging.md`](unified-agent-messaging.md)、[`docs/specs/rex-multi-agent-orchestration.md`](rex-multi-agent-orchestration.md)、[`docs/specs/todo-collaboration.md`](todo-collaboration.md)、[`docs/architecture-invariants.md`](../architecture-invariants.md)
 

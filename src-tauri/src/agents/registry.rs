@@ -152,10 +152,12 @@ pub struct AgentRecord {
     pub closed_turn_ids: VecDeque<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppliedObservation {
     pub accepted: bool,
     pub changed: bool,
+    /// Sessions displaced by PID reuse, with their pre-exit working state.
+    pub rotated: Vec<(AgentKind, String, bool)>,
 }
 
 /// 实时「当前工具」快照：跨进程只存原始工具名 + 已归一化的短对象 + 上报时间（秒）。
@@ -676,6 +678,7 @@ impl AgentRegistry {
                         return AppliedObservation {
                             accepted: true,
                             changed: true,
+                            rotated: Vec::new(),
                         };
                     }
                 }
@@ -772,11 +775,12 @@ impl AgentRegistry {
         // nothing about one session replacing another; the host's exit still ends them all
         // through the liveness check.
         let mut changed = false;
+        let mut rotated = Vec::new();
         if let Some(pid) = pid.filter(|_| kind != AgentKind::Dsh) {
-            let rotated: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
+            for mut r in drain_where(&mut inner.active, |r| {
                 r.pid == Some(pid) && r.session_id != session_id
-            });
-            for mut r in rotated {
+            }) {
+                rotated.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
                 note(format_args!(
                     "{} ended: process {pid} now belongs to {}:{}",
                     tag(&r),
@@ -913,6 +917,7 @@ impl AgentRegistry {
                 return AppliedObservation {
                     accepted: false,
                     changed,
+                    rotated,
                 };
             }
             if event == LifecycleEvent::TurnStart {
@@ -1041,6 +1046,7 @@ impl AgentRegistry {
         AppliedObservation {
             accepted: true,
             changed,
+            rotated,
         }
     }
 
@@ -1700,12 +1706,28 @@ impl AgentRegistry {
 
     /// Return active child session IDs supervised by `supervisor_session_id`.
     pub fn supervised_children_of(&self, supervisor_session_id: &str) -> Vec<(AgentKind, String)> {
+        self.supervised_children(supervisor_session_id, false)
+    }
+
+    pub fn working_supervised_children_of(
+        &self,
+        supervisor_session_id: &str,
+    ) -> Vec<(AgentKind, String)> {
+        self.supervised_children(supervisor_session_id, true)
+    }
+
+    fn supervised_children(
+        &self,
+        supervisor_session_id: &str,
+        working_only: bool,
+    ) -> Vec<(AgentKind, String)> {
         let inner = self.inner.lock().unwrap();
         inner
             .active
             .iter()
             .filter(|r| {
                 r.state != AgentState::Ended
+                    && (!working_only || r.state == AgentState::Working)
                     && r.supervisor_session_id.as_deref() == Some(supervisor_session_id)
             })
             .map(|r| (r.kind, r.session_id.clone()))
@@ -3733,14 +3755,16 @@ mod tests {
             None,
             100,
         );
-        r.apply_event(
+        let applied = r.apply_observed(
             AgentKind::Codex,
             LifecycleEvent::SessionStart,
             "new",
             Some(42),
             None,
             200,
+            None,
         );
+        assert_eq!(applied.rotated, [(AgentKind::Codex, "old".into(), false)]);
         let snap = r.snapshot();
         let arr = snap.as_array().unwrap();
         let old = arr.iter().find(|x| x["sessionId"] == "old").unwrap();

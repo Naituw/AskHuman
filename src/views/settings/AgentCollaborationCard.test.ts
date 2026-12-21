@@ -58,7 +58,7 @@ it("hides controls immediately and rolls back a failed save inline", async () =>
   save.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
   const { wrapper, control } = mountCard();
   await control("collaboration-enabled").setValue(false);
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }), expect.objectContaining({ enabled: true }));
   expect(wrapper.find('[data-testid="defaultPolicy"]').exists()).toBe(false);
   expect(control("collaboration-enabled").element.disabled).toBe(true);
   reject(new Error("Cannot write settings"));
@@ -79,9 +79,9 @@ it("keeps default, takeover and target policies independent and removes inherite
     await control(`target-${id}`).setValue("ask");
     expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
       defaultPolicy: "allow", adoptPolicy: "deny", targets: { [id]: "ask" },
-    }));
+    }), expect.objectContaining({ targets: {} }));
     await control(`target-${id}`).setValue("");
-    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ targets: {} }));
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ targets: {} }), expect.objectContaining({ targets: { [id]: "ask" } }));
   }
 });
 
@@ -92,10 +92,10 @@ it("adds and removes a directed pair without changing the target policy", async 
   await control("pair-to").setValue("dsh");
   await control("pair-policy").setValue("allow");
   await control("pair-add").trigger("click");
-  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ pairs: { "pi->dsh": "allow" } }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ pairs: { "pi->dsh": "allow" } }), expect.objectContaining({ pairs: {} }));
   expect(wrapper.text()).toContain("Pi to DeepSeek Harness");
   await control("pair-remove").trigger("click");
-  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ pairs: {}, targets: { dsh: "deny" } }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ pairs: {}, targets: { dsh: "deny" } }), expect.objectContaining({ pairs: { "pi->dsh": "allow" } }));
   expect(wrapper.find('[data-testid="pair-remove"]').exists()).toBe(false);
 });
 

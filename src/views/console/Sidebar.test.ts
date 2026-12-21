@@ -567,6 +567,20 @@ describe("console collaboration rows", () => {
     expect((adopted.element as HTMLElement).style.marginLeft).toBe("14px");
   });
 
+  it("tags an independent session adopted by another project without drawing a local edge", async () => {
+    const wrapper = render([record({ sessionId: "adopted", supervisorSessionId: "outside" })]);
+    await wrapper.setProps({
+      groups: [
+        ...wrapper.props("groups"),
+        { key: "/other", label: "other", path: "/other", items: [record({ sessionId: "outside" })] },
+      ],
+    });
+    const [adopted, supervisor] = wrapper.findAll(".sess-item");
+    expect(adopted.get(".tree-tag.supervised").text()).toBe("托管");
+    expect(adopted.find(".tree-guide").exists()).toBe(false);
+    expect(supervisor.find(".tree-tag.supervised").exists()).toBe(false);
+  });
+
   it("persists parent folds without selecting and tallies the whole hidden subtree", async () => {
     const items = [record({}), child("mid", "parent-session", { state: "idle" }), child("leaf", "mid")];
     const wrapper = render(items);

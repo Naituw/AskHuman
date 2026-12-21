@@ -207,7 +207,7 @@ fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
     if state.registry.waiting_for_session(id) {
         return Quiescence::WaitingHuman;
     }
-    if !state.agents.supervised_children_of(id).is_empty() {
+    if has_working_children(state, id) {
         return Quiescence::WaitingChildren;
     }
     if kind == AgentKind::Antigravity {
@@ -371,8 +371,15 @@ async fn wait(
         return Ok(error("invalidTarget"));
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs.clamp(1, 300));
-    let mut tracked = HashSet::new();
-    let mut children_only = false;
+    // An already idle supervised child is ready immediately. Unrelated idle sessions are not.
+    let mut tracked: HashSet<_> = caller
+        .session()
+        .filter(|_| any)
+        .map(|(_, sid)| state.agents.supervised_children_of(&sid))
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut children_only = !tracked.is_empty();
     let mut timed_out = false;
     let mut selected = None;
     loop {
@@ -452,110 +459,107 @@ async fn wait(
     }
 }
 
-fn remember(
-    state: &ServerState,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Approval {
+    AllowOnce,
+    AllowPair,
+    AllowTarget,
+    Deny,
+    DenyPair,
+}
+
+fn approval_options(
+    lang: Lang,
     from: AgentKind,
     to: AgentKind,
-    choice: usize,
     adopting: bool,
-) -> Result<(), String> {
-    let mut live = state.config.lock().unwrap();
-    let mut cfg = AppConfig::try_load_without_secrets().map_err(|e| e.to_string())?;
+) -> Vec<(Approval, String)> {
+    use Approval::*;
+    let to = to.as_str();
+    let pair = format!("{} → {to}", from.as_str());
+    let mut options = match lang {
+        Lang::Zh => vec![
+            (AllowOnce, "仅本次允许".into()),
+            (AllowPair, format!("总是允许 {pair}（创建、唤醒和托管）")),
+            (AllowTarget, format!("总是允许所有 → {to}（创建和唤醒）")),
+            (Deny, "拒绝".into()),
+            (DenyPair, format!("总是拒绝 {pair}（创建、唤醒和托管）")),
+        ],
+        Lang::En => vec![
+            (AllowOnce, "Allow once".into()),
+            (
+                AllowPair,
+                format!("Always allow {pair} (spawn, wake, adopt)"),
+            ),
+            (
+                AllowTarget,
+                format!("Always allow all → {to} (spawn, wake)"),
+            ),
+            (Deny, "Deny".into()),
+            (DenyPair, format!("Always deny {pair} (spawn, wake, adopt)")),
+        ],
+    };
+    if adopting {
+        options.retain(|(choice, _)| *choice != AllowTarget);
+    }
+    options
+}
+
+fn remember(from: AgentKind, to: AgentKind, choice: Approval) -> Result<(), String> {
     let key = format!("{}->{}", from.as_str(), to.as_str());
-    let rules = &mut cfg.agent_collaboration;
-    match choice {
-        1 | 4 if adopting => {
-            rules.adopt_policy = if choice == 1 {
-                CollabPolicy::Allow
-            } else {
-                CollabPolicy::Deny
-            };
-        }
-        1 | 4 => {
+    AppConfig::update_agent_collaboration(|rules| match choice {
+        Approval::AllowPair | Approval::DenyPair => {
             rules.pairs.insert(
                 key,
-                if choice == 1 {
+                if choice == Approval::AllowPair {
                     CollabPolicy::Allow
                 } else {
                     CollabPolicy::Deny
                 },
             );
         }
-        2 => {
+        Approval::AllowTarget => {
             rules
                 .targets
                 .insert(to.as_str().into(), CollabPolicy::Allow);
             rules.pairs.remove(&key);
         }
         _ => unreachable!(),
-    }
-    cfg.save_to(&crate::paths::config_file())
-        .map_err(|e| format!("Cannot save collaboration policy: {e}"))?;
-    live.agent_collaboration = cfg.agent_collaboration;
+    })
+    .map_err(|e| format!("Cannot save collaboration policy: {e}"))?;
     Ok(())
 }
 
 async fn authorize(
-    state: &ServerState,
     lang: Lang,
     from: AgentKind,
     entry: &PeerAuditEntry,
     cwd: &str,
 ) -> Result<bool, String> {
     let to = entry.to_kind.as_str();
-    let pair = format!("{} → {to}", from.as_str());
     let spawning = entry.action == "spawn";
     let adopting = entry.action == "adopt";
-    let (source, question, options): (&str, &str, Vec<String>) = match lang {
-        Lang::Zh if adopting => (
-            "Agent 协作",
-            "允许该 Agent 托管目标会话并回答其 AskHuman 请求吗？",
-            vec![
-                "仅本次允许".into(),
-                "总是允许所有 Agent 托管".into(),
-                "拒绝".into(),
-                "总是拒绝所有 Agent 托管".into(),
-            ],
-        ),
-        Lang::En if adopting => (
-            "Agent collaboration",
-            "Allow this Agent to supervise the target session and answer its AskHuman questions?",
-            vec![
-                "Allow once".into(),
-                "Always allow all adoptions".into(),
-                "Deny".into(),
-                "Always deny all adoptions".into(),
-            ],
-        ),
+    let options = approval_options(lang, from, entry.to_kind, adopting);
+    let (source, question) = match lang {
         Lang::Zh => (
             "Agent 协作",
-            if spawning {
+            if adopting {
+                "允许该 Agent 托管目标会话并回答其 AskHuman 请求吗？"
+            } else if spawning {
                 "允许创建该子 Agent 吗？"
             } else {
                 "允许发送消息并唤醒此会话吗？"
             },
-            vec![
-                "仅本次允许".into(),
-                format!("总是允许 {pair}"),
-                format!("总是允许所有 → {to}"),
-                "拒绝".into(),
-                format!("总是拒绝 {pair}"),
-            ],
         ),
         Lang::En => (
             "Agent collaboration",
-            if spawning {
+            if adopting {
+                "Allow this Agent to supervise the target session and answer its AskHuman questions?"
+            } else if spawning {
                 "Allow spawning this Agent?"
             } else {
                 "Allow this message to wake the session?"
             },
-            vec![
-                "Allow once".into(),
-                format!("Always allow {pair}"),
-                format!("Always allow all → {to}"),
-                "Deny".into(),
-                format!("Always deny {pair}"),
-            ],
         ),
     };
     let prompt = format!(
@@ -577,7 +581,7 @@ async fn authorize(
             question.into(),
             options
                 .iter()
-                .map(|o| OptionItem::new(o.clone(), false))
+                .map(|(_, label)| OptionItem::new(label.clone(), false))
                 .collect(),
         )],
         is_markdown: false,
@@ -614,14 +618,22 @@ async fn authorize(
         return Ok(false);
     }
     let selected = &reply["answers"][0]["selected_options"];
-    let choice = options
-        .iter()
-        .position(|o| selected == &json!([o]))
-        .map(|i| if adopting && i >= 2 { i + 1 } else { i });
-    if let Some(i @ (1 | 2 | 4)) = choice {
-        remember(state, from, entry.to_kind, i, adopting)?;
+    let Some((choice, _)) = options
+        .into_iter()
+        .find(|(_, label)| selected == &json!([label]))
+    else {
+        return Ok(false);
+    };
+    if matches!(
+        choice,
+        Approval::AllowPair | Approval::AllowTarget | Approval::DenyPair
+    ) {
+        remember(from, entry.to_kind, choice)?;
     }
-    Ok(matches!(choice, Some(0..=2)))
+    Ok(matches!(
+        choice,
+        Approval::AllowOnce | Approval::AllowPair | Approval::AllowTarget
+    ))
 }
 
 fn check_send(q: Quiescence, no_wake: bool, idle_only: bool) -> Result<bool, &'static str> {
@@ -719,14 +731,7 @@ async fn send(
             CollabPolicy::Allow => true,
             CollabPolicy::Deny => false,
             CollabPolicy::Ask => {
-                authorize(
-                    state,
-                    lang,
-                    from,
-                    &audit,
-                    r["cwd"].as_str().unwrap_or_default(),
-                )
-                .await?
+                authorize(lang, from, &audit, r["cwd"].as_str().unwrap_or_default()).await?
             }
         };
         if !allowed {
@@ -737,7 +742,9 @@ async fn send(
             return Ok(error("policyDenied"));
         }
     }
-    let outcome = agent_control::deliver_agent_message(state, &request, messenger.state).await;
+    let gate = state.agent_controls.send_gate.lock().await;
+    let outcome =
+        agent_control::deliver_agent_message(state, &request, messenger.state, gate).await;
     let mut result = agent_control::console_receipt(outcome, lang);
     let accepted = result["status"] == "accepted";
     result["ok"] = json!(accepted);
@@ -1020,7 +1027,7 @@ async fn spawn(
     let lang = Lang::resolve(&cfg.general.language);
     let allowed = match (rules.resolve_policy(from_kind, agent), from_kind) {
         (CollabPolicy::Deny, _) => false,
-        (CollabPolicy::Ask, Some(from)) => authorize(state, lang, from, &audit, &cwd).await?,
+        (CollabPolicy::Ask, Some(from)) => authorize(lang, from, &audit, &cwd).await?,
         _ => true,
     };
     if !allowed {
@@ -1164,6 +1171,8 @@ pub(super) async fn handle(
 ) -> Result<Value, String> {
     let cfg = AppConfig::load_without_secrets();
     if !cfg.agent_collaboration.enabled {
+        state.config.lock().unwrap().agent_collaboration.enabled = false;
+        promote_all_supervised_to_human(state);
         return Ok(error("agentCollaborationDisabled"));
     }
     let shared = state.clone();
@@ -1526,26 +1535,9 @@ fn wake_if_idle(state: &Arc<ServerState>, sup: &Session) {
     let state = state.clone();
     let sup = sup.clone();
     tokio::spawn(async move {
-        let request = {
-            let _routing = state.collab_supervision.routing.lock().unwrap();
-            if !state.agents.has_active_session(sup.0, &sup.1)
-                || state.agents.session_working(sup.0, &sup.1)
-                || state.registry.waiting_for_session(&sup.1)
-                || !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG)
-            {
-                return;
-            }
-            let items = pointer_items(&state, &sup);
-            let Some(first) = items.first() else { return };
-            let sender = Sender::Agent {
-                from_kind: first.child.0,
-                from_session_id: first.child.1.clone(),
-                from_title: first.title.clone(),
-            };
-            MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![])
+        let Some(result) = deliver_idle_wake(&state, &sup).await else {
+            return;
         };
-        let result =
-            agent_control::deliver_agent_message(&state, &request, EffectiveState::Idle).await;
         if let DeliveryOutcome::Rejected { reason } = result {
             if reason != "terminalLeftover" {
                 let _routing = state.collab_supervision.routing.lock().unwrap();
@@ -1556,6 +1548,30 @@ fn wake_if_idle(state: &Arc<ServerState>, sup: &Session) {
         }
         notify(&state);
     });
+}
+
+async fn deliver_idle_wake(state: &Arc<ServerState>, sup: &Session) -> Option<DeliveryOutcome> {
+    // Leave the pointer revocable while another send owns the gate.
+    let gate = state.agent_controls.send_gate.lock().await;
+    let request = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        if !state.agents.has_active_session(sup.0, &sup.1)
+            || state.agents.session_working(sup.0, &sup.1)
+            || state.registry.waiting_for_session(&sup.1)
+            || !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG)
+        {
+            return None;
+        }
+        let items = pointer_items(state, sup);
+        let first = items.first()?;
+        let sender = Sender::Agent {
+            from_kind: first.child.0,
+            from_session_id: first.child.1.clone(),
+            from_title: first.title.clone(),
+        };
+        MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![])
+    };
+    Some(agent_control::deliver_agent_message(state, &request, EffectiveState::Idle, gate).await)
 }
 
 fn make_notice(
@@ -1593,7 +1609,7 @@ pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, id: &str)
     true
 }
 
-pub(super) fn with_reminder(
+pub(super) fn finish_answer(
     state: &Arc<ServerState>,
     entry: &RequestEntry,
     mut outcome: RenderOutcome,
@@ -1603,7 +1619,13 @@ pub(super) fn with_reminder(
     }
     if let (Some(kind), Some(sid)) = (entry.agent_family(), &entry.agent_session_id) {
         let _routing = state.collab_supervision.routing.lock().unwrap();
-        let n = pointer_items(state, &(kind, sid.clone())).len();
+        let session = (kind, sid.clone());
+        if entry.escalation_note.lock().unwrap().is_some()
+            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
+        {
+            state.collab_supervision.human_resolved(&session);
+        }
+        let n = pointer_items(state, &session).len();
         if n > 0 {
             let line = format!("[AskHuman Inbox: {n} pending — run AskHuman agents inbox]");
             if entry.request().output_format == OutputFormat::Json
@@ -1623,11 +1645,7 @@ pub(super) fn with_reminder(
 }
 
 fn has_working_children(state: &ServerState, sid: &str) -> bool {
-    state
-        .agents
-        .supervised_children_of(sid)
-        .iter()
-        .any(|(k, s)| state.agents.session_working(*k, s))
+    !state.agents.working_supervised_children_of(sid).is_empty()
 }
 
 pub(super) fn defer_stop(state: &ServerState, task: &TaskRequest) -> bool {
@@ -1646,6 +1664,9 @@ pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) 
         let changed = state.collab_notify.notified();
         {
             let _routing = state.collab_supervision.routing.lock().unwrap();
+            if !state.config.lock().unwrap().agent_collaboration.enabled {
+                return json!({"action":"cancel"}).to_string();
+            }
             let items = pointer_items(state, &session);
             if !items.is_empty() {
                 state.interject.remove_tagged_notice(&session.1, INBOX_TAG);
@@ -1711,6 +1732,24 @@ fn promote_entry_to_human(
     true
 }
 
+pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
+    let store = &state.collab_supervision;
+    let _routing = store.routing.lock().unwrap();
+    store.clear_notices();
+    for entry in state.registry.in_flight_entries() {
+        promote_entry_to_human(
+            state,
+            &entry,
+            ClosedReason::Detached,
+            "Agent collaboration disabled. Please answer this request.",
+        );
+    }
+    for sid in state.interject.pending_sessions() {
+        state.interject.remove_tagged_notice(&sid, INBOX_TAG);
+    }
+    notify(state);
+}
+
 pub(super) fn gui_promote_supervised_request(state: &Arc<ServerState>, request_id: &str) -> Value {
     let _routing = state.collab_supervision.routing.lock().unwrap();
     if let Some(entry) = state.registry.ask(request_id) {
@@ -1727,12 +1766,25 @@ pub(super) fn gui_promote_supervised_request(state: &Arc<ServerState>, request_i
     closed_or_denied(state, request_id)
 }
 
-pub(super) fn turn_ended(
+/// Hooks and native observers report accepted transitions through the same supervision path.
+pub(super) fn observe_lifecycle(
     state: &Arc<ServerState>,
     kind: AgentKind,
     id: &str,
+    event: crate::agents::LifecycleEvent,
     failed: bool,
 ) -> bool {
+    use crate::agents::LifecycleEvent;
+    match event {
+        LifecycleEvent::TurnStart => state.collab_supervision.turn_started(&(kind, id.into())),
+        LifecycleEvent::TurnEnd => return turn_ended(state, kind, id, failed),
+        LifecycleEvent::SessionEnd => session_ended(state, kind, id, failed),
+        _ => {}
+    }
+    false
+}
+
+fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool) -> bool {
     let _routing = state.collab_supervision.routing.lock().unwrap();
     let child = (kind, id.to_owned());
     if state.interject.has_tagged_notice(id, INBOX_TAG) {
@@ -1778,8 +1830,16 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
     let _routing = store.routing.lock().unwrap();
     let child = (kind, id.to_owned());
     let approved = store.forget(&child);
-    let entries = state.registry.supervised_for_child(kind, id);
+    // The caller pipe can outlive its session, even after a request moved to Human.
     let supervisor = state.agents.clear_supervisor(kind, id);
+    let mut entries = state.registry.in_flight_for_session(kind, id);
+    if supervisor.is_none() {
+        // Detached children can still have promoted questions. Leave independent sessions alone.
+        entries.retain(|entry| {
+            entry.supervised_by.lock().unwrap().is_some()
+                || entry.escalation_note.lock().unwrap().is_some()
+        });
+    }
     for entry in &entries {
         store.close(&entry.request_id, ClosedReason::ChildExited);
         entry
@@ -2000,12 +2060,11 @@ async fn adopt(
     if !state.agents.has_active_session(child.0, &child.1) {
         return Ok(error("sessionNotFound"));
     }
-    let allowed = match cfg.agent_collaboration.adopt_policy {
+    let allowed = match cfg.agent_collaboration.resolve_adopt_policy(sup.0, child.0) {
         CollabPolicy::Allow => true,
         CollabPolicy::Deny => false,
         CollabPolicy::Ask => {
             authorize(
-                state,
                 Lang::resolve(&cfg.general.language),
                 sup.0,
                 &audit,
@@ -2180,7 +2239,8 @@ fn validated_answers(
     {
         return Err(error("invalidAnswerShape"));
     }
-    if answers.is_empty() {
+    let structured = !answers.is_empty();
+    if !structured {
         answers.push(ReplyQuestionAnswer {
             question: 1,
             options,
@@ -2228,6 +2288,14 @@ fn validated_answers(
         if let Some(i) = result.iter().position(|a| a.selected_options.is_empty()) {
             return Err(json!({"ok":false,"code":"selectionRequired","question":i+1,
                 "validOptions":request.questions[i].predefined_options.iter().map(|o| &o.text).collect::<Vec<_>>()}));
+        }
+    }
+    if structured && n > 1 {
+        if let Some(i) = result
+            .iter()
+            .position(|a| a.selected_options.is_empty() && a.user_input.is_none())
+        {
+            return Err(json!({"ok":false,"code":"emptyAnswer","question":i+1}));
         }
     }
     if result
@@ -2805,6 +2873,35 @@ mod supervision_tests {
     }
 
     #[tokio::test]
+    async fn structured_answers_require_every_question_even_when_text_is_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let mut request = task("first", false);
+        request.questions.push(Question::new("Why?".into(), vec![]));
+        let (entry, mut rx, _) = submit(&state, request);
+        let id = &entry.request_id;
+        for answers in [
+            json!([{"question":1,"options":["Red"]}]),
+            json!([{"question":1,"options":["Red"]},{"question":2,"text":"  "}]),
+        ] {
+            let rejected = answer(&state, id, json!({"answers":answers}));
+            assert_eq!(rejected["code"], "emptyAnswer");
+            assert_eq!(rejected["question"], 2);
+            assert!(!entry.coordinator.is_finalizing());
+            assert_eq!(state.registry.pending_inbox_counts()[SID], 1);
+        }
+        let accepted = answer(
+            &state,
+            id,
+            json!({"answers":[
+                {"question":2,"text":"Because"},{"question":1,"options":["Red"]}
+            ]}),
+        );
+        assert_eq!(accepted["ok"], true);
+        assert!(rx.recv().await.unwrap().stdout.contains("Because"));
+    }
+
+    #[tokio::test]
     async fn supervised_multi_question_validation_is_fail_closed_and_json_is_attributed() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
@@ -2891,10 +2988,19 @@ mod supervision_tests {
                 format!("[answered_by: supervisor claude:supervis]\n[user_input]\nfix {i}")
             );
         }
-        let (entry, _, supervised) = submit(&state, task("first", true));
+        let (entry, mut rx, supervised) = submit(&state, task("first", true));
         assert!(!supervised);
         assert!(entry.coordinator.has_channel("popup"));
         assert!(entry.request().message.text.contains("3. fix 3"));
+        assert!(entry.coordinator.try_submit(human_answer()));
+        finish_answer(&state, &entry, rx.recv().await.unwrap());
+        let child = (CHILD, "first".into());
+        assert_eq!(state.collab_supervision.rounds(&child), 0);
+        assert_eq!(
+            state.collab_supervision.handoff_note(&child, "review"),
+            "review"
+        );
+        assert!(submit(&state, task("first", true)).2);
         let (entry, mut rx, _) = submit(&state, task("second", true));
         assert_eq!(
             answer(&state, &entry.request_id, json!({"approveEnd":true}))["action"],
@@ -2908,6 +3014,80 @@ mod supervision_tests {
             state.collab_supervision.rounds(&(CHILD, "second".into())),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn human_resolution_resets_stalled_asks_only_after_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        for _ in 0..2 {
+            let (entry, _, supervised) = submit(&state, task("first", false));
+            assert!(supervised);
+            assert_eq!(
+                answer(&state, &entry.request_id, json!({"message":"continue"}))["ok"],
+                true
+            );
+        }
+        for action in [ChannelResult::cancel("popup"), human_answer()] {
+            let (entry, mut rx, supervised) = submit(&state, task("first", false));
+            assert!(!supervised);
+            assert!(entry.coordinator.try_submit(action));
+            finish_answer(&state, &entry, rx.recv().await.unwrap());
+        }
+        assert!(submit(&state, task("first", false)).2);
+    }
+
+    #[tokio::test]
+    async fn idle_wake_rechecks_requests_and_notices_after_the_send_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (entry, _, _) = submit(&state, task("first", false));
+        turn_ended(&state, CHILD, "second", false);
+        state.agents.force_idle(SID);
+        let gate = state.agent_controls.send_gate.lock().await;
+        let wake = deliver_idle_wake(&state, &sup);
+        tokio::pin!(wake);
+        tokio::select! {
+            biased;
+            _ = &mut wake => panic!("wake bypassed the send gate"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert_eq!(
+            answer(&state, &entry.request_id, json!({"message":"done"}))["ok"],
+            true
+        );
+        assert_eq!(
+            inbox(&state, &caller(), None, false, false)["notices"][0]["kind"],
+            "turnEnd"
+        );
+        drop(gate);
+        assert!(wake.await.is_none());
+        assert_eq!(state.interject.pending_count(SID), 0);
+    }
+
+    #[tokio::test]
+    async fn idle_children_satisfy_wait_any_without_blocking_stop_or_quiescence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let mut stop = task(SID, false);
+        stop.agent_kind = Some(PARENT.as_str().into());
+        stop.stop_confirmation = true;
+        state.agents.force_idle(SID);
+        state.agents.force_idle("first");
+        let parent = json!({"kind":PARENT,"sessionId":SID,"state":"idle"});
+        assert_eq!(quiescence(&state, &parent), Quiescence::WaitingChildren);
+        assert!(defer_stop(&state, &stop));
+        assert_eq!(
+            state.agents.working_supervised_children_of(SID),
+            [(CHILD, "second".into())]
+        );
+        let ready = wait(&state, &caller(), None, true, 1).await.unwrap();
+        assert_eq!(ready["session"]["status"]["sessionId"], "first");
+        state.agents.force_idle("second");
+        assert_eq!(quiescence(&state, &parent), Quiescence::Idle);
+        assert!(!defer_stop(&state, &stop));
     }
 
     #[tokio::test]
@@ -3035,7 +3215,7 @@ mod supervision_tests {
         let (child, _, _) = submit(&state, task("first", false));
         assert_eq!(state.interject.pending_count(SID), 1);
         assert!(ask.coordinator.try_submit(human_answer()));
-        let outcome = with_reminder(&state, &ask, rx.recv().await.unwrap());
+        let outcome = finish_answer(&state, &ask, rx.recv().await.unwrap());
         assert!(outcome
             .stdout
             .ends_with("\n[AskHuman Inbox: 1 pending — run AskHuman agents inbox]"));
@@ -3118,6 +3298,204 @@ mod supervision_tests {
         );
         assert!(entry.request().message.text.contains("review"));
         assert_closed(&state, &entry.request_id, "escalated");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pid_rotation_promotes_requests_before_the_replacement_session_runs() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "pid_rotation_promotes_requests_before_the_replacement_session_runs",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        state.agents.apply_event(
+            PARENT,
+            crate::agents::LifecycleEvent::Activity,
+            SID,
+            Some(42),
+            None,
+            0,
+        );
+        let (entry, _, _) = submit(&state, task("first", false));
+        let mut input = Vec::new();
+        ipc::write_msg(
+            &mut input,
+            &json!({
+                "type":"agentEvent","agent":"claude","event":"session-start",
+                "session_id":"replacement","pid":42
+            }),
+        )
+        .await
+        .unwrap();
+        let mut reader: super::super::Reader = Box::new(std::io::Cursor::new(input));
+        let mut writer: super::super::Writer = Box::new(tokio::io::sink());
+        super::super::control_loop(&mut reader, &mut writer, &state).await;
+        assert!(state.agents.has_active_session(PARENT, "replacement"));
+        assert!(state.agents.supervised_children_of(SID).is_empty());
+        assert_eq!(state.interject.pending_count(SID), 0);
+        assert!(entry.human_dispatched.load(Ordering::SeqCst));
+        assert_closed(&state, &entry.request_id, "detached");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disabling_collaboration_promotes_all_requests_and_withdraws_only_inbox_notices() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "disabling_collaboration_promotes_all_requests_and_withdraws_only_inbox_notices",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["watcher", "settings", "handle"] {
+            let state = fixture(dir.path());
+            let (first, _, _) = submit(&state, task("first", false));
+            let (second, _, _) = submit(&state, task("second", false));
+            state.agents.upsert_working(PARENT, "other", None, None);
+            state.agents.upsert_working(CHILD, "third", None, None);
+            state
+                .agents
+                .set_supervisor(CHILD, "third", PARENT, "other")
+                .unwrap();
+            turn_ended(&state, CHILD, "third", false);
+            state.interject.submit("other", "keep me", vec![]);
+            let mut disk = state.config_snapshot();
+            disk.agent_collaboration.enabled = false;
+            disk.save_to(&crate::paths::config_file()).unwrap();
+            match path {
+                "watcher" => super::super::on_config_changed(&state).await,
+                "settings" => super::super::refresh_inbox_config_if_disk_changed(&state),
+                _ => {
+                    let request = CollabRequest {
+                        caller: CollabCaller::default(),
+                        action: CollabAction::Inbox {
+                            request_id: None,
+                            full: false,
+                        },
+                    };
+                    assert_eq!(
+                        handle(&state, request).await.unwrap()["code"],
+                        "agentCollaborationDisabled"
+                    );
+                }
+            }
+            for entry in [first, second] {
+                assert!(entry.human_dispatched.load(Ordering::SeqCst), "{path}");
+                assert!(entry.coordinator.has_channel("popup"));
+                assert_closed(&state, &entry.request_id, "detached");
+            }
+            assert!(state.registry.pending_inbox_counts().is_empty());
+            assert_eq!(state.interject.pending_count(SID), 0);
+            assert_eq!(state.interject.pending_count("other"), 1);
+            assert!(pointer_items(&state, &(PARENT, "other".into())).is_empty());
+            assert!(task_supervisor(&state, &task("first", false)).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_exit_cancels_escalated_and_overridden_requests_with_open_callers() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "child_exit_cancels_escalated_and_overridden_requests_with_open_callers",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let (a, mut first, _) = submit(&state, task("first", false));
+        let (b, mut second, _) = submit(&state, task("first", true));
+        let (other, _, _) = submit(&state, task("second", false));
+        let mut note = task("first", false);
+        note.native_request_id = Some("note/saved".into());
+        note.r#async = true;
+        let (held, _, _) = submit(&state, note);
+        assert_eq!(
+            answer(&state, &a.request_id, json!({"escalate":"review"}))["ok"],
+            true
+        );
+        assert_eq!(
+            gui_promote_supervised_request(&state, &b.request_id)["ok"],
+            true
+        );
+        session_ended(&state, CHILD, "first", false);
+        assert_eq!(first.try_recv().unwrap().exit_code, 3);
+        assert_eq!(second.try_recv().unwrap().exit_code, 3);
+        assert!(!state.registry.waiting_for_session("first"));
+        assert!(!other.coordinator.is_finalizing());
+        assert!(!held.coordinator.is_finalizing());
+        assert_closed(&state, &a.request_id, "escalated");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adoption_uses_remembered_pairs_and_never_inherits_a_target_rule() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "adoption_uses_remembered_pairs_and_never_inherits_a_target_rule",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let child = (CHILD, "independent".to_owned());
+        state.agents.upsert_working(CHILD, &child.1, None, None);
+        for lang in [Lang::En, Lang::Zh] {
+            let options = approval_options(lang, PARENT, CHILD, true);
+            assert_eq!(
+                options.iter().map(|o| o.0).collect::<Vec<_>>(),
+                [
+                    Approval::AllowOnce,
+                    Approval::AllowPair,
+                    Approval::Deny,
+                    Approval::DenyPair,
+                ]
+            );
+            assert!(options[1].1.contains("claude → pi") && options[3].1.contains("claude → pi"));
+        }
+        remember(PARENT, CHILD, Approval::AllowTarget).unwrap();
+        let mut cfg = AppConfig::load_without_secrets();
+        let rules = &mut cfg.agent_collaboration;
+        assert_eq!(
+            rules.resolve_policy(Some(PARENT), CHILD),
+            CollabPolicy::Allow
+        );
+        assert_eq!(rules.resolve_adopt_policy(PARENT, CHILD), CollabPolicy::Ask);
+        rules.adopt_policy = CollabPolicy::Deny;
+        cfg.save_to(&crate::paths::config_file()).unwrap();
+        assert_eq!(
+            adopt(&state, &cfg, &caller(), child.clone()).await.unwrap()["code"],
+            "policyDenied"
+        );
+        remember(PARENT, CHILD, Approval::AllowPair).unwrap();
+        let cfg = AppConfig::load_without_secrets();
+        assert_eq!(cfg.agent_collaboration.adopt_policy, CollabPolicy::Deny);
+        assert_eq!(
+            adopt(&state, &cfg, &caller(), child.clone()).await.unwrap()["ok"],
+            true
+        );
+        assert_eq!(
+            state.agents.supervisor_of(CHILD, &child.1),
+            caller().session()
+        );
+        remember(PARENT, CHILD, Approval::DenyPair).unwrap();
+        let mut rules = AppConfig::load_without_secrets().agent_collaboration;
+        rules.adopt_policy = CollabPolicy::Allow;
+        assert_eq!(
+            rules.resolve_adopt_policy(PARENT, CHILD),
+            CollabPolicy::Deny
+        );
+        assert_eq!(
+            rules.resolve_adopt_policy(CHILD, PARENT),
+            CollabPolicy::Allow
+        );
     }
 
     #[cfg(unix)]

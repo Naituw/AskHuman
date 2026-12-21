@@ -1033,6 +1033,20 @@ impl Default for AgentCollaborationConfig {
 }
 
 impl AgentCollaborationConfig {
+    /// Apply only the rule edits made in Settings to the latest remembered policies.
+    pub fn apply_settings(&mut self, previous: &Self, mut next: Self) {
+        for (disk, before, edited) in [
+            (&mut self.pairs, &previous.pairs, &mut next.pairs),
+            (&mut self.targets, &previous.targets, &mut next.targets),
+        ] {
+            // Unchanged keys follow disk, including additions and deletions on either side.
+            disk.retain(|key, _| before.get(key) == edited.get(key));
+            edited.retain(|key, value| before.get(key) != Some(value));
+            edited.append(disk);
+        }
+        *self = next.sanitize();
+    }
+
     /// Normalize keys and clamp numeric guardrails so persisted config stays valid.
     pub fn sanitize(mut self) -> Self {
         self.max_depth = self.max_depth.clamp(1, 16);
@@ -1075,6 +1089,17 @@ impl AgentCollaborationConfig {
         }
         self.default_policy
     }
+
+    pub fn resolve_adopt_policy(
+        &self,
+        from: crate::agents::AgentKind,
+        to: crate::agents::AgentKind,
+    ) -> CollabPolicy {
+        self.pairs
+            .get(&format!("{}->{}", from.as_str(), to.as_str()))
+            .copied()
+            .unwrap_or(self.adopt_policy)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1100,6 +1125,18 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Serialize collaboration edits with other config writers across the daemon and GUI.
+    pub fn update_agent_collaboration(
+        edit: impl FnOnce(&mut AgentCollaborationConfig),
+    ) -> std::io::Result<AgentCollaborationConfig> {
+        let path = paths::config_file();
+        let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))?;
+        let mut config = Self::try_load_without_secrets()?;
+        edit(&mut config.agent_collaboration);
+        config.save_to(&path)?;
+        Ok(config.agent_collaboration)
+    }
+
     /// Read from `path`, returning I/O errors (such as sandbox `PermissionDenied`) to the caller
     /// while falling back to defaults on malformed JSON.
     pub fn try_load_from(path: &Path) -> std::io::Result<Self> {

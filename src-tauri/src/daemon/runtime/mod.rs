@@ -2768,6 +2768,9 @@ async fn control_loop_from(
                             ts,
                             observation.as_deref(),
                         );
+                        for (rotated_kind, rotated_sid, was_working) in applied.rotated {
+                            collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
+                        }
                         if !applied.accepted {
                             if applied.changed {
                                 state.collab_notify.notify_waiters();
@@ -2809,27 +2812,13 @@ async fn control_loop_from(
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
                             session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
-                        let reported = match ev {
-                            LifecycleEvent::TurnStart => {
-                                state
-                                    .collab_supervision
-                                    .turn_started(&(kind, session_id.clone()));
-                                false
-                            }
-                            LifecycleEvent::TurnEnd => {
-                                collab::turn_ended(state, kind, &session_id, failed)
-                            }
-                            LifecycleEvent::SessionEnd => {
-                                collab::session_ended(
-                                    state,
-                                    kind,
-                                    &session_id,
-                                    failed || ended_while_working,
-                                );
-                                false
-                            }
-                            _ => false,
-                        };
+                        let reported = collab::observe_lifecycle(
+                            state,
+                            kind,
+                            &session_id,
+                            ev,
+                            failed || ended_while_working,
+                        );
                         if changed {
                             state.agents.persist();
                             broadcast_agents_state(state);
@@ -4539,7 +4528,7 @@ async fn handle_submit_recoverable(
     let outcome = outcome
         .map(|o| finish_with_directive(state, &entry, o))
         .unwrap_or_else(|| interrupted_ask("The daemon's reply channel closed without a result"));
-    let outcome = collab::with_reminder(state, &entry, outcome);
+    let outcome = collab::finish_answer(state, &entry, outcome);
     let outcome = live_update::save_ask(&entry, outcome).await;
 
     // Deliver to followers before finishing the original connection.
@@ -6596,7 +6585,7 @@ fn sync_warm_host(state: &Arc<ServerState>, rebuild: bool) {
     }
 }
 
-/// Fast path for hot callers: check `config.json` metadata (~2us) and refresh inbox preferences
+/// Fast path for hot callers: check `config.json` metadata (~2us) and refresh inbox and routing preferences
 /// immediately when Settings or CLI wrote a newer file before FSEvents delivered the watch event.
 fn refresh_inbox_config_if_disk_changed(state: &Arc<ServerState>) {
     let Some(disk_stamp) = read_config_file_stamp() else {
@@ -6614,6 +6603,14 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
     let disk = AppConfig::load_without_secrets();
     if stamp.is_some() {
         *state.config_file_stamp.lock().unwrap() = stamp;
+    }
+    // Settings sends Status after saving. Switch routing before the debounced watcher runs.
+    let previous = std::mem::replace(
+        &mut state.config.lock().unwrap().agent_collaboration,
+        disk.agent_collaboration.clone(),
+    );
+    if previous.enabled && !disk.agent_collaboration.enabled {
+        collab::promote_all_supervised_to_human(state);
     }
     let (general, inbox_changed) = {
         let mut config = state.config.lock().unwrap();
@@ -6648,6 +6645,9 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // Publish before invalidating: a request that reads the configuration after the routers were
     // invalidated must see the new credentials, never connect with the old ones.
     let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
+    if old.agent_collaboration.enabled && !new.agent_collaboration.enabled {
+        collab::promote_all_supervised_to_human(state);
+    }
     let old_general = serde_json::to_value(&old.general).ok();
     let new_general = serde_json::to_value(&new.general).ok();
     let general_changed = old_general != new_general;

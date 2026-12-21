@@ -70,7 +70,11 @@ mod native {
     use anyhow::{ensure, Context};
     use serde_json::{json, Value};
     #[cfg(target_os = "macos")]
-    use std::process::Command;
+    use std::{
+        collections::HashMap,
+        process::Command,
+        sync::{Arc, LazyLock, Mutex},
+    };
 
     struct Child<'a> {
         command: [&'a str; 3],
@@ -271,7 +275,17 @@ end run"#
             &serde_json::from_slice(&status)?,
         )?;
         terminal_focus::validate_rex_arg(&sid, "session_id").map_err(anyhow::Error::msg)?;
-        place_rex(child, mode, &sid, &wid, parent, run)
+        // Serialize discovery and creation within a window without blocking other windows.
+        type Windows = HashMap<(String, String), Arc<Mutex<Vec<String>>>>;
+        static SPAWNED: LazyLock<Mutex<Windows>> = LazyLock::new(Mutex::default);
+        let window = SPAWNED
+            .lock()
+            .unwrap()
+            .entry((sid.clone(), wid.clone()))
+            .or_default()
+            .clone();
+        let mut spawned = window.lock().unwrap();
+        place_rex(child, mode, &sid, &wid, parent, &mut spawned, run)
     }
 
     fn local_target(inspect: &Value, status: &Value) -> Result<(String, String)> {
@@ -301,7 +315,12 @@ end run"#
         Tab,
     }
 
-    fn adaptive<'a>(view: &'a Value, wid: &str, parent: &'a str) -> Result<Layout<'a>> {
+    fn adaptive<'a>(
+        view: &'a Value,
+        wid: &str,
+        parent: &'a str,
+        spawned: &mut Vec<String>,
+    ) -> Result<Layout<'a>> {
         let window = view["windows"]
             .as_array()
             .and_then(|windows| windows.iter().find(|w| w["window_id"] == wid))
@@ -309,19 +328,42 @@ end run"#
         let tiled = window["tiled"]["blocks"]
             .as_array()
             .context("missing tiled blocks")?;
-        let floating = window["floating"].as_array().map_or(0, Vec::len);
-        let mut children = Vec::new();
-        for block in tiled {
-            let id = block["block_id"].as_str().context("missing block ID")?;
-            if id != parent {
-                children.push(id);
-            }
-        }
-        Ok(match (children.as_slice(), floating) {
+        let floating: Vec<_> = window["floating"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|layer| {
+                layer["blocks"]
+                    .as_array()
+                    .map_or(std::slice::from_ref(layer), Vec::as_slice)
+            })
+            .filter_map(|block| block["block_id"].as_str())
+            .collect();
+        let tiled: Vec<_> = tiled
+            .iter()
+            .filter_map(|block| block["block_id"].as_str())
+            .collect();
+        spawned.retain(|id| tiled.contains(&id.as_str()) || floating.contains(&id.as_str()));
+        let tracked = |id: &&str| *id != parent && spawned.iter().any(|child| child == *id);
+        let spawned_tiled: Vec<_> = tiled.into_iter().filter(tracked).collect();
+        let spawned_floating = floating.into_iter().filter(tracked).count();
+        Ok(match (spawned_tiled.as_slice(), spawned_floating) {
             ([], 0) => Layout::Split(parent, "right", "40"),
             ([first], 0) => Layout::Split(first, "below", "50"),
-            _ => Layout::Float(children, floating),
+            _ => Layout::Float(spawned_tiled, spawned_floating),
         })
+    }
+
+    fn record_spawn(spawned: &mut Vec<String>, raw: &[u8]) {
+        // A successful launch must not be retried if Rex omitted its creation ID.
+        if let Ok(result) = serde_json::from_slice::<Value>(raw) {
+            if let Some(id) = result["block_id"]
+                .as_str()
+                .or_else(|| result["block_ids"][0].as_str())
+            {
+                spawned.push(id.to_owned());
+            }
+        }
     }
 
     fn bounds(index: usize) -> [f64; 4] {
@@ -366,34 +408,37 @@ end run"#
         sid: &str,
         wid: &str,
         parent: &str,
+        spawned: &mut Vec<String>,
         mut run: impl FnMut(&[&str]) -> Result<Vec<u8>>,
     ) -> Result<&'static str> {
         let view;
+        let auto = if mode == RexPlacementMode::Auto || !spawned.is_empty() {
+            view = run(&[
+                "api",
+                "call",
+                "session.view",
+                &json!({"session_id": sid}).to_string(),
+            ])
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or(Value::Null);
+            adaptive(&view, wid, parent, spawned).ok()
+        } else {
+            None
+        };
         let layout = match mode {
             RexPlacementMode::Tab => Layout::Tab,
             RexPlacementMode::Float => Layout::Float(vec![], 0),
             RexPlacementMode::Split => Layout::Split(parent, "right", "40"),
-            RexPlacementMode::Auto => {
-                view = run(&[
-                    "api",
-                    "call",
-                    "session.view",
-                    &json!({"session_id": sid}).to_string(),
-                ])
-                .ok()
-                .and_then(|raw| serde_json::from_slice(&raw).ok())
-                .unwrap_or(Value::Null);
-                adaptive(&view, wid, parent).unwrap_or(Layout::Float(vec![], 0))
-            }
+            RexPlacementMode::Auto => auto.unwrap_or(Layout::Float(vec![], 0)),
         };
         if let Layout::Split(anchor, direction, ratio) = layout {
             let split = format!("--split={direction}");
-            if run(&launch_args(
+            if let Ok(raw) = run(&launch_args(
                 child,
                 vec!["split", "-s", sid, "-b", anchor, &split, "--ratio", ratio],
-            ))
-            .is_ok()
-            {
+            )) {
+                record_spawn(spawned, &raw);
                 return Ok("split");
             }
         }
@@ -408,7 +453,8 @@ end run"#
                 index = floating + blocks.len();
             }
             let payload = new_layer(child, sid, wid, index);
-            if run(&["api", "call", "session.new_layer", &payload.to_string()]).is_ok() {
+            if let Ok(raw) = run(&["api", "call", "session.new_layer", &payload.to_string()]) {
+                record_spawn(spawned, &raw);
                 return Ok("float");
             }
         }
@@ -432,11 +478,11 @@ end run"#
             }
         }
 
-        fn view(ids: &[&str], floating: usize) -> Value {
+        fn view(ids: &[&str], floating: &[&str]) -> Value {
             let blocks: Vec<_> = ids.iter().map(|id| json!({"block_id": id})).collect();
             json!({"windows": [
                 {"window_id":"other","tiled":{"blocks":[{"block_id":"unrelated"}]}},
-                {"window_id":"w","tiled":{"blocks":blocks},"floating":vec![json!({});floating]}
+                {"window_id":"w","tiled":{"blocks":blocks},"floating":floating.iter().map(|id| json!({"blocks":[{"block_id":id}]})).collect::<Vec<_>>()}
             ]})
         }
 
@@ -462,54 +508,99 @@ end run"#
 
         #[test]
         fn auto_splits_only_the_right_column_for_the_second_child() {
-            for (ids, anchor, direction, ratio) in [
-                (vec!["p"], "p", "--split=right", "40"),
-                (vec!["a", "p"], "a", "--split=below", "50"),
+            let mut spawned = vec![];
+            for (ids, anchor, direction, ratio, created) in [
+                (
+                    vec!["p", "lazygit", "htop"],
+                    "p",
+                    "--split=right",
+                    "40",
+                    "a",
+                ),
+                (
+                    vec!["lazygit", "a", "p", "htop"],
+                    "a",
+                    "--split=below",
+                    "50",
+                    "b",
+                ),
             ] {
-                let result = place_rex(&child(), RexPlacementMode::Auto, "s", "w", "p", |args| {
-                    if args[0] == "api" {
-                        assert_eq!(args[2], "session.view");
-                        return Ok(serde_json::to_vec(&view(&ids, 0))?);
-                    }
-                    assert_eq!(
-                        &args[..8],
-                        ["split", "-s", "s", "-b", anchor, direction, "--ratio", ratio]
-                    );
-                    assert!(args.contains(&"--focus=false"));
-                    assert!(!args.contains(&"--keep-open"));
-                    Ok(vec![])
-                })
+                let result = place_rex(
+                    &child(),
+                    RexPlacementMode::Auto,
+                    "s",
+                    "w",
+                    "p",
+                    &mut spawned,
+                    |args| {
+                        if args[0] == "api" {
+                            assert_eq!(args[2], "session.view");
+                            return Ok(serde_json::to_vec(&view(&ids, &["user-layer"]))?);
+                        }
+                        assert_eq!(
+                            &args[..8],
+                            ["split", "-s", "s", "-b", anchor, direction, "--ratio", ratio]
+                        );
+                        assert!(args.contains(&"--focus=false"));
+                        assert!(!args.contains(&"--keep-open"));
+                        Ok(serde_json::to_vec(&json!({"block_id":created}))?)
+                    },
+                )
                 .unwrap();
                 assert_eq!(result, "split");
             }
-            assert!(adaptive(&view(&["p"], 0), "missing", "p").is_err());
-            assert_eq!(
-                adaptive(&view(&["p", "a"], 1), "w", "p").unwrap(),
-                Layout::Float(vec!["a"], 1)
-            );
+            assert_eq!(spawned, ["a", "b"]);
         }
 
         #[test]
-        fn third_child_floats_siblings_even_if_one_move_fails() {
+        fn auto_prunes_closed_children_and_counts_only_tracked_layers() {
+            let mut spawned = vec!["closed".into(), "a".into(), "b".into()];
+            assert!(adaptive(&view(&["p"], &[]), "missing", "p", &mut spawned).is_err());
+            assert_eq!(
+                adaptive(&view(&["p", "a"], &["b", "user"]), "w", "p", &mut spawned).unwrap(),
+                Layout::Float(vec!["a"], 1)
+            );
+            assert_eq!(spawned, ["a", "b"]);
+        }
+
+        #[test]
+        fn third_child_floats_only_tracked_siblings_even_if_one_move_fails() {
+            let mut spawned = vec!["a".into(), "b".into()];
             let mut moved = Vec::new();
-            let result = place_rex(&child(), RexPlacementMode::Auto, "s", "w", "p", |args| {
-                let payload: Value = serde_json::from_str(args[3])?;
-                assert_eq!(payload["session_id"], "s");
-                match args[2] {
-                    "session.view" => return Ok(serde_json::to_vec(&view(&["a", "p", "b"], 0))?),
-                    "session.float_block" => {
-                        moved.push(payload["block_id"].clone());
-                        assert_eq!(payload["bounds"], json!(bounds(0)));
-                        if moved.len() == 1 {
-                            anyhow::bail!("move refused");
+            let result = place_rex(
+                &child(),
+                RexPlacementMode::Auto,
+                "s",
+                "w",
+                "p",
+                &mut spawned,
+                |args| {
+                    let payload: Value = serde_json::from_str(args[3])?;
+                    assert_eq!(payload["session_id"], "s");
+                    match args[2] {
+                        "session.view" => {
+                            return Ok(serde_json::to_vec(&view(
+                                &["lazygit", "a", "p", "htop", "b"],
+                                &["user-layer"],
+                            ))?)
                         }
+                        "session.float_block" => {
+                            moved.push(payload["block_id"].clone());
+                            assert_eq!(payload["bounds"], json!(bounds(0)));
+                            if moved.len() == 1 {
+                                anyhow::bail!("move refused");
+                            }
+                        }
+                        "session.new_layer" => {
+                            assert_eq!(payload, new_layer(&child(), "s", "w", 2))
+                        }
+                        _ => panic!("unexpected call"),
                     }
-                    "session.new_layer" => assert_eq!(payload, new_layer(&child(), "s", "w", 2)),
-                    _ => panic!("unexpected call"),
-                }
-                Ok(vec![])
-            })
+                    Ok(br#"{"block_ids":["c"]}"#.to_vec())
+                },
+            )
             .unwrap();
+            assert_eq!(spawned, ["a", "b", "c"]);
             assert_eq!(moved, [json!("a"), json!("b")]);
             assert_eq!(result, "float");
         }
@@ -542,36 +633,44 @@ end run"#
             let mut task = child();
             task.keep_open = true;
             let mut calls = vec![];
-            let result = place_rex(&task, RexPlacementMode::Split, "s", "w", "p", |args| {
-                calls.push(args[0].to_string());
-                if args[0] == "api" {
-                    assert_eq!(args[2], "session.new_layer");
-                }
-                if args[0] != "window" {
-                    anyhow::bail!("unsupported");
-                }
-                assert_eq!(
-                    args,
-                    [
-                        "window",
-                        "new",
-                        "-s",
-                        "s",
-                        task.label,
-                        "--cwd",
-                        task.cwd,
-                        "--interactive",
-                        "--keep-open",
-                        "--focus=false",
-                        "--json",
-                        "--",
-                        task.command[0],
-                        "__agent-launch",
-                        "launch-id"
-                    ]
-                );
-                Ok(vec![])
-            })
+            let result = place_rex(
+                &task,
+                RexPlacementMode::Split,
+                "s",
+                "w",
+                "p",
+                &mut vec![],
+                |args| {
+                    calls.push(args[0].to_string());
+                    if args[0] == "api" {
+                        assert_eq!(args[2], "session.new_layer");
+                    }
+                    if args[0] != "window" {
+                        anyhow::bail!("unsupported");
+                    }
+                    assert_eq!(
+                        args,
+                        [
+                            "window",
+                            "new",
+                            "-s",
+                            "s",
+                            task.label,
+                            "--cwd",
+                            task.cwd,
+                            "--interactive",
+                            "--keep-open",
+                            "--focus=false",
+                            "--json",
+                            "--",
+                            task.command[0],
+                            "__agent-launch",
+                            "launch-id"
+                        ]
+                    );
+                    Ok(vec![])
+                },
+            )
             .unwrap();
             assert_eq!(calls, ["split", "api", "window"]);
             assert_eq!(result, "tab");
@@ -580,20 +679,36 @@ end run"#
         #[test]
         fn explicit_modes_skip_layout_discovery_and_surface_tab_failure() {
             let task = child();
-            let result = place_rex(&task, RexPlacementMode::Float, "s", "w", "p", |args| {
-                assert_eq!(&args[..3], ["api", "call", "session.new_layer"]);
-                assert_eq!(
-                    serde_json::from_str::<Value>(args[3])?,
-                    new_layer(&task, "s", "w", 0)
-                );
-                Ok(vec![])
-            })
+            let result = place_rex(
+                &task,
+                RexPlacementMode::Float,
+                "s",
+                "w",
+                "p",
+                &mut vec![],
+                |args| {
+                    assert_eq!(&args[..3], ["api", "call", "session.new_layer"]);
+                    assert_eq!(
+                        serde_json::from_str::<Value>(args[3])?,
+                        new_layer(&task, "s", "w", 0)
+                    );
+                    Ok(vec![])
+                },
+            )
             .unwrap();
             assert_eq!(result, "float");
-            let result = place_rex(&task, RexPlacementMode::Tab, "s", "w", "p", |args| {
-                assert_eq!(&args[..4], ["window", "new", "-s", "s"]);
-                anyhow::bail!("session unavailable")
-            });
+            let result = place_rex(
+                &task,
+                RexPlacementMode::Tab,
+                "s",
+                "w",
+                "p",
+                &mut vec![],
+                |args| {
+                    assert_eq!(&args[..4], ["window", "new", "-s", "s"]);
+                    anyhow::bail!("session unavailable")
+                },
+            );
             assert!(result.is_err());
         }
 

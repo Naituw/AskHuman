@@ -437,7 +437,7 @@ function forkParentLabel(a: AgentRecord): string {
                   <svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 7.5V21m0-12c0 6 12 0 12 6.5" /></svg>
                   {{ t("console.tree.detached") }}
                 </span>
-                <span v-if="row.isAdoptedEdge" class="tree-tag supervised">{{ t("console.tree.supervised") }}</span>
+                <span v-if="row.isAdoptedEdge || row.isCrossProjectSupervised" class="tree-tag supervised">{{ t("console.tree.supervised") }}</span>
                 <span v-if="row.folded" class="tree-tag tally">
                   {{ t("console.tree.tally", { total: row.descendantCount, active: row.activeDescendantCount }) }}
                 </span>

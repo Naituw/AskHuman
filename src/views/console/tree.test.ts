@@ -38,6 +38,16 @@ describe("console session tree", () => {
     for (const r of rows.slice(3)) expect(r).toMatchObject({ depth: 1, isAdoptedEdge: true, isDetachedFromParent: false });
   });
 
+  it("keeps cross-project supervision visible at the root", () => {
+    const rows = project([
+      session("independent", undefined, { supervisorSessionId: "outside" }),
+      session("born", "outside"), session("local"), session("child", "local"),
+    ]);
+    expect(rows.map(r => [r.depth, r.isCrossProjectSupervised])).toEqual([
+      [0, true], [0, true], [0, false], [1, false],
+    ]);
+  });
+
   it("counts hidden descendants across nested folds and scopes keys to the host", () => {
     const items = [session("root"), session("a", "root"), session("b", "a", { state: "working" })]
       .map(a => ({ ...a, hostId: "remote" }));

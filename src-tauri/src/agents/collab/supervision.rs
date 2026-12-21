@@ -158,6 +158,14 @@ impl SupervisionStore {
         c.approved = true;
     }
 
+    pub fn human_resolved(&self, child: &Session) {
+        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
+            c.rework_rounds = 0;
+            c.rework.clear();
+            c.stall_asks = 0;
+        }
+    }
+
     pub fn turn_started(&self, child: &Session) {
         if let Some(c) = self.children.lock().unwrap().get_mut(child) {
             c.approved = false;
@@ -217,6 +225,10 @@ impl SupervisionStore {
 
     pub fn clear_supervisor_notices(&self, sid: &str) {
         self.notices.lock().unwrap().retain(|(_, id), _| id != sid);
+    }
+
+    pub fn clear_notices(&self) {
+        self.notices.lock().unwrap().clear();
     }
 
     pub fn close(&self, id: &str, reason: ClosedReason) {

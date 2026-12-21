@@ -1380,15 +1380,22 @@ impl RequestRegistry {
         entries
     }
 
-    pub fn supervised_for_child(&self, kind: AgentKind, id: &str) -> Vec<Arc<RequestEntry>> {
+    pub fn in_flight_for_session(&self, kind: AgentKind, id: &str) -> Vec<Arc<RequestEntry>> {
         let mut entries = self.in_flight_entries();
         entries.retain(|e| {
-            e.agent_session_id.as_deref() == Some(id)
+            // Daemon-held notes and failure cards have no waiting session to cancel.
+            !e.held
+                && e.agent_session_id.as_deref() == Some(id)
                 && e.agent_family() == Some(kind)
                 && !e.coordinator.is_finalizing()
-                && e.supervised_by.lock().unwrap().is_some()
         });
         entries.sort_by_key(|e| e.seq);
+        entries
+    }
+
+    pub fn supervised_for_child(&self, kind: AgentKind, id: &str) -> Vec<Arc<RequestEntry>> {
+        let mut entries = self.in_flight_for_session(kind, id);
+        entries.retain(|e| e.supervised_by.lock().unwrap().is_some());
         entries
     }
 

@@ -376,8 +376,8 @@ export const saveCollaborationStyle = (
   retry = false,
 ) => invoke<CollaborationStyleSaved>("save_collaboration_style", { agent, style, customText, retry });
 
-export const saveAgentCollaborationSettings = (settings: AgentCollaborationConfig) =>
-  invoke<AgentCollaborationConfig>("save_agent_collaboration_settings", { settings });
+export const saveAgentCollaborationSettings = (settings: AgentCollaborationConfig, previous: AgentCollaborationConfig) =>
+  invoke<AgentCollaborationConfig>("save_agent_collaboration_settings", { settings, previous });
 
 export const saveSessionTitleSettings = (sessionTitle: SessionTitleConfig, retry = false) =>
   invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, retry });

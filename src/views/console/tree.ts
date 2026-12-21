@@ -6,6 +6,7 @@ export interface TreeRow {
   depth: number;
   visualDepth: number;
   isAdoptedEdge: boolean;
+  isCrossProjectSupervised: boolean;
   isDetachedFromParent: boolean;
   hasChildren: boolean;
   folded: boolean;
@@ -57,6 +58,7 @@ export function buildSessionTree(items: AgentRecord[], folded: ReadonlySet<strin
     const row: TreeRow = {
       record, depth, visualDepth: Math.min(depth, 3), ancestorGuides, isLastSibling,
       isAdoptedEdge: depth > 0 && record.supervisorSessionId !== record.parentSessionId,
+      isCrossProjectSupervised: !!record.supervisorSessionId && !byId.has(record.supervisorSessionId),
       isDetachedFromParent: !!record.parentSessionId && !record.supervisorSessionId,
       hasChildren: nested.length > 0,
       folded: nested.length > 0 && folded.has(recordSelectionKey(record)),
