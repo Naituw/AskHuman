@@ -395,15 +395,59 @@ onBeforeUnmount(() => {
 }
 .ij-composer {
   flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
 }
 .ij-composer .input-wrap {
+  position: relative;
+  display: flex;
   flex: 1 1 auto;
   min-height: 96px;
+}
+.ij-composer .input-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: var(--radius-md);
+  pointer-events: none;
+}
+.ij-composer .input-wrap:focus-within::after {
+  box-shadow: var(--focus-ring);
 }
 .ij-composer .textarea {
   flex: 1 1 auto;
   min-height: 96px;
   max-height: none;
+}
+.ij-composer .textarea:focus,
+.ij-composer .textarea:focus-visible {
+  box-shadow: var(--clickable-shadow);
+}
+.ij-composer .img-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+}
+.ij-composer .img-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+.ij-composer .img-btn svg {
+  width: 17px;
+  height: 17px;
 }
 .ij-error {
   margin: 0;
@@ -417,8 +461,21 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 .ij-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   min-width: 0;
   border-top: none;
+  background: transparent;
+}
+.ij-footer .spacer {
+  flex: 1 1 auto;
+  pointer-events: none;
+}
+.ij-footer .btn {
+  white-space: nowrap;
 }
 .ij-pending {
   flex: 1 1 auto;

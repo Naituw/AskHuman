@@ -19,11 +19,15 @@ const props = defineProps<{
   alias: boolean;
   pattern: RegExp | null;
   formatter: Intl.DateTimeFormat;
+  timeRevision?: number;
 }>();
 const emit = defineEmits<{ select: [id: string]; menu: [event: MouseEvent, entry: HistoryRow["entry"]] }>();
 const { t } = useI18n();
 const e = computed(() => props.row.entry);
-const time = computed(() => relativeTime(e.value.timestampMs, props.formatter, t));
+const time = computed(() => {
+  void props.timeRevision;
+  return relativeTime(e.value.timestampMs, props.formatter, t);
+});
 const summary = computed(() => highlightText(props.row.summary || t("history.noReply"), props.pattern));
 const attachmentTitle = computed(() => {
   const { question, reply } = props.row.facts;

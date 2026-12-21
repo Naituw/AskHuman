@@ -28,9 +28,12 @@ body:has(.inbox-workspace) .source-info-card :is(code,.source-directory-value > 
    the full eleven-point resize target outside the painted scroll thumb. */
 .inbox-root.inbox-workspace .inbox-divider { background:transparent; width:3px; margin-left:3px; }
 .inbox-workspace :is(.inbox-divider, .attachment-preview-divider) {
-  position:relative; z-index:6;
+  z-index:6;
   box-shadow:inset calc(-1 * var(--hairline)) 0 var(--ws-separator);
 }
+/* Keep the native macOS canvas divider absolutely positioned regardless of stylesheet chunk order. */
+.inbox-workspace:not(.inbox-native) .inbox-divider,
+.inbox-workspace .attachment-preview-divider { position:relative; }
 .inbox-workspace .attachment-preview-divider,
 .inbox-workspace .attachment-preview-divider:is(:hover,:focus-visible) {
   background:transparent; box-shadow:inset var(--hairline) 0 var(--ws-separator);

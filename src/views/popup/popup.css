@@ -2283,6 +2283,10 @@ mark.popup-find-hit-current,
   background: var(--control-hover-bg);
   color: var(--text-primary);
 }
+.todo-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), var(--clickable-shadow);
+}
 .todo-caret {
   flex: 0 0 auto;
   transition: transform 0.15s ease;
@@ -2669,20 +2673,6 @@ button.todo-add:disabled {
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
-/* 按钮上的快捷键标注 */
-.btn .sc {
-  margin-left: 6px;
-  font-size: 11px;
-  line-height: 1;
-  opacity: 0.75;
-  font-family: inherit;
-  border: none;
-  background: transparent;
-  padding: 0;
-}
-.btn-primary .sc {
-  opacity: 0.85;
-}
 /* 按住 ⌘/Ctrl：高亮可用的快捷键 Badge（提示此刻按数字即可选项 / 按括号可切题）。
    仅当前题渲染了 .opt-sc，故天然只高亮当前题的选项角标。
    不加 transition：WKWebView 会偶发漏掉过渡末帧的重绘，令角标停在中间态。 */
@@ -4163,6 +4153,10 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 }
 .sh-return-capsule:hover {
   color: var(--accent);
+}
+.sh-return-capsule:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), 0 6px 22px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 .sh-return-capsule svg {
   width: 13px;

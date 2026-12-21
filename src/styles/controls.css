@@ -43,6 +43,20 @@
 .btn-primary:hover {
   background: color-mix(in srgb, var(--accent) 88%, black);
 }
+/* Keyboard shortcut labels inside buttons. */
+.btn .sc {
+  margin-left: 6px;
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.75;
+  font-family: inherit;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+.btn-primary .sc {
+  opacity: 0.85;
+}
 .btn-icon {
   display: inline-flex;
   align-items: center;

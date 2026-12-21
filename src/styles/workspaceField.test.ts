@@ -1,7 +1,9 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createCascade } from "../views/popup/cssCascade.testkit";
 
 // Vitest hands CSS imports an empty string, so the sources are read from disk.
 const FILES = {
+  base: "src/styles/base.css",
   workspace: "src/views/popup/workspace.css",
   popup: "src/views/popup/popup.css",
   newTask: "src/views/newtask/newtask.css",
@@ -9,7 +11,8 @@ const FILES = {
   interact: "src/views/console/InteractSlot.vue",
   sidebar: "src/views/console/Sidebar.vue",
 } as const;
-const src: Record<keyof typeof FILES, string> = { workspace: "", popup: "", newTask: "", fork: "", interact: "", sidebar: "" };
+const src: Record<keyof typeof FILES, string> = { base: "", workspace: "", popup: "", newTask: "", fork: "", interact: "", sidebar: "" };
+afterEach(() => { document.body.innerHTML = ""; });
 beforeAll(async () => {
   const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
   for (const key of Object.keys(FILES) as (keyof typeof FILES)[]) src[key] = readFileSync(FILES[key], "utf8");
@@ -80,5 +83,20 @@ describe("the state dot on a session's tile", () => {
     expect(idle).toMatch(/background:\s*#[0-9a-f]{6};/i);
     expect(idle).not.toContain("--text-");
     expect(idle).not.toContain("rgba");
+  });
+});
+
+describe("popup keyboard focus rings when base.css loads before popup.css", () => {
+  it("preserves var(--focus-ring) on elevated popup buttons", () => {
+    const cascade = createCascade(`${src.base}\n${src.popup}`, { ":focus-visible": ".is-focus-visible" });
+    document.body.innerHTML = `
+      <button class="todo-toggle is-focus-visible" type="button"></button>
+      <button class="sh-return-capsule is-focus-visible" type="button"></button>`;
+    const todoShadow = cascade(document.querySelector(".todo-toggle")!, "box-shadow") ?? "";
+    const capsuleShadow = cascade(document.querySelector(".sh-return-capsule")!, "box-shadow") ?? "";
+    expect(todoShadow).toContain("var(--focus-ring)");
+    expect(todoShadow).toContain("var(--clickable-shadow)");
+    expect(capsuleShadow).toContain("var(--focus-ring)");
+    expect(capsuleShadow).toContain("0 6px 22px");
   });
 });
