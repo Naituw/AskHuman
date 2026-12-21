@@ -724,6 +724,10 @@ pub enum ClientMsg {
     DshHost {
         frame: crate::dsh_host::Up,
     },
+    /// The Pi extension bridge checks in without Hello and never keeps the daemon alive.
+    PiHost {
+        frame: crate::pi_host::Up,
+    },
     /// The New Task window, which is not the process the DeepSeek Harness hosts are connected to,
     /// asks the daemon to create a task on a host or to list what a host offers
     /// (docs/specs/deepseek-harness-integration.md §6.8); answered with `ServerMsg::DshOperation`.
@@ -1096,6 +1100,10 @@ pub enum ServerMsg {
     /// command. Only a bridge that sent `ClientMsg::DshHost` ever receives it.
     DshHost {
         frame: crate::dsh_host::Down,
+    },
+    /// Only the Pi bridge that checked in receives these commands and replies.
+    PiHost {
+        frame: crate::pi_host::Down,
     },
     /// The answer to `ClientMsg::DshOperation`: the operation's result, or the reason in the
     /// user's language.
@@ -1743,6 +1751,47 @@ mod tests {
             answer,
             r#"{"type":"antigravityDesktop","result":{"Ok":{"status":"done"}}}"#
         );
+    }
+
+    #[test]
+    fn pi_host_messages_have_a_stable_wire_form() {
+        use crate::pi_host::{Down, Up};
+        let check_in = r#"{"type":"piHost","frame":{"type":"checkIn","id":"host-1","linkVersion":1,"version":"1.0.0","pid":7,"bridgePid":8,"sessionId":"s","generation":"g","idle":true}}"#;
+        let msg = serde_json::from_str::<ClientMsg>(check_in).unwrap();
+        assert!(matches!(
+            msg,
+            ClientMsg::PiHost {
+                frame: Up::CheckIn(_)
+            }
+        ));
+        assert_eq!(serde_json::to_string(&msg).unwrap(), check_in);
+        let event = ClientMsg::PiHost {
+            frame: Up::Event {
+                session_id: "s".into(),
+                operation_id: "op".into(),
+                status: "delivered".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"type":"piHost","frame":{"type":"event","sessionId":"s","operationId":"op","status":"delivered"}}"#
+        );
+        let welcome = ServerMsg::PiHost {
+            frame: Down::Welcome,
+        };
+        assert_eq!(
+            serde_json::to_string(&welcome).unwrap(),
+            r#"{"type":"piHost","frame":{"type":"welcome"}}"#
+        );
+        let run = r#"{"type":"piHost","frame":{"type":"run","commandId":"c","command":{"kind":"send","sessionId":"s","operationId":"op","text":"hello","files":[],"mode":"steer"}}}"#;
+        let msg = serde_json::from_str::<ServerMsg>(run).unwrap();
+        assert!(matches!(
+            msg,
+            ServerMsg::PiHost {
+                frame: Down::Run { .. }
+            }
+        ));
+        assert_eq!(serde_json::to_string(&msg).unwrap(), run);
     }
 
     /// A DeepSeek Harness host's link rides in the ordinary envelope too: the bridge's frames
@@ -2543,6 +2592,7 @@ mod tests {
             "AntigravityDesktop",
             "AntigravitySidecar",
             "DshHost",
+            "PiHost",
             "DshOperation",
             "AgentMessage",
             "SessionEdit",
@@ -2599,6 +2649,7 @@ mod tests {
             "AntigravityDesktop",
             "AntigravitySidecar",
             "DshHost",
+            "PiHost",
             "DshOperation",
             "AgentMessage",
             "SessionEdit",

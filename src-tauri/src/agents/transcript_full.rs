@@ -757,6 +757,15 @@ fn push_pi(
     text_limit: usize,
 ) {
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
+        "custom_message" if v.get("display").and_then(Value::as_bool) != Some(false) => {
+            // Keep extension messages visible without treating them as human prompts.
+            if let Some(text) = value_text(v.get("content")) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    out.push(TranscriptEvent::Meta(trunc(text, text_limit)));
+                }
+            }
+        }
         "message" => {
             let Some(message) = v.get("message") else {
                 return;
@@ -2428,6 +2437,25 @@ mod tests {
         assert_eq!(
             last.at_ms,
             (parse_iso8601_secs("2026-08-05T15:01:00.101Z").unwrap() as i64) * 1000
+        );
+    }
+
+    #[test]
+    fn pi_custom_messages_show_visible_text_without_becoming_user_prompts() {
+        let file = write_jsonl(&[
+            serde_json::json!({"type":"custom_message","customType":"askhuman-agent-message","display":true,
+                "content":[{"type":"text","text":"[Message from Agent codex:12345678]\nHello"},{"type":"image","data":"ignored"}]}),
+            serde_json::json!({"type":"custom_message","display":false,"content":"hidden"}),
+            serde_json::json!({"type":"custom_message","content":"  Status update  "}),
+            serde_json::json!({"type":"custom_message","content":"  "}),
+        ]);
+        let doc = load_path(AgentKind::Pi, file.path()).unwrap();
+        assert_eq!(
+            doc.events,
+            [
+                TranscriptEvent::Meta("[Message from Agent codex:12345678]\nHello".into()),
+                TranscriptEvent::Meta("Status update".into()),
+            ]
         );
     }
 

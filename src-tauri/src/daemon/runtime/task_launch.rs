@@ -579,6 +579,7 @@ mod tests {
                     launch_id: None,
                     abilities: Abilities {
                         send: true,
+                        steer: true,
                         create: true,
                         catalog: true,
                         title: true,

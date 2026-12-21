@@ -104,6 +104,10 @@ pub enum FromPlugin {
         command_id: String,
         outcome: Outcome,
     },
+    SteerConfirmed {
+        session_id: String,
+        operation_id: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -181,26 +185,17 @@ where
                     return if welcomed { Ended::Closed } else { Ended::NotAccepted };
                 }
             },
-            message = plugin.recv() => match message {
-                None => return Ended::PluginGone,
-                Some(FromPlugin::Done { command_id, outcome }) => {
-                    let sent = ipc::write_msg(
-                        &mut writer,
-                        &ClientMsg::DshHost {
-                            frame: Up::Done { command_id, outcome },
-                        },
-                    )
-                    .await;
-                    if sent.is_err() {
-                        return Ended::Closed;
-                    }
+            message = plugin.recv() => {
+                let frame = match message {
+                    None => return Ended::PluginGone,
+                    Some(FromPlugin::Done { command_id, outcome }) => Up::Done { command_id, outcome },
+                    Some(FromPlugin::SteerConfirmed { session_id, operation_id }) => Up::SteerConfirmed { session_id, operation_id },
+                    Some(FromPlugin::Hello(next)) if &next != hello => return Ended::Rehello(next),
+                    Some(FromPlugin::Hello(_) | FromPlugin::Unknown) => continue,
+                };
+                if ipc::write_msg(&mut writer, &ClientMsg::DshHost { frame }).await.is_err() {
+                    return Ended::Closed;
                 }
-                Some(FromPlugin::Hello(next)) => {
-                    if &next != hello {
-                        return Ended::Rehello(next);
-                    }
-                }
-                Some(FromPlugin::Unknown) => {}
             },
         }
     }
@@ -571,6 +566,7 @@ mod tests {
             launch_id: None,
             abilities: Abilities {
                 send: true,
+                steer: true,
                 create: true,
                 catalog: true,
                 title: true,
@@ -791,6 +787,22 @@ mod tests {
         };
         assert_eq!(command_id, "c1");
         assert_eq!(outcome.data["n"], 1);
+
+        rig.plugin
+            .send(
+                serde_json::from_value(json!({
+                    "type":"steerConfirmed", "sessionId":"s1", "operationId":"op1"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            daemon.frame().await,
+            Up::SteerConfirmed {
+                session_id: "s1".into(),
+                operation_id: "op1".into(),
+            }
+        );
 
         // The plugin goes away: the bridge ends cleanly.
         drop(rig.plugin);

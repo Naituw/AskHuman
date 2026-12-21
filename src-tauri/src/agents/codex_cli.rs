@@ -1,6 +1,4 @@
-//! Read-only observation of an existing Codex CLI shared app-server.
-//! Queueing is deliberately unavailable: 0.163 cannot bind an idle submission atomically to
-//! the failed result, and its ordinary turn/start can steer a different, newly active turn.
+//! Codex CLI shared app-server. Failure observation stays read-only and separate from messaging.
 
 use std::path::Path;
 #[cfg(unix)]
@@ -21,6 +19,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 use tokio_tungstenite::WebSocketStream;
 
 use super::result::{Observation, TurnOutcome, TurnResult};
+use crate::models::FileAttachment;
 
 #[cfg(unix)]
 const MAX_FRAME: usize = 2 * 1024 * 1024;
@@ -230,6 +229,207 @@ fn failure(thread: &Value, turns: &Value, session: &str, expected: &str) -> Opti
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CodexCliSend {
+    Delivered { turn_id: String },
+    NativeQueued { queue_id: String },
+    NotSent(&'static str),
+    Unknown,
+}
+
+pub(crate) fn socket_available(home: &Path) -> bool {
+    home.join("app-server-control/app-server-control.sock")
+        .exists()
+}
+
+pub(crate) async fn steer_working(
+    home: &Path,
+    thread_id: &str,
+    operation_id: &str,
+    text: &str,
+    files: &[FileAttachment],
+) -> CodexCliSend {
+    send(home, thread_id, operation_id, text, files, true).await
+}
+
+pub(crate) async fn send_idle(
+    home: &Path,
+    thread_id: &str,
+    operation_id: &str,
+    text: &str,
+    files: &[FileAttachment],
+) -> CodexCliSend {
+    send(home, thread_id, operation_id, text, files, false).await
+}
+
+#[cfg(not(unix))]
+async fn send(_: &Path, _: &str, _: &str, _: &str, _: &[FileAttachment], _: bool) -> CodexCliSend {
+    CodexCliSend::NotSent("nativeUnavailable")
+}
+
+#[cfg(unix)]
+struct Sender {
+    stream: WebSocketStream<UnixStream>,
+}
+
+#[cfg(unix)]
+impl Sender {
+    async fn prepare(io: UnixStream, thread: &str) -> Option<(Self, Value)> {
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(MAX_FRAME);
+        config.max_frame_size = Some(MAX_FRAME);
+        let (stream, _) = tokio_tungstenite::client_async_with_config(RPC_URL, io, Some(config))
+            .await
+            .ok()?;
+        let mut sender = Self { stream };
+        sender
+            .request(
+                1,
+                "initialize",
+                json!({
+                    "clientInfo":{"name":"askhuman_messenger","version":env!("CARGO_PKG_VERSION")},
+                    "capabilities":{"experimentalApi":true}
+                }),
+            )
+            .await?
+            .get("result")?;
+        sender
+            .stream
+            .send(Message::Text(r#"{"method":"initialized"}"#.into()))
+            .await
+            .ok()?;
+        let response = sender
+            .request(
+                2,
+                "thread/turns/list",
+                json!({
+                    "threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"
+                }),
+            )
+            .await?;
+        let turns = response["result"]["data"].as_array()?;
+        Some((sender, turns.first().cloned().unwrap_or(Value::Null)))
+    }
+
+    async fn request(&mut self, id: u64, method: &str, params: Value) -> Option<Value> {
+        let message = json!({"id":id,"method":method,"params":params});
+        self.stream
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .ok()?;
+        loop {
+            let frame = self.stream.next().await?.ok()?;
+            match frame {
+                Message::Close(_) => return None,
+                Message::Text(_) | Message::Binary(_) => {
+                    let response: Value = serde_json::from_slice(&frame.into_data()).ok()?;
+                    if response["id"] == id {
+                        return Some(response);
+                    }
+                }
+                // Tungstenite flushes automatic pong replies on the next read.
+                _ => continue,
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn input_items(text: &str, files: &[FileAttachment]) -> Vec<Value> {
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|f| !f.is_image)
+        .map(|f| &f.path)
+        .collect();
+    let mut text = text.to_owned();
+    if !paths.is_empty() {
+        text.push_str("\n\nAttached files:\n");
+        text.push_str(&json!(paths).to_string());
+    }
+    let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
+    input.extend(
+        files
+            .iter()
+            .filter(|f| f.is_image)
+            .map(|f| json!({"type":"localImage","path":f.path})),
+    );
+    input
+}
+
+#[cfg(unix)]
+async fn send(
+    home: &Path,
+    thread: &str,
+    operation: &str,
+    text: &str,
+    files: &[FileAttachment],
+    steer: bool,
+) -> CodexCliSend {
+    let socket = home.join("app-server-control/app-server-control.sock");
+    let Ok(Ok(io)) = tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(socket)).await
+    else {
+        return CodexCliSend::NotSent("nativeUnavailable");
+    };
+    send_on(io, thread, operation, text, files, steer).await
+}
+
+#[cfg(unix)]
+async fn send_on(
+    io: UnixStream,
+    thread: &str,
+    operation: &str,
+    text: &str,
+    files: &[FileAttachment],
+    steer: bool,
+) -> CodexCliSend {
+    use tokio::time::timeout;
+    use CodexCliSend::*;
+    let Ok(Some((mut sender, turn))) = timeout(REQUEST_TIMEOUT, Sender::prepare(io, thread)).await
+    else {
+        return NotSent("nativeUnavailable");
+    };
+    let active = matches!(turn["status"].as_str(), Some("inProgress" | "in_progress"));
+    if active != steer || (!turn.is_null() && !turn["status"].is_string()) {
+        return NotSent("stateChanged");
+    }
+    let mut params =
+        json!({"threadId":thread,"clientUserMessageId":operation,"input":input_items(text,files)});
+    let method = if steer {
+        let Some(id) = turn["id"].as_str().filter(|id| !id.is_empty()) else {
+            return NotSent("stateChanged");
+        };
+        params["expectedTurnId"] = json!(id);
+        "turn/steer"
+    } else {
+        "thread/queue/add"
+    };
+    // Once the write begins, a transport failure cannot rule out delivery.
+    let Ok(Some(response)) = timeout(REQUEST_TIMEOUT, sender.request(3, method, params)).await
+    else {
+        return Unknown;
+    };
+    if let Some(code) = response["error"]["code"].as_i64() {
+        return NotSent(match code {
+            -32600 => "stateChanged",
+            -32602 => "refusedText",
+            _ => "nativeUnavailable",
+        });
+    }
+    let result = &response["result"];
+    let id = if steer {
+        &result["turnId"]
+    } else {
+        &result["queuedSubmission"]["id"]
+    };
+    match id.as_str().filter(|id| !id.is_empty()) {
+        Some(id) if steer => Delivered { turn_id: id.into() },
+        Some(id) => NativeQueued {
+            queue_id: id.into(),
+        },
+        None => Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +595,181 @@ mod tests {
             "t"
         )
         .is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod sender_tests {
+    use super::*;
+    use CodexCliSend::*;
+
+    async fn exercise(steer: bool, turns: Value, reply: Value) -> (CodexCliSend, Option<Value>) {
+        let (client, io) = UnixStream::pair().unwrap();
+        let server = tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(io).await.unwrap();
+            for method in ["initialize", "initialized", "thread/turns/list"] {
+                let frame = ws.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+                assert_eq!(request["method"], method);
+                let result = match method {
+                    "initialize" => {
+                        assert_eq!(
+                            request["params"],
+                            json!({
+                                "clientInfo":{"name":"askhuman_messenger","version":env!("CARGO_PKG_VERSION")},
+                                "capabilities":{"experimentalApi":true}
+                            })
+                        );
+                        json!({})
+                    }
+                    "initialized" => continue,
+                    _ => {
+                        assert_eq!(
+                            request["params"],
+                            json!({"threadId":"s","limit":1,"sortDirection":"desc","itemsView":"notLoaded"})
+                        );
+                        json!({"data":turns})
+                    }
+                };
+                ws.send(Message::Text(
+                    json!({"id":request["id"],"result":result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            }
+            let frame = ws.next().await?.ok()?;
+            let request: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+            if !reply.is_null() {
+                let mut response = reply;
+                response["id"] = request["id"].clone();
+                ws.send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            Some(request)
+        });
+        let file = |path: &str, is_image| FileAttachment {
+            path: path.into(),
+            name: path.into(),
+            size: 1,
+            is_image,
+        };
+        let files = [file("/tmp/a.png", true), file("/tmp/b.txt", false)];
+        let outcome = send_on(
+            client,
+            "s",
+            "op",
+            "hello",
+            if steer { &files } else { &[] },
+            steer,
+        )
+        .await;
+        (outcome, server.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn steer_binds_the_turn_and_separates_images_from_paths() {
+        let (outcome, request) = exercise(
+            true,
+            json!([{"status":"inProgress","id":"t"}]),
+            json!({"result":{"turnId":"t"}}),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            Delivered {
+                turn_id: "t".into()
+            }
+        );
+        let request = request.unwrap();
+        assert_eq!(request["method"], "turn/steer");
+        assert_eq!(
+            request["params"],
+            json!({"threadId":"s","expectedTurnId":"t","clientUserMessageId":"op","input":[
+                {"type":"text","text":"hello\n\nAttached files:\n[\"/tmp/b.txt\"]","text_elements":[]},
+                {"type":"localImage","path":"/tmp/a.png"}
+            ]})
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_socket_and_rejected_queue_are_not_sent() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        assert!(!socket_available(home.path()));
+        assert_eq!(
+            steer_working(home.path(), "s", "op", "hello", &[]).await,
+            NotSent("nativeUnavailable")
+        );
+        assert_eq!(
+            send_idle(home.path(), "s", "op", "hello", &[]).await,
+            NotSent("nativeUnavailable")
+        );
+        for (code, reason) in [(-32601, "nativeUnavailable"), (-32602, "refusedText")] {
+            let (result, request) =
+                exercise(false, json!([]), json!({"error":{"code":code}})).await;
+            assert_eq!(request.unwrap()["method"], "thread/queue/add");
+            assert_eq!(result, NotSent(reason));
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_steer_is_rejected() {
+        let (outcome, request) = exercise(
+            true,
+            json!([{"status":"in_progress","id":"t"}]),
+            json!({"error":{"code":-32600}}),
+        )
+        .await;
+        assert_eq!(request.unwrap()["method"], "turn/steer");
+        assert_eq!(outcome, NotSent("stateChanged"));
+    }
+
+    #[tokio::test]
+    async fn idle_queues_with_operation_id() {
+        let (outcome, request) = exercise(
+            false,
+            json!([{"status":"completed"}]),
+            json!({"result":{"queuedSubmission":{"id":"q"}}}),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            NativeQueued {
+                queue_id: "q".into()
+            }
+        );
+        let request = request.unwrap();
+        assert_eq!(request["method"], "thread/queue/add");
+        assert_eq!(
+            request["params"],
+            json!({"threadId":"s","clientUserMessageId":"op","input":[{"type":"text","text":"hello","text_elements":[]}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_state_prevents_both_writes() {
+        for (steer, turns) in [
+            (false, json!([{"status":"inProgress","id":"t"}])),
+            (true, json!([])),
+        ] {
+            assert_eq!(
+                exercise(steer, turns, Value::Null).await,
+                (NotSent("stateChanged"), None)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn lost_acknowledgement_is_unknown() {
+        for (steer, turns) in [
+            (true, json!([{"status":"inProgress","id":"t"}])),
+            (false, json!([])),
+        ] {
+            let (outcome, request) = exercise(steer, turns, Value::Null).await;
+            assert!(request.is_some());
+            assert_eq!(outcome, Unknown);
+        }
     }
 }

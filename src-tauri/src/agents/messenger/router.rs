@@ -4,11 +4,14 @@ use std::future::Future;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Transport {
-    CodexDesktop,
-    CursorDesktop,
-    AntigravityApp,
     DshHost,
     PiControl,
+    AntigravityLs,
+    CodexCli,
+    CodexDesktop,
+    GrokRpc,
+    CursorDesktop,
+    AntigravityApp,
     Rex,
     Lossless,
     Deny,
@@ -17,11 +20,14 @@ pub(crate) enum Transport {
 use Transport::*;
 
 const ADAPTERS: &[Transport] = &[
-    CodexDesktop,
-    CursorDesktop,
-    AntigravityApp,
     DshHost,
     PiControl,
+    AntigravityLs,
+    CodexCli,
+    CodexDesktop,
+    GrokRpc,
+    CursorDesktop,
+    AntigravityApp,
     Rex,
     Lossless,
     Deny,
@@ -51,11 +57,14 @@ impl DeliveryAdapter for Transport {
 
     fn name(self) -> &'static str {
         match self {
-            CodexDesktop => "codexDesktop",
-            CursorDesktop => "cursorDesktop",
-            AntigravityApp => "antigravityApp",
             DshHost => "dshHost",
             PiControl => "piControl",
+            AntigravityLs => "antigravityLs",
+            CodexCli => "codexCli",
+            CodexDesktop => "codexDesktop",
+            GrokRpc => "grokRpc",
+            CursorDesktop => "cursorDesktop",
+            AntigravityApp => "antigravityApp",
             Rex => "rexTerminal",
             Lossless => "losslessHook",
             Deny => "hookDeny",
@@ -67,11 +76,23 @@ impl DeliveryAdapter for Transport {
         let kind = target.kind;
         let wake = target.state.wakes();
         match self {
+            DshHost => kind == Dsh && ((wake && target.dsh_send) || (!wake && target.dsh_steer)),
+            PiControl => kind == Pi && (target.pi_host || (wake && target.pi_legacy_idle)),
+            AntigravityLs => kind == Antigravity && target.antigravity_ls,
+            CodexCli => {
+                kind == Codex
+                    && target.codex_cli
+                    && !target.legacy_desktop
+                    && matches!(target.state, EffectiveState::Working | EffectiveState::Idle)
+            }
             CodexDesktop => kind == Codex && (target.legacy_desktop || (wake && target.native)),
+            GrokRpc => {
+                kind == Grok
+                    && target.grok_rpc
+                    && matches!(target.state, EffectiveState::Working | EffectiveState::Idle)
+            }
             CursorDesktop => kind == Cursor && wake && target.native,
             AntigravityApp => kind == Antigravity && wake && target.native,
-            DshHost => kind == Dsh && wake && target.native,
-            PiControl => kind == Pi && wake && target.native,
             Rex => {
                 target.rex
                     && (target.state == EffectiveState::Idle
@@ -133,7 +154,15 @@ pub(crate) struct AgentMessenger {
     pub kind: AgentKind,
     pub state: EffectiveState,
     pub legacy_desktop: bool,
+    /// The existing desktop chat or sidecar can start a turn.
     pub native: bool,
+    pub dsh_send: bool,
+    pub dsh_steer: bool,
+    pub pi_host: bool,
+    pub pi_legacy_idle: bool,
+    pub antigravity_ls: bool,
+    pub codex_cli: bool,
+    pub grok_rpc: bool,
     pub rex: bool,
     pub pending: bool,
     pub unavailable: &'static str,
@@ -210,7 +239,14 @@ mod tests {
             kind,
             state,
             native: true,
-            legacy_desktop: kind == AgentKind::Codex,
+            legacy_desktop: false,
+            dsh_send: true,
+            dsh_steer: true,
+            pi_host: true,
+            pi_legacy_idle: true,
+            antigravity_ls: true,
+            codex_cli: true,
+            grok_rpc: true,
             rex: matches!(
                 kind,
                 AgentKind::Claude | AgentKind::Grok | AgentKind::Antigravity
@@ -249,14 +285,15 @@ mod tests {
                 let target = target(kind, state);
                 let expected = match (state, kind) {
                     (WaitingHuman, _) => Some(hook),
-                    (Parked, Antigravity) => Some(Rex),
-                    (_, Codex) => Some(CodexDesktop),
-                    (Working | Parked, _) => Some(hook),
-                    (_, Pi) => Some(PiControl),
-                    (_, Cursor) => Some(CursorDesktop),
                     (_, Dsh) => Some(DshHost),
-                    (_, Antigravity) => Some(AntigravityApp),
-                    (Idle, Claude | Grok) => Some(Rex),
+                    (_, Pi) => Some(PiControl),
+                    (_, Antigravity) => Some(AntigravityLs),
+                    (Working | Idle, Codex) => Some(CodexCli),
+                    (Working | Idle, Grok) => Some(GrokRpc),
+                    (Working | Parked, _) => Some(hook),
+                    (Ended, Codex) => Some(CodexDesktop),
+                    (_, Cursor) => Some(CursorDesktop),
+                    (Idle, Claude) => Some(Rex),
                     (Ended, Claude | Grok) => None,
                 };
                 for sender in [
@@ -312,9 +349,90 @@ mod tests {
         }
     }
 
+    #[test]
+    fn send_and_steer_capabilities_are_independent() {
+        use AgentKind::*;
+        use EffectiveState::*;
+        let plan =
+            |target: &AgentMessenger| target.plan(&Sender::human("console")).collect::<Vec<_>>();
+        let mut dsh = target(Dsh, Working);
+        dsh.dsh_steer = false;
+        assert_eq!(plan(&dsh), [Deny]);
+        dsh.state = Idle;
+        assert_eq!(plan(&dsh), [DshHost]);
+        dsh.dsh_send = false;
+        dsh.dsh_steer = true;
+        assert!(plan(&dsh).is_empty());
+        let mut pi = target(Pi, Working);
+        pi.pi_host = false;
+        assert_eq!(plan(&pi), [Deny]);
+        pi.state = Idle;
+        assert_eq!(plan(&pi), [PiControl]);
+        pi.pi_legacy_idle = false;
+        assert!(plan(&pi).is_empty());
+        let mut codex = target(Codex, Working);
+        codex.legacy_desktop = true;
+        assert_eq!(plan(&codex), [CodexDesktop, Lossless]);
+        codex.state = Idle;
+        assert_eq!(plan(&codex), [CodexDesktop]);
+    }
+
+    #[tokio::test]
+    async fn native_fallback_order_stops_at_the_first_uncertain_submission() {
+        use AgentKind::*;
+        use EffectiveState::*;
+        for (kind, state, plan) in [
+            (Dsh, Working, vec![DshHost, Deny]),
+            (Pi, Working, vec![PiControl, Deny]),
+            (Antigravity, Working, vec![AntigravityLs, Lossless]),
+            (Antigravity, Parked, vec![AntigravityLs, Rex, Lossless]),
+            (Antigravity, Idle, vec![AntigravityLs, AntigravityApp, Rex]),
+            (Antigravity, Ended, vec![AntigravityLs, AntigravityApp]),
+            (Codex, Working, vec![CodexCli, Lossless]),
+            (Codex, Idle, vec![CodexCli, CodexDesktop]),
+            (Grok, Working, vec![GrokRpc, Lossless]),
+            (Grok, Idle, vec![GrokRpc, Rex]),
+        ] {
+            let target = target(kind, state);
+            let req = MessageRequest::new(kind, "s", Sender::human("console"), "hello", vec![]);
+            assert_eq!(target.plan(&req.sender).collect::<Vec<_>>(), plan);
+            for unknown in [false, true] {
+                let queue = InterjectStore::new();
+                let mut tried = Vec::new();
+                let outcome = target
+                    .send(&req, &queue, |adapter| {
+                        tried.push(adapter);
+                        std::future::ready(if unknown {
+                            AdapterResult::Unknown
+                        } else {
+                            AdapterResult::NotSent("nativeUnavailable".into())
+                        })
+                    })
+                    .await;
+                if unknown {
+                    assert_eq!(tried, [plan[0]]);
+                    assert_eq!(
+                        outcome,
+                        DeliveryOutcome::Unknown {
+                            tier: DeliveryTier::NativeProtocol,
+                            transport: plan[0].name(),
+                        }
+                    );
+                    assert_eq!(queue.pending_count("s"), 0);
+                } else {
+                    let hook = !state.wakes();
+                    assert_eq!(tried, plan[..plan.len() - usize::from(hook)]);
+                    assert_eq!(queue.pending_count("s"), usize::from(hook));
+                    assert_eq!(matches!(outcome, DeliveryOutcome::HookQueued { .. }), hook);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn only_proven_non_submission_falls_back() {
-        let target = target(AgentKind::Antigravity, EffectiveState::Parked);
+        let mut target = target(AgentKind::Antigravity, EffectiveState::Parked);
+        target.antigravity_ls = false;
         for result in [
             AdapterResult::NotSent("terminalDraft".into()),
             AdapterResult::Unknown,

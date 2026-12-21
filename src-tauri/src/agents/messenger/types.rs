@@ -127,6 +127,10 @@ impl MessageRequest {
     }
 
     pub fn attributed_text(&self) -> String {
+        self.attribute(self.text.clone())
+    }
+
+    fn attribute(&self, text: String) -> String {
         if let Sender::Agent {
             from_kind,
             from_session_id,
@@ -138,23 +142,27 @@ impl MessageRequest {
                 from_session_id,
                 from_title.as_deref(),
             );
-            format!("{header}\n{}", self.text)
+            format!("{header}\n{text}")
         } else {
-            self.text.clone()
+            text
         }
     }
 
     pub fn visible_text(&self) -> String {
-        let message = self.attributed_text();
+        self.visible_text_with_files(&self.attachments)
+    }
+
+    /// A protocol with native file blocks supplies an empty list to avoid duplicate paths.
+    pub fn visible_text_with_files(&self, files: &[FileAttachment]) -> String {
         match &self.reply_context {
-            None => message,
-            Some(reply) => crate::prompts::interjection_entry_body(&Interjection {
+            None => self.attributed_text(),
+            Some(reply) => self.attribute(crate::prompts::interjection_entry_body(&Interjection {
                 in_reply_to: Some(reply.in_reply_to.clone()),
-                message,
+                message: self.text.clone(),
                 annotations: reply.annotations.clone(),
-                attachments: self.attachments.clone(),
+                attachments: files.to_vec(),
                 ..Default::default()
-            }),
+            })),
         }
     }
 }
@@ -194,6 +202,15 @@ impl DeliveryOutcome {
             reason: reason.into(),
         }
     }
+}
+
+/// A native protocol can acknowledge submission before observing the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NativeDelivery {
+    Delivered,
+    Accepted,
+    NotSent(&'static str),
+    Unknown,
 }
 
 pub(crate) enum AdapterResult {

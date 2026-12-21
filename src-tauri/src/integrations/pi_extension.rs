@@ -219,6 +219,8 @@ mod tests {
         let text = render(&config()).unwrap();
         for event in [
             "session_start",
+            "input",
+            "message_end",
             "before_agent_start",
             "session_compact",
             "agent_start",
@@ -231,7 +233,12 @@ mod tests {
             assert!(text.contains(&format!("pi.on(\"{event}\"")), "{event}");
         }
         assert!(text.contains("input.timeout = 86400"));
+        assert!(text.contains("\"__pi-host\""));
+        assert!(!text.contains("__agent-control"));
         assert!(text.contains("pi.sendUserMessage"));
+        assert!(text.contains("pi.sendMessage"));
+        assert!(text.contains("deliverAs: \"steer\""));
+        assert!(text.contains("ctx.mode === \"rpc\""));
         assert!(text.contains("isExternallyControlled()"));
         assert!(text.contains("T3CODE_THREAD_ID"));
         assert!(text.contains("--mode=rpc"));

@@ -1,13 +1,16 @@
-//! One-shot phone messages and native proof that a new turn actually started.
+//! One-shot messages, native delivery receipts and proof of a new turn.
 use super::*;
 use crate::agents::control::{ConsoleMessage, Operation};
 use crate::agents::messenger::{
     AdapterResult, AgentMessenger, DeliveryAdapter, DeliveryOutcome, EffectiveState,
-    MessageRequest, Sender, Transport,
+    MessageRequest, NativeDelivery, Sender, Transport,
 };
 use crate::agents::result::{Observation, TurnOutcome, TurnResult};
+use crate::agents::{codex_cli, grok_rpc};
+use crate::antigravity_desktop::{DeliveryStrategy, LsSendRequest, SurfaceHint};
 use crate::ios::gateway::{AgentEventInfo, InterjectResult};
 use crate::models::FileAttachment;
+use crate::pi_host::{self, PiSendMode};
 use serde_json::{json, Value};
 
 /// The continuation instruction of a failure card. The `--show-last` pointer stays neutral on
@@ -149,9 +152,9 @@ pub(super) async fn watch_codex_cli(state: Arc<ServerState>) {
             observer.close();
         } else {
             for (sid, turn) in candidates {
-                let home = crate::development::session::for_native(AgentKind::Codex, &sid)
-                    .map(|profile| profile.directory)
-                    .unwrap_or_else(crate::paths::codex_dir);
+                let Some(home) = codex_home(&sid) else {
+                    continue;
+                };
                 if let Some(observation) = observer.failed_turn(&home, &sid, &turn).await {
                     apply(
                         &state,
@@ -178,15 +181,57 @@ pub(super) fn operation_id(phone: &str, message: &str) -> String {
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
-/// What the daemon asks of the native message bridges: Cursor Desktop's, and the sidecars of the
-/// Antigravity App. Everything around them (which sessions may be messaged, how a refusal reads,
-/// what the registry does afterwards) is tested against a stand-in, so no test ever reaches a real
-/// Cursor or a real Antigravity.
+/// Capability checks and execution share a backend. Stand-ins opt into each protocol separately.
 #[allow(async_fn_in_trait)]
 pub(super) trait NativeChat {
     /// Whether the session's chat can be messaged at all, judged from files alone (never by
     /// attaching to anything).
     fn available(&self, kind: AgentKind, session_id: &str) -> bool;
+    fn dsh_can_steer(&self) -> bool {
+        false
+    }
+    async fn steer_dsh(
+        &self,
+        _request: &MessageRequest,
+        _text: &str,
+        _owner: Option<u32>,
+    ) -> NativeDelivery {
+        NativeDelivery::NotSent("nativeUnavailable")
+    }
+    fn pi_host_available(&self, _sid: &str) -> bool {
+        false
+    }
+    async fn send_pi_host(&self, _command: pi_host::Command) -> pi_host::Delivery {
+        NativeDelivery::NotSent("nativeUnavailable")
+    }
+    fn antigravity_ls_available(&self, _surface: SurfaceHint) -> bool {
+        false
+    }
+    async fn send_antigravity_ls(&self, _request: LsSendRequest<'_>) -> NativeDelivery {
+        NativeDelivery::NotSent("nativeUnavailable")
+    }
+    fn codex_cli_available(&self, _sid: &str) -> bool {
+        false
+    }
+    async fn send_codex_cli(
+        &self,
+        _request: &MessageRequest,
+        _text: &str,
+        _state: EffectiveState,
+    ) -> codex_cli::CodexCliSend {
+        codex_cli::CodexCliSend::NotSent("nativeUnavailable")
+    }
+    fn grok_rpc_available(&self, _sid: &str) -> bool {
+        false
+    }
+    async fn send_grok_rpc(
+        &self,
+        _request: &MessageRequest,
+        _text: &str,
+        _state: EffectiveState,
+    ) -> grok_rpc::GrokSend {
+        grok_rpc::GrokSend::NotSent("nativeUnavailable")
+    }
     async fn send_cursor(
         &self,
         session_id: &str,
@@ -227,11 +272,148 @@ pub(super) enum AntigravitySend {
 /// The real bridges.
 pub(super) struct LiveChats;
 
+/// The home directory of a sandbox can still be the real account's home.
+fn system_chats_allowed() -> bool {
+    use crate::development::routing::{inherited, TargetKind};
+    !cfg!(test)
+        && inherited().is_ok_and(|target| target.is_none_or(|t| t.kind == TargetKind::System))
+}
+
+fn codex_home(sid: &str) -> Option<std::path::PathBuf> {
+    use crate::development::session;
+    if session::requires_test_profile() {
+        return session::for_native(AgentKind::Codex, sid)
+            .filter(|profile| profile.prepared)
+            .map(|profile| profile.directory);
+    }
+    if !system_chats_allowed() {
+        return None;
+    }
+    // A validated rollout identifies a custom CODEX_HOME without a recursive directory scan.
+    let rollout = crate::agents::session_paths::get(AgentKind::Codex, sid);
+    let home = rollout.as_deref().and_then(|path| {
+        path.ancestors()
+            .find(|dir| dir.ends_with("sessions") || dir.ends_with("archived_sessions"))?
+            .parent()
+    });
+    Some(
+        home.map(ToOwned::to_owned)
+            .unwrap_or_else(crate::paths::codex_dir),
+    )
+}
+
+fn antigravity_surface(rec: &Value) -> SurfaceHint {
+    use crate::agents::antigravity_hook::{surface, Surface};
+    match surface(rec["transcriptPath"].as_str()) {
+        Surface::App => SurfaceHint::App,
+        Surface::Cli => SurfaceHint::Cli,
+        _ => SurfaceHint::Any,
+    }
+}
+
 impl NativeChat for LiveChats {
+    fn dsh_can_steer(&self) -> bool {
+        crate::dsh_host::can_steer(crate::dsh_host::manager())
+    }
+
+    async fn steer_dsh(
+        &self,
+        request: &MessageRequest,
+        text: &str,
+        owner: Option<u32>,
+    ) -> NativeDelivery {
+        use crate::dsh_host::{self, SteerAgentSender};
+        let sender_agent = match &request.sender {
+            Sender::Agent {
+                from_kind,
+                from_session_id,
+                from_title,
+            } => Some(SteerAgentSender {
+                kind: from_kind.as_str().into(),
+                session_id: from_session_id.clone(),
+                title: from_title.clone(),
+            }),
+            _ => None,
+        };
+        dsh_host::steer(
+            dsh_host::manager(),
+            &request.session_id,
+            &request.operation_id,
+            text,
+            &request.attachments,
+            sender_agent,
+            owner,
+            dsh_host::COMMAND_TIMEOUT,
+        )
+        .await
+    }
+
+    fn pi_host_available(&self, sid: &str) -> bool {
+        pi_host::can_deliver(pi_host::manager(), sid)
+    }
+
+    async fn send_pi_host(&self, command: pi_host::Command) -> pi_host::Delivery {
+        pi_host::deliver(pi_host::manager(), command, pi_host::COMMAND_TIMEOUT).await
+    }
+
+    fn antigravity_ls_available(&self, surface: SurfaceHint) -> bool {
+        system_chats_allowed() && crate::antigravity_desktop::has_live_discovery(surface)
+    }
+
+    async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
+        crate::antigravity_desktop::send_ls(request).await
+    }
+
+    fn codex_cli_available(&self, sid: &str) -> bool {
+        codex_home(sid).is_some_and(|home| codex_cli::socket_available(&home))
+    }
+
+    async fn send_codex_cli(
+        &self,
+        request: &MessageRequest,
+        text: &str,
+        state: EffectiveState,
+    ) -> codex_cli::CodexCliSend {
+        let sid = &request.session_id;
+        let Some(home) = codex_home(sid) else {
+            return codex_cli::CodexCliSend::NotSent("nativeUnavailable");
+        };
+        let id = &request.operation_id;
+        if state == EffectiveState::Working {
+            codex_cli::steer_working(&home, sid, id, text, &request.attachments).await
+        } else {
+            codex_cli::send_idle(&home, sid, id, text, &request.attachments).await
+        }
+    }
+
+    fn grok_rpc_available(&self, sid: &str) -> bool {
+        (system_chats_allowed() || crate::development::session::requires_test_profile())
+            && grok_rpc::available(sid)
+    }
+
+    async fn send_grok_rpc(
+        &self,
+        request: &MessageRequest,
+        text: &str,
+        state: EffectiveState,
+    ) -> grok_rpc::GrokSend {
+        let sid = &request.session_id;
+        let id = &request.operation_id;
+        if state == EffectiveState::Working {
+            grok_rpc::steer_working(sid, id, text, &request.attachments).await
+        } else {
+            grok_rpc::send_idle(sid, id, text, &request.attachments).await
+        }
+    }
+
     fn available(&self, kind: AgentKind, session_id: &str) -> bool {
         match kind {
-            AgentKind::Cursor => crate::cursor_desktop::messages_available(session_id),
-            AgentKind::Antigravity => crate::antigravity_desktop::message_available(session_id),
+            AgentKind::Cursor => {
+                system_chats_allowed() && crate::cursor_desktop::messages_available(session_id)
+            }
+            AgentKind::Antigravity => {
+                system_chats_allowed() && crate::antigravity_desktop::message_available(session_id)
+            }
             // Any connected host can resume a session of its own home; which one holds it is
             // found out when the message goes.
             AgentKind::Dsh => crate::dsh_host::can_deliver(crate::dsh_host::manager()),
@@ -380,15 +562,39 @@ pub(super) fn messenger(
     rec: &Value,
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
 ) -> Option<AgentMessenger> {
+    resolve_messenger(state, rec, &LiveChats, has_chat)
+}
+
+pub(super) fn messenger_for(
+    state: &ServerState,
+    rec: &Value,
+    chats: &impl NativeChat,
+) -> Option<AgentMessenger> {
+    resolve_messenger(state, rec, chats, &|kind, sid| chats.available(kind, sid))
+}
+
+fn resolve_messenger(
+    state: &ServerState,
+    rec: &Value,
+    chats: &impl NativeChat,
+    has_chat: &dyn Fn(AgentKind, &str) -> bool,
+) -> Option<AgentMessenger> {
     let kind = AgentKind::parse(rec["kind"].as_str()?)?;
     let sid = rec["sessionId"].as_str()?;
+    if !crate::development::session::native_binding_allowed(kind, sid) {
+        return None;
+    }
     let effective = effective_state(state, rec);
+    let wake = effective.wakes();
+    let live = matches!(effective, EffectiveState::Idle | EffectiveState::Working);
     let legacy_desktop = rec["desktop"]["connected"] == true;
-    let native = effective.wakes()
+    let native = wake
         && match kind {
-            AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh => has_chat(kind, sid),
-            AgentKind::Pi => state.agent_controls.pi_generation(sid).is_some(),
-            AgentKind::Codex => legacy_desktop || crate::codex_desktop::queue_send_available(sid),
+            AgentKind::Cursor | AgentKind::Antigravity => has_chat(kind, sid),
+            AgentKind::Codex => {
+                legacy_desktop
+                    || (system_chats_allowed() && crate::codex_desktop::queue_send_available(sid))
+            }
             _ => false,
         };
     let rex = matches!(effective, EffectiveState::Idle | EffectiveState::Parked)
@@ -398,6 +604,20 @@ pub(super) fn messenger(
         state: effective,
         legacy_desktop,
         native,
+        dsh_send: kind == AgentKind::Dsh && wake && has_chat(kind, sid),
+        dsh_steer: kind == AgentKind::Dsh && !wake && chats.dsh_can_steer(),
+        pi_host: kind == AgentKind::Pi && chats.pi_host_available(sid),
+        pi_legacy_idle: kind == AgentKind::Pi
+            && wake
+            && state.agent_controls.pi_generation(sid).is_some(),
+        antigravity_ls: kind == AgentKind::Antigravity
+            && effective != EffectiveState::WaitingHuman
+            && chats.antigravity_ls_available(antigravity_surface(rec)),
+        codex_cli: kind == AgentKind::Codex
+            && live
+            && !legacy_desktop
+            && chats.codex_cli_available(sid),
+        grok_rpc: kind == AgentKind::Grok && live && chats.grok_rpc_available(sid),
         rex,
         pending: state.agent_controls.pending(kind, sid),
         unavailable: if kind == AgentKind::Codex && crate::codex_desktop::is_desktop_session(rec) {
@@ -455,7 +675,9 @@ fn saved_outcome(state: &ServerState, op: &Operation) -> DeliveryOutcome {
             transport,
             started_control: op.started_control(),
         },
-        "desktopQueued" => DeliveryOutcome::NativeQueued { tier, transport },
+        "desktopQueued" | "accepted" if !op.pending() => {
+            DeliveryOutcome::NativeQueued { tier, transport }
+        }
         "hookQueued" => DeliveryOutcome::HookQueued {
             tier,
             pending: state.interject.pending_count(&op.session_id),
@@ -567,8 +789,9 @@ pub(super) async fn deliver(
     }) else {
         return DeliveryOutcome::rejected("notFound");
     };
-    let target = messenger(state, rec, &|k, id| chats.available(k, id))
-        .expect("matched a registered session");
+    let Some(target) = messenger_for(state, rec, chats) else {
+        return DeliveryOutcome::rejected("notFound");
+    };
     if let Some(expected) = request.expected_result_id.as_deref() {
         if !target.state.wakes() {
             return DeliveryOutcome::rejected("stateChanged");
@@ -577,12 +800,17 @@ pub(super) async fn deliver(
             return DeliveryOutcome::rejected("resultChanged");
         }
     }
-    let effective = target.state;
     let snapshot = &snapshot;
     // The gate protects receipt lookup and initial reservation only. Hook deliveries
     // stay in the queue and never create a pending native operation.
     let outcome = target
         .send(request, &state.interject, |adapter| {
+            let target = &target;
+            let status = if !target.state.wakes() && adapter != Transport::Rex {
+                "steering"
+            } else {
+                "queued"
+            };
             let reservation = if let Some(guard) = guard.take() {
                 let operation = Operation {
                     transport: Some(adapter),
@@ -590,18 +818,13 @@ pub(super) async fn deliver(
                     kind,
                     session_id: sid.clone(),
                     phone_id: request.sender.surface().into(),
-                    generation: (kind == AgentKind::Pi)
+                    generation: (kind == AgentKind::Pi && !target.pi_host)
                         .then(|| store.pi_generation(sid))
                         .flatten(),
                     text: operation_text(request),
                     files: request.attachments.clone(),
                     expected_result_id: request.expected_result_id.clone(),
-                    status: if adapter == Transport::CodexDesktop && !effective.wakes() {
-                        "steering"
-                    } else {
-                        "queued"
-                    }
-                    .into(),
+                    status: status.into(),
                     reason: None,
                     turn_id: None,
                 };
@@ -609,15 +832,14 @@ pub(super) async fn deliver(
                 drop(guard);
                 result
             } else {
-                store.fallback(id, adapter, "queued")
+                store.fallback(id, adapter, status)
             };
             async move {
                 if let Err(error) = reservation {
                     log(&format!("cannot reserve delivery: {error:#}"));
                     return AdapterResult::Unknown;
                 }
-                match deliver_immediate(state, request, chats, adapter, effective, rec, snapshot)
-                    .await
+                match deliver_immediate(state, request, chats, adapter, target, rec, snapshot).await
                 {
                     Ok(op) => match saved_outcome(state, &op) {
                         DeliveryOutcome::Rejected { reason } if reason == "terminalLeftover" => {
@@ -648,13 +870,83 @@ pub(super) async fn deliver(
     outcome
 }
 
+fn pi_command(request: &MessageRequest, text: String, mode: PiSendMode) -> pi_host::Command {
+    let sender_agent = match &request.sender {
+        Sender::Agent {
+            from_kind,
+            from_session_id,
+            from_title,
+        } => Some(pi_host::PiAgentSender {
+            kind: from_kind.as_str().into(),
+            session_id: from_session_id.clone(),
+            title: from_title.clone(),
+        }),
+        _ => None,
+    };
+    pi_host::Command::Send {
+        session_id: request.session_id.clone(),
+        operation_id: request.operation_id.clone(),
+        text,
+        files: request
+            .attachments
+            .iter()
+            .map(|file| pi_host::PiFile {
+                path: file.path.clone(),
+                name: file.name.clone(),
+                is_image: file.is_image,
+            })
+            .collect(),
+        mode,
+        sender_agent,
+    }
+}
+
+fn record_native(state: &ServerState, id: &str, result: NativeDelivery) -> anyhow::Result<()> {
+    let store = &state.agent_controls;
+    match result {
+        NativeDelivery::Delivered => store.confirm_mid_turn(id),
+        NativeDelivery::Accepted => store.finish(id, "accepted", None),
+        NativeDelivery::NotSent(reason) => store.reject(id, reason),
+        NativeDelivery::Unknown => store.finish(id, "unknown", None),
+    }
+}
+
+/// Only the original session's host can confirm a command, including before its reply.
+pub(super) fn host_event(state: &ServerState, kind: AgentKind, sid: &str, id: &str, status: &str) {
+    let store = &state.agent_controls;
+    let Ok(Some(op)) = store.existing(id) else {
+        return;
+    };
+    if op.kind != kind
+        || op.session_id != sid
+        || op.generation.is_some()
+        || !matches!(
+            op.transport,
+            Some(Transport::DshHost | Transport::PiControl)
+        )
+    {
+        return;
+    }
+    match status {
+        "delivered" => {
+            if let Err(error) = store.confirm_mid_turn(id) {
+                log(&format!("cannot confirm host delivery: {error:#}"));
+            }
+        }
+        "started" => {
+            store.started(kind, sid, Some(id), None);
+        }
+        _ => {}
+    }
+}
+
 /// The router has selected exactly one transport. Only the transport can classify submission.
 async fn deliver_immediate(
     state: &Arc<ServerState>,
     request: &MessageRequest,
     chats: &impl NativeChat,
     adapter: Transport,
-    effective: EffectiveState,
+    target: &AgentMessenger,
     rec: &Value,
     snapshot: &Value,
 ) -> anyhow::Result<Operation> {
@@ -662,17 +954,28 @@ async fn deliver_immediate(
     let id = &request.operation_id;
     let kind = request.kind;
     let sid = &request.session_id;
-    let mut text = operation_text(request);
-    if request.reply_context.is_none()
-        && !matches!(adapter, Transport::PiControl | Transport::CodexDesktop)
-    {
+    let effective = target.state;
+    let mid_turn = !effective.wakes();
+    let text_only = matches!(
+        adapter,
+        Transport::Rex
+            | Transport::CursorDesktop
+            | Transport::AntigravityApp
+            | Transport::AntigravityLs
+    ) || (adapter == Transport::DshHost && !mid_turn);
+    let mut text = if !text_only && request.reply_context.is_some() {
+        request.visible_text_with_files(&[])
+    } else {
+        operation_text(request)
+    };
+    if request.reply_context.is_none() && text_only {
         for file in &request.attachments {
             text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
         }
     }
     let owner = rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
-    let mid_turn = adapter == Transport::CodexDesktop && !effective.wakes();
-    if !matches!(adapter, Transport::PiControl | Transport::Rex) && !mid_turn {
+    let legacy_pi = adapter == Transport::PiControl && !target.pi_host;
+    if !legacy_pi && adapter != Transport::Rex && !mid_turn {
         let turn_id =
             (adapter == Transport::AntigravityApp).then(|| uuid::Uuid::new_v4().to_string());
         store.finish(id, "dispatched", turn_id)?;
@@ -693,7 +996,54 @@ async fn deliver_immediate(
             }
             store.reject(id, "terminalUnavailable")?;
         }
-        Transport::PiControl => {} // The extension takes the queued operation on its next poll.
+        Transport::PiControl if legacy_pi => {} // Only the legacy extension polls the journal.
+        Transport::PiControl => {
+            let mode = if mid_turn {
+                PiSendMode::Steer
+            } else {
+                PiSendMode::Idle
+            };
+            let command = pi_command(request, text, mode);
+            record_native(state, id, chats.send_pi_host(command).await)?;
+        }
+        Transport::AntigravityLs => {
+            let result = chats
+                .send_antigravity_ls(LsSendRequest {
+                    session_id: sid,
+                    operation_id: id,
+                    text: &text,
+                    strategy: if mid_turn {
+                        DeliveryStrategy::NextInvocation
+                    } else {
+                        DeliveryStrategy::WhenIdle
+                    },
+                    surface: antigravity_surface(rec),
+                })
+                .await;
+            record_native(state, id, result)?;
+        }
+        Transport::CodexCli => {
+            use codex_cli::CodexCliSend;
+            let result = match chats.send_codex_cli(request, &text, effective).await {
+                CodexCliSend::Delivered { .. } => NativeDelivery::Delivered,
+                CodexCliSend::NativeQueued { .. } => NativeDelivery::Accepted,
+                CodexCliSend::NotSent(reason) => NativeDelivery::NotSent(reason),
+                CodexCliSend::Unknown => NativeDelivery::Unknown,
+            };
+            record_native(state, id, result)?;
+        }
+        Transport::GrokRpc => {
+            use grok_rpc::GrokSend;
+            match chats.send_grok_rpc(request, &text, effective).await {
+                GrokSend::Delivered { turn_id } if !mid_turn => {
+                    store.finish(id, "started", Some(turn_id))?
+                }
+                GrokSend::Delivered { .. } => store.confirm_mid_turn(id)?,
+                GrokSend::NativeQueued { .. } => store.finish(id, "accepted", None)?,
+                GrokSend::NotSent(reason) => store.reject(id, reason)?,
+                GrokSend::Unknown => store.finish(id, "unknown", None)?,
+            }
+        }
         Transport::CodexDesktop => {
             let native = crate::codex_desktop::Operation::Send {
                 id: id.clone(),
@@ -761,11 +1111,16 @@ async fn deliver_immediate(
             AntigravitySend::NotSent => store.reject(id, "nativeUnavailable")?,
             AntigravitySend::Unknown => store.finish(id, "unknown", None)?,
         },
-        Transport::DshHost => match chats.send_dsh(sid, id, &text, owner).await {
-            crate::dsh_host::Delivery::Delivered => {}
-            crate::dsh_host::Delivery::NotSent(reason) => store.reject(id, reason)?,
-            crate::dsh_host::Delivery::Unknown => store.finish(id, "unknown", None)?,
-        },
+        Transport::DshHost if mid_turn => {
+            record_native(state, id, chats.steer_dsh(request, &text, owner).await)?;
+        }
+        Transport::DshHost => {
+            let result = chats.send_dsh(sid, id, &text, owner).await;
+            // A queued DSH prompt is proven by its own TurnStart.
+            if result != NativeDelivery::Delivered {
+                record_native(state, id, result)?;
+            }
+        }
         Transport::Lossless | Transport::Deny => unreachable!("hook transports use the queue"),
     }
     broadcast_agents_state(state);
@@ -773,6 +1128,11 @@ async fn deliver_immediate(
         if let Some(session) = crate::codex_desktop::shared().session(sid) {
             observe_desktop(state, sid, &session);
         }
+    }
+    if mid_turn {
+        return store
+            .existing(id)?
+            .ok_or_else(|| anyhow::anyhow!("control receipt disappeared"));
     }
     store.wait_for_submission(id, start_window(kind)).await
 }
@@ -861,7 +1221,13 @@ pub(super) fn claim_turn_start(
     {
         return;
     }
-    if let Some(operation) = state.agent_controls.awaiting_start(kind, session_id) {
+    // Only Rex and the App sidecar reserve a turn id at dispatch. A manual turn during
+    // LS discovery or Grok's session lookup does not acknowledge the pending RPC.
+    if let Some(operation) = state
+        .agent_controls
+        .awaiting_start(kind, session_id)
+        .filter(|operation| operation.turn_id.is_some())
+    {
         observation.control_operation_id = Some(operation.id);
         if kind == AgentKind::Antigravity || observation.turn_id.is_none() {
             observation.turn_id = operation.turn_id;
@@ -1226,6 +1592,8 @@ mod tests {
     /// The native chats, existing only in the test: they record what they are asked to send and
     /// answer with whatever the test queued. Nothing here can reach a real Cursor or Antigravity.
     struct Chat {
+        native: Option<NativeDelivery>,
+        calls: StdMutex<Vec<(Call, String)>>,
         exists: bool,
         reply: StdMutex<Option<MessageResult>>,
         sent: StdMutex<Vec<(String, String, String)>>,
@@ -1239,12 +1607,23 @@ mod tests {
         dsh_sent: StdMutex<Vec<DshSent>>,
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum Call {
+        DshSteer,
+        Pi(PiSendMode),
+        Antigravity(DeliveryStrategy, SurfaceHint),
+        Codex(EffectiveState),
+        Grok(EffectiveState),
+    }
+
     /// One message put to a DeepSeek Harness host: session, operation, text, owner process.
     type DshSent = (String, String, String, Option<u32>);
 
     impl Chat {
         fn new(exists: bool, reply: Option<MessageResult>) -> Self {
             Self {
+                native: None,
+                calls: Default::default(),
                 exists,
                 reply: StdMutex::new(reply),
                 sent: Default::default(),
@@ -1255,6 +1634,16 @@ mod tests {
                 dsh_reply: StdMutex::new(None),
                 dsh_sent: Default::default(),
             }
+        }
+        fn native(answer: NativeDelivery) -> Self {
+            Self {
+                native: Some(answer),
+                ..Self::new(false, None)
+            }
+        }
+        fn record(&self, via: Call, text: &str) -> NativeDelivery {
+            self.calls.lock().unwrap().push((via, text.into()));
+            self.native.expect("unexpected native send")
         }
         fn antigravity(mut self, exists: bool, reply: Option<AntigravitySend>) -> Self {
             self.antigravity_exists = exists;
@@ -1278,6 +1667,82 @@ mod tests {
     }
 
     impl NativeChat for Chat {
+        fn dsh_can_steer(&self) -> bool {
+            self.native.is_some()
+        }
+        async fn steer_dsh(
+            &self,
+            _: &MessageRequest,
+            text: &str,
+            _: Option<u32>,
+        ) -> NativeDelivery {
+            self.record(Call::DshSteer, text)
+        }
+
+        fn pi_host_available(&self, _: &str) -> bool {
+            self.native.is_some()
+        }
+        async fn send_pi_host(&self, command: pi_host::Command) -> NativeDelivery {
+            let pi_host::Command::Send { mode, text, .. } = command else {
+                panic!("expected a message")
+            };
+            self.record(Call::Pi(mode), &text)
+        }
+
+        fn antigravity_ls_available(&self, _: SurfaceHint) -> bool {
+            self.native.is_some()
+        }
+        async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
+            self.record(
+                Call::Antigravity(request.strategy, request.surface),
+                request.text,
+            )
+        }
+
+        fn codex_cli_available(&self, _: &str) -> bool {
+            self.native.is_some()
+        }
+        async fn send_codex_cli(
+            &self,
+            _: &MessageRequest,
+            text: &str,
+            state: EffectiveState,
+        ) -> codex_cli::CodexCliSend {
+            use codex_cli::CodexCliSend;
+            match self.record(Call::Codex(state), text) {
+                NativeDelivery::Delivered => CodexCliSend::Delivered {
+                    turn_id: "active".into(),
+                },
+                NativeDelivery::Accepted => CodexCliSend::NativeQueued {
+                    queue_id: "queued".into(),
+                },
+                NativeDelivery::Unknown => CodexCliSend::Unknown,
+                NativeDelivery::NotSent(reason) => CodexCliSend::NotSent(reason),
+            }
+        }
+
+        fn grok_rpc_available(&self, _: &str) -> bool {
+            self.native.is_some()
+        }
+        async fn send_grok_rpc(
+            &self,
+            _: &MessageRequest,
+            text: &str,
+            state: EffectiveState,
+        ) -> grok_rpc::GrokSend {
+            use grok_rpc::GrokSend;
+            match self.record(Call::Grok(state), text) {
+                NativeDelivery::Delivered => GrokSend::Delivered {
+                    turn_id: "turn".into(),
+                },
+                NativeDelivery::Accepted => GrokSend::NativeQueued {
+                    turn_id: "queued".into(),
+                },
+                NativeDelivery::Unknown => GrokSend::Unknown,
+                NativeDelivery::NotSent(reason) => GrokSend::NotSent(reason),
+            }
+        }
+
         fn available(&self, kind: AgentKind, _session_id: &str) -> bool {
             match kind {
                 AgentKind::Cursor => self.exists,
@@ -1340,6 +1805,203 @@ mod tests {
 
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         super::super::test_state(directory)
+    }
+
+    #[tokio::test]
+    async fn native_steers_return_without_a_turn_start_and_replay_the_actual_receipt() {
+        use crate::agents::messenger::DeliveryTier::*;
+        use AgentKind::*;
+        use EffectiveState::{Parked, Working};
+        use NativeDelivery::*;
+        for (kind, phase, transport, call) in [
+            (Dsh, Working, "dshHost", Call::DshSteer),
+            (Pi, Working, "piControl", Call::Pi(PiSendMode::Steer)),
+            (
+                Antigravity,
+                Working,
+                "antigravityLs",
+                Call::Antigravity(DeliveryStrategy::NextInvocation, SurfaceHint::Cli),
+            ),
+            (
+                Antigravity,
+                Parked,
+                "antigravityLs",
+                Call::Antigravity(DeliveryStrategy::NextInvocation, SurfaceHint::Cli),
+            ),
+            (Codex, Working, "codexCli", Call::Codex(Working)),
+            (Grok, Working, "grokRpc", Call::Grok(Working)),
+        ] {
+            for answer in [Delivered, Accepted, NotSent("nativeUnavailable"), Unknown] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let sid = "session";
+                state
+                    .agents
+                    .apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 0);
+                if kind == Antigravity {
+                    state.agents.set_transcript_path(
+                        kind,
+                        sid,
+                        "/example/antigravity-cli/brain/session/log".into(),
+                    );
+                }
+                if phase == Parked {
+                    state.antigravity_trees.park_for_test(sid);
+                }
+                let chat = Chat::native(answer);
+                let request =
+                    MessageRequest::new(kind, sid, Sender::human("console"), "keep going", vec![]);
+                let outcome = deliver(&state, &request, &chat).await;
+                let expected = match answer {
+                    Delivered => DeliveryOutcome::Delivered {
+                        tier: NativeProtocol,
+                        transport,
+                        started_control: None,
+                    },
+                    Accepted => DeliveryOutcome::NativeQueued {
+                        tier: NativeProtocol,
+                        transport,
+                    },
+                    NotSent(_) => DeliveryOutcome::HookQueued {
+                        tier: if matches!(kind, Pi | Dsh) {
+                            HookDeny
+                        } else {
+                            LosslessHook
+                        },
+                        pending: 1,
+                    },
+                    Unknown => DeliveryOutcome::Unknown {
+                        tier: NativeProtocol,
+                        transport,
+                    },
+                };
+                assert_eq!(outcome, expected, "{kind:?} {phase:?} {answer:?}");
+                assert_eq!(deliver(&state, &request, &chat).await, expected);
+                let calls = chat.calls.lock().unwrap();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].0, call);
+                assert_eq!(calls[0].1, request.text);
+                assert_eq!(
+                    state.interject.pending_count(sid),
+                    usize::from(matches!(answer, NotSent(_)))
+                );
+                assert!(!state.agent_controls.pending(kind, sid));
+                assert!(state.agent_controls.awaiting_start(kind, sid).is_none());
+                let restarted =
+                    crate::agents::control::ControlStore::new(dir.path().join("controls"));
+                let receipt = restarted.existing(&request.operation_id).unwrap().unwrap();
+                assert_eq!(saved_outcome(&state, &receipt), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_protocols_keep_native_modes_and_agent_attribution() {
+        use AgentKind::*;
+        for (kind, call) in [
+            (Pi, Call::Pi(PiSendMode::Idle)),
+            (
+                Antigravity,
+                Call::Antigravity(DeliveryStrategy::WhenIdle, SurfaceHint::App),
+            ),
+            (Codex, Call::Codex(EffectiveState::Idle)),
+            (Grok, Call::Grok(EffectiveState::Idle)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            state
+                .agents
+                .apply_event(kind, LifecycleEvent::SessionStart, "s", None, None, 0);
+            if kind == Antigravity {
+                state.agents.set_transcript_path(
+                    kind,
+                    "s",
+                    "/example/antigravity/brain/s/log".into(),
+                );
+            }
+            let chat = Chat::native(NativeDelivery::Accepted);
+            let request = MessageRequest::new(
+                kind,
+                "s",
+                Sender::Agent {
+                    from_kind: Claude,
+                    from_session_id: "source-123".into(),
+                    from_title: Some("Review".into()),
+                },
+                "review",
+                vec![],
+            );
+            let outcome = deliver(&state, &request, &chat).await;
+            assert!(
+                matches!(outcome, DeliveryOutcome::NativeQueued { .. }),
+                "{kind:?}: {outcome:?}"
+            );
+            assert_eq!(
+                *chat.calls.lock().unwrap(),
+                [(
+                    call,
+                    "[Message from Agent claude:source-1 (Review)]\nreview".into()
+                )]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn visible_replies_preserve_quote_and_files_with_no_hook_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Antigravity;
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 0);
+        let chat = Chat::native(NativeDelivery::Delivered);
+        let mut request = MessageRequest::new(
+            kind,
+            "s",
+            Sender::human("popup"),
+            "see proof",
+            vec![FileAttachment {
+                name: "proof.png".into(),
+                path: "/tmp/proof.png".into(),
+                size: 42,
+                is_image: true,
+            }],
+        );
+        request.reply_context = Some(crate::agents::interject::InterjectReply::new(
+            None,
+            "original note",
+            vec![],
+        ));
+        request.allow_wake = false;
+        let outcome = deliver(&state, &request, &chat).await;
+        assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
+        let text = &chat.calls.lock().unwrap()[0].1;
+        assert!(text.contains("original note") && text.contains("see proof"));
+        assert_eq!(text.matches("/tmp/proof.png").count(), 1);
+        assert!(!text.contains("[USER INTERJECTION]"));
+        request.sender = Sender::Agent {
+            from_kind: AgentKind::Codex,
+            from_session_id: "source".into(),
+            from_title: None,
+        };
+        let text = request.visible_text_with_files(&[]);
+        assert!(text.starts_with("[Message from Agent codex:source]"));
+        assert!(!text.contains("/tmp/proof.png"));
+        let command = pi_command(&request, text, PiSendMode::Steer);
+        let pi_host::Command::Send {
+            files,
+            sender_agent: Some(sender),
+            ..
+        } = command
+        else {
+            panic!()
+        };
+        assert!(files[0].is_image);
+        assert_eq!(files[0].path, request.attachments[0].path);
+        assert_eq!(
+            (sender.kind.as_str(), sender.session_id.as_str()),
+            ("codex", "source")
+        );
     }
 
     #[cfg(unix)]
@@ -1795,7 +2457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_sent_to_a_working_dsh_session_or_when_no_host_is_connected() {
+    async fn a_send_only_dsh_host_cannot_steer_and_a_missing_host_cannot_wake() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
         for event in [LifecycleEvent::SessionStart, LifecycleEvent::TurnStart] {
@@ -1820,7 +2482,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dsh_session_is_looked_up_only_when_it_is_idle_or_ended() {
+    fn dsh_send_capability_is_looked_up_only_when_idle_or_ended() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
         let working = json!({"kind":"dsh","sessionId":"w","state":"working"});
@@ -2083,6 +2745,49 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_turn_cannot_confirm_a_pending_native_rpc() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        for (kind, transport) in [
+            (AgentKind::Antigravity, Transport::AntigravityLs),
+            (AgentKind::Grok, Transport::GrokRpc),
+        ] {
+            let id = operation_id("mac-console", kind.as_str());
+            let store = &state.agent_controls;
+            store
+                .begin(Operation {
+                    transport: Some(transport),
+                    id: id.clone(),
+                    kind,
+                    session_id: "s".into(),
+                    phone_id: "mac-console".into(),
+                    generation: None,
+                    text: "hello".into(),
+                    files: vec![],
+                    expected_result_id: None,
+                    status: "queued".into(),
+                    reason: None,
+                    turn_id: None,
+                })
+                .unwrap();
+            store.finish(&id, "dispatched", None).unwrap();
+            let mut observation = Observation {
+                turn_id: Some("manual".into()),
+                ..Observation::default()
+            };
+            claim_turn_start(
+                &state,
+                kind,
+                "s",
+                LifecycleEvent::TurnStart,
+                &mut observation,
+            );
+            assert_eq!(observation.control_operation_id, None);
+            assert_eq!(observation.turn_id.as_deref(), Some("manual"));
+        }
+    }
+
+    #[test]
     fn only_antigravity_turn_starts_are_matched_to_a_waiting_message() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
@@ -2126,8 +2831,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_sent_to_a_working_antigravity_conversation_or_to_one_the_app_does_not_own()
-    {
+    async fn the_antigravity_sidecar_only_wakes_conversations_the_app_owns() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
         for event in [LifecycleEvent::SessionStart, LifecycleEvent::TurnStart] {
@@ -2153,7 +2857,7 @@ mod tests {
     }
 
     #[test]
-    fn an_antigravity_conversation_is_looked_up_only_when_it_is_idle_or_ended() {
+    fn the_antigravity_sidecar_is_looked_up_only_when_idle_or_ended() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
         let working = json!({"kind":"antigravity","sessionId":"w","state":"working"});
@@ -2913,6 +3617,52 @@ mod tests {
                 0,
             );
             state.antigravity_trees.park_for_test("ag");
+        }
+
+        #[tokio::test]
+        async fn only_a_definite_ls_refusal_can_reach_a_parked_terminal() {
+            for (answer, fallback) in [
+                (NativeDelivery::NotSent("stateChanged"), true),
+                (NativeDelivery::Unknown, false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                parked_conversation(&state);
+                let chat = Chat::native(answer);
+                let rex = fake::install(Some(Script::new(submitted()).on_enter({
+                    let state = state.clone();
+                    move || turn_starts(&state, AgentKind::Antigravity, "ag", None)
+                })));
+                let request = MessageRequest::new(
+                    AgentKind::Antigravity,
+                    "ag",
+                    Sender::human("console"),
+                    "continue",
+                    vec![],
+                );
+                let outcome = deliver(&state, &request, &chat).await;
+                if fallback {
+                    assert!(matches!(
+                        outcome,
+                        DeliveryOutcome::Delivered {
+                            transport: "rexTerminal",
+                            ..
+                        }
+                    ));
+                } else {
+                    assert!(matches!(
+                        outcome,
+                        DeliveryOutcome::Unknown {
+                            transport: "antigravityLs",
+                            ..
+                        }
+                    ));
+                }
+                assert_eq!(deliver(&state, &request, &chat).await, outcome);
+                assert_eq!(chat.calls.lock().unwrap().len(), 1);
+                assert_eq!(rex.typed().len(), usize::from(fallback));
+                assert_eq!(state.interject.pending_count("ag"), 0);
+            }
         }
 
         #[tokio::test]

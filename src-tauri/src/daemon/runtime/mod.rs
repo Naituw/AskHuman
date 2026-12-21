@@ -61,6 +61,7 @@ mod live_update;
 #[cfg(target_os = "macos")]
 mod macos_gui;
 pub(super) mod notes;
+mod pi_link;
 mod select;
 mod session_edit;
 mod subs;
@@ -1956,6 +1957,7 @@ enum Control {
     /// The resident child of a DeepSeek Harness host checked in: the connection stays and carries
     /// its commands and results (not a keepalive).
     DshHost(crate::dsh_host::CheckIn),
+    PiHost(crate::pi_host::CheckIn),
     LegacyComposer,
     StopGateHold(tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>),
     PassiveClosed,
@@ -2121,6 +2123,7 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
             antigravity_link::handle_sidecar(reader, w, &state, check_in).await
         }
         Control::DshHost(check_in) => dsh_link::handle_host(reader, w, &state, check_in).await,
+        Control::PiHost(check_in) => pi_link::handle_host(reader, w, &state, check_in).await,
         Control::LegacyComposer => handle_interject_composer(reader, w, &state).await,
         Control::StopGateHold(rx) => handle_stop_gate_hold(reader, w, &state, rx).await,
         Control::Closed | Control::PassiveClosed => {}
@@ -2238,6 +2241,10 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 frame: crate::dsh_host::Up::CheckIn(check_in),
             } => return Control::DshHost(check_in),
             ClientMsg::DshHost { .. } => {}
+            ClientMsg::PiHost {
+                frame: crate::pi_host::Up::CheckIn(check_in),
+            } => return Control::PiHost(check_in),
+            ClientMsg::PiHost { .. } => {}
             ClientMsg::AgentMessage { message } => {
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
@@ -3631,23 +3638,38 @@ async fn handle_pi_title_signal(
     signal: &crate::agents::control::PiTitleSignal,
     reply: &mut crate::agents::control::ControlReply,
 ) {
-    use crate::agents::{control::PiTitleSignal, native_title, session_titles};
+    use crate::agents::control::PiTitleSignal;
     let kind = AgentKind::Pi;
     match signal {
         PiTitleSignal::Ready => {
-            let cfg = &state.config.lock().unwrap().session_title;
-            reply.rename = native_title::take_pi_title(sid, cfg.enabled() && cfg.sync_native);
+            if !crate::pi_host::manager().has_live(sid) {
+                reply.rename = take_pi_title(state, sid);
+            }
         }
         PiTitleSignal::Applied { title } => {
             confirm_native_title(state, kind, sid, title);
         }
         PiTitleSignal::Protected { title, name } => {
-            if session_titles::get(kind, sid).as_ref() == Some(title) {
-                if let Some(name) = session_titles::normalize_native(name) {
-                    session_titles::clear(kind, sid);
-                    publish_manual_title(state, kind, sid.to_owned(), name).await;
-                }
-            }
+            protect_pi_title(state, sid, title, name).await;
+        }
+    }
+}
+
+fn take_pi_title(state: &ServerState, sid: &str) -> Option<crate::agents::control::PiRename> {
+    let enabled = {
+        let cfg = &state.config.lock().unwrap().session_title;
+        cfg.enabled() && cfg.sync_native
+    };
+    crate::agents::native_title::take_pi_title(sid, enabled)
+}
+
+async fn protect_pi_title(state: &Arc<ServerState>, sid: &str, title: &str, name: &str) {
+    use crate::agents::session_titles;
+    let kind = AgentKind::Pi;
+    if session_titles::get(kind, sid).as_deref() == Some(title) {
+        if let Some(name) = session_titles::normalize_native(name) {
+            session_titles::clear(kind, sid);
+            publish_manual_title(state, kind, sid.to_owned(), name).await;
         }
     }
 }
@@ -3898,7 +3920,7 @@ fn start_native_write(
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let outcome = state.native_titles.write(request.clone()).await;
-        finish_native_write(&state, &request, &outcome);
+        finish_native_write(&state, &request, &outcome).await;
     });
     true
 }
@@ -3916,8 +3938,8 @@ fn confirm_native_title(state: &ServerState, kind: AgentKind, sid: &str, title: 
 /// Record what the Agent made of a title written to it, in the daemon log and, when the Agent
 /// shows the title now, in the title store: the Agent's own name is then the explicit title, no
 /// rename of the person's.
-fn finish_native_write(
-    state: &ServerState,
+async fn finish_native_write(
+    state: &Arc<ServerState>,
     request: &crate::agents::native_title::Request,
     outcome: &crate::agents::native_title::Outcome,
 ) {
@@ -3934,6 +3956,7 @@ fn finish_native_write(
             confirm_native_title(state, kind, sid, title);
             line("written into the Agent".into());
         }
+        Outcome::Protected(name) => protect_pi_title(state, sid, title, name).await,
         Outcome::Queued => line("queued for the Agent's next message".into()),
         Outcome::Skipped(reason) => line(format!("not written: {reason}")),
         Outcome::Failed(reason) => line(format!("write failed: {reason}")),

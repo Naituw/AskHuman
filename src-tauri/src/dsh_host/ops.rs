@@ -218,6 +218,7 @@ mod tests {
     fn able() -> Abilities {
         Abilities {
             send: true,
+            steer: true,
             create: true,
             catalog: true,
             title: true,

@@ -187,7 +187,7 @@ function fullServices(dir, record) {
   };
 }
 
-async function startHost(t, { config = {}, services, withServices = true, bridgeScript = [], failCreates = 0 } = {}) {
+async function startHost(t, { config = {}, services, withServices = true, withAgents = true, bridgeScript = [], failCreates = 0 } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plugin-test-')));
   const executable = path.join(dir, 'AskHuman');
   fs.writeFileSync(executable, fakeAskHumanSource(dir), { mode: 0o755 });
@@ -215,6 +215,7 @@ async function startHost(t, { config = {}, services, withServices = true, bridge
   fs.writeFileSync(pluginFile, fs.readFileSync(TEMPLATE, 'utf8').replace(CONFIG_TOKEN, JSON.stringify(pluginConfig)));
   const plugin = await import(`${pathToFileURL(pluginFile).href}?run=${++importCounter}`);
   const ctx = makeCtx(services ?? (withServices ? fullServices(dir, record) : {}));
+  if (!withAgents) delete ctx.agents;
   plugin.apply(ctx);
   t.after(async () => {
     ctx.dispose();
@@ -380,6 +381,8 @@ test('CLI mode exempts standalone non-blocking AskHuman commands from the human 
     'AskHuman --show-last',
     'AskHuman --no-reply "Status update"',
     'AskHuman daemon status',
+    'AskHuman __dsh-host',
+    'AskHuman __pi-host',
     'AskHuman doctor',
     'AskHuman help',
     'AskHuman HELP todo',
@@ -632,12 +635,13 @@ test('the host checks in with what it can do, found by looking at the host', asy
   assert.equal(hello.pid, process.pid);
   assert.equal(hello.profile, 'web');
   assert.equal(hello.home, path.join(host.dir, 'dsh-home'));
-  assert.deepEqual(hello.abilities, { send: true, create: true, catalog: true, title: true, missing: [] });
+  assert.deepEqual(hello.abilities, { send: true, steer: true, create: true, catalog: true, title: true, missing: [] });
   assert.match(hello.id, /^[0-9a-f-]{36}$/);
 
   const bare = await startHost(t, { withServices: false });
   const bareHello = await waitFor(() => bare.bridge().find((frame) => frame.type === 'hello'), 'the hello frame of a host without services');
   assert.equal(bareHello.abilities.send, false);
+  assert.equal(bareHello.abilities.steer, true);
   assert.equal(bareHello.abilities.create, false);
   assert.equal(bareHello.abilities.catalog, false);
   assert.equal(bareHello.abilities.title, false);
@@ -645,6 +649,11 @@ test('the host checks in with what it can do, found by looking at the host', asy
   assert.match(bareHello.abilities.missing[0], /^send:/);
   assert.match(bareHello.abilities.missing[1], /^catalog:/);
   assert.match(bareHello.abilities.missing[2], /^title:/);
+
+  const limited = await startHost(t, { withServices: false, withAgents: false });
+  const { abilities } = await waitFor(() => limited.bridge()[0], 'hello without agent lookup');
+  assert.equal(abilities.steer, false);
+  assert.ok(abilities.missing.some((reason) => reason.startsWith('steer:')));
 });
 
 test('a session is renamed through the host, and what the host cannot do is told with a code word', async (t) => {
@@ -741,6 +750,119 @@ test('commands that are malformed or unsupported are refused with a code word, n
   assert.equal(outcomes.c4.code, 'unsupported');
   assert.equal(host.record.creates.length, 0);
   assert.equal(host.record.prompts.length, 0);
+});
+
+const steerFrame = (operationId, extra = {}) => ({
+  type: 'run',
+  commandId: operationId,
+  command: { kind: 'steer', sessionId: 'live', operationId, text: 'Keep going', ...extra },
+});
+
+test('steering admits native images and staged files and confirms only the matching RPC', async (t) => {
+  const host = await startHost(t, {
+    bridgeScript(workspace) {
+      const files = ['screen.PNG', 'notes.txt'].map((name, i) => {
+        const file = path.join(workspace, name);
+        fs.writeFileSync(file, name);
+        return { path: file, name, isImage: i === 0 };
+      });
+      return [steerFrame('op-image', { files })];
+    },
+  });
+  const agent = host.agent({ id: 'live' });
+  host.ctx.fileUploads = {
+    async upload(target, request, signal) {
+      assert.equal(target, agent);
+      assert.deepEqual(request, { name: 'notes.txt', data: Buffer.from('notes.txt').toString('base64') });
+      assert.ok(signal instanceof AbortSignal);
+      return { receiptId: 'receipt-1' };
+    },
+  };
+  assert.deepEqual((await waitFor(() => host.done()[0], 'steer admission')).outcome, { ok: true, data: { accepted: true } });
+  assert.deepEqual(host.record.prompts, [{
+    requestId: 'op-image', sessionId: 'live', mode: 'steer',
+    content: [
+      { type: 'text', text: 'Keep going' },
+      { type: 'image', mediaType: 'image/png', name: 'screen.PNG', data: Buffer.from('screen.PNG').toString('base64') },
+      { type: 'file', receiptId: 'receipt-1' },
+    ],
+  }]);
+  for (const [id, rpcId] of [['live', 'other'], ['other', 'op-image'], ['live', 'op-image'], ['live', 'op-image']]) {
+    await host.emit('session/event', { id }, { type: 'user/message', data: { id: 'msg', source: { kind: 'user', rpcId } } });
+  }
+  const confirmations = () => host.bridge().filter((frame) => frame.type === 'steerConfirmed');
+  await waitFor(() => confirmations()[0], 'RPC confirmation');
+  assert.deepEqual(confirmations(), [{ type: 'steerConfirmed', sessionId: 'live', operationId: 'op-image' }]);
+});
+
+test('a lost steer reply stays uncertain until the matching message arrives', async (t) => {
+  const host = await startHost(t, {
+    services: { sessionController: { async prompt() { throw new Error('prompt timed out'); } } },
+    bridgeScript: [steerFrame('late')],
+  });
+  const reply = await waitFor(() => host.done()[0], 'steer reply');
+  assert.equal(reply.outcome.code, 'unknown');
+  await host.emit('session/event', { id: 'live' }, { type: 'user/message', data: { id: 'late' } });
+  const confirmation = await waitFor(() => host.bridge().find((frame) => frame.type === 'steerConfirmed'), 'late confirmation');
+  assert.equal(confirmation.operationId, 'late');
+});
+
+test('a controller without uploads gets local file paths with the text', async (t) => {
+  const host = await startHost(t, {
+    bridgeScript: [steerFrame('op-file', { files: [{ path: '/tmp/a', name: 'a', isImage: false }] })],
+  });
+  host.agent({ id: 'live' });
+  await waitFor(() => host.done()[0], 'file admission');
+  assert.deepEqual(host.record.prompts[0].content, [{ type: 'text', text: 'Keep going\n\nFiles:\n/tmp/a' }]);
+});
+
+test('headless steering targets only a live agent and includes local file paths', async (t) => {
+  const host = await startHost(t, {
+    withServices: false,
+    bridgeScript: [
+      steerFrame('op-human', { files: [{ path: '/tmp/a', name: 'a', isImage: false }] }),
+      steerFrame('op-missing', { sessionId: 'missing' }),
+    ],
+  });
+  const agent = host.agent({ id: 'live' });
+  await waitFor(() => host.done().length === 2, 'headless replies');
+  assert.equal(host.done().find((f) => f.commandId === 'op-missing').outcome.code, 'sessionNotFound');
+  assert.deepEqual(agent.steered, [{
+    id: 'op-human', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep going\n\nFiles:\n/tmp/a' }],
+  }]);
+});
+
+test('agent steering preserves identity and transcript text even when a controller exists', async (t) => {
+  const host = await startHost(t, {
+    bridgeScript: [
+      steerFrame('relay', { senderAgent: { kind: 'dsh', sessionId: 'origin' } }),
+      steerFrame('external', {
+        senderAgent: { kind: 'codex', sessionId: 'abcdef1234', title: 'Build' },
+        text: '[Message from Agent codex:abcdef12 (Build)]\nCheck this',
+      }),
+    ],
+  });
+  const agent = host.agent({ id: 'live' });
+  await host.emit('agent/created', { agent, source: 'resume' });
+  await waitFor(() => host.done().length === 2, 'agent replies');
+  assert.deepEqual(host.record.prompts, []);
+  assert.deepEqual(agent.steered[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: 'origin' });
+  assert.deepEqual(agent.steered[1].source, { kind: 'askhuman-agent', fromKind: 'codex', fromSessionId: 'abcdef1234' });
+  for (const data of agent.steered) await host.emit('session/event', agent.session, { type: 'user/message', data });
+  await waitFor(() => host.bridge().filter((f) => f.type === 'steerConfirmed').length === 2, 'message confirmations');
+  const rows = jsonLines(path.join(host.dir, 'transcripts', 'live.jsonl'));
+  assert.deepEqual(rows.map((row) => [row.uuid, row.message.content[0].text]), [
+    ['relay', '[Message from Agent dsh:origin]\nKeep going'],
+    ['external', '[Message from Agent codex:abcdef12 (Build)]\nCheck this'],
+  ]);
+});
+
+test('malformed steers never reach the controller', async (t) => {
+  const invalid = [{ sessionId: 'bad id' }, { operationId: null }, { text: 'a\0b' }, { files: [{}] }, { senderAgent: { kind: 'dsh' } }];
+  const host = await startHost(t, { bridgeScript: invalid.map((extra, i) => steerFrame('bad-' + i, extra)) });
+  await waitFor(() => host.done().length === invalid.length, 'invalid replies');
+  assert.ok(host.done().every((frame) => frame.outcome.code === 'invalid'));
+  assert.deepEqual(host.record.prompts, []);
 });
 
 test('a message to a session is put into it, and its next turn names the operation', async (t) => {

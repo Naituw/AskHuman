@@ -76,6 +76,8 @@ pub enum Outcome {
     Written,
     /// The title waits for the Agent to take it up itself.
     Queued,
+    /// Pi preserved a name the person chose.
+    Protected(String),
     /// There was nothing to write into (the app is closed, the session is not the Agent's own).
     Skipped(String),
     Failed(String),
@@ -101,7 +103,8 @@ impl Writer for SystemWriter {
         match request.kind {
             AgentKind::Cursor => cursor(&request).await,
             AgentKind::Codex => codex(request).await,
-            AgentKind::Claude | AgentKind::Pi => queue_for_agent(request).await,
+            AgentKind::Claude => queue_for_agent(request).await,
+            AgentKind::Pi => pi(crate::pi_host::manager(), request).await,
             AgentKind::Dsh => dsh(crate::dsh_host::manager(), &request).await,
             AgentKind::Antigravity => Outcome::Skipped("the command writes it itself".into()),
             AgentKind::Grok => super::grok_title::write(request).await,
@@ -210,11 +213,37 @@ async fn codex(request: Request) -> Outcome {
     }
 }
 
+async fn pi(manager: &crate::pi_host::Manager, request: Request) -> Outcome {
+    use crate::pi_host::{self, RenameOutcome};
+    let sid = &request.session_id;
+    if pi_host::can_deliver(manager, sid) {
+        let Some(entry) = super::session_titles::get_entry(AgentKind::Pi, sid)
+            .filter(|entry| entry.title == request.title)
+        else {
+            return Outcome::Skipped("the title was changed or cleared".into());
+        };
+        match pi_host::rename(
+            manager,
+            sid,
+            &request.title,
+            entry.native_synced_title,
+            pi_host::COMMAND_TIMEOUT,
+        )
+        .await
+        {
+            RenameOutcome::Applied => return Outcome::Written,
+            RenameOutcome::Protected(name) => return Outcome::Protected(name),
+            RenameOutcome::Failed(reason) => return Outcome::Failed(reason),
+            RenameOutcome::Skipped => {}
+        }
+    }
+    queue_for_agent(request).await
+}
+
 async fn queue_for_agent(request: Request) -> Outcome {
     let queued = tokio::task::spawn_blocking(move || {
         let active = if request.kind == AgentKind::Pi {
-            let extension = crate::integrations::pi_extension::status();
-            extension.lifecycle || extension.stop
+            crate::pi_host::enabled(&request.session_id)
         } else {
             crate::integrations::agent_lifecycle::tracking_installed(AgentKind::Claude)
         };
@@ -329,7 +358,7 @@ fn discard_in(dir: &Path, kind: AgentKind, session_id: &str) {
     }
 }
 
-/// Only a regular poll from a title-aware Pi extension can take a queued name.
+/// Check-in and legacy polls claim from the same outbox.
 pub(crate) fn take_pi_title(session_id: &str, enabled: bool) -> Option<super::control::PiRename> {
     let dir = crate::paths::native_title_outbox_dir();
     take_pi_title_in(&dir, session_id, enabled, now_ms())

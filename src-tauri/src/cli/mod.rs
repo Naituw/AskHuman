@@ -784,6 +784,7 @@ pub fn dispatch() {
         "__dsh-host" => {
             exit(crate::dsh_host::bridge_main(&argv[2..]));
         }
+        "__pi-host" => exit(crate::pi_host::bridge_main(&argv[2..])),
         "__ask-question-hook" => {
             crate::ask_question::run(argv.get(2).map(String::as_str));
             exit(0);

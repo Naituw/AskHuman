@@ -2050,11 +2050,12 @@ export default {
     },
     hosts: {
       title: "已连接的 DeepSeek Harness（{n}）",
-      hint: "每一项都是一个正在运行、AskHuman 插件已连上的 dsh web、桌面 App 或 dsh headless。AskHuman 会请它把你的消息送进会话、创建任务、列出模型和项目、给会话命名；某个宿主做不到的事会写在它下面，只会关闭那一项功能。",
+      hint: "每一项都是一个正在运行、AskHuman 插件已连上的 dsh web、桌面 App 或 dsh headless。AskHuman 会请它把你的消息送进会话、在运行中插话、创建任务、列出模型和项目、给会话命名；某个宿主做不到的事会写在它下面，只会关闭那一项功能。",
       none: "当前没有已连接的宿主。打开 dsh web 或桌面 App 即可，插件会在它启动时自动连上。",
       process: "进程 {pid}",
       version: "版本 {version}",
       send: "可发送消息",
+      steer: "可在运行中插话",
       create: "可创建任务",
       catalog: "可列出模型",
       sessionTitle: "可写会话标题",

@@ -2076,11 +2076,12 @@ export default {
     },
     hosts: {
       title: "Connected DeepSeek Harness ({n})",
-      hint: "Each one is a running dsh web, Desktop App or dsh headless whose AskHuman plugin is connected. AskHuman asks a host to send your messages into a session, to create a task, to list its models and projects and to name a session; what a host cannot do is named under it, and only that one thing is switched off.",
+      hint: "Each one is a running dsh web, Desktop App or dsh headless whose AskHuman plugin is connected. AskHuman asks a host to send messages, to steer running sessions, to create a task, to list its models and projects and to name a session; what a host cannot do is named under it, and only that one thing is switched off.",
       none: "None is connected. Open dsh web or the Desktop App; the plugin connects when it starts.",
       process: "Process {pid}",
       version: "version {version}",
       send: "Sends messages",
+      steer: "Steers running sessions",
       create: "Creates tasks",
       catalog: "Lists models",
       sessionTitle: "Writes session titles",

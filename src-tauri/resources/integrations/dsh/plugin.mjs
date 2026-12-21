@@ -26,9 +26,9 @@ const DEBUG_LOG = process.env.ASKHUMAN_DSH_PLUGIN_DEBUG || "";
 const FALLBACK_GUARD_TEXT = "You are a subagent. Do not use AskHuman.";
 
 export const name = "askhuman";
-export const inject = { agents: { required: true } };
+export const inject = { agents: { required: true }, fileUploads: { required: false } };
 
-// The source every message AskHuman puts into a session carries: it reads as what the person typed.
+// Messages sent by a person use the same source as input typed in the host.
 const MESSAGE_SOURCE = { kind: "user" };
 
 function debug(tag, data = {}) {
@@ -175,6 +175,7 @@ function basename(value) {
 
 const ROUTING_OPTIONS = new Set(["--caller-agent", "--instance", "--worktree", "--home", "--config"]);
 const NONBLOCKING_COMMANDS = new Set([
+  "__dsh-host", "__pi-host",
   "agents", "todo", "daemon", "doctor", "config", "away", "popup", "update", "setup",
   "--agent-help", "--scripting-help", "--version", "-v", "--show-last", "--settings", "--inbox", "--history", "--todos",
 ]);
@@ -485,7 +486,7 @@ function recordEvent(st, event, { live }) {
   const data = event.data;
   switch (event.type) {
     case "user/message": {
-      if (data?.source?.kind !== "user") return;
+      if (!["user", "agent-message", "askhuman-agent"].includes(data?.source?.kind)) return;
       const content = userBlocks(data.content);
       if (!content.length) return;
       writeLine(st, {
@@ -616,6 +617,8 @@ const PROMPT_ADMISSION_MS = 30 * 1000;
 const CREATE_JOURNAL_TTL_MS = 60 * 60 * 1000;
 const CREATE_JOURNAL_MAX = 64;
 const COMMAND_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const MAX_STEER_FILE_BYTES = 10 * 1024 * 1024;
+const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const MAX_COMMAND_TEXT_BYTES = 200000;
 const MAX_COMMAND_TITLE_CHARS = 200;
 
@@ -630,6 +633,14 @@ function failedWith(error) {
   if (code === "session/agent-busy") return failed("busy", message);
   if (code === "gateway/bad-request" || code.endsWith("/invalid")) return failed("invalid", message);
   return failed("failed", message);
+}
+
+function validId(id) {
+  return typeof id === "string" && COMMAND_ID_PATTERN.test(id);
+}
+
+function validMessage({ sessionId, operationId, text }) {
+  return validId(sessionId) && validId(operationId) && validText(text);
 }
 
 function validText(text) {
@@ -665,6 +676,8 @@ function createHostLink(ctx) {
   const link = { id: randomUUID(), child: undefined, buffer: "", started: false, stopped: false, attempt: 0, startedAt: 0, timer: undefined };
   // The operation the next turn of a session answers, set just before its prompt is accepted.
   const operations = new Map();
+  // Steering is acknowledged by the message itself, independent of the next turn.
+  const steers = new Map();
   // The tasks this host created (or is creating), by operation id: asking again with the same id
   // gets that answer instead of a second task, which is what makes a retry after a lost answer safe.
   const creates = new Map();
@@ -686,13 +699,15 @@ function createHostLink(ctx) {
     const missing = [];
     const send = has(controller, "prompt");
     if (!send) missing.push("send: the host has no session controller that accepts a prompt");
+    const steer = send || has(ctx.agents, "get");
+    if (!steer) missing.push("steer: the host has neither a prompt controller nor live agent lookup");
     const create = send && has(controller, "create") && has(workspaces, "create");
     if (send && !create) missing.push("create: the host cannot create a session in a project");
     const catalog = has(workspaces, "list") && has(controller, "modelCatalog");
     if (!catalog) missing.push("catalog: the host lists no projects or models");
     const title = has(controller, "rename");
     if (!title) missing.push("title: the host has no session controller that renames a session");
-    return { send, create, catalog, title, missing };
+    return { send, steer, create, catalog, title, missing };
   }
 
   function hello() {
@@ -735,12 +750,88 @@ function createHostLink(ctx) {
 
   async function runSend(command) {
     const { sessionId, operationId, text } = command;
-    if (!COMMAND_ID_PATTERN.test(String(sessionId)) || !COMMAND_ID_PATTERN.test(String(operationId)) || !validText(text)) {
+    if (!validMessage(command)) {
       return failed("invalid", "The message command is malformed");
     }
     const controller = service("sessionController");
     if (!has(controller, "prompt")) return failed("unsupported", "The host has no session controller that accepts a prompt");
     return prompt(controller, sessionId, operationId, text);
+  }
+
+  async function steerContent(text, files, agent, useController) {
+    const first = { type: "text", text };
+    const content = [first];
+    const paths = [];
+    for (const file of files) {
+      const mediaType = file.isImage && IMAGE_TYPES[path.extname(file.path).toLowerCase()];
+      if (!useController || (!mediaType && !(agent && has(ctx.fileUploads, "upload")))) {
+        paths.push(file.path);
+        continue;
+      }
+      // Bound reads even if the file grows during admission.
+      const chunks = [];
+      for await (const chunk of fs.createReadStream(file.path, { end: MAX_STEER_FILE_BYTES })) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      if (bytes.length > MAX_STEER_FILE_BYTES) {
+        paths.push(file.path);
+        continue;
+      }
+      const data = bytes.toString("base64");
+      if (mediaType) {
+        content.push({ type: "image", mediaType, data, name: file.name });
+      } else {
+        const { receiptId } = await ctx.fileUploads.upload(agent, { data, name: file.name }, AbortSignal.timeout(PROMPT_ADMISSION_MS));
+        content.push({ type: "file", receiptId });
+      }
+    }
+    if (paths.length) first.text += "\n\nFiles:\n" + paths.join("\n");
+    return content;
+  }
+
+  async function runSteer(command) {
+    const { sessionId, operationId, files = [], senderAgent: sender } = command;
+    if (
+      !validMessage(command) ||
+      !Array.isArray(files) ||
+      !files.every((file) => validText(file?.path) && validText(file.name) && typeof file.isImage === "boolean") ||
+      (sender != null && (!validId(sender.kind) || !validId(sender.sessionId) || (sender.title != null && !validTitle(sender.title))))
+    ) {
+      return failed("invalid", "The steer command is malformed");
+    }
+    const controller = service("sessionController");
+    const useController = !sender && has(controller, "prompt");
+    const agent = ctx.agents?.get?.(sessionId);
+    if (!useController && !has(agent, "steer")) return failed("sessionNotFound", "Live session is not held by this host");
+
+    let text = command.text;
+    let source = MESSAGE_SOURCE;
+    if (sender) {
+      source = sender.kind === "dsh"
+        ? { kind: "agent-message", form: "relay", senderSessionId: sender.sessionId }
+        : { kind: "askhuman-agent", fromKind: sender.kind, fromSessionId: sender.sessionId };
+      const header = `[Message from Agent ${sender.kind}:${sender.sessionId.slice(0, 8)}${sender.title ? ` (${sender.title.trim()})` : ""}]`;
+      if (!text.startsWith(header)) text = `${header}\n${text}`;
+    }
+    const content = await steerContent(text, files, agent, useController);
+    const now = Date.now();
+    for (const [id, pending] of steers) {
+      if (now - pending.at > OPERATION_TTL_MS) steers.delete(id);
+    }
+    steers.set(operationId, { sessionId, at: now });
+    try {
+      if (useController) {
+        await controller.prompt({ requestId: operationId, sessionId, mode: "steer", content }, AbortSignal.timeout(PROMPT_ADMISSION_MS));
+      } else {
+        await agent.steer({ id: operationId, role: "user", source, content });
+      }
+      return succeeded({ accepted: true });
+    } catch (error) {
+      // A lost answer after submission does not rule out a later user/message event.
+      const refusal = failedWith(error);
+      if (refusal.code === "failed") return failed("unknown", refusal.message);
+      steers.delete(operationId);
+      return refusal;
+    }
   }
 
   // `provider/model` is the id the catalog lists: the provider is what comes before the first slash.
@@ -896,6 +987,8 @@ function createHostLink(ctx) {
 
   async function execute(command) {
     switch (command?.kind) {
+      case "steer":
+        return runSteer(command);
       case "send":
         return runSend(command);
       case "create":
@@ -1015,6 +1108,14 @@ function createHostLink(ctx) {
         child?.kill();
       } catch {
         // Already gone.
+      }
+    },
+    confirmSteer(sessionId, data) {
+      for (const operationId of [data?.source?.rpcId, data?.id]) {
+        if (steers.get(operationId)?.sessionId !== sessionId) continue;
+        steers.delete(operationId);
+        write({ type: "steerConfirmed", sessionId, operationId });
+        return;
       }
     },
     // The operation that the next turn of `sessionId` answers, once.
@@ -1157,6 +1258,7 @@ export function apply(ctx) {
 
   ctx.on("session/event", (session, event) => {
     try {
+      if (event.type === "user/message") host.confirmSteer(session.id, event.data);
       const st = sessions.get(session?.id);
       if (!st) return;
       if (event.type === "compaction/start") st.compacting = true;

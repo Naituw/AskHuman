@@ -101,6 +101,24 @@ pub struct Operation {
 }
 
 impl Operation {
+    /// Legacy wakes need a TurnStart. Native queues acknowledge the message themselves.
+    pub(crate) fn pending(&self) -> bool {
+        match self.status.as_str() {
+            "queued" | "dispatched" | "steering" => true,
+            "accepted" => match self.transport {
+                Some(Transport::PiControl) => self.generation.is_some(),
+                Some(
+                    Transport::DshHost
+                    | Transport::AntigravityLs
+                    | Transport::CodexCli
+                    | Transport::GrokRpc,
+                ) => false,
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+
     pub fn started_control(&self) -> Option<StartedControl> {
         (self.status == "started")
             .then(|| self.turn_id.clone())
@@ -193,10 +211,7 @@ impl ControlStore {
         if operation.id != id {
             bail!("control receipt identity differs");
         }
-        if matches!(
-            operation.status.as_str(),
-            "queued" | "dispatched" | "accepted" | "steering"
-        ) {
+        if operation.pending() {
             operation.status = "unknown".into();
             self.persist(&operation)?;
         }
@@ -225,10 +240,7 @@ impl ControlStore {
         if inner.operations.values().any(|other| {
             other.kind == operation.kind
                 && other.session_id == operation.session_id
-                && matches!(
-                    other.status.as_str(),
-                    "queued" | "dispatched" | "accepted" | "steering"
-                )
+                && other.pending()
         }) {
             bail!("another message is waiting to start");
         }
@@ -336,14 +348,22 @@ impl ControlStore {
     ) -> Option<Operation> {
         let mut inner = self.inner.lock().unwrap();
         let operation = inner.operations.values_mut().find(|operation| {
-            operation.kind == kind
-                && operation.session_id == session_id
-                && matches!(
-                    operation.status.as_str(),
-                    "dispatched" | "accepted" | "unknown"
-                )
-                && (id == Some(operation.id.as_str())
-                    || turn_id.is_some() && operation.turn_id.as_deref() == turn_id)
+            if operation.kind != kind || operation.session_id != session_id {
+                return false;
+            }
+            let exact = id == Some(operation.id.as_str());
+            // Pi can report delivery, then start, then the hook's actual turn id.
+            if exact && operation.transport == Some(Transport::PiControl) {
+                match operation.status.as_str() {
+                    "steering" | "confirmed" => return true,
+                    "started" => return operation.turn_id.is_none() && turn_id.is_some(),
+                    _ => {}
+                }
+            }
+            matches!(
+                operation.status.as_str(),
+                "dispatched" | "accepted" | "unknown"
+            ) && (exact || turn_id.is_some() && operation.turn_id.as_deref() == turn_id)
         })?;
         operation.status = "started".into();
         operation.turn_id = turn_id
@@ -370,6 +390,7 @@ impl ControlStore {
             .find(|operation| {
                 operation.kind == kind
                     && operation.session_id == session_id
+                    && operation.pending()
                     && matches!(operation.status.as_str(), "dispatched" | "accepted")
             })
             .cloned()
@@ -406,12 +427,7 @@ impl ControlStore {
             .operations
             .values()
             .any(|operation| {
-                operation.kind == kind
-                    && operation.session_id == session_id
-                    && matches!(
-                        operation.status.as_str(),
-                        "queued" | "dispatched" | "accepted" | "steering"
-                    )
+                operation.kind == kind && operation.session_id == session_id && operation.pending()
             })
     }
 
@@ -452,15 +468,12 @@ impl ControlStore {
         }
         if let Some(previous) = inner.peers.get(session_id) {
             if previous.generation != signal.generation {
-                let retired = (session_id.into(), previous.generation.clone());
-                inner.retired.insert(retired);
+                let retired = previous.generation.clone();
+                inner.retired.insert((session_id.into(), retired.clone()));
                 for operation in inner.operations.values_mut().filter(|operation| {
                     operation.session_id == session_id
-                        && operation.generation.as_deref() != Some(signal.generation.as_str())
-                        && matches!(
-                            operation.status.as_str(),
-                            "queued" | "dispatched" | "accepted" | "steering"
-                        )
+                        && operation.generation.as_deref() == Some(retired.as_str())
+                        && operation.pending()
                 }) {
                     operation.status = if operation.status == "queued" {
                         "rejected"
@@ -524,6 +537,7 @@ impl ControlStore {
             for operation in inner.operations.values_mut().filter(|operation| {
                 operation.kind == AgentKind::Pi
                     && operation.session_id == session_id
+                    && operation.generation.is_some()
                     && operation.status == "queued"
             }) {
                 operation.status = "rejected".into();
@@ -553,8 +567,7 @@ impl ControlStore {
         })
     }
 
-    /// Waits for the operation to leave `queued`, `dispatched` and `accepted`, at most `window`;
-    /// what is still in one of them then becomes unknown (or rejected, if it never left `queued`).
+    /// Waits for a pending wake, at most the given window. A timeout is unknown unless still queued.
     pub async fn wait_for_submission(&self, id: &str, window: Duration) -> Result<Operation> {
         let until = tokio::time::Instant::now() + window;
         loop {
@@ -562,20 +575,14 @@ impl ControlStore {
             let operation = self
                 .existing(id)?
                 .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
-            if !matches!(
-                operation.status.as_str(),
-                "queued" | "dispatched" | "accepted" | "steering"
-            ) {
+            if !operation.pending() {
                 return Ok(operation);
             }
             if tokio::time::timeout_at(until, notified).await.is_err() {
                 {
                     let mut inner = self.inner.lock().unwrap();
                     if let Some(current) = inner.operations.get_mut(id) {
-                        if matches!(
-                            current.status.as_str(),
-                            "queued" | "dispatched" | "accepted" | "steering"
-                        ) {
+                        if current.pending() {
                             current.status = if current.status == "queued" {
                                 "rejected"
                             } else {

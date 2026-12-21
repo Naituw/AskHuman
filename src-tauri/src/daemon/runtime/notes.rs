@@ -155,8 +155,7 @@ fn target<'a>(
     let record = snapshot.as_array()?.iter().find(|record| {
         record["sessionId"] == session && family.is_none_or(|kind| record["kind"] == kind.as_str())
     })?;
-    let messenger =
-        agent_control::messenger(state, record, &|kind, sid| chats.available(kind, sid))?;
+    let messenger = agent_control::messenger_for(state, record, chats)?;
     let kind = messenger.kind;
     let mode = match messenger.can_send(&Sender::human(NOTE_REPLY_SENDER)) {
         Err(_) => ReplyMode::Off,

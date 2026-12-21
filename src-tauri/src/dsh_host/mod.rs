@@ -16,11 +16,11 @@ mod rename;
 mod stage;
 
 pub use bridge::main as bridge_main;
-pub use deliver::{can_deliver, deliver, Delivery};
+pub(crate) use deliver::{can_deliver, can_steer, deliver, steer, Delivery};
 pub use launch::{launch_status, resolve_launch, Config, LaunchStatus};
 pub use link::{
     shared as manager, CheckIn, Command, Down, LinkInfo, Manager, NewTask, Outbound, Refusal,
-    RunError, Up, COMMAND_TIMEOUT, LINK_VERSION,
+    RunError, SteerAgentSender, SteerFile, Up, COMMAND_TIMEOUT, LINK_VERSION,
 };
 #[cfg(test)]
 pub use link::{Abilities, Outcome};

@@ -1188,6 +1188,7 @@ export interface DshHost {
   launchId: string | null;
   /** What the host can do; each one it cannot is named, with why, in `missing`. */
   send: boolean;
+  steer: boolean;
   create: boolean;
   catalog: boolean;
   title: boolean;

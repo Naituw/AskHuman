@@ -28,6 +28,7 @@ const host = (patch: Partial<DshHost> = {}): DshHost => ({
   home: "/Users/me/.dsh",
   launchId: null,
   send: true,
+  steer: true,
   create: true,
   catalog: true,
   title: true,
@@ -136,6 +137,7 @@ it("lists each connected host with what it can do and its process, version and h
   const first = row.get('[data-testid="dsh-host-4242"]');
   expect(first.text()).toContain("default");
   expect(first.text()).toContain("Sends messages");
+  expect(first.text()).toContain("Steers running sessions");
   expect(first.text()).toContain("Creates tasks");
   expect(first.text()).toContain("Lists models");
   expect(first.text()).toContain("Writes session titles");
@@ -155,8 +157,8 @@ it("names what a host cannot do, so only that one thing reads as off", async () 
   const item = row.get('[data-testid="dsh-host-4242"]');
   expect(item.text()).toContain("Not available: workspaces.create");
   expect(item.text()).toContain("Not available: models.catalog");
-  // The pills carry the same story for the eye: send and titles are on, create and catalog are muted.
-  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages", "Writes session titles"]);
+  // The pills carry the same story for the eye: send, steer and titles are on, create and catalog are muted.
+  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages", "Steers running sessions", "Writes session titles"]);
   expect(item.findAll(".sx-pill.muted").map((pill) => pill.text())).toEqual(["Creates tasks", "Lists models"]);
 });
 
@@ -170,7 +172,14 @@ it("shows a host that cannot rename a session as unable to write titles, and not
   const item = row.get('[data-testid="dsh-host-4242"]');
   expect(item.text()).toContain("Not available: title: the host has no session controller that renames a session");
   expect(item.findAll(".sx-pill.muted").map((pill) => pill.text())).toEqual(["Writes session titles"]);
-  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages", "Creates tasks", "Lists models"]);
+  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages", "Steers running sessions", "Creates tasks", "Lists models"]);
+});
+
+it("shows live steering independently of sending to an idle session", async () => {
+  api.launch.mockResolvedValue(launch("desktop", "desktop", { hosts: [host({ send: false, create: false })] }));
+  const item = (await mountRow()).get('[data-testid="dsh-host-4242"]');
+  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toContain("Steers running sessions");
+  expect(item.findAll(".sx-pill.muted").map((pill) => pill.text())).toContain("Sends messages");
 });
 
 it("reads the hosts again when asked to", async () => {

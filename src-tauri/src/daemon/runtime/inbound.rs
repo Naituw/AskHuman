@@ -530,8 +530,8 @@ pub(super) fn deliver_msg(
                 crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").into()
             }
             DeliveryOutcome::NativeQueued { .. } => match lang {
-                Lang::Zh => "消息已加入 Codex App 队列。".into(),
-                Lang::En => "The message is queued in Codex App.".into(),
+                Lang::Zh => "消息已加入 Agent 的队列。".into(),
+                Lang::En => "The message is queued by the agent.".into(),
             },
             DeliveryOutcome::HookQueued { pending, .. } => queued(pending),
             DeliveryOutcome::Rejected { reason } if reason == "controlUnknown" => {
