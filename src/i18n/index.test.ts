@@ -120,4 +120,42 @@ describe("lazy locale loader", () => {
     expect(ctrl.i18n.global.t("popup.removeAttachment")).toBe("移除附件");
     expect(ctrl.i18n.global.t("popup.attachmentUnavailable")).toBe("源文件已不可用");
   });
+
+  it("syncs document.documentElement.lang with the active locale and ignores stale loads", async () => {
+    const fakeDoc = { documentElement: { lang: "zh-CN" } };
+    vi.stubGlobal("document", fakeDoc);
+    const zhGate = deferred<Record<string, unknown>>();
+    const loaders: LocaleLoaders = {
+      loadPopup: vi.fn((locale) =>
+        locale === "zh" ? zhGate.promise : Promise.resolve({ popup: { send: "Send" } }),
+      ),
+      loadSecondary: vi.fn(async () => ({})),
+    };
+    const ctrl = createLocaleController(loaders, { popup: { send: "Send" } });
+    try {
+      await ctrl.ensureLocaleReady("popup-inbox", "en");
+      expect(fakeDoc.documentElement.lang).toBe("en");
+
+      // Start an async switch to zh, then switch back to en before zh settles.
+      ctrl.applyLanguage("zh");
+      const pendingZh = ctrl.pendingLocalePromise();
+      expect(pendingZh).not.toBeNull();
+      expect(fakeDoc.documentElement.lang).toBe("en");
+      ctrl.applyLanguage("en");
+      expect(fakeDoc.documentElement.lang).toBe("en");
+
+      zhGate.resolve({ popup: { send: "发送" } });
+      await pendingZh;
+      expect(ctrl.i18n.global.locale.value).toBe("en");
+      expect(fakeDoc.documentElement.lang).toBe("en");
+
+      // Switching to the now-loaded zh catalog updates documentElement.lang to zh-CN.
+      ctrl.applyLanguage("zh");
+      expect(fakeDoc.documentElement.lang).toBe("zh-CN");
+      ctrl.applyLanguage("en");
+      expect(fakeDoc.documentElement.lang).toBe("en");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

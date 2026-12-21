@@ -8,6 +8,8 @@ import InteractSlot from "./InteractSlot.vue";
 import { connectDesktopV7 } from "../../lib/desktopV7";
 import { listen } from "@tauri-apps/api/event";
 import InterjectView from "../InterjectView.vue";
+import { prepareWindow } from "../../SecondaryApp.vue";
+import { i18n } from "../../i18n";
 import SidebarHead from "./SidebarHead.vue";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
 
@@ -1013,6 +1015,64 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(calls("interject_cancel")).toHaveLength(1);
     expect(calls("interject_submit")).toHaveLength(1);
     expect(calls("interject_clear")).toHaveLength(0);
+  });
+
+  it("preserves startup live settings across remote Interject mount and query completion", async () => {
+    const url = window.location.href;
+    const queryStr = "?view=interject&targetHost=mac-a&session=s-same&kind=codex&theme=dark";
+    document.documentElement.classList.remove("theme-light", "theme-dark");
+    prepareWindow("interject", new URLSearchParams(queryStr));
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(true);
+
+    // A live theme switch arriving before InterjectView finishes loading must not be overwritten on mount.
+    mocks.emitTauri("settings-updated", { theme: "light" });
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+
+    window.history.replaceState(null, "", queryStr);
+    const w = mount(InterjectView, { global: { plugins: [createTestI18n()] } });
+    window.history.replaceState(null, "", url);
+    wrappers.push(w);
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(false);
+
+    const query = mocks.v7Sent.find((op) => op.op === "consoleInterject")!;
+    mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: query.opId as string, body: { pending: 0 } });
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(false);
+    document.documentElement.classList.remove("theme-light", "theme-dark");
+  });
+
+  it("does not let a late local interject_init overwrite live theme or language updates", async () => {
+    let resolveInit!: (value: { theme: "dark"; lang: "zh"; text: string; entries: number; attachments: [] }) => void;
+    const initPromise = new Promise<{ theme: "dark"; lang: "zh"; text: string; entries: number; attachments: [] }>((resolve) => {
+      resolveInit = resolve;
+    });
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "interject_init") return initPromise;
+    });
+
+    document.documentElement.classList.remove("theme-light", "theme-dark");
+    prepareWindow("interject", new URLSearchParams("view=interject&session=s-local&theme=dark"));
+    const w = mount(InterjectView, { global: { plugins: [i18n] } });
+    wrappers.push(w);
+    await flushPromises();
+
+    mocks.emitTauri("settings-updated", { theme: "light", language: "en" });
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(i18n.global.locale.value).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+
+    resolveInit({ theme: "dark", lang: "zh", text: "draft", entries: 1, attachments: [] });
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(false);
+    expect(i18n.global.locale.value).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(w.get("textarea").element.value).toBe("draft");
+    document.documentElement.classList.remove("theme-light", "theme-dark");
   });
 
   describe("away banner for other Macs", () => {

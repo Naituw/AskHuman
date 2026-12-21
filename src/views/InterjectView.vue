@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { windowLiveSettings } from "../SecondaryApp.vue";
 import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { applyLanguage } from "../i18n";
 import { interjectCancel, interjectInit, interjectSubmit } from "../lib/ipc";
 import { connectDesktopV7, type DesktopV7Client } from "../lib/desktopV7";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { AgentKind, ThemeMode } from "../lib/types";
+import type { AgentKind } from "../lib/types";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
@@ -161,12 +162,20 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-let unlistenSettings: UnlistenFn | null = null;
 let unlistenDragDrop: UnlistenFn | null = null;
+let disposed = false;
 
 onMounted(async () => {
   if (isRemote) {
+    if (!windowLiveSettings().themeApplied) {
+      const initialTheme = params.get("theme");
+      if (initialTheme === "light" || initialTheme === "dark") applyTheme(initialTheme);
+    }
     const client = await connectDesktopV7();
+    if (disposed) {
+      client?.close();
+      return;
+    }
     if (client) {
       v7Client = client;
       v7Off = client.onEvent((ev) => {
@@ -194,6 +203,7 @@ onMounted(async () => {
           client.send({ op: "consoleInterject", targetHost, agentKey: remoteAgentKey, opId, operation: { kind: "query" } })
             .catch((e) => { window.clearTimeout(timer); remoteWaiters.delete(opId); reject(e); });
         });
+        if (disposed) return;
         if (res.body) {
           const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string }>) : [];
           pendingEntries.value =
@@ -211,8 +221,9 @@ onMounted(async () => {
   } else {
     try {
       const init = await interjectInit(session);
-      applyTheme(init.theme);
-      applyLanguage(init.lang);
+      if (disposed) return;
+      if (!windowLiveSettings().themeApplied) applyTheme(init.theme);
+      if (!windowLiveSettings().languageApplied) applyLanguage(init.lang);
       text.value = init.text;
       pendingEntries.value = init.entries;
       attachments.reset(init.attachments);
@@ -220,17 +231,15 @@ onMounted(async () => {
       /* daemon 不可达：保持空预填，提交时后端兜底重试 */
     }
   }
-  // 设置变更实时生效（主题/语言与设置窗口同宿主进程广播）。
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: string }>(
-    "settings-updated",
-    (e) => {
-      if (typeof e.payload.theme === "string") applyTheme(e.payload.theme);
-      if (typeof e.payload.language === "string") applyLanguage(e.payload.language);
-    }
-  );
-  unlistenDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
+  if (disposed) return;
+  const offDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
     if (event.payload.type === "drop") attachments.appendPaths(event.payload.paths);
   });
+  if (disposed) {
+    offDragDrop();
+    return;
+  }
+  unlistenDragDrop = offDragDrop;
   loaded.value = true;
   // 聚焦输入框、光标移到末尾（预填内容之后继续输入）。
   requestAnimationFrame(() => {
@@ -243,7 +252,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  unlistenSettings?.();
+  disposed = true;
   unlistenDragDrop?.();
   v7Off?.();
   v7Client?.close();

@@ -25,20 +25,39 @@ export function secondaryViewLoader(view: string): (() => Promise<{ default: Com
   }
 }
 
+const liveSettings = { themeApplied: false, languageApplied: false };
+
+export function windowLiveSettings(): Readonly<{ themeApplied: boolean; languageApplied: boolean }> {
+  return liveSettings;
+}
+
 export function prepareWindow(view: string, params: URLSearchParams) {
+  liveSettings.themeApplied = false;
+  liveSettings.languageApplied = false;
   const effect = params.get("effect");
   if (document.documentElement.classList.contains("macos") &&
       (effect === "glass" || effect === "blur" || effect === "solid")) {
     applyWindowMaterial(effect);
   }
   void listen<WindowEffect>("window-effect-changed", ({ payload }) => applyWindowMaterial(payload));
-  // The empty inbox and notification have no active question to apply preferences.
-  if (view === "popup-inbox" || view === "popup-mini") {
-    const theme = params.get("theme");
-    applyTheme(theme === "light" || theme === "dark" ? theme : "system");
+  const theme = params.get("theme");
+  if (theme === "light" || theme === "dark") {
+    applyTheme(theme);
+  } else if (view === "popup-inbox" || view === "popup-mini" || view === "development" || view === "interject") {
+    applyTheme("system");
+  }
+  // Windows that bootstrap preferences from URL params (and interject before its chunk mounts)
+  // subscribe to live settings updates here so startup updates are never dropped.
+  if (view === "popup-inbox" || view === "popup-mini" || view === "development" || view === "interject") {
     void listen<{ theme?: ThemeMode; language?: string }>("settings-updated", ({ payload }) => {
-      if (payload.theme) applyTheme(payload.theme);
-      if (payload.language) applyLanguage(payload.language);
+      if (typeof payload.theme === "string") {
+        liveSettings.themeApplied = true;
+        applyTheme(payload.theme);
+      }
+      if (typeof payload.language === "string") {
+        liveSettings.languageApplied = true;
+        applyLanguage(payload.language);
+      }
     });
   }
 }

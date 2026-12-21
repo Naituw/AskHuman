@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '../i18n';
+import { collectTitlebarDragRects } from '../lib/macTitlebarDrag';
 import DevelopmentTab from './DevelopmentView.vue';
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -67,5 +68,36 @@ describe('development workbench isolation', () => {
     expect((delivery.element as HTMLSelectElement).value).toBe('local');
     expect(wrapper.text()).toContain('cannot save');
     wrapper.unmount();
+  });
+
+  it('exposes a top titlebar drag region that scrolled controls cannot obstruct', async () => {
+    const wrapper = await render();
+    const titlebar = wrapper.find('header.dev-titlebar[data-tauri-drag-region]');
+    const scroll = wrapper.find('.dev-scroll');
+    const select = wrapper.find('select');
+    expect(titlebar.exists()).toBe(true);
+    expect(scroll.exists()).toBe(true);
+    (scroll.element as HTMLElement).style.overflowX = 'hidden';
+    (scroll.element as HTMLElement).style.overflowY = 'auto';
+    Object.defineProperty(titlebar.element, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ x: 0, y: 0, left: 0, top: 0, right: 920, bottom: 36, width: 920, height: 36, toJSON: () => ({}) }),
+    });
+    Object.defineProperty(scroll.element, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ x: 0, y: 36, left: 0, top: 36, right: 920, bottom: 650, width: 920, height: 614, toJSON: () => ({}) }),
+    });
+    // Simulate a scrolled-past select whose viewport rect sits behind the titlebar.
+    Object.defineProperty(select.element, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ x: 93, y: 4, left: 93, top: 4, right: 827, bottom: 34, width: 734, height: 30, toJSON: () => ({}) }),
+    });
+    document.body.appendChild(wrapper.element);
+    try {
+      expect(collectTitlebarDragRects(document, 68)).toEqual([{ x: 0, y: 0, width: 920, height: 36 }]);
+    } finally {
+      wrapper.unmount();
+      document.body.innerHTML = '';
+    }
   });
 });

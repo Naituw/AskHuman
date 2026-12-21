@@ -2427,6 +2427,42 @@ fn focus_existing_auxiliary_window<R: tauri::Runtime>(
 ///
 /// `pin_above_popup`：是否让窗口与置顶弹窗同级，确保新建获焦后浮于弹窗之上。由调用方判定——
 /// 弹窗进程内建窗时为「本进程有 popup 且弹窗置顶」（见 [`popup_pin`]）；统一 GUI 宿主里
+#[cfg(any(feature = "development-ui", test))]
+fn development_window_url(lang: Lang, theme: crate::config::ThemeMode) -> String {
+    let mut url = format!("secondary.html?view=development&lang={}", lang.code());
+    inbox_window::append_theme(&mut url, theme);
+    url
+}
+
+fn interject_window_url(
+    lang: Lang,
+    theme: crate::config::ThemeMode,
+    target: &crate::gui_host::InterjectTarget,
+    target_host: Option<&str>,
+    effective_window_effect: WindowEffect,
+) -> String {
+    let mut url = format!(
+        "secondary.html?view=interject&lang={}&session=",
+        lang.code()
+    );
+    url.push_str(&urlencode(&target.session));
+    if let Some(host) = target_host {
+        url.push_str("&targetHost=");
+        url.push_str(&urlencode(host));
+    }
+    if let Some(agent) = target.agent.as_deref() {
+        url.push_str("&kind=");
+        url.push_str(&urlencode(agent));
+    }
+    if let Some(cwd) = target.cwd.as_deref() {
+        url.push_str("&project=");
+        url.push_str(&urlencode(&crate::project::display_name(cwd)));
+    }
+    inbox_window::append_theme(&mut url, theme);
+    append_window_effect_query(&mut url, effective_window_effect);
+    url
+}
+
 /// 弹窗在**另一进程**，宿主据 daemon 在途请求数 + 置顶配置自行判定（见 `app::gui_host`）。
 pub(crate) fn create_settings_window<R, M>(
     manager: &M,
@@ -2461,7 +2497,7 @@ where
     if std::env::var(crate::development::workbench::WINDOW_ENV)
         .is_ok_and(|kind| kind == "workbench")
     {
-        url = format!("secondary.html?view=development&lang={}", lang.code());
+        url = development_window_url(lang, config.general.theme);
     }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
@@ -3162,27 +3198,15 @@ where
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = format!(
-        "secondary.html?view=interject&lang={}&session=",
-        lang.code()
-    );
-    url.push_str(&urlencode(&target.session));
-    if let Some(host) = target_host {
-        url.push_str("&targetHost=");
-        url.push_str(&urlencode(host));
-    }
-    if let Some(agent) = target.agent.as_deref() {
-        url.push_str("&kind=");
-        url.push_str(&urlencode(agent));
-    }
-    if let Some(cwd) = target.cwd.as_deref() {
-        // 预算好显示名（目录 basename），前端免再拆路径。
-        url.push_str("&project=");
-        url.push_str(&urlencode(&crate::project::display_name(cwd)));
-    }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
-    append_window_effect_query(&mut url, effective_window_effect);
+    let url = interject_window_url(
+        lang,
+        config.general.theme,
+        target,
+        target_host,
+        effective_window_effect,
+    );
     let builder = WebviewWindowBuilder::new(manager, &label, WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
@@ -3471,6 +3495,7 @@ mod stderr_redirect {
 #[cfg(test)]
 mod material_overlay_tests {
     use super::*;
+    use crate::config::ThemeMode;
 
     #[test]
     fn transparent_overlay_filter_excludes_mini_flight_and_away_capsule() {
@@ -3480,5 +3505,53 @@ mod material_overlay_tests {
         assert!(!is_transparent_overlay_window("popup"));
         assert!(!is_transparent_overlay_window("settings"));
         assert!(!is_transparent_overlay_window("agents"));
+    }
+
+    #[test]
+    fn development_and_interject_urls_include_explicit_theme_query() {
+        assert_eq!(
+            development_window_url(Lang::En, ThemeMode::Dark),
+            "secondary.html?view=development&lang=en&theme=dark"
+        );
+        assert_eq!(
+            development_window_url(Lang::Zh, ThemeMode::Light),
+            "secondary.html?view=development&lang=zh&theme=light"
+        );
+        assert_eq!(
+            development_window_url(Lang::En, ThemeMode::System),
+            "secondary.html?view=development&lang=en"
+        );
+
+        let target = crate::gui_host::InterjectTarget {
+            session: "sess-1".to_string(),
+            agent: Some("codex".to_string()),
+            cwd: Some("/Users/me/SampleApp".to_string()),
+        };
+        let dark = interject_window_url(
+            Lang::En,
+            ThemeMode::Dark,
+            &target,
+            Some("mac-a"),
+            WindowEffect::Solid,
+        );
+        assert!(dark.starts_with(
+            "secondary.html?view=interject&lang=en&session=sess-1&targetHost=mac-a&kind=codex&project=SampleApp&theme=dark"
+        ));
+        let light = interject_window_url(
+            Lang::Zh,
+            ThemeMode::Light,
+            &target,
+            None,
+            WindowEffect::Solid,
+        );
+        assert!(light.contains("&theme=light"));
+        let system = interject_window_url(
+            Lang::En,
+            ThemeMode::System,
+            &target,
+            Some("mac-a"),
+            WindowEffect::Solid,
+        );
+        assert!(!system.contains("&theme="));
     }
 }

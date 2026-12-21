@@ -1,21 +1,25 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createCascade } from "../views/popup/cssCascade.testkit";
+import { createCascade, styleBlock } from "../views/popup/cssCascade.testkit";
 
 // Vitest hands CSS imports an empty string, so the sources are read from disk.
 const FILES = {
   base: "src/styles/base.css",
+  tokens: "src/styles/tokens.css",
   workspace: "src/views/popup/workspace.css",
   popup: "src/views/popup/popup.css",
   settings: "src/views/settings/settings.css",
   mini: "src/views/popup/InboxMiniView.vue",
   capsule: "src/views/AwayCapsuleView.vue",
+  development: "src/views/DevelopmentView.vue",
   newTask: "src/views/newtask/newtask.css",
+  newTaskMark: "src/views/newtask/NewTaskMark.vue",
+  sessionMarkFields: "src/components/SessionMarkFields.vue",
   fork: "src/views/ForkTaskView.vue",
   interact: "src/views/console/InteractSlot.vue",
   sidebar: "src/views/console/Sidebar.vue",
 } as const;
 const src: Record<keyof typeof FILES, string> = {
-  base: "", workspace: "", popup: "", settings: "", mini: "", capsule: "", newTask: "", fork: "", interact: "", sidebar: "",
+  base: "", tokens: "", workspace: "", popup: "", settings: "", mini: "", capsule: "", development: "", newTask: "", newTaskMark: "", sessionMarkFields: "", fork: "", interact: "", sidebar: "",
 };
 afterEach(() => { document.body.innerHTML = ""; });
 beforeAll(async () => {
@@ -137,5 +141,60 @@ describe("Setup iOS agent guidance spacer and transparent macOS overlay surfaces
       expect(cascade(document.getElementById("app")!, "background"), label).toMatch(/^transparent/);
       document.documentElement.className = "";
     }
+  });
+});
+
+describe("DevelopmentView tokens and SessionMarkFields swatch ring inheritance", () => {
+  it("uses defined surface and control tokens in DevelopmentView and reveals the drag strip on macOS", () => {
+    const devCss = styleBlock(src.development);
+    expect(devCss).not.toContain("--bg-card");
+    expect(devCss).not.toContain("--bg-input");
+    for (const token of ["--card-bg", "--control-bg", "--control-border"]) {
+      expect(src.tokens).toContain(`${token}:`);
+    }
+
+    const cascade = createCascade(devCss);
+    document.body.innerHTML = `
+      <div class="dev-shell">
+        <header class="dev-titlebar" data-tauri-drag-region></header>
+        <div class="dev-scroll">
+          <main class="dev-workbench">
+            <div class="card"><button type="button">Refresh</button><select></select></div>
+          </main>
+        </div>
+      </div>`;
+    const titlebar = document.querySelector(".dev-titlebar")!;
+    const scroll = document.querySelector(".dev-scroll")!;
+    expect(cascade(document.querySelector(".card")!, "background")).toBe("var(--card-bg)");
+    expect(cascade(document.querySelector("button")!, "background")).toBe("var(--control-bg)");
+    expect(cascade(document.querySelector("select")!, "background")).toBe("var(--control-bg)");
+    expect(cascade(scroll, "overflow-x")).toBe("hidden");
+    expect(cascade(scroll, "overflow-y")).toBe("auto");
+    expect(cascade(titlebar, "display")).toBe("none");
+
+    document.documentElement.className = "macos";
+    expect(cascade(titlebar, "display")).toBe("block");
+    expect(cascade(titlebar, "flex")).toBe("0 0 36px");
+    document.documentElement.className = "";
+  });
+
+  it("lets a host override --smf-ring on NewTaskMark without SessionMarkFields shadowing it", () => {
+    const smfCss = styleBlock(src.sessionMarkFields);
+    const markCss = styleBlock(src.newTaskMark);
+    const cascade = createCascade(`${markCss}\n${smfCss}`);
+    document.body.innerHTML = `
+      <section class="nt-section nt-mark">
+        <div class="smf"><button class="smf-color" aria-pressed="true"></button></div>
+      </section>
+      <div class="sme">
+        <div class="smf"><button class="smf-color" aria-pressed="true"></button></div>
+      </div>`;
+    const newTaskSmf = document.querySelector(".nt-mark .smf")!;
+    const newTaskColor = document.querySelector(".nt-mark .smf-color")!;
+    const editorColor = document.querySelector(".sme .smf-color")!;
+    expect(cascade(newTaskSmf, "--smf-ring")).toBeUndefined();
+    expect(cascade(document.querySelector(".nt-mark")!, "--smf-ring")).toBe("var(--ws-paper, var(--bg))");
+    expect(cascade(newTaskColor, "box-shadow")).toBe("0 0 0 2px var(--smf-ring, var(--surface-overlay)), 0 0 0 3.5px var(--mk)");
+    expect(cascade(editorColor, "box-shadow")).toBe("0 0 0 2px var(--smf-ring, var(--surface-overlay)), 0 0 0 3.5px var(--mk)");
   });
 });

@@ -171,8 +171,6 @@ function applyCommon(mark: SessionMark) {
 </template>
 
 <style scoped>
-/* The ring of the picked colour is cut out of whatever the fields sit on: the host names it. */
-.smf { --smf-ring: var(--surface-overlay); }
 .smf-field { margin-top: 12px; }
 .smf-lab { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
 .smf-lab em { font-style: normal; font-weight: 400; color: var(--text-tertiary); }
@@ -195,7 +193,8 @@ function applyCommon(mark: SessionMark) {
 .smf .smf-lbl input { height: 34px; }
 .smf-colors { display: flex; justify-content: space-between; margin-top: 10px; }
 .smf-color { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: var(--mk); cursor: pointer; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .28); }
-.smf-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--smf-ring), 0 0 0 3.5px var(--mk); }
+/* The ring of the picked colour is cut out of whatever the fields sit on: fall back to --surface-overlay unless the host overrides --smf-ring. */
+.smf-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--smf-ring, var(--surface-overlay)), 0 0 0 3.5px var(--mk); }
 .smf-color.used::after { content: ""; display: block; width: 4px; height: 4px; margin: 0 auto; border-radius: 50%; background: rgba(255, 255, 255, .85); }
 .smf-color:disabled, .smf-icons button:disabled { cursor: default; opacity: .6; }
 .smf-icons { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; margin-top: 10px; }
