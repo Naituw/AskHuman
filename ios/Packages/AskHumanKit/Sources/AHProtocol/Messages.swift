@@ -1476,6 +1476,11 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var lastTurnResult: AgentTurnResult?
     public var canInterject: CanInterject
     public var followed: Bool
+    public var parentSessionId: String?
+    public var spawnLabel: String?
+    public var supervisorSessionId: String?
+    @OmitFalse public var waitingSupervisor: Bool
+    public var placementLabel: String?
 
     public var id: String { key }
 
@@ -1483,7 +1488,9 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         key: String, kind: String, kindLabel: String, sessionId: String, title: String, project: ProjectRef, state: String,
         startedAt: Int64, lastActivityAt: Int64, activeElapsedSecs: UInt64 = 0, turnSteps: UInt64 = 0, currentTool: String? = nil,
         waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, lastTurnFailed: Bool = false,
-        lastTurnResult: AgentTurnResult? = nil, canInterject: CanInterject = CanInterject(ok: false), followed: Bool = false
+        lastTurnResult: AgentTurnResult? = nil, canInterject: CanInterject = CanInterject(ok: false), followed: Bool = false,
+        parentSessionId: String? = nil, spawnLabel: String? = nil, supervisorSessionId: String? = nil,
+        waitingSupervisor: Bool = false, placementLabel: String? = nil
     ) {
         self.key = key
         self.kind = kind
@@ -1504,6 +1511,11 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.lastTurnResult = lastTurnResult
         self.canInterject = canInterject
         self.followed = followed
+        self.parentSessionId = parentSessionId
+        self.spawnLabel = spawnLabel
+        self.supervisorSessionId = supervisorSessionId
+        self.waitingSupervisor = waitingSupervisor
+        self.placementLabel = placementLabel
     }
 }
 

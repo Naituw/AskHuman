@@ -1568,6 +1568,18 @@ export default {
     welcomeSubMacs: "Other Macs are still in away mode",
   },
   console: {
+    tree: {
+      detached: "From parent",
+      supervised: "Supervised",
+      tally: "{total} sub · {active} live",
+      waitingSupervisor: "Waiting for supervisor",
+      inbox: "Inbox ({n})",
+      expand: "Expand {title}",
+      collapse: "Collapse {title}",
+      parent: "Parent",
+      supervisor: "Supervisor",
+      children: "{count} child | {count} children",
+    },
     activityRail: {
       steps: "{count} step | {count} steps",
       showAll: "Show all {n} steps",

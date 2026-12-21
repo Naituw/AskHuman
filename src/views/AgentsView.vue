@@ -49,6 +49,7 @@ import type {
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
+import { withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -398,7 +399,7 @@ const macOptions = computed<MacOption[]>(() => {
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
   const map = new Map<string, { group: ProjectGroup; items: AgentRecord[] }>();
-  const source = allAgents.value.filter(a => inHostFilter(a) && passFilter(a));
+  const source = allAgents.value.filter(inHostFilter);
   for (const a of source) {
     const hostId = a.hostId ?? "local";
     const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
@@ -438,7 +439,8 @@ const groups = computed<ProjectGroup[]>(() => {
   const result: ProjectGroup[] = [];
   for (const { group, items } of map.values()) {
     items.sort(compareSessions);
-    group.items = items;
+    group.items = filter.value === "all" ? items : withAncestors(items, passFilter);
+    if (!group.items.length) continue;
     result.push(group);
   }
   // Group by Mac (local first, then remote hosts in order) and within each Mac by most recent activity; unknown projects last.
@@ -503,6 +505,23 @@ const sel = computed<AgentRecord | null>(
   () => allAgents.value.find((a) => recordSelectionKey(a) === selectedId.value) ?? null
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
+
+const collaboration = computed(() => {
+  const current = sel.value;
+  if (!current) return null;
+  const peers = allAgents.value.filter(a => (a.hostId ?? "local") === (current.hostId ?? "local"));
+  const { sessionId, parentSessionId, supervisorSessionId, placementLabel } = current;
+  const children = sessionId ? peers.filter(a => a.supervisorSessionId === sessionId && a.state !== "ended").length : 0;
+  if (!parentSessionId && !supervisorSessionId && !placementLabel && !children) return null;
+  const links = [];
+  for (const role of ["parent", "supervisor"] as const) {
+    const id = role === "parent" ? parentSessionId : supervisorSessionId;
+    if (!id || (role === "supervisor" && id === parentSessionId)) continue;
+    const target = peers.find(a => a.sessionId === id);
+    links.push({ role, target, label: target?.title || id.slice(0, 8) });
+  }
+  return { links, children, placementLabel };
+});
 
 // The mark of the selected session (docs/specs/session-marks.md) and its editor, which a row's menu and the header both open.
 const { markOf } = useSessionMarks();
@@ -688,8 +707,9 @@ watch(selHostOnline, (online, wasOnline) => {
 });
 
 /** 键盘 ↑↓ 导航的可见会话平铺序（分组渲染序）。 */
-const flatVisible = computed<string[]>(() =>
-  groups.value.flatMap((g) => g.items.map((a) => recordSelectionKey(a)))
+const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
+const flatVisible = computed(() => sidebar.value?.visibleKeys ??
+  groups.value.flatMap(g => g.items.map(recordSelectionKey))
 );
 
 function navigate(delta: number): void {
@@ -1479,6 +1499,7 @@ onBeforeUnmount(() => {
       <div v-if="sidebarLoading" class="ws-list-note"><span class="ws-spinner" /></div>
       <template v-else>
         <Sidebar
+          ref="sidebar"
           :groups="groups"
           :recent="recent"
           :selected-id="paneMode === 'newtask' ? null : selectedId"
@@ -1664,6 +1685,21 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <div v-if="collaboration" class="collab-strip">
+          <button
+            v-for="link in collaboration.links"
+            :key="link.role"
+            type="button"
+            :title="link.label"
+            :disabled="!link.target"
+            @click="link.target && selectSession(recordSelectionKey(link.target))"
+          >{{ t('console.tree.' + link.role) }} {{ link.label }}</button>
+          <span v-if="collaboration.placementLabel" class="placement" :title="collaboration.placementLabel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
+            <span>{{ collaboration.placementLabel }}</span>
+          </span>
+          <span v-if="collaboration.children">{{ t("console.tree.children", collaboration.children) }}</span>
+        </div>
         <InboxRowMenu v-if="headMenu" v-bind="headMenu" menu-class="ws-menu" :row-actions="false" @close="headMenu = null">
           <button
             v-if="sel.sessionId"
@@ -1817,6 +1853,48 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.collab-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--ws-gutter) 6px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.collab-strip button,
+.placement span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.collab-strip button,
+.placement {
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 5px;
+  background: var(--ws-hover);
+  color: inherit;
+  font: inherit;
+}
+.collab-strip button:enabled { cursor: pointer; }
+.collab-strip button:enabled:hover { color: var(--accent); }
+.placement {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.placement svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .ws-list-note {
   flex: 1 1 auto;
   min-height: 0;

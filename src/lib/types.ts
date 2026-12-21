@@ -1331,6 +1331,23 @@ export interface AgentRecord {
   cwd?: string | null;
   /** Direct parent session for a branch created by AskHuman's native Fork flow. */
   forkedFromSessionId?: string | null;
+  /** Immutable birth parent session when created via `agents spawn` (D3). */
+  parentSessionId?: string | null;
+  parentKind?: AgentKind | null;
+  spawnLabel?: string | null;
+  spawnDepth?: number | null;
+  /** Dynamic hot-swappable AskHuman supervision pointer (D3). */
+  supervisorSessionId?: string | null;
+  supervisorKind?: AgentKind | null;
+  /** Short terminal placement hint (e.g. `Rex · split`, `Terminal.app · tab`, D11). */
+  placementLabel?: string | null;
+  /** Pending AskHuman request routed to a Supervisor Agent instead of the human (Phase 3). */
+  waitingSupervisor?: boolean;
+  /** Pending supervised request summary (Phase 3). */
+  waitingSupervisorRequestId?: string | null;
+  waitingSupervisorPreview?: string | null;
+  /** Count of pending supervised requests in this session's inbox (Phase 3). */
+  pendingInboxCount?: number;
   /** AskHuman-created terminal task UUID; required for exact Windows Terminal focus. */
   launchId?: string | null;
   /** Runtime-probed native Fork capability for this active source session. */

@@ -417,6 +417,7 @@ fn read_config_file_stamp() -> Option<ConfigFileStamp> {
 
 struct ServerState {
     pub(super) activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore,
+    pub(super) pending_spawns: Mutex<collab::PendingSpawns>,
     pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
     pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
     pub(super) collab_notify: Arc<tokio::sync::Notify>,
@@ -565,6 +566,7 @@ fn test_state_with_native(
             collab_notify.clone(),
         ),
         collab_notify,
+        pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
         failure_confirmations: failure_confirmation::Cards::default(),
@@ -1341,6 +1343,7 @@ async fn serve(
             collab_notify.clone(),
         ),
         collab_notify,
+        pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: Default::default(),
         startup_fp,
@@ -2688,7 +2691,9 @@ async fn control_loop_from(
                             .or(cwd)
                             .or_else(|| {
                                 launch_id.as_deref().and_then(|id| {
-                                    pending_launch_cwd(&state.pending_launches, kind, id)
+                                    pending_launch_cwd(&state.pending_launches, kind, id).or_else(
+                                        || state.pending_spawns.lock().unwrap().cwd(id, kind),
+                                    )
                                 })
                             });
                         let mut observation = observation.or_else(|| {
@@ -2786,12 +2791,14 @@ async fn control_loop_from(
                             changed |= state.agents.set_transcript_path(kind, &session_id, path);
                         }
                         if let Some(launch_id) = launch_id.as_deref() {
+                            changed |= collab::observe_spawn(state, launch_id, kind, &session_id);
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
                             session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
                         if changed {
                             state.agents.persist();
                             broadcast_agents_state(state);
+                            state.collab_notify.notify_waiters();
                         }
                         if matches!(ev, LifecycleEvent::SessionStart | LifecycleEvent::TurnStart) {
                             if let Some(ref path) = event_cwd {

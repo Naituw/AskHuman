@@ -41,7 +41,28 @@ pub struct CollabRequest {
     pub action: CollabAction,
 }
 
-/// Phase 1 collaboration actions (Phase 2 adds `Spawn`; Phase 3 adds `Inbox`/`Reply`/`Adopt`/`Detach`).
+/// Permission preset requested by `agents spawn` (D7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpawnPermission {
+    #[default]
+    AgentDefault,
+    Yolo,
+    ReadOnly,
+}
+
+impl SpawnPermission {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "agent-default" => Some(Self::AgentDefault),
+            "yolo" => Some(Self::Yolo),
+            "read-only" | "readonly" | "ro" => Some(Self::ReadOnly),
+            _ => None,
+        }
+    }
+}
+
+/// Collaboration actions routed through `session_edit::Op::Collab` over frozen IPC v7.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum CollabAction {
@@ -87,6 +108,29 @@ pub enum CollabAction {
         idle_only: bool,
         #[serde(default)]
         dry_run: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Spawn {
+        agent: AgentKind,
+        task: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default)]
+        permission: SpawnPermission,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<crate::config::RexPlacementMode>,
+        #[serde(default)]
+        keep_open: bool,
+        #[serde(default)]
+        detached: bool,
     },
     #[serde(rename_all = "camelCase")]
     History {

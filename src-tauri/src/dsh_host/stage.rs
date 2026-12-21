@@ -176,6 +176,8 @@ mod tests {
             effort: None,
             speed: None,
             allow_max: None,
+            read_only: false,
+            keep_open_on_error: false,
         }
     }
 

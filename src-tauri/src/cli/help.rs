@@ -327,7 +327,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!("  More: {prog} todo help"));
 
             out.push(format!(
-                "  Agent collaboration: {prog} agents list|read|wait|send|history"
+                "  Agent collaboration: {prog} agents list|read|wait|send|spawn|history"
             ));
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
@@ -443,7 +443,7 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!("  更多：{prog} todo help"));
 
             out.push(format!(
-                "  Agent 协作：{prog} agents list|read|wait|send|history"
+                "  Agent 协作：{prog} agents list|read|wait|send|spawn|history"
             ));
             out.push(String::new());
             out.push("任务完成后的交接（--whats-next）:".to_string());

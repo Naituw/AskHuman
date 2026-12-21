@@ -133,6 +133,10 @@ pub struct LaunchRecord {
     pub cwd: String,
     pub kind: AgentKind,
     pub permission: LaunchPermission,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_open_on_error: bool,
     pub executable: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefix_args: Vec<String>,
@@ -241,6 +245,8 @@ impl LaunchRecord {
             prefix_args: Vec::new(),
             launch_env: BTreeMap::new(),
             custom_launch: false,
+            read_only: false,
+            keep_open_on_error: false,
             powershell_executable: None,
             askhuman_executable: crate::development::routing::program_path()
                 .context("failed to resolve AskHuman executable")?
@@ -255,7 +261,9 @@ impl LaunchRecord {
     }
 
     fn requires_v2(&self) -> bool {
-        self.custom_launch
+        self.read_only
+            || self.keep_open_on_error
+            || self.custom_launch
             || self.powershell_executable.is_some()
             || !self.prefix_args.is_empty()
             || !self.launch_env.is_empty()
@@ -293,6 +301,17 @@ impl LaunchRecord {
                 &choice,
                 self.allow_max,
             )
+        };
+        let hash = if self.read_only || self.keep_open_on_error {
+            sha256(
+                format!(
+                    "spawn-v1:{hash}:{}:{}",
+                    self.read_only, self.keep_open_on_error
+                )
+                .as_bytes(),
+            )
+        } else {
+            hash
         };
         bind_development_hash(hash, &self.source)
     }
@@ -1258,7 +1277,7 @@ pub fn create_record_with_options(
     choice: &ModelChoice,
     allow_max: bool,
 ) -> Result<LaunchRecord> {
-    create_record_internal(
+    prepare_record(
         source,
         cwd,
         kind,
@@ -1270,6 +1289,42 @@ pub fn create_record_with_options(
         choice,
         allow_max,
     )
+    .and_then(persist_task_record)
+}
+
+/// The daemon adds lineage and exit options before open_spawn_terminal persists this record.
+pub fn create_spawn_record(
+    source: LaunchSource,
+    cwd: &Path,
+    kind: AgentKind,
+    permission: crate::agents::collab::SpawnPermission,
+    task: &str,
+    choice: &ModelChoice,
+) -> Result<LaunchRecord> {
+    use crate::agents::collab::SpawnPermission;
+    let launch_permission = match permission {
+        SpawnPermission::Yolo => LaunchPermission::Yolo,
+        SpawnPermission::AgentDefault | SpawnPermission::ReadOnly => LaunchPermission::AgentDefault,
+    };
+    let mut record = prepare_record(
+        source,
+        cwd,
+        kind,
+        launch_permission,
+        task,
+        &[],
+        &[],
+        LaunchMode::New,
+        choice,
+        false,
+    )?;
+    record.read_only = permission == SpawnPermission::ReadOnly;
+    record.keep_open_on_error = true;
+    Ok(record)
+}
+
+pub(super) fn write_spawn_record(record: &LaunchRecord) -> Result<()> {
+    persist_task_record(record.clone()).map(|_| ())
 }
 
 pub(crate) fn validate_task_body(body: &str, has_skills: bool) -> Result<(), String> {
@@ -1307,7 +1362,7 @@ pub fn create_fork_record(
     if crate::agents::transcript_full::transcript_mtime(kind, source_session_id).is_none() {
         return Err(anyhow!("source session transcript is unavailable"));
     }
-    create_record_internal(
+    prepare_record(
         source,
         cwd,
         kind,
@@ -1322,10 +1377,11 @@ pub fn create_fork_record(
         &ModelChoice::default(),
         false,
     )
+    .and_then(persist_task_record)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_record_internal(
+fn prepare_record(
     source: LaunchSource,
     cwd: &Path,
     kind: AgentKind,
@@ -1436,8 +1492,22 @@ fn create_record_internal(
     record.effort = choice.effort.clone();
     record.speed = choice.speed;
     record.allow_max = allow_max_record;
-    let record = write_private_record(record, custom)?;
-    if kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
+    apply_custom_launch(&mut record, custom);
+    Ok(record)
+}
+
+fn apply_custom_launch(record: &mut LaunchRecord, custom: Option<ResolvedLaunchCommand>) {
+    if let Some(custom) = custom {
+        record.prefix_args = custom.prefix_args;
+        record.launch_env = custom.env;
+        record.powershell_executable = custom.powershell_executable;
+        record.custom_launch = true;
+    }
+}
+
+fn persist_task_record(record: LaunchRecord) -> Result<LaunchRecord> {
+    let record = write_private_record(record)?;
+    if record.kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
         // `dsh web` takes no prompt: the task is written down for the host that is about to
         // start, and the daemon creates it there once the host has connected.
         if let Err(error) = crate::dsh_host::stage(&record) {
@@ -1527,7 +1597,7 @@ pub(crate) fn create_development_record(
         mode,
         profile.executable.clone(),
     )?;
-    write_private_record(record, None)
+    write_private_record(record)
 }
 
 /// Start the CLI alone, even before tracking or integration has been configured.
@@ -1563,7 +1633,7 @@ pub fn create_test_record(
     }
     .canonicalize()
     .context("failed to resolve test working directory")?;
-    let record = LaunchRecord::new(
+    let mut record = LaunchRecord::new(
         LaunchSource {
             channel: "gui-test".into(),
             target: String::new(),
@@ -1575,7 +1645,8 @@ pub fn create_test_record(
         LaunchMode::Test,
         executable,
     )?;
-    write_private_record(record, custom)
+    apply_custom_launch(&mut record, custom);
+    write_private_record(record)
 }
 
 /// Open a new terminal window/tab for an existing launch record (Terminal.app or Rex on macOS).
@@ -1688,7 +1759,7 @@ fn open_terminal_in_console(record: &LaunchRecord) -> Result<()> {
     .context("failed to open a Windows console window for the Agent task")
 }
 
-fn terminal_helper_command(askhuman_executable: &str, launch_id: &str) -> String {
+pub(crate) fn terminal_helper_command(askhuman_executable: &str, launch_id: &str) -> String {
     // Terminal.app can accept the second `do script` during the short handoff from the login
     // shell to its line editor. In that race it may discard the first injected character. Keep
     // sacrificial shell whitespace ahead of the quoted executable so either outcome is valid.
@@ -1824,6 +1895,18 @@ fn run_claimed(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        if record.keep_open_on_error {
+            match command.status() {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => eprintln!("AskHuman: Agent exited with {status}"),
+                Err(error) => eprintln!("AskHuman: failed to start Agent: {error}"),
+            }
+            let shell = std::env::var_os("SHELL")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/zsh".into());
+            return Err(Command::new(shell).arg("-i").exec())
+                .context("failed to open interactive shell");
+        }
         Err(command.exec()).context("failed to start Agent")
     }
     #[cfg(windows)]
@@ -1918,16 +2001,7 @@ fn check_windows_batch_cwd(cwd: &Path, executable: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_private_record(
-    mut record: LaunchRecord,
-    custom: Option<ResolvedLaunchCommand>,
-) -> Result<LaunchRecord> {
-    if let Some(custom) = custom {
-        record.prefix_args = custom.prefix_args;
-        record.launch_env = custom.env;
-        record.powershell_executable = custom.powershell_executable;
-        record.custom_launch = true;
-    }
+fn write_private_record(mut record: LaunchRecord) -> Result<LaunchRecord> {
     record.payload_sha256 = record.payload_sha256();
     #[cfg(windows)]
     check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable))?;
@@ -2192,15 +2266,29 @@ fn assemble_command(
             .map_err(anyhow::Error::msg)?;
         command.env(LAUNCH_ID_ENV, &record.id);
     }
+    let permission = if record.read_only {
+        match record.kind {
+            AgentKind::Codex => {
+                command.args(["--sandbox", "read-only"]);
+            }
+            AgentKind::Claude => {
+                command.args(["--permission-mode", "plan"]);
+            }
+            _ => {}
+        }
+        LaunchPermission::AgentDefault
+    } else {
+        record.permission
+    };
     let mut args = agent_args(
         record.kind,
-        record.permission,
+        permission,
         &record.launch_mode,
         &record.choice(),
         &task_with_attachments(&record.task, &record.files, &record.warnings),
     );
     if record.kind == AgentKind::Cursor
-        && record.permission == LaunchPermission::Yolo
+        && permission == LaunchPermission::Yolo
         && args.first().map(String::as_str) == Some("--yolo")
     {
         args[0] = cursor_effective_yolo_flag(record).into();
@@ -4541,6 +4629,35 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn spawn_flags_preserve_old_payloads_and_precede_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, flags) in [
+            (AgentKind::Codex, &["--sandbox", "read-only"][..]),
+            (AgentKind::Claude, &["--permission-mode", "plan"][..]),
+            (AgentKind::Pi, &[][..]),
+        ] {
+            let mut record = stub_record(dir.path(), kind, &ModelChoice::default());
+            let old = serde_json::to_value(&record).unwrap();
+            assert!(old.get("readOnly").is_none() && old.get("keepOpenOnError").is_none());
+            let legacy: LaunchRecord = serde_json::from_value(old).unwrap();
+            assert_eq!(legacy.payload_sha256(), record.payload_sha256);
+            record.keep_open_on_error = true;
+            let hash = record.payload_sha256();
+            assert_ne!(hash, record.payload_sha256);
+            record.read_only = true;
+            assert_ne!(hash, record.payload_sha256());
+            let command = assemble_command(&record, None, None).unwrap();
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            assert!(args.starts_with(flags));
+            assert_eq!(args.last().copied(), Some(record.task.as_str()));
+        }
+    }
+
     /// A claimable record with a local stand-in for the Agent.
     #[cfg(any(unix, windows))]
     fn stub_record(dir: &Path, kind: AgentKind, choice: &ModelChoice) -> LaunchRecord {
@@ -4583,6 +4700,8 @@ mod tests {
             prefix_args: Vec::new(),
             launch_env: BTreeMap::new(),
             custom_launch: false,
+            read_only: false,
+            keep_open_on_error: false,
             powershell_executable: None,
             executable: fs::canonicalize(&executable)
                 .unwrap()

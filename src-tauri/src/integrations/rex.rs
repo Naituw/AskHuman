@@ -430,9 +430,14 @@ pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
 #[cfg(target_os = "macos")]
 fn run_rex(rex_bin: &Path, args: &[&str], action: &str) -> Result<Vec<u8>> {
     let mut cmd = Command::new(rex_bin);
+    cmd.args(args);
+    run_rex_command(cmd, action)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_rex_command(mut cmd: Command, action: &str) -> Result<Vec<u8>> {
     crate::development::routing::scrub_external_command_env(&mut cmd);
     let out = cmd
-        .args(args)
         .output()
         .with_context(|| format!("failed to invoke rex {action}"))?;
     if !out.status.success() {

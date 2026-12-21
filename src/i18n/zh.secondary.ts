@@ -1553,6 +1553,18 @@ export default {
     welcomeSubMacs: "其他 Mac 仍在离开模式",
   },
   console: {
+    tree: {
+      detached: "来自父树",
+      supervised: "托管",
+      tally: "{total} 子 · {active} 活",
+      waitingSupervisor: "等待监督者回复",
+      inbox: "收件箱（{n}）",
+      expand: "展开 {title}",
+      collapse: "收起 {title}",
+      parent: "父会话",
+      supervisor: "监督者",
+      children: "{count} 个子会话",
+    },
     activityRail: {
       steps: "{count} 步",
       showAll: "显示全部 {n} 步",

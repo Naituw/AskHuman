@@ -341,6 +341,165 @@ pub(super) async fn start_task(
     spec: TaskSpec,
     on_pending: impl FnOnce(&LaunchRecord),
 ) -> Result<Started, StartError> {
+    start_task_with_title(state, spec, None, on_pending).await
+}
+
+pub(super) struct CollabSpawn {
+    pub agent: AgentKind,
+    pub task: String,
+    pub cwd: String,
+    pub title: Option<String>,
+    pub choice: ModelChoice,
+    pub permission: crate::agents::collab::SpawnPermission,
+    pub parent_id: Option<String>,
+    pub label: Option<String>,
+    pub request: crate::integrations::terminal_placement::SpawnPlacementRequest,
+    pub lang: crate::i18n::Lang,
+}
+
+pub(super) struct SpawnStarted {
+    pub route: &'static str,
+    pub session_id: Option<String>,
+    pub launch_id: Option<String>,
+    pub placement_label: String,
+}
+
+pub(super) async fn start_collab_spawn(
+    state: &Arc<ServerState>,
+    spawn: CollabSpawn,
+    key: &mut String,
+) -> Result<SpawnStarted, String> {
+    use crate::agents::collab::SpawnPermission;
+    use crate::integrations::{
+        agent_start,
+        terminal_placement::{open_spawn_terminal, parent_supports_colocation},
+    };
+    let CollabSpawn {
+        agent,
+        task,
+        cwd,
+        title,
+        choice,
+        permission,
+        parent_id,
+        label,
+        request,
+        lang,
+    } = spawn;
+    let colocate = parent_supports_colocation(request.parent_terminal.as_deref());
+    let target = tokio::task::spawn_blocking(move || {
+        let item = agent_launch::readiness(agent);
+        if colocate && item.launch_supported && item.ready {
+            Some(LaunchTarget::Terminal)
+        } else {
+            agent_start::route(&item, &agent_start::LaunchStatuses::read())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or("agentNotReady")?;
+    let channel = "collab".to_string();
+    let source_target = parent_id.clone().unwrap_or_else(|| "cli-script".into());
+    if target == LaunchTarget::Desktop {
+        let spec = TaskSpec {
+            files: vec![],
+            channel,
+            source_target,
+            workspace: cwd.clone(),
+            kind: agent,
+            permission: if permission == SpawnPermission::Yolo {
+                LaunchPermission::Yolo
+            } else {
+                LaunchPermission::AgentDefault
+            },
+            target: Some(target),
+            task,
+            skills: vec![],
+            choice,
+            allow_max: false,
+        };
+        let Started::Desktop(answer) = start_task_with_title(state, spec, title, |_| {})
+            .await
+            .map_err(|e| match e {
+                StartError::Message(s) => s,
+                StartError::Terminal(e) => e.to_string(),
+                StartError::MaxRequired(r) => max_required_text(&r, lang),
+            })?
+        else {
+            unreachable!()
+        };
+        let sid = answer["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missingSessionId")?;
+        if !state.agents.knows_session(agent, sid) {
+            state.agents.upsert_working(agent, sid, None, Some(cwd));
+        }
+        return Ok(SpawnStarted {
+            route: "desktop",
+            session_id: Some(sid.into()),
+            launch_id: None,
+            placement_label: "Desktop / Host".into(),
+        });
+    }
+    let source = LaunchSource {
+        channel,
+        target: source_target,
+    };
+    let mut record = agent_launch::create_spawn_record(
+        source,
+        std::path::Path::new(&cwd),
+        agent,
+        permission,
+        &task,
+        &choice,
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(id) = parent_id {
+        record
+            .launch_env
+            .insert("ASKHUMAN_PARENT_SESSION_ID".into(), id);
+    }
+    if let Some(label) = label {
+        record.launch_env.insert("ASKHUMAN_SUB_LABEL".into(), label);
+    }
+    record.keep_open_on_error = !request.keep_open;
+    state.pending_spawns.lock().unwrap().arm(key, &record.id)?;
+    *key = record.id.clone();
+    let (record, placement) = tokio::task::spawn_blocking(move || {
+        let placement = open_spawn_terminal(&record, &request);
+        (record, placement)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let placement = placement.map_err(|e| {
+        if agent == AgentKind::Dsh {
+            crate::dsh_host::unstage(key);
+        }
+        e.to_string()
+    })?;
+    after_terminal_launch(&record);
+    Ok(SpawnStarted {
+        route: "terminal",
+        session_id: None,
+        launch_id: Some(key.clone()),
+        placement_label: placement.placement_label,
+    })
+}
+
+fn after_terminal_launch(record: &LaunchRecord) {
+    // A launch that must keep Cursor's Max mode off is watched for a short while.
+    if let Some(launch) = crate::agents::cursor_max::recheck::launch_of(record) {
+        tokio::spawn(crate::agents::cursor_max::recheck::after_launch(launch));
+    }
+}
+
+async fn start_task_with_title(
+    state: &Arc<ServerState>,
+    spec: TaskSpec,
+    title: Option<String>,
+    on_pending: impl FnOnce(&LaunchRecord),
+) -> Result<Started, StartError> {
     let TaskSpec {
         files,
         channel,
@@ -370,7 +529,7 @@ pub(super) async fn start_task(
             LaunchPermission::AgentDefault => "agent-default",
             LaunchPermission::Yolo => "yolo",
         };
-        let title = derive_clean_title(&task, &skills);
+        let title = title.or_else(|| derive_clean_title(&task, &skills));
         if kind == AgentKind::Antigravity {
             let answer = start_antigravity_desktop(AntigravityDesktopTask {
                 workspace: workspace.clone(),
@@ -479,10 +638,7 @@ pub(super) async fn start_task(
     on_pending(&record);
     match agent_launch::open_terminal(&record) {
         Ok(()) => {
-            // A launch that must keep Cursor's Max mode off is watched for a short while.
-            if let Some(launch) = crate::agents::cursor_max::recheck::launch_of(&record) {
-                tokio::spawn(crate::agents::cursor_max::recheck::after_launch(launch));
-            }
+            after_terminal_launch(&record);
             Ok(Started::Terminal)
         }
         Err(error) => {

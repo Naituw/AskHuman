@@ -1,6 +1,6 @@
-//! Phase 1 collaboration commands. The daemon owns identity checks and delivery decisions.
+//! Agent collaboration commands. The daemon owns identity checks and delivery decisions.
 use super::cfgio::{block_on, t};
-use crate::agents::collab::{CollabAction, CollabCaller, CollabRequest};
+use crate::agents::collab::{CollabAction, CollabCaller, CollabRequest, SpawnPermission};
 use crate::agents::{detect, AgentKind};
 use crate::i18n::Lang;
 use serde_json::Value;
@@ -14,6 +14,7 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         "read" => ("<target> [--limit N] [--max-chars M] [--full] [--json]", "Read status, activity and recent messages.", "查看状态、活动和最近消息。"),
         "wait" => ("(<target> | --any) [--timeout SEC] [--json]", "Wait for a session to settle (default 60s, maximum 300s).", "等待会话静默（默认 60 秒，最长 300 秒）。"),
         "send" => ("<target> [--no-wake | --idle-only] [--dry-run] [-f <path>]... [--json] (--stdin | [--] <message>)\n       AskHuman agents send --history [--session <id>] [--limit N] [--json]", "Send a message. Idle sessions may wake unless you specify --no-wake.", "发送消息。默认可唤醒空闲会话，--no-wake 禁止唤醒。"),
+        "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child in the parent directory. --detached skips supervision. Read-only is a prompt instruction.", "默认在父会话工作目录创建子 Agent。--detached 跳过托管。只读要求通过提示词传达。"),
         "history" => ("[--session <id>] [--limit N] [--json]", "Review message delivery history.", "查看消息投递记录。"),
         _ => unreachable!(),
     };
@@ -80,6 +81,8 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
     let positive = |s: &str| s.parse::<usize>().ok().filter(|n| *n > 0);
     let (mut title, mut session, mut limit, mut max_chars, mut timeout_secs) =
         (None, None, None, None, None);
+    let (mut cwd, mut label, mut model, mut effort, mut placement) = (None, None, None, None, None);
+    let mut permission = SpawnPermission::AgentDefault;
     while let Some(arg) = args.next() {
         if !arg.starts_with('-') {
             positional.push(arg);
@@ -100,7 +103,18 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
             | ("read", "--full")
             | ("wait", "--any")
             | ("send", "--stdin" | "--dry-run" | "--idle-only" | "--no-wake") => {}
-            ("list", "--title") => title = Some(value()?.to_owned()),
+            ("spawn", "--stdin" | "--keep-open" | "--detached") => {}
+            ("spawn", "--cwd") => cwd = Some(value()?.to_owned()),
+            ("spawn", "--label") => label = Some(value()?.to_owned()),
+            ("spawn", "--model") => model = Some(value()?.to_owned()),
+            ("spawn", "--effort") => effort = Some(value()?.to_owned()),
+            ("spawn", "--permission") => {
+                permission = SpawnPermission::parse(value()?).ok_or(arg)?
+            }
+            ("spawn", "--placement") => {
+                placement = Some(crate::config::RexPlacementMode::parse(value()?).ok_or(arg)?)
+            }
+            ("list" | "spawn", "--title") => title = Some(value()?.to_owned()),
             ("history", "--session") => session = Some(value()?.to_owned()),
             ("list" | "read" | "history", "--limit") => {
                 limit = Some(positive(value()?).ok_or(arg)?);
@@ -118,7 +132,7 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
                 )
             }
             ("send", "-f") => files.push(value()?.to_owned()),
-            ("send", "--") if positional.len() == 1 && !flags.contains(&"--stdin") => {
+            ("send" | "spawn", "--") if positional.len() == 1 && !flags.contains(&"--stdin") => {
                 positional.push(args.next().ok_or(arg)?);
                 if args.next().is_some() {
                     return Err(arg);
@@ -151,6 +165,19 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
             target: targets.first().map(|s| s.to_string()),
             any: has("--any"),
             timeout_secs,
+        },
+        ("spawn", [agent, rest @ ..]) if rest.len() == usize::from(!stdin) => CollabAction::Spawn {
+            agent: AgentKind::parse(agent).ok_or("agent")?,
+            task: rest.first().unwrap_or(&"").to_string(),
+            cwd,
+            title,
+            label,
+            model,
+            effort,
+            permission,
+            placement,
+            keep_open: has("--keep-open"),
+            detached: has("--detached"),
         },
         ("send", [target, rest @ ..])
             if rest.len() == usize::from(!stdin) && !(has("--no-wake") && has("--idle-only")) =>
@@ -186,19 +213,25 @@ pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> 
             usage(sub, lang)
         )
     })?;
-    if let CollabAction::Send {
-        message,
-        attachments,
-        ..
-    } = &mut cmd.action
-    {
+    if let CollabAction::Send { attachments, .. } = &mut cmd.action {
         *attachments = super::file_attachment::resolve(&cmd.files, lang)?;
-        if cmd.stdin {
-            *message = super::read_stdin_message(lang);
-            if message.trim().is_empty() {
-                return Err(usage(sub, lang));
-            }
+    }
+    if cmd.stdin {
+        let (CollabAction::Send { message, .. } | CollabAction::Spawn { task: message, .. }) =
+            &mut cmd.action
+        else {
+            unreachable!()
+        };
+        *message = super::read_stdin_message(lang);
+        if message.trim().is_empty() {
+            return Err(usage(sub, lang));
         }
+    }
+    if let CollabAction::Spawn { cwd: Some(cwd), .. } = &mut cmd.action {
+        *cwd = std::path::absolute(&*cwd)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned();
     }
     let request = CollabRequest {
         caller: caller(false),
@@ -223,10 +256,8 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 fn session_line(row: &Value) -> String {
-    let depth = row["depth"].as_u64().unwrap_or(0);
     let mut line = format!(
-        "{}{}:{}  {}",
-        "  ".repeat(depth as usize),
+        "{}:{}  {}",
         field(row, "kind"),
         field(row, "sessionId"),
         field(row, "quiescence")
@@ -249,12 +280,82 @@ fn session_line(row: &Value) -> String {
     line
 }
 
+fn tree_lines(rows: &[Value]) -> String {
+    let parent = |row: &Value| {
+        let sid = row["supervisorSessionId"].as_str()?;
+        rows.iter()
+            .position(|r| r["sessionId"] == sid && r["kind"] == row["supervisorKind"])
+    };
+    let parents: Vec<_> = rows.iter().map(parent).collect();
+    let mut lines = Vec::new();
+    let mut stack: Vec<_> = parents
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, p)| p.is_none())
+        .map(|(i, _)| (i, String::new(), true))
+        .collect();
+    while let Some((i, prefix, last)) = stack.pop() {
+        let row = &rows[i];
+        let nested = parents[i].is_some();
+        let mut line = prefix.clone();
+        if nested {
+            line.push_str(if last { "`-- " } else { "|-- " });
+        }
+        line.push_str(&session_line(row));
+        for (key, name) in [
+            ("spawnLabel", "label"),
+            ("parentSessionId", "from"),
+            ("supervisorSessionId", "supervisor"),
+            ("placementLabel", "placement"),
+        ] {
+            if let Some(value) = row[key].as_str() {
+                line.push_str(&format!("  [{name}={value}]"));
+            }
+        }
+        lines.push(line);
+        let mut child_prefix = prefix;
+        if nested {
+            child_prefix.push_str(if last { "    " } else { "|   " });
+        }
+        for (n, (j, _)) in parents
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, p)| **p == Some(i))
+            .enumerate()
+        {
+            stack.push((j, child_prefix.clone(), n == 0));
+        }
+    }
+    lines.join("\n")
+}
+
 fn render(result: &Value, lang: Lang) -> String {
     if let Some(rows) = result["sessions"].as_array() {
         if rows.is_empty() {
             return t(lang, "No sessions.", "暂无会话。");
         }
+        if rows[0].get("depth").is_some() {
+            return tree_lines(rows);
+        }
         return rows.iter().map(session_line).collect::<Vec<_>>().join("\n");
+    }
+    if result["ok"] == true && result["agent"].is_string() {
+        let outcome = if result["status"] == "started" {
+            t(lang, "Started", "已启动")
+        } else {
+            t(lang, "Launched, awaiting session", "已启动，等待会话注册")
+        };
+        let id = result["sessionId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("launchId={}", field(result, "launchId")));
+        return format!(
+            "{outcome}  {}  {id}  {}",
+            field(result, "agent"),
+            field(result, "placementLabel")
+        );
     }
     if let Some(entries) = result["entries"].as_array() {
         if entries.is_empty() {
@@ -387,6 +488,44 @@ mod tests {
     }
 
     #[test]
+    fn spawn_parses_task_and_rejects_invalid_options() {
+        let cmd = command(
+            "spawn",
+            &[
+                "pi",
+                "--json",
+                "--cwd",
+                "/tmp",
+                "--permission",
+                "read-only",
+                "--placement",
+                "tab",
+                "--keep-open",
+                "--detached",
+                "--",
+                "-task",
+            ],
+        );
+        assert!(
+            cmd.json
+                && matches!(cmd.action,CollabAction::Spawn{agent:AgentKind::Pi,permission:SpawnPermission::ReadOnly,placement:Some(crate::config::RexPlacementMode::Tab),keep_open:true,detached:true,task,..} if task=="-task")
+        );
+        assert!(command("spawn", &["pi", "--stdin"]).stdin);
+        for args in [
+            &["pi"][..],
+            &["pi", "--stdin", "task"],
+            &["pi", "--permission", "bad", "task"],
+            &["pi", "--placement", "bad", "task"],
+            &["unknown", "task"],
+        ] {
+            assert!(!valid_usage(
+                "spawn",
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+            ));
+        }
+    }
+
+    #[test]
     fn list_read_and_wait_keep_explicit_bounds() {
         let cmd = command(
             "list",
@@ -494,13 +633,22 @@ mod tests {
     }
 
     #[test]
+    fn tree_groups_children_even_when_they_are_newer_than_the_parent() {
+        let rows = serde_json::json!([
+            {"kind":"pi","sessionId":"child","depth":1,"supervisorKind":"codex","supervisorSessionId":"root","parentSessionId":"root","spawnLabel":"review","quiescence":"working"},
+            {"kind":"codex","sessionId":"root","depth":0,"quiescence":"working"}
+        ]);
+        assert_eq!(tree_lines(rows.as_array().unwrap()),"codex:root  working\n`-- pi:child  working  [label=review]  [from=root]  [supervisor=root]");
+    }
+
+    #[test]
     fn renders_session_progress_and_delivery_rows() {
         use serde_json::json;
         let status =
             json!({"kind":"pi","sessionId":"abc","quiescence":"idle","depth":1,"title":"Review"});
         assert_eq!(
             render(&json!({"sessions":[status]}), Lang::En),
-            "  pi:abc  idle  Review"
+            "pi:abc  idle  Review"
         );
         let snapshot = json!({"status":status,"messages":[{"role":"assistant","text":"draft","clipped":true}],"totalMessages":3});
         let text = render(&json!({"timedOut":true,"session":snapshot}), Lang::En);

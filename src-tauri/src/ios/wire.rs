@@ -1216,6 +1216,16 @@ pub struct AgentView {
     pub last_turn_result: Option<crate::agents::result::TurnResult>,
     pub can_interject: CanInterject,
     pub followed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waiting_supervisor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

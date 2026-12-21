@@ -93,6 +93,23 @@ pub struct AgentRecord {
     /// Direct parent session when this record was created by AskHuman's native Fork flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from_session_id: Option<String>,
+    /// Immutable birth parent session when created via `agents spawn` (D3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_kind: Option<AgentKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_depth: Option<u8>,
+    /// Dynamic hot-swappable AskHuman supervision pointer (`Some` = supervised by that Agent, D3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_kind: Option<AgentKind>,
+    /// Short terminal placement hint for Console UI (e.g. `Rex · split`, `Terminal.app · tab`, D11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_label: Option<String>,
     /// Inherited UUID for a task created through AskHuman's terminal launch bridge. Windows uses
     /// it as the only stable terminal-focus identity; arbitrary lifecycle sessions leave it empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -846,6 +863,13 @@ impl AgentRegistry {
                         cwd,
                         transcript_path: None,
                         forked_from_session_id: None,
+                        parent_session_id: None,
+                        parent_kind: None,
+                        spawn_label: None,
+                        spawn_depth: None,
+                        supervisor_session_id: None,
+                        supervisor_kind: None,
+                        placement_label: None,
                         launch_id: None,
                         started_at: now,
                         last_activity: now,
@@ -1280,6 +1304,13 @@ impl AgentRegistry {
                 cwd,
                 transcript_path: None,
                 forked_from_session_id: None,
+                parent_session_id: None,
+                parent_kind: None,
+                spawn_label: None,
+                spawn_depth: None,
+                supervisor_session_id: None,
+                supervisor_kind: None,
+                placement_label: None,
                 launch_id: None,
                 started_at: now,
                 last_activity: now,
@@ -1539,6 +1570,236 @@ impl AgentRegistry {
         }
         record.forked_from_session_id = Some(parent_session_id.to_string());
         true
+    }
+
+    /// Maximum graph traversal hops for lineage and supervision cycle checks (D7).
+    pub const MAX_GRAPH_DEPTH: usize = 16;
+
+    /// Bind immutable spawn birth lineage and optional initial supervisor to a session (D3).
+    /// Rejects self-parenting or cycles exceeding `MAX_GRAPH_DEPTH`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_spawn_lineage(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        parent_kind: AgentKind,
+        parent_session_id: &str,
+        spawn_label: Option<&str>,
+        spawn_depth: u8,
+        supervisor: Option<(AgentKind, &str)>,
+        placement_label: Option<&str>,
+    ) -> bool {
+        if session_id.trim().is_empty()
+            || parent_session_id.trim().is_empty()
+            || session_id == parent_session_id
+        {
+            return false;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        // Cycle check: walking parent links from `parent_session_id` must not reach `session_id`.
+        {
+            let mut cursor = Some(parent_session_id.to_string());
+            let mut hops = 0usize;
+            while let Some(id) = cursor {
+                if id == session_id || hops >= Self::MAX_GRAPH_DEPTH {
+                    return false;
+                }
+                cursor = active
+                    .iter()
+                    .chain(ended.iter())
+                    .find(|r| r.session_id == id)
+                    .and_then(|r| r.parent_session_id.clone());
+                hops += 1;
+            }
+        }
+        let Some(record) = active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .find(|r| r.kind == kind && r.session_id == session_id)
+        else {
+            return false;
+        };
+        if record.parent_session_id.is_some() {
+            return false;
+        }
+        record.parent_session_id = Some(parent_session_id.to_string());
+        record.parent_kind = Some(parent_kind);
+        record.spawn_label = spawn_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect());
+        record.spawn_depth = Some(spawn_depth.min(Self::MAX_GRAPH_DEPTH as u8));
+        if let Some((sup_kind, sup_id)) = supervisor {
+            if sup_id != session_id {
+                record.supervisor_kind = Some(sup_kind);
+                record.supervisor_session_id = Some(sup_id.to_string());
+            }
+        }
+        if let Some(label) = placement_label.map(str::trim).filter(|s| !s.is_empty()) {
+            record.placement_label = Some(label.to_string());
+        }
+        true
+    }
+
+    /// Count active (non-ended) children directly spawned by `parent_session_id`.
+    pub fn active_children_count(&self, parent_session_id: &str) -> usize {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .filter(|r| {
+                r.state != AgentState::Ended
+                    && r.parent_session_id.as_deref() == Some(parent_session_id)
+            })
+            .count()
+    }
+
+    /// Compute the nesting depth of `session_id` along `parent_session_id` links (0 = root).
+    pub fn spawn_depth_of(&self, session_id: &str) -> u8 {
+        let inner = self.inner.lock().unwrap();
+        if let Some(depth) = inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|r| r.session_id == session_id)
+            .and_then(|r| r.spawn_depth)
+        {
+            return depth;
+        }
+        let mut depth = 0u8;
+        let mut cursor = Some(session_id.to_string());
+        while let Some(id) = cursor {
+            if (depth as usize) >= Self::MAX_GRAPH_DEPTH {
+                return Self::MAX_GRAPH_DEPTH as u8;
+            }
+            let next = inner
+                .active
+                .iter()
+                .chain(inner.ended.iter())
+                .find(|r| r.session_id == id)
+                .and_then(|r| r.parent_session_id.clone());
+            if next.is_some() {
+                depth = depth.saturating_add(1);
+            }
+            cursor = next;
+        }
+        depth
+    }
+
+    /// Return active child session IDs supervised by `supervisor_session_id`.
+    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
+    pub fn supervised_children_of(&self, supervisor_session_id: &str) -> Vec<(AgentKind, String)> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .filter(|r| {
+                r.state != AgentState::Ended
+                    && r.supervisor_session_id.as_deref() == Some(supervisor_session_id)
+            })
+            .map(|r| (r.kind, r.session_id.clone()))
+            .collect()
+    }
+
+    /// Read the active supervisor `(kind, session_id)` of a session if any.
+    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
+    pub fn supervisor_of(&self, kind: AgentKind, session_id: &str) -> Option<(AgentKind, String)> {
+        let inner = self.inner.lock().unwrap();
+        let rec = inner
+            .active
+            .iter()
+            .find(|r| r.kind == kind && r.session_id == session_id)?;
+        Some((rec.supervisor_kind?, rec.supervisor_session_id.clone()?))
+    }
+
+    /// Dynamically attach `supervisor` to `target` (cycle-checked, D3).
+    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
+    pub fn set_supervisor(
+        &self,
+        target_kind: AgentKind,
+        target_session_id: &str,
+        supervisor_kind: AgentKind,
+        supervisor_session_id: &str,
+    ) -> Result<bool, &'static str> {
+        if target_session_id == supervisor_session_id {
+            return Err("supervisionCycle");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        // Verify supervisor is live and walking its supervisor chain never reaches target.
+        let sup_live = inner.active.iter().any(|r| {
+            r.kind == supervisor_kind
+                && r.session_id == supervisor_session_id
+                && r.state != AgentState::Ended
+        });
+        if !sup_live {
+            return Err("supervisorNotActive");
+        }
+        let mut cursor = Some(supervisor_session_id.to_string());
+        let mut hops = 0usize;
+        while let Some(id) = cursor {
+            if id == target_session_id || hops >= Self::MAX_GRAPH_DEPTH {
+                return Err("supervisionCycle");
+            }
+            cursor = inner
+                .active
+                .iter()
+                .find(|r| r.session_id == id)
+                .and_then(|r| r.supervisor_session_id.clone());
+            hops += 1;
+        }
+        let Some(rec) = inner
+            .active
+            .iter_mut()
+            .find(|r| r.kind == target_kind && r.session_id == target_session_id)
+        else {
+            return Err("sessionNotFound");
+        };
+        if rec.supervisor_kind == Some(supervisor_kind)
+            && rec.supervisor_session_id.as_deref() == Some(supervisor_session_id)
+        {
+            return Ok(false);
+        }
+        rec.supervisor_kind = Some(supervisor_kind);
+        rec.supervisor_session_id = Some(supervisor_session_id.to_string());
+        Ok(true)
+    }
+
+    /// Clear dynamic supervision on a session, returning previous supervisor if present (D3).
+    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
+    pub fn clear_supervisor(
+        &self,
+        target_kind: AgentKind,
+        target_session_id: &str,
+    ) -> Option<(AgentKind, String)> {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        let rec = active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .find(|r| r.kind == target_kind && r.session_id == target_session_id)?;
+        let prev = rec.supervisor_kind.zip(rec.supervisor_session_id.clone());
+        rec.supervisor_kind = None;
+        rec.supervisor_session_id = None;
+        prev
+    }
+
+    /// Clear supervision pointers referencing an ended supervisor; returns affected child sessions.
+    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
+    pub fn detach_children_of_supervisor(
+        &self,
+        supervisor_session_id: &str,
+    ) -> Vec<(AgentKind, String)> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut detached = Vec::new();
+        for rec in inner.active.iter_mut() {
+            if rec.supervisor_session_id.as_deref() == Some(supervisor_session_id) {
+                rec.supervisor_kind = None;
+                rec.supervisor_session_id = None;
+                detached.push((rec.kind, rec.session_id.clone()));
+            }
+        }
+        detached
     }
 
     /// Bind an inherited AskHuman launch UUID to a lifecycle session. Invalid values are ignored;
@@ -3600,6 +3861,13 @@ mod tests {
             cwd: None,
             transcript_path: None,
             forked_from_session_id: None,
+            parent_session_id: None,
+            parent_kind: None,
+            spawn_label: None,
+            spawn_depth: None,
+            supervisor_session_id: None,
+            supervisor_kind: None,
+            placement_label: None,
             launch_id: None,
             started_at: started,
             last_activity: ended_at,

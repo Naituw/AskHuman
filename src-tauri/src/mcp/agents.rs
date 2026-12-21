@@ -1,6 +1,6 @@
 //! One discovery entry for the daemon's collaboration actions.
 use super::ask::{codex_thread_guard, delegated_child_guard, todo_arguments_value, AskServer};
-use crate::agents::collab::{CollabAction, CollabRequest};
+use crate::agents::collab::{CollabAction, CollabRequest, SpawnPermission};
 use crate::agents::AgentKind;
 use crate::cli::{agents_collab_cmd, file_attachment};
 use crate::i18n::Lang;
@@ -10,7 +10,8 @@ use rmcp::{ErrorData as McpError, RoleServer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) const AGENTS_DESCRIPTION: &str = "Collaborate with local agent sessions. Use list to find a target, read for recent activity and messages, wait for completion, send for a direct message (may wake an idle session), or history for delivery records. Use action: \"help\" for parameters and examples.";
+pub(super) const AGENTS_DESCRIPTION: &str =
+    "Local agent sessions. spawn starts a child, send may wake a session. Use help for parameters.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -20,11 +21,29 @@ pub enum AgentsAction {
     Read,
     Wait,
     Send,
+    Spawn,
     History,
     Help,
 }
 
+// Optional arguments can be omitted. Avoid advertising a null alternative on every field.
+fn compact_arguments(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for field in properties.values_mut() {
+            if let Some(types) = field["type"].as_array() {
+                if types.len() == 2 && types[1] == "null" {
+                    field["type"] = types[0].clone();
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform=compact_arguments)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentsParams {
     pub action: AgentsAction,
@@ -42,6 +61,16 @@ pub struct AgentsParams {
     pub no_wake: Option<bool>,
     pub idle_only: Option<bool>,
     pub dry_run: Option<bool>,
+    pub agent: Option<String>,
+    pub task: Option<String>,
+    pub cwd: Option<String>,
+    pub label: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<String>,
+    pub placement: Option<String>,
+    pub keep_open: Option<bool>,
+    pub detached: Option<bool>,
     pub session: Option<String>,
     pub topic: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
@@ -54,6 +83,7 @@ const HELP: &[(&str, &str)] = &[
     ("read", "Requires target. Returns status, activity and recent messages. Set limit (default 6), maxChars per message (default 1200) or full (up to 20000). Check clipped before relying on a message."),
     ("wait", "Specify target or any:true, never both. Wait until a session settles. timeoutSecs defaults to 60, maximum 300. Example: {\"action\":\"wait\",\"any\":true}"),
     ("send", "Requires target and message. Optional files are paths relative to the server cwd or absolute. Set noWake to avoid waking idle sessions or idleOnly to send only to idle sessions. Use dryRun to preview. Do not send to yourself, ended sessions or sessions waiting for a human. On rateLimited, ask the human to decide."),
+    ("spawn", "Requires agent and task. Optional cwd (defaults to parent workspace), title, label, model, effort, permission (default, yolo, read-only by prompt), placement (auto, split, float, tab), keepOpen and detached (skip supervision). Launched means registration is pending. Do not repeat."),
     ("history", "Review deliveries with optional session and limit. Check history before repeating a send whose outcome is unknown."),
 ];
 
@@ -129,6 +159,30 @@ impl AgentsParams {
                     dry_run: self.dry_run.unwrap_or_default(),
                 }
             }
+            AgentsAction::Spawn => CollabAction::Spawn {
+                agent: self
+                    .agent
+                    .as_deref()
+                    .and_then(AgentKind::parse)
+                    .ok_or("valid agent required")?,
+                task: self
+                    .task
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("task is required")?,
+                cwd: self.cwd,
+                title: self.title,
+                label: self.label,
+                model: self.model,
+                effort: self.effort,
+                permission: SpawnPermission::parse(self.permission.as_deref().unwrap_or("default"))
+                    .ok_or("invalid permission")?,
+                placement: self
+                    .placement
+                    .map(|v| crate::config::RexPlacementMode::parse(&v).ok_or("invalid placement"))
+                    .transpose()?,
+                keep_open: self.keep_open.unwrap_or_default(),
+                detached: self.detached.unwrap_or_default(),
+            },
             AgentsAction::History => CollabAction::History {
                 session: self.session,
                 limit,
@@ -149,7 +203,7 @@ impl AskServer {
                 params.topic.as_deref(),
             )?)]));
         }
-        let writes = params.action == AgentsAction::Send;
+        let writes = matches!(params.action, AgentsAction::Send | AgentsAction::Spawn);
         if writes {
             if let Some(blocked) = codex_thread_guard(&context.meta, "agents") {
                 return Ok(blocked);
@@ -222,8 +276,26 @@ mod tests {
     }
 
     #[test]
+    fn spawn_converts_flat_options() {
+        let params:AgentsParams=serde_json::from_value(json!({"action":"spawn","agent":"pi","task":"review","permission":"read-only","placement":"float","keepOpen":true,"detached":true})).unwrap();
+        assert!(matches!(
+            params.into_action(),
+            Ok(CollabAction::Spawn {
+                agent: AgentKind::Pi,
+                permission: SpawnPermission::ReadOnly,
+                placement: Some(crate::config::RexPlacementMode::Float),
+                keep_open: true,
+                detached: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn rejects_missing_or_conflicting_arguments() {
         for input in [
+            json!({"action":"spawn","agent":"pi","task":" "}),
+            json!({"action":"spawn","agent":"pi","task":"review","permission":"bad"}),
             json!({"action":"read"}),
             json!({"action":"wait","target":"abc","any":true}),
             json!({"action":"wait","any":true,"timeoutSecs":301}),

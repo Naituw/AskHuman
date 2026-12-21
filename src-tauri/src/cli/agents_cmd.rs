@@ -42,7 +42,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
             print_line(&subcommand_help(sub, lang));
             Ok(())
         }
-        "list" | "read" | "wait" | "send" | "history" => {
+        "list" | "read" | "wait" | "send" | "spawn" | "history" => {
             super::agents_collab_cmd::run(sub, rest, lang)
         }
         "monitor" => monitor(rest, lang),
@@ -80,7 +80,7 @@ fn subcommand_help(sub: &str, lang: Lang) -> String {
         "title" => return title_usage(lang),
         "find" => return super::title_history_cmd::find_usage(lang),
         "profile" | "profiles" => return profile_help(lang),
-        "list" | "read" | "wait" | "send" | "history" => return super::agents_collab_cmd::usage(sub, lang),
+        "list" | "read" | "wait" | "send" | "spawn" | "history" => return super::agents_collab_cmd::usage(sub, lang),
         "monitor" => "monitor [--json|--text]",
         "mode" => "mode <agent> [none|cli|mcp]\n       AskHuman agents mode codex mcp [--env NAME=VALUE]...",
         "update" => "update [<agent>]",
@@ -1489,7 +1489,7 @@ fn help(lang: Lang) -> String {
         lang,
         "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity | dsh)\n\
 \n\
-  agents list|read|wait|send|history  Inspect sessions, wait for progress, send messages or review delivery. See agents <command> --help.\n\
+  agents list|read|wait|send|spawn|history  Inspect sessions, wait for progress, send messages, spawn agents or review delivery. See agents <command> --help.\n\
   agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
   agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Session titles; never fails the Agent)\n\
   agents title --clear [-v]          Drop the title set this way\n\
@@ -1516,7 +1516,7 @@ fn help(lang: Lang) -> String {
   Legacy install/uninstall and per-artifact write flags have been removed.",
         "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity | dsh）\n\
 \n\
-  agents list|read|wait|send|history  查看会话、等待进展、发送消息或查阅投递记录。用 agents <命令> --help 查看用法。\n\
+  agents list|read|wait|send|spawn|history  查看会话、等待进展、发送消息、创建子 Agent 或查阅投递记录。用 agents <命令> --help 查看用法。\n\
   agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
   agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 会话标题」开启；绝不让 Agent 报错）\n\
   agents title --clear [-v]          撤销这样设置的标题\n\

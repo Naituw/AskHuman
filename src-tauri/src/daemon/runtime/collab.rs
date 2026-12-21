@@ -1,19 +1,19 @@
-//! Phase 1 collaboration actions share one identity check and one delivery gate.
+//! Agent collaboration actions share one identity check and one delivery gate.
 use super::{agent_control, now_ms, AgentKind, AppConfig, Lang, ServerState};
 use crate::agents::{
     collab::{
         policy::resolve_target, ActivityStatus, CollabAction, CollabCaller, CollabRequest,
-        PeerAuditEntry, Quiescence,
+        PeerAuditEntry, Quiescence, SpawnPermission,
     },
     detect,
     messenger::{DeliveryAdapter, MessageRequest, Sender},
     transcript_full::{self, TranscriptEvent},
 };
-use crate::config::CollabPolicy;
+use crate::config::{AgentCollaborationConfig, CollabPolicy};
 use crate::models::{MessagePrompt, OptionItem, OutputFormat, Question};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -28,6 +28,25 @@ enum VerifiedCaller {
 }
 
 impl VerifiedCaller {
+    fn identity(&self) -> (Option<AgentKind>, Option<String>, String) {
+        match self {
+            Self::Agent {
+                kind, session_id, ..
+            } => (
+                Some(*kind),
+                Some(session_id.clone()),
+                format!("{}:{session_id}", kind.as_str()),
+            ),
+            Self::HumanScript => (None, None, "cli-script".into()),
+        }
+    }
+
+    fn owns_child(&self, row: &Value) -> bool {
+        matches!(self,Self::Agent{kind,session_id,..} if
+            (row["supervisorKind"]==kind.as_str() && row["supervisorSessionId"]==*session_id) ||
+            (row["parentKind"]==kind.as_str() && row["parentSessionId"]==*session_id))
+    }
+
     fn sender(&self) -> Sender {
         match self {
             Self::Agent {
@@ -160,6 +179,9 @@ fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
     if r["state"] == "ended" {
         return Quiescence::Ended;
     }
+    if r["state"] == "waitingSupervisor" || r["waitingSupervisor"] == true {
+        return Quiescence::WaitingSupervisor;
+    }
     if state.registry.waiting_for_session(id) {
         return Quiescence::WaitingHuman;
     }
@@ -186,6 +208,9 @@ fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
 fn status(state: &ServerState, r: &Value) -> Value {
     let q = quiescence(state, r);
     json!({"kind":r["kind"],"sessionId":r["sessionId"],"title":r["title"],"cwd":r["cwd"],
+        "parentSessionId":r["parentSessionId"],"parentKind":r["parentKind"],"spawnLabel":r["spawnLabel"],
+        "spawnDepth":r["spawnDepth"].as_u64().unwrap_or(0),"supervisorSessionId":r["supervisorSessionId"],
+        "supervisorKind":r["supervisorKind"],"placementLabel":r["placementLabel"],
         "terminal":r["terminal"],"state":r["state"],"quiescence":q.as_str(),"currentTool":r["currentTool"],
         "turnSteps":r["turnSteps"].as_u64().unwrap_or(0),"waitingHuman":q==Quiescence::WaitingHuman,
         "activeElapsedSecs":r["activeElapsedSecs"],"lastTurnResult":r["lastTurnResult"],"lastActivity":r["lastActivity"]})
@@ -224,7 +249,6 @@ fn list(
             item["shortId"] = json!(key(r).1.chars().take(8).collect::<String>());
             item["isSelf"] = json!(caller.is_self(r));
             if tree {
-                item["parentSessionId"] = r["parentSessionId"].clone();
                 item["depth"] = json!(r["spawnDepth"].as_u64().unwrap_or(0));
             }
             item
@@ -307,6 +331,7 @@ async fn wait(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs.clamp(1, 300));
     let mut tracked = HashSet::new();
+    let mut children_only = false;
     let mut timed_out = false;
     let mut selected = None;
     loop {
@@ -334,7 +359,18 @@ async fn wait(
             (timed_out || quiescence(state, r).is_terminal_for_wait()).then_some(r)
         } else {
             let mut ready = None;
-            for r in rows.iter().filter(|r| !caller.is_self(r)) {
+            if !children_only
+                && rows
+                    .iter()
+                    .any(|r| caller.owns_child(r) && !quiescence(state, r).is_terminal_for_wait())
+            {
+                children_only = true;
+                tracked.clear();
+            }
+            for r in rows
+                .iter()
+                .filter(|r| !caller.is_self(r) && (!children_only || caller.owns_child(r)))
+            {
                 let (k, id) = key(r);
                 let session = (k, id.to_owned());
                 if !quiescence(state, r).is_terminal_for_wait() {
@@ -405,10 +441,15 @@ async fn authorize(
 ) -> Result<bool, String> {
     let to = entry.to_kind.as_str();
     let pair = format!("{} → {to}", from.as_str());
+    let spawning = entry.action == "spawn";
     let (source, question, options) = match lang {
         Lang::Zh => (
             "Agent 协作",
-            "允许发送消息并唤醒此会话吗？",
+            if spawning {
+                "允许创建该子 Agent 吗？"
+            } else {
+                "允许发送消息并唤醒此会话吗？"
+            },
             [
                 "仅本次允许".into(),
                 format!("总是允许 {pair}"),
@@ -419,7 +460,11 @@ async fn authorize(
         ),
         Lang::En => (
             "Agent collaboration",
-            "Allow this message to wake the session?",
+            if spawning {
+                "Allow spawning this Agent?"
+            } else {
+                "Allow this message to wake the session?"
+            },
             [
                 "Allow once".into(),
                 format!("Always allow {pair}"),
@@ -430,9 +475,13 @@ async fn authorize(
         ),
     };
     let prompt = format!(
-        "{} → {to}:{} {}\n{cwd}\n\n{}",
+        "{} → {to}{} {}\n{cwd}\n\n{}",
         entry.from_label,
-        entry.to_session_id,
+        if spawning {
+            String::new()
+        } else {
+            format!(":{}", entry.to_session_id)
+        },
         entry.to_title.as_deref().unwrap_or_default(),
         entry.summary
     );
@@ -532,16 +581,7 @@ async fn send(
         Err(code) => return Ok(error(code)),
     };
     let sender = caller.sender();
-    let (from_kind, from_id, label) = match caller {
-        VerifiedCaller::Agent {
-            kind, session_id, ..
-        } => (
-            Some(*kind),
-            Some(session_id.clone()),
-            format!("{}:{session_id}", kind.as_str()),
-        ),
-        VerifiedCaller::HumanScript => (None, None, "cli-script".into()),
-    };
+    let (from_kind, from_id, label) = caller.identity();
     let policy = cfg.agent_collaboration.resolve_policy(from_kind, kind);
     let Some(messenger) = agent_control::messenger_for(state, r, &agent_control::LiveChats) else {
         return Ok(error("sessionNotFound"));
@@ -649,6 +689,388 @@ async fn send(
     Ok(result)
 }
 
+#[derive(Default)]
+pub(super) struct PendingSpawns(HashMap<String, PendingSpawn>);
+
+struct PendingSpawn {
+    agent: AgentKind,
+    cwd: String,
+    parent_kind: Option<AgentKind>,
+    parent_session_id: Option<String>,
+    spawn_label: Option<String>,
+    title: Option<String>,
+    spawn_depth: u8,
+    supervisor: Option<(AgentKind, String)>,
+    placement_label: Option<String>,
+    created_at: Instant,
+    resolved_session: Option<(AgentKind, String)>,
+}
+
+impl PendingSpawns {
+    const TTL: Duration = Duration::from_secs(1800);
+
+    fn prune(&mut self) {
+        self.0.retain(|_, p| p.created_at.elapsed() < Self::TTL);
+    }
+
+    fn reserve(&mut self, key: String, pending: PendingSpawn) -> Result<(), &'static str> {
+        self.prune();
+        if self.0.len() >= 128 {
+            let oldest = self
+                .0
+                .iter()
+                .filter(|(_, p)| p.resolved_session.is_some() && p.placement_label.is_some())
+                .min_by_key(|(_, p)| p.created_at)
+                .map(|(id, _)| id.clone())
+                .ok_or("tooManyPendingSpawns")?;
+            self.0.remove(&oldest);
+        }
+        self.0.insert(key, pending);
+        Ok(())
+    }
+
+    pub(super) fn arm(&mut self, key: &str, launch_id: &str) -> Result<(), String> {
+        let pending = self.0.remove(key).ok_or("spawnExpired")?;
+        self.0.insert(launch_id.to_owned(), pending);
+        Ok(())
+    }
+
+    pub(super) fn cwd(&self, id: &str, kind: AgentKind) -> Option<String> {
+        self.0
+            .get(id)
+            .filter(|p| p.agent == kind && p.created_at.elapsed() < Self::TTL)
+            .map(|p| p.cwd.clone())
+    }
+
+    fn count(&self, parent: &str) -> usize {
+        self.0
+            .values()
+            .filter(|p| {
+                p.parent_session_id.as_deref() == Some(parent)
+                    && (p.resolved_session.is_none() || p.placement_label.is_none())
+            })
+            .count()
+    }
+}
+
+impl PendingSpawn {
+    fn bind(&self, state: &ServerState, sid: &str) -> bool {
+        if let (Some(kind), Some(id)) = (self.parent_kind, self.parent_session_id.as_deref()) {
+            if !state.agents.set_spawn_lineage(
+                self.agent,
+                sid,
+                kind,
+                id,
+                self.spawn_label.as_deref(),
+                self.spawn_depth,
+                self.supervisor.as_ref().map(|(k, s)| (*k, s.as_str())),
+                self.placement_label.as_deref(),
+            ) {
+                return false;
+            }
+        }
+        if let Some(title) = self.title.as_deref() {
+            let baseline = state.agents.cached_session_title(self.agent, sid);
+            if crate::agents::session_titles::set_with_baseline(
+                self.agent,
+                sid,
+                title,
+                baseline.as_deref(),
+            )
+            .is_ok()
+            {
+                state
+                    .agents
+                    .set_explicit_title(self.agent, sid, Some(title), baseline.as_deref());
+            }
+        }
+        true
+    }
+}
+
+// The hook can arrive before open_spawn_terminal returns the actual placement.
+// Whichever side arrives second binds the complete lineage exactly once.
+pub(super) fn observe_spawn(state: &ServerState, id: &str, kind: AgentKind, sid: &str) -> bool {
+    let mut pending = state.pending_spawns.lock().unwrap();
+    pending.prune();
+    let Some(p) = pending.0.get_mut(id) else {
+        return false;
+    };
+    if p.agent != kind || p.resolved_session.is_some() {
+        return false;
+    }
+    let ready = p.placement_label.is_some();
+    if ready && !p.bind(state, sid) {
+        return false;
+    }
+    p.resolved_session = Some((kind, sid.into()));
+    ready
+}
+
+fn guardrails(
+    cfg: &AgentCollaborationConfig,
+    parent_depth: u8,
+    children: usize,
+    permission: SpawnPermission,
+) -> Result<u8, &'static str> {
+    let depth = parent_depth.saturating_add(1);
+    if depth > cfg.max_depth || depth >= 16 {
+        return Err("maxDepthExceeded");
+    }
+    if children >= cfg.max_children_per_parent as usize {
+        return Err("maxChildrenExceeded");
+    }
+    if permission == SpawnPermission::Yolo && !cfg.allow_yolo_spawn {
+        return Err("yoloNotAllowed");
+    }
+    Ok(depth)
+}
+
+async fn wait_for_spawn(state: &ServerState, id: &str) -> Option<String> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let notified = state.collab_notify.notified();
+            {
+                let pending = state.pending_spawns.lock().unwrap();
+                let p = pending.0.get(id)?;
+                if let Some((_, sid)) = &p.resolved_session {
+                    return Some(sid.clone());
+                }
+            }
+            notified.await;
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+async fn spawn(
+    state: &Arc<ServerState>,
+    cfg: &AppConfig,
+    caller: &VerifiedCaller,
+    action: CollabAction,
+) -> Result<Value, String> {
+    use crate::agents::{model_catalog::ModelChoice, title_sync::clean_title};
+    use crate::integrations::{agent_launch, terminal_placement::SpawnPlacementRequest};
+    let CollabAction::Spawn {
+        agent,
+        mut task,
+        cwd,
+        title,
+        label,
+        model,
+        effort,
+        permission,
+        placement,
+        keep_open,
+        detached,
+    } = action
+    else {
+        unreachable!()
+    };
+    if task.trim().is_empty() {
+        return Ok(error("emptyTask"));
+    }
+    let (from_kind, parent_id, from_label) = caller.identity();
+    let parent = from_kind.zip(parent_id.as_deref());
+    let inherited = parent.and_then(|(k, id)| state.agents.cwd_of(k, id));
+    let cwd = match cwd {
+        Some(path) if path.trim().is_empty() => return Ok(error("missingCwd")),
+        Some(path) => std::path::Path::new(inherited.as_deref().unwrap_or_default()).join(path),
+        None => std::path::PathBuf::from(inherited.unwrap_or_default()),
+    };
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Ok(error("missingCwd"));
+    }
+    let cwd = cwd.to_string_lossy().into_owned();
+    let choice = ModelChoice::new(model, effort);
+    choice.check_for(agent)?;
+    let title = title.as_deref().and_then(clean_title).map(|t| t.text);
+    let label = label.as_deref().and_then(clean_title).map(|t| t.text);
+    let rules = &cfg.agent_collaboration;
+    let check = |pending: &mut PendingSpawns| {
+        pending.prune();
+        match parent {
+            Some((_, id)) => guardrails(
+                rules,
+                state.agents.spawn_depth_of(id),
+                state.agents.active_children_count(id) + pending.count(id),
+                permission,
+            ),
+            None => Ok(0),
+        }
+    };
+    if let Err(code) = check(&mut state.pending_spawns.lock().unwrap()) {
+        return Ok(error(code));
+    }
+    let mut audit = PeerAuditEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        at: now_ms(),
+        from_kind,
+        from_session_id: parent_id.clone(),
+        from_label,
+        to_kind: agent,
+        to_session_id: String::new(),
+        to_title: title.clone(),
+        action: "spawn".into(),
+        summary: format!(
+            "permission={}  label={}\n{}",
+            match permission {
+                SpawnPermission::AgentDefault => "default",
+                SpawnPermission::Yolo => "yolo",
+                SpawnPermission::ReadOnly => "read-only",
+            },
+            label.as_deref().unwrap_or("-"),
+            task.chars().take(240).collect::<String>()
+        ),
+        outcome: "denied".into(),
+        transport: None,
+    };
+    if permission == SpawnPermission::ReadOnly {
+        task.insert_str(0, "Read-only task. Do not change files or system state, or run commands with side effects.\n\n");
+    }
+    agent_launch::validate_task_body(&task, false)?;
+    let lang = Lang::resolve(&cfg.general.language);
+    let allowed = match (rules.resolve_policy(from_kind, agent), from_kind) {
+        (CollabPolicy::Deny, _) => false,
+        (CollabPolicy::Ask, Some(from)) => authorize(state, lang, from, &audit, &cwd).await?,
+        _ => true,
+    };
+    if !allowed {
+        state
+            .collab_audit
+            .append(audit)
+            .map_err(|e| e.to_string())?;
+        return Ok(error("policyDenied"));
+    }
+    let supervisor = parent.filter(|_| !detached);
+    let parent_pid = parent.and_then(|(k, id)| state.agents.pid_of(k, id));
+    let request = SpawnPlacementRequest {
+        parent_pid,
+        parent_terminal: parent_pid
+            .and_then(detect::terminal_kind)
+            .map(str::to_owned),
+        mode: placement.unwrap_or(rules.rex_placement),
+        keep_open,
+        label: label.clone().or_else(|| title.clone()),
+    };
+    // Recheck and reserve together after the potentially long authorization.
+    let depth = {
+        let mut pending = state.pending_spawns.lock().unwrap();
+        let depth = match check(&mut pending) {
+            Ok(d) => d,
+            Err(code) => return Ok(error(code)),
+        };
+        let entry = PendingSpawn {
+            agent,
+            cwd: cwd.clone(),
+            parent_kind: from_kind,
+            parent_session_id: parent_id.clone(),
+            spawn_label: label.clone(),
+            title: title.clone(),
+            spawn_depth: depth,
+            supervisor: supervisor.map(|(k, s)| (k, s.into())),
+            placement_label: None,
+            created_at: Instant::now(),
+            resolved_session: None,
+        };
+        if let Err(code) = pending.reserve(audit.id.clone(), entry) {
+            return Ok(error(code));
+        }
+        depth
+    };
+    let mut key = audit.id.clone();
+    let launch = super::task_launch::CollabSpawn {
+        agent,
+        task,
+        cwd,
+        title,
+        choice,
+        permission,
+        parent_id: parent_id.clone(),
+        label,
+        request,
+        lang,
+    };
+    let mut started = match super::task_launch::start_collab_spawn(state, launch, &mut key).await {
+        Ok(started) => started,
+        Err(reason) => {
+            state.pending_spawns.lock().unwrap().0.remove(&key);
+            audit.outcome = "failed".into();
+            state
+                .collab_audit
+                .append(audit)
+                .map_err(|e| e.to_string())?;
+            return Ok(json!({"ok":false,"code":"spawnFailed","reason":reason}));
+        }
+    };
+    let bound = {
+        let mut pending = state.pending_spawns.lock().unwrap();
+        let p = pending.0.get_mut(&key).ok_or("spawnExpired")?;
+        p.placement_label = Some(started.placement_label.clone());
+        if let Some(sid) = &started.session_id {
+            p.resolved_session = Some((agent, sid.clone()));
+        }
+        let bound = if let Some((_, sid)) = &p.resolved_session {
+            if !p.bind(state, sid) {
+                pending.0.remove(&key);
+                return Ok(error("lineageConflict"));
+            }
+            true
+        } else {
+            false
+        };
+        if started.launch_id.is_none() {
+            pending.0.remove(&key);
+        }
+        bound
+    };
+    if bound {
+        state.agents.persist();
+        super::broadcast_agents_state(state);
+        state.collab_notify.notify_waiters();
+    }
+    if let Some(id) = &started.launch_id {
+        started.session_id = wait_for_spawn(state, id).await;
+    }
+    let status = if started.session_id.is_some() {
+        "started"
+    } else {
+        "launched"
+    };
+    audit.at = now_ms();
+    audit.outcome = status.into();
+    audit.transport = Some(started.route.into());
+    audit.to_session_id = started.session_id.clone().unwrap_or_default();
+    if let Some((k, sid)) = parent {
+        state.activity_timeline.message(
+            k,
+            sid,
+            "spawn",
+            agent.as_str().into(),
+            &audit.summary,
+            audit.at,
+        );
+    }
+    if let Some(sid) = &started.session_id {
+        state.activity_timeline.message(
+            agent,
+            sid,
+            "spawned",
+            audit.from_label.clone(),
+            &audit.summary,
+            audit.at,
+        );
+    }
+    let mut result = json!({"ok":true,"status":status,"agent":agent.as_str(),"route":started.route,
+        "sessionId":started.session_id,"launchId":started.launch_id,"placementLabel":started.placement_label,
+        "parentSessionId":parent_id,"supervisorSessionId":supervisor.map(|(_,id)|id),"spawnDepth":depth});
+    if let Err(e) = state.collab_audit.append(audit) {
+        result["auditError"] = json!(e.to_string());
+    }
+    Ok(result)
+}
+
 pub(super) async fn handle(
     state: &Arc<ServerState>,
     request: CollabRequest,
@@ -678,6 +1100,7 @@ pub(super) async fn handle(
             any,
             timeout_secs,
         } => wait(state, &caller, target, any, timeout_secs.unwrap_or(60)).await,
+        CollabAction::Spawn { .. } => spawn(state, &cfg, &caller, action).await,
         _ => {
             let snapshot = state.agents.snapshot();
             let rows = snapshot.as_array().unwrap();
@@ -719,6 +1142,104 @@ pub(super) async fn handle(
 mod tests {
     use super::*;
     use crate::agents::LifecycleEvent;
+
+    #[test]
+    fn spawn_limits_include_hard_depth_and_explicit_yolo_opt_in() {
+        use SpawnPermission::*;
+        let mut cfg = AgentCollaborationConfig::default();
+        assert_eq!(guardrails(&cfg, 3, 15, ReadOnly), Ok(4));
+        assert_eq!(
+            guardrails(&cfg, 4, 0, AgentDefault),
+            Err("maxDepthExceeded")
+        );
+        assert_eq!(
+            guardrails(&cfg, 0, 16, AgentDefault),
+            Err("maxChildrenExceeded")
+        );
+        assert_eq!(guardrails(&cfg, 0, 0, Yolo), Err("yoloNotAllowed"));
+        cfg.allow_yolo_spawn = true;
+        cfg.max_depth = 16;
+        assert_eq!(guardrails(&cfg, 14, 0, Yolo), Ok(15));
+        assert_eq!(guardrails(&cfg, 15, 0, Yolo), Err("maxDepthExceeded"));
+    }
+
+    fn pending_child() -> PendingSpawn {
+        PendingSpawn {
+            agent: AgentKind::Pi,
+            cwd: "/tmp".into(),
+            parent_kind: Some(AgentKind::Codex),
+            parent_session_id: Some("parent".into()),
+            spawn_label: Some("review".into()),
+            title: None,
+            spawn_depth: 1,
+            supervisor: Some((AgentKind::Codex, "parent".into())),
+            placement_label: Some("tab".into()),
+            created_at: Instant::now(),
+            resolved_session: None,
+        }
+    }
+
+    #[test]
+    fn pending_capacity_preserves_unresolved_children_until_expiry() {
+        let mut pending = PendingSpawns::default();
+        for i in 0..128 {
+            pending.reserve(i.to_string(), pending_child()).unwrap();
+        }
+        assert_eq!(
+            pending.reserve("extra".into(), pending_child()),
+            Err("tooManyPendingSpawns")
+        );
+        pending.0.get_mut("0").unwrap().created_at -= Duration::from_secs(1801);
+        pending.reserve("extra".into(), pending_child()).unwrap();
+        assert!(!pending.0.contains_key("0"));
+        assert_eq!(pending.count("parent"), 128);
+    }
+
+    #[tokio::test]
+    async fn pending_spawn_binds_once_to_the_expected_family() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "parent", None, None);
+        state
+            .agents
+            .upsert_working(AgentKind::Pi, "child", None, None);
+        {
+            let mut pending = state.pending_spawns.lock().unwrap();
+            pending.reserve("op".into(), pending_child()).unwrap();
+            pending.arm("op", "launch").unwrap();
+            assert_eq!(
+                pending.cwd("launch", AgentKind::Pi).as_deref(),
+                Some("/tmp")
+            );
+            assert_eq!(pending.cwd("launch", AgentKind::Dsh), None);
+        }
+        assert!(!observe_spawn(&state, "launch", AgentKind::Dsh, "wrong"));
+        assert!(observe_spawn(&state, "launch", AgentKind::Pi, "child"));
+        assert!(!observe_spawn(&state, "launch", AgentKind::Pi, "other"));
+        assert_eq!(
+            wait_for_spawn(&state, "launch").await.as_deref(),
+            Some("child")
+        );
+        assert_eq!(state.pending_spawns.lock().unwrap().count("parent"), 0);
+        assert_eq!(state.agents.active_children_count("parent"), 1);
+        let snapshot = state.agents.snapshot();
+        let child = status(
+            &state,
+            snapshot
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["sessionId"] == "child")
+                .unwrap(),
+        );
+        assert_eq!(child["spawnDepth"], 1);
+        assert_eq!(child["parentSessionId"], "parent");
+        assert_eq!(child["supervisorSessionId"], "parent");
+        assert_eq!(child["spawnLabel"], "review");
+        assert_eq!(child["placementLabel"], "tab");
+    }
 
     #[test]
     fn folded_children_block_idle_only_while_running() {
@@ -840,6 +1361,73 @@ mod tests {
         for q in [Ended, WaitingHuman, WaitingChildren, WaitingSupervisor] {
             assert!(check_send(q, false, false).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn wait_any_tracks_children_before_unrelated_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let kind = AgentKind::Dsh;
+        let caller = VerifiedCaller::Agent {
+            kind,
+            session_id: "parent".into(),
+            title: None,
+        };
+        for id in ["parent", "child", "peer"] {
+            state.agents.upsert_working(kind, id, None, None);
+        }
+        assert!(state
+            .agents
+            .set_spawn_lineage(kind, "child", kind, "parent", None, 1, None, None));
+        let waiting = wait(&state, &caller, None, true, 60);
+        tokio::pin!(waiting);
+        tokio::select! {biased; r=&mut waiting=>panic!("unexpected {r:?}"),_=tokio::task::yield_now()=>{}}
+        state.agents.force_idle("peer");
+        state.collab_notify.notify_waiters();
+        tokio::select! {biased; r=&mut waiting=>panic!("unexpected {r:?}"),_=tokio::task::yield_now()=>{}}
+        state.agents.force_idle("child");
+        state.collab_notify.notify_waiters();
+        assert_eq!(
+            waiting.await.unwrap()["session"]["status"]["sessionId"],
+            "child"
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_denial_is_audited_for_every_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Deny;
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Pi,
+            session_id: "parent".into(),
+            title: None,
+        };
+        for &agent in AgentKind::ALL.iter() {
+            let action = CollabAction::Spawn {
+                agent,
+                task: "review".into(),
+                cwd: Some(dir.path().to_string_lossy().into_owned()),
+                title: None,
+                label: None,
+                model: None,
+                effort: None,
+                permission: SpawnPermission::AgentDefault,
+                placement: None,
+                keep_open: false,
+                detached: false,
+            };
+            assert_eq!(
+                spawn(&state, &cfg, &caller, action).await.unwrap()["code"],
+                "policyDenied"
+            );
+        }
+        let entries = state.collab_audit.query(Some("parent"), 20).unwrap();
+        assert_eq!(entries.len(), AgentKind::ALL.len());
+        assert!(entries
+            .iter()
+            .all(|e| e.action == "spawn" && e.outcome == "denied"));
     }
 
     #[tokio::test]

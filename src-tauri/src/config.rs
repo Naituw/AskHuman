@@ -959,6 +959,18 @@ pub enum RexPlacementMode {
     Tab,
 }
 
+impl RexPlacementMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "split" => Some(Self::Split),
+            "float" => Some(Self::Float),
+            "tab" => Some(Self::Tab),
+            _ => None,
+        }
+    }
+}
+
 fn default_collab_enabled() -> bool {
     true
 }
