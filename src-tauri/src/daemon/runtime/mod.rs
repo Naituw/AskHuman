@@ -2617,6 +2617,17 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     // What follows applies the event to the registry; an event the registry does
                     // not take leaves the block early (it used to leave the whole message).
                     'apply: {
+                        // A matching UserPromptSubmit acknowledges the running turn. Applying it
+                        // as a fresh TurnStart would replace that turn's identity and counters.
+                        if ev == LifecycleEvent::TurnStart
+                            && prompt_sha256.as_deref().is_some_and(|sha| {
+                                state
+                                    .agent_controls
+                                    .confirm_steering_prompt(kind, &session_id, sha)
+                            })
+                        {
+                            break 'apply;
+                        }
                         // PID 解析：优先用显式 pid，否则从 hint_pid 走缓存/walk。
                         let resolved_pid =
                             pid.or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));

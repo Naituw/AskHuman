@@ -8,6 +8,7 @@ use crate::agents::messenger::{
 use crate::agents::result::{Observation, TurnOutcome, TurnResult};
 use crate::agents::{codex_cli, grok_rpc};
 use crate::antigravity_desktop::{DeliveryStrategy, LsSendRequest, SurfaceHint};
+use crate::integrations::rex_terminal::{self, DeliveryMode};
 use crate::ios::gateway::{AgentEventInfo, InterjectResult};
 use crate::models::FileAttachment;
 use crate::pi_host::{self, PiSendMode};
@@ -597,7 +598,8 @@ fn resolve_messenger(
             }
             _ => false,
         };
-    let rex = matches!(effective, EffectiveState::Idle | EffectiveState::Parked)
+    let rex = (live || effective == EffectiveState::Parked)
+        && !legacy_desktop
         && terminal_offered(kind, rec);
     Some(AgentMessenger {
         kind,
@@ -806,7 +808,7 @@ pub(super) async fn deliver(
     let outcome = target
         .send(request, &state.interject, |adapter| {
             let target = &target;
-            let status = if !target.state.wakes() && adapter != Transport::Rex {
+            let status = if target.state == EffectiveState::Working {
                 "steering"
             } else {
                 "queued"
@@ -983,16 +985,15 @@ async fn deliver_immediate(
     match adapter {
         Transport::Rex => {
             if let Some(pid) = owner.filter(|_| !shares_process(snapshot, rec)) {
-                return send_to_terminal(
-                    state,
-                    id,
-                    kind,
-                    sid,
-                    pid,
-                    &text,
-                    effective == EffectiveState::Parked,
-                )
-                .await;
+                let mode = match effective {
+                    EffectiveState::Idle => DeliveryMode::Idle,
+                    EffectiveState::Parked => DeliveryMode::Parked,
+                    EffectiveState::Working => DeliveryMode::WorkingSteer,
+                    EffectiveState::WaitingHuman | EffectiveState::Ended => {
+                        unreachable!("Rex is unavailable")
+                    }
+                };
+                return send_to_terminal(state, id, kind, sid, pid, &text, mode).await;
             }
             store.reject(id, "terminalUnavailable")?;
         }
@@ -1154,13 +1155,8 @@ fn start_window(kind: AgentKind) -> Duration {
     }
 }
 
-/// Types the message into the Agent's Rex terminal and presses Enter.
-///
-/// The journal keeps the message `queued` while it is typed: a turn that starts on its own in the
-/// meantime (the person is typing too) cancels it, and it must not be taken for that turn's
-/// answer. Right before Enter it becomes `dispatched`, under the id of the turn it is about to
-/// start, and the hook's `TurnStart` takes that id (see [`claim_turn_start`]). Delivery is never
-/// proven by what the terminal shows: only the conversation's own hook starts a turn.
+/// Wakes stay cancellable until dispatch. Steers correlate the exact pasted prompt with
+/// UserPromptSubmit without reserving a new turn.
 async fn send_to_terminal(
     state: &Arc<ServerState>,
     id: &str,
@@ -1168,43 +1164,65 @@ async fn send_to_terminal(
     sid: &str,
     pid: u32,
     text: &str,
-    parked: bool,
+    mode: DeliveryMode,
 ) -> anyhow::Result<Operation> {
-    use crate::integrations::rex_terminal::{deliver, Outcome};
-    let turn_id = uuid::Uuid::new_v4().to_string();
-    let outcome = deliver(kind, pid, text, parked, || {
-        state.agent_controls.dispatch(id, &turn_id)
+    use rex_terminal::Outcome;
+    use sha2::{Digest, Sha256};
+
+    let store = &state.agent_controls;
+    let steering = mode == DeliveryMode::WorkingSteer;
+    let correlate = steering && matches!(kind, AgentKind::Claude | AgentKind::Codex);
+    let outcome = rex_terminal::deliver(kind, pid, text, mode, || {
+        if !steering {
+            return store.dispatch(id, &uuid::Uuid::new_v4().to_string());
+        }
+        if state.registry.waiting_for_session(sid) || !state.agents.has_active_session(kind, sid) {
+            return false;
+        }
+        if correlate {
+            let prompt = rex_terminal::sanitize(text).expect("Rex verified the paste");
+            let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+            return store.register_steering_prompt(kind, sid, id, &hash);
+        }
+        matches!(store.existing(id), Ok(Some(op)) if op.status == "steering")
     })
     .await;
+    let confirmed = if correlate && matches!(outcome, Outcome::Submitted { .. }) {
+        let window = Duration::from_millis(if cfg!(test) { 50 } else { 1500 });
+        store.wait_for_steering_confirm(id, window).await
+    } else {
+        Ok(false)
+    };
+    store.clear_steering_prompt(id);
     match outcome {
-        Outcome::Submitted { .. } => {}
-        Outcome::NotSent(reason) => {
-            if state
-                .agent_controls
-                .existing(id)?
-                .is_some_and(|op| op.status == "queued")
-            {
-                state.agent_controls.reject(id, reason.code())?;
+        Outcome::Submitted { .. } => {
+            if steering && !confirmed? {
+                store.finish(id, "accepted", None)?;
             }
         }
-        Outcome::Left => state.agent_controls.reject(id, "terminalLeftover")?,
-        Outcome::Unknown => state.agent_controls.finish(id, "unknown", None)?,
+        Outcome::NotSent(reason) => {
+            if store
+                .existing(id)?
+                .is_some_and(|op| matches!(op.status.as_str(), "queued" | "steering"))
+            {
+                store.reject(id, reason.code())?;
+            }
+        }
+        Outcome::Left => store.reject(id, "terminalLeftover")?,
+        Outcome::Unknown => store.finish(id, "unknown", None)?,
     }
     broadcast_agents_state(state);
     log(&format!(
         "terminal message to {} {sid}: {outcome:?}",
         kind.as_str()
     ));
-    state
-        .agent_controls
-        .wait_for_submission(id, start_window(kind))
-        .await
+    store.wait_for_submission(id, start_window(kind)).await
 }
 
 /// Matches the turn that an Agent's hook announces to the message that started it. The hook
 /// cannot carry our operation's id, so the turn that starts while one message is waiting answers
 /// it: the event takes the message's id and the turn id the daemon named at dispatch, which is
-/// what [`ControlStore::started`] and the phone's follow look for. Claude's and Grok's hooks may
+/// what [`ControlStore::started`] and the phone's follow look for. Claude, Codex and Grok hooks may
 /// carry a turn id of their own, which is then the turn's; ours stands in for a missing one.
 pub(super) fn claim_turn_start(
     state: &Arc<ServerState>,
@@ -1216,7 +1234,7 @@ pub(super) fn claim_turn_start(
     if event != LifecycleEvent::TurnStart
         || !matches!(
             kind,
-            AgentKind::Antigravity | AgentKind::Claude | AgentKind::Grok
+            AgentKind::Antigravity | AgentKind::Claude | AgentKind::Grok | AgentKind::Codex
         )
     {
         return;
@@ -2750,6 +2768,7 @@ mod tests {
         let state = state(directory.path());
         for (kind, transport) in [
             (AgentKind::Antigravity, Transport::AntigravityLs),
+            (AgentKind::Codex, Transport::CodexCli),
             (AgentKind::Grok, Transport::GrokRpc),
         ] {
             let id = operation_id("mac-console", kind.as_str());
@@ -3198,6 +3217,7 @@ mod tests {
     mod terminal {
         use super::super::super::antigravity_tree::Seen;
         use super::*;
+        use crate::agents::messenger::DeliveryTier::{LosslessHook, RexTerminal};
         use crate::integrations::rex_terminal::fake::{self, Script, Typed};
         use crate::integrations::rex_terminal::{DraftFate, Outcome, Reason};
 
@@ -3215,6 +3235,7 @@ mod tests {
         async fn a_message_to_an_idle_session_in_a_rex_terminal_is_typed_and_its_turn_answers_it() {
             for (kind, sid, hook_turn) in [
                 (AgentKind::Claude, "cl", None),
+                (AgentKind::Codex, "cx", Some("codex-turn")),
                 (AgentKind::Grok, "gk", Some("grok-turn")),
                 (AgentKind::Antigravity, "ag", None),
             ] {
@@ -3243,7 +3264,7 @@ mod tests {
                     [Typed {
                         pid: REX_PID,
                         text: "please go on".into(),
-                        parked: false,
+                        mode: DeliveryMode::Idle,
                         entered: true,
                     }],
                     "{kind:?}"
@@ -3276,6 +3297,192 @@ mod tests {
                 assert_eq!(again.status, "delivered");
                 assert_eq!(rex.typed().len(), 1);
             }
+        }
+
+        fn working_request(state: &Arc<ServerState>, kind: AgentKind) -> MessageRequest {
+            in_rex(state, kind, "s", REX_PID);
+            turn_starts(state, kind, "s", Some("active"));
+            MessageRequest::new(
+                kind,
+                "s",
+                Sender::human("console"),
+                "  line one\r\nline\ttwo  ",
+                vec![],
+            )
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_matching_prompt_submit_confirms_the_steer_without_starting_a_turn() {
+            use sha2::{Digest, Sha256};
+            for kind in [AgentKind::Claude, AgentKind::Codex] {
+                let directory = tempfile::tempdir().unwrap();
+                let state = state(directory.path());
+                let request = working_request(&state, kind);
+                let sha = format!("{:x}", Sha256::digest(b"line one\nline    two"));
+                let (enter, entered) = tokio::sync::oneshot::channel();
+                let rex = fake::install(Some(
+                    Script::new(submitted())
+                        .while_typing({
+                            let state = state.clone();
+                            let sha = sha.clone();
+                            move || {
+                                assert!(!state
+                                    .agent_controls
+                                    .confirm_steering_prompt(kind, "s", &sha))
+                            }
+                        })
+                        .on_enter(move || enter.send(()).unwrap()),
+                ));
+                let hook = async {
+                    entered.await.unwrap();
+                    assert!(!state
+                        .agent_controls
+                        .confirm_steering_prompt(kind, "s", "other"));
+                    let event = json!({
+                        "type": "agentEvent", "agent": kind.as_str(), "event": "turn-start",
+                        "session_id": "s", "prompt_sha256": sha,
+                    });
+                    let mut reader: Reader =
+                        Box::new(std::io::Cursor::new(format!("{event}\n").into_bytes()));
+                    let mut writer: Writer = Box::new(tokio::io::sink());
+                    control_loop(&mut reader, &mut writer, &state).await;
+                };
+                let chat = no_app_chat();
+                let (outcome, ()) = tokio::join!(deliver(&state, &request, &chat), hook);
+                assert_eq!(
+                    outcome,
+                    DeliveryOutcome::Delivered {
+                        tier: RexTerminal,
+                        transport: "rexTerminal",
+                        started_control: None,
+                    }
+                );
+                assert_eq!(record(&state, "s")["activeTurnId"], "active");
+                assert_eq!(deliver(&state, &request, &chat).await, outcome);
+                assert_eq!(rex.typed().len(), 1);
+                assert_eq!(rex.typed()[0].mode, DeliveryMode::WorkingSteer);
+                assert!(rex.typed()[0].entered);
+                assert!(!state
+                    .agent_controls
+                    .confirm_steering_prompt(kind, "s", &sha));
+                assert_eq!(state.interject.pending_count("s"), 0);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn unconfirmed_steers_have_a_final_native_queue_receipt() {
+            use sha2::{Digest, Sha256};
+            for kind in [
+                AgentKind::Grok,
+                AgentKind::Antigravity,
+                AgentKind::Claude,
+                AgentKind::Codex,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let request = working_request(&state, kind);
+                let chat = no_app_chat();
+                let rex = fake::install(Some(Script::new(submitted())));
+                let outcome = deliver(&state, &request, &chat).await;
+                assert_eq!(
+                    outcome,
+                    DeliveryOutcome::NativeQueued {
+                        tier: RexTerminal,
+                        transport: "rexTerminal"
+                    }
+                );
+                assert_eq!(deliver(&state, &request, &chat).await, outcome);
+                assert_eq!(rex.typed().len(), 1);
+                assert_eq!(rex.typed()[0].mode, DeliveryMode::WorkingSteer);
+                assert!(rex.typed()[0].entered);
+                assert!(!state.agent_controls.pending(kind, "s"));
+                assert!(state.agent_controls.awaiting_start(kind, "s").is_none());
+                let sha = format!("{:x}", Sha256::digest(b"line one\nline    two"));
+                assert!(!state
+                    .agent_controls
+                    .confirm_steering_prompt(kind, "s", &sha));
+                assert_eq!(state.interject.pending_count("s"), 0);
+            }
+        }
+
+        #[tokio::test]
+        async fn only_a_clean_working_refusal_reaches_the_lossless_hook() {
+            for (answer, expected, pending) in [
+                (
+                    Outcome::NotSent(Reason::Draft),
+                    DeliveryOutcome::HookQueued {
+                        tier: LosslessHook,
+                        pending: 1,
+                    },
+                    1,
+                ),
+                (
+                    Outcome::Left,
+                    DeliveryOutcome::rejected("terminalLeftover"),
+                    0,
+                ),
+                (
+                    Outcome::Unknown,
+                    DeliveryOutcome::Unknown {
+                        tier: RexTerminal,
+                        transport: "rexTerminal",
+                    },
+                    0,
+                ),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let request = working_request(&state, AgentKind::Claude);
+                let rex = fake::install(Some(Script::new(answer)));
+                let chat = no_app_chat();
+                for _ in 0..2 {
+                    assert_eq!(deliver(&state, &request, &chat).await, expected);
+                    assert_eq!(state.interject.pending_count("s"), pending);
+                }
+                assert_eq!(rex.typed().len(), 1);
+                assert_eq!(rex.typed()[0].entered, answer == Outcome::Unknown);
+                assert!(!state.agent_controls.pending(request.kind, "s"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_steer_stops_before_submission_if_the_session_ends_or_needs_an_answer() {
+            for waiting in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let kind = AgentKind::Claude;
+                let request = working_request(&state, kind);
+                let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                    let state = state.clone();
+                    move || {
+                        if waiting {
+                            let task = serde_json::from_value(json!({
+                                "message":{"text":"Question","files":[]},
+                                "questions":[{"message":"Continue?", "predefinedOptions":[]}],
+                                "isMarkdown":true, "source":"Claude", "lang":"en", "project":"/tmp/project",
+                                "agentKind":"claude", "agentSessionId":"s"
+                            })).unwrap();
+                            state.registry.create(task, None);
+                        } else {
+                            state.agents.apply_event(kind, LifecycleEvent::SessionEnd, "s", None, None, 0);
+                        }
+                    }
+                })));
+                let _ = deliver(&state, &request, &no_app_chat()).await;
+                assert!(!rex.typed()[0].entered);
+            }
+        }
+
+        #[test]
+        fn a_connected_codex_desktop_never_offers_rex() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let _rex = fake::install(None);
+            let rec = json!({
+                "kind":"codex", "sessionId":"s", "state":"working",
+                "pid":REX_PID, "terminal":"rex", "desktop":{"connected":true}
+            });
+            assert!(!messenger_for(&state, &rec, &no_app_chat()).unwrap().rex);
         }
 
         #[tokio::test]
@@ -3515,7 +3722,7 @@ mod tests {
                 assert_eq!(can.reason.as_deref(), Some("idleUnsupported"), "{field}");
             }
             // An Agent whose screen nobody has read, and one that has a channel of its own.
-            for kind in ["pi", "cursor", "codex"] {
+            for kind in ["pi", "cursor"] {
                 let mut other = rec.clone();
                 other["kind"] = json!(kind);
                 assert!(!can_send_with(&state, &other, &|_, _| false).ok, "{kind}");
@@ -3538,7 +3745,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_conversation_waiting_for_background_work_is_typed_to_and_a_working_one_is_not() {
+        async fn antigravity_steers_during_work_and_wakes_when_parked() {
             let directory = tempfile::tempdir().unwrap();
             let state = state(directory.path());
             let kind = AgentKind::Antigravity;
@@ -3551,21 +3758,16 @@ mod tests {
                 None,
                 0,
             );
-            let rex = fake::install(None);
-            // Working, with nothing that paused it: queued messages are read at the next hook.
-            assert!(
-                !messenger(&state, &record(&state, "ag"), &|_, _| false)
-                    .unwrap()
-                    .rex
-            );
+            let rex = fake::install(Some(Script::new(submitted())));
             let sent = send_with(
                 &state,
                 terminal_message(kind, "m1", "ag", "hello"),
                 &no_app_chat(),
             )
             .await;
-            assert_eq!(sent.status, "queued");
-            assert!(rex.typed().is_empty());
+            assert_eq!((sent.status, sent.pending), ("queued", 0));
+            assert_eq!(rex.typed()[0].mode, DeliveryMode::WorkingSteer);
+            assert_eq!(state.interject.pending_count("ag"), 0);
             // Paused on a background command: nothing queued is read until it ends.
             state.antigravity_trees.park_for_test("ag");
             assert!(
@@ -3585,21 +3787,11 @@ mod tests {
             .await;
             assert_eq!(sent.status, "delivered");
             assert!(sent.started_control.is_some());
-            assert_eq!(
-                rex.typed(),
-                [Typed {
-                    pid: REX_PID,
-                    text: "hello".into(),
-                    parked: true,
-                    entered: true,
-                }]
-            );
-            // The turn it started is the working one now: not parked any more.
+            assert_eq!(rex.typed()[1].mode, DeliveryMode::Parked);
             state.antigravity_trees.record("ag", Seen::Running);
-            assert!(
-                !messenger(&state, &record(&state, "ag"), &|_, _| false)
-                    .unwrap()
-                    .rex
+            assert_eq!(
+                effective_state(&state, &record(&state, "ag")),
+                EffectiveState::Working
             );
         }
 
@@ -3760,13 +3952,13 @@ mod tests {
         }
 
         #[test]
-        fn claude_and_grok_turn_starts_are_matched_to_a_waiting_message_without_losing_their_own_turn_id(
-        ) {
+        fn a_terminal_wake_preserves_the_agents_own_turn_id() {
             let directory = tempfile::tempdir().unwrap();
             let state = state(directory.path());
             for (kind, own_turn) in [
                 (AgentKind::Claude, None),
                 (AgentKind::Claude, Some("claude-turn")),
+                (AgentKind::Codex, Some("codex-turn")),
                 (AgentKind::Grok, Some("grok-turn")),
             ] {
                 let id = operation_id("mac-console", &format!("m-{kind:?}-{own_turn:?}"));

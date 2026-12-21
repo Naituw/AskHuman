@@ -111,7 +111,8 @@ impl Operation {
                     Transport::DshHost
                     | Transport::AntigravityLs
                     | Transport::CodexCli
-                    | Transport::GrokRpc,
+                    | Transport::GrokRpc
+                    | Transport::Rex,
                 ) => false,
                 _ => true,
             },
@@ -141,6 +142,8 @@ struct Peer {
 #[derive(Default)]
 struct Inner {
     operations: HashMap<String, Operation>,
+    /// Rex prompt hashes are valid only while the submitting daemon is awaiting the hook.
+    steering_prompts: HashMap<String, String>,
     peers: HashMap<String, Peer>,
     retired: HashSet<(String, String)>,
 }
@@ -279,8 +282,66 @@ impl ControlStore {
         self.finish(id, "confirmed", None)
     }
 
-    pub fn finish(&self, id: &str, status: &str, turn_id: Option<String>) -> Result<()> {
+    pub(crate) fn register_steering_prompt(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        operation_id: &str,
+        prompt_sha256: &str,
+    ) -> bool {
         let mut inner = self.inner.lock().unwrap();
+        if !inner.operations.get(operation_id).is_some_and(|op| {
+            op.kind == kind && op.session_id == session_id && op.status == "steering"
+        }) {
+            return false;
+        }
+        inner
+            .steering_prompts
+            .insert(operation_id.into(), prompt_sha256.into());
+        true
+    }
+
+    pub(crate) fn clear_steering_prompt(&self, operation_id: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .steering_prompts
+            .remove(operation_id);
+    }
+
+    pub(crate) fn confirm_steering_prompt(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        prompt_sha256: &str,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(id) = inner.steering_prompts.iter().find_map(|(id, hash)| {
+            let op = inner.operations.get(id)?;
+            (hash == prompt_sha256
+                && op.kind == kind
+                && op.session_id == session_id
+                && op.status == "steering")
+                .then(|| id.clone())
+        }) else {
+            return false;
+        };
+        inner.steering_prompts.remove(&id);
+        self.finish_locked(&mut inner, &id, "confirmed", None)
+            .is_ok()
+    }
+
+    pub fn finish(&self, id: &str, status: &str, turn_id: Option<String>) -> Result<()> {
+        self.finish_locked(&mut self.inner.lock().unwrap(), id, status, turn_id)
+    }
+
+    fn finish_locked(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        status: &str,
+        turn_id: Option<String>,
+    ) -> Result<()> {
         let Some(operation) = inner.operations.get_mut(id) else {
             bail!("unknown control operation");
         };
@@ -567,6 +628,27 @@ impl ControlStore {
         })
     }
 
+    /// The short hook window only distinguishes a confirmed steer from a native queue receipt.
+    pub(crate) async fn wait_for_steering_confirm(
+        &self,
+        id: &str,
+        window: Duration,
+    ) -> Result<bool> {
+        let until = tokio::time::Instant::now() + window;
+        loop {
+            let notified = self.changed.notified();
+            let operation = self
+                .existing(id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
+            if operation.status != "steering" {
+                return Ok(operation.status == "confirmed");
+            }
+            if tokio::time::timeout_at(until, notified).await.is_err() {
+                return Ok(false);
+            }
+        }
+    }
+
     /// Waits for a pending wake, at most the given window. A timeout is unknown unless still queued.
     pub async fn wait_for_submission(&self, id: &str, window: Duration) -> Result<Operation> {
         let until = tokio::time::Instant::now() + window;
@@ -643,6 +725,82 @@ mod tests {
             reason: None,
             turn_id: None,
         }
+    }
+
+    fn rex_steer(store: &ControlStore) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        store
+            .begin(Operation {
+                kind: AgentKind::Claude,
+                transport: Some(Transport::Rex),
+                status: "steering".into(),
+                generation: None,
+                ..operation(id.clone(), "g")
+            })
+            .unwrap();
+        id
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steering_prompt_matches_one_live_session_and_is_never_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let id = rex_steer(&store);
+        let kind = AgentKind::Claude;
+        assert!(store.register_steering_prompt(kind, "s", &id, "prompt-hash"));
+        assert!(!std::fs::read_to_string(store.path(&id).unwrap())
+            .unwrap()
+            .contains("prompt-hash"));
+        assert!(!store.confirm_steering_prompt(AgentKind::Codex, "s", "prompt-hash"));
+        assert!(!store.confirm_steering_prompt(kind, "other", "prompt-hash"));
+        assert!(!store.confirm_steering_prompt(kind, "s", "different"));
+        store.cancel_unsubmitted(kind, "s");
+        let (confirmed, ()) = tokio::join!(
+            store.wait_for_steering_confirm(&id, Duration::from_secs(1)),
+            async {
+                tokio::task::yield_now().await;
+                assert!(store.confirm_steering_prompt(kind, "s", "prompt-hash"));
+            }
+        );
+        assert!(confirmed.unwrap());
+        assert!(!store.confirm_steering_prompt(kind, "s", "prompt-hash"));
+        assert!(store.inner.lock().unwrap().steering_prompts.is_empty());
+        let receipt = ControlStore::new(dir.path().into())
+            .existing(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.status, "confirmed");
+        assert!(receipt.started_control().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_steer_window_leaves_an_unconfirmed_message_for_the_native_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let id = rex_steer(&store);
+        let kind = AgentKind::Claude;
+        assert!(store.register_steering_prompt(kind, "s", &id, "hash"));
+        assert!(!store
+            .wait_for_steering_confirm(&id, Duration::from_millis(50))
+            .await
+            .unwrap());
+        assert_eq!(store.existing(&id).unwrap().unwrap().status, "steering");
+        store.clear_steering_prompt(&id);
+        assert!(!store.confirm_steering_prompt(kind, "s", "hash"));
+        store.finish(&id, "accepted", None).unwrap();
+        assert!(!store
+            .wait_for_steering_confirm(&id, Duration::ZERO)
+            .await
+            .unwrap());
+        assert!(!store.pending(kind, "s"));
+        assert!(store.awaiting_start(kind, "s").is_none());
+        assert!(!store.register_steering_prompt(kind, "s", &id, "hash"));
+        let recovered = ControlStore::new(dir.path().into());
+        assert_eq!(recovered.existing(&id).unwrap().unwrap().status, "accepted");
+        let next = rex_steer(&recovered);
+        assert!(recovered.register_steering_prompt(kind, "s", &next, "hash"));
+        recovered.finish(&next, "unknown", None).unwrap();
+        assert!(!recovered.confirm_steering_prompt(kind, "s", "hash"));
     }
 
     #[test]

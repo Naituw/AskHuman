@@ -1,11 +1,8 @@
 //! Sending a message to an Agent by typing it into its Rex terminal block.
 //!
-//! An Agent that runs in a Rex block waits for its next message at an input box on the terminal.
-//! Where it has no other way to take a message (it is idle, or it waits for background work and
-//! reads nothing until that ends), the message is typed there, exactly as the person at the
-//! keyboard would, and Enter is pressed. [`engine`] is the protocol, which only types what it has
-//! seen to be safe to type; [`adapters`] know how each Agent's screen looks; [`block`] is the
-//! terminal; [`screen`] reads its screen.
+//! An Agent that runs in a Rex block can take a new message or a mid-turn steer at its
+//! input box. [`engine`] checks when it is safe to type, [`adapters`] read each Agent's layout
+//! and choose its submit key, [`block`] drives the terminal and [`screen`] reads its screen.
 //!
 //! Rex runs on macOS only: elsewhere nothing is offered, and what talks to the terminal is unused.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -19,7 +16,7 @@ mod testkit;
 
 #[cfg(test)]
 pub(crate) use engine::DraftFate;
-pub(crate) use engine::{Outcome, Reason};
+pub(crate) use engine::{sanitize, DeliveryMode, Outcome, Reason};
 
 use crate::agents::AgentKind;
 use std::collections::HashSet;
@@ -74,18 +71,17 @@ impl Drop for Claim {
     }
 }
 
-/// Types `text` into the Rex block of the Agent `pid`, and presses Enter. `parked` is whether the
-/// Agent waits for background work. `before_enter` is asked right before Enter whether to press
-/// it (see [`engine::deliver_with`]).
+/// Types `text` into the Rex block of the Agent `pid`. The caller must authorise submission
+/// immediately before the keypress (see [`engine::deliver_with`]).
 pub(crate) async fn deliver(
     kind: AgentKind,
     pid: u32,
     text: &str,
-    parked: bool,
+    mode: DeliveryMode,
     before_enter: impl FnOnce() -> bool,
 ) -> Outcome {
     #[cfg(test)]
-    let before_enter = match fake::take(pid, text, parked) {
+    let before_enter = match fake::take(pid, text, mode) {
         Ok(script) => return fake::play(script, before_enter),
         Err(()) => before_enter,
     };
@@ -105,7 +101,7 @@ pub(crate) async fn deliver(
                     adapter,
                     pid,
                     text,
-                    parked,
+                    mode,
                     &engine::Timing::live(),
                     before_enter,
                 )
@@ -119,7 +115,7 @@ pub(crate) async fn deliver(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (adapter, text, parked, before_enter);
+        let _ = (adapter, text, mode, before_enter);
         Outcome::NotSent(Reason::Unavailable)
     }
 }
@@ -128,7 +124,7 @@ pub(crate) async fn deliver(
 /// the thread that installs it, which is where an async test runs everything it awaits.
 #[cfg(test)]
 pub(crate) mod fake {
-    use super::Outcome;
+    use super::{DeliveryMode, Outcome};
     use std::cell::RefCell;
 
     /// What a message typed to the stand-in is told, and what the Agent does when Enter is pressed.
@@ -166,7 +162,7 @@ pub(crate) mod fake {
     pub(crate) struct Typed {
         pub pid: u32,
         pub text: String,
-        pub parked: bool,
+        pub mode: DeliveryMode,
         /// Whether the caller let Enter be pressed.
         pub entered: bool,
     }
@@ -212,7 +208,7 @@ pub(crate) mod fake {
     }
 
     /// The script for a message, `Err` when no stand-in is installed on this thread.
-    pub(super) fn take(pid: u32, text: &str, parked: bool) -> Result<Script, ()> {
+    pub(super) fn take(pid: u32, text: &str, mode: DeliveryMode) -> Result<Script, ()> {
         if !installed() {
             return Err(());
         }
@@ -220,7 +216,7 @@ pub(crate) mod fake {
             typed.borrow_mut().push(Typed {
                 pid,
                 text: text.into(),
-                parked,
+                mode,
                 entered: false,
             })
         });

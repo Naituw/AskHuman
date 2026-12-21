@@ -95,8 +95,14 @@ impl DeliveryAdapter for Transport {
             AntigravityApp => kind == Antigravity && wake && target.native,
             Rex => {
                 target.rex
-                    && (target.state == EffectiveState::Idle
-                        || (target.state == EffectiveState::Parked && kind == Antigravity))
+                    && match target.state {
+                        EffectiveState::Idle => true,
+                        EffectiveState::Parked => kind == Antigravity,
+                        EffectiveState::Working => {
+                            matches!(kind, Claude | Grok | Antigravity | Codex)
+                        }
+                        EffectiveState::WaitingHuman | EffectiveState::Ended => false,
+                    }
             }
             Lossless | Deny => !wake && self == Self::hook(kind),
         }
@@ -249,7 +255,7 @@ mod tests {
             grok_rpc: true,
             rex: matches!(
                 kind,
-                AgentKind::Claude | AgentKind::Grok | AgentKind::Antigravity
+                AgentKind::Claude | AgentKind::Grok | AgentKind::Antigravity | AgentKind::Codex
             ),
             pending: false,
             unavailable: "idleUnsupported",
@@ -290,10 +296,10 @@ mod tests {
                     (_, Antigravity) => Some(AntigravityLs),
                     (Working | Idle, Codex) => Some(CodexCli),
                     (Working | Idle, Grok) => Some(GrokRpc),
+                    (Working | Idle, Claude) => Some(Rex),
                     (Working | Parked, _) => Some(hook),
                     (Ended, Codex) => Some(CodexDesktop),
                     (_, Cursor) => Some(CursorDesktop),
-                    (Idle, Claude) => Some(Rex),
                     (Ended, Claude | Grok) => None,
                 };
                 for sender in [
@@ -372,6 +378,7 @@ mod tests {
         assert!(plan(&pi).is_empty());
         let mut codex = target(Codex, Working);
         codex.legacy_desktop = true;
+        codex.rex = false;
         assert_eq!(plan(&codex), [CodexDesktop, Lossless]);
         codex.state = Idle;
         assert_eq!(plan(&codex), [CodexDesktop]);
@@ -382,15 +389,17 @@ mod tests {
         use AgentKind::*;
         use EffectiveState::*;
         for (kind, state, plan) in [
+            (Claude, Working, vec![Rex, Lossless]),
+            (Claude, Idle, vec![Rex]),
             (Dsh, Working, vec![DshHost, Deny]),
             (Pi, Working, vec![PiControl, Deny]),
-            (Antigravity, Working, vec![AntigravityLs, Lossless]),
+            (Antigravity, Working, vec![AntigravityLs, Rex, Lossless]),
             (Antigravity, Parked, vec![AntigravityLs, Rex, Lossless]),
             (Antigravity, Idle, vec![AntigravityLs, AntigravityApp, Rex]),
             (Antigravity, Ended, vec![AntigravityLs, AntigravityApp]),
-            (Codex, Working, vec![CodexCli, Lossless]),
-            (Codex, Idle, vec![CodexCli, CodexDesktop]),
-            (Grok, Working, vec![GrokRpc, Lossless]),
+            (Codex, Working, vec![CodexCli, Rex, Lossless]),
+            (Codex, Idle, vec![CodexCli, CodexDesktop, Rex]),
+            (Grok, Working, vec![GrokRpc, Rex, Lossless]),
             (Grok, Idle, vec![GrokRpc, Rex]),
         ] {
             let target = target(kind, state);
@@ -414,7 +423,7 @@ mod tests {
                     assert_eq!(
                         outcome,
                         DeliveryOutcome::Unknown {
-                            tier: DeliveryTier::NativeProtocol,
+                            tier: plan[0].tier(),
                             transport: plan[0].name(),
                         }
                     );
@@ -431,35 +440,48 @@ mod tests {
 
     #[tokio::test]
     async fn only_proven_non_submission_falls_back() {
-        let mut target = target(AgentKind::Antigravity, EffectiveState::Parked);
-        target.antigravity_ls = false;
-        for result in [
-            AdapterResult::NotSent("terminalDraft".into()),
-            AdapterResult::Unknown,
-            AdapterResult::Leftover,
+        use AgentKind::*;
+        use EffectiveState::*;
+        for (kind, state) in [
+            (Antigravity, Parked),
+            (Antigravity, Working),
+            (Claude, Working),
+            (Codex, Working),
+            (Grok, Working),
         ] {
-            let queue = InterjectStore::new();
-            let request =
-                MessageRequest::new(target.kind, "s", Sender::human("console"), "text", vec![]);
-            let fallback = matches!(result, AdapterResult::NotSent(_));
-            let result = Cell::new(Some(result));
-            let delivery = target
-                .send(&request, &queue, |adapter| {
-                    assert_eq!(adapter, Rex);
-                    std::future::ready(result.take().unwrap())
-                })
-                .await;
-            assert_eq!(
-                matches!(
-                    delivery,
-                    DeliveryOutcome::HookQueued {
-                        tier: DeliveryTier::LosslessHook,
-                        ..
-                    }
-                ),
-                fallback
-            );
-            assert_eq!(queue.pending_count("s"), usize::from(fallback));
+            let target = target(kind, state);
+            for result in [
+                AdapterResult::NotSent("terminalDraft".into()),
+                AdapterResult::Unknown,
+                AdapterResult::Leftover,
+            ] {
+                let queue = InterjectStore::new();
+                let request =
+                    MessageRequest::new(target.kind, "s", Sender::human("console"), "text", vec![]);
+                let fallback = matches!(result, AdapterResult::NotSent(_));
+                let result = Cell::new(Some(result));
+                let delivery = target
+                    .send(&request, &queue, |adapter| {
+                        std::future::ready(if adapter == Rex {
+                            result.take().unwrap()
+                        } else {
+                            AdapterResult::NotSent("nativeUnavailable".into())
+                        })
+                    })
+                    .await;
+                assert_eq!(
+                    matches!(
+                        delivery,
+                        DeliveryOutcome::HookQueued {
+                            tier: DeliveryTier::LosslessHook,
+                            ..
+                        }
+                    ),
+                    fallback
+                );
+                assert!(result.take().is_none());
+                assert_eq!(queue.pending_count("s"), usize::from(fallback));
+            }
         }
     }
 

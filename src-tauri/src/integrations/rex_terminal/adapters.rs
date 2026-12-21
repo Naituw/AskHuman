@@ -9,9 +9,11 @@
 //! Agent is only trusted after its screens have been captured the same way.
 
 use super::block::ProcessInfo;
+use super::engine::DeliveryMode;
 use super::screen::{Cell, Row, Screen};
 use crate::agents::detect::is_unified_grok_file;
 use crate::agents::AgentKind;
+use std::path::Path;
 
 /// The most rows an input box is allowed to have before it stops looking like one.
 const MAX_INPUT_ROWS: usize = 24;
@@ -39,12 +41,28 @@ impl Prompt {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Busy {
+    Working(&'static str),
+    Modal(&'static str),
+}
+
+const WORKING: Busy = Busy::Working("the footer says the Agent is busy");
+const MODAL: Busy = Busy::Modal("the footer says the Agent is in a confirmation or menu");
+
+fn merge_busy(a: Option<Busy>, b: Option<Busy>) -> Option<Busy> {
+    match b {
+        Some(Busy::Modal(_)) => b,
+        _ => a.or(b),
+    }
+}
+
 /// What the screen shows of an Agent: its input box, and whether it is busy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reading {
     pub prompt: Prompt,
     /// What on the screen says the Agent is not waiting for a message.
-    pub busy: Option<&'static str>,
+    pub busy: Option<Busy>,
 }
 
 /// What may be done about a draft that is already in the box.
@@ -63,6 +81,10 @@ pub(crate) trait Adapter: Sync {
     fn owns(&self, process: &ProcessInfo) -> bool;
     fn read(&self, screen: &Screen) -> Result<Reading, NotReady>;
     fn drafts(&self) -> Drafts;
+    fn submit_key(&self, mode: DeliveryMode, busy: Option<Busy>) -> &'static str {
+        let _ = (mode, busy);
+        "enter"
+    }
     /// Whether a message that starts with `first` is more than a message to this Agent when it is
     /// pasted into an empty box: a command, a shell line, a mention that opens a menu.
     fn risky_start(&self, first: char) -> bool;
@@ -73,6 +95,7 @@ pub(crate) fn adapter_for(kind: AgentKind) -> Option<&'static dyn Adapter> {
         AgentKind::Antigravity => Some(&AGY),
         AgentKind::Claude => Some(&CLAUDE),
         AgentKind::Grok => Some(&GROK),
+        AgentKind::Codex => Some(&CODEX),
         _ => None,
     }
 }
@@ -92,24 +115,35 @@ fn basename(path: &str) -> &str {
 }
 
 /// The footer rows say the Agent is doing something other than waiting for a message.
-fn busy_footer(rows: &[String]) -> Option<&'static str> {
-    rows.iter()
-        .any(|row| {
-            let row = row.to_lowercase();
-            [
-                "esc to cancel",
-                "esc to interrupt",
-                "esc to stop",
-                "ctrl+c to interrupt",
-                "ctrl+c:cancel",
-                "again to exit",
-                "again to quit",
-                "to confirm",
-            ]
+fn busy_footer(rows: &[String]) -> Option<Busy> {
+    let mut busy = None;
+    for row in rows {
+        let row = row.to_ascii_lowercase();
+        if ["again to exit", "again to quit", "to confirm"]
             .iter()
             .any(|marker| row.contains(marker))
-        })
-        .then_some("the footer says the Agent is busy or in a menu")
+        {
+            return Some(MODAL);
+        }
+        if [
+            "esc to cancel",
+            "esc to interrupt",
+            "esc to stop",
+            "ctrl+c to interrupt",
+            "ctrl+c:cancel",
+        ]
+        .iter()
+        .any(|marker| row.contains(marker))
+        {
+            busy = Some(WORKING);
+        }
+    }
+    busy
+}
+
+fn above_box(screen: &Screen, prompt: &Prompt) -> Vec<String> {
+    let top = prompt.input.start - 1;
+    footer_rows(&screen.rows[top.saturating_sub(3)..top])
 }
 
 /// The text of the cells after the first `skip`, without what the Agent draws as hints (dim
@@ -170,6 +204,16 @@ fn ruled_box(
     if footer.len() > footer_max {
         return Err(NotReady("more rows under the input box than a footer"));
     }
+    Ok((ruled_prompt(screen, bottom, marker, prefix)?, footer))
+}
+
+fn ruled_prompt(
+    screen: &Screen,
+    bottom: usize,
+    marker: &[char],
+    prefix: usize,
+) -> Result<Prompt, NotReady> {
+    let rows = &screen.rows;
     let top = (0..bottom)
         .rev()
         .find(|&i| rows[i].is_rule())
@@ -197,15 +241,12 @@ fn ruled_box(
         lines.push(typed(cells, prefix));
     }
     cursor_in(screen, &input)?;
-    Ok((
-        Prompt {
-            input,
-            text: lines.join("\n"),
-            complete: true,
-            stashed: false,
-        },
-        footer,
-    ))
+    Ok(Prompt {
+        input,
+        text: lines.join("\n"),
+        complete: true,
+        stashed: false,
+    })
 }
 
 /// Antigravity CLI (`agy`). Its UI is drawn inline on the primary screen:
@@ -220,6 +261,41 @@ fn ruled_box(
 struct Agy;
 static AGY: Agy = Agy;
 
+/// A running task adds one status row and another rule below the normal box.
+fn agy_task_box(screen: &Screen) -> Result<(Prompt, Vec<String>), NotReady> {
+    let rows = &screen.rows;
+    let missing = NotReady("no running task drawer");
+    let Some(end) = rows.iter().rposition(Row::is_rule) else {
+        return Err(missing);
+    };
+    let footer = footer_rows(&rows[end + 1..]);
+    let [.., bottom, task] = &rows[..end] else {
+        return Err(missing);
+    };
+    let task = task.trimmed();
+    if footer.len() != 1
+        || !(footer[0].contains("task(s)") || footer[0].contains("/tasks"))
+        || !bottom.is_rule()
+        || !task.trim_start().starts_with("● [")
+        || !task.ends_with(" running")
+    {
+        return Err(missing);
+    }
+    Ok((ruled_prompt(screen, end - 2, &['>'], 2)?, footer))
+}
+
+pub(super) fn agy_submit_key_from_settings(path: &Path) -> &'static str {
+    let immediate = std::fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .is_some_and(|settings| settings["queuedMessages"] == "send-immediately");
+    if immediate {
+        "enter"
+    } else {
+        "alt+m"
+    }
+}
+
 impl Adapter for Agy {
     fn owns(&self, process: &ProcessInfo) -> bool {
         [
@@ -233,16 +309,30 @@ impl Adapter for Agy {
     }
 
     fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
-        // Exactly one footer row: a menu, a survey or a task list under the box adds rows, and
-        // each of them takes the keys that are typed.
-        let (prompt, footer) = ruled_box(screen, &['>'], 2, 1)?;
+        let (prompt, footer) = ruled_box(screen, &['>'], 2, 1).or_else(|_| agy_task_box(screen))?;
         if footer.len() != 1 {
             return Err(NotReady("no footer under the input box"));
         }
+        let preview = above_box(screen, &prompt)
+            .iter()
+            .any(|row| row.contains("(alt+m to send immediately)"))
+            || footer[0]
+                .to_ascii_lowercase()
+                .contains("press up to edit queued messages");
         Ok(Reading {
-            busy: busy_footer(&footer),
+            busy: merge_busy(busy_footer(&footer), preview.then_some(WORKING)),
             prompt,
         })
+    }
+
+    fn submit_key(&self, mode: DeliveryMode, busy: Option<Busy>) -> &'static str {
+        if mode == DeliveryMode::WorkingSteer && matches!(busy, Some(Busy::Working(_))) {
+            agy_submit_key_from_settings(
+                &crate::paths::home().join(".gemini/antigravity-cli/settings.json"),
+            )
+        } else {
+            "enter"
+        }
     }
 
     fn drafts(&self) -> Drafts {
@@ -281,13 +371,9 @@ impl Adapter for Claude {
         // The no-break space is what tells the input row from a menu entry, which is `❯` and a
         // plain space.
         let (mut prompt, footer) = ruled_box(screen, &['❯', '\u{a0}'], 2, 2)?;
-        let top = prompt.input.start - 1;
-        let above: Vec<String> = screen.rows[top.saturating_sub(3)..top]
-            .iter()
-            .map(Row::trimmed)
-            .collect();
+        let above = above_box(screen, &prompt);
         prompt.stashed = above.iter().any(|row| row.contains("draft stashed"));
-        let busy = busy_footer(&footer).or_else(|| busy_footer(&above));
+        let busy = merge_busy(busy_footer(&footer), busy_footer(&above));
         Ok(Reading { prompt, busy })
     }
 
@@ -406,22 +492,83 @@ impl Adapter for Grok {
                 complete: !scrolls,
                 stashed: rows[top].text().contains("Stashed"),
             },
-            busy: busy_footer(&footer),
+            // Grok replaces Ctrl+C:cancel with Enter:queue while text is present.
+            busy: busy_footer(&footer).or_else(|| {
+                footer
+                    .iter()
+                    .any(|row| row.contains("Enter:queue"))
+                    .then_some(WORKING)
+            }),
         })
     }
 
     fn drafts(&self) -> Drafts {
         // Ctrl+S parks the draft while the stash is free and brings it back from an empty box.
-        // The box says `Stashed` while the stash is taken. Sending a message leaves it there.
+        // Unified Grok restores it on submit. Older builds can leave it safely stashed.
         Drafts::Stash {
             key: "ctrl+s",
-            restores: false,
+            restores: true,
         }
     }
 
     fn risky_start(&self, first: char) -> bool {
         // A pasted `/` opens the command menu, and Enter would pick from it.
         first == '/'
+    }
+}
+
+/// Codex CLI shows its interrupt hint above the box and its queue shortcut below.
+struct Codex;
+static CODEX: Codex = Codex;
+
+impl Adapter for Codex {
+    fn owns(&self, process: &ProcessInfo) -> bool {
+        [
+            &process.name,
+            &process.path,
+            &process.invoked_path,
+            &process.argv0,
+        ]
+        .iter()
+        .any(|name| basename(name) == "codex")
+    }
+
+    fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
+        let (prompt, footer) = ruled_box(screen, &['›', ' '], 2, 4)
+            .or_else(|_| ruled_box(screen, &['»', ' '], 2, 4))?;
+        if footer.is_empty() {
+            return Err(NotReady("no footer under the input box"));
+        }
+        let top = &screen.rows[prompt.input.start - 1];
+        let bottom = &screen.rows[prompt.input.end];
+        if top.cells.len() != bottom.cells.len()
+            || screen
+                .rows
+                .iter()
+                .any(|row| row.cells.len() > top.cells.len())
+            || [top, bottom]
+                .iter()
+                .any(|row| row.cells.iter().any(|cell| cell.ch != '─'))
+        {
+            return Err(NotReady("the input box rules do not span the screen"));
+        }
+        let above = above_box(screen, &prompt);
+        let busy = merge_busy(busy_footer(&footer), busy_footer(&above));
+        let queue = footer
+            .iter()
+            .any(|row| row.to_ascii_lowercase().contains("tab to queue message"));
+        Ok(Reading {
+            prompt,
+            busy: merge_busy(busy, queue.then_some(WORKING)),
+        })
+    }
+
+    fn drafts(&self) -> Drafts {
+        Drafts::Refuse
+    }
+
+    fn risky_start(&self, first: char) -> bool {
+        matches!(first, '/' | '@' | '!' | '$')
     }
 }
 
@@ -469,6 +616,24 @@ pub(crate) mod fixtures {
     pub const GROK_UNIFIED_POPUP_SLASH: &str = fixture!("grok-2.0.15", "popup-slash");
     pub const GROK_UNIFIED_QUIT_CONFIRM: &str = fixture!("grok-2.0.15", "quit-confirm");
 
+    pub const AGY_16_IDLE_EMPTY: &str = fixture!("agy-1.6.1", "idle-empty");
+    pub const AGY_16_WORKING_EMPTY: &str = fixture!("agy-1.6.1", "working-empty");
+    pub const AGY_16_WORKING_DRAFT: &str = fixture!("agy-1.6.1", "working-draft");
+    pub const AGY_16_PARKED_EMPTY: &str = fixture!("agy-1.6.1", "parked-empty");
+    pub const AGY_16_KEYBOARD_PREVIEW: &str = fixture!("agy-1.6.1", "keyboard-preview");
+    pub const CLAUDE_WORKING_EMPTY: &str = fixture!("claude-2.1.341", "working-empty");
+    pub const CLAUDE_WORKING_DRAFT: &str = fixture!("claude-2.1.341", "working-draft");
+    pub const CLAUDE_WORKING_STASHED: &str = fixture!("claude-2.1.341", "working-stashed");
+    pub const CLAUDE_WORKING_QUEUED: &str = fixture!("claude-2.1.341", "working-queued");
+    pub const GROK_WORKING_EMPTY: &str = fixture!("grok-2.0.25", "working-empty");
+    pub const GROK_WORKING_DRAFT: &str = fixture!("grok-2.0.25", "working-draft");
+    pub const GROK_WORKING_STASHED: &str = fixture!("grok-2.0.25", "working-stashed");
+    pub const GROK_WORKING_QUEUED: &str = fixture!("grok-2.0.25", "working-queued");
+    pub const CODEX_IDLE_EMPTY: &str = fixture!("codex-0.177.3", "idle-empty");
+    pub const CODEX_DRAFT_SINGLE: &str = fixture!("codex-0.177.3", "draft-single");
+    pub const CODEX_WORKING_EMPTY: &str = fixture!("codex-0.177.3", "working-empty");
+    pub const CODEX_WORKING_DRAFT: &str = fixture!("codex-0.177.3", "working-draft");
+
     pub fn screen(vt: &str) -> Screen {
         Screen::parse(vt, ROWS).expect("fixture parses")
     }
@@ -483,7 +648,7 @@ mod tests {
     fn prompt(adapter: &dyn Adapter, vt: &str) -> Result<Prompt, NotReady> {
         let reading = adapter.read(&screen(vt))?;
         match reading.busy {
-            Some(why) => Err(NotReady(why)),
+            Some(Busy::Working(why) | Busy::Modal(why)) => Err(NotReady(why)),
             None => Ok(reading.prompt),
         }
     }
@@ -608,7 +773,7 @@ mod tests {
     #[test]
     fn the_unified_grok_build_is_not_waiting_while_it_asks_to_press_again_to_quit() {
         let quitting = reading(&GROK, GROK_UNIFIED_QUIT_CONFIRM);
-        assert!(quitting.busy.is_some());
+        assert_eq!(quitting.busy, Some(MODAL));
     }
 
     #[test]
@@ -620,20 +785,175 @@ mod tests {
     }
 
     #[test]
+    fn modal_markers_win_over_working_hints_in_either_order() {
+        for marker in ["again to exit", "again to quit", "to confirm"] {
+            let rows = ["Esc to interrupt".into(), marker.into()];
+            assert_eq!(busy_footer(&rows), Some(MODAL));
+        }
+        assert_eq!(merge_busy(Some(WORKING), Some(MODAL)), Some(MODAL));
+        assert_eq!(merge_busy(Some(MODAL), Some(WORKING)), Some(MODAL));
+    }
+
+    #[test]
+    fn claude_and_grok_show_the_working_draft_stash_and_automatic_restore() {
+        for vt in [GROK_WORKING_DRAFT, GROK_WORKING_QUEUED] {
+            assert_eq!(reading(&GROK, vt).busy, Some(WORKING));
+        }
+        for (adapter, draft, stashed, queued, text) in [
+            (
+                &CLAUDE as &dyn Adapter,
+                CLAUDE_WORKING_DRAFT,
+                CLAUDE_WORKING_STASHED,
+                CLAUDE_WORKING_QUEUED,
+                "my working draft",
+            ),
+            (
+                &GROK,
+                GROK_WORKING_DRAFT,
+                GROK_WORKING_STASHED,
+                GROK_WORKING_QUEUED,
+                "draft hello",
+            ),
+        ] {
+            assert_eq!(reading(adapter, draft).prompt.text, text);
+            let parked = reading(adapter, stashed);
+            assert!(parked.prompt.is_empty() && parked.prompt.stashed);
+            assert_eq!(parked.busy, Some(WORKING));
+            let restored = reading(adapter, queued).prompt;
+            assert_eq!(restored.text, text);
+            assert!(!restored.stashed);
+            assert_eq!(
+                adapter.drafts(),
+                Drafts::Stash {
+                    key: "ctrl+s",
+                    restores: true
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn agy_only_accepts_the_running_task_drawer_with_the_cursor_in_the_box() {
+        assert!(prompt(&AGY, AGY_16_IDLE_EMPTY).unwrap().is_empty());
+        let parked = prompt(&AGY, AGY_16_PARKED_EMPTY).unwrap();
+        assert!(parked.is_empty());
+        assert_eq!(parked.input, 19..20);
+        let mut frame = screen(AGY_16_PARKED_EMPTY);
+        frame.cursor.as_mut().unwrap().row = 21;
+        assert!(AGY.read(&frame).is_err());
+        for row in [20, 21, 23] {
+            let mut frame = screen(AGY_16_PARKED_EMPTY);
+            frame.rows[row] = frame.rows[13].clone();
+            assert!(AGY.read(&frame).is_err(), "row {row}");
+        }
+        for vt in [AGY_POPUP_SLASH, AGY_POPUP_AT, AGY_SURVEY] {
+            assert!(AGY.read(&screen(vt)).is_err());
+        }
+    }
+
+    #[test]
+    fn agy_recognises_a_working_draft_and_either_queue_preview_hint() {
+        let draft = reading(&AGY, AGY_16_WORKING_DRAFT);
+        assert_eq!(draft.prompt.text, "draft test");
+        assert_eq!(draft.busy, Some(WORKING));
+        for row in [19, 23] {
+            let mut frame = screen(AGY_16_KEYBOARD_PREVIEW);
+            frame.rows[row] = frame.rows[16].clone();
+            assert_eq!(AGY.read(&frame).unwrap().busy, Some(WORKING));
+        }
+    }
+
+    #[test]
+    fn agy_immediate_submission_follows_the_queue_setting_only_while_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        assert_eq!(agy_submit_key_from_settings(&file), "alt+m");
+        for (data, key) in [
+            ("invalid", "alt+m"),
+            ("{}", "alt+m"),
+            (r#"{"queuedMessages":"queue"}"#, "alt+m"),
+            (r#"{"queuedMessages":"send-immediately"}"#, "enter"),
+        ] {
+            std::fs::write(&file, data).unwrap();
+            assert_eq!(agy_submit_key_from_settings(&file), key);
+        }
+        for mode in [DeliveryMode::Idle, DeliveryMode::Parked] {
+            assert_eq!(AGY.submit_key(mode, Some(WORKING)), "enter");
+        }
+        assert_eq!(AGY.submit_key(DeliveryMode::WorkingSteer, None), "enter");
+    }
+
+    #[test]
+    fn codex_requires_a_full_box_and_reads_both_working_hints() {
+        assert!(prompt(&CODEX, CODEX_IDLE_EMPTY).unwrap().is_empty());
+        assert_eq!(prompt(&CODEX, CODEX_DRAFT_SINGLE).unwrap().text, "hello");
+        assert_eq!(CODEX.drafts(), Drafts::Refuse);
+        let mut frame = screen(CODEX_WORKING_DRAFT);
+        frame.rows[15] = Row::default();
+        frame.rows[18].cells[0].ch = '»';
+        let queued = CODEX.read(&frame).unwrap();
+        assert_eq!(queued.busy, Some(WORKING));
+        assert_eq!(queued.prompt.text, "hello");
+        frame.rows.push(frame.rows[23].clone());
+        assert!(CODEX.read(&frame).is_err());
+        frame.rows.truncate(20);
+        assert!(CODEX.read(&frame).is_err());
+        let mut frame = screen(CODEX_IDLE_EMPTY);
+        frame.rows[18].cells.pop();
+        assert!(CODEX.read(&frame).is_err());
+        let mut frame = screen(CODEX_IDLE_EMPTY);
+        frame.rows.insert(20, frame.rows[21].clone());
+        assert!(CODEX.read(&frame).is_ok());
+        frame.rows[20].cells[0].ch = 'x';
+        assert!(CODEX.read(&frame).is_err());
+        let mut frame = screen(CODEX_IDLE_EMPTY);
+        frame.cursor.as_mut().unwrap().row = 21;
+        assert!(CODEX.read(&frame).is_err());
+    }
+
+    #[test]
+    fn codex_requires_the_exact_program_basename() {
+        let mut process = super::super::testkit::process(1, "codex-helper", "/bin/node");
+        assert!(!CODEX.owns(&process));
+        for field in 0..4 {
+            let mut candidate = process.clone();
+            match field {
+                0 => candidate.name = "codex".into(),
+                1 => candidate.path = "/bin/codex".into(),
+                2 => candidate.invoked_path = "/bin/codex".into(),
+                _ => candidate.argv0 = "codex".into(),
+            }
+            assert!(CODEX.owns(&candidate));
+        }
+        process.argv0 = "codex-cli".into();
+        assert!(!CODEX.owns(&process));
+    }
+
+    #[test]
     fn each_adapter_rejects_the_screens_of_the_others() {
-        let adapters: [(&str, &dyn Adapter); 3] =
-            [("agy", &AGY), ("claude", &CLAUDE), ("grok", &GROK)];
+        let adapters: [(&str, &dyn Adapter); 4] = [
+            ("agy", &AGY),
+            ("claude", &CLAUDE),
+            ("grok", &GROK),
+            ("codex", &CODEX),
+        ];
         let screens = [
             ("agy", AGY_IDLE_EMPTY),
             ("claude", CLAUDE_IDLE_EMPTY),
             ("grok", GROK_IDLE_EMPTY),
             ("grok", GROK_UNIFIED_IDLE_EMPTY),
+            ("codex", CODEX_IDLE_EMPTY),
+            ("agy", AGY_16_WORKING_EMPTY),
+            ("agy", AGY_16_PARKED_EMPTY),
+            ("claude", CLAUDE_WORKING_EMPTY),
+            ("grok", GROK_WORKING_EMPTY),
+            ("codex", CODEX_WORKING_EMPTY),
         ];
         for (screen_of, vt) in screens {
             for (adapter_name, adapter) in adapters {
                 if screen_of != adapter_name {
                     assert!(
-                        prompt(adapter, vt).is_err(),
+                        adapter.read(&screen(vt)).is_err(),
                         "{adapter_name} read the {screen_of} screen"
                     );
                 }

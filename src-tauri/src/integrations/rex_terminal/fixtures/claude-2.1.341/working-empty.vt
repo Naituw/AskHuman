@@ -1,0 +1,24 @@
+[?25l[?1000h[?1002h[?1003h[?1004h[?1006h[?1049h[?2004h[?2031h
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mRun [0m[38;2;177;185;249m[48;2;55;55;55mbash step1.sh[0m[38;2;255;255;255m[48;2;55;55;55m once using Bash in the foreground. It takes 25 seconds. [0m[48;2;55;55;55m    [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mWait for completion and then reply with its output. No AskHuman or other [0m[48;2;55;55;55m     [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mtools.[0m[48;2;55;55;55m                                                                        [0m
+ 
+[0m[38;2;153;153;153m [1C[0mRunning step1.sh script
+[0m[38;2;153;153;153m  ⎿  $ bash step1.sh[0m
+ 
+[0m[38;2;255;193;7m∷[1C[0m[3m[38;2;153;153;153mAuto mode can't check actions in this session. Its safety check runs [0m
+  [0m[3m[38;2;153;153;153mon the server, and your requests go through 127.0.0.1:8080, which [0m
+  [0m[3m[38;2;153;153;153mdoesn't pass it through. Actions that need the check now ask for your [0m
+[1C [0m[3m[38;2;153;153;153mapproval. To work without these prompts, use another permission mode [0m
+  [0m[3m[38;2;153;153;153m(shift+tab to switch). To use auto mode, use a Claude model and ask [0m
+  [0m[3m[38;2;153;153;153mwhoever runs 127.0.0.1:8080 to pass Claude Code's server-side safety [0m
+[1C [0m[3m[38;2;153;153;153mcheck through: https://code.claude.com/docs/en/llm-gateway-protocol#fe[0m
+  [0m[3m[38;2;153;153;153mature-pass-through[0m
+
+[0m[38;2;215;119;87m·[0m [0m[38;2;225;139;107mKerfuffling…[0m[38;2;215;119;87m [0m[38;2;153;153;153m(7s · ↓[1C514 tokens)[0m
+[0m[38;2;153;153;153m  ⎿  Tip: Use /memory to view and manage Claude memory[0m
+
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;153;153;153m❯ [0m[7m [0m
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+[1C [0m[38;2;255;193;7m⏵⏵ auto mode on[0m[38;2;153;153;153m (shift+tab to cycle) · esc to interrupt[0m[22;3H

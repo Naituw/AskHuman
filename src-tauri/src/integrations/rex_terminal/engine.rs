@@ -1,4 +1,4 @@
-//! Typing a message into an Agent that runs in a Rex block, and pressing Enter.
+//! Typing a message into an Agent that runs in a Rex block, and submitting it.
 //!
 //! The terminal belongs to the person at the keyboard, and what is typed into it cannot be taken
 //! back, so everything here fails closed: each step has to be seen on the screen before the next
@@ -7,17 +7,16 @@
 //!
 //! 1. The text is cleaned and checked before the terminal is touched at all.
 //! 2. The program in the foreground must be the Agent the message is for, in raw input mode with
-//!    bracketed paste on, and not have reported that it is blocked or working.
-//! 3. The screen must settle on an input box that the Agent's adapter reads, with no busy sign.
+//!    bracketed paste on, and its reported status must allow this delivery mode.
+//! 3. The screen must settle on an input box that the Agent's adapter reads, with no modal.
 //! 4. A draft in the box is never typed over: it is put aside with the Agent's own stash, or the
 //!    delivery stops.
 //! 5. The message is pasted in one piece and must show up in the box exactly. Anything else is
 //!    taken back, if it is exactly ours, or left alone.
-//! 6. The box is read once more, and only then is Enter pressed. Once it is pressed nothing is
-//!    ever repeated.
+//! 6. The final read verifies the paste and selects the submit key. Submission is never retried.
 //! 7. A draft that was put aside is brought back.
 
-use super::adapters::{is_folded_paste, Adapter, Drafts, NotReady, Prompt, Reading};
+use super::adapters::{is_folded_paste, Adapter, Busy, Drafts, NotReady, Prompt, Reading};
 use super::block::{Block, IoError, Status};
 use super::screen::Screen;
 use std::time::Duration;
@@ -33,6 +32,13 @@ const MAX_TAKE_BACK_CHARS: usize = 2_000;
 
 /// A text this short is never accepted as the folded form of a paste.
 const MIN_FOLDED_CHARS: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeliveryMode {
+    Idle,
+    Parked,
+    WorkingSteer,
+}
 
 /// Why nothing was typed. The code goes to the sender; the person at the keyboard sees nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,13 +77,13 @@ pub(crate) enum DraftFate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// Enter was pressed with exactly the message in the box.
+    /// The submit key was pressed with exactly the message in the box.
     Submitted { draft: DraftFate },
     /// Nothing of ours is in the terminal.
     NotSent(Reason),
-    /// The message is in the box and Enter was not pressed.
+    /// The message is in the box and the submit key was not pressed.
     Left,
-    /// Enter may or may not have been pressed.
+    /// The submit key may or may not have been pressed.
     Unknown,
 }
 
@@ -90,7 +96,7 @@ pub(crate) struct Timing {
     pub settle: Duration,
     /// Typed text has to show up within this.
     pub show: Duration,
-    /// A draft that was put aside has this long to come back after Enter.
+    /// A draft that was put aside has this long to come back after submission.
     pub restore: Duration,
 }
 
@@ -159,13 +165,13 @@ fn shows(ours: &str, prompt: &Prompt) -> bool {
     !prompt.complete && got.chars().count() >= want.chars().count().min(40) && want.ends_with(&got)
 }
 
-fn veto(statuses: &[Status], pid: u32, parked: bool) -> Option<&'static str> {
+fn veto(statuses: &[Status], pid: u32, mode: DeliveryMode) -> Option<&'static str> {
     statuses
         .iter()
         .filter(|status| status.owner_pid == Some(pid))
         .find_map(|status| match status.state.as_str() {
             "blocked" => Some("the Agent reports that it waits for an answer"),
-            "working" if !parked => Some("the Agent reports that it is working"),
+            "working" if mode == DeliveryMode::Idle => Some("the Agent reports that it is working"),
             _ => None,
         })
 }
@@ -215,17 +221,19 @@ async fn observe<B: Block>(
     }
 }
 
-/// An idle input box, or why there is none.
-async fn idle_box<B: Block>(
+/// A steer can use an active input box. A wake needs a quiet one, even when parked.
+async fn ready_box<B: Block>(
     block: &B,
     adapter: &dyn Adapter,
+    mode: DeliveryMode,
     timing: &Timing,
-) -> Result<Result<Prompt, String>, IoError> {
+) -> Result<Result<(Prompt, Option<Busy>), String>, IoError> {
     Ok(match observe(block, adapter, timing).await? {
-        Seen::Reading(Reading { prompt, busy: None }) => Ok(prompt),
-        Seen::Reading(Reading {
-            busy: Some(why), ..
-        }) => Err(why.to_string()),
+        Seen::Reading(Reading { prompt, busy }) => match busy {
+            Some(Busy::Modal(why)) => Err(why.to_string()),
+            Some(Busy::Working(why)) if mode != DeliveryMode::WorkingSteer => Err(why.to_string()),
+            _ => Ok((prompt, busy)),
+        },
         Seen::NotReady(NotReady(why)) => Err(why.to_string()),
     })
 }
@@ -234,12 +242,13 @@ async fn idle_box<B: Block>(
 async fn wait_for_text<B: Block>(
     block: &B,
     adapter: &dyn Adapter,
+    mode: DeliveryMode,
     ours: &str,
     timing: &Timing,
 ) -> bool {
     let deadline = Instant::now() + timing.show;
     loop {
-        if let Ok(Ok(prompt)) = idle_box(block, adapter, timing).await {
+        if let Ok(Ok((prompt, _))) = ready_box(block, adapter, mode, timing).await {
             if shows(ours, &prompt) {
                 return true;
             }
@@ -258,7 +267,11 @@ async fn take_back<B: Block>(
     ours: &str,
     timing: &Timing,
 ) -> bool {
-    let Ok(Seen::Reading(Reading { prompt, .. })) = observe(block, adapter, timing).await else {
+    let Ok(Seen::Reading(Reading {
+        prompt,
+        busy: None | Some(Busy::Working(_)),
+    })) = observe(block, adapter, timing).await
+    else {
         return false;
     };
     if prompt.is_empty() {
@@ -301,7 +314,11 @@ async fn bring_back<B: Block>(
     let deadline = Instant::now() + timing.restore;
     let mut pressed = false;
     while Instant::now() < deadline {
-        if let Ok(Seen::Reading(Reading { prompt, .. })) = observe(block, adapter, timing).await {
+        if let Ok(Seen::Reading(Reading {
+            prompt,
+            busy: None | Some(Busy::Working(_)),
+        })) = observe(block, adapter, timing).await
+        {
             if !prompt.stashed && squash(&prompt.text) == squash(&stashed.text) {
                 return DraftFate::Restored;
             }
@@ -341,16 +358,14 @@ async fn withdraw<B: Block>(
     stop(Reason::NotReady, why)
 }
 
-/// Types `text` into the Agent of `pid`. `parked` is whether the Agent is waiting for background
-/// work, which it reports as working without being busy with the box. `before_enter` is called
-/// when everything has been checked, right before Enter, and says whether to go on: the caller
-/// uses it to record that the message is on its way, and to stop if something has cancelled it.
+/// Types `text` into the Agent of `pid`. The caller records the submission boundary in
+/// `before_enter` and can still cancel if the session changed while typing.
 pub(crate) async fn deliver_with<B: Block>(
     block: &B,
     adapter: &dyn Adapter,
     pid: u32,
     text: &str,
-    parked: bool,
+    mode: DeliveryMode,
     timing: &Timing,
     before_enter: impl FnOnce() -> bool,
 ) -> Outcome {
@@ -395,7 +410,7 @@ pub(crate) async fn deliver_with<B: Block>(
     }
     match block.statuses().await {
         Ok(statuses) => {
-            if let Some(why) = veto(&statuses, pid, parked) {
+            if let Some(why) = veto(&statuses, pid, mode) {
                 return stop(Reason::NotReady, why);
             }
         }
@@ -403,8 +418,8 @@ pub(crate) async fn deliver_with<B: Block>(
     }
 
     // 3. The box.
-    let before = match idle_box(block, adapter, timing).await {
-        Ok(Ok(prompt)) => prompt,
+    let before = match ready_box(block, adapter, mode, timing).await {
+        Ok(Ok((prompt, _))) => prompt,
         Ok(Err(why)) => return stop(Reason::NotReady, why),
         Err(error) => return io(error),
     };
@@ -424,8 +439,8 @@ pub(crate) async fn deliver_with<B: Block>(
         if let Err(error) = block.key(key).await {
             eprintln!("[rex-terminal] the stash key failed: {error}");
         }
-        match idle_box(block, adapter, timing).await {
-            Ok(Ok(after)) if after.is_empty() && after.stashed => {
+        match ready_box(block, adapter, mode, timing).await {
+            Ok(Ok((after, _))) if after.is_empty() && after.stashed => {
                 stashed = Some(Stashed {
                     key,
                     restores_itself: restores,
@@ -442,15 +457,17 @@ pub(crate) async fn deliver_with<B: Block>(
     if let Err(error) = block.paste(&text).await {
         eprintln!("[rex-terminal] the paste failed: {error}");
     }
-    let mut ready = wait_for_text(block, adapter, &text, timing).await;
-    // 6. Look once more, right before Enter: the person may have typed in the meantime.
-    if ready {
-        ready = matches!(
-            idle_box(block, adapter, timing).await,
-            Ok(Ok(prompt)) if shows(&text, &prompt)
-        );
-    }
-    if !ready {
+    let shown = wait_for_text(block, adapter, mode, &text, timing).await;
+    // 6. Both the draft and the submit key can change while the paste settles.
+    let latest = if shown {
+        ready_box(block, adapter, mode, timing)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        None
+    };
+    let Some((_, busy)) = latest.filter(|(prompt, _)| shows(&text, prompt)) else {
         return withdraw(
             block,
             adapter,
@@ -460,7 +477,7 @@ pub(crate) async fn deliver_with<B: Block>(
             "the message did not show up in the box",
         )
         .await;
-    }
+    };
     if !before_enter() {
         return withdraw(
             block,
@@ -468,12 +485,12 @@ pub(crate) async fn deliver_with<B: Block>(
             &text,
             stashed.as_ref(),
             timing,
-            "the message was cancelled before Enter",
+            "the message was cancelled before submission",
         )
         .await;
     }
-    if let Err(error) = block.key("enter").await {
-        eprintln!("[rex-terminal] enter failed: {error}");
+    if let Err(error) = block.key(adapter.submit_key(mode, busy)).await {
+        eprintln!("[rex-terminal] submit key failed: {error}");
         return Outcome::Unknown;
     }
 
@@ -492,6 +509,7 @@ mod tests {
     use super::super::testkit::{process, FakeBlock, Look, Sim};
     use super::*;
     use crate::agents::AgentKind;
+    use DeliveryMode::*;
 
     const PID: u32 = 4242;
 
@@ -500,6 +518,7 @@ mod tests {
             Look::Agy => AgentKind::Antigravity,
             Look::Claude => AgentKind::Claude,
             Look::Grok => AgentKind::Grok,
+            Look::Codex => AgentKind::Codex,
         }
     }
 
@@ -508,24 +527,29 @@ mod tests {
     }
 
     async fn send_to(block: &FakeBlock, look: Look, text: &str) -> Outcome {
-        send_parked(block, look, text, false).await
+        send_in_mode(block, look, text, Idle).await
     }
 
-    async fn send_parked(block: &FakeBlock, look: Look, text: &str, parked: bool) -> Outcome {
+    async fn send_in_mode(
+        block: &FakeBlock,
+        look: Look,
+        text: &str,
+        mode: DeliveryMode,
+    ) -> Outcome {
         let adapter = adapter_for(kind(look)).expect("an adapter");
-        deliver_with(block, adapter, PID, text, parked, &Timing::fast(), || true).await
+        deliver_with(block, adapter, PID, text, mode, &Timing::fast(), || true).await
     }
 
     async fn send_unless_cancelled(block: &FakeBlock, look: Look, text: &str) -> Outcome {
         let adapter = adapter_for(kind(look)).expect("an adapter");
-        deliver_with(block, adapter, PID, text, false, &Timing::fast(), || false).await
+        deliver_with(block, adapter, PID, text, Idle, &Timing::fast(), || false).await
     }
 
     fn log(block: &FakeBlock) -> Vec<String> {
         block.sim(|sim| sim.log.clone())
     }
 
-    const ALL: [Look; 3] = [Look::Agy, Look::Claude, Look::Grok];
+    const ALL: [Look; 4] = [Look::Agy, Look::Claude, Look::Grok, Look::Codex];
 
     #[test]
     fn text_is_cleaned_before_it_is_typed() {
@@ -573,18 +597,21 @@ mod tests {
             state: state.into(),
             owner_pid: pid,
         };
-        assert!(veto(&[status("idle", Some(1))], 1, false).is_none());
-        assert!(veto(&[status("error", Some(1))], 1, false).is_none());
-        assert!(veto(&[status("done", Some(1))], 1, false).is_none());
-        assert!(veto(&[status("blocked", Some(1))], 1, false).is_some());
-        assert!(veto(&[status("blocked", Some(1))], 1, true).is_some());
-        assert!(veto(&[status("working", Some(1))], 1, false).is_some());
-        assert!(veto(&[status("working", Some(1))], 1, true).is_none());
+        for mode in [Idle, Parked, WorkingSteer] {
+            for state in ["idle", "error", "done"] {
+                assert!(veto(&[status(state, Some(1))], 1, mode).is_none());
+            }
+            assert!(veto(&[status("blocked", Some(1))], 1, mode).is_some());
+            assert_eq!(
+                veto(&[status("working", Some(1))], 1, mode).is_some(),
+                mode == Idle
+            );
+        }
         // Somebody else's status says nothing about this Agent.
         assert!(veto(
             &[status("working", Some(2)), status("working", None)],
             1,
-            false
+            Idle
         )
         .is_none());
     }
@@ -625,7 +652,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_long_message_is_checked_as_a_fold_or_as_its_visible_end() {
-        // Folded by agy and Claude, scrolled by Grok.
+        // Folded by agy, Claude and Codex, scrolled by Grok.
         let text = format!("{} end of it", "some words ".repeat(130));
         for look in ALL {
             let block = block(look);
@@ -647,6 +674,10 @@ mod tests {
             (Look::Claude, "#remember this"),
             (Look::Claude, "/compact"),
             (Look::Grok, "/plugins"),
+            (Look::Codex, "/compact"),
+            (Look::Codex, "@file"),
+            (Look::Codex, "!command"),
+            (Look::Codex, "$skill"),
         ];
         for (look, text) in refused {
             let block = block(look);
@@ -744,15 +775,196 @@ mod tests {
         let block = block(Look::Agy);
         block.sim(|sim| sim.statuses[0].state = "working".into());
         assert!(matches!(
-            send_parked(&block, Look::Agy, "the task is done", true).await,
+            send_in_mode(&block, Look::Agy, "the task is done", Parked).await,
             Outcome::Submitted { .. }
         ));
         let block = self::block(Look::Agy);
         block.sim(|sim| sim.statuses[0].state = "blocked".into());
         assert_eq!(
-            send_parked(&block, Look::Agy, "the task is done", true).await,
+            send_in_mode(&block, Look::Agy, "the task is done", Parked).await,
             Outcome::NotSent(Reason::NotReady)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn real_working_boxes_are_only_ready_to_steer_and_modals_never_are() {
+        use super::super::adapters::fixtures::*;
+        for (look, vt) in [
+            (Look::Agy, AGY_16_WORKING_EMPTY),
+            (Look::Agy, AGY_16_KEYBOARD_PREVIEW),
+            (Look::Claude, CLAUDE_WORKING_EMPTY),
+            (Look::Grok, GROK_WORKING_EMPTY),
+            (Look::Codex, CODEX_WORKING_EMPTY),
+        ] {
+            let block = block(look);
+            block.sim(|sim| sim.capture = Some(vt));
+            let adapter = adapter_for(kind(look)).unwrap();
+            for mode in [Idle, Parked] {
+                assert!(ready_box(&block, adapter, mode, &Timing::fast())
+                    .await
+                    .unwrap()
+                    .is_err());
+            }
+            let (prompt, busy) = ready_box(&block, adapter, WorkingSteer, &Timing::fast())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(prompt.is_empty(), "{look:?}: {prompt:?}");
+            assert!(matches!(busy, Some(Busy::Working(_))));
+        }
+        let parked = block(Look::Agy);
+        parked.sim(|sim| sim.capture = Some(AGY_16_PARKED_EMPTY));
+        let agy = adapter_for(AgentKind::Antigravity).unwrap();
+        let (prompt, busy) = ready_box(&parked, agy, Parked, &Timing::fast())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(prompt.is_empty() && busy.is_none());
+        for (look, vt) in [
+            (Look::Grok, GROK_UNIFIED_QUIT_CONFIRM),
+            (Look::Grok, GROK_UNIFIED_TRUST),
+            (Look::Claude, CLAUDE_TRUST),
+            (Look::Agy, AGY_POPUP_SLASH),
+            (Look::Agy, AGY_POPUP_AT),
+            (Look::Agy, AGY_SURVEY),
+        ] {
+            let block = block(look);
+            block.sim(|sim| sim.capture = Some(vt));
+            assert_eq!(
+                send_in_mode(&block, look, "hi", WorkingSteer).await,
+                Outcome::NotSent(Reason::NotReady)
+            );
+            assert!(log(&block).is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_working_steer_requires_an_unblocked_box_and_submits_once() {
+        for look in ALL {
+            let block = block(look);
+            block.sim(|sim| {
+                sim.busy = true;
+                sim.statuses[0].state = "blocked".into();
+            });
+            assert_eq!(
+                send_in_mode(&block, look, "hi", WorkingSteer).await,
+                Outcome::NotSent(Reason::NotReady)
+            );
+            block.sim(|sim| {
+                sim.statuses[0].state = "working".into();
+                sim.quit_confirm = true;
+            });
+            assert_eq!(
+                send_in_mode(&block, look, "hi", WorkingSteer).await,
+                Outcome::NotSent(Reason::NotReady)
+            );
+            assert!(log(&block).is_empty());
+            block.sim(|sim| sim.quit_confirm = false);
+            assert_eq!(
+                send_in_mode(&block, look, "hi", WorkingSteer).await,
+                Outcome::Submitted {
+                    draft: DraftFate::None
+                }
+            );
+            let key = if look == Look::Agy {
+                super::super::adapters::agy_submit_key_from_settings(
+                    &crate::paths::home().join(".gemini/antigravity-cli/settings.json"),
+                )
+            } else {
+                "enter"
+            };
+            assert_eq!(log(&block), ["paste", key]);
+            assert_eq!(block.sim(|sim| sim.submitted.clone()), ["hi"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_final_read_decides_the_steer_key_and_catches_a_late_edit() {
+        let block = block(Look::Agy);
+        block.sim(|sim| {
+            sim.busy = true;
+            sim.busy_before_submit = Some(false);
+        });
+        assert!(matches!(
+            send_in_mode(&block, Look::Agy, "hi", WorkingSteer).await,
+            Outcome::Submitted { .. }
+        ));
+        assert_eq!(log(&block), ["paste", "enter"]);
+        for look in ALL {
+            let block = self::block(look);
+            block.sim(|sim| {
+                sim.busy = true;
+                sim.person_types = Some((3, " extra".into()));
+            });
+            assert_eq!(
+                send_in_mode(&block, look, "hi", WorkingSteer).await,
+                Outcome::Left
+            );
+            assert_eq!(log(&block), ["paste"]);
+            assert_eq!(block.sim(|sim| sim.draft.clone()), "hi extra");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn working_drafts_are_restored_or_left_untouched() {
+        for look in ALL {
+            let block = FakeBlock::new(Sim::new(look, PID).with_draft("personal draft"));
+            block.sim(|sim| sim.busy = true);
+            let outcome = send_in_mode(&block, look, "hi", WorkingSteer).await;
+            match look {
+                Look::Claude | Look::Grok => {
+                    assert_eq!(
+                        outcome,
+                        Outcome::Submitted {
+                            draft: DraftFate::Restored
+                        }
+                    );
+                    assert_eq!(log(&block), ["ctrl+s", "paste", "enter"]);
+                }
+                Look::Agy | Look::Codex => {
+                    assert_eq!(outcome, Outcome::NotSent(Reason::Draft));
+                    assert!(log(&block).is_empty());
+                }
+            }
+            assert_eq!(block.sim(|sim| sim.draft.clone()), "personal draft");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_grok_can_leave_the_draft_parked_without_a_second_keystroke() {
+        let block = FakeBlock::new(Sim::new(Look::Grok, PID).with_draft("personal draft"));
+        block.sim(|sim| {
+            sim.busy = true;
+            sim.auto_restore = false;
+        });
+        assert_eq!(
+            send_in_mode(&block, Look::Grok, "hi", WorkingSteer).await,
+            Outcome::Submitted {
+                draft: DraftFate::Parked
+            }
+        );
+        assert_eq!(log(&block), ["ctrl+s", "paste", "enter"]);
+        assert_eq!(
+            block.sim(|sim| sim.stash.clone()).as_deref(),
+            Some("personal draft")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_working_submit_is_unknown_and_is_never_retried() {
+        for look in ALL {
+            let block = block(look);
+            block.sim(|sim| {
+                sim.busy = true;
+                sim.fail = Some("submit");
+            });
+            assert_eq!(
+                send_in_mode(&block, look, "hi", WorkingSteer).await,
+                Outcome::Unknown
+            );
+            assert_eq!(log(&block).len(), 2);
+            assert!(block.sim(|sim| sim.submitted.is_empty()));
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -821,7 +1033,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn grok_puts_a_draft_aside_and_asks_for_it_back() {
+    async fn grok_restores_its_draft_without_a_second_stash_key() {
         let block = FakeBlock::new(Sim::new(Look::Grok, PID).with_draft("line a\nline b"));
         assert_eq!(
             send_to(&block, Look::Grok, "hello").await,
@@ -829,7 +1041,7 @@ mod tests {
                 draft: DraftFate::Restored
             }
         );
-        assert_eq!(log(&block), ["ctrl+s", "paste", "enter", "ctrl+s"]);
+        assert_eq!(log(&block), ["ctrl+s", "paste", "enter"]);
         assert_eq!(block.sim(|sim| sim.submitted.clone()), ["hello"]);
         assert_eq!(block.sim(|sim| sim.draft.clone()), "line a\nline b");
         assert_eq!(block.sim(|sim| sim.stash.clone()), None);
@@ -868,7 +1080,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_empty_box_next_to_a_taken_stash_leaves_the_stash_alone() {
+    async fn a_preexisting_stash_is_restored_by_grok_without_a_stash_key() {
         let block = FakeBlock::new(Sim::new(Look::Grok, PID).with_stash("parked words"));
         assert_eq!(
             send_to(&block, Look::Grok, "hello").await,
@@ -877,10 +1089,8 @@ mod tests {
             }
         );
         assert_eq!(log(&block), ["paste", "enter"]);
-        assert_eq!(
-            block.sim(|sim| sim.stash.clone()).as_deref(),
-            Some("parked words")
-        );
+        assert_eq!(block.sim(|sim| sim.draft.clone()), "parked words");
+        assert!(block.sim(|sim| sim.stash.is_none()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -953,9 +1163,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failing_enter_is_unknown_and_never_repeated() {
         let block = block(Look::Agy);
-        block.sim(|sim| sim.fail = Some("enter"));
+        block.sim(|sim| sim.fail = Some("submit"));
         assert_eq!(send_to(&block, Look::Agy, "hello").await, Outcome::Unknown);
-        assert_eq!(log(&block), ["paste"]);
+        assert_eq!(log(&block), ["paste", "enter"]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -994,7 +1204,7 @@ mod tests {
         block.sim(|sim| sim.ignore_paste = true);
         let adapter = adapter_for(AgentKind::Antigravity).unwrap();
         let mut asked = 0;
-        let outcome = deliver_with(&block, adapter, PID, "hi", false, &Timing::fast(), || {
+        let outcome = deliver_with(&block, adapter, PID, "hi", Idle, &Timing::fast(), || {
             asked += 1;
             true
         })
@@ -1004,7 +1214,7 @@ mod tests {
 
         let block = self::block(Look::Agy);
         let mut asked = 0;
-        let outcome = deliver_with(&block, adapter, PID, "hi", false, &Timing::fast(), || {
+        let outcome = deliver_with(&block, adapter, PID, "hi", Idle, &Timing::fast(), || {
             asked += 1;
             true
         })
